@@ -1,10 +1,25 @@
 import {
+  messagePublicationEvidence,
+  type BlockStreamMode,
+  type BlockStreamPlacement,
+  type ChannelAttachment,
+  type MessageSender,
+} from "@xmatrix/protocol";
+import {
   ChannelBlockSession,
   type ChannelBlockPersistedState,
   type ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
-import { channelMessageCommand, committedEditPostCommit } from "./channel-messages";
-import { dispatchProductMessageEditPostCommit } from "./product-message-post-commit";
+import {
+  appendChannelMessage,
+  channelMessageCommand,
+  committedEditPostCommit,
+  committedLiveRouting,
+  committedWorkTarget,
+  scheduleChannelLiveDelivery,
+} from "./channel-messages";
+import { productMessageSenderPresentation } from "./message-sender-presentation";
+import { dispatchProductMessageEditPostCommit, dispatchProductMessagePostCommit } from "./product-message-post-commit";
 import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import type { Env } from "./types";
 
@@ -78,10 +93,18 @@ export class ChannelBlockDoHost {
     blockId: string,
     principal: ChannelBlockSessionPrincipal,
   ): Promise<{ readonly body: string; readonly entityVersion: number }> {
+    const authPrincipal = principal.kind === "agent"
+      ? {
+          kind: "agent" as const,
+          id: principal.id,
+          ...(principal.agentSpaceId ? { agentSpaceId: principal.agentSpaceId } : {}),
+        }
+      : { kind: "user" as const, id: principal.id };
     const snapshot = await postgresReadCollaborativeChannelBlock(this.env, {
       channelId,
       blockId,
-      principal: { kind: "user", id: principal.id },
+      principal: authPrincipal,
+      ...(principal.kind === "agent" ? { allowAgent: true } : {}),
     });
     return {
       body: snapshot.body,
@@ -418,6 +441,265 @@ export class ChannelBlockDoHost {
           error: { status, code, message, retryable, ...(detail !== undefined ? { detail } : {}) },
         }, { status: 200 });
       }
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/stream-open") {
+      const payload = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        ownerId?: string;
+        authorLabel?: string;
+        mode?: BlockStreamMode;
+        initialText?: string;
+        baseBody?: string;
+        placement?: BlockStreamPlacement;
+        from?: MessageSender;
+        since?: number;
+        principal?: ChannelBlockSessionPrincipal;
+      }>().catch(() => null);
+      if (
+        !payload?.channelId ||
+        !payload?.blockId ||
+        !payload?.ownerId ||
+        (payload.mode !== "create" && payload.mode !== "replace" && payload.mode !== "append")
+      ) {
+        return Response.json({ ok: false, code: "invalid_payload", error: "Invalid block stream open payload" }, { status: 400 });
+      }
+      this.bind(payload.channelId, payload.blockId);
+      let session: ChannelBlockSession | null = null;
+      try {
+        if (payload.mode === "create") {
+          session = this.session!;
+          session.ensureLoadedForCreate();
+        } else {
+          if (!payload.principal?.id) {
+            return Response.json({ ok: false, code: "invalid_payload", error: "Principal required for edit stream" }, { status: 400 });
+          }
+          session = await this.ready(payload.principal);
+        }
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code
+          : "stream_open_failed";
+        const message = error instanceof Error ? error.message : "Failed to load block for streaming";
+        return Response.json({ ok: false, code, error: message }, { status: 200 });
+      }
+      if (!session?.loaded) {
+        return Response.json({ ok: false, code: "session_inactive", error: "Block session unavailable" }, { status: 200 });
+      }
+      const outcome = session.openAgentStream({
+        ownerId: payload.ownerId,
+        authorLabel: payload.authorLabel || "agent",
+        mode: payload.mode,
+        ...(typeof payload.initialText === "string" ? { initialText: payload.initialText } : {}),
+        ...(typeof payload.baseBody === "string" ? { baseBody: payload.baseBody } : {}),
+        ...(payload.placement ? { placement: payload.placement } : {}),
+        ...(payload.from ? { from: payload.from } : {}),
+        ...(typeof payload.since === "number" ? { since: payload.since } : {}),
+      });
+      return Response.json(outcome);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/stream-delta") {
+      const payload = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        ownerId?: string;
+        seq?: number;
+        append?: string;
+      }>().catch(() => null);
+      if (
+        !payload?.channelId ||
+        !payload?.blockId ||
+        !payload?.ownerId ||
+        typeof payload.seq !== "number" ||
+        typeof payload.append !== "string"
+      ) {
+        return Response.json({ ok: false, code: "invalid_payload", error: "Invalid block stream delta payload" }, { status: 400 });
+      }
+      if (!this.session?.loaded) {
+        return Response.json({ ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" }, { status: 200 });
+      }
+      this.bind(payload.channelId, payload.blockId);
+      const outcome = this.session.applyAgentStreamDelta({
+        ownerId: payload.ownerId,
+        seq: payload.seq,
+        append: payload.append,
+      });
+      return Response.json(outcome);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/stream-close") {
+      const payload = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        ownerId?: string;
+        finalBody?: string;
+        actorUserId?: string;
+        senderInstanceId?: string;
+        senderRunId?: string;
+        fallbackSender?: Record<string, unknown>;
+        createCommand?: Record<string, unknown>;
+        editCommand?: Record<string, unknown>;
+      }>().catch(() => null);
+      if (!payload?.channelId || !payload?.blockId || !payload?.ownerId) {
+        return Response.json({ ok: false, code: "invalid_payload", error: "Invalid block stream close payload" }, { status: 400 });
+      }
+      if (!this.session?.loaded) {
+        return Response.json({ ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" }, { status: 200 });
+      }
+      this.bind(payload.channelId, payload.blockId);
+      const scheduleBg = (task: Promise<unknown>) => {
+        if (typeof this.ctx.waitUntil === "function") this.ctx.waitUntil(task);
+        else void task;
+      };
+      const result = await this.session.closeAgentStream({
+        ownerId: payload.ownerId,
+        ...(typeof payload.finalBody === "string" ? { finalBody: payload.finalBody } : {}),
+        commitStream: async ({ isCreate, convergedBody, placement }) => {
+          if (isCreate) {
+            if (!payload.createCommand) {
+              throw Object.assign(new Error("Missing createCommand for unpersisted block close"), { code: "invalid_payload" });
+            }
+            const existingResidual = payload.createCommand.residual &&
+                typeof payload.createCommand.residual === "object" &&
+                !Array.isArray(payload.createCommand.residual)
+              ? payload.createCommand.residual as Record<string, unknown>
+              : {};
+            const mergedResidual = placement?.replyToMessageId
+              ? { ...existingResidual, replyToMessageId: placement.replyToMessageId }
+              : existingResidual;
+            const createCmd: Record<string, unknown> = {
+              ...payload.createCommand,
+              body: convergedBody,
+              ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+              ...(placement?.underMessageId ? { underMessageId: placement.underMessageId } : {}),
+              ...(Object.keys(mergedResidual).length > 0 ? { residual: mergedResidual } : {}),
+            };
+            const committed = await appendChannelMessage(this.env, payload.channelId!, createCmd);
+            const committedSenderSnapshot = committed.senderSnapshot &&
+                typeof committed.senderSnapshot === "object" &&
+                !Array.isArray(committed.senderSnapshot)
+              ? committed.senderSnapshot as Record<string, unknown>
+              : undefined;
+            const principal = createCmd.principal && typeof createCmd.principal === "object" && !Array.isArray(createCmd.principal)
+              ? createCmd.principal as { kind?: "user" | "agent"; id?: string }
+              : undefined;
+            const committedSender = committedSenderSnapshot && principal?.kind && principal?.id
+              ? productMessageSenderPresentation(committedSenderSnapshot, principal.kind, principal.id)
+              : undefined;
+            const committedAttachments = Array.isArray(committed.attachments)
+              ? committed.attachments as ChannelAttachment[]
+              : undefined;
+            const residual = createCmd.residual && typeof createCmd.residual === "object" && !Array.isArray(createCmd.residual)
+              ? createCmd.residual as Record<string, unknown>
+              : undefined;
+            const appMetadata = residual?.appMetadata && typeof residual.appMetadata === "object" && !Array.isArray(residual.appMetadata)
+              ? residual.appMetadata as Record<string, unknown>
+              : undefined;
+            const committedPlacement = {
+              ...(typeof committed.position === "string" ? { position: committed.position } : {}),
+              ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
+              ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+            };
+            scheduleChannelLiveDelivery(
+              this.env,
+              scheduleBg,
+              payload.channelId!,
+              {
+                channelId: payload.channelId!,
+                messageId: payload.blockId!,
+                sequence: Number(committed.sequence),
+                ...committedPlacement,
+                ...messagePublicationEvidence(committed),
+                body: convergedBody,
+                from: committedSender || payload.fallbackSender,
+                sentAt: committed.committedAt,
+                clientMessageId: payload.blockId!,
+                ...(placement?.replyToMessageId ? { replyToMessageId: placement.replyToMessageId } : {}),
+                ...(appMetadata && Object.keys(appMetadata).length > 0 ? { metadata: appMetadata } : {}),
+                ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
+              },
+              committedLiveRouting(committed),
+            );
+            if (payload.actorUserId && principal?.kind && principal?.id) {
+              const postCommitTask = dispatchProductMessagePostCommit({
+                env: this.env,
+                channelId: payload.channelId!,
+                messageId: payload.blockId!,
+                body: convergedBody,
+                actorUserId: payload.actorUserId,
+                senderKind: principal.kind,
+                senderId: principal.id,
+                ...(payload.senderInstanceId ? { senderInstanceId: payload.senderInstanceId } : {}),
+                ...(payload.senderRunId ? { senderRunId: payload.senderRunId } : {}),
+                committedAt: new Date().toISOString(),
+                scheduleBackground: scheduleBg,
+                sequence: Number(committed.sequence),
+                ...(createCmd.launch === false ? { skipFirstMessageAutoStart: true } : {}),
+                ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
+                ...(committedWorkTarget(committed) ? { workTarget: committedWorkTarget(committed) } : {}),
+              }).catch(() => undefined);
+              scheduleBg(postCommitTask);
+            }
+            return {
+              entityVersion: typeof committed.entityVersion === "number" ? committed.entityVersion : 1,
+              sequence: Number(committed.sequence),
+              body: convergedBody,
+            };
+          }
+          if (!payload.editCommand) {
+            throw Object.assign(new Error("Missing editCommand for persisted block close"), { code: "invalid_payload" });
+          }
+          const { baseBody: _ignoredBase, ...restEdit } = payload.editCommand;
+          const committed = await channelMessageCommand(this.env, payload.channelId!, "edit-message", {
+            ...restEdit,
+            body: convergedBody,
+            skipYjsSync: true,
+          });
+          const editPostCommit = committedEditPostCommit(committed);
+          if (editPostCommit) {
+            const postCommitTask = dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit }).catch(() => undefined);
+            scheduleBg(postCommitTask);
+          }
+          return {
+            entityVersion: typeof committed.entityVersion === "number" ? committed.entityVersion : undefined,
+            ...(typeof committed.sequence === "number" ? { sequence: committed.sequence } : {}),
+            body: typeof committed.body === "string" ? committed.body : convergedBody,
+          };
+        },
+      });
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+      if (this.session.hasPendingEdits) {
+        await this.scheduleIdleCommit({ reset: true });
+      } else {
+        await this.clearIdleCommit();
+        if (activeSockets.length === 0) {
+          this.session.hibernate();
+        }
+      }
+      return Response.json(result);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/stream-abort") {
+      const payload = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        ownerId?: string;
+      }>().catch(() => null);
+      if (!payload?.channelId || !payload?.blockId || !payload?.ownerId) {
+        return Response.json({ ok: false, code: "invalid_payload", error: "Invalid block stream abort payload" }, { status: 400 });
+      }
+      if (!this.session?.loaded) {
+        return Response.json({ ok: true });
+      }
+      this.bind(payload.channelId, payload.blockId);
+      const outcome = this.session.abortAgentStream({ ownerId: payload.ownerId });
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+      if (!this.session.hasPendingEdits && activeSockets.length === 0) {
+        this.session.hibernate();
+      }
+      return Response.json(outcome);
     }
 
     if (request.method === "POST" && url.pathname === "/internal/channel-block/close") {

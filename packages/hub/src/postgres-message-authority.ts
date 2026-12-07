@@ -1236,6 +1236,7 @@ export async function postgresReadCollaborativeChannelBlock(
     channelId: string;
     blockId: string;
     principal: AuthorityPrincipal;
+    allowAgent?: boolean;
   },
   dependencies: PostgresMessageDependencies = {},
 ): Promise<CollaborativeChannelBlockSnapshot> {
@@ -1257,7 +1258,8 @@ export async function postgresReadCollaborativeChannelBlock(
     channelId,
     principal: actor,
   });
-  if (actor.kind !== "user" || !channelAccess.canWrite) {
+  const principalPermitted = actor.kind === "user" || (input.allowAgent === true && actor.kind === "agent");
+  if (!principalPermitted || !channelAccess.canWrite) {
     throw new MessageAuthorityError(
       "channel_write_forbidden",
       403,

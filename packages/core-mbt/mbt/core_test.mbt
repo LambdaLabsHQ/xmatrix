@@ -1716,3 +1716,40 @@ test "channel_about_policy: trigger delays, debounce max-wait cap, title settlin
   assert_eq(@core.channel_about_write_supersedes(3, false, 0, true, 3, false, 0), false)
   assert_eq(@core.channel_about_write_supersedes(4, false, 0, true, 3, true, 9), true)
 }
+
+///|
+test "block_stream_lattice: Z3-proved monotonic semilattice & single-writer DO ops" {
+  // Commit dominance: persisted (V+1, 0) strictly dominates any streaming (V, k)
+  assert_eq(@core.block_stream_version_cmp(1L, 0L, 0L, 999L), 1)
+  assert_eq(@core.block_stream_version_cmp(0L, 999L, 1L, 0L), -1)
+  assert_eq(@core.block_stream_version_cmp(3L, 2L, 3L, 1L), 1)
+  assert_eq(@core.block_stream_version_cmp(3L, 2L, 3L, 2L), 0)
+
+  // Merge actions: 0=ignore_stale, 1=apply_full, 2=apply_delta, 3=gap_need_full
+  assert_eq(@core.block_stream_merge_action(false, 1, false, false, false), 1)
+  assert_eq(@core.block_stream_merge_action(false, 1, false, true, false), 3)
+  assert_eq(@core.block_stream_merge_action(true, 1, true, true, true), 2)
+  assert_eq(@core.block_stream_merge_action(true, 1, true, true, false), 3)
+  // Late streaming frame (0, 5) after persisted commit (1, 0) has version_cmp == -1 -> rejected without fences
+  assert_eq(@core.block_stream_merge_action(true, -1, false, false, false), 0)
+  assert_eq(@core.block_stream_merge_action(true, -1, false, true, false), 0)
+  // Persisted commit (1, 0) always overwrites streaming (0, 5)
+  assert_eq(@core.block_stream_merge_action(true, 1, false, false, false), 1)
+  // Rollback/abandon (0, 6) overwrites (0, 5)
+  assert_eq(@core.block_stream_merge_action(true, 1, true, false, false), 1)
+
+  // Monotone counters
+  assert_eq(@core.block_stream_next_live_rev(0L), 1L)
+  assert_eq(@core.block_stream_commit_version(0L, 1L), 1L)
+  assert_eq(@core.block_stream_commit_version(3L, 3L), 4L)
+
+  // Single-writer DO ops: 0=reject_conflict, 1=reject_not_open, 2=ignore_dup, 3=apply
+  assert_eq(@core.block_stream_do_op_plan(false, false, 0, false), 3)
+  assert_eq(@core.block_stream_do_op_plan(false, false, 1, true), 1)
+  assert_eq(@core.block_stream_do_op_plan(true, false, 0, false), 0)
+  assert_eq(@core.block_stream_do_op_plan(true, false, 1, true), 0)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 1, false), 2)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 1, true), 3)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 2, false), 3)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 3, false), 3)
+}

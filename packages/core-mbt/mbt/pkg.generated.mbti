@@ -48,6 +48,16 @@ pub fn block_session_should_refill_after_wait(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn block_session_write_route(Bool, Bool, Bool, Bool) -> Int32
 
+pub fn block_stream_commit_version(Int64, Int64) -> Int64
+
+pub fn block_stream_do_op_plan(Bool, Bool, Int32, Bool) -> Int32
+
+pub fn block_stream_merge_action(Bool, Int32, Bool, Bool, Bool) -> Int32
+
+pub fn block_stream_next_live_rev(Int64) -> Int64
+
+pub fn block_stream_version_cmp(Int64, Int64, Int64, Int64) -> Int32
+
 pub fn cache_entry_alive(Int64, Int64) -> Bool
 
 pub fn cache_evict_count(Int32, Int32) -> Int32
