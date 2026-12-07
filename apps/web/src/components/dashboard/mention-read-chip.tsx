@@ -60,6 +60,8 @@ export type MentionReadChannelScope = {
   currentUserIdentityId?: string;
   /** Subjects on an unreachable machine; their unread mentions say so. */
   machineOfflineSubjectIds?: ReadonlySet<string>;
+  /** Resident Agent Instance IDs currently alive/resting in this Channel. */
+  liveResidentInstanceIds?: ReadonlySet<string>;
 };
 
 export type MentionReadMessageScope = {
@@ -104,6 +106,11 @@ function useSummonStarting(sentAt: string | undefined): boolean {
   return until !== undefined;
 }
 
+function LiveMentionInvocationChip(props: Parameters<typeof MentionInvocationChip>[0]) {
+  const receipts = useContext(MentionReceiptContext);
+  return <MentionInvocationChip {...props} liveResidentInstanceIds={receipts?.liveResidentInstanceIds} />;
+}
+
 function RecordedRejectionChip({ rejection, labelContent, announcement, scope }: {
   rejection: SerializedAgentInvocationRejection; labelContent?: ReactNode; announcement?: string; scope: MentionReadMessageScope | null;
 }) {
@@ -143,10 +150,10 @@ export function MentionReadChannelScopeProvider({
   scope: MentionReadChannelScope;
   children: ReactNode;
 }) {
-  const { index, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds } = scope;
+  const { index, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds, liveResidentInstanceIds } = scope;
   const receipts = useMemo(
-    () => ({ memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds }),
-    [memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds],
+    () => ({ memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds, liveResidentInstanceIds }),
+    [memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds, liveResidentInstanceIds],
   );
   return (
     <MentionIndexContext.Provider value={index}>
@@ -305,7 +312,7 @@ function InteractionSegmentView({ segment, scope, starting }: {
         .map(item => item.runId));
       const notes = scope?.notices?.filter(notice => notice.runId && runIds.has(notice.runId));
       return segment.launch
-        ? <MentionInvocationChip label={segment.mention.text.replace(/^[@＠]/u, "")} labelContent={expression}
+        ? <LiveMentionInvocationChip label={segment.mention.text.replace(/^[@＠]/u, "")} labelContent={expression}
           announcement={announcement} notes={notes}
           launch={segment.launch} shared={false}
           unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />

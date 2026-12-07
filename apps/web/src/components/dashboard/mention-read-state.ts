@@ -205,6 +205,24 @@ export function machineOfflineMentionSubjects(
   return subjects;
 }
 
+/**
+ * Instance IDs currently resident in this Channel (live, resting, or on an
+ * offline machine). Returns `undefined` when presence is unavailable so callers
+ * fall back to launch telemetry rather than assuming instances are stopped.
+ */
+export function liveResidentMentionInstanceIds(
+  channel: Pick<LiveChannel, "presence"> | null | undefined,
+): ReadonlySet<string> | undefined {
+  if (!channel?.presence) return undefined;
+  const ids = new Set<string>();
+  for (const instance of channelPresenceInstances(channel.presence)) {
+    if (isChannelResidentInstance(instance)) {
+      ids.add(instance.id);
+    }
+  }
+  return ids;
+}
+
 function mentionStatusSubjectId(status: ChannelMentionReadStatus): string {
   if (status.targetId.includes(":")) return status.targetId;
   return status.targetKind === "user" ? `user:${status.targetId}` : `agent:${status.targetId}`;

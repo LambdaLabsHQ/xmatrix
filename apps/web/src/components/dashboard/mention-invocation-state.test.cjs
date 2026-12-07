@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
-  summonView, invocationVendorHarness, addressedAgentFace, launchFace, continuationFaces,
+  summonView, isLaunchInstanceStopped, invocationVendorHarness, addressedAgentFace, launchFace, continuationFaces,
   splitMentionRejections, continuationView, splitMentionContinuations, splitHandoffMentions, handoffView,
   handoffSuccessorLaunch, segmentMessageInteraction, instanceCallView,
 } = require("./mention-invocation-state.ts");
@@ -110,6 +110,14 @@ test("reasoning started settles the summon; the Run's later outcome never rewrit
     { runStatus: "exited", phase: "turn_failed" }, { runStatus: "running", phase: "run_delivery_failed" }, { runStatus: "failed", phase: "turn_unknown" }]) {
     assert.equal(summonView({ ...base, activity: { ...activity, updatedAt: at } }).label, "Started", JSON.stringify(activity));
   }
+
+  // Runtime dimming tracks whether the born instance is currently resident, without rewriting "Started".
+  assert.equal(isLaunchInstanceStopped(incident, "Started", new Set()), true);
+  assert.equal(isLaunchInstanceStopped(incident, "Started", new Set([base.instanceId])), false);
+  assert.equal(isLaunchInstanceStopped(incident, "Started", undefined), true);
+  assert.equal(isLaunchInstanceStopped(base, "Started", new Set([base.instanceId])), false);
+  assert.equal(isLaunchInstanceStopped(base, "Starting", new Set()), false);
+  assert.equal(isLaunchInstanceStopped(base, "Stopped", new Set([base.instanceId])), true);
 });
 test("an execution record for the summoning message is reasoning evidence", () => {
   const execution = { id: "record", executionId: "initial", channelId: base.channelId, sourceMessageId: base.sourceMessageId,
