@@ -155,12 +155,60 @@ export function createOlderHistoryPrefetcher(
   const ttlMs = options.ttlMs ?? OLDER_HISTORY_LOOKAHEAD_TTL_MS;
   const now = options.now ?? Date.now;
 
+  interface InFlightOlderPage {
+    readonly channelId: string;
+    readonly origin: "warm" | "foreground";
+    readonly abortController: AbortController;
+    readonly promise: Promise<PrefetchedOlderPage>;
+  }
+
   // Insertion-ordered LRU map: channelId -> (cursorKey -> PrefetchedOlderPage).
   const readyByChannel = new Map<string, Map<string, PrefetchedOlderPage>>();
   // Deduplicates concurrent fetches for the exact same (channel, revision, cursor).
-  const inFlight = new Map<string, Promise<PrefetchedOlderPage>>();
+  const inFlight = new Map<string, InFlightOlderPage>();
   // Monotonic per-channel epoch so invalidated in-flight fetches never repopulate readyByChannel.
   const channelEpoch = new Map<string, number>();
+
+  const startInFlight = (
+    channelId: string,
+    cursor: HistoryPositionCursor,
+    contentRevision: number,
+    flightKey: string,
+    origin: "warm" | "foreground",
+    fetcher: OlderHistoryPageFetcher,
+  ): InFlightOlderPage => {
+    const abortController = new AbortController();
+    const promise = (async (): Promise<PrefetchedOlderPage> => {
+      const payload = await fetcher(cursor, abortController.signal);
+      const effectiveRevision = payload.contentRevision ?? contentRevision;
+      return {
+        cursor,
+        nextCursor: earliestPositionCursor(payload.messages),
+        messages: payload.messages,
+        hasMore: payload.hasMore,
+        contentRevision: effectiveRevision,
+        fetchedAt: now(),
+      };
+    })();
+    const entry: InFlightOlderPage = { channelId, origin, abortController, promise };
+    inFlight.set(flightKey, entry);
+    const cleanup = () => {
+      if (inFlight.get(flightKey) === entry) inFlight.delete(flightKey);
+    };
+    // Observe both fulfillment and rejection so a failed background or timed-out
+    // fetch never leaks an unhandledrejection (XMATRIX-WEB-19).
+    promise.then(cleanup, cleanup);
+    return entry;
+  };
+
+  const abortWarmInFlight = (targetChannelId?: string): void => {
+    for (const [key, entry] of inFlight.entries()) {
+      if (entry.origin !== "warm") continue;
+      if (targetChannelId !== undefined && entry.channelId !== targetChannelId) continue;
+      inFlight.delete(key);
+      entry.abortController.abort();
+    }
+  };
 
   const touchChannel = (channelId: string): Map<string, PrefetchedOlderPage> => {
     let pages = readyByChannel.get(channelId);
@@ -196,6 +244,7 @@ export function createOlderHistoryPrefetcher(
   const invalidateChannel = (channelId: string): void => {
     readyByChannel.delete(channelId);
     channelEpoch.set(channelId, (channelEpoch.get(channelId) ?? 0) + 1);
+    abortWarmInFlight(channelId);
   };
 
   const invalidateAll = (): void => {
@@ -203,6 +252,7 @@ export function createOlderHistoryPrefetcher(
       channelEpoch.set(id, (channelEpoch.get(id) ?? 0) + 1);
     }
     readyByChannel.clear();
+    abortWarmInFlight();
   };
 
   /** Synchronous microsecond-level read + consume if the exact page is already staged. */
@@ -234,30 +284,23 @@ export function createOlderHistoryPrefetcher(
     const flightKey = `${channelId}\0${contentRevision}\0${cursorKey}`;
     const existing = inFlight.get(flightKey);
     if (existing) {
-      const page = await untilCallerAborts(existing, signal);
-      // Caller consumed it; remove from staged ready map if stored by background warm.
-      readyByChannel.get(channelId)?.delete(cursorKey);
-      return page;
+      try {
+        const page = await untilCallerAborts(existing.promise, signal);
+        // Caller consumed it; remove from staged ready map if stored by background warm.
+        readyByChannel.get(channelId)?.delete(cursorKey);
+        return page;
+      } catch (error) {
+        if (signal?.aborted || existing.origin !== "warm") throw error;
+        // A background lookahead that already spent most of its deadline or was
+        // invalidated must not immediately fail a foreground scroll/click: clear
+        // it and recover once with a fresh foreground fetch.
+        if (inFlight.get(flightKey) === existing) inFlight.delete(flightKey);
+      }
     }
 
     const epochAtStart = channelEpoch.get(channelId) ?? 0;
-    const shared = (async (): Promise<PrefetchedOlderPage> => {
-      const payload = await fetcher(cursor);
-      const effectiveRevision = payload.contentRevision ?? contentRevision;
-      return {
-        cursor,
-        nextCursor: earliestPositionCursor(payload.messages),
-        messages: payload.messages,
-        hasMore: payload.hasMore,
-        contentRevision: effectiveRevision,
-        fetchedAt: now(),
-      };
-    })();
-    inFlight.set(flightKey, shared);
-    void shared.finally(() => {
-      if (inFlight.get(flightKey) === shared) inFlight.delete(flightKey);
-    });
-    const page = await untilCallerAborts(shared, signal);
+    const entry = startInFlight(channelId, cursor, contentRevision, flightKey, "foreground", fetcher);
+    const page = await untilCallerAborts(entry.promise, signal);
     if ((channelEpoch.get(channelId) ?? 0) === epochAtStart) {
       readyByChannel.get(channelId)?.delete(cursorKey);
     }
@@ -290,28 +333,11 @@ export function createOlderHistoryPrefetcher(
       if (!nextCursor) return;
       const cursorKey = olderHistoryCursorKey(nextCursor);
       const flightKey = `${channelId}\0${contentRevision}\0${cursorKey}`;
-      let shared = inFlight.get(flightKey);
-      if (!shared) {
-        shared = (async (): Promise<PrefetchedOlderPage> => {
-          const payload = await fetcher(nextCursor);
-          const effectiveRevision = payload.contentRevision ?? contentRevision;
-          return {
-            cursor: nextCursor,
-            nextCursor: earliestPositionCursor(payload.messages),
-            messages: payload.messages,
-            hasMore: payload.hasMore,
-            contentRevision: effectiveRevision,
-            fetchedAt: now(),
-          };
-        })();
-        inFlight.set(flightKey, shared);
-        void shared.finally(() => {
-          if (inFlight.get(flightKey) === shared) inFlight.delete(flightKey);
-        });
-      }
+      const entry = inFlight.get(flightKey)
+        ?? startInFlight(channelId, nextCursor, contentRevision, flightKey, "warm", fetcher);
       let page: PrefetchedOlderPage;
       try {
-        page = await untilCallerAborts(shared, signal);
+        page = await untilCallerAborts(entry.promise, signal);
       } catch {
         return;
       }
