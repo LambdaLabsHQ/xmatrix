@@ -34,8 +34,9 @@ import {
   type CommentDraftAnchor,
   type InlineCommentThread,
 } from "./reduction-request";
+import { resolveBlockStreamView } from "./channel-block-stream-store";
 import { useSmoothStreamState } from "./smooth-stream-text";
-import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { useBlockStreamEntry, useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
 import { WorkingCursorCaret } from "./workspace-shell-rich-message";
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
@@ -383,8 +384,13 @@ function InlineCommentEntryBody({
   readonly writing?: boolean;
   readonly renderBody?: (markdown: string) => ReactNode;
 }) {
-  const liveStream = useSmoothStreamState(useLiveReplyText(writing ? messageId : undefined));
-  const liveBlockEdit = useLiveBlockEdit(messageId);
+  const blockStreamView = resolveBlockStreamView(useBlockStreamEntry(messageId), undefined);
+  const unifiedStream = useSmoothStreamState(blockStreamView?.streaming ? blockStreamView.text : undefined);
+  const unifiedBody = blockStreamView
+    ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
+    : undefined;
+  const liveStream = useSmoothStreamState(useLiveReplyText(writing && !blockStreamView ? messageId : undefined));
+  const liveBlockEdit = useLiveBlockEdit(!blockStreamView ? messageId : undefined);
   const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
   const liveEditBaseBody = writing ? (liveStream.text ?? body ?? "") : (body ?? "");
   const liveEditBody = liveBlockEdit && liveEditStream.text !== undefined
@@ -398,11 +404,13 @@ function InlineCommentEntryBody({
     false,
     false,
   );
-  const effectiveBody = bodySource === "live_block_edit"
-    ? liveEditBody
-    : bodySource === "writing_reply_body"
-      ? (liveStream.text ?? body ?? "")
-      : body;
+  const effectiveBody = unifiedBody !== undefined
+    ? unifiedBody
+    : bodySource === "live_block_edit"
+      ? liveEditBody
+      : bodySource === "writing_reply_body"
+        ? (liveStream.text ?? body ?? "")
+        : body;
   return (
     <>
       {renderBody && effectiveBody !== undefined

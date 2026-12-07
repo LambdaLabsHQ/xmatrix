@@ -16,7 +16,7 @@ import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
@@ -716,6 +716,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               message.hasMore,
               earliestPositionCursor(onlineMessages),
             );
+            channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
             productTailCacheGapRef.current.delete(message.channelId);
             // This window is now network-authoritative; the hydration stamp
             // barrier only guards windows still made of disk bytes.
@@ -809,6 +810,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           // A reply or finalized work span drawn live is this message from now on;
           // an in-progress work checkpoint stays live until its finalized update arrives.
+          channelLive.blockStream.committed(entry);
           const entryActivity = channelActivityOf(entry.metadata);
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
             channelLive.store.committed(entry.messageId, "create", message.streamSegmentId);
@@ -922,6 +924,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           else if (advanced && historyBook.has(message.channelId)) {
             scheduleProductTailCachePersist?.(message.channelId);
           }
+          channelLive.blockStream.committed(message.message);
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
             channelLive.store.committed(message.message.messageId, "update", message.streamSegmentId);
@@ -958,7 +961,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // digest, and a Channel snapshot may speak for its Agents alone.
           device: { ...browserDevicePresence(desktopBridgeRef.current),
             capabilities: [HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE,
-              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
+              HUMAN_CLIENT_INSTANCE_LIVE, BLOCK_STREAM_V1_CAPABILITY, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
               // Only the extension's side panel reads pages for the person's Agents (`xmatrix browse`).
               ...(isExtensionCompanion() ? [HUMAN_CLIENT_BROWSER_READ] : [])] },
         }));
@@ -977,6 +980,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             // straight to its own store, which checks it, and never flushes the batch of reports below.
             if (claimedType === "instance_live") {
               channelLive.store.receive(decoded);
+              continue;
+            }
+            if (claimedType === "channel_block_state") {
+              channelLive.blockStream.receive(decoded);
               continue;
             }
             if (claimedType === "working_presence") {
