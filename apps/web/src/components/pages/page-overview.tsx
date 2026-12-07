@@ -396,6 +396,7 @@ function RequestRow({ request, channelId, where, at, open, token, userId, onOpen
     },
   });
   const busy = answer.isPending;
+  const pendingAnswer = busy ? answer.variables : null;
   const error = answer.error ? userErrorMessage(answer.error, "Couldn't send your answer") : answer.data?.refusal || null;
   const settle = (outcome: "answered" | "refused", text: string) => answer.mutate({ outcome, text });
   const closes = request.by ? mobileChatTimeLabel(request.by) : null;
@@ -407,17 +408,29 @@ function RequestRow({ request, channelId, where, at, open, token, userId, onOpen
           className="block text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">{asked}</button>
         <NeedMeta where={where} who={request.asker} agent at={at} />
         {writing === null ? (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {choices.map((choice, index) => (
-              <button key={choice} type="button" disabled={busy}
-                onClick={() => (takesWords(choice) ? setWriting(choice) : void settle("answered", choice))}
-                className={actionClass({ variant: index === 0 ? "primary" : "secondary", size: "sm" })}>{choice}</button>
-            ))}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5" aria-busy={busy || undefined}>
+            {choices.map((choice, index) => {
+              const isChoicePending = pendingAnswer?.outcome === "answered" && pendingAnswer.text === choice;
+              return (
+                <button key={choice} type="button" disabled={busy}
+                  onClick={() => (takesWords(choice) ? setWriting(choice) : void settle("answered", choice))}
+                  className={actionClass(
+                    { variant: isChoicePending || index === 0 ? "primary" : "secondary", size: "sm" },
+                    cn("transition-opacity duration-150", busy && !isChoicePending && "opacity-50"),
+                  )}>
+                  {isChoicePending ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : null}
+                  {choice}
+                </button>
+              );
+            })}
             <button type="button" disabled={busy} onClick={() => setWriting("")}
-              className={actionClass({ variant: "quiet", size: "sm" })}><PenLine className="size-3.5" />Write…</button>
+              className={actionClass({ variant: "quiet", size: "sm" }, cn(busy && "opacity-50"))}><PenLine className="size-3.5" />Write…</button>
             {/* A question that no longer matters is declined from here, without opening it. */}
             <button type="button" disabled={busy} onClick={() => void settle("refused", "Declined")}
-              className={actionClass({ variant: "quiet", size: "sm" })}><X className="size-3.5" />Decline</button>
+              className={actionClass({ variant: "quiet", size: "sm" }, cn(busy && pendingAnswer?.outcome !== "refused" && "opacity-50"))}>
+              {pendingAnswer?.outcome === "refused" ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
+              {pendingAnswer?.outcome === "refused" ? "Declining…" : "Decline"}
+            </button>
           </div>
         ) : (
           <Write placeholder={writing ? "Complete the option you picked" : "Write your answer…"} busy={busy}
