@@ -220,9 +220,7 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     // 3. Concurrent co-editing on the same block:
     //    - Collaborator A moves to end and types "（A 补充压测指标）"
     //    - Collaborator B concurrently inserts "【Lin 共编】" at the start of the same paragraph
-    for (let i = 0; i < 40; i += 1) {
-      await page.keyboard.press("ArrowRight");
-    }
+    await page.keyboard.press("End");
     await page.keyboard.type("（A 补充压测指标）");
     await expect.poll(() => serverMarkdown(serverDoc)).toContain("（A 补充压测指标）");
 
@@ -280,13 +278,13 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     );
     expect(sameDomNode, "external_sync must update in-place without remounting EditorView").toBe(true);
 
-    // 6. Progressive edit settling: 1.5s pause persists quietly (`notifyAgents: false`), then +2s settle wakes Agents
-    //    (`notifyAgents: true`), with ZERO duplicate HTTP PATCH.
+    // 6. Pause flush in an active-agent Channel persists and notifies Agents (`notifyAgents: true`),
+    //    with ZERO duplicate HTTP PATCH.
     await expect.poll(
       () => flushPayloads.some((p) => p.reason === "pause" && p.notifyAgents === true),
       { timeout: 8_000 },
     ).toBe(true);
-    expect(flushPayloads[0]).toEqual({ notifyAgents: false, reason: "pause" });
+    expect(flushPayloads[0]).toEqual({ notifyAgents: true, reason: "pause" });
     const patchRecords = await fixtureRequestRecords(page, "d2-block-1-patch-spy");
     expect(patchRecords.length, "active CRDT flush must never issue a duplicate HTTP PATCH").toBe(0);
 
@@ -385,6 +383,87 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     };
     expect(patchBody.body).toContain("（已回退）");
     expect(patchBody.notifyAgents).toBe(true);
+
+    serverDoc.destroy();
+  });
+
+  test("re-entering a block with a warm parked CRDT session mounts frame-zero without ReferenceError and continues live sync", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => {
+      pageErrors.push(`${error.name}: ${error.message}`);
+    });
+
+    const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
+    const rawHistory = channelHistory(2, "d2-warm", (row) => (
+      row === 1
+        ? "温热重入验证块：首次打开建连并停泊，再次点击应零延迟复用。"
+        : "相邻块：用于失焦停泊上一块的 CRDT 会话。"
+    ));
+    const history = [
+      { ...rawHistory[0]!, messageId: "d2-warm-block" },
+      { ...rawHistory[1]!, messageId: "d2-neighbor-block" },
+    ];
+
+    const serverDoc = seedBlockDoc(history[0]!.body);
+    const flushPayloads: ChannelBlockYjsFlushPayload[] = [];
+    let wsConnectCount = 0;
+
+    await serveChannelBlockYjs(page, "d2-warm-block", serverDoc, {
+      flushPayloads,
+      onConnect: () => { wsConnectCount += 1; },
+    });
+
+    await openWorkingAgentsSpace(page, space, history, "温热重入验证块", {
+      fixtures: async () => {
+        await fixtureJson(
+          page,
+          "d2-warm-ticket",
+          new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/d2-warm-block/yjs$`, "u"),
+          {
+            protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}warm`,
+            socketPath: `/ws/channels/${E2E_CHANNEL.id}/blocks/d2-warm-block/yjs`,
+            canEdit: true,
+            entityVersion: 1,
+            fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+            heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+          },
+          { method: "POST" },
+        );
+        await fixtureRule(page, {
+          id: "d2-neighbor-ticket-503",
+          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/d2-neighbor-block/yjs`,
+          method: "POST",
+          responder: { kind: "json", status: 503, json: { error: "yjs_temporarily_unavailable" } },
+        });
+      },
+    });
+
+    const warmRow = page.locator('[id="message:d2-warm-block"]');
+    const neighborRow = page.locator('[id="message:d2-neighbor-block"]');
+
+    // 1. First open: cold CRDT connect and sync.
+    await warmRow.locator(".rich-message").click({ position: { x: 80, y: 12 } });
+    const warmEditor = warmRow.locator('[data-live-block-editor="edit"]');
+    await expect(warmEditor).toBeVisible();
+    await expect(warmEditor).toHaveAttribute("data-live-block-crdt", "active");
+    expect(wsConnectCount).toBe(1);
+
+    // 2. Click neighbor block so the warm CRDT session parks in the pool.
+    await neighborRow.locator(".rich-message").click({ position: { x: 80, y: 12 } });
+    await expect(warmEditor).toHaveCount(0);
+
+    // 3. Re-enter the first block: warm parked session mounts frame-zero with ySyncPlugin active.
+    await warmRow.locator(".rich-message").click({ position: { x: 80, y: 12 } });
+    await expect(warmEditor).toBeVisible();
+    await expect(warmEditor).toHaveAttribute("data-live-block-crdt", "active");
+    expect(pageErrors, "warm frame-zero CRDT mount must not throw ReferenceError").toEqual([]);
+    expect(wsConnectCount, "warm re-entry should reuse the parked WebSocket session").toBe(1);
+
+    // 4. Typing on the frame-zero mounted editor syncs live to the Yjs server doc.
+    await page.keyboard.press("End");
+    await page.keyboard.type("（温重入续写成功）");
+    await expect.poll(() => serverMarkdown(serverDoc)).toContain("（温重入续写成功）");
+    expect(pageErrors).toEqual([]);
 
     serverDoc.destroy();
   });
