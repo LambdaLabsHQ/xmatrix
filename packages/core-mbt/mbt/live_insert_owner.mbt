@@ -255,21 +255,28 @@ pub fn live_insert_post_commit_action(
   has_bound_or_edit_target : Bool,
 ) -> Int where {
   proof_ensure: res => res >= 0 && res <= 3,
-  proof_ensure: res => !(!dismissed && has_queued_commit) || res == 1,
-  proof_ensure: res => !(!dismissed && !has_queued_commit && (doc_diverged || has_unsent_attachments)) || res == 3,
-  proof_ensure: res => !(dismissed && has_unmount_snapshot && has_bound_or_edit_target) || res == 2,
-  proof_ensure: res => !(dismissed && (!has_unmount_snapshot || !has_bound_or_edit_target)) || res == 0,
+  proof_ensure: res => if !dismissed && has_queued_commit { res == 1 } else { true },
+  proof_ensure: res => if !dismissed && !has_queued_commit && doc_diverged { res == 3 } else { true },
+  proof_ensure: res => if !dismissed && !has_queued_commit && has_unsent_attachments { res == 3 } else { true },
+  proof_ensure: res => if !dismissed && !has_queued_commit && !doc_diverged && !has_unsent_attachments { res == 0 } else { true },
+  proof_ensure: res => if dismissed && has_unmount_snapshot && has_bound_or_edit_target { res == 2 } else { true },
+  proof_ensure: res => if dismissed && !has_unmount_snapshot { res == 0 } else { true },
+  proof_ensure: res => if dismissed && !has_bound_or_edit_target { res == 0 } else { true },
 } {
-  if !dismissed {
-    if has_queued_commit {
-      1
-    } else if doc_diverged || has_unsent_attachments {
-      3
+  if dismissed {
+    if !has_unmount_snapshot {
+      0
+    } else if has_bound_or_edit_target {
+      2
     } else {
       0
     }
-  } else if has_unmount_snapshot && has_bound_or_edit_target {
-    2
+  } else if has_queued_commit {
+    1
+  } else if doc_diverged {
+    3
+  } else if has_unsent_attachments {
+    3
   } else {
     0
   }
@@ -305,17 +312,31 @@ pub fn live_insert_unmount_flush_action(
   should_commit_on_unmount : Bool,
 ) -> Int where {
   proof_ensure: res => res >= 0 && res <= 2,
-  proof_ensure: res => !(dismissed || active_ime_composing || uploading || !has_dirty_content) || res == 0,
-  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && committing) || res == 2,
-  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && is_bound_or_edit) || res == 1,
-  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && pending_blur_commit && should_commit_on_unmount) || res == 1,
-  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !(pending_blur_commit && should_commit_on_unmount)) || res == 0,
+  proof_ensure: res => if dismissed { res == 0 } else { true },
+  proof_ensure: res => if active_ime_composing { res == 0 } else { true },
+  proof_ensure: res => if uploading { res == 0 } else { true },
+  proof_ensure: res => if !has_dirty_content { res == 0 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && committing { res == 2 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && is_bound_or_edit { res == 1 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && pending_blur_commit && should_commit_on_unmount { res == 1 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !pending_blur_commit { res == 0 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !should_commit_on_unmount { res == 0 } else { true },
 } {
-  if dismissed || active_ime_composing || uploading || !has_dirty_content {
+  if dismissed {
+    0
+  } else if active_ime_composing {
+    0
+  } else if uploading {
+    0
+  } else if !has_dirty_content {
     0
   } else if committing {
     2
-  } else if is_bound_or_edit || (pending_blur_commit && should_commit_on_unmount) {
+  } else if is_bound_or_edit {
+    1
+  } else if !pending_blur_commit {
+    0
+  } else if should_commit_on_unmount {
     1
   } else {
     0

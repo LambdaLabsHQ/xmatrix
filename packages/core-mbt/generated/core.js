@@ -2262,10 +2262,10 @@ function _M0FP27xmatrix4core33live__insert__scope__edit__action(scope_changed, h
   return !scope_changed ? 0 : has_pending_edit ? 1 : 2;
 }
 function _M0FP27xmatrix4core34live__insert__post__commit__action(dismissed, has_queued_commit, has_unmount_snapshot, doc_diverged, has_unsent_attachments, has_bound_or_edit_target) {
-  return !dismissed ? (has_queued_commit ? 1 : doc_diverged || has_unsent_attachments ? 3 : 0) : has_unmount_snapshot && has_bound_or_edit_target ? 2 : 0;
+  return dismissed ? (!has_unmount_snapshot ? 0 : has_bound_or_edit_target ? 2 : 0) : has_queued_commit ? 1 : doc_diverged ? 3 : has_unsent_attachments ? 3 : 0;
 }
 function _M0FP27xmatrix4core36live__insert__unmount__flush__action(dismissed, active_ime_composing, uploading, has_dirty_content, is_bound_or_edit, committing, pending_blur_commit, should_commit_on_unmount) {
-  return dismissed || (active_ime_composing || (uploading || !has_dirty_content)) ? 0 : committing ? 2 : is_bound_or_edit || pending_blur_commit && should_commit_on_unmount ? 1 : 0;
+  return dismissed ? 0 : active_ime_composing ? 0 : uploading ? 0 : !has_dirty_content ? 0 : committing ? 2 : is_bound_or_edit ? 1 : !pending_blur_commit ? 0 : should_commit_on_unmount ? 1 : 0;
 }
 function _M0FP27xmatrix4core27live__draft__valid__offsets(body_len, caret, has_sel_start, sel_start, has_sel_end, sel_end) {
   return caret < 0 || caret > body_len ? false : !has_sel_start && !has_sel_end ? true : has_sel_start && has_sel_end ? sel_start >= 0 && (sel_end >= sel_start && sel_end <= body_len) : false;
