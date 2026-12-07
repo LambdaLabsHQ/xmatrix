@@ -30,13 +30,21 @@ pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_crdt_reconnect_action(Bool, Bool, Bool) -> Int32
 
-pub fn block_session_external_edit_plan(Bool, Int64, Int64, Bool, Bool, Bool, Bool) -> Int32
+pub fn block_session_disconnect_action(Int32, Bool, Bool) -> Int32
+
+pub fn block_session_external_edit_plan(Bool, Int64, Int64, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn block_session_pg_merge_mode(Bool, Bool, Bool) -> Int32
+
 pub fn block_session_post_commit_dirty(Bool, Bool, Bool, Bool) -> Bool
 
+pub fn block_session_post_commit_reconcile_action(Bool, Bool, Bool, Bool) -> Int32
+
 pub fn block_session_should_refill_after_wait(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn block_session_write_route(Bool, Bool, Bool, Bool) -> Int32
 
 pub fn cache_entry_alive(Int64, Int64) -> Bool
 
@@ -80,13 +88,23 @@ pub fn comment_ast_run_map_range(Int64, Int64, Int64, Int64, Int64, Int64) -> Co
 
 pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> CommentBlockSlotDecision
 
+pub fn comment_composer_handoff_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentComposerHandoffDecision
+
 pub fn comment_inline_code_raw_span(Int32, Int32, Int32) -> InlineCodeRawSpan
+
+pub fn comment_mount_key_source(Bool, Bool, Bool) -> Int32
 
 pub fn comment_pick_nearest_occurrence(Int32, Int32, Int32) -> Bool
 
 pub fn comment_popover_anchor_layout(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> CommentPopoverAnchorLayout
 
+pub fn comment_reply_order_cmp(Bool, Int64, Bool, Int64, Bool, Int64, Bool, Int64, Int32) -> Int32
+
+pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
+
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
+
+pub fn comment_timeline_hosting_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentTimelineHostingDecision
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -538,6 +556,15 @@ pub(all) struct CommentBlockSlotDecision {
   reason : Int32
 }
 
+pub(all) struct CommentComposerHandoffDecision {
+  show_draft_composer : Bool
+  clear_composer_state : Bool
+  show_thread_chrome : Bool
+  show_reply_bar : Bool
+  enable_server_actions : Bool
+  enable_reply_submit : Bool
+}
+
 pub(all) struct CommentMappedSpan {
   hit : Bool
   span_start : Int64
@@ -550,11 +577,23 @@ pub(all) struct CommentPopoverAnchorLayout {
   top_px : Int32
 }
 
+pub(all) struct CommentReplyPlacement {
+  mode : Int32
+  anchor_kind : Int32
+}
+
 pub(all) struct CommentSlotPlacement {
   mode : Int32
   widget_pos : Int32
   highlight_from : Int32
   highlight_to : Int32
+}
+
+pub(all) struct CommentTimelineHostingDecision {
+  render_in_inline_slot : Bool
+  filter_from_main_timeline : Bool
+  render_orphan_fallback : Bool
+  mutations_ready : Bool
 }
 
 pub(all) struct CrossSpaceGrantDecision {

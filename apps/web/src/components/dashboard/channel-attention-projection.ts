@@ -222,8 +222,8 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
 export interface HostedCommentThreadLike {
   readonly id: string;
   readonly targetMessageId: string;
-  readonly root: { readonly id?: string };
-  readonly replies: readonly { readonly id?: string; readonly messageId?: string }[];
+  readonly root: { readonly id?: string; readonly messageId?: string; readonly clientMessageId?: string };
+  readonly replies: readonly { readonly id?: string; readonly messageId?: string; readonly clientMessageId?: string }[];
 }
 
 /**
@@ -246,9 +246,13 @@ export function filterTimelineForAttention(params: {
   const loadedMessageIds = new Set<string>();
   const blockAliases = new Map<string, string>();
   for (const thread of hostedThreads) {
-    if (!hostedMessageIds.has(thread.id)) continue;
+    const rootHosted = hostedMessageIds.has(thread.id)
+      || Boolean(thread.root.id && hostedMessageIds.has(thread.root.id))
+      || Boolean(thread.root.messageId && hostedMessageIds.has(thread.root.messageId));
+    if (!rootHosted) continue;
     blockAliases.set(thread.id, thread.targetMessageId);
     if (thread.root.id) blockAliases.set(thread.root.id, thread.targetMessageId);
+    if (thread.root.messageId) blockAliases.set(thread.root.messageId, thread.targetMessageId);
     for (const reply of thread.replies) {
       if (reply.messageId) blockAliases.set(reply.messageId, thread.targetMessageId);
       if (reply.id) blockAliases.set(reply.id, thread.targetMessageId);

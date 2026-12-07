@@ -494,7 +494,11 @@ export const ghWorkflowIsTerminal = (status: string, sameKey: boolean): boolean 
 // --- 14. Channel Block Yjs CRDT session flush & external-edit merge ---
 
 const FLUSH_ACTIONS = ["skip_keep_dirty", "skip_clear_dirty", "reject_empty", "commit"] as const;
-const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "sole_author_word_merge", "conflict_merge"] as const;
+const POST_COMMIT_RECONCILE_ACTIONS = ["noop", "adopt_persisted", "word_merge_prefer_live"] as const;
+const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "crdt_word_merge"] as const;
+const DISCONNECT_ACTIONS = ["keep_active", "persist_and_hibernate", "flush_persist_and_hibernate", "destroy_and_clear"] as const;
+const WRITE_ROUTES = ["direct_pg", "route_through_do", "tombstone_close_do"] as const;
+const PG_MERGE_MODES = ["direct_incoming", "same_actor_word_merge_or_incoming", "cross_actor_converge_prefer_incoming"] as const;
 const CRDT_RECONNECT_ACTIONS = ["sync", "reset_epoch"] as const;
 
 export const blockSessionCrdtReconnectAction = (
@@ -525,6 +529,16 @@ export const blockSessionPostCommitDirty = (
   persistedEqBody: boolean, reconciledEqPersisted: boolean, epochUnchanged: boolean, priorDirty: boolean,
 ): boolean => mbt.block_session_post_commit_dirty(persistedEqBody, reconciledEqPersisted, epochUnchanged, priorDirty);
 
+export const blockSessionPostCommitReconcileAction = (i: {
+  readonly persistedEqBody: boolean;
+  readonly epochUnchanged: boolean;
+  readonly latestEqBody: boolean;
+  readonly latestEqPersisted: boolean;
+}): (typeof POST_COMMIT_RECONCILE_ACTIONS)[number] =>
+  POST_COMMIT_RECONCILE_ACTIONS[mbt.block_session_post_commit_reconcile_action(
+    i.persistedEqBody, i.epochUnchanged, i.latestEqBody, i.latestEqPersisted,
+  )] ?? "noop";
+
 export const blockSessionExternalEditPlan = (i: {
   readonly sessionActive: boolean;
   readonly incomingVersion: number;
@@ -532,11 +546,36 @@ export const blockSessionExternalEditPlan = (i: {
   readonly dirty: boolean;
   readonly localEqCommitted: boolean;
   readonly localEqIncoming: boolean;
-  readonly isSameSoleEditor: boolean;
 }): (typeof EXTERNAL_EDIT_PLANS)[number] =>
   EXTERNAL_EDIT_PLANS[mbt.block_session_external_edit_plan(
-    i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming, i.isSameSoleEditor,
+    i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming,
   )] ?? "ignore_inactive";
+
+export const blockSessionDisconnectAction = (i: {
+  readonly remainingClients: number;
+  readonly dirty: boolean;
+  readonly tombstoned: boolean;
+}): (typeof DISCONNECT_ACTIONS)[number] =>
+  DISCONNECT_ACTIONS[mbt.block_session_disconnect_action(
+    nat(i.remainingClients), i.dirty, i.tombstoned,
+  )] ?? "persist_and_hibernate";
+
+export const blockSessionWriteRoute = (i: {
+  readonly hasLiveEditors: boolean;
+  readonly skipYjsSync: boolean;
+  readonly isTombstone: boolean;
+  readonly hasExpectedVersion?: boolean;
+}): (typeof WRITE_ROUTES)[number] =>
+  WRITE_ROUTES[mbt.block_session_write_route(
+    i.hasLiveEditors, i.skipYjsSync, i.isTombstone, i.hasExpectedVersion === true,
+  )] ?? "direct_pg";
+
+export const blockSessionPgMergeMode = (
+  baseEqCurrent: boolean,
+  incomingEqCurrent: boolean,
+  sameLastWriter: boolean,
+): (typeof PG_MERGE_MODES)[number] =>
+  PG_MERGE_MODES[mbt.block_session_pg_merge_mode(baseEqCurrent, incomingEqCurrent, sameLastWriter)] ?? "direct_incoming";
 
 // --- 15. Routing quota probe attribution, merge & skew ---
 
@@ -2658,6 +2697,103 @@ export function commentBlockSlotDecision(i: {
   };
 }
 
+export interface CommentTimelineHostingDecisionResult {
+  readonly renderInInlineSlot: boolean;
+  readonly filterFromMainTimeline: boolean;
+  readonly renderOrphanFallback: boolean;
+  readonly mutationsReady: boolean;
+}
+
+export function commentTimelineHostingDecision(i: {
+  readonly isRecalled: boolean;
+  readonly hasStableId: boolean;
+  readonly hasServerMessageId: boolean;
+  readonly isCommentRoot: boolean;
+  readonly isResolved: boolean;
+  readonly hasTargetAnchor: boolean;
+  readonly isHostedReply: boolean;
+}): CommentTimelineHostingDecisionResult {
+  const raw = mbt.comment_timeline_hosting_decision(
+    i.isRecalled,
+    i.hasStableId,
+    i.hasServerMessageId,
+    i.isCommentRoot,
+    i.isResolved,
+    i.hasTargetAnchor,
+    i.isHostedReply,
+  ) as {
+    render_in_inline_slot: boolean;
+    filter_from_main_timeline: boolean;
+    render_orphan_fallback: boolean;
+    mutations_ready: boolean;
+  };
+  return {
+    renderInInlineSlot: raw.render_in_inline_slot,
+    filterFromMainTimeline: raw.filter_from_main_timeline,
+    renderOrphanFallback: raw.render_orphan_fallback,
+    mutationsReady: raw.mutations_ready,
+  };
+}
+
+export interface CommentComposerHandoffDecisionResult {
+  readonly showDraftComposer: boolean;
+  readonly clearComposerState: boolean;
+  readonly showThreadChrome: boolean;
+  readonly showReplyBar: boolean;
+  readonly enableServerActions: boolean;
+  readonly enableReplySubmit: boolean;
+}
+
+export function commentComposerHandoffDecision(i: {
+  readonly hasActiveComposer: boolean;
+  readonly composerMatchesRow: boolean;
+  readonly hasPendingClientId: boolean;
+  readonly optimisticThreadPresent: boolean;
+  readonly canEdit: boolean;
+  readonly canReply: boolean;
+  readonly hasServerMessageId: boolean;
+}): CommentComposerHandoffDecisionResult {
+  const raw = mbt.comment_composer_handoff_decision(
+    i.hasActiveComposer,
+    i.composerMatchesRow,
+    i.hasPendingClientId,
+    i.optimisticThreadPresent,
+    i.canEdit,
+    i.canReply,
+    i.hasServerMessageId,
+  ) as {
+    show_draft_composer: boolean;
+    clear_composer_state: boolean;
+    show_thread_chrome: boolean;
+    show_reply_bar: boolean;
+    enable_server_actions: boolean;
+    enable_reply_submit: boolean;
+  };
+  return {
+    showDraftComposer: raw.show_draft_composer,
+    clearComposerState: raw.clear_composer_state,
+    showThreadChrome: raw.show_thread_chrome,
+    showReplyBar: raw.show_reply_bar,
+    enableServerActions: raw.enable_server_actions,
+    enableReplySubmit: raw.enable_reply_submit,
+  };
+}
+
+const COMMENT_MOUNT_KEY_SOURCES = ["none", "client_id", "item_id", "message_id"] as const;
+
+export function commentMountKeySource(i: {
+  readonly hasClientId: boolean;
+  readonly hasItemId: boolean;
+  readonly hasServerMessageId: boolean;
+}): (typeof COMMENT_MOUNT_KEY_SOURCES)[number] {
+  const code = mbt.comment_mount_key_source(
+    i.hasClientId,
+    i.hasItemId,
+    i.hasServerMessageId,
+  );
+  return COMMENT_MOUNT_KEY_SOURCES[code] ?? "none";
+}
+
 export interface CommentPopoverAnchorLayoutResult {
   readonly mode: "under_selection" | "right_margin" | "above_selection";
   readonly leftPx: number;
@@ -2702,5 +2838,52 @@ export function commentPopoverAnchorLayout(i: {
     mode: COMMENT_POPOVER_ANCHOR_MODES[raw.mode] ?? "under_selection",
     leftPx: raw.left_px,
     topPx: raw.top_px,
+  };
+}
+
+export function commentReplyOrderCmp(i: {
+  readonly aHasSeq: boolean;
+  readonly aSeq: number;
+  readonly aHasTime: boolean;
+  readonly aTimeMs: number;
+  readonly bHasSeq: boolean;
+  readonly bSeq: number;
+  readonly bHasTime: boolean;
+  readonly bTimeMs: number;
+  readonly idCmp: -1 | 0 | 1;
+}): -1 | 0 | 1 {
+  const safeI64 = (valid: boolean, v: number) =>
+    valid && Number.isFinite(v) ? i64(Math.trunc(v)) : i64(0);
+  const raw = mbt.comment_reply_order_cmp(
+    i.aHasSeq,
+    safeI64(i.aHasSeq, i.aSeq),
+    i.aHasTime,
+    safeI64(i.aHasTime, i.aTimeMs),
+    i.bHasSeq,
+    safeI64(i.bHasSeq, i.bSeq),
+    i.bHasTime,
+    safeI64(i.bHasTime, i.bTimeMs),
+    i.idCmp < 0 ? -1 : i.idCmp > 0 ? 1 : 0,
+  ) as number;
+  return raw < 0 ? -1 : raw > 0 ? 1 : 0;
+}
+
+export interface CommentReplyPlacementDecisionResult {
+  readonly placement: "under" | "after";
+  readonly anchorKind: "root" | "last_confirmed_reply";
+}
+
+export function commentReplyPlacementDecision(i: {
+  readonly rootHasParent: boolean;
+  readonly confirmedReplyCount: number;
+}): CommentReplyPlacementDecisionResult {
+  const count = Number.isFinite(i.confirmedReplyCount) ? Math.max(0, Math.trunc(i.confirmedReplyCount)) : 0;
+  const raw = mbt.comment_reply_placement_decision(i.rootHasParent, count) as {
+    mode: number;
+    anchor_kind: number;
+  };
+  return {
+    placement: raw.mode === 1 ? "under" : "after",
+    anchorKind: raw.anchor_kind === 1 ? "last_confirmed_reply" : "root",
   };
 }

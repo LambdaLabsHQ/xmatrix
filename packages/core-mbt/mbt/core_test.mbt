@@ -185,8 +185,22 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
 
   assert_eq(@core.block_session_flush_action(true, false, false, false, true, false, true), 1)
   assert_eq(@core.block_session_flush_action(false, true, false, false, true, true, true), 2)
-  assert_eq(@core.block_session_external_edit_plan(true, 2L, 1L, true, false, false, true), 3)
-  assert_eq(@core.block_session_external_edit_plan(true, 1L, 1L, true, false, false, false), 1)
+  assert_eq(@core.block_session_post_commit_reconcile_action(true, false, false, false), 0)
+  assert_eq(@core.block_session_post_commit_reconcile_action(false, true, false, false), 1)
+  assert_eq(@core.block_session_post_commit_reconcile_action(false, false, false, false), 2)
+  assert_eq(@core.block_session_external_edit_plan(true, 2L, 1L, true, false, false), 3)
+  assert_eq(@core.block_session_external_edit_plan(true, 1L, 1L, true, false, false), 1)
+  assert_eq(@core.block_session_disconnect_action(1, true, false), 0)
+  assert_eq(@core.block_session_disconnect_action(0, false, false), 1)
+  assert_eq(@core.block_session_disconnect_action(0, true, false), 2)
+  assert_eq(@core.block_session_disconnect_action(0, false, true), 3)
+  assert_eq(@core.block_session_write_route(true, false, false, false), 1)
+  assert_eq(@core.block_session_write_route(true, true, false, false), 0)
+  assert_eq(@core.block_session_write_route(true, false, false, true), 0)
+  assert_eq(@core.block_session_write_route(true, false, true, false), 2)
+  assert_eq(@core.block_session_pg_merge_mode(true, false, false), 0)
+  assert_eq(@core.block_session_pg_merge_mode(false, false, true), 1)
+  assert_eq(@core.block_session_pg_merge_mode(false, false, false), 2)
 
   assert_eq(@core.quota_reset_matches(10000L, 11500L), true)
   assert_eq(@core.quota_merge_used_percent(40, 100, true), 100)
@@ -1334,7 +1348,66 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(disjoint.should_emit, false)
   assert_eq(disjoint.reason, 0)
 
-  // 11. Exact anchored comment popover layout: under selection, flip above near bottom, or right margin on wide desktop.
+  // 11. Optimistic == persisted comment hosting invariance & zero-timeline-escape.
+  let pending_root = @core.comment_timeline_hosting_decision(
+    false, true, false, true, false, true, false,
+  )
+  let persisted_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, false, true, false,
+  )
+  assert_eq(pending_root.render_in_inline_slot, true)
+  assert_eq(pending_root.filter_from_main_timeline, true)
+  assert_eq(pending_root.render_orphan_fallback, false)
+  assert_eq(pending_root.render_in_inline_slot, persisted_root.render_in_inline_slot)
+  assert_eq(pending_root.filter_from_main_timeline, persisted_root.filter_from_main_timeline)
+
+  let pending_reply = @core.comment_timeline_hosting_decision(
+    false, true, false, false, false, false, true,
+  )
+  assert_eq(pending_reply.filter_from_main_timeline, true)
+  assert_eq(pending_reply.render_in_inline_slot, false)
+  assert_eq(pending_reply.render_orphan_fallback, false)
+
+  let orphan_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, false, false, false,
+  )
+  assert_eq(orphan_root.render_orphan_fallback, true)
+  assert_eq(orphan_root.filter_from_main_timeline, false)
+  assert_eq(orphan_root.render_in_inline_slot, false)
+
+  let resolved_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, true, true, false,
+  )
+  assert_eq(resolved_root.filter_from_main_timeline, true)
+  assert_eq(resolved_root.render_in_inline_slot, false)
+  assert_eq(resolved_root.render_orphan_fallback, false)
+
+  // 12. Atomic composer handoff + optimistic/persisted layout chrome parity.
+  let drafting = @core.comment_composer_handoff_decision(true, true, false, false, true, true, false)
+  assert_eq(drafting.show_draft_composer, true)
+  assert_eq(drafting.clear_composer_state, false)
+
+  let optimistic_landed = @core.comment_composer_handoff_decision(true, true, true, true, true, true, false)
+  assert_eq(optimistic_landed.show_draft_composer, false)
+  assert_eq(optimistic_landed.clear_composer_state, true)
+  assert_eq(optimistic_landed.show_thread_chrome, true)
+  assert_eq(optimistic_landed.show_reply_bar, true)
+  assert_eq(optimistic_landed.enable_server_actions, false)
+  assert_eq(optimistic_landed.enable_reply_submit, false)
+
+  let persisted_card = @core.comment_composer_handoff_decision(false, false, false, false, true, true, true)
+  assert_eq(persisted_card.show_thread_chrome, optimistic_landed.show_thread_chrome)
+  assert_eq(persisted_card.show_reply_bar, optimistic_landed.show_reply_bar)
+  assert_eq(persisted_card.enable_server_actions, true)
+  assert_eq(persisted_card.enable_reply_submit, true)
+
+  // 13. Mount key stability: clientMessageId wins identically before and after server ack.
+  assert_eq(@core.comment_mount_key_source(true, true, false), 1)
+  assert_eq(@core.comment_mount_key_source(true, true, true), 1)
+  assert_eq(@core.comment_mount_key_source(false, true, true), 2)
+  assert_eq(@core.comment_mount_key_source(false, false, true), 3)
+
+  // 14. Exact anchored comment popover layout: under selection, flip above near bottom, or right margin on wide desktop.
   let under_sel = @core.comment_popover_anchor_layout(220, 180, 202, 760, 1024, 900, 352, 180, 6, false)
   assert_eq(under_sel.mode, 1)
   assert_eq(under_sel.left_px, 220)
@@ -1352,4 +1425,32 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(wide_margin.mode, 2)
   assert_eq(wide_margin.left_px, 920)
   assert_eq(wide_margin.top_px, 176)
+
+  // 12. Comment thread reply order comparator: sequence monotonicity, confirmed-before-pending even under clock skew, deterministic tie-break.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 1000L, true, 7L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(true, 7L, true, 2000L, true, 6L, true, 1000L, -1), 1)
+  // Confirmed reply precedes pending/writing reply even when local client clock lags behind server clock.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 5000L, false, 0L, true, 1000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, true, 6L, true, 5000L, -1), 1)
+  // Two unsequenced replies (pending or annotation) order by timestamp ascending, then id tie-break.
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, false, 0L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 2000L, false, 0L, true, 2000L, -1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, false, 0L, false, 0L, false, 0L, 0), 0)
+
+  // 13. Comment reply placement decision: append after last confirmed reply whenever one exists; else under top-level root or after child root.
+  let first_on_top = @core.comment_reply_placement_decision(false, 0)
+  assert_eq(first_on_top.mode, 1)
+  assert_eq(first_on_top.anchor_kind, 0)
+
+  let first_on_child = @core.comment_reply_placement_decision(true, 0)
+  assert_eq(first_on_child.mode, 2)
+  assert_eq(first_on_child.anchor_kind, 0)
+
+  let followup_on_child = @core.comment_reply_placement_decision(true, 1)
+  assert_eq(followup_on_child.mode, 2)
+  assert_eq(followup_on_child.anchor_kind, 1)
+
+  let followup_on_top = @core.comment_reply_placement_decision(false, 2)
+  assert_eq(followup_on_top.mode, 2)
+  assert_eq(followup_on_top.anchor_kind, 1)
 }

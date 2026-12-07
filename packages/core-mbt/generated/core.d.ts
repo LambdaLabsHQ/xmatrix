@@ -112,13 +112,30 @@ export function block_session_crdt_reconnect_action(has_synced_once: MoonBit.Boo
                                                     has_server_epoch: MoonBit.Bool,
                                                     epoch_matches: MoonBit.Bool): MoonBit.Int;
 
+export function block_session_pg_merge_mode(base_eq_current: MoonBit.Bool,
+                                            incoming_eq_current: MoonBit.Bool,
+                                            same_last_writer: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_write_route(has_live_editors: MoonBit.Bool,
+                                          skip_yjs_sync: MoonBit.Bool,
+                                          is_tombstone: MoonBit.Bool,
+                                          has_expected_version: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_disconnect_action(remaining_clients: MoonBit.Int,
+                                                dirty: MoonBit.Bool,
+                                                tombstoned: MoonBit.Bool): MoonBit.Int;
+
 export function block_session_external_edit_plan(session_active: MoonBit.Bool,
                                                  incoming_version: MoonBit.Int64,
                                                  current_version: MoonBit.Int64,
                                                  dirty: MoonBit.Bool,
                                                  local_eq_committed: MoonBit.Bool,
-                                                 local_eq_incoming: MoonBit.Bool,
-                                                 is_same_sole_editor: MoonBit.Bool): MoonBit.Int;
+                                                 local_eq_incoming: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_post_commit_reconcile_action(persisted_eq_body: MoonBit.Bool,
+                                                           epoch_unchanged: MoonBit.Bool,
+                                                           latest_eq_body: MoonBit.Bool,
+                                                           latest_eq_persisted: MoonBit.Bool): MoonBit.Int;
 
 export function block_session_post_commit_dirty(persisted_eq_body: MoonBit.Bool,
                                                 reconciled_eq_persisted: MoonBit.Bool,
@@ -284,6 +301,19 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_reply_placement_decision(root_has_parent: MoonBit.Bool,
+                                                 confirmed_reply_count: MoonBit.Int): any;
+
+export function comment_reply_order_cmp(a_has_seq: MoonBit.Bool,
+                                        a_seq: MoonBit.Int64,
+                                        a_has_time: MoonBit.Bool,
+                                        a_time_ms: MoonBit.Int64,
+                                        b_has_seq: MoonBit.Bool,
+                                        b_seq: MoonBit.Int64,
+                                        b_has_time: MoonBit.Bool,
+                                        b_time_ms: MoonBit.Int64,
+                                        id_cmp: MoonBit.Int): MoonBit.Int;
+
 export function comment_popover_anchor_layout(anchor_left: MoonBit.Int,
                                               anchor_top: MoonBit.Int,
                                               anchor_bottom: MoonBit.Int,
@@ -294,6 +324,26 @@ export function comment_popover_anchor_layout(anchor_left: MoonBit.Int,
                                               card_height: MoonBit.Int,
                                               gap_px: MoonBit.Int,
                                               prefer_right_margin: MoonBit.Bool): any;
+
+export function comment_mount_key_source(has_client_id: MoonBit.Bool,
+                                         has_item_id: MoonBit.Bool,
+                                         has_server_message_id: MoonBit.Bool): MoonBit.Int;
+
+export function comment_composer_handoff_decision(has_active_composer: MoonBit.Bool,
+                                                  composer_matches_row: MoonBit.Bool,
+                                                  has_pending_client_id: MoonBit.Bool,
+                                                  optimistic_thread_present: MoonBit.Bool,
+                                                  can_edit: MoonBit.Bool,
+                                                  can_reply: MoonBit.Bool,
+                                                  has_server_message_id: MoonBit.Bool): any;
+
+export function comment_timeline_hosting_decision(is_recalled: MoonBit.Bool,
+                                                  has_stable_id: MoonBit.Bool,
+                                                  has_server_message_id: MoonBit.Bool,
+                                                  is_comment_root: MoonBit.Bool,
+                                                  is_resolved: MoonBit.Bool,
+                                                  has_target_anchor: MoonBit.Bool,
+                                                  is_hosted_reply: MoonBit.Bool): any;
 
 export function comment_block_slot_decision(anchor_raw_start: MoonBit.Int,
                                             anchor_raw_end: MoonBit.Int,

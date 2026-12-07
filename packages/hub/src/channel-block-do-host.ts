@@ -339,10 +339,85 @@ export class ChannelBlockDoHost {
       } else {
         await this.clearIdleCommit();
         if (activeSockets.length === 0) {
-          await session.destroy();
+          session.hibernate();
         }
       }
       return Response.json(outcome);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/submit-edit") {
+      const payload = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        authorLabel?: string;
+        authorId?: string;
+        command?: Record<string, unknown>;
+      }>().catch(() => null);
+      if (
+        !payload?.channelId ||
+        !payload?.blockId ||
+        !payload?.command ||
+        typeof payload.command.body !== "string"
+      ) {
+        return Response.json({ error: "Invalid channel block submit-edit payload" }, { status: 400 });
+      }
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+      if (activeSockets.length === 0) {
+        return Response.json({ handled: false, reason: "no_live_editors" });
+      }
+      this.bind(payload.channelId, payload.blockId);
+      const session = await this.ready();
+      if (!session?.loaded) {
+        return Response.json({ handled: false, reason: "session_inactive" });
+      }
+      try {
+        const command = payload.command;
+        const receipt = await session.submitExternalEdit({
+          incomingBody: String(command.body),
+          ...(typeof command.baseBody === "string" ? { baseBody: command.baseBody } : {}),
+          authorLabel: payload.authorLabel || "external",
+          ...(typeof payload.authorId === "string" && payload.authorId ? { authorId: payload.authorId } : {}),
+          commitExternal: async (convergedBody) => {
+            const { baseBody: _ignoredBase, ...restCommand } = command;
+            const committed = await channelMessageCommand(this.env, payload.channelId!, "edit-message", {
+              ...restCommand,
+              body: convergedBody,
+              skipYjsSync: true,
+            });
+            const editPostCommit = committedEditPostCommit(committed);
+            if (editPostCommit) {
+              const postCommitTask = dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit }).catch(() => {
+                /* best-effort post-commit reconciliation */
+              });
+              if (typeof this.ctx.waitUntil === "function") this.ctx.waitUntil(postCommitTask);
+              else await postCommitTask;
+            }
+            return committed;
+          },
+        });
+        if (session.hasPendingEdits) {
+          await this.scheduleIdleCommit({ reset: true });
+        } else {
+          await this.clearIdleCommit();
+        }
+        return Response.json({ handled: true, receipt });
+      } catch (error) {
+        const status = error && typeof error === "object" && "status" in error && typeof (error as { status?: unknown }).status === "number"
+          ? (error as { status: number }).status
+          : 500;
+        const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code
+          : "edit_failed";
+        const message = error instanceof Error ? error.message : "Failed to submit external block edit";
+        const retryable = Boolean(error && typeof error === "object" && "retryable" in error && (error as { retryable?: unknown }).retryable === true);
+        const detail = error && typeof error === "object" && "detail" in error
+          ? (error as { detail?: unknown }).detail
+          : undefined;
+        return Response.json({
+          handled: true,
+          error: { status, code, message, retryable, ...(detail !== undefined ? { detail } : {}) },
+        }, { status: 200 });
+      }
     }
 
     if (request.method === "POST" && url.pathname === "/internal/channel-block/close") {
@@ -439,6 +514,9 @@ export class ChannelBlockDoHost {
     this.bind(attachment.channelId, attachment.blockId);
     const session = await this.ready(attachment.principal);
     await session?.disconnect(attachment.connectionId);
+    if (this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
+      await this.clearIdleCommit();
+    }
   }
 
   async onAlarm(): Promise<void> {
@@ -455,7 +533,8 @@ export class ChannelBlockDoHost {
       });
     }
     if (activeClients === 0) {
-      await session.destroy();
+      session.hibernate();
+      await this.ctx.storage.deleteAlarm();
     }
   }
 }

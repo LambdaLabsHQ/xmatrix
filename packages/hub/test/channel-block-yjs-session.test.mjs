@@ -283,14 +283,17 @@ test("two humans concurrently edit the same block via Yjs CRDT with zero charact
   assert.equal(bob.awareness.getStates().has(alice.doc.clientID), false);
   assert.equal(h.session.loaded, true);
 
-  // Bob disconnects clean -> Y.Doc + storage reclaimed completely.
+  // Bob disconnects clean -> in-memory Y.Doc hibernates while persisted CRDT snapshot stays intact for future reconnects.
   await h.session.disconnect(bob.id);
   h.peers.delete(bob.id);
   alice.destroy();
   bob.destroy();
   assert.equal(h.session.loaded, false);
-  assert.equal(h.clearCount, 1);
-  assert.equal(h.persisted, null);
+  assert.equal(h.clearCount, 0, "ordinary disconnect hibernates CRDT snapshot instead of clearing ancestry");
+  assert.ok(h.persisted, "persisted CRDT snapshot stays available for reconnects");
+  assert.equal(h.persisted.committedBody, expected);
+  assert.equal(h.persisted.entityVersion, 3);
+  assert.equal(h.persisted.dirty, false);
 });
 
 test("external Agent PATCH merges live into active Y.Doc without overwriting uncommitted human edits", async () => {
@@ -342,7 +345,7 @@ test("external Agent PATCH merges live into active Y.Doc without overwriting unc
   );
   assert.equal(h.session.hasPendingEdits, true);
 
-  // When Alice disconnects as the last editor, the merged dirty state auto-flushes to DB and reclaims memory!
+  // When Alice disconnects as the last editor, the merged dirty state auto-flushes to DB, persists CRDT snapshot, and hibernates!
   await h.session.disconnect(alice.id);
   h.peers.delete(alice.id);
   assert.equal(h.commits.length, 1);
@@ -352,7 +355,9 @@ test("external Agent PATCH merges live into active Y.Doc without overwriting unc
   );
   assert.equal(h.commits[0].notifyAgents, true);
   assert.equal(h.session.loaded, false);
-  assert.equal(h.clearCount, 1);
+  assert.equal(h.clearCount, 0, "ordinary disconnect preserves persisted CRDT ancestry across hibernation");
+  assert.equal(h.persisted?.committedBody, "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.");
+  assert.equal(h.persisted?.dirty, false);
 
   // Subsequent external edit short-circuits with session_inactive and zero DB load.
   const inactive = await h.session.applyExternalEdit({
@@ -1146,11 +1151,11 @@ test("ChannelBlockDoHost sync updates or clears dormant persisted snapshot with 
   const json = await response.json();
   assert.equal(json.applied, true);
   assert.equal(json.body, "新消息");
-  assert.equal(
-    fixture.storageMap.has("channelBlockState"),
-    false,
-    "clean dormant DO with zero active sockets must reclaim stale persisted state after external sync",
-  );
+  const persisted = fixture.storageMap.get("channelBlockState");
+  assert.ok(persisted, "dormant DO preserves compacted CRDT snapshot across hibernation");
+  assert.equal(persisted.committedBody, "新消息", "dormant CRDT snapshot advances to latest external body so stale text cannot revive");
+  assert.equal(persisted.entityVersion, 2);
+  assert.equal(persisted.dirty, false);
   seedDoc.destroy();
 });
 
@@ -1248,4 +1253,81 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
     h3.peers.delete(docsPeer.id);
     docsPeer.destroy();
   }
+});
+
+test("ChannelBlockSession.submitExternalEdit single-writer path serializes behind flush, merges cleanly with zero conflict markers, and handles idle/active editors", async () => {
+  const h = createHarness({ initialBody: "Paragraph A original\n\nParagraph B", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // 1) Parked cursor (clean session): external Agent edit lands cleanly in Y.Doc.
+    const parkedReceipt = await h.session.submitExternalEdit({
+      incomingBody: "Paragraph A original\n\nParagraph B refined by Agent",
+      baseBody: "Paragraph A original\n\nParagraph B",
+      authorLabel: "claude:1",
+      commitExternal: async (convergedBody) => ({
+        entityVersion: 2,
+        body: convergedBody,
+        editedAt: "2026-12-07T08:30:00.000Z",
+      }),
+    });
+    assert.equal(parkedReceipt.body, "Paragraph A original\n\nParagraph B refined by Agent");
+    assert.equal(h.session.currentMarkdown(), "Paragraph A original\n\nParagraph B refined by Agent");
+    assert.equal(readClientMarkdown(daniel.doc), "Paragraph A original\n\nParagraph B refined by Agent");
+
+    // 2) Active dirty human typing in Paragraph A + overlapping Agent edit in Paragraph A & B:
+    //    Non-overlapping Paragraph B change lands, human's live typing in Paragraph A stays intact,
+    //    and ZERO conflict markers are ever injected!
+    const typing = daniel.mutate((doc, frag) => {
+      updateYFragment(
+        doc,
+        frag,
+        markdownToPageDoc("Paragraph A edited by Daniel\n\nParagraph B refined by Agent"),
+        { mapping: new Map(), isOMark: new Map() },
+      );
+    });
+    await h.session.receive(daniel.id, typing);
+    assert.equal(h.session.hasPendingEdits, true);
+
+    const activeReceipt = await h.session.submitExternalEdit({
+      incomingBody: "Paragraph A rewritten by Agent\n\nParagraph B finalized by Agent",
+      baseBody: "Paragraph A original\n\nParagraph B refined by Agent",
+      authorLabel: "claude:1",
+      commitExternal: async (convergedBody) => ({
+        entityVersion: 3,
+        body: convergedBody,
+        editedAt: "2026-12-07T08:31:00.000Z",
+      }),
+    });
+    assert.equal(activeReceipt.body, "Paragraph A edited by Daniel\n\nParagraph B finalized by Agent");
+    assert.equal(activeReceipt.body.includes("Concurrent edit"), false);
+    assert.equal(h.session.currentMarkdown(), "Paragraph A edited by Daniel\n\nParagraph B finalized by Agent");
+    assert.equal(readClientMarkdown(daniel.doc), "Paragraph A edited by Daniel\n\nParagraph B finalized by Agent");
+    assert.equal(daniel.notices.at(-1)?.type, "external_sync");
+    assert.equal(daniel.notices.at(-1)?.hadConflict, false);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+
+  // 3) ChannelBlockDoHost /internal/channel-block/submit-edit fast-paths with { handled: false } when no live sockets exist.
+  const dormantFixture = createDoHostFixture({
+    channelId: "chan-fastpath",
+    blockId: "blk-fastpath",
+    connected: false,
+  });
+  const fastRes = await dormantFixture.host.onRequest(new Request("https://do.internal/internal/channel-block/submit-edit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      channelId: "chan-fastpath",
+      blockId: "blk-fastpath",
+      authorLabel: "claude:1",
+      command: { body: "Updated externally" },
+    }),
+  }));
+  assert.equal(fastRes.status, 200);
+  const fastJson = await fastRes.json();
+  assert.deepEqual(fastJson, { handled: false, reason: "no_live_editors" });
 });
