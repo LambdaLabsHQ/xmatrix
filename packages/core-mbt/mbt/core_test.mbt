@@ -1333,4 +1333,63 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   let disjoint = @core.comment_block_slot_decision(50, 60, false, true, 90, 140)
   assert_eq(disjoint.should_emit, false)
   assert_eq(disjoint.reason, 0)
+
+  // 11. Optimistic == persisted comment hosting invariance & zero-timeline-escape.
+  let pending_root = @core.comment_timeline_hosting_decision(
+    false, true, false, true, false, true, false,
+  )
+  let persisted_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, false, true, false,
+  )
+  assert_eq(pending_root.render_in_inline_slot, true)
+  assert_eq(pending_root.filter_from_main_timeline, true)
+  assert_eq(pending_root.render_orphan_fallback, false)
+  assert_eq(pending_root.render_in_inline_slot, persisted_root.render_in_inline_slot)
+  assert_eq(pending_root.filter_from_main_timeline, persisted_root.filter_from_main_timeline)
+
+  let pending_reply = @core.comment_timeline_hosting_decision(
+    false, true, false, false, false, false, true,
+  )
+  assert_eq(pending_reply.filter_from_main_timeline, true)
+  assert_eq(pending_reply.render_in_inline_slot, false)
+  assert_eq(pending_reply.render_orphan_fallback, false)
+
+  let orphan_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, false, false, false,
+  )
+  assert_eq(orphan_root.render_orphan_fallback, true)
+  assert_eq(orphan_root.filter_from_main_timeline, false)
+  assert_eq(orphan_root.render_in_inline_slot, false)
+
+  let resolved_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, true, true, false,
+  )
+  assert_eq(resolved_root.filter_from_main_timeline, true)
+  assert_eq(resolved_root.render_in_inline_slot, false)
+  assert_eq(resolved_root.render_orphan_fallback, false)
+
+  // 12. Atomic composer handoff + optimistic/persisted layout chrome parity.
+  let drafting = @core.comment_composer_handoff_decision(true, true, false, false, true, true, false)
+  assert_eq(drafting.show_draft_composer, true)
+  assert_eq(drafting.clear_composer_state, false)
+
+  let optimistic_landed = @core.comment_composer_handoff_decision(true, true, true, true, true, true, false)
+  assert_eq(optimistic_landed.show_draft_composer, false)
+  assert_eq(optimistic_landed.clear_composer_state, true)
+  assert_eq(optimistic_landed.show_thread_chrome, true)
+  assert_eq(optimistic_landed.show_reply_bar, true)
+  assert_eq(optimistic_landed.enable_server_actions, false)
+  assert_eq(optimistic_landed.enable_reply_submit, false)
+
+  let persisted_card = @core.comment_composer_handoff_decision(false, false, false, false, true, true, true)
+  assert_eq(persisted_card.show_thread_chrome, optimistic_landed.show_thread_chrome)
+  assert_eq(persisted_card.show_reply_bar, optimistic_landed.show_reply_bar)
+  assert_eq(persisted_card.enable_server_actions, true)
+  assert_eq(persisted_card.enable_reply_submit, true)
+
+  // 13. Mount key stability: clientMessageId wins identically before and after server ack.
+  assert_eq(@core.comment_mount_key_source(true, true, false), 1)
+  assert_eq(@core.comment_mount_key_source(true, true, true), 1)
+  assert_eq(@core.comment_mount_key_source(false, true, true), 2)
+  assert_eq(@core.comment_mount_key_source(false, false, true), 3)
 }

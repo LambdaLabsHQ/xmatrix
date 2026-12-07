@@ -2657,3 +2657,100 @@ export function commentBlockSlotDecision(i: {
     reason: COMMENT_BLOCK_SLOT_REASONS[raw.reason] ?? "none",
   };
 }
+
+export interface CommentTimelineHostingDecisionResult {
+  readonly renderInInlineSlot: boolean;
+  readonly filterFromMainTimeline: boolean;
+  readonly renderOrphanFallback: boolean;
+  readonly mutationsReady: boolean;
+}
+
+export function commentTimelineHostingDecision(i: {
+  readonly isRecalled: boolean;
+  readonly hasStableId: boolean;
+  readonly hasServerMessageId: boolean;
+  readonly isCommentRoot: boolean;
+  readonly isResolved: boolean;
+  readonly hasTargetAnchor: boolean;
+  readonly isHostedReply: boolean;
+}): CommentTimelineHostingDecisionResult {
+  const raw = mbt.comment_timeline_hosting_decision(
+    i.isRecalled,
+    i.hasStableId,
+    i.hasServerMessageId,
+    i.isCommentRoot,
+    i.isResolved,
+    i.hasTargetAnchor,
+    i.isHostedReply,
+  ) as {
+    render_in_inline_slot: boolean;
+    filter_from_main_timeline: boolean;
+    render_orphan_fallback: boolean;
+    mutations_ready: boolean;
+  };
+  return {
+    renderInInlineSlot: raw.render_in_inline_slot,
+    filterFromMainTimeline: raw.filter_from_main_timeline,
+    renderOrphanFallback: raw.render_orphan_fallback,
+    mutationsReady: raw.mutations_ready,
+  };
+}
+
+export interface CommentComposerHandoffDecisionResult {
+  readonly showDraftComposer: boolean;
+  readonly clearComposerState: boolean;
+  readonly showThreadChrome: boolean;
+  readonly showReplyBar: boolean;
+  readonly enableServerActions: boolean;
+  readonly enableReplySubmit: boolean;
+}
+
+export function commentComposerHandoffDecision(i: {
+  readonly hasActiveComposer: boolean;
+  readonly composerMatchesRow: boolean;
+  readonly hasPendingClientId: boolean;
+  readonly optimisticThreadPresent: boolean;
+  readonly canEdit: boolean;
+  readonly canReply: boolean;
+  readonly hasServerMessageId: boolean;
+}): CommentComposerHandoffDecisionResult {
+  const raw = mbt.comment_composer_handoff_decision(
+    i.hasActiveComposer,
+    i.composerMatchesRow,
+    i.hasPendingClientId,
+    i.optimisticThreadPresent,
+    i.canEdit,
+    i.canReply,
+    i.hasServerMessageId,
+  ) as {
+    show_draft_composer: boolean;
+    clear_composer_state: boolean;
+    show_thread_chrome: boolean;
+    show_reply_bar: boolean;
+    enable_server_actions: boolean;
+    enable_reply_submit: boolean;
+  };
+  return {
+    showDraftComposer: raw.show_draft_composer,
+    clearComposerState: raw.clear_composer_state,
+    showThreadChrome: raw.show_thread_chrome,
+    showReplyBar: raw.show_reply_bar,
+    enableServerActions: raw.enable_server_actions,
+    enableReplySubmit: raw.enable_reply_submit,
+  };
+}
+
+const COMMENT_MOUNT_KEY_SOURCES = ["none", "client_id", "item_id", "message_id"] as const;
+
+export function commentMountKeySource(i: {
+  readonly hasClientId: boolean;
+  readonly hasItemId: boolean;
+  readonly hasServerMessageId: boolean;
+}): (typeof COMMENT_MOUNT_KEY_SOURCES)[number] {
+  const code = mbt.comment_mount_key_source(
+    i.hasClientId,
+    i.hasItemId,
+    i.hasServerMessageId,
+  );
+  return COMMENT_MOUNT_KEY_SOURCES[code] ?? "none";
+}
