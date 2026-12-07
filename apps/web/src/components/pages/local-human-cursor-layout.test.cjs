@@ -4,6 +4,7 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   computeLocalHumanCursorLayout,
+  localHumanEditorSurfaceFocus,
   shouldShowLocalHumanCursor,
   shouldUseCustomLocalCaret,
 } = require("./local-human-cursor-layout.ts");
@@ -114,6 +115,54 @@ test("shouldShowLocalHumanCursor and shouldUseCustomLocalCaret preserve native c
   );
   assert.equal(
     shouldUseCustomLocalCaret({ focused: true, editable: true, composing: false, finePointer: false }),
+    false,
+  );
+});
+
+test("inline comment chrome inside ProseMirror is not editor surface focus so the native caret stays visible", () => {
+  assert.equal(
+    localHumanEditorSurfaceFocus({
+      activeIsEditor: false,
+      activeInsideEditor: true,
+      activeIsNestedChrome: true,
+    }),
+    false,
+  );
+  assert.equal(
+    localHumanEditorSurfaceFocus({
+      activeIsEditor: true,
+      activeInsideEditor: true,
+      activeIsNestedChrome: false,
+    }),
+    true,
+  );
+  assert.equal(
+    localHumanEditorSurfaceFocus({
+      activeIsEditor: false,
+      activeInsideEditor: true,
+      activeIsNestedChrome: false,
+    }),
+    true,
+  );
+  assert.equal(
+    localHumanEditorSurfaceFocus({
+      activeIsEditor: false,
+      activeInsideEditor: false,
+      activeIsNestedChrome: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldUseCustomLocalCaret({
+      focused: localHumanEditorSurfaceFocus({
+        activeIsEditor: false,
+        activeInsideEditor: true,
+        activeIsNestedChrome: true,
+      }),
+      editable: true,
+      composing: false,
+      finePointer: true,
+    }),
     false,
   );
 });

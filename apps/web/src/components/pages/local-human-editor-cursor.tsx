@@ -10,6 +10,7 @@ import { Face } from "../dashboard/face";
 import {
   computeLocalHumanCursorLayout,
   LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX,
+  isLocalHumanEditorSurfaceFocus,
   shouldShowLocalHumanCursor,
   shouldUseCustomLocalCaret,
   type LocalHumanCursorPillPlacement,
@@ -199,7 +200,9 @@ export function LocalHumanEditorCursor({
     const place = () => {
       if (view.isDestroyed) return;
       const cfg = configRef.current;
-      const focused = document.activeElement === editorDom || editorDom.contains(document.activeElement);
+      // Inline comment widgets live inside `editorDom`; their textareas must keep the
+      // native caret, so only ProseMirror surface focus drives the custom bar.
+      const focused = isLocalHumanEditorSurfaceFocus(editorDom, document.activeElement);
       const canShow = shouldShowLocalHumanCursor({ focused, editable: cfg.editable && view.editable });
       const finePointer = isFinePointerDevice();
       const useCustomBar = shouldUseCustomLocalCaret({
