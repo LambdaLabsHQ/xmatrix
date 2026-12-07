@@ -1,7 +1,9 @@
 import {
+  blockSessionDisconnectAction,
   blockSessionExternalEditPlan,
   blockSessionFlushAction,
   blockSessionPostCommitDirty,
+  blockSessionPostCommitReconcileAction,
   blockSessionShouldRefillAfterWait,
 } from "@xmatrix/core-mbt";
 import {
@@ -12,8 +14,7 @@ import {
   CHANNEL_BLOCK_YJS_MSG_SYNC,
   hasIncompleteAgentDeclaration,
   landedCommandProjection,
-  mergePagePreservingConflicts,
-  mergePageWords,
+  mergePageConverging,
   parseChannelBlockYjsFlushPayload,
   type ChannelBlockYjsFlushReason,
   type ChannelBlockYjsNotice,
@@ -220,6 +221,9 @@ export class ChannelBlockSession {
         const doc = new Y.Doc();
         const fragment = doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
         const awareness = new awarenessProtocol.Awareness(doc);
+        // Awareness expires stale states on a 3s interval, which keeps Durable Objects
+        // from hibernating and holds test event loops open.
+        clearInterval(awareness._checkInterval);
         // Server itself never publishes a synthetic awareness state.
         awareness.setLocalState(null);
 
@@ -548,13 +552,21 @@ export class ChannelBlockSession {
         // Merge whenever the live Y.Doc diverges from the flushed projection (either
         // because keystrokes arrived mid-flush OR because `holdCommands` intentionally
         // held unlanded command edits out of `body`), so `persistedBody` never wipes
-        // live text in the browser.
-        if (latestLocal !== body && latestLocal !== persistedBody) {
-          const merged = mergePagePreservingConflicts(
+        // live text in the browser — and NEVER injects conflict-marker blockquotes.
+        const reconcileAction = blockSessionPostCommitReconcileAction({
+          persistedEqBody,
+          epochUnchanged: this.editEpoch === epochBefore && latestLocal === body,
+          latestEqBody: latestLocal === body,
+          latestEqPersisted: latestLocal === persistedBody,
+        });
+        if (reconcileAction === "noop") {
+          reconciled = latestLocal;
+        } else if (reconcileAction === "word_merge_prefer_live") {
+          const merged = mergePageConverging(
             `${body}\n`,
-            `${persistedBody}\n`,
             `${latestLocal}\n`,
-            editor.label || "collaborator",
+            `${persistedBody}\n`,
+            "ours",
           );
           reconciled = normalizeBlockBody(merged.text);
         }
@@ -604,7 +616,7 @@ export class ChannelBlockSession {
 
   /**
    * Merges an authoritative external edit (e.g. Agent `PATCH /messages/:id`) into
-   * the live `Y.Doc` without overwriting uncommitted human keystrokes.
+   * the live or persisted `Y.Doc` via conflict-marker-free CRDT convergence.
    */
   async applyExternalEdit(input: ChannelBlockExternalEditInput): Promise<ChannelBlockExternalEditOutcome> {
     while (this.flushing) {
@@ -616,12 +628,6 @@ export class ChannelBlockSession {
     const localBody = sessionActive
       ? reconcileUnresolvedAttachmentRefs(this.committedBody, rawLocalBody, incomingBody)
       : "";
-    const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
-    const isSameSoleEditor = Boolean(
-      input.authorId &&
-      this.lastEditor?.id === input.authorId &&
-      editingClients.every((client) => client.principal.id === input.authorId),
-    );
     const plan = blockSessionExternalEditPlan({
       sessionActive,
       incomingVersion: input.entityVersion,
@@ -629,22 +635,19 @@ export class ChannelBlockSession {
       dirty: this.dirty,
       localEqCommitted: localBody === this.committedBody,
       localEqIncoming: localBody === incomingBody,
-      isSameSoleEditor,
     });
     if (plan === "ignore_inactive") return { applied: false, reason: "session_inactive" };
     if (plan === "ignore_stale") return { applied: false, reason: "stale_version" };
 
     let nextBody = incomingBody;
-    let hadConflict = false;
-    if (plan === "sole_author_word_merge") {
-      const wordMerge = mergePageWords(`${this.committedBody}\n`, `${localBody}\n`, `${incomingBody}\n`);
-      nextBody = wordMerge.ok ? normalizeBlockBody(wordMerge.text) : localBody;
-    } else if (plan === "conflict_merge") {
-      const merged = mergePagePreservingConflicts(
-        `${this.committedBody}\n`, `${localBody}\n`, `${incomingBody}\n`, input.authorLabel || "external",
+    if (plan === "crdt_word_merge") {
+      const merged = mergePageConverging(
+        `${this.committedBody}\n`,
+        `${localBody}\n`,
+        `${incomingBody}\n`,
+        "ours",
       );
       nextBody = normalizeBlockBody(merged.text);
-      hadConflict = merged.conflicts > 0;
     }
 
     if (nextBody !== rawLocalBody) {
@@ -655,38 +658,172 @@ export class ChannelBlockSession {
     this.entityVersion = input.entityVersion;
     this.unnotifiedCommit = false;
     this.dirty = nextBody !== incomingBody;
-    if (this.clients.size > 0) {
-      await this.persistSnapshot();
-    }
+    await this.persistSnapshot();
     this.ports.broadcast(
       encodeChannelBlockNotice({
         type: "external_sync",
         blockId: this.ports.blockId,
         entityVersion: input.entityVersion,
         authorLabel: input.authorLabel || "external",
-        hadConflict,
+        hadConflict: false,
       }),
     );
     return {
       applied: true,
-      hadConflict,
+      hadConflict: false,
       body: nextBody,
     };
   }
 
-  /** Closes all active editors and reclaims memory when the block is recalled or deleted. */
+  /**
+   * Single-writer entry point for external edits (`PATCH /messages/:id` from
+   * Agents, CLI, or Web attachment/reference commits) while live editors are
+   * connected. Serializes behind any in-flight flush, converges cleanly without
+   * conflict markers, commits once via `commitExternal`, and propagates the
+   * minimal structural diff to every connected Yjs peer.
+   */
+  async submitExternalEdit<T extends {
+    readonly entityVersion?: unknown;
+    readonly body?: unknown;
+    readonly editedAt?: unknown;
+    readonly editedBy?: unknown;
+  }>(input: {
+    readonly incomingBody: string;
+    readonly baseBody?: string;
+    readonly authorLabel: string;
+    readonly authorId?: string;
+    readonly commitExternal: (convergedBody: string) => Promise<T>;
+  }): Promise<T> {
+    while (this.flushing) {
+      await this.flushing.catch(() => null);
+    }
+    const task = (async (): Promise<T> => {
+      if (!this.doc || !this.fragment) {
+        return await input.commitExternal(input.incomingBody);
+      }
+      const normalizedIncoming = normalizeBlockBody(input.incomingBody);
+      const rawLocalBody = readShardFragment(this.fragment);
+      const reconciledLocal = reconcileUnresolvedAttachmentRefs(
+        this.committedBody,
+        rawLocalBody,
+        normalizedIncoming,
+      );
+      let safeLocalForCommit = reconciledLocal;
+      if (hasNewUnresolvedAttachmentRef(this.committedBody, reconciledLocal)) {
+        safeLocalForCommit = this.committedBody;
+      } else {
+        const landed = landedCommandProjection(this.committedBody, reconciledLocal);
+        if (landed === null) {
+          safeLocalForCommit = this.committedBody;
+        } else if (landed !== reconciledLocal) {
+          safeLocalForCommit = normalizeBlockBody(landed);
+        }
+      }
+      const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
+      const isSameSoleEditor = Boolean(
+        input.authorId &&
+        this.lastEditor?.id === input.authorId &&
+        editingClients.every((client) => client.principal.id === input.authorId),
+      );
+      const mergeBase = typeof input.baseBody === "string"
+        ? normalizeBlockBody(input.baseBody)
+        : this.committedBody;
+      const prefer: "ours" | "theirs" =
+        !this.dirty || safeLocalForCommit === this.committedBody || isSameSoleEditor
+          ? "theirs"
+          : "ours";
+      const convergedBody =
+        safeLocalForCommit === this.committedBody && mergeBase === this.committedBody
+          ? normalizedIncoming
+          : normalizeBlockBody(
+              mergePageConverging(
+                `${mergeBase}\n`,
+                `${safeLocalForCommit}\n`,
+                `${normalizedIncoming}\n`,
+                prefer,
+              ).text,
+            );
+      const epochBefore = this.editEpoch;
+      const receipt = await input.commitExternal(convergedBody);
+      if (!this.doc || !this.fragment) return receipt;
+      const persistedBody = typeof receipt.body === "string"
+        ? normalizeBlockBody(receipt.body)
+        : convergedBody;
+      const rawLatestLocal = readShardFragment(this.fragment);
+      const latestLocal = reconcileUnresolvedAttachmentRefs(
+        this.committedBody,
+        rawLatestLocal,
+        persistedBody,
+      );
+      const reconcileAction = blockSessionPostCommitReconcileAction({
+        persistedEqBody: persistedBody === safeLocalForCommit,
+        epochUnchanged: this.editEpoch === epochBefore && latestLocal === safeLocalForCommit,
+        latestEqBody: latestLocal === safeLocalForCommit,
+        latestEqPersisted: latestLocal === persistedBody,
+      });
+      let reconciled = persistedBody;
+      if (reconcileAction === "noop") {
+        reconciled = latestLocal;
+      } else if (reconcileAction === "word_merge_prefer_live") {
+        reconciled = normalizeBlockBody(
+          mergePageConverging(
+            `${safeLocalForCommit}\n`,
+            `${latestLocal}\n`,
+            `${persistedBody}\n`,
+            "ours",
+          ).text,
+        );
+      }
+      if (reconciled !== rawLatestLocal) {
+        writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
+      }
+      const nextVersion = typeof receipt.entityVersion === "number" && receipt.entityVersion > this.entityVersion
+        ? receipt.entityVersion
+        : this.entityVersion;
+      this.committedBody = persistedBody;
+      this.lastNotifiedBody = persistedBody;
+      this.entityVersion = nextVersion;
+      this.unnotifiedCommit = false;
+      this.dirty = reconciled !== persistedBody;
+      await this.persistSnapshot();
+      this.ports.broadcast(
+        encodeChannelBlockNotice({
+          type: "external_sync",
+          blockId: this.ports.blockId,
+          entityVersion: nextVersion,
+          authorLabel: input.authorLabel || "external",
+          hadConflict: false,
+        }),
+      );
+      return receipt;
+    })();
+    const tracked = task.then(() => null, () => null);
+    this.flushing = tracked;
+    try {
+      return await task;
+    } finally {
+      if (this.flushing === tracked) this.flushing = null;
+    }
+  }
+
+  /** Closes all active editors and reclaims memory + persisted CRDT storage when recalled or deleted. */
   async applyExternalTombstone(reason: "recalled" | "deleted"): Promise<void> {
-    if (!this.doc && this.clients.size === 0) return;
+    if (!this.doc && this.clients.size === 0) {
+      await this.ports.clearPersisted?.();
+      return;
+    }
     this.ports.broadcast(encodeChannelBlockNotice({ type: "closed", reason }));
     for (const connectionId of Array.from(this.clients.keys())) {
       this.ports.close(connectionId, 1000, `Block ${reason}`);
     }
-    await this.destroy();
+    await this.settleSessionLifecycle({ tombstoned: true });
   }
 
   /**
    * Disconnects one collaborator, removes their awareness cursor, and — when the
-   * last collaborator leaves — flushes any dirty edits and reclaims all memory.
+   * last collaborator leaves — flushes any dirty edits, persists the compacted
+   * `Y.Doc` snapshot (preserving CRDT ancestry & `crdtEpoch`), and hibernates
+   * in-memory objects without clearing durable CRDT storage.
    */
   async disconnect(connectionId: string): Promise<void> {
     const leaving = this.clients.get(connectionId);
@@ -707,20 +844,36 @@ export class ChannelBlockSession {
       }
     }
 
-    if (this.clients.size === 0) {
-      if (this.dirty) {
-        await this.flush({
-          principal: leaving?.principal ?? this.lastEditor,
-          notifyAgents: !this.hasIncompleteDeclaration(),
-          reason: "blur",
-        });
-      }
+    await this.settleSessionLifecycle({ tombstoned: false, leavingPrincipal: leaving?.principal });
+  }
+
+  private async settleSessionLifecycle(input: {
+    readonly tombstoned: boolean;
+    readonly leavingPrincipal?: ChannelBlockSessionPrincipal;
+  }): Promise<void> {
+    const action = blockSessionDisconnectAction({
+      remainingClients: this.clients.size,
+      dirty: this.dirty,
+      tombstoned: input.tombstoned,
+    });
+    if (action === "destroy_and_clear") {
       await this.destroy();
+    } else if (action === "flush_persist_and_hibernate") {
+      await this.flush({
+        principal: input.leavingPrincipal ?? this.lastEditor,
+        notifyAgents: !this.hasIncompleteDeclaration(),
+        reason: "blur",
+      });
+      await this.persistSnapshot();
+      this.hibernate();
+    } else if (action === "persist_and_hibernate") {
+      await this.persistSnapshot();
+      this.hibernate();
     }
   }
 
-  /** Destroys `Y.Doc` + `Awareness` and clears DO storage completely. */
-  async destroy(): Promise<void> {
+  /** Releases in-memory `Y.Doc` + `Awareness` while preserving persisted DO CRDT state for future reconnects. */
+  hibernate(): void {
     if (this.doc && this.onUpdateHandler) {
       this.doc.off("update", this.onUpdateHandler);
     }
@@ -741,6 +894,11 @@ export class ChannelBlockSession {
     this.editEpoch = 0;
     this.lastEditor = undefined;
     this.loading = null;
+  }
+
+  /** Destroys `Y.Doc` + `Awareness` and clears DO storage completely (tombstones / teardown only). */
+  async destroy(): Promise<void> {
+    this.hibernate();
     await this.ports.clearPersisted?.();
   }
 

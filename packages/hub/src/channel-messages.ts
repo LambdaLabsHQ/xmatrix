@@ -39,7 +39,12 @@ import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
-import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channel-block-session-sync";
+import { blockSessionWriteRoute } from "@xmatrix/core-mbt";
+import {
+  closeLiveChannelBlockSession,
+  submitLiveChannelBlockExternalEdit,
+  syncLiveChannelBlockEdit,
+} from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { channelCatalogAttention } from "./spaces";
@@ -583,6 +588,52 @@ export async function channelMessageCommand(
   family: ChannelMessageCommand,
   input: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
+  const isTombstoneCommand = family === "delete-message" || family === "recall-message";
+  if (
+    family === "edit-message" &&
+    typeof input.messageId === "string" &&
+    typeof input.body === "string" &&
+    blockSessionWriteRoute({
+      hasLiveEditors: Boolean(env.RELAY_PAGE_SESSION),
+      skipYjsSync: input.skipYjsSync === true,
+      isTombstone: isTombstoneCommand,
+      hasExpectedVersion: input.expectedEntityVersion !== undefined,
+    }) === "route_through_do"
+  ) {
+    const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" && !Array.isArray(input.actorSnapshot)
+      ? input.actorSnapshot as Record<string, unknown>
+      : undefined;
+    const principal = input.principal && typeof input.principal === "object" && !Array.isArray(input.principal)
+      ? input.principal as { kind?: unknown; id?: unknown }
+      : undefined;
+    const authorLabel =
+      (typeof actorSnapshot?.label === "string" && actorSnapshot.label.trim()) ||
+      (typeof actorSnapshot?.agentName === "string" && actorSnapshot.agentName.trim()) ||
+      "external";
+    const authorId =
+      principal?.kind === "user" && typeof principal.id === "string" && principal.id
+        ? principal.id
+        : undefined;
+    const routed = await submitLiveChannelBlockExternalEdit(env, {
+      channelId,
+      blockId: input.messageId,
+      authorLabel,
+      ...(authorId ? { authorId } : {}),
+      command: input,
+    });
+    if (routed.handled) {
+      if ("error" in routed) {
+        throw new MessageAuthorityError(
+          routed.error.code,
+          routed.error.status,
+          routed.error.message,
+          routed.error.retryable === true,
+          typeof routed.error.detail === "string" ? routed.error.detail : undefined,
+        );
+      }
+      return routed.receipt;
+    }
+  }
   return withPostgresMessageRequestScope(env, async (scope) => {
     const command = family === "message-attachment" && input.action !== "remove"
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }

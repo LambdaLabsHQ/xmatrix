@@ -585,16 +585,15 @@ test("an Agent's edit that rewrites another's line just after it ends as the hea
   assert.equal(h.session.markdown(), head(h));
 });
 
-test("two Agents changing the same words of one revision both keep their text as a multi-value conflict", async () => {
+test("two Agents changing the same words of one revision converge cleanly without conflict markers", async () => {
   const h = harness();
   const ann = await annConnected(h);
   await h.session.submitEdit(as(1, "claude:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] });
   const merged = await h.session.submitEdit(as(2, "codex:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Blocked"),
     conversationIds: [] });
   assert.equal(merged.mergedConflicts, 1);
-  assert.match(head(h), /Shipped/u);
-  assert.match(head(h), /Concurrent edit by codex:1/u);
   assert.match(head(h), /Blocked/u);
+  assert.doesNotMatch(head(h), /Concurrent edit/u);
   assert.equal(ann.text.toString(), head(h));
 });
 
@@ -695,7 +694,7 @@ test("an Agent edit answers which sections it removed, that its schedule lines r
   assert.doesNotMatch(ann.text.toString(), /## Notes/u);
 });
 
-test("an Agent edit that overlaps a newer change merges both versions without refusing the write", async () => {
+test("an Agent edit that overlaps a newer change converges cleanly without refusing or injecting conflict markers", async () => {
   const h = harness();
   const ann = await annConnected(h);
   ann.text.delete(HEAD.indexOf("In progress"), "In progress".length);
@@ -703,8 +702,8 @@ test("an Agent edit that overlaps a newer change merges both versions without re
   await h.session.commit();
   const merged = await h.session.submitEdit(agent, { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] });
   assert.equal(merged.mergedConflicts, 1);
-  assert.match(h.session.markdown(), /Blocked/u);
   assert.match(h.session.markdown(), /Shipped/u);
+  assert.doesNotMatch(h.session.markdown(), /Concurrent edit/u);
   assert.equal(ann.text.toString(), h.session.markdown());
 });
 

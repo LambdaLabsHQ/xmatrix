@@ -210,8 +210,8 @@ export * from "./agent-registration-launch.js";
 export * from "./restricted-content-scope.js";
 export {
   GITHUB_FILE_REFERENCE_SCHEME, gitHubFileReferenceFrom, gitHubFileReferenceHref,
-  gitHubFileReferences, gitHubFileUrl, mergePagePreservingConflicts, mergePageText, mergePageWords,
-  type PageConflictMergeResult,
+  gitHubFileReferences, gitHubFileUrl, mergePageConverging, mergePageText, mergePageWords,
+  type PageConvergingMergeResult,
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,

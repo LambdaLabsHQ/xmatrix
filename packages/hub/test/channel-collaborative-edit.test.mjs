@@ -957,15 +957,16 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   assert.equal(merged.entityVersion, 3);
   assert.equal(merged.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 refined by Agent");
 
-  // Caller supplying an older baseBody against an already-committed edit also preserves both sides.
+  // Caller supplying an older baseBody against an already-committed edit converges cleanly without conflict markers.
   const overlapping = await runEdit({
     commandId: "cmd-basebody-merge-2",
     baseBody: "Line 1 edited by Daniel\n\nLine 2 original",
     body: "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
   });
   assert.equal(overlapping.entityVersion, 4);
-  assert.match(overlapping.editedMessage.body, /Line 2 refined by Agent/u);
-  assert.match(overlapping.editedMessage.body, /Line 2 rewritten by Daniel/u);
+  assert.equal(overlapping.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel");
+  assert.equal(overlapping.editedMessage.body.includes("Concurrent edit"), false);
+  assert.equal(overlapping.editedMessage.body.includes("removed this block"), false);
 
   // Monotonic continuation arriving with a stale baseBody converges cleanly without a blockquote conflict marker.
   await runEdit({ commandId: "cmd-continuation-seed-3", body: "当前 web/hub" });
@@ -988,6 +989,19 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
     (error) => error instanceof MessageAuthorityError && error.code === "message_version_conflict" && error.status === 409,
   );
 
+  const runDanielEditOn = (database, messageId, fields) => postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      channelId: "ch-1",
+      messageId,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+      ...fields,
+    },
+    { ...editOpts, database },
+  );
+
   // Sole-author rewrites on the author's own block never emit `[Concurrent edit by ...]`
   // even when a non-monotonic edit (e.g. voice-dictation correction) arrives with a stale baseBody.
   const ownRow = await makeStoredBlock({
@@ -999,22 +1013,39 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   });
   const { db: ownDb } = makeEditDb(ownRow);
   const corrected = "怎么还会有冲突呢？那正确的东西就是不会有任何冲突";
-  const selfRewrite = await postgresMessageMutation(
-    ENV_BASE,
-    "edit-message",
-    {
-      commandId: "cmd-own-rewrite-1",
-      channelId: "ch-1",
-      messageId: ownRow.message_id,
-      baseBody: "怎么还会有冲突呢？",
-      body: corrected,
-      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
-      principal: { kind: "user", id: "user-daniel" },
-    },
-    { ...editOpts, database: ownDb },
-  );
+  const selfRewrite = await runDanielEditOn(ownDb, ownRow.message_id, {
+    commandId: "cmd-own-rewrite-1",
+    baseBody: "怎么还会有冲突呢？",
+    body: corrected,
+  });
   assert.equal(selfRewrite.editedMessage.body, corrected);
   assert.equal(selfRewrite.editedMessage.body.includes("Concurrent edit"), false);
+
+  // Cross-author co-edit regression (Daniel editing an Agent's block across rapid edits + deletion with stale baseBody)
+  // NEVER emits `[Concurrent edit by Daniel]` or `[Concurrent edit by Daniel removed this block]`.
+  const agentBlock = await makeStoredBlock({
+    messageId: "msg-agent-coedit-cjk",
+    authorKind: "agent",
+    authorId: "agent:owner:antigravity",
+    body: "旧结论段落\n\n优化缓存方案",
+    senderSnapshot: { kind: "agent", label: "antigravity:1", instanceId: "ch-1:1" },
+  });
+  const { db: coeditDb } = makeEditDb(agentBlock);
+  const firstCoedit = await runDanielEditOn(coeditDb, agentBlock.message_id, {
+    commandId: "cmd-agent-coedit-1",
+    baseBody: "旧结论段落\n\n优化缓存方案",
+    body: "旧结论段落补充\n\n优化缓存的话，我们可以降低成本",
+  });
+  assert.equal(firstCoedit.entityVersion, 2);
+  const finalCoeditBody = "优化缓存的话，我们是不是可以进一步降低成本，提高加价来提高利润，同时对客户价格还下降";
+  const secondCoedit = await runDanielEditOn(coeditDb, agentBlock.message_id, {
+    commandId: "cmd-agent-coedit-2",
+    baseBody: "旧结论段落\n\n优化缓存方案",
+    body: finalCoeditBody,
+  });
+  assert.equal(secondCoedit.editedMessage.body, finalCoeditBody);
+  assert.equal(secondCoedit.editedMessage.body.includes("Concurrent edit"), false);
+  assert.equal(secondCoedit.editedMessage.body.includes("removed this block"), false);
 });
 
 test("channelMessage carries bounded previousBody on edits and selectEditNotifyInstanceIds excludes self-wake", () => {

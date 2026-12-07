@@ -28,7 +28,8 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { blockSessionPgMergeMode } from "@xmatrix/core-mbt";
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -1451,31 +1452,46 @@ async function prepareEditedCandidate(
         normalizeMessageBodyForMerge(body),
         candidateAttachments,
       );
-      if (normalizedBase !== normalizedCurrent && normalizedIncoming !== normalizedCurrent) {
-        const sameAuthorSoleWriter = isOriginalAuthor &&
-          !Object.prototype.hasOwnProperty.call(existingAppMetadata ?? {}, LAST_EDITED_BY_METADATA_KEY);
-        if (sameAuthorSoleWriter) {
-          const wordMerge = mergePageWords(
-            `${normalizedBase}\n`,
-            `${normalizedCurrent}\n`,
-            `${normalizedIncoming}\n`,
-          );
-          body = wordMerge.ok
-            ? normalizeMessageBodyForMerge(wordMerge.text)
-            : body;
-        } else {
-          const actorLabel =
-            (typeof actorSnapshot?.label === "string" && actorSnapshot.label.trim()) ||
-            (typeof actorSnapshot?.agentName === "string" && actorSnapshot.agentName.trim()) ||
-            (actor.kind === "agent" ? actor.id : "collaborator");
-          const merged = mergePagePreservingConflicts(
-            `${normalizedBase}\n`,
-            `${normalizedCurrent}\n`,
-            `${normalizedIncoming}\n`,
-            actorLabel,
-          );
-          body = normalizeMessageBodyForMerge(merged.text);
+      const lastEditedBy = existingAppMetadata?.[LAST_EDITED_BY_METADATA_KEY];
+      const sameLastWriter =
+        lastEditedBy && typeof lastEditedBy === "object" && !Array.isArray(lastEditedBy)
+          ? (() => {
+              const rec = lastEditedBy as Record<string, unknown>;
+              if (actor.kind === "user") {
+                return rec.kind === "user" && (rec.userId === actor.id || rec.identityId === `user:${actor.id}`);
+              }
+              if (actor.kind === "agent") {
+                return rec.kind === "agent"
+                  && (rec.agentId === actor.id || rec.instanceId === actor.id || rec.identityId === actor.id);
+              }
+              return false;
+            })()
+          : isOriginalAuthor;
+      const mergeMode = blockSessionPgMergeMode(
+        normalizedBase === normalizedCurrent,
+        normalizedIncoming === normalizedCurrent,
+        sameLastWriter,
+      );
+      if (mergeMode === "same_actor_word_merge_or_incoming") {
+        const wordMerge = mergePageWords(
+          `${normalizedBase}\n`,
+          `${normalizedCurrent}\n`,
+          `${normalizedIncoming}\n`,
+        );
+        body = wordMerge.ok
+          ? normalizeMessageBodyForMerge(wordMerge.text)
+          : body;
+        if (utf8ByteLength(body) > 64 * 1024) {
+          throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
         }
+      } else if (mergeMode === "cross_actor_converge_prefer_incoming") {
+        const merged = mergePageConverging(
+          `${normalizedBase}\n`,
+          `${normalizedCurrent}\n`,
+          `${normalizedIncoming}\n`,
+          "theirs",
+        );
+        body = normalizeMessageBodyForMerge(merged.text);
         if (utf8ByteLength(body) > 64 * 1024) {
           throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
         }

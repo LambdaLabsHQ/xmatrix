@@ -112,13 +112,30 @@ export function block_session_crdt_reconnect_action(has_synced_once: MoonBit.Boo
                                                     has_server_epoch: MoonBit.Bool,
                                                     epoch_matches: MoonBit.Bool): MoonBit.Int;
 
+export function block_session_pg_merge_mode(base_eq_current: MoonBit.Bool,
+                                            incoming_eq_current: MoonBit.Bool,
+                                            same_last_writer: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_write_route(has_live_editors: MoonBit.Bool,
+                                          skip_yjs_sync: MoonBit.Bool,
+                                          is_tombstone: MoonBit.Bool,
+                                          has_expected_version: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_disconnect_action(remaining_clients: MoonBit.Int,
+                                                dirty: MoonBit.Bool,
+                                                tombstoned: MoonBit.Bool): MoonBit.Int;
+
 export function block_session_external_edit_plan(session_active: MoonBit.Bool,
                                                  incoming_version: MoonBit.Int64,
                                                  current_version: MoonBit.Int64,
                                                  dirty: MoonBit.Bool,
                                                  local_eq_committed: MoonBit.Bool,
-                                                 local_eq_incoming: MoonBit.Bool,
-                                                 is_same_sole_editor: MoonBit.Bool): MoonBit.Int;
+                                                 local_eq_incoming: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_post_commit_reconcile_action(persisted_eq_body: MoonBit.Bool,
+                                                           epoch_unchanged: MoonBit.Bool,
+                                                           latest_eq_body: MoonBit.Bool,
+                                                           latest_eq_persisted: MoonBit.Bool): MoonBit.Int;
 
 export function block_session_post_commit_dirty(persisted_eq_body: MoonBit.Bool,
                                                 reconciled_eq_persisted: MoonBit.Bool,
