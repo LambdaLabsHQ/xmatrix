@@ -148,7 +148,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         "senderAgentName",
         "senderExecutionKey",
         "senderRunId",
-        "streamSegmentId",
         "summonIntents",
         "underMessageId",
       ]);
@@ -179,16 +178,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         senderAgentInstanceId?: string;
         senderRunId?: string;
         senderExecutionKey?: string;
-        streamSegmentId?: unknown;
         launch?: unknown;
         summonIntents?: unknown;
       };
-      if (body.streamSegmentId !== undefined && typeof body.streamSegmentId !== "string") {
-        return c.json({ error: "streamSegmentId must be a string" }, 400);
-      }
-      const streamSegmentId = typeof body.streamSegmentId === "string" && body.streamSegmentId.trim()
-        ? body.streamSegmentId.trim().slice(0, 128)
-        : undefined;
       const message = channelAppMentionsForPublicMessage(body.body, body.appMentions);
       const principal = authUser.agentRun;
       if (body.invocationSelections !== undefined) {
@@ -527,7 +519,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             from: committedSender || sender,
             sentAt: committed.committedAt,
             clientMessageId: messageId,
-            ...(streamSegmentId ? { streamSegmentId } : {}),
             ...(body.replyToMessageId ? { replyToMessageId: body.replyToMessageId } : {}),
             ...(Object.keys(appMetadata).length > 0 ? { metadata: appMetadata } : {}),
             ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
@@ -696,15 +687,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       body?: string;
       baseBody?: unknown;
       sourceExecutionId?: string;
-      streamSegmentId?: unknown;
       notifyAgents?: unknown;
       invocationSelections?: unknown;
     };
     if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
       return c.json({ error: "notifyAgents must be a boolean" }, 400);
-    }
-    if (body.streamSegmentId !== undefined && typeof body.streamSegmentId !== "string") {
-      return c.json({ error: "streamSegmentId must be a string" }, 400);
     }
     if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
       return c.json(
@@ -718,9 +705,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const sourceExecutionId = typeof body.sourceExecutionId === "string" && body.sourceExecutionId.trim()
       ? body.sourceExecutionId.trim().slice(0, 300)
       : undefined;
-    const streamSegmentId = typeof body.streamSegmentId === "string" && body.streamSegmentId.trim()
-      ? body.streamSegmentId.trim().slice(0, 128)
-      : undefined;
     const command = {
       commandId: productCommandId(c.req.raw, "edit-message"),
       messageId,
@@ -729,7 +713,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
-      ...(streamSegmentId ? { streamSegmentId } : {}),
       ...(body.notifyAgents === true && (principal.kind === "user" || principal.kind === "agent")
         ? { notifyAgents: true } : {}),
       ...(body.notifyAgents === true && principal.kind === "user" && body.invocationSelections !== undefined
