@@ -17,11 +17,14 @@ export const SCROLLING_MOVES_NO_ROWS = typeof navigator !== "undefined" &&
 const SCROLL_REST_MS = 150;
 
 /** Resolves once nothing has scrolled `root` for a while and no finger is on it. */
-export function timelineScrollRest(root: HTMLElement): Promise<void> {
+export function timelineScrollRest(root: HTMLElement, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
+    let settled = false;
     let touching = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arm = () => {
+      if (settled) return;
       if (timer !== null) clearTimeout(timer);
       timer = touching ? null : setTimeout(done, SCROLL_REST_MS);
     };
@@ -33,17 +36,40 @@ export function timelineScrollRest(root: HTMLElement): Promise<void> {
       touching = event.touches.length > 0;
       arm();
     };
+    const onTouchInterrupted = () => {
+      if (!touching) return;
+      touching = false;
+      arm();
+    };
     const done = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       root.removeEventListener("scroll", arm);
       root.removeEventListener("touchstart", onTouchStart);
       root.removeEventListener("touchend", onTouchEnd);
       root.removeEventListener("touchcancel", onTouchEnd);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("touchend", onTouchEnd);
+        window.removeEventListener("touchcancel", onTouchEnd);
+        window.removeEventListener("blur", onTouchInterrupted);
+      }
+      signal?.removeEventListener("abort", done);
       resolve();
     };
     root.addEventListener("scroll", arm, { passive: true });
     root.addEventListener("touchstart", onTouchStart, { passive: true });
     root.addEventListener("touchend", onTouchEnd, { passive: true });
     root.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    if (typeof window !== "undefined") {
+      window.addEventListener("touchend", onTouchEnd, { passive: true });
+      window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+      window.addEventListener("blur", onTouchInterrupted, { passive: true });
+    }
+    signal?.addEventListener("abort", done, { once: true });
     arm();
   });
 }

@@ -187,6 +187,12 @@ import type { WorkspaceShellState } from "./use-workspace-shell-state";
 import { spaceMemberCanCreate } from "./space-member-permissions";
 import { questionnaireAnswerPayload, type QuestionnaireAnswer } from "./questionnaire-card";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
+import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import {
+  OLDER_HISTORY_FETCH_TIMEOUT_MS,
+  olderHistoryQueryScopeKey,
+  olderPageAdvancedCursor,
+} from "./older-history-prefetch";
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
 import {
   promoteLocationHashJump,
@@ -223,7 +229,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setWorkingSpaceId,
     setLoadingWorkspace,
     setLoadingHistory,
-    setOlderLoading,
+    setOlderLoadingChannelId,
+    setOlderErrorChannelId,
+    olderHistoryPrefetcher,
     setReborningAgentInstanceIds,
     setRenamingChannelId,
     setUpdatingChannelVisibilityId,
@@ -268,9 +276,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   // One cache entry per history window, shared with the shell's own reads.
   const fetchChannelHistory = s.fetchChannelHistoryQuery;
 
-  // Timeline pagination and message-jump pagination share this loader. React
-  // state is asynchronous, so the ref keeps both paths to one keyset request.
-  const olderHistoryLoadInFlightRef = useRef(false);
+  // Timeline pagination and message-jump pagination share this loader. Scoped
+  // per channel + monotonic generation with an AbortController so switching
+  // channels immediately cancels stale older-page waits.
+  const olderHistoryInFlightChannelRef = useRef<string | null>(null);
+  const olderHistoryAbortRef = useRef<AbortController | null>(null);
+  const olderHistoryGenerationRef = useRef(0);
+  useEffect(() => {
+    olderHistoryGenerationRef.current += 1;
+    olderHistoryAbortRef.current?.abort();
+    olderHistoryAbortRef.current = null;
+    olderHistoryInFlightChannelRef.current = null;
+    setOlderLoadingChannelId(null);
+    setOlderErrorChannelId(null);
+  }, [s.selectedChannelId, setOlderErrorChannelId, setOlderLoadingChannelId]);
 
   // Stable timeline handlers so MessageTimeline memo can skip when only draft-unrelated shell state churns.
   const handleTimelineScrollPositionChange = useStableCallback((pinned: boolean, scrollTop: number) => {
@@ -713,7 +732,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           return;
         }
         if (s.hasOlderMessages) {
-          if (!s.olderLoading) handleTimelineLoadOlder();
+          if (!s.olderLoading && !s.olderLoadFailed) handleTimelineLoadOlder();
           return;
         }
         // Keep waiting while the first page is still arriving or an older page
@@ -799,6 +818,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     s.loadingHistory,
     s.loadingWorkspace,
     s.messageJumpRevision,
+    s.olderLoadFailed,
     s.olderLoading,
     s.selectedChannelId,
     settleTimelineBottom,
@@ -2309,49 +2329,120 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !s.token ||
       !s.selectedChannel ||
       s.history.length === 0 ||
-      s.olderLoading ||
-      olderHistoryLoadInFlightRef.current ||
       !s.hasOlderMessages
     ) return;
 
-    const olderCursor = s.historyBook.get(s.selectedChannel.id)?.olderPositionCursor;
-    olderHistoryLoadInFlightRef.current = true;
-    setOlderLoading(true);
+    const channelId = s.selectedChannel.id;
+    const accessToken = s.token;
+    if (olderHistoryInFlightChannelRef.current === channelId) return;
+
+    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
+    const contentRevision = olderHistoryQueryScopeKey(
+      latestChannelContentRevision(channelId)
+        ?? (typeof s.selectedChannel.contentAuthority?.contentRevision === "number"
+          ? s.selectedChannel.contentAuthority.contentRevision
+          : undefined),
+    );
+
+    // Microsecond RAM fast path: when the lookahead buffer already staged the
+    // exact next page for this cursor + contentRevision, commit synchronously
+    // on desktop without ever flipping `olderLoading` or flashing a spinner.
+    const stagedPage = olderCursor
+      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
+      : undefined;
+    if (stagedPage && (!SCROLLING_MOVES_NO_ROWS || !s.timelineScrollRef.current)) {
+      const noProgress = Boolean(
+        olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
+      );
+      mergeAndRememberChannelHistory(
+        channelId,
+        [...stagedPage.messages],
+        stagedPage.hasMore,
+        true,
+        stagedPage.nextCursor,
+      );
+      setHistoryError(null);
+      setOlderErrorChannelId(noProgress ? channelId : null);
+      return;
+    }
+
+    const generation = olderHistoryGenerationRef.current + 1;
+    olderHistoryGenerationRef.current = generation;
+    olderHistoryAbortRef.current?.abort();
+    const controller = new AbortController();
+    olderHistoryAbortRef.current = controller;
+    olderHistoryInFlightChannelRef.current = channelId;
+    setOlderErrorChannelId((current) => (current === channelId ? null : current));
+    if (!stagedPage) {
+      setOlderLoadingChannelId(channelId);
+    }
+
     try {
-      // If no authoritative contiguous `order=position` boundary exists yet
-      // (e.g. sequence-trimmed disk cache or sparse live-only window), fetch
-      // an authoritative position-ordered tail page first rather than guessing
-      // a cursor from merged/isolated rows.
-      const olderPage = olderCursor
-        ? await fetchChannelHistory(s.token, s.selectedChannel.id, {
-            limit: OLDER_HISTORY_LIMIT,
-            beforePosition: olderCursor.beforePosition,
-            ...(olderCursor.beforeMessageId ? { beforeMessageId: olderCursor.beforeMessageId } : {}),
-          })
-        : await fetchChannelHistory(s.token, s.selectedChannel.id, {
-            limit: OLDER_HISTORY_LIMIT,
-          });
-      if (s.selectedChannelIdRef.current !== s.selectedChannel.id) return;
+      const olderPage = stagedPage
+        ? stagedPage
+        : olderCursor
+          ? await olderHistoryPrefetcher.getOrFetch(
+              channelId,
+              olderCursor,
+              contentRevision,
+              (cursor) => fetchChannelHistory(accessToken, channelId, {
+                limit: OLDER_HISTORY_LIMIT,
+                beforePosition: cursor.beforePosition,
+                ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
+                timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
+              }),
+              controller.signal,
+            )
+          : await fetchChannelHistory(accessToken, channelId, {
+              limit: OLDER_HISTORY_LIMIT,
+              timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
+              signal: controller.signal,
+            });
+      if (
+        controller.signal.aborted ||
+        olderHistoryGenerationRef.current !== generation ||
+        s.selectedChannelIdRef.current !== channelId
+      ) return;
       // On iPhone the page goes in once the reader's flick has stopped: the
       // list keeps their place with a scroll, and one mid-flick blanks the screen.
       const scrollRoot = s.timelineScrollRef.current;
       if (SCROLLING_MOVES_NO_ROWS && scrollRoot) {
-        await timelineScrollRest(scrollRoot);
-        if (s.selectedChannelIdRef.current !== s.selectedChannel.id) return;
+        await timelineScrollRest(scrollRoot, controller.signal);
+        if (
+          controller.signal.aborted ||
+          olderHistoryGenerationRef.current !== generation ||
+          s.selectedChannelIdRef.current !== channelId
+        ) return;
       }
+      const nextCursor = "nextCursor" in olderPage
+        ? olderPage.nextCursor
+        : earliestPositionCursor(olderPage.messages);
+      const noProgress = Boolean(
+        olderCursor && olderPage.hasMore && !olderPageAdvancedCursor(olderCursor, nextCursor),
+      );
       mergeAndRememberChannelHistory(
-        s.selectedChannel.id,
-        olderPage.messages,
+        channelId,
+        [...olderPage.messages],
         olderPage.hasMore,
         true,
-        earliestPositionCursor(olderPage.messages),
+        nextCursor,
       );
       setHistoryError(null);
+      setOlderErrorChannelId(noProgress ? channelId : null);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        olderHistoryGenerationRef.current !== generation ||
+        s.selectedChannelIdRef.current !== channelId
+      ) return;
       setHistoryError(userErrorMessage(err, "Couldn't load earlier messages"));
+      setOlderErrorChannelId(channelId);
     } finally {
-      olderHistoryLoadInFlightRef.current = false;
-      setOlderLoading(false);
+      if (olderHistoryGenerationRef.current === generation) {
+        olderHistoryInFlightChannelRef.current = null;
+        if (olderHistoryAbortRef.current === controller) olderHistoryAbortRef.current = null;
+        setOlderLoadingChannelId((current) => (current === channelId ? null : current));
+      }
     }
   }
 

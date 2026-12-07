@@ -327,6 +327,18 @@ test("a finger on the timeline holds the page until it lifts and the scroll stop
   assert.equal(await settled(view.rest), true);
 });
 
+test("aborting timelineScrollRest resolves immediately and cleans up listeners even while touching", async () => {
+  const { exports } = loadScrollRest(IPHONE);
+  const { root, listeners, emit } = listenedRoot({});
+  const controller = new AbortController();
+  const rest = exports.timelineScrollRest(root, controller.signal);
+  emit("touchstart");
+  assert.equal(await settled(rest), false);
+  controller.abort();
+  assert.equal(await settled(rest), true);
+  assert.equal(listeners.size, 0);
+});
+
 test("continuous reading mode compensates repeated multi-block growth above the viewport to 0px drift", () => {
   const view = timeline();
   view.anchor.setReadingMode(true);

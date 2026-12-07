@@ -463,6 +463,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   hasChannels,
   hasOlderMessages,
   olderLoading,
+  olderLoadFailed = false,
   error,
   timelineScrollRef,
   timelineJumpRef,
@@ -525,6 +526,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   hasChannels: boolean;
   hasOlderMessages: boolean;
   olderLoading: boolean;
+  olderLoadFailed?: boolean;
   error: string | null;
   timelineScrollRef: React.RefObject<HTMLDivElement | null>;
   timelineJumpRef: React.RefObject<TimelineJumpHandle | null>;
@@ -1457,8 +1459,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [scrollToMessage, timelineJumpRef]);
 
   const olderPrefetchThresholdPx = Math.max(
-    1_200,
-    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 1.6),
+    2_400,
+    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),
   );
   const lastObservedTimelineScrollTopRef = useRef(0);
 
@@ -1466,6 +1468,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (
       loading ||
       olderLoading ||
+      olderLoadFailed ||
       prependSettlingRef.current ||
       !hasOlderMessages ||
       timeline.length === 0 ||
@@ -1595,6 +1598,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       !hasOlderMessages ||
       loading ||
       olderLoading ||
+      olderLoadFailed ||
       opening ||
       settling ||
       !hasTimelineRows ||
@@ -1636,6 +1640,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     hasOlderMessages,
     hasTimelineRows,
     loading,
+    olderLoadFailed,
     olderLoading,
     opening,
     rows.length,
@@ -1652,6 +1657,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       !hasOlderMessages ||
       loading ||
       olderLoading ||
+      olderLoadFailed ||
       opening ||
       !hasTimelineRows ||
       !timelineScrollRoot ||
@@ -1679,7 +1685,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       cancelAnimationFrame(f2);
       cancelAnimationFrame(f3);
     };
-  }, [hasOlderMessages, hasTimelineRows, loading, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
+  }, [hasOlderMessages, hasTimelineRows, loading, olderLoadFailed, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
 
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => { if (atTop) requestOlderHistoryIfEligible(); });
 

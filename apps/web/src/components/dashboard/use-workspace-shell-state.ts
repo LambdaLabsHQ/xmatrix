@@ -87,7 +87,17 @@ import {
   resolveEffectivePresentedHead,
   type HistoryPositionCursor,
 } from "@/components/dashboard/channel-history";
-import { clearChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import {
+  clearChannelContentRevision,
+  latestChannelContentRevision,
+} from "@/lib/relay-v2/channel-content-revision";
+import { isTransientFailure } from "@/lib/query/api-client";
+import {
+  createOlderHistoryPrefetcher,
+  isMessageBeforePositionCursor,
+  OLDER_HISTORY_FETCH_TIMEOUT_MS,
+  olderHistoryQueryScopeKey,
+} from "./older-history-prefetch";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import {
   accountId,
@@ -339,24 +349,45 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     authoritativeHistoryHeadRef.current.get(channelId)
   ), []);
 
+  const olderHistoryPrefetcher = useMemo(() => createOlderHistoryPrefetcher(), []);
+  useEffect(() => {
+    olderHistoryPrefetcher.invalidateAll();
+  }, [authenticatedUserId, olderHistoryPrefetcher]);
+
   const fetchChannelHistoryQuery = useCallback(async (
     accessToken: string,
     channelId: string,
     options: Parameters<typeof fetchChannelHistory>[2],
   ) => {
-    const knownHead = channelsRef.current.find((channel) => channel.id === channelId)
-      ?.historyHeadSequence ?? 0;
+    const channelSnapshot = channelsRef.current.find((channel) => channel.id === channelId);
+    const knownHead = channelSnapshot?.historyHeadSequence ?? 0;
+    const contentRevision = olderHistoryQueryScopeKey(
+      latestChannelContentRevision(channelId)
+        ?? (typeof channelSnapshot?.contentAuthority?.contentRevision === "number"
+          ? channelSnapshot.contentAuthority.contentRevision
+          : undefined),
+    );
     const { signal: callerSignal, ...sharedOptions } = options;
     const isSequenceOlderQuery = options.beforeSequence !== undefined;
-    const isOlderPageQuery = isSequenceOlderQuery || options.beforePosition !== undefined;
+    const isPositionOlderQuery = options.beforePosition !== undefined;
+    const isOlderPageQuery = isSequenceOlderQuery || isPositionOlderQuery;
+    const queryScopeHead = isSequenceOlderQuery
+      ? 0
+      : isPositionOlderQuery
+        ? contentRevision
+        : knownHead;
     const data = await untilCallerAborts(queryClient.fetchInfiniteQuery({
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
-        [channelId, isSequenceOlderQuery ? 0 : knownHead, options.limit, options.before ?? null,
+        [channelId, queryScopeHead, options.limit, options.before ?? null,
           options.beforeSequence ?? null, options.afterSequence ?? null,
           options.beforePosition ?? null, options.beforeMessageId ?? null],
       ),
+      networkMode: "always",
+      ...(isOlderPageQuery
+        ? { retry: (failureCount: number, error: unknown) => failureCount < 1 && isTransientFailure(error) }
+        : {}),
       queryFn: async ({ signal }) => {
         if (options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
             options.beforeSequence === undefined && options.beforePosition === undefined &&
@@ -377,6 +408,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           options.afterSequence === undefined;
         const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
+          ...(isOlderPageQuery && sharedOptions.timeoutMs === undefined
+            ? { timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS }
+            : {}),
           ...(isInitialTail ? { includeOpenBundle: true } : {}),
           signal,
         });
@@ -391,7 +425,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       },
       initialPageParam: null,
       getNextPageParam: () => undefined,
-      staleTime: isOlderPageQuery ? 30_000 : 1_000,
+      staleTime: isOlderPageQuery ? 5 * 60_000 : 1_000,
     }), callerSignal);
     const page = data.pages[0];
     if (!page) throw new Error("Channel history query returned no page");
@@ -596,7 +630,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [loadingHistory, setLoadingHistory] = useState(false);
 
-  const [olderLoading, setOlderLoading] = useState(false);
+  // Scoped by channelId so a slow older-page request on a departed channel
+  // never shows a spinner or blocks pagination on the newly selected channel.
+  const [olderLoadingChannelId, setOlderLoadingChannelId] = useState<string | null>(null);
+  const olderLoading = Boolean(selectedChannelId && olderLoadingChannelId === selectedChannelId);
+  const [olderErrorChannelId, setOlderErrorChannelId] = useState<string | null>(null);
+  const olderLoadFailed = Boolean(selectedChannelId && olderErrorChannelId === selectedChannelId);
 
 
   // Lifecycle requests still being sent, by Instance: each Instance waits only
@@ -764,10 +803,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       historyBook.delete();
       tailContiguity.forget();
       authoritativeHistoryHeadRef.current.clear();
+      olderHistoryPrefetcher.invalidateAll();
     } else {
       historyBook.delete(channelId);
       tailContiguity.forget(channelId);
       authoritativeHistoryHeadRef.current.delete(channelId);
+      olderHistoryPrefetcher.invalidateChannel(channelId);
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
@@ -958,6 +999,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         current.filter((item) => !incomingIds.has(item.clientMessageId))
       );
     }
+    const heldCursor = historyBook.get(channelId)?.olderPositionCursor;
+    if (heldCursor && incoming.some((message) => isMessageBeforePositionCursor(message, heldCursor))) {
+      olderHistoryPrefetcher.invalidateChannel(channelId);
+    }
     mergeAndRememberChannelHistory(channelId, incoming, nextHasOlderMessages || undefined, true);
     if (user?.id && selectedChannelIdRef.current === channelId) {
       historyChannelIdRef.current = channelId;
@@ -982,6 +1027,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages: boolean,
     olderPositionCursor?: HistoryPositionCursor,
   ) => {
+    olderHistoryPrefetcher.invalidateChannel(channelId);
     if (nextHasOlderMessages) {
       authoritativeHistoryHeadRef.current.delete(channelId);
     }
@@ -994,7 +1040,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     );
     syncChannelSummaryFromHistory(channelId, channelMessages);
     scheduleProductTailCachePersist(channelId);
-  }, [historyBook, scheduleProductTailCachePersist, syncChannelSummaryFromHistory]);
+  }, [historyBook, olderHistoryPrefetcher, scheduleProductTailCachePersist, syncChannelSummaryFromHistory]);
 
   /** Merges a Hub page into the Channel's window; a page never shrinks it. */
   const applyChannelHistory = useCallback((
@@ -1746,44 +1792,57 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     onSocketMissedRows: () => relaySocketProbeRef.current?.(),
   });
 
-  // Pre-warm the next older history page in TanStack Query cache right after the
-  // open channel settles, so scrolling up commits the next 50 messages with 0ms
-  // network wait instead of hitting a hard stop at the top of a 10-message tail.
-  // Strictly uses the authoritative contiguous `order=position` boundary (never
-  // fabricated from disk cache or isolated live/jump rows).
+  // Keep up to 2 older pages (100 messages) pre-staged in RAM ahead of the
+  // open channel's authoritative contiguous `order=position` boundary so
+  // scrolling up commits synchronously in microseconds with zero network wait
+  // and zero loading-spinner flicker. Deliberately omits `olderLoading` from
+  // dependencies so scrolling never aborts an already in-flight prefetch.
   const prewarmBeforePosition = olderPositionCursor?.beforePosition;
   const prewarmBeforeMessageId = olderPositionCursor?.beforeMessageId;
+  const selectedChannelContentRevision = olderHistoryQueryScopeKey(
+    (selectedChannelId ? latestChannelContentRevision(selectedChannelId) : undefined)
+      ?? (typeof selectedChannel?.contentAuthority?.contentRevision === "number"
+        ? selectedChannel.contentAuthority.contentRevision
+        : undefined),
+  );
   useEffect(() => {
     if (
       !token ||
       !selectedChannelId ||
       !conversationViewOpen(view) ||
       loadingHistory ||
-      olderLoading ||
       !hasOlderMessages ||
       !prewarmBeforePosition ||
       historyChannelIdRef.current !== selectedChannelId
     ) return;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void fetchChannelHistoryQuery(token, selectedChannelId, {
+    const startCursor: HistoryPositionCursor = prewarmBeforeMessageId
+      ? { beforePosition: prewarmBeforePosition, beforeMessageId: prewarmBeforeMessageId }
+      : { beforePosition: prewarmBeforePosition };
+    void olderHistoryPrefetcher.warmAhead({
+      channelId: selectedChannelId,
+      startCursor,
+      contentRevision: selectedChannelContentRevision,
+      signal: controller.signal,
+      fetcher: (cursor, signal) => fetchChannelHistoryQuery(token, selectedChannelId, {
         limit: OLDER_HISTORY_LIMIT,
-        beforePosition: prewarmBeforePosition,
-        ...(prewarmBeforeMessageId ? { beforeMessageId: prewarmBeforeMessageId } : {}),
-        signal: controller.signal,
-      }).catch(() => {});
-    }, 80);
+        beforePosition: cursor.beforePosition,
+        ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
+        timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
+        signal,
+      }),
+    }).catch(() => {});
     return () => {
-      window.clearTimeout(timer);
       controller.abort();
     };
   }, [
     fetchChannelHistoryQuery,
     hasOlderMessages,
     loadingHistory,
-    olderLoading,
+    olderHistoryPrefetcher,
     prewarmBeforeMessageId,
     prewarmBeforePosition,
+    selectedChannelContentRevision,
     selectedChannelId,
     token,
     view,
@@ -2107,7 +2166,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     loadingHistory,
     setLoadingHistory,
     olderLoading,
-    setOlderLoading,
+    setOlderLoadingChannelId,
+    olderLoadFailed,
+    setOlderErrorChannelId,
+    olderHistoryPrefetcher,
     hasOlderMessages,
     stoppingAgentInstanceIds,
     setStoppingAgentInstanceIds,
