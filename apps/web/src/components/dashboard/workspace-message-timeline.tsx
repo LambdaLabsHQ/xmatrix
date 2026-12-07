@@ -263,6 +263,7 @@ import {
 import {
   collectInlineCommentThreads,
   findAnchorQuoteRange,
+  isHostedCommentItem,
   parseReductionRequestBlock,
   selectedAnchorQuoteRange,
   type CommentDraftAnchor,
@@ -896,6 +897,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     messageById,
     threadById: inlineComments.threadById,
     onEdit: stableOnEdit,
+    onUnsentAction: stableOnUnsentAction,
     onPromoteCommentToChannel,
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
@@ -1105,7 +1107,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         m.recalledAt
         || continuedTurnFailures.has(m.id)
         || isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)
-        || (m.messageId && inlineComments.hostedMessageIds.has(m.messageId)),
+        || isHostedCommentItem(m, inlineComments.hostedMessageIds),
       ),
     });
     const baseRows = buildConversationRows(visibleTimeline);

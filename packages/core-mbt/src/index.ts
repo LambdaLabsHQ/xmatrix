@@ -2743,3 +2743,50 @@ export function commentPopoverAnchorLayout(i: {
     topPx: raw.top_px,
   };
 }
+
+export function commentReplyOrderCmp(i: {
+  readonly aHasSeq: boolean;
+  readonly aSeq: number;
+  readonly aHasTime: boolean;
+  readonly aTimeMs: number;
+  readonly bHasSeq: boolean;
+  readonly bSeq: number;
+  readonly bHasTime: boolean;
+  readonly bTimeMs: number;
+  readonly idCmp: -1 | 0 | 1;
+}): -1 | 0 | 1 {
+  const safeI64 = (valid: boolean, v: number) =>
+    valid && Number.isFinite(v) ? i64(Math.trunc(v)) : i64(0);
+  const raw = mbt.comment_reply_order_cmp(
+    i.aHasSeq,
+    safeI64(i.aHasSeq, i.aSeq),
+    i.aHasTime,
+    safeI64(i.aHasTime, i.aTimeMs),
+    i.bHasSeq,
+    safeI64(i.bHasSeq, i.bSeq),
+    i.bHasTime,
+    safeI64(i.bHasTime, i.bTimeMs),
+    i.idCmp < 0 ? -1 : i.idCmp > 0 ? 1 : 0,
+  ) as number;
+  return raw < 0 ? -1 : raw > 0 ? 1 : 0;
+}
+
+export interface CommentReplyPlacementDecisionResult {
+  readonly placement: "under" | "after";
+  readonly anchorKind: "root" | "last_confirmed_reply";
+}
+
+export function commentReplyPlacementDecision(i: {
+  readonly rootHasParent: boolean;
+  readonly confirmedReplyCount: number;
+}): CommentReplyPlacementDecisionResult {
+  const count = Number.isFinite(i.confirmedReplyCount) ? Math.max(0, Math.trunc(i.confirmedReplyCount)) : 0;
+  const raw = mbt.comment_reply_placement_decision(i.rootHasParent, count) as {
+    mode: number;
+    anchor_kind: number;
+  };
+  return {
+    placement: raw.mode === 1 ? "under" : "after",
+    anchorKind: raw.anchor_kind === 1 ? "last_confirmed_reply" : "root",
+  };
+}

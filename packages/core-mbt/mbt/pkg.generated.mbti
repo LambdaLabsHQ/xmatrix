@@ -94,6 +94,10 @@ pub fn comment_pick_nearest_occurrence(Int32, Int32, Int32) -> Bool
 
 pub fn comment_popover_anchor_layout(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> CommentPopoverAnchorLayout
 
+pub fn comment_reply_order_cmp(Bool, Int64, Bool, Int64, Bool, Int64, Bool, Int64, Int32) -> Int32
+
+pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
+
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
@@ -556,6 +560,11 @@ pub(all) struct CommentPopoverAnchorLayout {
   mode : Int32
   left_px : Int32
   top_px : Int32
+}
+
+pub(all) struct CommentReplyPlacement {
+  mode : Int32
+  anchor_kind : Int32
 }
 
 pub(all) struct CommentSlotPlacement {

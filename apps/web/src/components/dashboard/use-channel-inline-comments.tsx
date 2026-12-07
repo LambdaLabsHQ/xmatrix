@@ -9,6 +9,7 @@ import {
   formatPromotedCommentOpeningMessage,
   initiateChannelCommentResolve,
   parseReductionRequestBlock,
+  placementForCommentReply,
   placementForReductionRequest,
   type CommentDraftAnchor,
   type InlineCommentThread,
@@ -42,6 +43,7 @@ export function useChannelInlineComments(options: {
     nextBody: string,
     opts?: { readonly notifyAgents?: boolean; readonly baseBody?: string },
   ) => void | Promise<void>;
+  readonly onUnsentAction?: (message: TimelineItem, action: "retry" | "discard") => void;
   readonly onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
   readonly onOpenInternalAppLink: (href: string) => boolean;
 }) {
@@ -59,6 +61,7 @@ export function useChannelInlineComments(options: {
     messageById,
     threadById,
     onEdit,
+    onUnsentAction,
     onPromoteCommentToChannel,
     onOpenInternalAppLink,
   } = options;
@@ -68,26 +71,54 @@ export function useChannelInlineComments(options: {
     [onOpenInternalAppLink],
   );
 
+  const commitCommentPlacement = useStableCallback(async (
+    placement: { readonly anchorId: string; readonly placement: "under" | "after" } | null,
+    body: string,
+    attachments?: readonly ChannelAttachment[],
+    clientMessageId?: string,
+  ): Promise<string | null> => {
+    if (!placement || !composeContext?.commitInlineBlock) {
+      throw new UserFacingProblem("当前频道暂不支持发送评论。");
+    }
+    const committedId = await composeContext.commitInlineBlock(
+      buildInlineBlockCommitInput(
+        body,
+        attachments && attachments.length > 0 ? { attachments } : {},
+        {
+          ...(placement.placement === "under"
+            ? { underMessageId: placement.anchorId }
+            : { afterMessageId: placement.anchorId }),
+          ...(clientMessageId ? { clientMessageId } : {}),
+        },
+      ),
+    );
+    return typeof committedId === "string" && committedId.trim() ? committedId.trim() : null;
+  });
+
   const commitCommentMessage = useStableCallback(async (
     anchor: TimelineItem,
     body: string,
     attachments?: readonly ChannelAttachment[],
   ) => {
     const placement = placementForReductionRequest(anchor);
-    if (!placement || !composeContext?.commitInlineBlock) {
-      throw new UserFacingProblem("当前频道暂不支持发送评论。");
-    }
-    await composeContext.commitInlineBlock(
-      buildInlineBlockCommitInput(
-        body,
-        attachments && attachments.length > 0 ? { attachments } : {},
-        (
-          placement.placement === "under"
-            ? { underMessageId: placement.anchorId }
-            : { afterMessageId: placement.anchorId }
-        ),
-      ),
-    );
+    const clientMessageId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `comment-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const pendingKey = `client:${clientMessageId}`;
+    const committedId = await commitCommentPlacement(placement, body, attachments, clientMessageId);
+    setActiveReductionComposer(null);
+    setActiveCommentId((prev) => {
+      if (prev && prev !== pendingKey) return prev;
+      return committedId ?? pendingKey;
+    });
+  });
+
+  const commitCommentReply = useStableCallback(async (
+    thread: InlineCommentThread<TimelineItem>,
+    body: string,
+    attachments?: readonly ChannelAttachment[],
+  ) => {
+    await commitCommentPlacement(placementForCommentReply(thread), body, attachments);
   });
 
   const resolveCommentAttachmentUrl = useStableCallback(async (
@@ -124,7 +155,9 @@ export function useChannelInlineComments(options: {
       instances: channel ? channelPresenceInstances(channel.presence) : [],
       targetMessage: messageById.get(thread.targetMessageId),
       editRoot: (root, nextBody, notifyAgents) => onEdit(root, nextBody, { notifyAgents, baseBody: root.body }),
-      postReply: composeContext?.commitInlineBlock ? commitCommentMessage : undefined,
+      postReply: composeContext?.commitInlineBlock
+        ? async (placement, replyBody) => { await commitCommentPlacement(placement, replyBody); }
+        : undefined,
     });
   });
 
@@ -155,8 +188,8 @@ export function useChannelInlineComments(options: {
     });
     const created = await onPromoteCommentToChannel({ openingBody });
     if (created?.channelId && composeContext?.commitInlineBlock) {
-      await commitCommentMessage(
-        thread.root,
+      await commitCommentReply(
+        thread,
         `已拆出至独立频道：channel:${created.channelId}`,
       ).catch(() => undefined);
     }
@@ -188,14 +221,17 @@ export function useChannelInlineComments(options: {
       onCancelComposer: () => setActiveReductionComposer(null),
       onCloseThread: () => setActiveCommentId(null),
       onCommitComment: commitCommentMessage,
+      onReplyToThread: commitCommentReply,
       onInitiateResolveThread: initiateCommentResolve,
       onDismissThread: (root, nextBody) => onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body }),
       onPromoteThreadToChannel: onPromoteCommentToChannel ? promoteThreadToChannel : undefined,
+      onUnsentAction,
       canReply: Boolean(composeContext?.commitInlineBlock),
     }), [
     activeReductionComposer,
     commentMarkdownComponents,
     commitCommentMessage,
+    commitCommentReply,
     composeContext?.commitInlineBlock,
     composeContext?.uploadInlineImage,
     inPageMargin,
@@ -204,6 +240,7 @@ export function useChannelInlineComments(options: {
     messageById,
     onEdit,
     onPromoteCommentToChannel,
+    onUnsentAction,
     promoteThreadToChannel,
     resolveCommentAttachmentUrl,
     setActiveCommentId,

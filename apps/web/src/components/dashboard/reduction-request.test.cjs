@@ -6,14 +6,19 @@ const {
   MAX_REDUCTION_QUOTE_CHARS,
   collectInlineCommentThreads,
   commentBodyForPreview,
+  commentItemIdentity,
+  compareCommentReplyOrder,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
   formatChannelCommentResolveMessage,
   formatPromotedCommentOpeningMessage,
   formatReductionRequestBlock,
+  initiateChannelCommentResolve,
+  isHostedCommentItem,
   markReductionRequestResolved,
   markReductionRequestResolving,
   parseReductionRequestBlock,
+  placementForCommentReply,
   placementForReductionRequest,
   selectCommentResolverAgent,
   selectedAnchorQuoteRange,
@@ -433,4 +438,178 @@ test("selectedAnchorQuoteRange falls back cleanly when passage bounds are omitte
   const stalePassage = selectedAnchorQuoteRange(body, "comment_ast_run_map_range", 0, 10, "");
   assert.ok(stalePassage);
   assert.equal(body.slice(stalePassage.start, stalePassage.end), "comment_ast_run_map_range");
+});
+
+test("collectInlineCommentThreads preserves chronological reply order even when DB position keys are inverted (shared afterMessageId on child comment)", () => {
+  const topQuestion = { messageId: "m3", sequence: 3, sentAt: "2026-12-07T08:33:11.317Z", body: "上次是怎么没执行好？" };
+  const agentAnswer = {
+    messageId: "m4",
+    parentMessageId: "m3",
+    sequence: 4,
+    sentAt: "2026-12-07T08:35:15.372Z",
+    body: "触发了 ACP 1800s 单轮超时直接中断，导致没推分支。",
+  };
+  const commentRoot = {
+    messageId: "m5",
+    parentMessageId: "m3",
+    afterMessageId: "m4",
+    sequence: 5,
+    sentAt: "2026-12-07T08:53:26.201Z",
+    author: "Daniel",
+    body: formatReductionRequestBlock({
+      targetMessageId: "m4",
+      quote: "触发了 ACP 1800s 单轮超时直接中断",
+      content: "这个问题当初有修好吗",
+    }),
+  };
+  const agentReply = {
+    messageId: "m6",
+    parentMessageId: "m3",
+    afterMessageId: "m5",
+    sequence: 6,
+    sentAt: "2026-12-07T08:53:57.412Z",
+    author: "antigravity:1",
+    body: "核心诱因已修，兜底行为保留。",
+  };
+  const humanFollowUp = {
+    messageId: "m7",
+    parentMessageId: "m3",
+    afterMessageId: "m5",
+    sequence: 7,
+    sentAt: "2026-12-07T08:54:54.878Z",
+    author: "Daniel",
+    body: "这个要深度排查，深度思考设计架构，全部修复",
+  };
+
+  // Input order mimics PostgreSQL `order=position` where #7 was inserted between #5 and #6.
+  const result = collectInlineCommentThreads([topQuestion, agentAnswer, commentRoot, humanFollowUp, agentReply]);
+  const thread = result.threadById.get("m5");
+  assert.ok(thread);
+  assert.deepEqual(thread.replies.map((r) => r.messageId), ["m6", "m7"]);
+  assert.equal(result.hostedMessageIds.has("m5"), true);
+  assert.equal(result.hostedMessageIds.has("m6"), true);
+  assert.equal(result.hostedMessageIds.has("m7"), true);
+});
+
+test("placementForCommentReply appends after the latest confirmed reply and ignores pending/writing entries", () => {
+  const childRoot = { messageId: "c-child", parentMessageId: "m3", sequence: 5, body: "root" };
+  const topRoot = { messageId: "c-top", sequence: 5, body: "root" };
+  const r1 = { messageId: "r1", parentMessageId: "m3", afterMessageId: "c-child", sequence: 6, body: "first" };
+  const r2 = { messageId: "r2", parentMessageId: "m3", afterMessageId: "r1", sequence: 7, body: "second" };
+  const pending = { id: "client:p1", clientMessageId: "p1", afterMessageId: "r2", sendStatus: "pending", sentAt: "2026-12-07T08:55:00.000Z", body: "pending" };
+  const writing = { id: "live-1", messageId: "live-1", afterMessageId: "r2", writing: true, sentAt: "2026-12-07T08:55:01.000Z", body: "" };
+
+  assert.deepEqual(placementForCommentReply({ root: topRoot, replies: [] }), {
+    anchorId: "c-top",
+    placement: "under",
+  });
+  assert.deepEqual(placementForCommentReply({ root: childRoot, replies: [] }), {
+    anchorId: "c-child",
+    placement: "after",
+  });
+  // Even if replies were handed in inverted order or include pending/writing tail items, always anchors after r2.
+  assert.deepEqual(placementForCommentReply({ root: childRoot, replies: [r2, r1, pending, writing] }), {
+    anchorId: "r2",
+    placement: "after",
+  });
+  assert.deepEqual(placementForCommentReply({ root: topRoot, replies: [r1, pending] }), {
+    anchorId: "r1",
+    placement: "after",
+  });
+});
+
+test("collectInlineCommentThreads handles out-of-order chains, recalled intermediates, optimistic pending replies, and streaming writing replies", () => {
+  const target = { messageId: "m1", sequence: 1, sentAt: "2026-12-07T08:00:00.000Z", body: "Need deep audit here." };
+  const root = {
+    messageId: "c1",
+    parentMessageId: "m1",
+    sequence: 2,
+    sentAt: "2026-12-07T08:01:00.000Z",
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "deep audit", content: "Start thread" }),
+  };
+  const r1Recalled = {
+    messageId: "r1",
+    afterMessageId: "c1",
+    sequence: 3,
+    sentAt: "2026-12-07T08:02:00.000Z",
+    recalledAt: "2026-12-07T08:02:30.000Z",
+    body: "recalled",
+  };
+  const r2 = {
+    messageId: "r2",
+    afterMessageId: "r1",
+    sequence: 4,
+    sentAt: "2026-12-07T08:03:00.000Z",
+    body: "chained after recalled r1",
+  };
+  const r3 = {
+    messageId: "r3",
+    afterMessageId: "r2",
+    sequence: 5,
+    sentAt: "2026-12-07T08:04:00.000Z",
+    body: "chained after r2",
+  };
+  // Pending reply with local clock EARLIER than server clock (skew test): must STILL stay at the bottom.
+  const pendingReply = {
+    id: "client:opt-1",
+    clientMessageId: "opt-1",
+    afterMessageId: "r3",
+    sentAt: "2026-12-07T08:00:05.000Z",
+    sendStatus: "pending",
+    body: "optimistic reply",
+  };
+  // Streaming Agent reply (`writing: true`, empty body, no sequence): must be hosted inline at the bottom.
+  const writingReply = {
+    id: "message:live-agent-1",
+    messageId: "live-agent-1",
+    afterMessageId: "r3",
+    sentAt: "2026-12-07T08:04:05.000Z",
+    writing: true,
+    body: "",
+  };
+
+  // Deliberately scramble input order so r3 precedes r2 and pending precedes confirmed.
+  const result = collectInlineCommentThreads([target, root, r3, pendingReply, writingReply, r2, r1Recalled]);
+  const thread = result.threadById.get("c1");
+  assert.ok(thread);
+  assert.deepEqual(
+    thread.replies.map((item) => commentItemIdentity(item)),
+    ["r2", "r3", "client:opt-1", "live-agent-1"],
+  );
+  assert.equal(isHostedCommentItem(pendingReply, result.hostedMessageIds), true);
+  assert.equal(isHostedCommentItem(writingReply, result.hostedMessageIds), true);
+  assert.equal(compareCommentReplyOrder(r3, pendingReply), -1);
+  assert.equal(compareCommentReplyOrder(r3, writingReply), -1);
+});
+
+test("initiateChannelCommentResolve posts resolution trigger after the last confirmed reply instead of thread root", async () => {
+  const root = {
+    messageId: "c1",
+    parentMessageId: "m1",
+    sequence: 5,
+    author: "Daniel",
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "quote", content: "q" }),
+  };
+  const reply1 = {
+    messageId: "r1",
+    parentMessageId: "m1",
+    afterMessageId: "c1",
+    sequence: 6,
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "antigravity:1",
+    body: "answer",
+  };
+  const posted = [];
+  await initiateChannelCommentResolve({
+    thread: { id: "c1", targetMessageId: "m1", quote: "quote", parsed: parseReductionRequestBlock(root.body), root, replies: [reply1] },
+    instances: [{ id: "inst-1", label: "antigravity:1", agentName: "antigravity", status: "idle" }],
+    editRoot: async () => undefined,
+    postReply: async (placement, body) => {
+      posted.push({ placement, body });
+    },
+  });
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].placement, { anchorId: "r1", placement: "after" });
+  assert.match(posted[0].body, /^@antigravity:1 发起解决/u);
 });

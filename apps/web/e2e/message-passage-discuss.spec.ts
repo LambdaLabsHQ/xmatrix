@@ -1,7 +1,7 @@
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { draftValue, expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -465,4 +465,137 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(String(opening?.body)).toContain(`channel:${E2E_CHANNEL.id}`);
   expect(String(opening?.body)).toContain("锚定第二段");
   expect(opening?.launch).toBe(false);
+});
+
+test("child-block inline comment replies stay in chronological order across inverted DB positions and pending-to-persisted send", async ({ page }) => {
+  const quote = "触发了 ACP 1800s 单轮超时直接中断";
+  const agentBody = `之前在准备推分支前${quote}，导致没开出 PR。`;
+  const quoteStart = agentBody.indexOf(quote);
+  const quoteEnd = quoteStart + quote.length;
+  const t0 = Date.parse(E2E_NOW);
+  const agentSender = {
+    kind: "agent" as const,
+    identityId: "agent:antigravity",
+    instanceId: "inst-agy-1",
+    label: "antigravity:1",
+    agentName: "antigravity",
+    userId: E2E_USER_SENDER.userId,
+    email: "",
+  };
+
+  // Reproduces channel f4fdacbb (#3/#4/#5/#6/#7): #7 arrived after #6 with shared afterMessageId=#5,
+  // giving it an earlier fractional position key (`00000000000000000051` < `00000000000000000052`).
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m3",
+      channelId: E2E_CHANNEL.id,
+      sequence: 3,
+      position: "0000000000000000003",
+      sentAt: new Date(t0).toISOString(),
+      from: E2E_USER_SENDER,
+      body: "上次是怎么没执行好？",
+    },
+    {
+      messageId: "m4",
+      channelId: E2E_CHANNEL.id,
+      sequence: 4,
+      parentMessageId: "m3",
+      position: "0000000000000000004",
+      sentAt: new Date(t0 + 1000).toISOString(),
+      from: agentSender,
+      body: agentBody,
+    },
+    {
+      messageId: "m5",
+      channelId: E2E_CHANNEL.id,
+      sequence: 5,
+      parentMessageId: "m3",
+      afterMessageId: "m4",
+      position: "0000000000000000005",
+      sentAt: new Date(t0 + 2000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: `\`\`\`comment\ntarget: m4\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\n这个问题当初有修好吗`,
+    },
+    {
+      messageId: "m7",
+      channelId: E2E_CHANNEL.id,
+      sequence: 7,
+      parentMessageId: "m3",
+      afterMessageId: "m5",
+      position: "00000000000000000051",
+      sentAt: new Date(t0 + 4000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: "这个要深度排查，深度思考设计架构，全部修复",
+    },
+    {
+      messageId: "m6",
+      channelId: E2E_CHANNEL.id,
+      sequence: 6,
+      parentMessageId: "m3",
+      afterMessageId: "m5",
+      position: "00000000000000000052",
+      sentAt: new Date(t0 + 3000).toISOString(),
+      from: agentSender,
+      body: "核心诱因已修，兜底行为保留。",
+    },
+  ]);
+
+  await fixtureRule(page, {
+    id: "held-comment-reply",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        message: {
+          messageId: "m8",
+          channelId: E2E_CHANNEL.id,
+          sequence: 8,
+          parentMessageId: "m3",
+          afterMessageId: "m7",
+          position: "00000000000000000053",
+          sentAt: new Date(t0 + 5000).toISOString(),
+          from: E2E_USER_SENDER,
+          body: "最新追加的第三条回复",
+        },
+      },
+    },
+  });
+
+  // Open the inline comment popover via its avatar pin on m4.
+  const pin = page.locator("[data-comment-pin-id='m5']");
+  await expect(pin).toBeVisible();
+  await pin.click();
+
+  const card = page.locator("[data-comment-card-id='m5']");
+  await expect(card).toBeVisible();
+
+  // Existing entries must render in true chronological order: m5 -> m6 -> m7 (never inverted m5 -> m7 -> m6).
+  const entryIds = async () =>
+    card.locator("[data-comment-entry-id]").evaluateAll((els) => els.map((el) => el.getAttribute("data-comment-entry-id")));
+  await expect.poll(entryIds).toEqual(["m5", "m6", "m7"]);
+
+  // Type a follow-up reply and submit while POST is held: input clears immediately,
+  // optimistic reply renders at the bottom inside the card (not in the main timeline),
+  // and POST anchors after m7 (not m5).
+  const replyBox = card.locator("textarea[placeholder='回复…']");
+  await replyBox.fill("最新追加的第三条回复");
+  await replyBox.press("Enter");
+
+  await expect(replyBox).toHaveValue("");
+  await expect.poll(async () => (await entryIds()).length).toBe(4);
+  const pendingIds = await entryIds();
+  expect(pendingIds.slice(0, 3)).toEqual(["m5", "m6", "m7"]);
+  expect(pendingIds[3]).toMatch(/^client:/u);
+  await expect(page.locator("[data-message-body]").filter({ hasText: "最新追加的第三条回复" })).toHaveCount(0);
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "held-comment-reply")).length).toBe(1);
+  const [replyReq] = await fixtureRequestBodies(page, "held-comment-reply");
+  expect(replyReq?.afterMessageId).toBe("m7");
+  expect(replyReq?.underMessageId).toBeUndefined();
+
+  // Release POST: confirmed m8 stays in the exact same final slot with zero jump or reorder.
+  await releaseFixture(page, "held-comment-reply");
+  await expect.poll(entryIds).toEqual(["m5", "m6", "m7", "m8"]);
+  await expect(page.locator("[data-message-body]").filter({ hasText: "最新追加的第三条回复" })).toHaveCount(0);
 });
