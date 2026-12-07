@@ -6,7 +6,7 @@ require("../components/dashboard/typescript-require.cjs").installTypeScriptRequi
 const { configureDiagnosticsConsent } = require("./diagnostics-preference.ts");
 const { reportDesktopDaemonFailure } = require("./desktop-daemon-failure-report.ts");
 const { recordOnboardingStep } = require("./onboarding-funnel.ts");
-const { reportClientDefect } = require("./client-defect-report.ts");
+const { reportClientDefect, reportClientDefectWithReference } = require("./client-defect-report.ts");
 
 /** Every diagnostics request a page makes, by path. */
 function captureSends(t) {
@@ -64,4 +64,21 @@ test("a failure report the person sends from the card goes even where automatic 
   reportDesktopDaemonFailure("token", failure("explicit"), app, { explicit: true });
   await settle();
   assert.deepEqual(sent, ["/api/xmatrix/observable/desktop-daemon-failure"]);
+});
+
+test("reportClientDefectWithReference returns the Worker reference when allowed and retries after consent turns on", async (t) => {
+  globalThis.window ??= globalThis;
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(JSON.stringify({ reference: "feedface0123456789abcdef01234567" }), {
+      status: 202,
+      headers: { "content-type": "application/json" },
+    }));
+  const crash = new TypeError("render failed");
+  travellingAccount("consent-required");
+  assert.equal(await reportClientDefectWithReference("Couldn't show this screen", crash), null);
+  travellingAccount("default-ok");
+  assert.equal(
+    await reportClientDefectWithReference("Couldn't show this screen", crash),
+    "feedface0123456789abcdef01234567",
+  );
 });

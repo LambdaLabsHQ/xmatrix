@@ -1,4 +1,4 @@
-import { redactAppShellLocation } from "@xmatrix/protocol";
+import { isDiagnosticId, redactAppShellLocation } from "@xmatrix/protocol";
 
 export { redactAppShellLocation };
 
@@ -29,6 +29,12 @@ export function isBrowserNotice(error: unknown): boolean {
 export function isBrowserNoticeReport(originalException: unknown,
   event: { exception?: { values?: readonly { value?: string }[] } }): boolean {
   return isBrowserNotice(originalException) || isBrowserNotice(event.exception?.values?.[0]?.value);
+}
+
+/** Only signed-in app routes may initialize browser Sentry. */
+export function isSignedInAppRoute(pathname?: string): boolean {
+  const path = pathname ?? (typeof window === "undefined" ? "" : window.location.pathname);
+  return path === "/app" || path.startsWith("/app/");
 }
 
 /**
@@ -98,14 +104,51 @@ export function onErrorEventFacts(
   return facts;
 }
 
-/** Count `at …` lines in an Error stack without keeping any frame text. */
+/** Count V8 (`at …`) and Gecko/WebKit (`fn@url:line:col`) stack frames without keeping any frame text. */
 function stackFrameCount(error: Error): number {
   const stack = error.stack ?? "";
   let count = 0;
   for (const line of stack.split("\n")) {
-    if (/^\s*at\s/u.test(line)) count += 1;
+    if (/^\s*at\s/u.test(line) || /@\S+:\d+/u.test(line)) count += 1;
   }
   return Math.min(count, 50);
+}
+
+/** First script URL from an Error stack without message text or query/fragment. */
+function firstStackScriptLocation(error: Error): { script?: string; routeFrame?: true } {
+  for (const line of (error.stack ?? "").split("\n")) {
+    const match = /^\s*at\s/u.test(line)
+      ? line.match(/\(([^)\s]+?)(?::\d+){1,2}\)|(?:at\s+)(\S+\.m?js(?:\?[^:\s]*)?)/u)
+      : line.match(/@([^@\s]+?)(?::\d+){1,2}\s*$/u);
+    const candidate = match?.[1] ?? match?.[2];
+    if (!candidate) continue;
+    const where = earlyScriptLocation({ filename: candidate });
+    if (where.script) {
+      return {
+        script: where.script,
+        ...(isAppShellRouteLocation(where.script) ? { routeFrame: true as const } : {}),
+      };
+    }
+  }
+  return {};
+}
+
+function attachErrorStackFacts(facts: Record<string, string | number | boolean>, error: unknown): void {
+  if (error instanceof Error) {
+    const frames = stackFrameCount(error);
+    facts.stackFrames = frames;
+    facts.emptyStack = frames === 0;
+    const cause = error.cause;
+    if (cause instanceof Error && ERROR_NAME.test(cause.name)) facts.causeName = cause.name;
+    else if (cause == null) facts.hasCause = false;
+    else facts.hasCause = true;
+    const first = firstStackScriptLocation(error);
+    if (first.script) facts.script = first.script;
+    if (first.routeFrame) facts.routeFrame = true;
+  } else {
+    facts.emptyStack = true;
+    facts.stackFrames = 0;
+  }
 }
 
 /**
@@ -119,28 +162,26 @@ export function rejectionEventFacts(reason: unknown): Record<string, string | nu
   facts.rejection = true;
   const isDom = typeof DOMException !== "undefined" && reason instanceof DOMException;
   facts.domException = isDom;
-  if (reason instanceof Error) {
-    const frames = stackFrameCount(reason);
-    facts.stackFrames = frames;
-    facts.emptyStack = frames === 0;
-    const cause = reason.cause;
-    if (cause instanceof Error && ERROR_NAME.test(cause.name)) facts.causeName = cause.name;
-    else if (cause == null) facts.hasCause = false;
-    else facts.hasCause = true;
-    const first = (reason.stack ?? "").split("\n").find((line) => /^\s*at\s/u.test(line));
-    const match = first?.match(/\(([^)\s]+?)(?::\d+){1,2}\)|(?:at\s+)(\S+\.m?js(?:\?[^:\s]*)?)/u);
-    const candidate = match?.[1] ?? match?.[2];
-    if (candidate) {
-      const where = earlyScriptLocation({ filename: candidate });
-      if (where.script) {
-        facts.script = where.script;
-        if (isAppShellRouteLocation(where.script)) facts.routeFrame = true;
-      }
-    }
-  } else {
-    facts.emptyStack = true;
-    facts.stackFrames = 0;
+  attachErrorStackFacts(facts, reason);
+  return facts;
+}
+
+/**
+ * Bounded facts for a React / Next.js error boundary crash (`error.tsx` /
+ * `global-error.tsx`). Carries only boundary kind, digest presence/id, error
+ * class, stack shape and redacted script location — never the error message.
+ */
+export function screenFailureEventFacts(
+  error: Error & { digest?: string },
+  boundary: "route" | "global",
+): Record<string, string | number | boolean> {
+  const facts = onErrorEventFacts({ error }, error);
+  facts.boundary = boundary;
+  facts.hasDigest = typeof error.digest === "string" && error.digest.length > 0;
+  if (typeof error.digest === "string" && isDiagnosticId(error.digest)) {
+    facts.digest = error.digest;
   }
+  attachErrorStackFacts(facts, error);
   return facts;
 }
 

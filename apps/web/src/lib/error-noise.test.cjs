@@ -11,6 +11,7 @@ const {
   onErrorEventFacts,
   redactAppShellLocation,
   rejectionEventFacts,
+  screenFailureEventFacts,
 } = require("./error-noise.ts");
 const { webErrorReporting } = require("./server-error-reporting.ts");
 
@@ -127,6 +128,26 @@ test("XMATRIX-WEB-19: rejection facts keep TimeoutError shape without the messag
   const caused = new DOMException("outer", "TimeoutError");
   Object.defineProperty(caused, "cause", { value: new TypeError("inner") });
   assert.equal(rejectionEventFacts(caused).causeName, "TypeError");
+});
+
+test("screenFailureEventFacts keeps boundary, digest, and stack shape without message text", () => {
+  const error = Object.assign(
+    new TypeError("SENTINEL private conversation message"),
+    { digest: "1234567890" },
+  );
+  error.stack = "TypeError: SENTINEL private conversation message\n    at Panel (https://xmatrix.sh/app/space-secret/channels/chan-secret:10:20)";
+  const facts = screenFailureEventFacts(error, "global");
+  assert.equal(facts.boundary, "global");
+  assert.equal(facts.hasDigest, true);
+  assert.equal(facts.digest, "1234567890");
+  assert.equal(facts.errorName, "TypeError");
+  assert.equal(facts.stackFrames, 1);
+  assert.equal(facts.emptyStack, false);
+  assert.equal(facts.script, "https://xmatrix.sh/app/*/channels/*");
+  assert.equal(facts.routeFrame, true);
+  assert.ok(!JSON.stringify(facts).includes("SENTINEL"));
+  assert.ok(!JSON.stringify(facts).includes("space-secret"));
+  assert.ok(!JSON.stringify(facts).includes("chan-secret"));
 });
 
 test("only a response the visitor stopped reading counts as a disconnect", () => {
