@@ -3,7 +3,9 @@
 import { useLayoutEffect, useRef } from "react";
 import { ArrowUp } from "lucide-react";
 import type { AgentInvocationSelection, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
+import { Face } from "@/components/dashboard/face";
 import type { MentionLocalContext } from "@/components/dashboard/mention-complete";
+import { useViewerCommentFace } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { actionClass } from "@/components/ui/action-tone";
 
@@ -35,6 +37,7 @@ export function PageCommentBox({ text, onText, onSend, onClose }: {
 }) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const canSend = text.trim().length > 0;
+  const viewerFace = useViewerCommentFace();
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -60,6 +63,9 @@ export function PageCommentBox({ text, onText, onSend, onClose }: {
       }}
     >
       <div className="flex items-end gap-1.5">
+        {viewerFace && (
+          <Face of={viewerFace} size="xs" shape="circle" className="mb-1.5 ml-0.5 shrink-0" />
+        )}
         <textarea
           ref={inputRef}
           rows={1}

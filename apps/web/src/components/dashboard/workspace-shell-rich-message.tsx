@@ -32,6 +32,7 @@ import {
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
+  INLINE_COMMENT_PIN_TAG,
   INLINE_COMMENT_SLOT_TAG,
   applyCollaborativeSelectionsToHast,
   collectVisibleHastText,
@@ -108,17 +109,34 @@ export function InlineCommentSlotProvider({
   return <InlineCommentSlotContext.Provider value={value}>{children}</InlineCommentSlotContext.Provider>;
 }
 
-function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
-  const renderSlot = useContext(InlineCommentSlotContext);
-  if (!renderSlot || !rawIds) return null;
+function useCommentPinNodes(rawIds: string | undefined): ReactNode {
+  const renderPins = useContext(InlineCommentSlotContext);
+  if (!renderPins || !rawIds) return null;
   const ids = rawIds.split(",").map((id) => id.trim()).filter(Boolean);
-  if (ids.length === 0) return null;
-  const content = renderSlot(ids);
+  return ids.length > 0 ? renderPins(ids) : null;
+}
+
+function InlineCommentPin({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
+  const content = useCommentPinNodes(rawIds);
+  if (!content) return null;
+  return (
+    <span
+      data-inline-comment-slot="true"
+      className="ml-1 inline-flex items-center gap-1 align-middle"
+      onClick={(event) => event.stopPropagation()}
+    >
+      {content}
+    </span>
+  );
+}
+
+function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
+  const content = useCommentPinNodes(rawIds);
   if (!content) return null;
   return (
     <div
       data-inline-comment-slot="true"
-      className="block w-full"
+      className="mt-1 flex flex-wrap items-center gap-1.5"
       onClick={(event) => event.stopPropagation()}
     >
       {content}
@@ -518,7 +536,10 @@ export function prepareRichMessageContent({
     ? ({
         ...baseComponents,
         ...(collaborativeCursor ? { [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot } : {}),
-        ...(hasCommentAnchors ? { [INLINE_COMMENT_SLOT_TAG]: InlineCommentSlot } : {}),
+        ...(hasCommentAnchors ? {
+          [INLINE_COMMENT_PIN_TAG]: InlineCommentPin,
+          [INLINE_COMMENT_SLOT_TAG]: InlineCommentSlot,
+        } : {}),
       } as Components)
     : baseComponents;
   const useIncrementalBlocks = streaming && !collapsed && !renderPlainText && !command

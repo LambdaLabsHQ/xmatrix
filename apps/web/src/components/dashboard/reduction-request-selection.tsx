@@ -45,7 +45,7 @@ function isExcludedSelectionNode(node: Node | null): boolean {
   if (!node) return false;
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   if (!el) return false;
-  return Boolean(el.closest("textarea, input, .ProseMirror, [data-reduction-request-card]"));
+  return Boolean(el.closest("textarea, input, .ProseMirror, [data-reduction-request-card], [data-anchored-comment-layer]"));
 }
 
 function messageBodyHost(node: Node | null): HTMLElement | null {

@@ -268,6 +268,7 @@ import {
   type CommentDraftAnchor,
   type ReductionAnchorReference,
 } from "./reduction-request";
+import { AnchoredCommentLayer } from "./anchored-comment-layer";
 import { ReductionRequestCard } from "./reduction-request-card";
 import { useChannelInlineComments } from "./use-channel-inline-comments";
 import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
@@ -745,6 +746,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     seed: number;
   } | null>(null);
   const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const inlineComments = useMemo(() => collectInlineCommentThreads(timeline), [timeline]);
   const messageById = useMemo(
     () => new Map(timeline.filter((item) => item.messageId && !item.recalledAt).map((item) => [item.messageId!, item])),
@@ -770,6 +772,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const action = liveInsertScopeEditAction(true, Boolean(pending));
     setActiveLiveInsert(null);
     setActiveReductionComposer(null);
+    setActiveCommentId(null);
     setActiveLiveEdit(action === "adopt_pending" ? pending : null);
   }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
   useLayoutEffect(() => {
@@ -874,7 +877,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnOpenAgentTrace = useStableCallback(onOpenAgentTrace);
   const stableOnOpenHumanProfile = useStableCallback(onOpenHumanProfile);
   const stableOnOpenInternalAppLink = useStableCallback(onOpenInternalAppLink);
-  const { initiateFallbackCommentResolve, renderInlineCommentSlot } = useChannelInlineComments({
+  const {
+    initiateFallbackCommentResolve,
+    renderInlineCommentSlot,
+    renderAnchoredComment,
+    toggleCommentPopover,
+  } = useChannelInlineComments({
     channel,
     token,
     isJoined,
@@ -883,6 +891,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     composeContext,
     activeReductionComposer,
     setActiveReductionComposer,
+    activeCommentId,
+    setActiveCommentId,
     messageById,
     threadById: inlineComments.threadById,
     onEdit: stableOnEdit,
@@ -890,8 +900,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
   const handleStartLiveEditorComment = useStableCallback((targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => {
-    setActiveLiveEdit(null);
-    setActiveLiveInsert(null);
+    setActiveCommentId(null);
     setActiveReductionComposer({ targetMessageId, quote: anchor.quote, range: anchor.range });
   });
   const stableOnMessageExposed = useStableCallback(onMessageExposed);
@@ -2253,7 +2262,15 @@ export const MessageTimeline = memo(function MessageTimeline({
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           coEditEditorColor={coEditEditorColor}
           openReductionAnchors={openReductionAnchors}
+          activeAnchoredCommentId={
+            draftAnchorForRow
+              ? "__draft__"
+              : (activeCommentId && rowCommentThreads?.some((t) => t.id === activeCommentId) ? activeCommentId : null)
+          }
           renderInlineCommentSlot={openReductionAnchors ? renderInlineCommentSlot : undefined}
+          renderAnchoredComment={openReductionAnchors ? renderAnchoredComment : undefined}
+          onToggleInlineComment={openReductionAnchors ? toggleCommentPopover : undefined}
+          onCloseAnchoredComment={() => setActiveCommentId(null)}
           onStartInlineComment={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleStartLiveEditorComment : undefined}
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
@@ -2699,6 +2716,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         setActiveLiveEdit(null);
         setActiveLiveInsert(null);
         setActiveReductionComposer(null);
+        setActiveCommentId(null);
       },
       focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
         for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -3142,6 +3160,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   if (!range) return;
                   setActiveLiveEdit(null);
                   setActiveLiveInsert(null);
+                  setActiveCommentId(null);
                   setActiveReductionComposer({ targetMessageId: anchor.targetMessageId, quote: anchor.quote, range });
                 }}
               />
@@ -3229,7 +3248,11 @@ const MessageRow = memo(function MessageRow({
   coEditEditorColor,
   coEditBaselineCache,
   openReductionAnchors,
+  activeAnchoredCommentId,
   renderInlineCommentSlot,
+  renderAnchoredComment,
+  onToggleInlineComment,
+  onCloseAnchoredComment,
   onStartInlineComment,
   readingFocus,
   parkedCursors,
@@ -3302,7 +3325,11 @@ const MessageRow = memo(function MessageRow({
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
   openReductionAnchors?: readonly ReductionAnchorReference[];
+  activeAnchoredCommentId?: string | null;
   renderInlineCommentSlot?: (commentIds: readonly string[]) => ReactNode;
+  renderAnchoredComment?: (commentId: string | null) => ReactNode;
+  onToggleInlineComment?: (commentId: string) => void;
+  onCloseAnchoredComment?: () => void;
   onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
@@ -4090,6 +4117,7 @@ const MessageRow = memo(function MessageRow({
   const canEditMessage = canCoEditBlock;
 
   const viewBodyRef = useRef<HTMLDivElement | null>(null);
+  const editBodyWrapRef = useRef<HTMLDivElement | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
 
   useLayoutEffect(() => {
@@ -4106,11 +4134,7 @@ const MessageRow = memo(function MessageRow({
       if (commentId && commentId !== "__draft__") {
         event.preventDefault();
         event.stopPropagation();
-        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(commentId)
-          : commentId.replace(/["\\]/gu, "\\$&");
-        const card = event.currentTarget.querySelector<HTMLElement>(`[data-comment-card-id="${escaped}"]`);
-        card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        onToggleInlineComment?.(commentId);
         return;
       }
     }
@@ -4313,11 +4337,11 @@ const MessageRow = memo(function MessageRow({
         ...(anchor.author ? { label: anchor.author } : {}),
         kind: "anchor",
         commentId: anchor.commentMessageId,
-        ...(anchor.commentMessageId === "__draft__" ? { active: true } : {}),
+        ...(anchor.commentMessageId === "__draft__" || anchor.commentMessageId === activeAnchoredCommentId ? { active: true } : {}),
       });
     }
     return { anchorSelections: out.length > 0 ? out : undefined, unmatchedAnchorIds: unmatched };
-  }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled]);
+  }, [activeAnchoredCommentId, displayBody, editing, hasCardBody, openReductionAnchors, recalled]);
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     const out: CollaborativeSelectionRange[] = [];
     if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
@@ -4510,6 +4534,8 @@ const MessageRow = memo(function MessageRow({
         parsed={parsedReductionRequest}
         rawBody={displayBody}
         author={message.author}
+        face={message.face}
+        sentAt={message.sentAt}
         canEdit={Boolean(isJoined && !contextOnly && message.messageId)}
         presentedContent={renderedProseContent}
         onJumpToTarget={onJumpToMessage}
@@ -4688,7 +4714,22 @@ const MessageRow = memo(function MessageRow({
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
-          <div className="relative" {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}>
+          <div
+            ref={editBodyWrapRef}
+            className="relative"
+            {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}
+            onClick={(event) => {
+              const anchorSpan = event.target instanceof Element
+                ? event.target.closest<HTMLElement>("[data-reduction-anchor]")
+                : null;
+              const commentId = anchorSpan?.getAttribute("data-comment-id");
+              if (commentId && commentId !== "__draft__" && !hasNonEmptyDocumentSelection()) {
+                event.preventDefault();
+                event.stopPropagation();
+                onToggleInlineComment?.(commentId);
+              }
+            }}
+          >
             <LiveBlockEditor
               key={`${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
@@ -4819,7 +4860,7 @@ const MessageRow = memo(function MessageRow({
             {unmatchedAnchorIds.length > 0 && renderInlineCommentSlot && (
               <div
                 data-inline-comment-slot="true"
-                className="block w-full"
+                className="mt-1 flex flex-wrap items-center gap-1.5"
                 onClick={(event) => event.stopPropagation()}
               >
                 {renderInlineCommentSlot(unmatchedAnchorIds)}
@@ -4923,6 +4964,16 @@ const MessageRow = memo(function MessageRow({
         )}
       </div>
       {openAttachment && attachmentLightbox(openAttachment)}
+      {activeAnchoredCommentId && renderAnchoredComment && (
+        <AnchoredCommentLayer
+          hostRef={editing ? editBodyWrapRef : viewBodyRef}
+          activeCommentId={activeAnchoredCommentId}
+          dismissOnOutsideClick={activeAnchoredCommentId !== "__draft__"}
+          onClose={onCloseAnchoredComment}
+        >
+          {renderAnchoredComment(activeAnchoredCommentId)}
+        </AnchoredCommentLayer>
+      )}
     </div>
   );
 });

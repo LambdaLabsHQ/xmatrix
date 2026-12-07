@@ -284,6 +284,17 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_popover_anchor_layout(anchor_left: MoonBit.Int,
+                                              anchor_top: MoonBit.Int,
+                                              anchor_bottom: MoonBit.Int,
+                                              host_right: MoonBit.Int,
+                                              viewport_width: MoonBit.Int,
+                                              viewport_height: MoonBit.Int,
+                                              card_width: MoonBit.Int,
+                                              card_height: MoonBit.Int,
+                                              gap_px: MoonBit.Int,
+                                              prefer_right_margin: MoonBit.Bool): any;
+
 export function comment_block_slot_decision(anchor_raw_start: MoonBit.Int,
                                             anchor_raw_end: MoonBit.Int,
                                             block_has_highlighted_span: MoonBit.Bool,

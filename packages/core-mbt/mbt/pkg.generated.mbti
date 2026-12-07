@@ -84,6 +84,8 @@ pub fn comment_inline_code_raw_span(Int32, Int32, Int32) -> InlineCodeRawSpan
 
 pub fn comment_pick_nearest_occurrence(Int32, Int32, Int32) -> Bool
 
+pub fn comment_popover_anchor_layout(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> CommentPopoverAnchorLayout
+
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
@@ -540,6 +542,12 @@ pub(all) struct CommentMappedSpan {
   hit : Bool
   span_start : Int64
   span_end : Int64
+}
+
+pub(all) struct CommentPopoverAnchorLayout {
+  mode : Int32
+  left_px : Int32
+  top_px : Int32
 }
 
 pub(all) struct CommentSlotPlacement {

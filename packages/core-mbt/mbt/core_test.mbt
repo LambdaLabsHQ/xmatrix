@@ -1333,4 +1333,23 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   let disjoint = @core.comment_block_slot_decision(50, 60, false, true, 90, 140)
   assert_eq(disjoint.should_emit, false)
   assert_eq(disjoint.reason, 0)
+
+  // 11. Exact anchored comment popover layout: under selection, flip above near bottom, or right margin on wide desktop.
+  let under_sel = @core.comment_popover_anchor_layout(220, 180, 202, 760, 1024, 900, 352, 180, 6, false)
+  assert_eq(under_sel.mode, 1)
+  assert_eq(under_sel.left_px, 220)
+  assert_eq(under_sel.top_px, 208)
+
+  let right_clamped = @core.comment_popover_anchor_layout(800, 180, 202, 900, 1024, 900, 352, 180, 6, false)
+  assert_eq(right_clamped.mode, 1)
+  assert_eq(right_clamped.left_px, 664)
+
+  let flip_above = @core.comment_popover_anchor_layout(220, 760, 782, 760, 1024, 840, 352, 180, 6, false)
+  assert_eq(flip_above.mode, 3)
+  assert_eq(flip_above.top_px, 754)
+
+  let wide_margin = @core.comment_popover_anchor_layout(220, 180, 202, 900, 1440, 900, 352, 180, 6, true)
+  assert_eq(wide_margin.mode, 2)
+  assert_eq(wide_margin.left_px, 920)
+  assert_eq(wide_margin.top_px, 176)
 }
