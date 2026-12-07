@@ -1,23 +1,8 @@
-import {
-  CHANNEL_BLOCK_YJS_FRAGMENT,
-  CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-  CHANNEL_BLOCK_YJS_MSG_FLUSH,
-  CHANNEL_BLOCK_YJS_MSG_NOTICE,
-  CHANNEL_BLOCK_YJS_MSG_SYNC,
-  CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
-  type ChannelBlockYjsNotice,
-} from "@xmatrix/protocol";
-import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import * as decoding from "lib0/decoding";
-import * as encoding from "lib0/encoding";
-import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import * as syncProtocol from "y-protocols/sync";
-import * as Y from "yjs";
-import { encodePageSync } from "../src/lib/pages/page-sync-codec";
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs } from "./workspace-fixtures";
 import { expectDraft } from "./composer-draft";
+import { stubChannelBlockYjs } from "./channel-block-yjs-fixture";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -60,25 +45,29 @@ test("# and [[ pick channels, pages and sections as live chips, and the message 
   await expect(suggestions.getByRole("option", { name: /release-train/u })).toBeVisible();
   await expect(suggestions).toContainText("Where trains ship");
   await draft.press("Enter");
-  await expectDraft(draft, `ship in channel:${RELEASE.id} `);
-  await expect(draft.getByTestId("channel-reference-chip")).toHaveText("release-train");
-  await expect(draft.locator(".page-reference-source:visible")).toHaveCount(0);
+  await Promise.all([
+    expectDraft(draft, `ship in channel:${RELEASE.id} `),
+    expect(draft.getByTestId("channel-reference-chip")).toHaveText("release-train"),
+  ]);
 
   await draft.pressSequentially("per [[Rel");
   await expect(suggestions.getByRole("option", { name: /Relay/u })).toBeVisible();
   await draft.press("Enter");
-  await expectDraft(draft, `ship in channel:${RELEASE.id} per page:${PAGE_ID} `);
-  await expect(draft.getByTestId("page-reference-chip")).toHaveText("Relay");
-  await expect(draft.locator(".page-reference-source:visible")).toHaveCount(0);
+  await Promise.all([
+    expectDraft(draft, `ship in channel:${RELEASE.id} per page:${PAGE_ID} `),
+    expect(draft.getByTestId("page-reference-chip")).toHaveText("Relay"),
+  ]);
 
   // A Chinese input method types 【【; # inside it lists the page's sections.
   await draft.pressSequentially("和【【Relay#sta");
   await expect(suggestions).toContainText("Sections");
   await expect(suggestions.getByRole("option", { name: /Status/u })).toBeVisible();
   await draft.press("Enter");
-  await expectDraft(draft, `ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status `);
-  await expect(draft.getByTestId("page-reference-chip").nth(1)).toHaveText("Relay › status");
-  await expect(draft.locator(".page-reference-source:visible")).toHaveCount(0);
+  await Promise.all([
+    expectDraft(draft, `ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status `),
+    expect(draft.getByTestId("page-reference-chip").nth(1)).toHaveText("Relay › status"),
+    expect(draft.locator(".page-reference-source:visible")).toHaveCount(0),
+  ]);
 
   // A pull request number stays text.
   await draft.pressSequentially("#3484");
@@ -92,55 +81,6 @@ test("# and [[ pick channels, pages and sections as live chips, and the message 
 
 test("picking #channel inside an active CRDT edit block renders a chip immediately and flushes canonical channel:<id> without HTTP split-brain", async ({ page: browser }) => {
   const blockId = "m-edit-channel-ref";
-  const serverDoc = new Y.Doc();
-  prosemirrorToYXmlFragment(markdownToPageDoc("注意。"), serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT));
-  const flushedBodies: string[] = [];
-
-  await browser.routeWebSocket(new RegExp(`/ws/channels/${E2E_CHANNEL.id}/blocks/${blockId}/yjs`, "u"), (socket) => {
-    const send = (bytes: Uint8Array) => socket.send(Buffer.from(bytes));
-    const noticeEncoder = encoding.createEncoder();
-    encoding.writeVarUint(noticeEncoder, CHANNEL_BLOCK_YJS_MSG_NOTICE);
-    const sessionNotice: ChannelBlockYjsNotice = {
-      type: "session",
-      channelId: E2E_CHANNEL.id,
-      blockId,
-      canEdit: true,
-      entityVersion: 1,
-      crdtEpoch: "e2e-channel-ref-epoch",
-    };
-    encoding.writeVarString(noticeEncoder, JSON.stringify(sessionNotice));
-    send(encoding.toUint8Array(noticeEncoder));
-    send(encodePageSync((enc) => syncProtocol.writeSyncStep1(enc, serverDoc)));
-
-    socket.onMessage((raw) => {
-      if (typeof raw === "string") return;
-      const bytes = new Uint8Array(raw);
-      const dec = decoding.createDecoder(bytes);
-      const kind = decoding.readVarUint(dec);
-      if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-        const reply = encoding.createEncoder();
-        encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
-        syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
-        if (encoding.length(reply) > 1) send(encoding.toUint8Array(reply));
-      } else if (kind === CHANNEL_BLOCK_YJS_MSG_FLUSH) {
-        const body = pageDocToMarkdown(
-          yXmlFragmentToProseMirrorRootNode(serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT), pageSchema),
-        ).trim();
-        flushedBodies.push(body);
-        const committedEncoder = encoding.createEncoder();
-        encoding.writeVarUint(committedEncoder, CHANNEL_BLOCK_YJS_MSG_NOTICE);
-        encoding.writeVarString(committedEncoder, JSON.stringify({
-          type: "committed",
-          blockId,
-          entityVersion: 2,
-          body,
-          editedAt: NOW,
-        } satisfies ChannelBlockYjsNotice));
-        send(encoding.toUint8Array(committedEncoder));
-      }
-    });
-  });
-
   await stubReferences(browser, [{
     messageId: blockId,
     channelId: E2E_CHANNEL.id,
@@ -150,21 +90,11 @@ test("picking #channel inside an active CRDT edit block renders a chip immediate
     from: E2E_USER_SENDER,
     sentAt: NOW,
   }]);
-  await fixtureRule(browser, {
-    id: "edit-ref-yjs-ticket",
-    pattern: new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/${blockId}/yjs$`, "u"),
-    method: "POST",
-    responder: {
-      kind: "json",
-      json: {
-        protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}e2e-channel-ref`,
-        socketPath: `/ws/channels/${E2E_CHANNEL.id}/blocks/${blockId}/yjs`,
-        canEdit: true,
-        entityVersion: 1,
-        fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
-        heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-      },
-    },
+  const { flushedBodies } = await stubChannelBlockYjs(browser, {
+    channelId: E2E_CHANNEL.id,
+    blockId,
+    initialBody: "注意。",
+    now: NOW,
   });
   await fixtureJson(browser, "edit-ref-patch", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${blockId}`,
     { message: { messageId: blockId } }, { method: "PATCH" });
