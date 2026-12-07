@@ -250,6 +250,8 @@ pub fn live_insert_commit_start(Bool) -> LiveInsertCommitPlan
 
 pub fn live_insert_new_conversation_cancel_action(Bool) -> Int32
 
+pub fn live_insert_post_commit_action(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn live_insert_rendered_copies(Int32, Bool) -> Int32
 
 pub fn live_insert_scope_edit_action(Bool, Bool) -> Int32
@@ -257,6 +259,8 @@ pub fn live_insert_scope_edit_action(Bool, Bool) -> Int32
 pub fn live_insert_shows_editor(Int32) -> Bool
 
 pub fn live_insert_suppresses_timeline_row(Int32) -> Bool
+
+pub fn live_insert_unmount_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_insert_window_keydown_eligible(Bool, Bool, Bool) -> Bool
 

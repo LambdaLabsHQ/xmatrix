@@ -290,8 +290,9 @@ export class ChannelBlockYjsSession {
     if (this.destroyed) return;
     if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
       if (this.draining) return;
-      this.draining = true;
       this.composing = false;
+      this.flushPendingLocalUpdates();
+      this.draining = true;
       this.pendingLocalUpdates = [];
       this.deferredSyncReplyOnSettle = false;
       this.listeners.clear();
@@ -480,6 +481,9 @@ export class ChannelBlockYjsSession {
 
   private closeNow(): void {
     if (this.destroyed) return;
+    if (!this.draining && !this.fallback && this.synced && !this.composing) {
+      this.flushPendingLocalUpdates();
+    }
     this.destroyed = true;
     this.draining = false;
     this.composing = false;

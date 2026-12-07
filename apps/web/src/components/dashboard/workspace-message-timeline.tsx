@@ -2362,7 +2362,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 )}
                 onBindBlock={(blockId) => inlineInsertOwner.bindBlock(blockId)}
                 onEditBoundBlock={(blockId, body, meta) => stableOnEdit(
-                  resolveBoundTimelineItem(timeline, blockId, channel?.id, currentUserIdentityId),
+                  resolveBoundTimelineItem(timeline, blockId, message.channelId ?? channel?.id, currentUserIdentityId),
                   body,
                   buildBoundEditOptions(meta),
                 )}

@@ -203,6 +203,7 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
 
 export interface LiveBlockWriteLoop {
   readonly isInFlight: () => boolean;
+  readonly hasQueued: () => boolean;
   readonly queuedShortcutBody: () => string | null;
   readonly hasQueuedClose: () => boolean;
   readonly clearQueued: () => void;
@@ -244,6 +245,7 @@ function armAbortableTimer(
 export function createLiveBlockWriteLoop(options: {
   readonly execute: (request: LiveBlockCommitRequest) => boolean | Promise<void>;
   readonly onIdle: () => void;
+  readonly onSettled?: () => void;
   readonly onQueuedShortcut?: () => void;
 }): LiveBlockWriteLoop {
   const lifecycle = new AbortController();
@@ -281,7 +283,11 @@ export function createLiveBlockWriteLoop(options: {
     } finally {
       inFlight = false;
     }
-    if (!lifecycle.signal.aborted && !queued) {
+    if (lifecycle.signal.aborted) {
+      options.onSettled?.();
+      return;
+    }
+    if (!queued) {
       options.onIdle();
     }
   };
@@ -306,6 +312,7 @@ export function createLiveBlockWriteLoop(options: {
 
   return {
     isInFlight: () => inFlight,
+    hasQueued: () => queued !== null,
     queuedShortcutBody: () => queued?.shortcutBody ?? null,
     hasQueuedClose: () => Boolean(queued?.closeAfter),
     clearQueued: () => {
