@@ -1,8 +1,9 @@
 "use client";
 
 import {
-  automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, isLiveChannel,
-  pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
+  automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
+  pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
+  resolveChannelSectionAddress, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel, type PageAuthor,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -44,7 +45,7 @@ import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
 import { useRealtimeChannelsSelection } from "@/components/dashboard/realtime-channels";
-import { pagesViewPath } from "@/components/dashboard/workspace-shell-navigation";
+import { clearBrowserHash, pagesViewPath } from "@/components/dashboard/workspace-shell-navigation";
 import type {
   CursorPresence, Discussion, HeadingActions, PageCompletion, PageSectionActions, SectionNote, SuggestionControl,
 } from "./page-editor";
@@ -686,6 +687,23 @@ function PagesView({
       followBlock(entry.blockId, "start");
     }
   }, [drawn]);
+  const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
+    if (!entry.sectionSlug || typeof window === "undefined") return null;
+    const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    return `${base}${formatChannelDocumentHash({
+      kind: "section",
+      slug: entry.sectionSlug,
+      occurrence: entry.sectionOccurrence ?? 0,
+    })}`;
+  }, []);
+  useEffect(() => {
+    if (!pageId || pageOutlineEntries.length === 0 || typeof window === "undefined") return;
+    const parsed = parseChannelDocumentHash(window.location.hash);
+    if (!parsed || parsed.kind !== "section") return;
+    const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
+    clearBrowserHash();
+    if (matched) handleSelectPageOutlineEntry(matched);
+  }, [handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
@@ -1563,6 +1581,7 @@ function PagesView({
           conversationCount={conversations.length}
           outlineEntries={pageOutlineEntries}
           onSelectOutlineEntry={handleSelectPageOutlineEntry}
+          getOutlineEntryLink={getPageOutlineEntryLink}
           collaborators={pageCollaborators}
           onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
           overlayOpen={showPageDetailsOverlay}

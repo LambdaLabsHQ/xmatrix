@@ -22,7 +22,7 @@ test("a linked Agent message names its Channel and links to the message it was h
     agentMessage({ originChannelId: "channel-home", originMessageId: "asked-1" }), [home]);
   assert.equal(origin.kind, "link");
   assert.equal(origin.channelName, "schema-work");
-  assert.match(origin.href, /\/channels\/schema-work--channel-home#message:asked-1$/u);
+  assert.match(origin.href, /\/channels\/schema-work--channel-home#doc:asked-1$/u);
   assert.equal(messageLinkOriginLabel(origin), "from #schema-work");
   assert.match(messageLinkOriginTitle(origin), /Open the message it was handling/u);
 });
@@ -56,5 +56,5 @@ test("a relayed reply points back at the Channel the reply was written in and sa
   assert.equal(origin.kind, "reply");
   assert.equal(origin.replierKind, "agent");
   assert.equal(messageLinkOriginLabel(origin), "reply from #infra");
-  assert.match(origin.href, /#message:reply-9$/u);
+  assert.match(origin.href, /#doc:reply-9$/u);
 });

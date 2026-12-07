@@ -80,7 +80,22 @@ import {
   spaceAppPath,
 } from "@/components/dashboard/channel-links";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
-import { AGENT_PRESETS, WEB_PROXY_ROUTES, agentLaunchExecutable, canonicalRegistrationHarness, type AgentRegistrationDetails, type CollaboratorReconcileResponse } from "@xmatrix/protocol";
+import {
+  AGENT_PRESETS,
+  HUB_ROUTES,
+  WEB_PROXY_ROUTES,
+  agentLaunchExecutable,
+  canonicalRegistrationHarness,
+  formatChannelDocumentHash,
+  resolveChannelSectionAddress,
+  type AgentRegistrationDetails,
+  type ChannelDocumentFragment,
+  type ChannelOutlineResponse,
+  type CollaboratorReconcileResponse,
+} from "@xmatrix/protocol";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { projectChannelOutlineEntries } from "./document-heading-outline-model";
+import { clearBrowserHash } from "./workspace-shell-navigation";
 import type {
   AgentInvocationSelection,
   ChannelMessage,
@@ -113,6 +128,7 @@ import {
   TimelineItem,
   agentInstanceTargetAddress,
   agentPresetOrCustom,
+  appLinkDocumentAddressFromHash,
   appLinkMessageIdFromHash,
   appViewPath,
   appendChannelMessageWithAttachments,
@@ -190,6 +206,7 @@ import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-r
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
 import {
   promoteLocationHashJump,
+  promoteLocationHashSectionJump,
   shouldHighlightMessageJump,
   type TimelineJumpTarget,
 } from "./use-message-jump";
@@ -557,7 +574,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.selectedChannelIdRef.current === channelId &&
       !hash &&
       !s.pendingMessageJumpRef.current &&
-      !appLinkMessageIdFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
+      !appLinkDocumentAddressFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
       Boolean(s.timelineScrollRef.current) &&
       s.timelinePinnedToBottomRef.current;
 
@@ -595,20 +612,79 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     };
   }, [s.timelineScrollRef, s.messagesEndRef, s.timelinePinnedToBottomRef, s.timelineBottomStickUntilRef, s.selectedChannelIdRef, s.timelineBottomStickCleanupRef, s.pendingMessageJumpRef]);
 
-  /* A cold `#message:` deep link is an intent, not a landing. Promote it to a
-     real jump request once its channel is selected so it gets the same
-     paging/seek path as an in-app jump instead of silently failing whenever the
-     target sits outside the first history page. */
+  const timelineForSectionJumpRef = useRef(timeline);
+  timelineForSectionJumpRef.current = timeline;
+
+  /* A cold document deep link (`#section:…`, `#doc:…`, or legacy `#message:…`)
+     is an intent, not a landing. Promote it to a real jump request once its
+     channel is selected so it gets the same paging/seek path as an in-app jump
+     instead of silently failing whenever the target sits outside the first
+     history page. */
   useEffect(() => {
+    const channelId = s.selectedChannelId;
+    if (!channelId) return;
     const liveHash = typeof window !== "undefined" ? window.location.hash : s.browserHash;
-    const hashMessageId = promoteLocationHashJump(
-      s.selectedChannelId,
+    const promoted = promoteLocationHashJump(
+      channelId,
       liveHash,
       s.pendingMessageJumpRef.current,
     );
-    if (!hashMessageId || !s.selectedChannelId) return;
-    queueMessageJump(s.selectedChannelId, hashMessageId);
-  }, [s.browserHash, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId]);
+    if (promoted) {
+      queueMessageJump(channelId, promoted.blockId, undefined, undefined, promoted.target);
+      return;
+    }
+    const sectionTarget = promoteLocationHashSectionJump(
+      channelId,
+      liveHash,
+      s.pendingMessageJumpRef.current,
+    );
+    if (!sectionTarget) return;
+
+    const liveEntries = projectChannelOutlineEntries(timelineForSectionJumpRef.current);
+    const liveMatch = resolveChannelSectionAddress(liveEntries, sectionTarget);
+    if (liveMatch?.messageId) {
+      queueMessageJump(channelId, liveMatch.messageId, liveMatch.sequence, undefined, {
+        kind: "heading",
+        headingIndexInMessage: liveMatch.headingIndexInMessage ?? 0,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    void queryClient
+      .fetchQuery({
+        queryKey: ["channel-outline", channelId],
+        staleTime: 60_000,
+        queryFn: ({ signal }) =>
+          xmatrixHubRead<ChannelOutlineResponse>({
+            hubPath: HUB_ROUTES.channel_outline(channelId),
+            webUrl: WEB_PROXY_ROUTES.channel_outline(channelId),
+            token: s.token ?? "",
+            signal,
+          }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
+      })
+      .then((serverEntries) => {
+        if (cancelled || s.selectedChannelIdRef.current !== channelId) return;
+        const matched = resolveChannelSectionAddress(serverEntries, sectionTarget);
+        if (matched?.messageId) {
+          queueMessageJump(channelId, matched.messageId, matched.sequence, undefined, {
+            kind: "heading",
+            headingIndexInMessage: matched.headingIndexInMessage ?? 0,
+          });
+        } else {
+          clearBrowserHash();
+          setBrowserHash("");
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        clearBrowserHash();
+        setBrowserHash("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient, s.browserHash, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId, s.selectedChannelIdRef, s.token, setBrowserHash]);
 
   useLayoutEffect(() => {
     const previousTimelineLength = s.previousTimelineLengthRef.current;
@@ -624,8 +700,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // Prefer the armed in-app jump target; fall back to the live URL hash for
     // cold deep links that never went through navigateToChannel.
     const liveHash = typeof window !== "undefined" ? window.location.hash : s.browserHash;
+    const liveDocAddress = appLinkDocumentAddressFromHash(liveHash);
+    if (!pendingJumpForChannel && liveDocAddress?.kind === "section") {
+      // Wait for the `#section:` resolver effect to turn the section slug into
+      // a heading jump intent instead of scrolling to the bottom of the channel.
+      return;
+    }
     const jumpHash = pendingJumpForChannel
-      ? `#message:${pendingJumpForChannel.messageId}`
+      ? formatChannelDocumentHash(
+          pendingJumpForChannel.target.kind === "heading"
+            ? {
+                kind: "heading",
+                blockId: pendingJumpForChannel.messageId,
+                headingIndex: pendingJumpForChannel.target.headingIndexInMessage,
+              }
+            : { kind: "block", blockId: pendingJumpForChannel.messageId },
+        )
       : liveHash;
     if (
       pendingChannelScroll?.channelId === s.selectedChannelId &&
@@ -650,8 +740,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const jumpTargetMessageId =
       pendingJumpForChannel?.messageId || appLinkMessageIdFromHash(jumpHash);
+    const jumpTargetKind =
+      pendingJumpForChannel?.target
+      ?? (liveDocAddress?.kind === "heading"
+        ? { kind: "heading" as const, headingIndexInMessage: liveDocAddress.headingIndex }
+        : undefined);
     const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId, {
-      target: pendingJumpForChannel?.target,
+      target: jumpTargetKind,
       requestId: pendingJumpForChannel?.requestId,
     });
     // The timeline is still opening; it bumps the jump revision when the
@@ -677,7 +772,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // The intent is consumed right here, so the highlight must outlive it —
       // hold the target row visible long enough for the reader to find it,
       // unless this is a document-heading TOC jump.
-      if (jumpTargetMessageId && shouldHighlightMessageJump(pendingJumpForChannel)) {
+      if (
+        jumpTargetMessageId
+        && shouldHighlightMessageJump(pendingJumpForChannel)
+        && jumpTargetKind?.kind !== "heading"
+      ) {
         armMessageJumpHighlight(jumpTargetMessageId);
       }
       return;
@@ -1412,12 +1511,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     runMobileScreenTransition,
   });
 
-  function navigateToChannel(channelId: string, messageId?: string, sequence?: number) {
+  function navigateToChannel(
+    channelId: string,
+    messageId?: string,
+    sequence?: number,
+    documentAddress?: ChannelDocumentFragment,
+  ) {
     const channelInState = s.realtimeChannels.get(channelId);
     const channel = channelInState || s.channelsRef.current.find((current) => current.id === channelId);
     if (!channel) return;
+    const resolvedAddress: ChannelDocumentFragment | undefined =
+      documentAddress ?? (messageId ? { kind: "block", blockId: messageId } : undefined);
+    const hasDocumentTarget = Boolean(resolvedAddress);
     setComposingConversation(false);
-    if (!messageId && pointerActivationAlreadyHandled(channelId)) return;
+    if (!hasDocumentTarget && pointerActivationAlreadyHandled(channelId)) return;
     // Focus stamps the incoming history refs before send(), while the route
     // still shows the old screen. Decide whether to push before that stamp.
     const changingChannel = s.selectedChannelIdRef.current !== channelId;
@@ -1432,7 +1539,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     });
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;
 
-    const nextPath = `${channelAppPath(channel, navigationSpaces)}${messageId ? `#message:${messageId}` : ""}`;
+    const nextHash = resolvedAddress ? formatChannelDocumentHash(resolvedAddress) : "";
+    const nextPath = `${channelAppPath(channel, navigationSpaces)}${nextHash}`;
     const commitNavigation = () => {
       const hasImmediateHistory = Boolean(
         s.mobileListFixture?.history[channelId] || s.historyBook.has(channelId)
@@ -1447,7 +1555,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.viewRef.current = "messages";
       s.selectedChannelIdRef.current = channelId;
       setWorkspaceSearchOpen(false);
-      if (!messageId && !s.isMobileViewportRef.current) {
+      if (!hasDocumentTarget && !s.isMobileViewportRef.current) {
         const existingDraft = composerDraftAtom.read(channelKey(channelId));
         if (
           existingDraft.text.length > 0 ||
@@ -1464,17 +1572,27 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // The entry keeps Next.js's router state, so the router does not follow.
       pushBrowserPath(nextPath, {});
       setBrowserPath(nextPath);
+      if (nextHash) setBrowserHash(nextHash);
     };
     if (changingChannel) {
       runMobileScreenTransition("forward", commitNavigation);
     } else {
       commitNavigation();
     }
-    if (messageId) {
+    if (resolvedAddress?.kind === "heading") {
+      queueMessageJump(channelId, resolvedAddress.blockId, sequence, undefined, {
+        kind: "heading",
+        headingIndexInMessage: resolvedAddress.headingIndex,
+      });
+    } else if (resolvedAddress?.kind === "block") {
       // Arm a distinct jump intent every time — including when the channel is
       // already open. Clearing browserHash after the first landing would
       // otherwise make a second follow-up click a no-op.
-      queueMessageJump(channelId, messageId, sequence);
+      queueMessageJump(channelId, resolvedAddress.blockId, sequence);
+    } else if (resolvedAddress?.kind === "section") {
+      // Let the section-hash resolver effect match the outline and arm a heading jump.
+      s.pendingMessageJumpRef.current = null;
+      s.pendingChannelScrollRef.current = null;
     } else {
       cancelMessageJump();
     }
@@ -1727,6 +1845,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function openInternalChannelLink(link: {
     spaceKey: string | null;
     channelKey: string;
+    documentAddress?: ChannelDocumentFragment;
     messageId?: string;
   }): Promise<void> {
     const currentSpaces = s.spacesRef.current;
@@ -1735,7 +1854,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const currentChannel = resolveChannelRouteKey(currentChannels, link.channelKey, currentSpaceId);
     if (currentChannel) {
       setHistoryError(null);
-      navigateToChannel(currentChannel.id, link.messageId);
+      navigateToChannel(currentChannel.id, link.messageId, undefined, link.documentAddress);
       return;
     }
 
@@ -1786,7 +1905,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.spacesRef.current = nextSpaces;
       setSpaces(s.spacesRef.current);
       setHistoryError(null);
-      navigateToChannel(nextChannel.id, link.messageId);
+      navigateToChannel(nextChannel.id, link.messageId, undefined, link.documentAddress);
     } catch (error) {
       setHistoryError(userErrorMessage(error, "Couldn't open this channel link"));
     }

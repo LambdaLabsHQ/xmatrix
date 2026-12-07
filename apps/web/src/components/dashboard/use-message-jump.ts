@@ -16,7 +16,7 @@ import {
   timelineRowIsOnScreen,
   timelineRowIsSettled,
 } from "./workspace-shell-helpers";
-import { appLinkMessageIdFromHash, clearBrowserHash } from "./workspace-shell-navigation";
+import { appLinkDocumentAddressFromHash, clearBrowserHash } from "./workspace-shell-navigation";
 import type { TimelineJumpHandle, TimelineJumpOptions, TimelineJumpOutcome } from "./workspace-message-timeline";
 
 export type TimelineJumpTarget =
@@ -103,9 +103,20 @@ export function stepJumpSettle(
   return { intent: { ...intent, settleFrames: intent.settleFrames + 1 }, action: "retry" };
 }
 
+export interface PromotedHashJump {
+  readonly blockId: string;
+  readonly target: TimelineJumpTarget;
+}
+
+export interface PromotedHashSectionJump {
+  readonly slug: string;
+  readonly occurrence: number;
+}
+
 /**
- * Promotes a live `window.location.hash` (`#message:<id>`) into a jump target only
- * when it is still present synchronously and not already armed for `selectedChannelId`.
+ * Promotes a live `window.location.hash` (`#doc:<id>`, `#doc:<id>:h<n>`, or
+ * legacy `#message:<id>`) into a jump target only when it is still present
+ * synchronously and not already armed for `selectedChannelId`.
  * Because `clearBrowserHash()` clears `window.location.hash` synchronously, a
  * same-commit `useEffect` never re-arms a jump that `useLayoutEffect` just cleared.
  */
@@ -113,14 +124,41 @@ export function promoteLocationHashJump(
   selectedChannelId: string | null,
   liveLocationHash: string,
   pending: MessageJumpIntent | null,
-): string | null {
+): PromotedHashJump | null {
   if (!selectedChannelId) return null;
-  const hashMessageId = appLinkMessageIdFromHash(liveLocationHash);
-  if (!hashMessageId) return null;
-  if (pending && pending.channelId === selectedChannelId && pending.messageId === hashMessageId) {
+  const parsed = appLinkDocumentAddressFromHash(liveLocationHash);
+  if (!parsed || parsed.kind === "section") return null;
+  const target: TimelineJumpTarget =
+    parsed.kind === "heading"
+      ? { kind: "heading", headingIndexInMessage: parsed.headingIndex }
+      : { kind: "message" };
+  if (
+    pending
+    && pending.channelId === selectedChannelId
+    && pending.messageId === parsed.blockId
+    && pending.target.kind === target.kind
+    && (target.kind !== "heading"
+      || (pending.target.kind === "heading" && pending.target.headingIndexInMessage === target.headingIndexInMessage))
+  ) {
     return null;
   }
-  return hashMessageId;
+  return { blockId: parsed.blockId, target };
+}
+
+/**
+ * Promotes a live `#section:<slug>[~N]` hash when no jump is already armed
+ * for `selectedChannelId`.
+ */
+export function promoteLocationHashSectionJump(
+  selectedChannelId: string | null,
+  liveLocationHash: string,
+  pending: MessageJumpIntent | null,
+): PromotedHashSectionJump | null {
+  if (!selectedChannelId) return null;
+  if (pending && pending.channelId === selectedChannelId) return null;
+  const parsed = appLinkDocumentAddressFromHash(liveLocationHash);
+  if (!parsed || parsed.kind !== "section") return null;
+  return { slug: parsed.slug, occurrence: parsed.occurrence };
 }
 
 export interface ResolvedTimelineJumpTarget {
@@ -314,7 +352,7 @@ export function useMessageJump({
     pendingMessageJumpRef.current = null;
     cancelSettle();
     abortSeek();
-    if (hadJump || (typeof window !== "undefined" && Boolean(appLinkMessageIdFromHash(window.location.hash)))) {
+    if (hadJump || (typeof window !== "undefined" && Boolean(appLinkDocumentAddressFromHash(window.location.hash)))) {
       clearBrowserHash();
       setBrowserHash("");
     }
