@@ -121,7 +121,7 @@ export function completeReference(draft: string, active: ActiveReference, text: 
   const tail = draft.slice(active.end);
   const closing = active.kind === "page" ? /^\s*(\]\]|】】)/u.exec(tail)?.[0].length ?? 0 : 0;
   const after = draft.slice(active.end + closing);
-  const spacer = /^\s/u.test(after) ? "" : " ";
+  const spacer = /^[ \t]/u.test(after) ? "" : " ";
   const value = draft.slice(0, active.start) + text + spacer + after;
   return { value, cursor: active.start + text.length + spacer.length, start: active.start,
     end: active.start + text.length };

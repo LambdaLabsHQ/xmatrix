@@ -100,7 +100,6 @@ import {
   invocationSelectionsEnvelope,
   isAgentBinding,
   selectComposerInvocation,
-  selectComposerReference,
   updateComposerInvocationDraft,
   type ComposerInvocationDraft,
 } from "./composer-invocation-bindings";
@@ -898,7 +897,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       setAttachedFiles((prev) => prev.filter((item) => item.id !== refId));
     },
   };
-  const applyExternalDraftRef = useRef<(next: string) => void>(() => {});
+  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number) => string | null>(() => null);
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
   const completionEnabled = Boolean(props.completion?.enabled);
@@ -982,18 +981,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const completion = useComposerCompletion({
     draft: draftText,
     landedDraft,
-    onDraftChange: (next) => {
-      updatePicks(updateComposerInvocationDraft(picksRef.current, next));
-      setDraftText(next);
-      applyExternalDraftRef.current(next);
+    onDraftChange: (next, nextCursor) => {
+      const applied = applyExternalDraftRef.current(next, nextCursor) ?? next;
+      updatePicks(updateComposerInvocationDraft(picksRef.current, applied));
+      setDraftText(applied);
     },
     onInvocationSelect: (next, selected, label) => {
       updatePicks(selectComposerInvocation(picksRef.current, next, selected, label));
-      setDraftText(next);
-      applyExternalDraftRef.current(next);
-    },
-    onReferenceSelect: (next, selected) => {
-      updatePicks(selectComposerReference(picksRef.current, next, selected));
       setDraftText(next);
       applyExternalDraftRef.current(next);
     },
@@ -2915,17 +2909,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     fieldRef.current = fieldAdapter;
     (view.dom as HTMLElement & { composerField?: ComposerField }).composerField = fieldAdapter;
 
-    applyExternalDraftRef.current = (next: string) => {
-      if (view.isDestroyed) return;
+    applyExternalDraftRef.current = (next: string, nextCursor?: number): string | null => {
+      if (view.isDestroyed) return null;
       const cur = editableMarkdownOf(view.state.doc);
-      if (cur === next) return;
+      if (cur === next) return cur;
       const patch = minimalTextPatch(cur, next);
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, cur);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, cur);
       const tr = view.state.tr.insertText(patch.insert, pmFrom, pmTo);
+      if (nextCursor !== undefined) {
+        const cursorDelta = nextCursor - (patch.start + patch.insert.length);
+        const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
+        tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+      }
       tr.setMeta("liveBlockExternal", true);
       view.dispatch(tr);
       view.focus();
+      return editableMarkdownOf(view.state.doc);
     };
 
     applyMentionRef.current = (candidate: InlineMentionCandidate) => {
