@@ -7,10 +7,12 @@ import {
   buildServerBetaReceipt,
   orchestrateServerBetaDeploy,
   parseServerBetaScope,
+  renderServerBetaConfigs,
   requiredLedgerJobsForScope,
   serverBetaTagMessage,
   verifyCiLedgerForScope,
 } from "./server-beta-deploy.mjs";
+import { loadProfile, resolveProfile } from "./deploy-config.mjs";
 import { verifyProductionDeploymentReceipt } from "./verify-production-deployment-receipt.mjs";
 
 const SHA = "c".repeat(40);
@@ -139,6 +141,33 @@ test("orchestrateServerBetaDeploy halts before Web activation and receipts if PG
   assert.equal(ran.includes("activateWeb"), false);
   assert.equal(ran.includes("receipt"), false);
   assert.equal(ran.includes("release"), false);
+});
+
+test("renderServerBetaConfigs resolves async production profile and stamps beta release metadata", async () => {
+  const env = {
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    XMATRIX_HYPERDRIVE_ID: "fedcba9876543210fedcba9876543210",
+    XMATRIX_HYPERDRIVE_SHARD_1_ID: "0123456789abcdef0123456789abcdef",
+    XMATRIX_PLATFORM_ADMIN_EMAILS: "admin@xmatrix.sh",
+    XMATRIX_PLATFORM_ADMIN_SPACE_ID: "space-admin",
+    XMATRIX_RUNTIME_LOCATION_HINT: "apac",
+  };
+  const profile = resolveProfile(await loadProfile("production"), env);
+  const rendered = await renderServerBetaConfigs({
+    scope: ["hub", "web"],
+    profile,
+    deploySha: SHA,
+    tag: "xmatrix-v4.16.1-beta.434",
+    version: "4.16.1-beta.434",
+    env,
+    write: false,
+  });
+  assert.match(rendered.hubConfigText, /XMATRIX_SENTRY_RELEASE = "xmatrix-v4\.16\.1-beta\.434"/u);
+  assert.match(rendered.hubConfigText, /XMATRIX_RELEASE_CHANNEL = "beta"/u);
+  const webJson = JSON.parse(rendered.webConfigText);
+  assert.equal(webJson.vars.XMATRIX_WEB_BUILD_ID, SHA);
+  assert.equal(webJson.vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v4.16.1-beta.434");
+  assert.equal(webJson.vars.XMATRIX_RELEASE_VERSION, "4.16.1-beta.434");
 });
 
 test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) and share explicit Hub secrets", () => {

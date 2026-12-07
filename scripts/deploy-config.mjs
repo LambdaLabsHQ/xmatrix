@@ -353,8 +353,11 @@ export async function renderComponent(component, resolved, env = process.env) {
   if (component === "hub") {
     const { parse, stringify } = await import("smol-toml");
     const versionJson = JSON.parse(await readFile(resolve(REPO_ROOT, "version.json"), "utf8"));
-    const releaseChannel = releaseChannelForVersion(versionJson?.version);
     const sentryRelease = env.XMATRIX_SENTRY_RELEASE?.trim() || "";
+    const explicitChannel = env.XMATRIX_RELEASE_CHANNEL?.trim();
+    const releaseChannel = explicitChannel === "beta" || explicitChannel === "stable"
+      ? explicitChannel
+      : (sentryRelease ? releaseChannelForVersion(sentryRelease) : releaseChannelForVersion(versionJson?.version));
     return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel, sentryRelease }))}\n`;
   }
   let releaseVersion = env.XMATRIX_RELEASE_VERSION?.trim() || "";

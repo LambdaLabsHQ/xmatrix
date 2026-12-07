@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { argumentValue, runCliMain } from "./cli-entrypoint.mjs";
 import { currentLedgerKey, HUB_SUITE_LEDGER_JOB, ledgerRef, remoteCommits } from "./ci-ledger.mjs";
 import { createCloudflareWorkersApi, extractUploadedVersionId } from "./cloudflare-workers-api.mjs";
-import { renderComponent, resolveProfile, loadProfile } from "./deploy-config.mjs";
+import { loadProfile, renderComponent, renderedConfigPath, resolveProfile } from "./deploy-config.mjs";
 import { createHealthChecker, createWranglerRunner, DEFAULT_HOLD_SECONDS, deployWithCanary } from "./hub-canary-deploy.mjs";
 import { buildProductionHubSecrets } from "./hub-production-secrets.mjs";
 import { computeHubContentKey, restoreHubContentHandoff } from "./hub-release-handoff.mjs";
@@ -321,6 +321,35 @@ async function fetchJsonWithRetry(url, check, { attempts = 20, delayMs = 1000, l
   throw lastError ?? new Error(`Timed out verifying ${label}`);
 }
 
+/** Renders Hub and Beta Web configs from a resolved production profile with runtime release identity. */
+export async function renderServerBetaConfigs({ scope, profile, deploySha, tag, version, env = process.env, write = true }) {
+  const components = parseServerBetaScope(Array.isArray(scope) ? scope.join(",") : scope);
+  let hubConfigPath = null;
+  let hubConfigText = null;
+  let webConfigPath = null;
+  let webConfigText = null;
+  if (components.includes("hub")) {
+    hubConfigPath = renderedConfigPath("hub", profile);
+    hubConfigText = await renderComponent("hub", profile, {
+      ...env,
+      XMATRIX_SENTRY_RELEASE: tag,
+      XMATRIX_RELEASE_CHANNEL: "beta",
+    });
+    if (write) writeFileSync(hubConfigPath, hubConfigText);
+  }
+  if (components.includes("web")) {
+    webConfigPath = renderedConfigPath("web-beta", profile);
+    webConfigText = await renderComponent("web-beta", profile, {
+      ...env,
+      XMATRIX_DEPLOY_SHA: deploySha,
+      XMATRIX_SENTRY_RELEASE: tag,
+      XMATRIX_RELEASE_VERSION: version,
+    });
+    if (write) writeFileSync(webConfigPath, webConfigText);
+  }
+  return { hubConfigPath, hubConfigText, webConfigPath, webConfigText };
+}
+
 async function runDeployCli(argv) {
   const scope = parseServerBetaScope(argumentValue(argv, "--components", "hub,web"));
   const env = process.env;
@@ -335,7 +364,8 @@ async function runDeployCli(argv) {
   const releaseToken = env.XMATRIX_RELEASE_GITHUB_TOKEN;
   const tempRoot = env.RUNNER_TEMP || os.tmpdir();
 
-  // 1. Fail-closed CI ledger proof on exact main Git tree.
+  // 1. Validate production profile and fail-closed CI ledger proof before claiming a tag.
+  const profile = resolveProfile(await loadProfile("production"), env);
   const ledger = verifyCiLedgerForScope({ scope, rev: deploySha, cwd: REPOSITORY_ROOT });
   console.log(`[server-beta] CI ledger verified for tree ${ledger.treeKey}: ${JSON.stringify(ledger.proofs)}`);
 
@@ -350,22 +380,13 @@ async function runDeployCli(argv) {
   });
   console.log(`[server-beta] claimed and pushed immutable tag ${tag} -> ${deploySha}`);
 
-  // 3. Resolve production profile and render configs with runtime release identity.
-  const profile = resolveProfile(loadProfile("production"), env);
+  // 3. Render Hub and Beta Web configs with runtime release identity.
   const hubOrigin = profile.hub.origin;
   const webOrigin = profile.web.beta.origin;
   const webWorkerName = profile.web.beta.workerName;
-  const hubConfigPath = scope.includes("hub")
-    ? renderComponent("production", "hub", { ...env, XMATRIX_SENTRY_RELEASE: tag }).outputPath
-    : null;
-  const webConfigPath = scope.includes("web")
-    ? renderComponent("production", "web-beta", {
-        ...env,
-        XMATRIX_WEB_BUILD_ID: deploySha,
-        XMATRIX_SENTRY_RELEASE: tag,
-        XMATRIX_RELEASE_VERSION: version,
-      }).outputPath
-    : null;
+  const { hubConfigPath, webConfigPath } = await renderServerBetaConfigs({
+    scope, profile, deploySha, tag, version, env,
+  });
 
   const hubBundleDir = path.join(tempRoot, "server-beta-hub-bundle");
   const hubHandoffDir = path.join(tempRoot, "server-beta-hub-handoff");
