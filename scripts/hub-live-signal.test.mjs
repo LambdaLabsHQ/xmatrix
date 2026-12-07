@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Readable } from "node:stream";
 import test from "node:test";
 
 import { hubLiveKey, waitForHubLiveSignal } from "./hub-live-signal.mjs";
@@ -14,7 +15,7 @@ test("hubLiveKey validates inputs and builds exact run-scoped R2 key", () => {
 test("waitForHubLiveSignal waits past 404 until live, aborts immediately on failed or tampered payload", async () => {
   let reads = 0;
   let current = 0;
-  const mockBody = (obj) => ({ Body: { transformToString: async () => JSON.stringify(obj) } });
+  const mockBody = (obj) => ({ Body: Readable.from([Buffer.from(JSON.stringify(obj))]) });
   const notFound = Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
 
   const liveClient = {

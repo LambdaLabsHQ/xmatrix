@@ -56,11 +56,13 @@ function withReleaseTagSuffix(etag, suffix) {
 async function withRuntimeReleaseMeta(response, env, method) {
   const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
   const release = typeof env?.XMATRIX_SENTRY_RELEASE === "string" ? env.XMATRIX_SENTRY_RELEASE.trim() : "";
-  if ((!buildId && !release) || response.status !== 200) return response;
+  const version = typeof env?.XMATRIX_RELEASE_VERSION === "string" ? env.XMATRIX_RELEASE_VERSION.trim() : "";
+  if ((!buildId && !release && !version) || response.status !== 200) return response;
   if (!(response.headers.get("content-type") || "").includes("text/html")) return response;
   const tags = [
     buildId ? `<meta name="xmatrix-build-id" content="${escapeHtmlAttr(buildId)}"/>` : "",
     release ? `<meta name="xmatrix-release" content="${escapeHtmlAttr(release)}"/>` : "",
+    version ? `<meta name="xmatrix-release-version" content="${escapeHtmlAttr(version)}"/>` : "",
   ].join("");
   const headers = new Headers(response.headers);
   if (buildId && headers.has("etag")) {
@@ -94,8 +96,9 @@ export default {
     if (toApp) return toApp;
     if (url.pathname === "/api/web-build" && (request.method === "GET" || request.method === "HEAD")) {
       const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
+      const version = typeof env?.XMATRIX_RELEASE_VERSION === "string" ? env.XMATRIX_RELEASE_VERSION.trim() : "";
       if (buildId) {
-        const body = request.method === "HEAD" ? null : JSON.stringify({ buildId });
+        const body = request.method === "HEAD" ? null : JSON.stringify({ buildId, ...(version ? { version } : {}) });
         return new Response(body, {
           status: 200,
           headers: {

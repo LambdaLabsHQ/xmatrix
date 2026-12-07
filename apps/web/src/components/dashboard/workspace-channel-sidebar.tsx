@@ -1124,8 +1124,8 @@ export function StartupShell({
               >
                 <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
                   <ChannelHeaderSkeleton />
-                  <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card">
-                    <div className="app-message-timeline min-h-0 flex-1 overflow-hidden bg-card">
+                  <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col">
+                    <div className="app-message-timeline min-h-0 flex-1 overflow-hidden">
                       <MessageTimelineSkeleton reserveDesktopTail />
                     </div>
                   </div>

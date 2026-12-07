@@ -112,6 +112,7 @@ import { cn } from "@/lib/utils";
 
 import { BetaTag, tagClass } from "./status-tag";
 import canonicalVersion from "../../../../../version.json" with { type: "json" };
+import { currentWebVersion } from "@/lib/web-release-meta";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -604,7 +605,7 @@ export function SettingsView({
             </span>
           }>
             <div className="py-2 text-sm">
-              <DetailRow label="Web version" value={canonicalVersion.version} />
+              <DetailRow label="Web version" value={currentWebVersion(canonicalVersion.version)} />
               <DetailRow label="App version" value={desktopContext?.version || "-"} />
               <DetailRow label="Platform" value={desktopContext ? desktopContext.platform : "-"} />
               <DetailRow label="Updates" value={desktopUpdateLabel(desktopUpdateStatus, desktopAvailable, desktopUpdateBridgeAvailable)} />

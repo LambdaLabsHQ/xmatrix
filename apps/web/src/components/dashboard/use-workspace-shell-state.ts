@@ -1938,7 +1938,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (locationRoute.view !== "messages" || locationChannel?.id !== selectedChannel.id) return;
     const canonicalPath = channelAppPath(selectedChannel, spaces);
     if (currentBrowserLocation() !== canonicalPath) {
-      replaceBrowserPath(canonicalPath);
+      const liveHash = typeof window !== "undefined" ? window.location.hash : "";
+      replaceBrowserPath(`${canonicalPath}${liveHash}`);
       setBrowserPath(canonicalPath);
     }
   }, [selectedChannel, spaces, view]);
@@ -1959,7 +1960,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       : view === "agents" ? agentsProfileEditPath(viewPath, currentBrowserLocation())
       : SPLIT_TOOL_VIEWS.includes(view) ? viewSelectionPath(viewPath, currentBrowserLocation()) : viewPath;
     if (location !== canonicalPath) {
-      replaceBrowserPath(canonicalPath);
+      const liveHash = view === "pages" && typeof window !== "undefined" ? window.location.hash : "";
+      replaceBrowserPath(`${canonicalPath}${liveHash}`);
       setBrowserPath(canonicalPath);
     }
   }, [currentSpaceId, routeInfo.conversationKey, selectedChannel, selectedPageId, spaces, view]);

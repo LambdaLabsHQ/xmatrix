@@ -1,0 +1,205 @@
+name: Web Beta Prebuild
+run-name: Web Beta Prebuild at ${{ github.sha }}
+
+# Prebuilds the content-addressed beta Web `.open-next/` bundle on main merges
+# so release trains hit R2 `handoffs/web-content/beta/<contentKey>/bundle` in
+# 0s build time. Per-release metadata (`XMATRIX_WEB_BUILD_ID`,
+# `XMATRIX_SENTRY_RELEASE`, `XMATRIX_RELEASE_VERSION`) is injected at Worker
+# deploy time (`scripts/deploy-config.mjs` + `apps/web/worker.mjs`), and
+# `web / deploy` independently recomputes the secret-bound `contentKey` and
+# verifies SHA-256 digests before deploying.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - package.json
+      - apps/web/**
+      - packages/protocol/**
+      - packages/core-mbt/**
+      - docs/guide/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+      - patches/**
+      - deploy/profiles/production.json
+      - scripts/deploy-config.mjs
+      - scripts/next-build-cache.mjs
+      - scripts/web-release-handoff.mjs
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: web-beta-prebuild
+  cancel-in-progress: true
+
+jobs:
+  prebuild-beta-web:
+    name: Prebuild content-addressed beta Web
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-us-release"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    env:
+      XMATRIX_RUNTIME_LOCATION_HINT: ${{ vars.XMATRIX_RUNTIME_LOCATION_HINT }}
+      XMATRIX_DEPLOY_SHA: ${{ github.sha }}
+      NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.SENTRY_DSN_WEB }}
+      NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
+      XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Restore full checkout after stale sparse state
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 30s git sparse-checkout disable || true
+          git config --worktree --unset-all core.sparseCheckout || true
+          git config --worktree --unset-all core.sparseCheckoutCone || true
+          git config --local --unset-all core.sparseCheckout || true
+          git config --local --unset-all core.sparseCheckoutCone || true
+          git read-tree -mu HEAD
+
+      - uses: ./.github/actions/clear-linux-proxy
+
+      - name: Compute content-addressed Web build keys
+        id: keys
+        run: |
+          set -euo pipefail
+          tree_key="$(node scripts/web-release-handoff.mjs tree-key beta HEAD)"
+          content_key="$(node scripts/web-release-handoff.mjs content-key beta HEAD)"
+          echo "tree_key=$tree_key" >> "$GITHUB_OUTPUT"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+          echo "Web beta tree_key=$tree_key content_key=$content_key"
+
+      - name: Check whether content-addressed beta Web bundle already exists in R2
+        id: existing
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/xmatrix-web-content-check"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/web-content/beta/${{ steps.keys.outputs.content_key }}" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/web-release-handoff.mjs verify-content "$directory" beta "${{ steps.keys.outputs.content_key }}"; then
+            rm -rf "$directory"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Verified beta Web content bundle already present in R2 for ${{ steps.keys.outputs.content_key }}"
+          else
+            rm -rf "$directory"
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: ./.github/actions/setup-pnpm-node
+        if: steps.existing.outputs.hit != 'true'
+        with:
+          pnpm-filter: "@xmatrix/web..."
+
+      - name: Load the production beta Web profile
+        if: steps.existing.outputs.hit != 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          XMATRIX_HYPERDRIVE_ID: ${{ secrets.XMATRIX_HYPERDRIVE_ID }}
+          XMATRIX_HYPERDRIVE_SHARD_1_ID: ${{ secrets.XMATRIX_HYPERDRIVE_SHARD_1_ID }}
+          XMATRIX_PLATFORM_ADMIN_EMAILS: ${{ secrets.XMATRIX_PLATFORM_ADMIN_EMAILS }}
+          XMATRIX_PLATFORM_ADMIN_SPACE_ID: ${{ secrets.XMATRIX_PLATFORM_ADMIN_SPACE_ID }}
+        run: node scripts/deploy-config.mjs env production web-beta >> "$GITHUB_ENV"
+
+      - name: Restore production Next.js build cache
+        if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-beta-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            next-cache-prod-beta-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Check whether Web lint and typecheck already passed this content
+        id: web-check-ledger
+        if: steps.existing.outputs.hit != 'true'
+        run: node scripts/ci-ledger.mjs lookup-any web-check web
+
+      - name: Build production beta Web bundle
+        if: steps.existing.outputs.hit != 'true'
+        env:
+          XMATRIX_NEXT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/.cache/xmatrix/next-cache/prod', env.HOME) || '' }}
+          XMATRIX_NEXT_BUILD_SKIP_CHECKS: ${{ steps.web-check-ledger.outputs.hit == 'true' && '1' || '' }}
+        run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
+
+      - name: Save production Next.js build cache
+        if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-beta-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+
+      - name: Inject Debug IDs and upload browser source maps to error reporting
+        if: steps.existing.outputs.hit != 'true'
+        working-directory: apps/web
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_WEB }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then exit 0; fi
+          assets=.open-next/assets/_next/static
+          release_name="xmatrix-web-content-${{ steps.keys.outputs.content_key }}"
+          pnpm exec sentry-cli sourcemaps inject "$assets"
+          if ! pnpm exec sentry-cli sourcemaps upload --release "${release_name:0:40}" "$assets"; then
+            echo "::warning::Browser source maps were not uploaded to error reporting"
+          fi
+          find .open-next/assets -name '*.map' -delete
+
+      - name: Package and upload content-addressed beta Web handoff to R2
+        if: steps.existing.outputs.hit != 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+          XMATRIX_RELEASE_TAG: web-content-beta
+          XMATRIX_RELEASE_COMPONENT: web-content-beta
+          XMATRIX_RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/xmatrix-web-content-handoff"
+          rm -rf "$directory"
+          node scripts/web-release-handoff.mjs create-content \
+            "$directory" apps/web "$XMATRIX_DEPLOY_SHA" beta "${{ steps.keys.outputs.content_key }}"
+          node scripts/r2-release-store.mjs upload-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "handoffs/web-content/beta/${{ steps.keys.outputs.content_key }}/attempt-1/bundle" \
+            --directory "$directory"
+          rm -rf "$directory"
+
+      - name: Record advisory Web content ledger ref
+        env:
+          RELEASE_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_TOKEN" ]; then exit 0; fi
+          auth="$(printf 'x-access-token:%s' "$RELEASE_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git push --force origin "HEAD:refs/web-content-ledger/beta/${{ steps.keys.outputs.tree_key }}" || \
+            echo "::warning::Could not update advisory Web content ledger ref"

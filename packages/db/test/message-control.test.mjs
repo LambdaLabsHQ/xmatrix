@@ -1030,9 +1030,17 @@ commandId: "command-delete"}));
 
 test("Message edit collapses finalize writes and copy-on-first-edit revisions to stay within connection round-trip budget", async () => {
   const replies = {
-    message_mutation_candidate_lock_v1: [mutableMessageRow({ timeline_sequence: 4, entity_version: 1, block_kind: "prose", payload_bundle_base64: "AA", recalled_at: null, sent_at: "2026-12-07T08:00:00.000Z" })],
+    message_mutation_candidate_lock_v1: [mutableMessageRow({ timeline_sequence: 4, entity_version: 1, payload_kind: "prose", payload_bundle_base64: "AA", recalled_at: null, sent_at: "2026-12-07T08:00:00.000Z" })],
     message_edit_update_v1: [{ message_id: "message-1" }],
     message_mutation_finalize_v1: [{ content_revision: "12" }],
+    // Production edit-message always includes live routing (postgres-message-authority.ts).
+    message_live_routing_v1: [{
+      recipient_count: "1",
+      recipient_user_ids: ["user-1"],
+      instance_owner_user_ids: [],
+      attention_summaries: [],
+      open_questions: [],
+    }],
   };
   const db = database((query) => placement(query) ?? (
     query.name?.startsWith("channel_capability_message_")
@@ -1053,16 +1061,25 @@ test("Message edit collapses finalize writes and copy-on-first-edit revisions to
     recordBlockRevision: true,
     previousBody: "before",
     nextBody: "after",
+    includeLiveRouting: true,
   });
   assert.equal(result.entityVersion, 2);
   assert.equal(result.contentRevision, 12);
+  assert.deepEqual(result.liveRouting, {
+    recipientUserIds: ["user-1"],
+    recipientNotifications: [],
+    instanceOwnerUserIds: [],
+  });
   const names = db.calls.map((call) => call.name);
   assert.ok(names.includes("block_revision_insert_pair_v1"), "copy-on-first-edit inserts baseline and next revision in one statement");
   assert.equal(names.includes("block_revision_insert_v1"), false);
   assert.ok(names.includes("message_mutation_finalize_v1"));
-  // Excluding placement resolution and unnamed BEGIN/COMMIT, the copy-on-first-edit transaction runs 8 SQL queries (10 round trips total, well under the 12-round-trip budget).
+  assert.ok(names.includes("message_live_routing_v1"), "production edit-message reads live routing in the same transaction");
+  // Excluding placement resolution and unnamed BEGIN/COMMIT, the production copy-on-first-edit
+  // path is 9 named SQL queries (11 round trips total: 8 edit SQL + live routing + BEGIN/COMMIT).
   const txQueries = names.filter((name) => Boolean(name) && name !== "space_placement_resolve_v1");
-  assert.equal(txQueries.length, 8, `expected 8 named SQL queries inside message.edit transaction, got ${txQueries.length}: ${txQueries.join(", ")}`);
+  assert.equal(txQueries.length, 9, `expected 9 named SQL queries inside message.edit transaction, got ${txQueries.length}: ${txQueries.join(", ")}`);
+  assert.ok(txQueries.length + 2 <= 12, `production message.edit used ${txQueries.length + 2} round trips (budget 12)`);
 });
 
 test("Message reads hide the nonempty PostgreSQL redaction sentinel", async () => {

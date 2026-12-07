@@ -2971,14 +2971,14 @@ export const MessageTimeline = memo(function MessageTimeline({
               data-timeline-frame
               data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
               style={bottomDockReserveStyle}
-              className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card"
+              className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"
             >
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
                   data-open-redex-count={openRedexes.length || undefined}
                   className={cn(
-                    "z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
+                    "z-20 flex shrink-0 items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >
@@ -3026,7 +3026,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
                 className={cn(
-                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card [overflow-anchor:none]",
+                  "app-message-timeline min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]",
                   hasWorkDock && "app-message-timeline-work-dock-offset",
                   compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
@@ -3124,7 +3124,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   aria-label="Below view"
                   data-timeline-bottom-slot
                   className={cn(
-                    "z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]",
+                    "z-20 flex shrink-0 items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >

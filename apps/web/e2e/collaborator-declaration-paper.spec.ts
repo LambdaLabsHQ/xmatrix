@@ -54,6 +54,45 @@ for (const mobile of [false, true]) {
     await expect(page.getByTestId("channel-collaborators-add-trigger")).toHaveCount(0);
     await expect(page.getByTestId("channel-collaborators-textarea")).toHaveCount(0);
 
+    // Channel content surface and right details surface share one `--app-panel-paper`
+    // background with no color distinction between them.
+    const surfaceBg = await page.evaluate(() => {
+      const appRoot = document.querySelector(".xmatrix-app");
+      if (!appRoot) throw new Error("missing .xmatrix-app");
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = "var(--app-panel-paper)";
+      appRoot.append(probe);
+      const paper = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+
+      const effectiveBg = (selector: string): string | null => {
+        let node: Element | null = document.querySelector(selector);
+        while (node) {
+          const bg = getComputedStyle(node).backgroundColor;
+          if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg;
+          node = node.parentElement;
+        }
+        return null;
+      };
+
+      const timelineFrame = document.querySelector(".app-message-timeline-frame");
+      return {
+        paper,
+        timelineFrameOwnBg: timelineFrame ? getComputedStyle(timelineFrame).backgroundColor : null,
+        timelineFrameBg: effectiveBg(".app-message-timeline-frame"),
+        timelineBg: effectiveBg(".app-message-timeline"),
+        detailsBg: effectiveBg(".app-details"),
+        headerBg: effectiveBg(".app-panel-header"),
+      };
+    });
+    expect(surfaceBg.timelineFrameOwnBg).toBe("rgba(0, 0, 0, 0)");
+    expect(surfaceBg.timelineFrameBg).toBe(surfaceBg.paper);
+    expect(surfaceBg.timelineBg).toBe(surfaceBg.paper);
+    expect(surfaceBg.detailsBg).toBe(surfaceBg.paper);
+    if (!mobile) {
+      expect(surfaceBg.headerBg).toBe(surfaceBg.paper);
+    }
+
     await page.screenshot({
       path: testInfo.outputPath(`collaborator-rail-view-${mobile ? "mobile" : "desktop"}.png`),
     });

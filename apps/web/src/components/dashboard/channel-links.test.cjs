@@ -62,7 +62,30 @@ test("same-origin channel and thread links are classified as internal navigation
     assert.deepEqual(link, {
       spaceKey: channelAppPath(target, spaces).split("/")[2],
       channelKey: decodeURIComponent(channelAppPath(target, spaces).split("/")[4]),
+      documentAddress: { kind: "block", blockId: "message:42", legacyMessageHash: true },
       messageId: "message:42",
+    });
+
+    const docLink = parseInternalChannelLink(
+      `${channelAppPath(target, spaces)}#doc:message%3A42:h2`,
+      "https://xmatrix.example/app"
+    );
+    assert.deepEqual(docLink, {
+      spaceKey: channelAppPath(target, spaces).split("/")[2],
+      channelKey: decodeURIComponent(channelAppPath(target, spaces).split("/")[4]),
+      documentAddress: { kind: "heading", blockId: "message:42", headingIndex: 2 },
+      messageId: "message:42",
+    });
+
+    const sectionLink = parseInternalChannelLink(
+      `${channelAppPath(target, spaces)}#section:2-rollout-plan`,
+      "https://xmatrix.example/app"
+    );
+    assert.deepEqual(sectionLink, {
+      spaceKey: channelAppPath(target, spaces).split("/")[2],
+      channelKey: decodeURIComponent(channelAppPath(target, spaces).split("/")[4]),
+      documentAddress: { kind: "section", slug: "2-rollout-plan", occurrence: 0 },
+      messageId: undefined,
     });
   }
 });
@@ -120,7 +143,11 @@ test("the short /channels/<id> address an Agent writes opens in the app, not in 
   assert.deepEqual(parseInternalChannelLink(`https://xmatrix.example/channels/${id}`, "https://xmatrix.example/app"),
     { spaceKey: null, channelKey: id, messageId: undefined });
   assert.deepEqual(parseInternalChannelLink(`/channels/${id}#message:m1`, "https://xmatrix.example/app"),
-    { spaceKey: null, channelKey: id, messageId: "m1" });
+    { spaceKey: null, channelKey: id, documentAddress: { kind: "block", blockId: "m1", legacyMessageHash: true }, messageId: "m1" });
+  assert.deepEqual(parseInternalChannelLink(`/channels/${id}#doc:m1`, "https://xmatrix.example/app"),
+    { spaceKey: null, channelKey: id, documentAddress: { kind: "block", blockId: "m1" }, messageId: "m1" });
+  assert.deepEqual(parseInternalChannelLink(`/channels/${id}#section:overview~2`, "https://xmatrix.example/app"),
+    { spaceKey: null, channelKey: id, documentAddress: { kind: "section", slug: "overview", occurrence: 1 }, messageId: undefined });
   assert.equal(resolveChannelRouteKey([channel], channel.id, null)?.id, channel.id);
   // The channel list itself and other sites stay out.
   assert.equal(parseInternalChannelLink("/channels", "https://xmatrix.example/app"), null);
