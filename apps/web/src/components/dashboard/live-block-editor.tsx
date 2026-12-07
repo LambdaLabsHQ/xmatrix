@@ -135,6 +135,7 @@ import {
   markdownCursorOffsetsOf,
   minimalDocDiffTransaction,
   minimalTextPatch,
+  planReferenceBindingRewrites,
   proseMirrorPosOfMarkdownOffset,
   reconcileCrdtAttachBody,
   remapMarkdownOffsetAcrossDiff,
@@ -227,6 +228,7 @@ export interface LiveBlockCrdtSessionConfig {
   readonly token: string;
   readonly userColor?: string;
   readonly resolveCursorFace?: (user: PageCursorAwarenessUser) => PageCursorRenderOptions | undefined;
+  readonly onAttachAttachments?: (attachments: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCommitted?: (body: string, entityVersion: number) => void;
   readonly onExternalSync?: (notice: {
     readonly entityVersion: number;
@@ -1508,16 +1510,72 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       const notifyAgents = !plan.diff.hasIncomplete && !suppressAutoSummon && !deferAutoSummon && !holdsCommands;
 
-      const drainQueuedCommit = () => {
+      const drainQueuedCommit = (): boolean => {
         if (!queuedCommit || dismissed || view.isDestroyed) {
           queuedCommit = null;
           queuedShortcutBody = null;
-          return;
+          return false;
         }
         const next = queuedCommit;
         queuedCommit = null;
         queuedShortcutBody = null;
-        commitIfDirty(next.reason, next.closeAfter);
+        return commitIfDirty(next.reason, next.closeAfter);
+      };
+
+      const finishCommitCycle = () => {
+        committing = false;
+        if (!drainQueuedCommit() && !dismissed && !view.isDestroyed) {
+          const hasRemainingAttachments = boundBlockId !== null
+            ? attachedFilesRef.current.some((item) => !committedAttachmentIds.has(item.id))
+            : attachedFilesRef.current.length > 0;
+          if (currentMarkdown().trim() !== baselineMarkdown.trim() || hasRemainingAttachments) {
+            hasUserDocChange = true;
+            scheduleAutoCommit();
+          }
+        }
+        if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+          scheduleCrdtAttach();
+        }
+      };
+
+      const recordCommittedAttachments = (
+        boundAttachments: readonly ChannelAttachment[],
+        placeById: ReadonlyMap<string, number> | null,
+        clearEditorBuffer: boolean,
+      ) => {
+        const committedIds = new Set(boundAttachments.map((item) => item.id));
+        for (const id of committedIds) committedAttachmentIds.add(id);
+        if (placeById && boundAttachments.length > 0) {
+          for (const item of boundAttachments) {
+            const place = placeById.get(item.id);
+            if (place !== undefined) {
+              committedAttachmentsByPlaceRef.current.set(place, item);
+            }
+          }
+          rewriteInlineAttachmentRefsInDoc(placeById);
+          landBaseline(normalizeAttachmentRefs(baselineMarkdown, boundAttachments));
+        }
+        if (clearEditorBuffer && boundAttachments.length > 0) {
+          const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
+          attachedFilesRef.current = nextAttached;
+          setAttachedFiles(nextAttached);
+        }
+      };
+
+      const canonicalizeReferenceBindingsInDoc = (): string => {
+        const currentMd = currentMarkdown();
+        const planned = planReferenceBindingRewrites(currentMd, picksRef.current);
+        if (planned.rewritesDescending.length === 0) return currentMd;
+        const tr = view.state.tr;
+        for (const rewrite of planned.rewritesDescending) {
+          const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.start, currentMd);
+          const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.end, currentMd);
+          tr.insertText(rewrite.reference, pmFrom, pmTo);
+        }
+        tr.setMeta("liveBlockSync", true);
+        view.dispatch(tr);
+        updatePicks(planned.nextDraft);
+        return currentMarkdown();
       };
 
       const clearCommittedAgentPicks = () => {
@@ -1548,99 +1606,90 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
       };
 
-      // Direct per-block Y.Doc CRDT flush path: persist on Hub via FLUSH without duplicate HTTP PATCH.
-      // Explicit agent invocation selections stay on the CRDT path (encoded inside FLUSH) so
-      // picking an @agent from autocomplete never races disconnect-flush against HTTP PATCH.
-      // When #channel / [[page]] reference bindings are present, fall through to HTTP PATCH so
-      // `composerSendDraft` rewrites display text to canonical `channel:<id>` / `page:<id>` wire
-      // tokens (and `invocationSelectionsEnvelope` hashes the exact persisted body).
-      // A pause that holds commands back lands no picked @agent: the picks wait for the command to land.
+      // Single-writer per-block Y.Doc CRDT flush path: once CRDT is active, ALL edits
+      // (prose, #channel/[[page]] references, attachments, and @agent selections) flow
+      // strictly through Y.Doc + FLUSH — never a racing HTTP body PATCH.
       const hasExplicitSelections = !holdsCommands && Boolean(picksRef.current?.bindings.some(isAgentBinding));
       const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
-      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
-        if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush) {
+      const canAttachViaCrdt = attachments.length === 0 || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
+      if (isCrdtActive() && canAttachViaCrdt && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
+        if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush && attachments.length === 0) {
           if (shouldCloseAfter) {
             dismissAndClose();
           }
           return false;
         }
         const flushReason = reason === "keepup" ? "pause" : reason;
-        if (!hasExplicitSelections) {
+        let flushMd = md;
+        if (hasReferenceBindings) {
+          const canonicalDocMd = canonicalizeReferenceBindingsInDoc();
+          const refreshedPlan = resolveBlockFlushPlan(reason, landedMarkdown(), canonicalDocMd);
+          flushMd = refreshedPlan.action === "commit" ? refreshedPlan.body : canonicalDocMd;
+        }
+        const finalizeCrdtFlush = (committedBody: string, meta: LiveBlockCommitMeta) => {
+          if (!holdsCommands) clearCommittedAgentPicks();
+          if (shouldCloseAfter) {
+            flushedBeforeDestroy = true;
+            dismissed = true;
+            clearTimers();
+            emitDraft(false, true);
+            return propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true });
+          }
+          if (deferAutoSummon) {
+            scheduleAutoSummonSettle();
+          }
+          return undefined;
+        };
+        if (attachments.length === 0 && !hasExplicitSelections) {
           const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
           if (sent) {
-            landBaseline(md);
+            landBaseline(flushMd);
             hasUserDocChange = holdsCommands;
             setCommitError(null);
-            const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
-            if (shouldCloseAfter) {
-              flushedBeforeDestroy = true;
-              dismissed = true;
-              clearTimers();
-              emitDraft(false, true);
-              void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-            } else if (deferAutoSummon) {
-              scheduleAutoSummonSettle();
-            }
+            const { body, meta } = buildCommitPayload(flushMd, reason, attachments, notifyAgents, landsInPlace);
+            void finalizeCrdtFlush(body, meta);
             return true;
           }
-        } else if (selectionSpaceId) {
+        } else {
           const prevBaseline = baselineMarkdown;
           const prevDirty = hasUserDocChange;
           const prevPicks = picksRef.current;
-          const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
+          const attachmentPlaceMap = attachments.length > 0 ? buildAttachmentPlaceMap(attachments).placeById : null;
+          const { body: builtBody, meta } = buildCommitPayload(flushMd, reason, attachments, notifyAgents, landsInPlace);
+          const wireBody = attachments.length > 0 ? normalizeAttachmentRefs(builtBody, attachments) : builtBody;
           const selectedTargets = meta.selections ?? [];
-          landBaseline(md);
-          hasUserDocChange = false;
+          landBaseline(flushMd);
+          hasUserDocChange = holdsCommands;
           committing = true;
           setCommitError(null);
-          void invocationSelectionsEnvelope(body, selectedTargets, selectionSpaceId)
-            .then((invocationSelections) => {
-              if (!dismissed && isCrdtActive()) {
-                const sent = crdtSession!.flush({
-                  notifyAgents,
-                  reason: flushReason,
-                  invocationSelections,
-                });
-                if (sent) {
-                  clearCommittedAgentPicks();
-                  if (shouldCloseAfter) {
-                    flushedBeforeDestroy = true;
-                    dismissed = true;
-                    clearTimers();
-                    emitDraft(false, true);
-                    return propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-                  }
-                  return;
-                }
-              }
-              if (shouldCloseAfter) {
-                dismissed = true;
-                clearTimers();
-                emitDraft(false, true);
-              }
-              const httpBaseBody = lastConfirmedServerBody;
-              if (propsRef.current.mode === "edit") {
-                hasReceivedPostCommitSync = false;
-              }
-              return Promise.resolve(propsRef.current.onCommit(body, { ...meta, baseBody: httpBaseBody })).then(() => {
-                preHttpCommitServerBody = httpBaseBody;
-                lastConfirmedServerBody = body;
-                if (propsRef.current.mode === "edit") {
-                  hasLocalHttpCommit = true;
-                  hasReceivedPostCommitSync = false;
-                }
-                clearCommittedAgentPicks();
+          void (async () => {
+            if (attachments.length > 0) {
+              await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
+              recordCommittedAttachments(
+                attachments,
+                attachmentPlaceMap,
+                liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+              );
+            }
+            const invocationSelections = hasExplicitSelections && selectionSpaceId && selectedTargets.length > 0
+              ? await invocationSelectionsEnvelope(wireBody, selectedTargets, selectionSpaceId)
+              : undefined;
+            if (!dismissed && isCrdtActive()) {
+              const sent = crdtSession!.flush({
+                notifyAgents,
+                reason: flushReason,
+                ...(invocationSelections !== undefined ? { invocationSelections } : {}),
               });
-            })
-            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks))
-            .finally(() => {
-              committing = false;
-              drainQueuedCommit();
-              if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-                scheduleCrdtAttach();
+              if (sent) {
+                await finalizeCrdtFlush(wireBody, meta);
+                return;
               }
-            });
+            }
+            throw new Error("Live editing connection dropped before saving");
+          })()
+            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks))
+            .finally(finishCommitCycle);
           return true;
         }
       }
@@ -1694,17 +1743,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         .then((committedId) => {
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, attachments);
-          for (const id of committedIds) committedAttachmentIds.add(id);
-          if (attachmentPlaceMap && attachments.length > 0 && (propsRef.current.mode === "edit" || isBoundInsert)) {
-            for (const item of attachments) {
-              const place = attachmentPlaceMap.get(item.id);
-              if (place !== undefined) {
-                committedAttachmentsByPlaceRef.current.set(place, item);
-              }
-            }
-            rewriteInlineAttachmentRefsInDoc(attachmentPlaceMap);
-            landBaseline(normalizeAttachmentRefs(baselineMarkdown, attachments));
-          }
+          recordCommittedAttachments(
+            attachments,
+            (propsRef.current.mode === "edit" || isBoundInsert) ? attachmentPlaceMap : null,
+            propsRef.current.mode === "edit" && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+          );
           if (deferAutoSummon && !shouldCloseAfter) {
             scheduleAutoSummonSettle();
           }
@@ -1713,15 +1756,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             hasReceivedPostCommitSync = false;
           }
           if (!holdsCommands) clearCommittedAgentPicks();
-          if (
-            attachments.length > 0
-            && propsRef.current.mode === "edit"
-            && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true)
-          ) {
-            const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
-            attachedFilesRef.current = nextAttached;
-            setAttachedFiles(nextAttached);
-          }
           if (activeBoundId) return;
           const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
           const queuedCloseClean = Boolean(queuedCommit?.closeAfter) && currentMarkdown().trim() === builtBody.trim();
@@ -1736,7 +1770,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (resolvedAction === "bind_in_place" && hasBlockId) {
             // Single-mount in-place binding: bind the server blockId onto THIS
             // exact mounted editor with 0 DOM unmounts, 0 EditorView recreations,
-            // and 0 IME interruptions.
+            // and 0 IME interruptions. Follow-up dirty text is re-scheduled in
+            // `finishCommitCycle()` once `committing` flips back to false.
             boundBlockId = committedId;
             syncLandedDraft();
             if (!view.isDestroyed) {
@@ -1744,10 +1779,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               view.dom.setAttribute("data-live-block-id", committedId);
             }
             propsRef.current.onBindBlock?.(committedId);
-            if (!view.isDestroyed && currentMarkdown().trim() !== baselineMarkdown.trim()) {
-              hasUserDocChange = true;
-              scheduleAutoCommit();
-            }
           } else if (resolvedAction === "dismiss") {
             queuedCommit = null;
             queuedShortcutBody = null;
@@ -1760,13 +1791,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
         })
         .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
-        .finally(() => {
-          committing = false;
-          drainQueuedCommit();
-          if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-            scheduleCrdtAttach();
-          }
-        });
+        .finally(finishCommitCycle);
       return true;
     };
 

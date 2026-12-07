@@ -539,3 +539,42 @@ test("OS window blur keeps inline editor open for voice dictation while in-page 
     globalThis.Element = prevElement;
   }
 });
+
+test("planReferenceBindingRewrites produces descending in-doc rewrites and shifts surviving @agent selections", () => {
+  const { planReferenceBindingRewrites } = require("./live-block-editor-helpers.ts");
+  const { selectComposerInvocation, selectComposerReference } = require("./composer-invocation-bindings.ts");
+
+  const body = "注意。#xmatrix 频道输入丢失排查 和 [[实时文档哲学]] 请 @claude 一起看";
+  const chanToken = "#xmatrix 频道输入丢失排查";
+  const pageToken = "[[实时文档哲学]]";
+  const agentToken = "@claude";
+  let draft = selectComposerReference(undefined, body, {
+    start: body.indexOf(chanToken),
+    end: body.indexOf(chanToken) + chanToken.length,
+    text: chanToken,
+    reference: "channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3",
+  });
+  draft = selectComposerReference(draft, body, {
+    start: body.indexOf(pageToken),
+    end: body.indexOf(pageToken) + pageToken.length,
+    text: pageToken,
+    reference: "page:b9323189-d819-444b-ba62-626d01a1a74d",
+  });
+  draft = selectComposerInvocation(draft, body, {
+    start: body.indexOf(agentToken),
+    end: body.indexOf(agentToken) + agentToken.length,
+    text: agentToken,
+    target: { kind: "registration", registrationId: "reg-claude", harness: "claude", machineId: "m-1" },
+  });
+
+  const planned = planReferenceBindingRewrites(body, draft);
+  assert.equal(planned.rewritesDescending.length, 2);
+  assert.ok(planned.rewritesDescending[0].start > planned.rewritesDescending[1].start);
+  assert.equal(
+    planned.canonicalMarkdown,
+    "注意。channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3 和 page:b9323189-d819-444b-ba62-626d01a1a74d 请 @claude 一起看",
+  );
+  assert.equal(planned.nextDraft?.bindings.length, 1);
+  const shifted = planned.nextDraft.bindings[0];
+  assert.equal(planned.canonicalMarkdown.slice(shifted.start, shifted.end), "@claude");
+});

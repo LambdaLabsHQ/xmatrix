@@ -570,6 +570,12 @@ export const blockSessionWriteRoute = (i: {
     i.hasLiveEditors, i.skipYjsSync, i.isTombstone, i.hasExpectedVersion === true,
   )] ?? "direct_pg";
 
+export const blockSessionExternalSubmitPrefer = (
+  dirty: boolean,
+  localEqCommitted: boolean,
+): "ours" | "theirs" =>
+  mbt.block_session_external_submit_prefer(dirty, localEqCommitted) === 0 ? "ours" : "theirs";
+
 export const blockSessionPgMergeMode = (
   baseEqCurrent: boolean,
   incomingEqCurrent: boolean,

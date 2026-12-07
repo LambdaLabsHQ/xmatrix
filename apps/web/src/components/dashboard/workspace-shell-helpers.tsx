@@ -743,6 +743,7 @@ export type MessageRowProps = {
       baseBody?: string;
       attachments?: readonly ChannelAttachment[];
       selections?: readonly AgentInvocationSelection[];
+      attachmentsOnly?: boolean;
     },
   ) => void | Promise<void>;
   onRecall: (message: TimelineItem) => void;

@@ -23,6 +23,9 @@
 //   2 = flush_persist_and_hibernate, 3 = destroy_and_clear
 // External write route codes:
 //   0 = direct_pg, 1 = route_through_do, 2 = tombstone_close_do
+// External submit conflict preference codes:
+//   0 = prefer_live_ours (preserve live uncommitted Yjs keystrokes),
+//   1 = prefer_incoming_theirs (adopt incoming REST edit when DO has no uncommitted delta)
 // PostgreSQL merge mode codes:
 //   0 = direct_incoming,
 //   1 = same_actor_word_merge_or_incoming,
@@ -211,6 +214,30 @@ pub fn block_session_write_route(
     1
   } else {
     0
+  }
+}
+
+///|
+/// Decides conflict-resolution preference when an external REST `PATCH`
+/// arrives while a live CRDT `ChannelBlockSession` is active:
+///   0 = prefer_live_ours (live Y.Doc has uncommitted keystrokes ahead of REST snapshot)
+///   1 = prefer_incoming_theirs (live Y.Doc has no uncommitted delta over committedBody)
+///
+/// Proved by Z3: whenever `dirty && !local_eq_committed`, a slower REST snapshot
+/// NEVER wins over live Yjs keystrokes (`result == 0`) — eliminating same-author
+/// stale-HTTP-prefix truncation by construction.
+#export_name("block_session_external_submit_prefer")
+pub fn block_session_external_submit_prefer(
+  dirty : Bool,
+  local_eq_committed : Bool,
+) -> Int where {
+    proof_ensure: result => result >= 0 && result <= 1,
+    proof_ensure: result => if dirty && !local_eq_committed { result == 0 } else { result == 1 },
+} {
+  if dirty && !local_eq_committed {
+    0
+  } else {
+    1
   }
 }
 
