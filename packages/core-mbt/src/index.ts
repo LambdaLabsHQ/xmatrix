@@ -2936,3 +2936,74 @@ export function commentReplyPlacementDecision(i: {
     anchorKind: raw.anchor_kind === 1 ? "last_confirmed_reply" : "root",
   };
 }
+
+export interface CommentInlineAnchorAlignmentResult {
+  readonly cardLeft: number;
+  readonly pointerLeft: number;
+  readonly showPointer: boolean;
+}
+
+export function commentInlineAnchorAlignment(i: {
+  readonly hasAnchor: boolean;
+  readonly anchorLeft: number;
+  readonly anchorRight: number;
+  readonly containerWidth: number;
+  readonly cardWidth: number;
+  readonly pointerInset: number;
+}): CommentInlineAnchorAlignmentResult {
+  const clampCoord = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000, Math.max(-100_000, Math.round(v))) : 0;
+  const clampWidth = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000, Math.max(0, Math.round(v))) : 0;
+  const clampInset = (v: number) =>
+    Number.isFinite(v) ? Math.min(1_000, Math.max(0, Math.round(v))) : 0;
+  const raw = mbt.comment_inline_anchor_alignment(
+    i.hasAnchor,
+    clampCoord(i.anchorLeft),
+    clampCoord(i.anchorRight),
+    clampWidth(i.containerWidth),
+    clampWidth(i.cardWidth),
+    clampInset(i.pointerInset),
+  ) as {
+    card_left: number;
+    pointer_left: number;
+    show_pointer: boolean;
+  };
+  return {
+    cardLeft: raw.card_left,
+    pointerLeft: raw.pointer_left,
+    showPointer: raw.show_pointer,
+  };
+}
+
+export interface CommentVisualLineSlotResult {
+  readonly splitInline: boolean;
+  readonly slotPos: number;
+}
+
+export function commentVisualLineSlotPos(i: {
+  readonly canSplitBlock: boolean;
+  readonly anchorEndPos: number;
+  readonly lineEndPos: number;
+  readonly blockEndPos: number;
+  readonly blockAfterPos: number;
+}): CommentVisualLineSlotResult {
+  const clampOffset = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000_000, Math.max(0, Math.trunc(v))) : 0;
+  const blockEndPos = clampOffset(i.blockEndPos);
+  const blockAfterPos = Math.max(blockEndPos, clampOffset(i.blockAfterPos));
+  const raw = mbt.comment_visual_line_slot_pos(
+    i.canSplitBlock,
+    clampOffset(i.anchorEndPos),
+    clampOffset(i.lineEndPos),
+    blockEndPos,
+    blockAfterPos,
+  ) as {
+    split_inline: boolean;
+    slot_pos: number;
+  };
+  return {
+    splitInline: raw.split_inline,
+    slotPos: raw.slot_pos,
+  };
+}

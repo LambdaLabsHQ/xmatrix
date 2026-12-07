@@ -16,6 +16,7 @@ import {
   type InlineCommentThread,
   type ReductionAnchorReference,
 } from "./reduction-request";
+import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import { renderInlineCommentSlotItems } from "./reduction-request-card";
 import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
@@ -269,9 +270,13 @@ export function useChannelInlineComments(options: {
     return { openReductionAnchors };
   }, [activeComposerSettledByThread, activeReductionComposer, composeContext?.commitInlineBlock, inPageMargin, isJoined]);
 
-  const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
+  const renderInlineCommentSlot = useCallback((
+    commentIds: readonly string[],
+    anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+  ): ReactNode =>
     renderInlineCommentSlotItems({
       commentIds,
+      anchorAlignments,
       activeComposer: activeReductionComposer,
       getMessageById: (id) => messageById.get(id),
       threadById,

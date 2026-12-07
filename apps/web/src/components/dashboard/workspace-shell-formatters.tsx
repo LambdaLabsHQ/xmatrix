@@ -134,7 +134,22 @@ export function createMessageMarkdownComponents(
     const delivered = /^Request\s+(request:\S+)$/u.exec(markdownTextContent(children).trim());
     const span = delivered && node?.children.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
     if (span?.kind === "request") return <RequestReferenceBlock requestRef={span.requestRef} />;
-    return <p {...commentPassageProps(node)} className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>{renderMentionChildren(children, node)}</p>;
+    const splitGroup = typeof node?.properties?.dataCommentSplitGroup === "string"
+      ? node.properties.dataCommentSplitGroup
+      : undefined;
+    const splitPart = typeof node?.properties?.dataCommentSplitPart === "string"
+      ? node.properties.dataCommentSplitPart
+      : undefined;
+    return (
+      <p
+        {...commentPassageProps(node)}
+        {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
+        {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
+        className={splitPart === "cont" ? "mt-0 whitespace-pre-wrap" : RICH_MESSAGE_PARAGRAPH_CLASS_NAME}
+      >
+        {renderMentionChildren(children, node)}
+      </p>
+    );
   },
   blockquote: ({ children }) => (
     <blockquote className="message-quote mt-2 min-w-0 max-w-full border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
