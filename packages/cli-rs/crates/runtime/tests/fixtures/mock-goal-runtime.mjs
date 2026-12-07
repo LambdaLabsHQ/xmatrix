@@ -711,8 +711,12 @@ function handleAcp(message) {
       // - `acp-retry-cancelling` (primary `session/prompt` racing prior cancel):
       //   rejects the first prompt with `-32603` "running prompt is being
       //   cancelled", emits a stale update, then succeeds on retry.
+      // - `acp-steer-preempt-cancel` (Cursor-like preemptive cancel): answers
+      //   the primary prompt with `stopReason: "cancelled"` when a concurrent
+      //   steer arrives, then runs and completes the steer with `end_turn`.
       if (provider === "acp-steer" || provider === "acp-steer-goal"
           || provider === "acp-steer-queue" || provider === "acp-steer-rejected"
+          || provider === "acp-steer-preempt-cancel"
           || provider === "acp-steer-cancel-race" || provider === "acp-cancel-window"
           || provider === "acp-retry-cancelling") {
         const chunk = (text) => send({ jsonrpc: "2.0", method: "session/update", params: {
@@ -767,6 +771,14 @@ function handleAcp(message) {
         if (acpState.steerFirstId === undefined) {
           acpState.steerFirstId = message.id;
           chunk(provider === "acp-steer-rejected" ? "primary-" : "working;");
+          if (provider === "acp-steer-preempt-cancel") {
+            acpState.primaryTimer = setTimeout(() => {
+              if (acpState.steerFirstId === message.id) {
+                chunk("primary-done");
+                response(message, { stopReason: "end_turn" });
+              }
+            }, 220);
+          }
           break;
         }
         if (provider === "acp-steer-rejected") {
@@ -775,6 +787,17 @@ function handleAcp(message) {
             chunk("done");
             response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
           }, 50);
+          break;
+        }
+        if (provider === "acp-steer-preempt-cancel") {
+          clearTimeout(acpState.primaryTimer);
+          const cancelledId = acpState.steerFirstId;
+          acpState.steerFirstId = null;
+          response({ id: cancelledId }, { stopReason: "cancelled" });
+          setTimeout(() => {
+            chunk("preempted-steer-done");
+            response(message, { stopReason: "end_turn" });
+          }, 40);
           break;
         }
         const joined = message.params.prompt.map((block) => block.text ?? "").join("");
@@ -879,6 +902,7 @@ const handlers = {
   "acp-steer-goal": handleAcp,
   "acp-steer-queue": handleAcp,
   "acp-steer-rejected": handleAcp,
+  "acp-steer-preempt-cancel": handleAcp,
   "acp-steer-cancel-race": handleAcp,
   "acp-cancel-window": handleAcp,
   "acp-retry-cancelling": handleAcp,

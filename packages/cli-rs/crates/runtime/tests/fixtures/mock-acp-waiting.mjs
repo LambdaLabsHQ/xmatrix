@@ -134,6 +134,44 @@ async function runPrompt(req) {
     await finishTurn(req, ok ? "recovered cleanly" : `unexpected prompt: ${text}`);
     return;
   }
+  if (mode === "cursor-background-shell") {
+    // Real cursor-agent acp splits Shell into 3 frames, marks background Shell
+    // `completed` immediately, then emits ZERO ACP frames while `AwaitShell`
+    // waits on the surviving child process.
+    const toolCallId = "call-cursor-bg-1\nfc_cursor_bg_0";
+    notify({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "Terminal",
+      kind: "execute",
+      status: "pending",
+      rawInput: {},
+    });
+    notify({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      title: "`xmatrix channel subscribe pr --wait`",
+      rawInput: { command: "xmatrix channel subscribe pr --wait" },
+    });
+    notify({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "in_progress",
+    });
+    const bg = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2200)"], {
+      stdio: "ignore",
+      detached: true,
+    });
+    notify({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "completed",
+      rawOutput: { exitCode: 0, stdout: "", stderr: "" },
+    });
+    await new Promise((resolve) => bg.once("exit", resolve));
+    await finishTurn(req, "Cursor AwaitShell finished.");
+    return;
+  }
   if (mode === "antigravity-background-command") {
     // agy completes run_command once it moves to the background, then keeps
     // the turn open, silent, until the task's "finished" message arrives.
