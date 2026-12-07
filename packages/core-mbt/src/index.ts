@@ -3218,3 +3218,101 @@ export function memoryTransclusionUnplaceEffect(i: {
   const code = mbt.memory_transclusion_unplace_effect(i.isHomeContainer, i.canWriteHost);
   return MEMORY_TRANSCLUSION_UNPLACE_EFFECTS[code] ?? "deny";
 }
+
+// --- Layer-2 Memory Organizer guardrails & scheduling algebra ---
+
+export type MemoryOrganizerWriteGuard =
+  | "block_unauthorized"
+  | "block_exposure_widening"
+  | "suggest_only"
+  | "allow_direct";
+const MEMORY_ORGANIZER_WRITE_GUARDS: readonly MemoryOrganizerWriteGuard[] = [
+  "block_unauthorized",
+  "block_exposure_widening",
+  "suggest_only",
+  "allow_direct",
+];
+
+export type MemoryOrganizerRunEligibility =
+  | "skip_already_current"
+  | "defer_in_flight"
+  | "defer_active_churn"
+  | "run_organizer";
+const MEMORY_ORGANIZER_RUN_ELIGIBILITIES: readonly MemoryOrganizerRunEligibility[] = [
+  "skip_already_current",
+  "defer_in_flight",
+  "defer_active_churn",
+  "run_organizer",
+];
+
+export type MemoryOrganizerActionKind = "skip" | "update_section" | "create_page";
+const MEMORY_ORGANIZER_ACTION_CODES: Record<MemoryOrganizerActionKind, number> = {
+  skip: 0,
+  update_section: 1,
+  create_page: 2,
+};
+
+export type MemoryOrganizerActionGate =
+  | "noop_skip"
+  | "reject_invalid"
+  | "apply_update_section"
+  | "apply_create_page";
+const MEMORY_ORGANIZER_ACTION_GATES: readonly MemoryOrganizerActionGate[] = [
+  "noop_skip",
+  "reject_invalid",
+  "apply_update_section",
+  "apply_create_page",
+];
+
+export function memoryOrganizerWriteGuard(i: {
+  readonly flowIsClosed: boolean;
+  readonly targetIsOpen: boolean;
+  readonly targetIsGovernance: boolean;
+  readonly targetAgentSuggestOnly: boolean;
+  readonly targetCanEdit: boolean;
+}): MemoryOrganizerWriteGuard {
+  const code = mbt.memory_organizer_write_guard(
+    i.flowIsClosed,
+    i.targetIsOpen,
+    i.targetIsGovernance,
+    i.targetAgentSuggestOnly,
+    i.targetCanEdit,
+  );
+  return MEMORY_ORGANIZER_WRITE_GUARDS[code] ?? "block_unauthorized";
+}
+
+export function memoryOrganizerRunEligibility(i: {
+  readonly hasNewMessages: boolean;
+  readonly quietElapsedMs: number;
+  readonly quietThresholdMs: number;
+  readonly hasInFlight: boolean;
+  readonly watermarkCurrent: boolean;
+}): MemoryOrganizerRunEligibility {
+  const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.quietElapsedMs)));
+  const threshold = Math.max(0, Math.min(86_400_000, Math.trunc(i.quietThresholdMs)));
+  const code = mbt.memory_organizer_run_eligibility(
+    i.hasNewMessages,
+    i64(elapsed),
+    i64(threshold),
+    i.hasInFlight,
+    i.watermarkCurrent,
+  );
+  return MEMORY_ORGANIZER_RUN_ELIGIBILITIES[code] ?? "skip_already_current";
+}
+
+export function memoryOrganizerActionGate(i: {
+  readonly action: MemoryOrganizerActionKind;
+  readonly hasTargetPage: boolean;
+  readonly hasSectionId: boolean;
+  readonly hasTitle: boolean;
+  readonly hasNonEmptyBody: boolean;
+}): MemoryOrganizerActionGate {
+  const code = mbt.memory_organizer_action_gate(
+    MEMORY_ORGANIZER_ACTION_CODES[i.action],
+    i.hasTargetPage,
+    i.hasSectionId,
+    i.hasTitle,
+    i.hasNonEmptyBody,
+  );
+  return MEMORY_ORGANIZER_ACTION_GATES[code] ?? "reject_invalid";
+}

@@ -857,6 +857,24 @@ export function marked_channel_body_admitted(event_kind: MoonBit.Int,
                                              is_control: MoonBit.Bool,
                                              bare_char_count: MoonBit.Int): MoonBit.Bool;
 
+export function memory_organizer_action_gate(action_kind: MoonBit.Int,
+                                             has_target_page: MoonBit.Bool,
+                                             has_section_id: MoonBit.Bool,
+                                             has_title: MoonBit.Bool,
+                                             has_non_empty_body: MoonBit.Bool): MoonBit.Int;
+
+export function memory_organizer_run_eligibility(has_new_messages: MoonBit.Bool,
+                                                 quiet_elapsed_ms: MoonBit.Int64,
+                                                 quiet_threshold_ms: MoonBit.Int64,
+                                                 has_in_flight: MoonBit.Bool,
+                                                 watermark_current: MoonBit.Bool): MoonBit.Int;
+
+export function memory_organizer_write_guard(flow_is_closed: MoonBit.Bool,
+                                             target_is_open: MoonBit.Bool,
+                                             target_is_governance: MoonBit.Bool,
+                                             target_agent_suggest_only: MoonBit.Bool,
+                                             target_can_edit: MoonBit.Bool): MoonBit.Int;
+
 export function memory_transclusion_unplace_effect(is_home_container: MoonBit.Bool,
                                                    can_write_host: MoonBit.Bool): MoonBit.Int;
 

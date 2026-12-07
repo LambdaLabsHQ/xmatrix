@@ -1664,3 +1664,27 @@ test "memory transclusion invariants" {
   assert_eq(@core.memory_transclusion_unplace_effect(false, false), 0)
   assert_eq(@core.memory_transclusion_unplace_effect(false, true), 1)
 }
+
+test "memory organizer guardrails and scheduling" {
+  // Write guard: 0=block_unauthorized, 1=block_exposure_widening, 2=suggest_only, 3=allow_direct
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, false, false), 0)
+  assert_eq(@core.memory_organizer_write_guard(true, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_write_guard(false, true, true, false, true), 2)
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, true, true), 2)
+  assert_eq(@core.memory_organizer_write_guard(true, false, false, false, true), 3)
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, false, true), 3)
+
+  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=run_organizer
+  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, false, false), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, false, true), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, true, false), 1)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, false, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, false, false), 3)
+
+  // Action gate: 0=noop_skip, 1=reject_invalid, 2=apply_update_section, 3=apply_create_page
+  assert_eq(@core.memory_organizer_action_gate(0, false, false, false, false), 0)
+  assert_eq(@core.memory_organizer_action_gate(1, true, true, false, true), 2)
+  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(2, false, false, true, true), 3)
+  assert_eq(@core.memory_organizer_action_gate(2, false, false, false, true), 1)
+}
