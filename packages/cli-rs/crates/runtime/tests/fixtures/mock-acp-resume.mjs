@@ -32,6 +32,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/load":
       loadRequest = message;
       seenLoadMeta = message.params?._meta ?? null;
+      if (mode === "load-hang") {
+        process.stderr.write("mock session/load wedged\n");
+        break;
+      }
       if (message.params.sessionId !== sessionId) throw new Error("wrong resume pointer");
       // Preserve unrelated notifications and responses in their original order.
       send({ jsonrpc: "2.0", method: "vendor/notice", params: { value: "keep" } });

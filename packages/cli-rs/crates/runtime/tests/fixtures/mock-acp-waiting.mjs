@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,6 +10,8 @@ const respond = (req, result) => emit({ jsonrpc: "2.0", id: req.id, result });
 const notify = (update) =>
   emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let activeCancelPrompt = null;
+let promptCount = 0;
 
 function writeJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -62,6 +65,16 @@ function reportSubagent(brainDir, childId) {
   writeJson(path.join(parentMessages, "read.json"), { "rep-1": true });
 }
 
+function writeTask7Done(dir) {
+  writeJson(path.join(dir, "task-7-done.json"), {
+    id: "task-7-done",
+    sender: `${sessionId}/task-7`,
+    recipient: sessionId,
+    timestamp: new Date().toISOString(),
+    content: `Task id "${sessionId}/task-7" finished with result:`,
+  });
+}
+
 async function finishTurn(req, text) {
   notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
   await sleep(50);
@@ -69,6 +82,58 @@ async function finishTurn(req, text) {
 }
 
 async function runPrompt(req) {
+  promptCount += 1;
+  if (mode === "silent-cancel-unwind") {
+    activeCancelPrompt = req;
+    return;
+  }
+  if (mode === "silent-cancel-unresponsive") {
+    process.stderr.write("mock unresponsive stderr detail\n");
+    return;
+  }
+  if (mode === "child-exit-open-stdout") {
+    process.stderr.write("mock child exited leaving stdout open\n");
+    // Spawn a short-lived detached child that inherits our stdout FD so the
+    // pipe stays open after this ACP server process exits.
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], {
+      stdio: ["ignore", "inherit", "ignore"],
+      detached: true,
+    });
+    holder.unref();
+    process.exit(1);
+  }
+  if (mode === "antigravity-disk-progress") {
+    const sys = path.join(antigravityBrainDir(), sessionId, ".system_generated");
+    fs.mkdirSync(path.join(sys, "logs"), { recursive: true });
+    for (let i = 0; i < 4; i += 1) {
+      await sleep(500);
+      fs.appendFileSync(path.join(sys, "logs", "transcript.jsonl"), `{"step":${i}}\n`);
+    }
+    await finishTurn(req, "Workflow completed via disk progress.");
+    return;
+  }
+  if (mode === "antigravity-undelivered-wakeup") {
+    const sys = path.join(antigravityBrainDir(), sessionId, ".system_generated");
+    fs.mkdirSync(path.join(sys, "tasks"), { recursive: true });
+    fs.writeFileSync(path.join(sys, "tasks", "task-7.log"), "");
+    await sleep(400);
+    // Task finishes into undelivered/ before the turn timeout fires; agy wakes up slightly later.
+    writeTask7Done(path.join(sys, "messages", "undelivered"));
+    await sleep(1400);
+    await finishTurn(req, "Woke up after undelivered task.");
+    return;
+  }
+  if (mode === "recover-after-timeout") {
+    if (promptCount === 1) {
+      notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial work" } });
+      activeCancelPrompt = req;
+      return;
+    }
+    const text = req.params?.prompt?.[0]?.text ?? "";
+    const ok = text.includes("[xMatrix]") && text.includes("git status/log");
+    await finishTurn(req, ok ? "recovered cleanly" : `unexpected prompt: ${text}`);
+    return;
+  }
   if (mode === "antigravity-background-command") {
     // agy completes run_command once it moves to the background, then keeps
     // the turn open, silent, until the task's "finished" message arrives.
@@ -90,13 +155,7 @@ async function runPrompt(req) {
       status: "completed",
     });
     await sleep(2600);
-    writeJson(path.join(sys, "messages", "task-7-done.json"), {
-      id: "task-7-done",
-      sender: `${sessionId}/task-7`,
-      recipient: sessionId,
-      timestamp: new Date().toISOString(),
-      content: `Task id "${sessionId}/task-7" finished with result:`,
-    });
+    writeTask7Done(path.join(sys, "messages"));
     await finishTurn(req, "CI finished.");
     return;
   }
@@ -288,9 +347,16 @@ const rpcHandlers = {
   authenticate: (req) => respond(req, {}),
   "session/new": (req) => respond(req, { sessionId }),
   "session/prompt": runPrompt,
+  "session/cancel": () => {
+    if (activeCancelPrompt) {
+      const pending = activeCancelPrompt;
+      activeCancelPrompt = null;
+      respond(pending, { stopReason: "cancelled" });
+    }
+  },
 };
 
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const req = JSON.parse(line);
-  await rpcHandlers[req.method]?.(req);
+  void rpcHandlers[req.method]?.(req);
 }

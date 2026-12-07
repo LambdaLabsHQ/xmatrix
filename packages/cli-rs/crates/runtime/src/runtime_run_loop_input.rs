@@ -174,6 +174,18 @@ impl<'a> RunLoopEvents<'a> {
         self.interrupted_turn = interrupted.then(|| channel_id.to_string());
     }
 
+    /// Whether a newer channel delivery is already queued locally (either in
+    /// `pending` or waiting unread on `rx`). Drains ready `rx` items into
+    /// `pending` without discarding anything.
+    pub(crate) fn has_queued_channel_delivery(&mut self) -> bool {
+        while let Ok(event) = self.rx.try_recv() {
+            self.pending.push_back(event);
+        }
+        self.pending
+            .iter()
+            .any(is_channel_delivery_connection_event)
+    }
+
     /// The resume owed after a switch, once no other event is waiting. Waiting
     /// events go first: a newer message is the next turn by itself, and a
     /// switch already queued behind this one should land before the work
