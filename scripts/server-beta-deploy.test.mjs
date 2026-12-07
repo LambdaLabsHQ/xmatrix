@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { parse as parseYaml } from "yaml";
 
 import {
   buildServerBetaReceipt,
+  createSiblingReleaseCommit,
   orchestrateServerBetaDeploy,
   parseServerBetaScope,
   renderServerBetaConfigs,
@@ -13,6 +17,8 @@ import {
   verifyCiLedgerForScope,
 } from "./server-beta-deploy.mjs";
 import { loadProfile, resolveProfile } from "./deploy-config.mjs";
+import { releaseCommitProblemAt } from "./release-commit.mjs";
+import { listReleaseTags } from "./release-version-order.mjs";
 import { verifyProductionDeploymentReceipt } from "./verify-production-deployment-receipt.mjs";
 
 const SHA = "c".repeat(40);
