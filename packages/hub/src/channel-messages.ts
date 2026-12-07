@@ -1719,8 +1719,9 @@ export async function acknowledgeChannelMessage(
   env: Env,
   channelId: string,
   input: Record<string, unknown>,
+  options?: { spaceId?: string },
 ): Promise<Record<string, unknown>> {
-  return postgresMessageAcknowledge(env, channelId, input);
+  return postgresMessageAcknowledge(env, channelId, input, options?.spaceId ? { spaceId: options.spaceId } : undefined);
 }
 
 export async function publishChannelLiveDelivery(
@@ -1813,12 +1814,13 @@ export async function markCardAnswered(
   channelId: string,
   messageId: string,
   userId: string,
+  options?: { spaceId?: string },
 ): Promise<void> {
   try {
     const result = await acknowledgeChannelMessage(env, channelId, {
       commandId: `product:acknowledge-message:${channelId}:${userId}:responded:${crypto.randomUUID()}`.slice(0, 200),
       channelId, principal: { kind: "user", id: userId }, sequence: 0, responded: true, respondedMessageId: messageId,
-    });
+    }, options);
     if (result.responded !== true) return;
     const attention = result.attention && typeof result.attention === "object" && !Array.isArray(result.attention)
       ? result.attention as import("@xmatrix/protocol").ChannelAttentionSummary : undefined;
