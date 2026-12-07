@@ -422,4 +422,23 @@ test("unhydrated channel roster (rosterKnown=false) never wipes early authoritat
   // Once authoritative roster arrives with rosterKnown=true and inst-1 absent, prune cleanly.
   store.instances("ch-1", new Set(), new Map(), true);
   assert.equal(store.records().length, 0);
+
+  // Late/replayed working_presence for the stopped Agent after rosterKnown=true must NOT re-insert it,
+  // while remote Human presence continues to be accepted normally.
+  store.receive(presenceFrame("ch-1", {
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:8" },
+    blockId: "msg-350",
+    verb: "idle",
+    since: 10_500,
+  }));
+  assert.equal(store.records().length, 0, "stale frame for stopped Agent must be ignored once roster is known");
+
+  store.receive(presenceFrame("ch-1", {
+    actor: { kind: "user", id: "user-2", name: "Alice" },
+    blockId: "msg-350",
+    verb: "reading",
+    since: 10_600,
+  }));
+  assert.equal(store.records().length, 1);
+  assert.equal(store.records()[0]?.actor.kind, "user");
 });

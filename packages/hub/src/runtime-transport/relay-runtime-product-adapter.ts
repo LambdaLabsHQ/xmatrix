@@ -14,7 +14,7 @@ import {
   type HumanSocketBackend,
 } from "./human-port";
 import type { RuntimeSocketAdmit } from "./runtime-socket-admission";
-import type { AgentRuntimeWaiting, AgentStatus } from "@xmatrix/protocol";
+import { isLiveAgentStatus, type AgentRuntimeWaiting, type AgentStatus } from "@xmatrix/protocol";
 import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "@xmatrix/protocol/connections/machine-daemon";
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
 import { ChannelLiveOutput, type ChannelLiveWatch, type LiveWatchStorage } from "./live-output-watches";
@@ -298,7 +298,7 @@ export function createRelayRuntimeProductAdapter(
     const instanceId = session.run.instanceId;
     const channelId = session.run.channelId;
     if (reason === "disconnect" || status === "offline") {
-      liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: false });
+      liveOutput.clearAgentByInstanceId(instanceId);
     } else if (status === "idle") {
       // Only transition active working traces to resting idle when the Agent
       // left a busy/active work state. A periodic idle->idle presence heartbeat
@@ -585,7 +585,8 @@ export class RelayRuntimeProductCallbackAdapter {
   recordAgentAttention(delivery: AgentAttentionDelivery): boolean {
     if (!this.liveOutput) return false;
     const live = this.agentInstance.liveSessions().find((s) => s.run.instanceId === delivery.instanceId);
-    const actorName = live?.principal.agentName
+    if (!live || !isLiveAgentStatus(live.run.instanceStatus)) return false;
+    const actorName = live.principal.agentName
       ? `${live.principal.agentName}:${live.run.channelInstanceId || "1"}`
       : delivery.actorName;
     return this.liveOutput.updateAgentAttention(
@@ -674,6 +675,13 @@ export class RelayRuntimeProductCallbackAdapter {
    * frames this cell should hand to that user's sockets.
    */
   deliverChannelAgentPresence(delivery: ChannelAgentPresenceDelivery): number {
+    if (this.liveOutput && delivery.records?.length) {
+      for (const record of delivery.records) {
+        if (!isLiveAgentStatus(record.status)) {
+          this.liveOutput.clearAgentByInstanceId(record.id);
+        }
+      }
+    }
     let delivered = 0;
     // An Instance's record, then its activity, ahead of every legacy frame.
     const facts: import("@xmatrix/protocol/connections/human").HumanServerMessage[] = [

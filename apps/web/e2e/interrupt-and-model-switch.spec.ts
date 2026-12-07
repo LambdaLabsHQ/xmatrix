@@ -300,6 +300,41 @@ test.describe("desktop collaborator inline stop, popover interrupt, and declarat
       ],
     }));
     await expect(row1.getByTestId("rail-agent-pending-model")).toHaveCount(0);
+
+    // 5. Closing every collaborator (leaving terminal offline instance_records and zero online instances)
+    //    clears the document cursor immediately and ignores any subsequent stale working_presence replay.
+    const nowIso = new Date().toISOString();
+    send({
+      type: "instance_records",
+      records: [supportedBusy, unsupportedBusy, idleInstance].map((inst) => ({
+        id: inst.id,
+        channelId: E2E_CHANNEL.id,
+        channelInstanceId: inst.channelInstanceId,
+        label: inst.label,
+        agentName: "claude",
+        status: "offline",
+        registration: FIXTURE_AGENT_REGISTRATION,
+        connectedAt: inst.connectedAt,
+        lastSeenAt: nowIso,
+        revision: { version: 2, sequence: 1 },
+      })),
+    });
+    await expect(page.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
+    await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(0);
+
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: "instance-claude-1", name: "claude:1" },
+        blockId: "msg-root-1",
+        verb: "idle",
+        since: Date.now(),
+      },
+    });
+    await page.waitForTimeout(150);
+    await expect(page.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
+    await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(0);
   });
 });
 

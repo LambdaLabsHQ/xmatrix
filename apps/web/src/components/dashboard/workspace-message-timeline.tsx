@@ -35,6 +35,7 @@ import {
   existingInstanceMentionScanner,
   faceKey,
   harnessSignedOutNoticeOf,
+  isLiveAgentStatus,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -212,7 +213,7 @@ import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
-import { useChannelForComposer } from "./realtime-channels";
+import { useChannelForComposer, useRealtimeChannelValue } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { resolveBlockStreamView } from "./channel-block-stream-store";
 import { useBlockStreamEntry, useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
@@ -597,6 +598,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink"
 >) {
   const channel = useChannelForComposer(catalogChannel);
+  const rosterKnown = useRealtimeChannelValue(catalogChannel, (live) => Boolean(live?.presence));
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
   const expandedInvocationScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
@@ -1125,11 +1127,14 @@ export const MessageTimeline = memo(function MessageTimeline({
         prCollapseMode: "multi_event",
       });
 
-    const onlineInstances = channel ? channelPresenceInstances(channel.presence) : [];
+    const onlineInstances = channel
+      ? channelPresenceInstances(channel.presence).filter((instance) => isLiveAgentStatus(instance.status))
+      : [];
     const projection = projectChannelAttention({
       foldedRows,
       workingCursors,
       onlineInstances,
+      rosterKnown,
       cursorDirectory,
       workingCursorColors,
       viewerUserId,
@@ -1162,6 +1167,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     inPageMargin,
     workingCursors,
     channel,
+    rosterKnown,
     expandedAutoFoldIds,
     cursorDirectory,
     workingCursorColors,

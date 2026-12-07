@@ -186,6 +186,15 @@ function liveAgents(channel: LiveChannel | undefined): LiveConversation["agents"
   });
 }
 
+function channelInstanceStatuses(channel: LiveChannel | undefined): Readonly<Record<string, string>> | undefined {
+  if (!channel?.presence) return undefined;
+  const statuses: Record<string, string> = {};
+  for (const instance of channel.presence.instances.values()) {
+    statuses[instance.id] = instance.status;
+  }
+  return statuses;
+}
+
 const briefDuration = (ms: number): string => {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m`;
@@ -566,7 +575,24 @@ function PagesView({
   }, [pendingSection, pageId, blocks]);
 
   const pageAgents = usePageAgents(spaceId, token);
-  const liveOnPage = useMemo(() => pageAgents.data?.agents.get(pageId ?? "") ?? [], [pageAgents.data, pageId]);
+  const rawLiveOnPage = useMemo(() => pageAgents.data?.agents.get(pageId ?? "") ?? [], [pageAgents.data, pageId]);
+  const pageAgentChannelIds = useMemo(
+    () => [...new Set(rawLiveOnPage.map((agent) => agent.conversationId))],
+    [rawLiveOnPage],
+  );
+  const pageAgentStatusesOf = useRealtimeChannelsSelection(pageAgentChannelIds, channelInstanceStatuses);
+  const liveOnPage = useMemo(
+    () =>
+      rawLiveOnPage.flatMap((agent) => {
+        const statuses = pageAgentStatusesOf(agent.conversationId);
+        if (!statuses) return [agent];
+        const liveStatus = statuses[agent.instanceId];
+        if (!liveStatus) return [agent];
+        if (!isLiveAgentStatus(liveStatus)) return [];
+        return liveStatus === agent.status ? [agent] : [{ ...agent, status: liveStatus }];
+      }),
+    [rawLiveOnPage, pageAgentStatusesOf],
+  );
   const writers = usePageWriters(spaceId, token, Boolean(page) && canEdit);
   const mentions = useMemo(() => pageMentions(
     members.map((m) => ({ name: m.name, handle: m.handle, imageUrl: avatarImageSrc(m.avatarUrl) })),
