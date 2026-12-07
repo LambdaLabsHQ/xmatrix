@@ -1031,3 +1031,60 @@ test("recordInstancePresentation replays once on 55P03 lock timeout and uses sin
     error => error.code === "23514");
   assert.equal(rejectedAttempts, 1, "answered non-55P03 errors are never replayed");
 });
+
+// HUB-FP / HUB-CE: presentation write already committed; a lost wire or answered
+// 53300 on the lock-free quota-binding single_read must still answer recorded,
+// without a registration — never undo the write. SQL defects still surface.
+test("recordInstancePresentation keeps a committed write when quota-binding meets an outage (HUB-FP)", async () => {
+  const input = {
+    requestId: "pres-quota-outage",
+    actorUserId: "owner",
+    spaceId: "space-1",
+    instanceId: "instance-1",
+    at: new Date().toISOString(),
+    presentation: { model: "m", usage: { totalTokens: 7 } },
+  };
+  const terminated = database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      return [{ instance_id: "instance-1", run_id: "bound-run" }];
+    }
+    if (query.name === "runtime_instance_quota_binding_v1") {
+      throw new Error("Connection terminated unexpectedly");
+    }
+    return [];
+  });
+  const soft = await new PostgresRuntimeRepository(terminated).recordInstancePresentation(input);
+  assert.equal(soft.recorded, true);
+  assert.equal(soft.registration, undefined);
+  assert.ok(terminated.calls.some(entry => entry.name === "runtime_instance_presentation_v6"));
+  assert.ok(terminated.calls.some(entry => entry.context?.operation === "runtime.instance.quota-binding"));
+
+  const capacity = database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      return [{ instance_id: "instance-1", run_id: "bound-run" }];
+    }
+    if (query.name === "runtime_instance_quota_binding_v1") {
+      throw Object.assign(new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"),
+        { code: "53300" });
+    }
+    return [];
+  });
+  const softCapacity = await new PostgresRuntimeRepository(capacity).recordInstancePresentation(input);
+  assert.equal(softCapacity.recorded, true);
+  assert.equal(softCapacity.registration, undefined);
+
+  const defect = database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      return [{ instance_id: "instance-1", run_id: "bound-run" }];
+    }
+    if (query.name === "runtime_instance_quota_binding_v1") {
+      throw Object.assign(new Error("check violation"), { code: "23514" });
+    }
+    return [];
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(defect).recordInstancePresentation(input),
+    error => error.code === "23514");
+});
