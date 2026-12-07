@@ -751,7 +751,18 @@ export const retryResponseShouldRetry = (
 // --- 23. Instance live stream state, selection range & launch intent ---
 
 const LIVE_STREAM_ACTIONS = ["noop", "clear_held", "update_seq_only", "settle_and_clear", "apply_active"] as const;
+const LIVE_STREAM_FENCED_ACTIONS = ["process_normally", "drop_noop", "advance_seq_only"] as const;
+const LIVE_STREAM_EDIT_SOURCES = ["stale_old_body", "active_edit", "settling_edit", "committed_new_body"] as const;
+const LIVE_STREAM_BODY_SOURCES = [
+  "committed_body",
+  "writing_reply_body",
+  "live_block_edit",
+  "remote_edit_draft",
+  "optimistic_crdt_body",
+] as const;
 const READING_PHASES = ["expired", "visible", "fading"] as const;
+
+export type LiveStreamCommitKind = "any" | "create" | "update";
 
 export const liveStreamFrameAction = (
   replyAbandoned: boolean, hasHeld: boolean, heldOtherReply: boolean, isIdleNoReply: boolean,
@@ -765,6 +776,56 @@ export const liveStreamIsNewStretch = (hasNamed: boolean, sameAsCurrent: boolean
   mbt.live_stream_is_new_stretch(hasNamed, sameAsCurrent, sameAsEnded);
 export const liveStreamStepSliceStart = (totalLen: number, maxSteps: number): number =>
   mbt.live_stream_step_slice_start(nat(totalLen), Math.max(1, int(maxSteps)));
+export const liveStreamShouldSettleEdit = (
+  replyAbandoned: boolean, heldHasEdit: boolean, heldHasText: boolean, sameEditSegment: boolean,
+): boolean => mbt.live_stream_should_settle_edit(replyAbandoned, heldHasEdit, heldHasText, sameEditSegment);
+export const liveStreamEditVisibleSource = (
+  hasActiveEdit: boolean, hasSettlingEdit: boolean, committedUpdated: boolean,
+): (typeof LIVE_STREAM_EDIT_SOURCES)[number] =>
+  LIVE_STREAM_EDIT_SOURCES[mbt.live_stream_edit_visible_source(hasActiveEdit, hasSettlingEdit, committedUpdated)] ?? "stale_old_body";
+export const liveStreamFencedFrameAction = (
+  segmentCommitted: boolean, replyCommitted: boolean, hasHeld: boolean,
+): (typeof LIVE_STREAM_FENCED_ACTIONS)[number] =>
+  LIVE_STREAM_FENCED_ACTIONS[mbt.live_stream_fenced_frame_action(segmentCommitted, replyCommitted, hasHeld)] ?? "process_normally";
+export function liveStreamCommitPlan(i: {
+  readonly commitKind: LiveStreamCommitKind;
+  readonly hasWorker: boolean;
+  readonly hasSettlingEdit: boolean;
+  readonly hasActiveEdit: boolean;
+  readonly hasSettlingReply: boolean;
+  readonly hasActiveReply: boolean;
+}): {
+  readonly clearWorker: boolean;
+  readonly popOldestSettlingEdit: boolean;
+  readonly clearActiveEdit: boolean;
+  readonly clearSettlingReply: boolean;
+  readonly clearActiveReply: boolean;
+  readonly fenceReplyId: boolean;
+} {
+  const kindCode = i.commitKind === "create" ? 1 : i.commitKind === "update" ? 2 : 0;
+  const raw = mbt.live_stream_commit_plan(
+    kindCode, i.hasWorker, i.hasSettlingEdit, i.hasActiveEdit, i.hasSettlingReply, i.hasActiveReply,
+  ) as {
+    clear_worker: boolean;
+    pop_oldest_settling_edit: boolean;
+    clear_active_edit: boolean;
+    clear_settling_reply: boolean;
+    clear_active_reply: boolean;
+    fence_reply_id: boolean;
+  };
+  return {
+    clearWorker: raw.clear_worker,
+    popOldestSettlingEdit: raw.pop_oldest_settling_edit,
+    clearActiveEdit: raw.clear_active_edit,
+    clearSettlingReply: raw.clear_settling_reply,
+    clearActiveReply: raw.clear_active_reply,
+    fenceReplyId: raw.fence_reply_id,
+  };
+}
+export const liveStreamBlockBodySource = (
+  writing: boolean, hasLiveEdit: boolean, hasRemoteEdit: boolean, hasOptimisticCrdt: boolean,
+): (typeof LIVE_STREAM_BODY_SOURCES)[number] =>
+  LIVE_STREAM_BODY_SOURCES[mbt.live_stream_block_body_source(writing, hasLiveEdit, hasRemoteEdit, hasOptimisticCrdt)] ?? "committed_body";
 
 export function selectionNormalizeSpan(
   start: number | undefined, end: number | undefined, maxLength?: number,

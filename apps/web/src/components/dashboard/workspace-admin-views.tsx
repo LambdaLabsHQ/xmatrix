@@ -562,11 +562,13 @@ export async function fetchChannelHistory(
     /** When true, request sidecar data alongside the initial history page on the static `/api/channels/open` URL. */
     includeOpenBundle?: boolean;
     signal?: AbortSignal;
+    timeoutMs?: number;
   }
 ): Promise<ChannelHistoryPage> {
+  const timeoutMs = options.timeoutMs ?? CHANNEL_HISTORY_FETCH_TIMEOUT_MS;
   const signal = options.signal
-    ? AbortSignal.any([options.signal, AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS)])
-    : AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS);
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
   const canUseStaticOpen =
     !options.senderKind &&
     options.before === undefined &&

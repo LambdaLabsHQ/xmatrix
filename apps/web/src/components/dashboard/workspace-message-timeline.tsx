@@ -6,6 +6,7 @@ import {
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
   liveInsertScopeEditAction,
+  liveStreamBlockBodySource,
 } from "@xmatrix/core-mbt";
 import {
   memo,
@@ -463,6 +464,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   hasChannels,
   hasOlderMessages,
   olderLoading,
+  olderLoadFailed = false,
   error,
   timelineScrollRef,
   timelineJumpRef,
@@ -525,6 +527,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   hasChannels: boolean;
   hasOlderMessages: boolean;
   olderLoading: boolean;
+  olderLoadFailed?: boolean;
   error: string | null;
   timelineScrollRef: React.RefObject<HTMLDivElement | null>;
   timelineJumpRef: React.RefObject<TimelineJumpHandle | null>;
@@ -1457,8 +1460,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [scrollToMessage, timelineJumpRef]);
 
   const olderPrefetchThresholdPx = Math.max(
-    1_200,
-    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 1.6),
+    2_400,
+    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),
   );
   const lastObservedTimelineScrollTopRef = useRef(0);
 
@@ -1466,6 +1469,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (
       loading ||
       olderLoading ||
+      olderLoadFailed ||
       prependSettlingRef.current ||
       !hasOlderMessages ||
       timeline.length === 0 ||
@@ -1595,6 +1599,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       !hasOlderMessages ||
       loading ||
       olderLoading ||
+      olderLoadFailed ||
       opening ||
       settling ||
       !hasTimelineRows ||
@@ -1636,6 +1641,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     hasOlderMessages,
     hasTimelineRows,
     loading,
+    olderLoadFailed,
     olderLoading,
     opening,
     rows.length,
@@ -1652,6 +1658,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       !hasOlderMessages ||
       loading ||
       olderLoading ||
+      olderLoadFailed ||
       opening ||
       !hasTimelineRows ||
       !timelineScrollRoot ||
@@ -1679,7 +1686,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       cancelAnimationFrame(f2);
       cancelAnimationFrame(f3);
     };
-  }, [hasOlderMessages, hasTimelineRows, loading, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
+  }, [hasOlderMessages, hasTimelineRows, loading, olderLoadFailed, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
 
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => { if (atTop) requestOlderHistoryIfEligible(); });
 
@@ -3420,19 +3427,30 @@ const MessageRow = memo(function MessageRow({
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
   const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
   const writingBody = liveStream.text;
-  const liveBlockEdit = useLiveBlockEdit(!writing && !liveEditActive ? message.messageId : undefined);
+  const liveBlockEdit = useLiveBlockEdit(!liveEditActive ? message.messageId : undefined);
   const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
+  const liveEditBaseBody = writing ? (writingBody ?? "") : message.body;
   const liveEditDisplayedBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveBlockEdit.mode === "append" && message.body
-        ? `${message.body}\n\n${liveEditStream.text}`
+    ? (liveBlockEdit.mode === "append" && liveEditBaseBody
+        ? `${liveEditBaseBody}\n\n${liveEditStream.text}`
         : liveEditStream.text)
     : undefined;
   const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
-  const messageBody = writing
-    ? writingBody ?? ""
-    : (!liveEditActive && remoteEditDraft
-        ? remoteEditDraft.draft.body
-        : (liveEditDisplayedBody ?? optimisticCrdtBody ?? message.body));
+  const bodySource = liveStreamBlockBodySource(
+    writing,
+    liveEditDisplayedBody !== undefined,
+    !liveEditActive && Boolean(remoteEditDraft),
+    optimisticCrdtBody !== undefined,
+  );
+  const messageBody = bodySource === "live_block_edit"
+    ? (liveEditDisplayedBody ?? "")
+    : bodySource === "writing_reply_body"
+      ? (writingBody ?? "")
+      : bodySource === "remote_edit_draft"
+        ? (remoteEditDraft?.draft.body ?? message.body)
+        : bodySource === "optimistic_crdt_body"
+          ? (optimisticCrdtBody ?? message.body)
+          : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)

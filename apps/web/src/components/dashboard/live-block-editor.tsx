@@ -1491,9 +1491,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
       // trigger Hub auto-summon once the user pauses cleanly (1.5s) or commits explicitly.
-      // When holding draft commands (`!plan.allowAutoSummon`), NEVER trigger auto-summon
-      // or arm `pendingAutoSummonSettle`.
-      const suppressAutoSummon = isZeroAgentChannel() && !plan.allowAutoSummon;
+      // When holding draft commands on a non-shortcut flush (`!plan.allowAutoSummon`),
+      // NEVER trigger auto-summon or arm `pendingAutoSummonSettle`. Explicit `shortcut`
+      // commits (`Enter` / `⌘↵`) land summons intentionally and must never force `launch: false`.
+      const suppressAutoSummon = reason !== "shortcut" && isZeroAgentChannel() && !plan.allowAutoSummon;
       const deferAutoSummon = !suppressAutoSummon && !explicitCommit && !settleAutoSummon
         && isZeroAgentChannel() && isAutoSummonCandidateBody(md);
       if (deferAutoSummon) {
