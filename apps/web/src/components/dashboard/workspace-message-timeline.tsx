@@ -2755,11 +2755,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (hasNonEmptyDocumentSelection()) return;
     if (effectiveTailSlot) {
       const editor = timelineScrollRoot?.querySelector<HTMLElement & {
-        composerField?: { focus: () => void; value: string; setSelectionRange: (start: number, end: number) => void };
+        composerField?: {
+          focus: () => void;
+          value: string;
+          setSelectionRange: (start: number, end: number) => void;
+          focusEndWithoutCompletion?: () => void;
+        };
       }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
       if (editor) {
-        editor.focus();
         const field = editor.composerField;
+        if (field?.focusEndWithoutCompletion) {
+          field.focusEndWithoutCompletion();
+          return;
+        }
+        editor.focus();
         if (field) {
           const end = field.value.length;
           field.setSelectionRange(end, end);

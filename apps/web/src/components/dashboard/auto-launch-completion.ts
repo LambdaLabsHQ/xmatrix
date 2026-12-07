@@ -8,6 +8,7 @@ import {
   machineTagSelects,
   parseAutoLaunchMentions,
   parseLaunchConditions,
+  pendingBlockCommands,
   routingModelOptionNamed,
   routingModelWrittenName,
   type AutoLaunchField,
@@ -353,4 +354,22 @@ export function summonAtCompletion(body: string, tokenStart: number): Completion
     return summon.error || NON_HORIZONTAL_SPACE_RE.test(body.slice(summon.end, tokenStart)) ? undefined : summon;
   }
   return undefined;
+}
+
+/**
+ * True when `summon` is already landed in `landedDraft` (i.e. NOT present in
+ * `pendingBlockCommands(landedDraft, draft)`). An already-landed summon must
+ * never passively pop open the trailing-space Condition list (or match bare
+ * prose words as launch fields) when the caret returns to it.
+ */
+export function isSummonAlreadyLanded(
+  landedDraft: string | undefined,
+  draft: string,
+  summon: Pick<CompletionSummon, "start" | "end"> | undefined,
+): boolean {
+  if (!landedDraft || !summon) return false;
+  const pending = pendingBlockCommands(landedDraft, draft);
+  return !pending.some(
+    (command) => command.kind === "summon" && command.start <= summon.start && command.end >= summon.end,
+  );
 }

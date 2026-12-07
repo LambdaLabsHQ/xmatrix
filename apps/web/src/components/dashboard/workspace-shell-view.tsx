@@ -1470,11 +1470,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const focusTailLiveEditor = useStableCallback(() => {
     const el = timelineScrollRef.current?.querySelector<HTMLElement & {
-      composerField?: { value: string; setSelectionRange: (start: number, end: number) => void };
+      composerField?: {
+        value: string;
+        setSelectionRange: (start: number, end: number) => void;
+        focusEndWithoutCompletion?: () => void;
+      };
     }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
     if (!el) return;
-    el.focus();
     const field = el.composerField;
+    if (field?.focusEndWithoutCompletion) {
+      field.focusEndWithoutCompletion();
+      return;
+    }
+    el.focus();
     if (field) {
       const end = field.value.length;
       field.setSelectionRange(end, end);
