@@ -3,6 +3,7 @@ import { agentPresetById, cleanRepositoryBaseline } from "@xmatrix/protocol";
 import { PostgresMachineLifecycleRepository, RuntimeControlError, type AuthorityDatabase } from "@xmatrix/db";
 
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { scheduleChannelAbout } from "./channel-about-schedule";
 import { isRecoverableLaunchFailure } from "./live-run-admission";
 import { publishMachineRunFailureNotice, publishMachineStopResultNotice, publishRepositoryBaselineNotice,
   publishSignedOutStartNotice, publishStartupFallbackNotice, type MachineStopCause } from "./machine-run-failure-notice";
@@ -105,10 +106,21 @@ export async function machineRunLifecycleReport(
     preserveInstanceForReborn: input.runLifecycleStopPurpose === "reborn-predecessor",
   });
   // A Run the report changed, a recorded execution or a stop result moves a summon's, stop's or reply's chip.
+  const channelId = text(input.channelId, "channelId", 300);
   if (value.reused !== true && (input.eventType === "machine_execution_report" && value.status === "recorded" ||
       input.eventType === "machine_stop_result" ||
       (Array.isArray(value.changedRunIds) && value.changedRunIds.length > 0))) {
-    await publishChannelInvocationsChanged(env, text(input.channelId, "channelId", 300));
+    await publishChannelInvocationsChanged(env, channelId);
+  }
+  // When an Agent turn finishes (including live-doc turns that only edited a block in place
+  // without appending a new message), schedule a short debounced Channel About refresh.
+  if (
+    value.reused !== true &&
+    input.eventType === "machine_execution_report" &&
+    value.status === "recorded" &&
+    payload.finishedAtMillis !== undefined
+  ) {
+    await scheduleChannelAbout(env, { channelId, event: { kind: "final_turn" } }).catch(() => undefined);
   }
   // A turn that ended without answering the Norn request it took, or a Run that stopped/exited
   // while holding an open Norn request: wake the Channel's Norn coordinator immediately.

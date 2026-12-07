@@ -7,10 +7,12 @@ import { finalizeMachineRunTerminalReports } from "./machine-run-terminal-finali
 import { reconcileRegistrationRevocations } from "./registration-revocation-reconcile";
 import { reconcileFirstMessageSummons } from "./first-message-summon-reconcile";
 import { reconcileNornPrograms } from "./norn-programs";
+import { reconcileChannelAbout } from "./channel-about";
 import { dispatchProductMessagePostCommit } from "./product-message-post-commit";
 import { reconcileRegistrationPreparationCancellations } from "@xmatrix/db";
 import { TERMINAL_RUN_STATUS_SQL } from "@xmatrix/protocol";
 import { PostgresChannelSpaceDirectory, type AuthorityDatabase,
+  CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL, CHANNEL_ABOUT_DUE_SQL,
   FIRST_MESSAGE_SUMMON_DUE_AT_SQL, FIRST_MESSAGE_SUMMON_PENDING_SQL,
   NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL } from "@xmatrix/db";
 
@@ -107,6 +109,7 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
         UNION SELECT p.channel_id FROM data.norn_programs p WHERE ${NORN_PROGRAM_OPEN_SQL}
         UNION SELECT r.channel_id FROM data.norn_requests r
           WHERE r.settled_at IS NULL OR r.released_at IS NULL OR r.delegated_away_instance_id IS NOT NULL
+        UNION ${CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL}
         UNION SELECT prep.channel_id FROM data.registration_launch_intents prep
           WHERE prep.state='preparing' OR (prep.state='aborted' AND prep.cancellation_completed=FALSE)
         UNION SELECT run.channel_id FROM data.run_agent_registrations b JOIN data.runs run ON run.run_id=b.run_id AND run.owner_user_id=b.owner_user_id
@@ -127,7 +130,7 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
  */
 /** The coordinated work one pass can do, each run by its own step. */
 export type CoordinatorStep = "registrationPreparation" | "registrationStop" | "runTerminal" | "reborn" | "launch" | "turnRetry" |
-  "idleSleep" | "firstMessageSummon" | "quotaRetry" | "norn";
+  "idleSleep" | "firstMessageSummon" | "quotaRetry" | "norn" | "channelAbout";
 
 function dueTime(value: string | Date | null | undefined): number | undefined {
   const due = columnMs(value);
@@ -139,8 +142,8 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
   return database.transaction({ requestId: `agent-launch:next-due:${channelId}`,
     operation: "launch.coordinator.next-due" }, async (tx) => {
     const rows = await tx.query<Record<"launch_due" | "reborn_due" | "report_due" | "preparation_due" | "stop_due"
-      | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "norn_due", string | Date | null>>({
-      name: "agent_launch_channel_step_due_v6",
+      | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "norn_due" | "about_due", string | Date | null>>({
+      name: "agent_launch_channel_step_due_v7",
       text: `SELECT LEAST(
         (SELECT MIN(${attemptAt("launch")}) FROM data.agent_launches launch
           WHERE launch.channel_id=$1 AND ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$2")}),
@@ -176,7 +179,8 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
         (SELECT MIN(idle_sleep_at) FROM data.runs WHERE channel_id=$1 AND idle_sleep_at IS NOT NULL) AS idle_sleep_due,
         (SELECT MIN(${FIRST_MESSAGE_SUMMON_DUE_AT_SQL}) FROM data.first_message_launch_choices choice
           WHERE choice.channel_id=$1 AND ${FIRST_MESSAGE_SUMMON_PENDING_SQL}) AS summon_due,
-        ${NORN_CHANNEL_DUE_SQL} AS norn_due`,
+        ${NORN_CHANNEL_DUE_SQL} AS norn_due,
+        ${CHANNEL_ABOUT_DUE_SQL} AS about_due`,
       values: [channelId, shardId], maxRows: 1 });
     const row = rows[0];
     const due: StepDue = {};
@@ -188,7 +192,7 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
     set("registrationPreparation", row?.preparation_due); set("registrationStop", row?.stop_due);
     set("turnRetry", row?.retry_due); set("idleSleep", row?.idle_sleep_due);
     set("firstMessageSummon", row?.summon_due);
-    set("quotaRetry", row?.quota_due); set("norn", row?.norn_due);
+    set("quotaRetry", row?.quota_due); set("norn", row?.norn_due); set("channelAbout", row?.about_due);
     return due;
   });
 }
@@ -281,6 +285,7 @@ export class RelayPostgresAgentLaunchCoordinatorService {
       shard.database, channelId));
     // Programs read what the steps above settled: a Run that ended, a launch that failed.
     await step("norn", "norn", () => reconcileNornPrograms(this.env as Env, channelId, dispatchProductMessagePostCommit));
+    await step("channelAbout", "channelAbout", () => reconcileChannelAbout(this.env as Env, shard.database, channelId));
     await step("reborn", "reborn", () => reconcileReborn(shard.database, shard.shardId, this.env, fleet.directoryDatabase, channelId));
     await step("endedRun", "launch", () => reconcileEndedRunLaunches(shard.database, shard.shardId, channelId));
     await step("runless", "launch", () => reconcileRunlessLaunches(shard.database, shard.shardId, channelId));
