@@ -209,9 +209,24 @@ fn is_patch_close(line: &str) -> bool {
         || trimmed.starts_with(">>>>>>> ")
 }
 
+fn is_patch_close_then_open(line: &str) -> bool {
+    let trimmed = line.trim();
+    for close in [">>>>>>> NEW", ">>>>>>>", ">>> NEW", ">>>"] {
+        if let Some(rest) = trimmed.strip_prefix(close) {
+            let rest = rest.trim_start();
+            if !rest.is_empty() && is_patch_open(rest) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Applies one or more `<<< / === / >>>` (or `<<<<<<< / ======= / >>>>>>>`)
-/// search/replace hunks onto `current_body`. Fails closed if any hunk is
-/// malformed, missing, or ambiguous (matches more than once).
+/// search/replace hunks onto `current_body`. Splits cleanly glued consecutive
+/// hunk boundaries (such as `>>><<<`) and fails closed if any hunk is malformed,
+/// contains unexpected patch delimiters, has text outside hunks, is missing, or
+/// is ambiguous (matches more than once).
 pub(crate) fn apply_doc_patch(current_body: &str, patch_spec: &str) -> Result<String, String> {
     enum State {
         Seek,
@@ -224,22 +239,46 @@ pub(crate) fn apply_doc_patch(current_body: &str, patch_spec: &str) -> Result<St
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         match &mut state {
             State::Seek => {
+                if line.trim().is_empty() {
+                    continue;
+                }
                 if is_patch_open(line) {
                     state = State::Old(Vec::new());
+                } else {
+                    return Err(
+                        "Invalid patch body: wrap each replacement in <<<\\nold text\\n===\\nnew text\\n>>> with each delimiter on its own line."
+                            .to_string(),
+                    );
                 }
             }
             State::Old(old_lines) => {
                 if is_patch_mid(line) {
                     let old = std::mem::take(old_lines);
                     state = State::New(old, Vec::new());
+                } else if is_patch_open(line)
+                    || is_patch_close_then_open(line)
+                    || is_patch_close(line)
+                {
+                    return Err(
+                        "Invalid patch body: unexpected patch delimiter inside target block; put each <<<, ===, and >>> on its own line."
+                            .to_string(),
+                    );
                 } else {
                     old_lines.push(line.to_string());
                 }
             }
             State::New(old_lines, new_lines) => {
-                if is_patch_close(line) {
+                if is_patch_close_then_open(line) {
+                    hunks.push((old_lines.join("\n"), new_lines.join("\n")));
+                    state = State::Old(Vec::new());
+                } else if is_patch_close(line) {
                     hunks.push((old_lines.join("\n"), new_lines.join("\n")));
                     state = State::Seek;
+                } else if is_patch_open(line) || is_patch_mid(line) {
+                    return Err(
+                        "Invalid patch body: unexpected patch delimiter inside replacement block; put each <<<, ===, and >>> on its own line."
+                            .to_string(),
+                    );
                 } else {
                     new_lines.push(line.to_string());
                 }
@@ -1780,6 +1819,87 @@ mod tests {
         assert!(apply_doc_patch(&patched, "<<<\nmissing\n===\nx\n>>>").is_err());
         assert!(apply_doc_patch("dup\ndup", "<<<\ndup\n===\none\n>>>").is_err());
         assert!(apply_doc_patch(&patched, "not a patch").is_err());
+    }
+
+    #[test]
+    fn apply_doc_patch_splits_glued_hunk_boundaries_and_rejects_malformed_delimiters() {
+        let base = "Summary: old\n\n- Service: v1\n| Row | old |";
+
+        // Glued `>>><<<` between consecutive hunks (the exact multi-hunk bug that
+        // previously swallowed later hunks into hunk 1 and rendered `>>>` as nested
+        // Markdown blockquotes) splits cleanly and applies every hunk.
+        let glued_three = "\
+<<<
+Summary: old
+===
+Summary: new
+>>><<<
+- Service: v1
+===
+- Service: v2
+>>><<<
+| Row | old |
+===
+| Row | new |
+>>>";
+        let applied = apply_doc_patch(base, glued_three).expect("glued >>><<< hunks succeed");
+        assert_eq!(applied, "Summary: new\n\n- Service: v2\n| Row | new |");
+        assert!(!applied.contains(">>>"));
+        assert!(!applied.contains("<<<"));
+        assert!(!applied.contains("==="));
+
+        // Variants with whitespace, labels, and 7-char conflict markers also split cleanly.
+        for separator in [
+            ">>> <<<",
+            ">>> NEW<<< OLD",
+            ">>>>>>><<<<<<<",
+            ">>>>>>> <<<<<<<",
+            ">>>>>>> NEW <<<<<<< OLD",
+        ] {
+            let patch = format!(
+                "<<<\nSummary: old\n===\nSummary: new\n{separator}\n- Service: v1\n===\n- Service: v2\n>>>>>>>"
+            );
+            let out = apply_doc_patch(base, &patch)
+                .unwrap_or_else(|e| panic!("separator {separator:?} failed: {e}"));
+            assert_eq!(out, "Summary: new\n\n- Service: v2\n| Row | old |");
+        }
+
+        // Malformed / unclosed / stray delimiter sequences must fail closed rather
+        // than leaking raw patch syntax into the document body.
+        let malformed_cases = [
+            // Missing `>>>` before second `<<<`
+            "<<<\nSummary: old\n===\nSummary: new\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            // `>>>` glued onto the end of replacement text
+            "<<<\nSummary: old\n===\nSummary: new>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            // `>>><<<` glued onto the end of replacement text
+            "<<<\nSummary: old\n===\nSummary: new>>><<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            // Text glued onto `>>><<<`
+            "<<<\nSummary: old\n===\nSummary: new\n>>><<<- Service: v1\n===\n- Service: v2\n>>>",
+            // Stray `>>>` inside target block before `===`
+            "<<<\nSummary: old\n>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            // Stray `<<<` inside target block
+            "<<<\nSummary: old\n<<<\n===\nSummary: new\n>>>",
+            // Forgotten `<<<` on hunk 1 (previously silently dropped hunk 1)
+            "Summary: old\n===\nSummary: new\n>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            // Non-whitespace prose between hunks
+            "<<<\nSummary: old\n===\nSummary: new\n>>>\nstray text\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            // Trailing `>>><<<` without a second hunk body
+            "<<<\nSummary: old\n===\nSummary: new\n>>><<<",
+        ];
+        for patch in malformed_cases {
+            assert!(
+                apply_doc_patch(base, patch).is_err(),
+                "malformed patch must fail closed: {patch:?}"
+            );
+        }
+
+        // Legitimate Markdown blockquotes, Python REPL prompts, and long setext underlines stay intact.
+        let markdown_body = "Intro\n>>> keep quote\n========\n";
+        let safe_patch = "<<<\nIntro\n>>> keep quote\n========\n===\nUpdated\n>>> keep quote\n>>> print(1)\n========\n>>>";
+        assert_eq!(
+            apply_doc_patch(markdown_body, safe_patch).expect("ordinary >>> lines preserved"),
+            "Updated\n>>> keep quote\n>>> print(1)\n========\n"
+        );
     }
 
     #[tokio::test]
