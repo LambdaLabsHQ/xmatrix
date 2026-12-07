@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,9 +8,15 @@ import { test } from "node:test";
 import {
   WEB_HANDOFF_ARCHIVE,
   WEB_HANDOFF_IDENTITY,
+  computeWebContentKey,
+  computeWebTreeKey,
+  createWebContentHandoff,
   createWebReleaseHandoff,
+  restoreWebContentHandoff,
   restoreWebReleaseHandoff,
+  verifyWebContentHandoff,
   verifyWebReleaseHandoff,
+  webContentLedgerRef,
 } from "./web-release-handoff.mjs";
 
 const deploySha = "a".repeat(40);
@@ -103,4 +110,70 @@ test("the train builds the Web beside its gates and only a tagged job deploys", 
   const lookup = steps.find((step) => step.id === "prebuilt");
   assert.equal(lookup.if, "inputs.target == 'web-build'");
   assert.match(lookup.run, /web-release-handoff\.mjs verify/u);
+});
+
+test("content-addressed Web keys ignore release version stamps and isolate channel and build-time secrets", async () => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "xmatrix-web-content-key-"));
+  const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  const write = (rel, content) => {
+    const full = path.join(repo, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+  git(["init", "-q"]);
+  git(["config", "user.email", "test@xmatrix.sh"]);
+  git(["config", "user.name", "Test"]);
+  write("package.json", JSON.stringify({ name: "xmatrix", version: "1.0.0", devDependencies: { wrangler: "4.79.0" } }));
+  write("version.json", JSON.stringify({ version: "1.0.0" }));
+  write("apps/web/package.json", JSON.stringify({ name: "@xmatrix/web", version: "1.0.0" }));
+  write("apps/web/src/page.tsx", "export default function Page() { return 'v1'; }\n");
+  write("packages/protocol/package.json", JSON.stringify({ name: "@xmatrix/protocol", version: "1.0.0" }));
+  write("docs/guide/index.md", "# Guide\n");
+  write("packages/hub/src/index.ts", "export const hub = 1;\n");
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "base"]);
+  const baseSha = git(["rev-parse", "HEAD"]);
+
+  // Release version stamp + unrelated Hub edit must produce the exact same Web tree/content keys.
+  write("package.json", JSON.stringify({ name: "xmatrix", version: "4.16.1-beta.405", devDependencies: { wrangler: "4.79.0" } }));
+  write("version.json", JSON.stringify({ version: "4.16.1-beta.405" }));
+  write("apps/web/package.json", JSON.stringify({ name: "@xmatrix/web", version: "4.16.1-beta.405" }));
+  write("packages/protocol/package.json", JSON.stringify({ name: "@xmatrix/protocol", version: "4.16.1-beta.405" }));
+  write("packages/hub/src/index.ts", "export const hub = 2;\n");
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "release stamp and hub edit"]);
+  const stampedSha = git(["rev-parse", "HEAD"]);
+
+  const baseTree = computeWebTreeKey({ rev: baseSha, channel: "beta", cwd: repo });
+  const stampedTree = computeWebTreeKey({ rev: stampedSha, channel: "beta", cwd: repo });
+  assert.equal(stampedTree, baseTree, "version bumps and Hub-only changes keep the Web tree key identical");
+  assert.notEqual(
+    computeWebTreeKey({ rev: baseSha, channel: "stable", cwd: repo }),
+    baseTree,
+    "beta and stable never share a tree key",
+  );
+  assert.match(webContentLedgerRef("beta", baseTree), /^refs\/web-content-ledger\/beta\/[0-9a-f]{64}$/u);
+
+  const envA = { NEXT_PUBLIC_SENTRY_DSN: "https://aaa@sentry.example/1", XMATRIX_WEB_SOURCE_MAPS: "1" };
+  const envB = { NEXT_PUBLIC_SENTRY_DSN: "https://bbb@sentry.example/2", XMATRIX_WEB_SOURCE_MAPS: "1" };
+  const keyA = computeWebContentKey({ treeKey: baseTree, channel: "beta", env: envA });
+  const keyB = computeWebContentKey({ treeKey: baseTree, channel: "beta", env: envB });
+  assert.notEqual(keyA, keyB, "rotating Sentry DSN rotates the R2 content key");
+
+  // Editing docs/guide invalidates the Web tree key.
+  write("docs/guide/index.md", "# Guide v2\n");
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "guide edit"]);
+  assert.notEqual(computeWebTreeKey({ rev: "HEAD", channel: "beta", cwd: repo }), baseTree);
+
+  // Content handoff verifies exact channel + contentKey and still verifies deploySha.
+  const { web, handoff, target } = builtWebDirectory();
+  await createWebContentHandoff(handoff, web, deploySha, "beta", keyA);
+  await verifyWebContentHandoff(handoff, "beta", keyA);
+  await verifyWebReleaseHandoff(handoff, deploySha);
+  await assert.rejects(verifyWebContentHandoff(handoff, "stable", keyA), /not stable\//u);
+  await assert.rejects(verifyWebContentHandoff(handoff, "beta", keyB), /not beta\//u);
+  mkdirSync(target);
+  await restoreWebContentHandoff(handoff, target, "beta", keyA);
+  assert.equal(readFileSync(path.join(target, ".open-next", "worker.js"), "utf8"), "export default {};\n");
 });

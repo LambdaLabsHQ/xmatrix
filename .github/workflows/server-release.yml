@@ -131,7 +131,7 @@ jobs:
             packages/protocol/dist
             packages/billing/dist
             packages/db/dist
-          key: hub-workspace-dist-${{ hashFiles('packages/core-mbt/**', 'packages/protocol/**', 'packages/billing/**', 'packages/db/src/**', 'packages/db/tsconfig.json') }}
+          key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
 
       # The reused Hub gate built these as a side effect; the bundle below
       # resolves them through their dist/ exports, so build them here on a miss.
@@ -735,8 +735,21 @@ jobs:
           test -z "$(git status --porcelain)"
           node scripts/version.mjs check
 
-      # A bundle the train built beside its gates, for this exact commit.
-      # Missing, incomplete or unverifiable all mean the same: build it here.
+      - name: Compute content-addressed Web build keys
+        id: keys
+        env:
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          channel="${{ steps.profile.outputs.channel }}"
+          tree_key="$(node scripts/web-release-handoff.mjs tree-key "$channel" HEAD)"
+          content_key="$(node scripts/web-release-handoff.mjs content-key "$channel" HEAD)"
+          echo "tree_key=$tree_key" >> "$GITHUB_OUTPUT"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+
+      # A bundle already built for this exact content key (or exact commit
+      # beside the gates). Missing, incomplete or unverifiable all mean the
+      # same: build it here.
       - name: Look for the Web build the train made beside its gates
         id: prebuilt
         if: inputs.target == 'web-build'
@@ -748,6 +761,22 @@ jobs:
         run: |
           set -euo pipefail
           directory="$RUNNER_TEMP/xmatrix-web-handoff"
+          channel="${{ steps.profile.outputs.channel }}"
+          content_key="${{ steps.keys.outputs.content_key }}"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/web-content/$channel/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/web-release-handoff.mjs verify-content "$directory" "$channel" "$content_key"; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Reusing verified content-addressed Web bundle ($channel/$content_key)"
+            exit 0
+          fi
+          rm -rf "$directory"
           if node scripts/r2-release-store.mjs download-latest-attempt \
               --bucket xmatrix-release-assets \
               --prefix "handoffs/web-prebuilt/$XMATRIX_DEPLOY_SHA" \
@@ -827,8 +856,9 @@ jobs:
         run: |
           set -euo pipefail
           test -z "$(git status --porcelain)"
-          node scripts/web-release-handoff.mjs create \
-            "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA"
+          node scripts/web-release-handoff.mjs create-content \
+            "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA" \
+            "${{ steps.profile.outputs.channel }}" "${{ steps.keys.outputs.content_key }}"
 
       - name: Upload verified Web build handoff to R2
         if: steps.prebuilt.outputs.hit != 'true'
@@ -839,11 +869,27 @@ jobs:
           R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
           XMATRIX_RELEASE_COMPONENT: web-handoff
           XMATRIX_RELEASE_SHA: ${{ inputs.deploy_sha }}
-        run: >-
-          node scripts/r2-release-store.mjs upload-directory
-          --bucket xmatrix-release-assets
-          --prefix ${{ inputs.target == 'web-prebuild' && format('handoffs/web-prebuilt/{0}', inputs.deploy_sha) || format('handoffs/web/{0}', github.run_id) }}/${{ github.run_attempt }}/bundle
-          --directory "${{ runner.temp }}/xmatrix-web-handoff"
+          RELEASE_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/r2-release-store.mjs upload-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "${{ inputs.target == 'web-prebuild' && format('handoffs/web-prebuilt/{0}', inputs.deploy_sha) || format('handoffs/web/{0}', github.run_id) }}/${{ github.run_attempt }}/bundle" \
+            --directory "${{ runner.temp }}/xmatrix-web-handoff"
+          node scripts/r2-release-store.mjs upload-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "handoffs/web-content/${{ steps.profile.outputs.channel }}/${{ steps.keys.outputs.content_key }}/attempt-1/bundle" \
+            --directory "${{ runner.temp }}/xmatrix-web-handoff" || \
+            echo "::warning::Could not mirror Web bundle to content-addressed R2 prefix"
+          if [ -n "$RELEASE_TOKEN" ]; then
+            auth="$(printf 'x-access-token:%s' "$RELEASE_TOKEN" | base64 | tr -d '\n')"
+            echo "::add-mask::$auth"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+            git push --force origin "HEAD:refs/web-content-ledger/${{ steps.profile.outputs.channel }}/${{ steps.keys.outputs.tree_key }}" || \
+              echo "::warning::Could not update advisory Web content ledger ref"
+          fi
 
       - name: Save the production Next.js build cache
         if: github.ref == 'refs/heads/main' && inputs.target == 'web-prebuild' && steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && steps.next-cache.outputs.cache-hit != 'true'
@@ -904,9 +950,19 @@ jobs:
           release_scope: ${{ inputs.release_scope }}
           release_channel: ${{ steps.release-channel.outputs.channel }}
 
-      # Prefer the train's prebuilt bundle directly (avoiding a redundant R2 copy
-      # job on Web-only releases), or this run's parallel web-build bundle when
-      # Hub shipped in the same train. If neither exists, build inline.
+      - name: Compute content-addressed Web build key
+        id: keys
+        env:
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          channel="${{ steps.profile.outputs.channel }}"
+          content_key="$(node scripts/web-release-handoff.mjs content-key "$channel" HEAD)"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+
+      # Prefer a verified content-addressed bundle (`handoffs/web-content/`),
+      # then the train's prebuilt bundle, then this run's parallel `web-build`
+      # bundle. If none exist or verification fails, build inline.
       - name: Download verified Web build handoff from R2
         id: handoff
         env:
@@ -917,6 +973,21 @@ jobs:
         run: |
           set -euo pipefail
           directory="$RUNNER_TEMP/xmatrix-web-handoff"
+          channel="${{ steps.profile.outputs.channel }}"
+          content_key="${{ steps.keys.outputs.content_key }}"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/web-content/$channel/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/web-release-handoff.mjs restore-content "$directory" apps/web "$channel" "$content_key"; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Restored verified content-addressed Web bundle ($channel/$content_key)"
+            exit 0
+          fi
           for spec in "handoffs/web-prebuilt/$XMATRIX_DEPLOY_SHA:3" "handoffs/web/${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}"; do
             prefix="${spec%:*}"
             attempt="${spec#*:}"
@@ -983,6 +1054,41 @@ jobs:
           fi
           find .open-next/assets -name '*.map' -delete
 
+      # When Hub ships in the same train, upload Web's static assets + Worker
+      # bundle as an INACTIVE version (0% live traffic) while Hub deploys, so
+      # activation after Hub reaches 100% live takes ~200ms via REST API.
+      - name: Stage tagged Web version while Hub deploys
+        id: stage_web
+        if: contains(format(',{0},', inputs.release_scope), ',hub,')
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          XMATRIX_RELEASE_GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node ../../scripts/production-release-policy.mjs verify-remote-tag \
+            "$GITHUB_REF_NAME" "$XMATRIX_DEPLOY_SHA"
+          test "$(git rev-parse HEAD)" = "$XMATRIX_DEPLOY_SHA"
+          test -z "$(git status --porcelain)"
+          secrets_file="$RUNNER_TEMP/production-web-stage-secrets.json"
+          trap 'rm -f "$secrets_file"' EXIT
+          node <<'EOF' > "$secrets_file"
+          if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token");
+          process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));
+          EOF
+          chmod 600 "$secrets_file"
+          upload_log="$RUNNER_TEMP/web-stage-upload.log"
+          if pnpm exec wrangler versions upload --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file" --tag "$XMATRIX_DEPLOY_SHA" 2>&1 | tee "$upload_log"; then
+            version_id="$(node ../../scripts/cloudflare-workers-api.mjs extract-version-id < "$upload_log" || true)"
+            if [ -n "$version_id" ]; then
+              echo "version_id=$version_id" >> "$GITHUB_OUTPUT"
+              echo "::notice::Staged inactive Web Worker version $version_id while Hub deploys"
+            fi
+          else
+            echo "::warning::Staged Web upload did not complete; will run wrangler deploy after Hub is live"
+          fi
+
       - name: Wait for co-shipping Hub deployment to reach 100% live
         if: contains(format(',{0},', inputs.release_scope), ',hub,')
         env:
@@ -1011,32 +1117,47 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           XMATRIX_RELEASE_GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+          STAGED_VERSION_ID: ${{ steps.stage_web.outputs.version_id }}
         run: |
           set -euo pipefail
-          node ../../scripts/production-release-policy.mjs verify-remote-tag \
-            "$GITHUB_REF_NAME" "$XMATRIX_DEPLOY_SHA"
-          test "$(git rev-parse HEAD)" = "$XMATRIX_DEPLOY_SHA"
-          test -z "$(git status --porcelain)"
-          secrets_file="$RUNNER_TEMP/production-web-secrets.json"
-          trap 'rm -f "$secrets_file"' EXIT
-          node <<'EOF' > "$secrets_file"
-          if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token");
-          process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));
-          EOF
-          chmod 600 "$secrets_file"
-          for attempt in 1 2 3; do
-            if pnpm exec wrangler deploy --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file"; then
-              break
+          web_worker="$(node -pe 'JSON.parse(require("node:fs").readFileSync(process.env.XMATRIX_WEB_CONFIG, "utf8")).name')"
+          deployed=0
+          if [ -n "${STAGED_VERSION_ID:-}" ]; then
+            if node ../../scripts/cloudflare-workers-api.mjs deploy-version \
+                --worker "$web_worker" \
+                --version-id "$STAGED_VERSION_ID" \
+                --message "xMatrix Web $GITHUB_REF_NAME ($XMATRIX_DEPLOY_SHA)"; then
+              deployed=1
+              echo "::notice::Activated pre-staged Web Worker version $STAGED_VERSION_ID at 100%"
             else
-              status=$?
+              echo "::warning::Direct REST activation of staged Web version failed; falling back to wrangler deploy"
             fi
-            if [ "$attempt" -eq 3 ]; then exit "$status"; fi
-            sleep $((attempt * 20))
-          done
+          fi
+          if [ "$deployed" -eq 0 ]; then
+            node ../../scripts/production-release-policy.mjs verify-remote-tag \
+              "$GITHUB_REF_NAME" "$XMATRIX_DEPLOY_SHA"
+            test "$(git rev-parse HEAD)" = "$XMATRIX_DEPLOY_SHA"
+            test -z "$(git status --porcelain)"
+            secrets_file="$RUNNER_TEMP/production-web-secrets.json"
+            trap 'rm -f "$secrets_file"' EXIT
+            node <<'EOF' > "$secrets_file"
+            if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token");
+            process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));
+            EOF
+            chmod 600 "$secrets_file"
+            for attempt in 1 2 3; do
+              if pnpm exec wrangler deploy --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file"; then
+                break
+              else
+                status=$?
+              fi
+              if [ "$attempt" -eq 3 ]; then exit "$status"; fi
+              sleep $((attempt * 20))
+            done
+          fi
           # The secret list can lag the deploy that just wrote the secret
           # (4.1.0 read no GITHUB_TOKEN seconds after deploying it), so a
           # missing name is read again before it fails the release.
-          web_worker="$(node -pe 'JSON.parse(require("node:fs").readFileSync(process.env.XMATRIX_WEB_CONFIG, "utf8")).name')"
           secret_names_file="$RUNNER_TEMP/production-web-secret-names.json"
           for attempt in 1 2 3 4 5; do
             if node ../../scripts/cloudflare-workers-api.mjs list-secrets --worker "$web_worker" > "$secret_names_file" &&
