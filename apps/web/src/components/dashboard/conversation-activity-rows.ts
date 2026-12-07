@@ -228,28 +228,6 @@ function isWorkBlock(item: TimelineItem): boolean {
   return timelineItemActivity(item)?.kind === "work" && !item.recalledAt;
 }
 
-/** Whether a GitHub slip entry has reached a terminal/settled normal form vs a live Redex. */
-export function isGitHubSlipEntrySettled(entry: GitHubSlipEntry): boolean {
-  if (entry.kind === "workflow_run") {
-    const fact = timelineItemWorkflowRun(entry.item);
-    if (!fact) return false;
-    if (fact.kind === "group") return fact.state === "passed";
-    if (fact.kind === "handed_off") return false;
-    return !/fail|error|timeout|timed_out|cancel/iu.test(fact.verdict);
-  }
-  let ended = false;
-  for (const item of entry.items) {
-    const fact = timelineItemGitHubFact(item);
-    if (!fact) continue;
-    if (fact.event === "status") {
-      ended = fact.state === "merged" || fact.state === "closed" || fact.state === "released";
-    } else if (fact.event === "merged" || fact.event === "closed") {
-      ended = true;
-    }
-  }
-  return ended;
-}
-
 type PendingTrace = {
   readonly kind: "work" | "connector";
   readonly hostIndex: number;
