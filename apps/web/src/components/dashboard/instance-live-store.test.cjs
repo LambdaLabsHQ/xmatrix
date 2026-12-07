@@ -161,3 +161,33 @@ test("unhydrated channel roster (rosterKnown=false) accepts early instance_live 
   store.instances("channel-1", new Set(), true);
   assert.equal(store.label("instance-1"), undefined);
 });
+
+test("committed() flushes buffered pending frames and fences the committed segment against late overwrite", () => {
+  const h = harness();
+  h.store.receive(frame({ seq: 1, segmentId: "seg-e1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "Hello " }));
+  h.paint();
+  assert.equal(h.store.blockEdit("block-1")?.text, "Hello ");
+
+  // Tail frame arrives in `pending` (before rAF) and `channel_message_updated` lands synchronously.
+  h.store.receive(frame({ seq: 2, segmentId: "seg-e1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "world." }));
+  h.store.committed("block-1", "update");
+  assert.equal(h.store.blockEdit("block-1"), undefined);
+
+  // Even if another late frame for `seg-e1` arrives later (cross-cell batch), it cannot overwrite the committed body.
+  h.store.receive(frame({ seq: 3, segmentId: "seg-e1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "!" }));
+  h.paint();
+  assert.equal(h.store.blockEdit("block-1"), undefined);
+});
+
+test("a settling in-place edit stays visible after idle and expires automatically at LIVE_REPLY_SETTLE_MS", () => {
+  const h = harness();
+  h.store.receive(frame({ seq: 1, segmentId: "seg-edit", state: "writing", editMessageId: "block-9", editMode: "replace", append: "Updated body" }));
+  h.store.receive(frame({ seq: 2, segmentId: "seg-idle", state: "idle" }));
+  h.paint();
+  assert.equal(h.store.blockEdit("block-9")?.text, "Updated body");
+
+  h.advance(LIVE_REPLY_SETTLE_MS - 1);
+  assert.equal(h.store.blockEdit("block-9")?.text, "Updated body");
+  h.advance(1);
+  assert.equal(h.store.blockEdit("block-9"), undefined);
+});

@@ -735,6 +735,35 @@ export function live_media_timeline_owns(phase: MoonBit.Int,
 export function live_media_editor_owns(phase: MoonBit.Int,
                                        editor_mounted: MoonBit.Bool): MoonBit.Bool;
 
+export function live_stream_block_body_source(writing: MoonBit.Bool,
+                                              has_live_edit: MoonBit.Bool,
+                                              has_remote_edit: MoonBit.Bool,
+                                              has_optimistic_crdt: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_commit_plan(commit_kind: MoonBit.Int,
+                                        has_worker: MoonBit.Bool,
+                                        has_settling_edit: MoonBit.Bool,
+                                        has_active_edit: MoonBit.Bool,
+                                        has_settling_reply: MoonBit.Bool,
+                                        has_active_reply: MoonBit.Bool): any;
+
+export function live_stream_fenced_frame_action(segment_committed: MoonBit.Bool,
+                                                reply_committed: MoonBit.Bool,
+                                                has_held: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_edit_close_handoff_source(was_streaming_edit: MoonBit.Bool,
+                                                      closing_ws_before_commit: MoonBit.Bool,
+                                                      settling_supported: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_edit_visible_source(has_active_edit: MoonBit.Bool,
+                                                has_settling_edit: MoonBit.Bool,
+                                                committed_updated: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_should_settle_edit(reply_abandoned: MoonBit.Bool,
+                                               held_has_edit: MoonBit.Bool,
+                                               held_has_text: MoonBit.Bool,
+                                               same_edit_segment: MoonBit.Bool): MoonBit.Bool;
+
 export function live_stream_step_slice_start(total_len: MoonBit.Int,
                                              max_steps: MoonBit.Int): MoonBit.Int;
 
