@@ -115,7 +115,8 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
       console.log(`[hub-tests] pretranspiled hub sources in ${seconds}s`);
       return {
         env: { XMATRIX_HUB_PRETRANSPILED_SRC: transpiledSrc },
-        cleanup() {
+        async cleanup() {
+          await loadHubEsbuild(hubDir).stop?.();
           rmSync(rootDir, { recursive: true, force: true });
         },
       };
@@ -161,7 +162,8 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
         XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry,
         XMATRIX_HUB_PRETRANSPILED_SRC: transpiledSrc,
       },
-      cleanup() {
+      async cleanup() {
+        await loadHubEsbuild(hubDir).stop?.();
         rmSync(rootDir, { recursive: true, force: true });
       },
     };

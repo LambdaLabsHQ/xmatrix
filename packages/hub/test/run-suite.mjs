@@ -170,25 +170,43 @@ const generatedHistoryFile = path.join(artifactDirectory, "hub-timing-history.js
 const historyFile = existsSync(generatedHistoryFile)
   ? generatedHistoryFile
   : path.join(testDir, "timing-history.json");
-const allSuiteFiles = files.map((file) => path.posix.join("test", file));
+const requestedFileArgs = process.argv
+  .slice(2)
+  .filter((argument) => argument !== "--" && !argument.startsWith("--"));
+const explicitSuiteFiles = requestedFileArgs.length > 0
+  ? [...new Set(requestedFileArgs.map((argument) => {
+      const normalized = path.posix.normalize(argument.replace(/\\/gu, "/")).replace(/^\.\//u, "");
+      const relToHub = normalized.startsWith("packages/hub/")
+        ? normalized.slice("packages/hub/".length)
+        : normalized;
+      const absolute = path.resolve(hubDir, relToHub);
+      if (!existsSync(absolute)) {
+        throw new Error(`Hub test file not found: ${argument}`);
+      }
+      return path.relative(hubDir, absolute).replace(/\\/gu, "/");
+    }))]
+  : null;
+const allSuiteFiles = explicitSuiteFiles ?? files.map((file) => path.posix.join("test", file));
 const timingHistory = readTimingHistory(historyFile, "hub");
-const suiteFiles = shard
+const suiteFiles = shard && !explicitSuiteFiles
   ? shardFilesByHistory(allSuiteFiles, timingHistory, shard)
   : allSuiteFiles;
 if (shard) {
   console.log(`[hub-tests] shard ${shard.index + 1}/${shard.count}: ${suiteFiles.length} of ${allSuiteFiles.length} files`);
 }
-const contentCachePlan = partitionCachedTests({
-  rootDir: repositoryDir,
-  scope: shard ? `hub-files-shard-${shard.index + 1}-of-${shard.count}` : "hub-files",
-  files: suiteFiles.map((file) => path.posix.join("packages/hub", file)),
-  extraFiles: [
-    "packages/hub/test/run-suite.mjs",
-    "packages/hub/test/hub-suite-inventory.mjs",
-    "packages/hub/test/support/platform-preload.mjs",
-    "packages/hub/test/support/prebundle-worker.mjs",
-  ],
-});
+const contentCachePlan = explicitSuiteFiles
+  ? { enabled: false, cachedFiles: [], uncachedFiles: [], recordPassed() {} }
+  : partitionCachedTests({
+      rootDir: repositoryDir,
+      scope: shard ? `hub-files-shard-${shard.index + 1}-of-${shard.count}` : "hub-files",
+      files: suiteFiles.map((file) => path.posix.join("packages/hub", file)),
+      extraFiles: [
+        "packages/hub/test/run-suite.mjs",
+        "packages/hub/test/hub-suite-inventory.mjs",
+        "packages/hub/test/support/platform-preload.mjs",
+        "packages/hub/test/support/prebundle-worker.mjs",
+      ],
+    });
 const filesToRun = contentCachePlan.enabled
   ? contentCachePlan.uncachedFiles.map((file) => file.slice("packages/hub/".length))
   : suiteFiles;
@@ -661,6 +679,6 @@ try {
       : "  host slots are off"),
   });
 } finally {
-  prebundle?.cleanup();
+  await prebundle?.cleanup();
 }
 finish(poolResults);
