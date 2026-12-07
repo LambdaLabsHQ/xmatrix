@@ -578,3 +578,94 @@ test("planReferenceBindingRewrites produces descending in-doc rewrites and shift
   const shifted = planned.nextDraft.bindings[0];
   assert.equal(planned.canonicalMarkdown.slice(shifted.start, shifted.end), "@claude");
 });
+
+test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bound-block edits", () => {
+  const {
+    liveInsertPostCommitAction,
+    liveInsertUnmountFlushAction,
+  } = require("@xmatrix/core-mbt");
+  const { reconcileCrdtAttachBody } = require("./live-block-editor-helpers.ts");
+
+  // Typing during an in-flight POST/PATCH schedules follow-up auto-commit once settled.
+  assert.equal(
+    liveInsertPostCommitAction({
+      dismissed: false,
+      hasQueuedCommit: false,
+      hasUnmountSnapshot: false,
+      docDiverged: true,
+      hasUnsentAttachments: false,
+      hasBoundOrEditTarget: true,
+    }),
+    "schedule_auto_commit",
+  );
+
+  // Unmounting while a commit is in flight captures a snapshot and flushes it once the server returns a blockId.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: true,
+      pendingBlurCommit: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "capture_for_inflight",
+  );
+  assert.equal(
+    liveInsertPostCommitAction({
+      dismissed: true,
+      hasQueuedCommit: false,
+      hasUnmountSnapshot: true,
+      docDiverged: true,
+      hasUnsentAttachments: false,
+      hasBoundOrEditTarget: true,
+    }),
+    "flush_unmount_snapshot",
+  );
+
+  // Already-bound/edit blocks always flush on unmount even without pendingBlurCommit or shouldCommitOnUnmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: true,
+      committing: false,
+      pendingBlurCommit: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "commit_now",
+  );
+
+  // Active IME composition preedit never flushes prematurely on unmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: true,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: true,
+      committing: false,
+      pendingBlurCommit: true,
+      shouldCommitOnUnmount: true,
+    }),
+    "skip",
+  );
+
+  // Empty synced Y.Doc fragment never wipes a non-empty local document during CRDT attach.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "明明已经打进去字了",
+      preSyncBaseline: "明明已经打进去字了",
+      preHttpCommitServerBody: "明明已经打进去字了",
+      preSyncMd: "明明已经打进去字了",
+      syncedMd: "",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: false,
+    }),
+    { action: "restore_local", body: "明明已经打进去字了" },
+  );
+});

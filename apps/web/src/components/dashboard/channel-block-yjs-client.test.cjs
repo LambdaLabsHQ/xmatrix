@@ -557,3 +557,63 @@ test("ChannelBlockYjsSession refuses SyncStep1 on disjoint crdtEpoch reconnect t
     serverDoc2.destroy();
   }
 });
+
+test("ChannelBlockYjsSession flushes buffered IME updates before draining on destroy", async () => {
+  const serverDoc = new Y.Doc();
+  const serverFrag = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  prosemirrorToYXmlFragment(markdownToPageDoc("前面几个字"), serverFrag);
+
+  const socket = createFakeSocket();
+  const session = new ChannelBlockYjsSession({
+    channelId: "ch-1",
+    blockId: "blk-ime-destroy",
+    token: "tok",
+    user: { id: "u1", name: "Daniel", color: "#2563eb" },
+    requestTicket: async () => ({
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-ime-destroy`,
+      socketPath: "/ws/channels/ch-1/blocks/blk-ime-destroy/yjs",
+      canEdit: true,
+      entityVersion: 1,
+      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+    }),
+    createSocket: () => socket,
+  });
+
+  const applyClientSyncToServer = (frame) => {
+    const dec = decoding.createDecoder(frame);
+    if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) return null;
+    const reply = encoding.createEncoder();
+    encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
+    return encoding.length(reply) > 1 ? encoding.toUint8Array(reply) : null;
+  };
+
+  try {
+    session.start();
+    await flushMicrotasks();
+    socket.open();
+    const step2 = applyClientSyncToServer(socket.sent[0]);
+    assert.ok(step2);
+    socket.receiveBinary(step2);
+    assert.equal(session.synced, true);
+
+    const beforeIme = socket.sent.length;
+    session.setComposing(true);
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "后面打进去的完整内容");
+    }, ySyncPluginKey);
+    assert.equal(socket.sent.length, beforeIme);
+
+    session.destroy({ drainFlush: true });
+    assert.ok(socket.sent.length > beforeIme, "destroy(drainFlush) must transmit buffered IME updates");
+    for (let i = beforeIme; i < socket.sent.length; i += 1) {
+      applyClientSyncToServer(socket.sent[i]);
+    }
+    assert.equal(fragmentToMarkdown(serverFrag), "前面几个字后面打进去的完整内容");
+  } finally {
+    session.destroy();
+    serverDoc.destroy();
+  }
+});

@@ -904,6 +904,51 @@ export const liveInsertScopeEditAction = (
 ): (typeof SCOPE_EDIT_ACTIONS)[number] =>
   SCOPE_EDIT_ACTIONS[mbt.live_insert_scope_edit_action(scopeChanged, hasPendingEdit)] ?? "clear_edit";
 
+const POST_COMMIT_ACTIONS = [
+  "idle",
+  "drain_queued_commit",
+  "flush_unmount_snapshot",
+  "schedule_auto_commit",
+] as const;
+export const liveInsertPostCommitAction = (i: {
+  readonly dismissed: boolean;
+  readonly hasQueuedCommit: boolean;
+  readonly hasUnmountSnapshot: boolean;
+  readonly docDiverged: boolean;
+  readonly hasUnsentAttachments: boolean;
+  readonly hasBoundOrEditTarget: boolean;
+}): (typeof POST_COMMIT_ACTIONS)[number] =>
+  POST_COMMIT_ACTIONS[mbt.live_insert_post_commit_action(
+    i.dismissed,
+    i.hasQueuedCommit,
+    i.hasUnmountSnapshot,
+    i.docDiverged,
+    i.hasUnsentAttachments,
+    i.hasBoundOrEditTarget,
+  )] ?? "idle";
+
+const UNMOUNT_FLUSH_ACTIONS = ["skip", "commit_now", "capture_for_inflight"] as const;
+export const liveInsertUnmountFlushAction = (i: {
+  readonly dismissed: boolean;
+  readonly activeImeComposing: boolean;
+  readonly uploading: boolean;
+  readonly hasDirtyContent: boolean;
+  readonly isBoundOrEdit: boolean;
+  readonly committing: boolean;
+  readonly pendingBlurCommit: boolean;
+  readonly shouldCommitOnUnmount: boolean;
+}): (typeof UNMOUNT_FLUSH_ACTIONS)[number] =>
+  UNMOUNT_FLUSH_ACTIONS[mbt.live_insert_unmount_flush_action(
+    i.dismissed,
+    i.activeImeComposing,
+    i.uploading,
+    i.hasDirtyContent,
+    i.isBoundOrEdit,
+    i.committing,
+    i.pendingBlurCommit,
+    i.shouldCommitOnUnmount,
+  )] ?? "skip";
+
 // --- 24b. Single-owner live media buffer algebra ---
 
 export const liveMediaShouldClearEditorBuffer = (
