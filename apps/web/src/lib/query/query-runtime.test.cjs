@@ -312,3 +312,66 @@ test("an already-aborted caller still observes its shared query's eventual rejec
   `], { cwd: __dirname, encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
+
+test("withAttemptTimeout converts an attempt deadline into a retryable 504 while preserving caller cancellation", async () => {
+  const { isTransientFailure, withAttemptTimeout } = require("./api-client.ts");
+  const { userErrorMessage } = require("../user-facing-error.ts");
+  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const waitForAbort = (attemptSignal) => new Promise((_resolve, reject) => {
+    // AbortSignal.timeout uses an unref'd timer in Node; hold a ref'd handle
+    // just as a real in-flight fetch socket does, and clear it on abort.
+    const keepAlive = setTimeout(() => {}, 5_000);
+    attemptSignal.addEventListener("abort", () => {
+      clearTimeout(keepAlive);
+      reject(attemptSignal.reason);
+    }, { once: true });
+  });
+  let attempts = 0;
+
+  // Attempt 1 hits its own timeout; bounded older-page retry (1 retry) recovers on attempt 2.
+  const recovered = await client.fetchQuery({
+    queryKey: ["older-history-timeout-recover"],
+    retry: (failureCount, error) => failureCount < 1 && isTransientFailure(error),
+    queryFn: ({ signal }) => withAttemptTimeout(15, signal, (attemptSignal) => {
+      attempts += 1;
+      if (attempts === 1) return waitForAbort(attemptSignal);
+      return Promise.resolve("page-ok");
+    }),
+  });
+  assert.equal(recovered, "page-ok");
+  assert.equal(attempts, 2);
+
+  // When both attempts time out, the final error keeps the user-facing timeout sentence.
+  let exhaustedAttempts = 0;
+  let finalError;
+  try {
+    await client.fetchQuery({
+      queryKey: ["older-history-timeout-exhaust"],
+      retry: (failureCount, error) => failureCount < 1 && isTransientFailure(error),
+      queryFn: ({ signal }) => withAttemptTimeout(15, signal, (attemptSignal) => {
+        exhaustedAttempts += 1;
+        return waitForAbort(attemptSignal);
+      }),
+    });
+  } catch (err) {
+    finalError = err;
+  }
+  assert.equal(exhaustedAttempts, 2);
+  assert.equal(finalError.status, 504);
+  assert.equal(finalError.code, "request_timeout");
+  assert.equal(finalError.retryable, true);
+  assert.equal(
+    userErrorMessage(finalError, "Couldn't load earlier messages"),
+    "Couldn't load earlier messages. xMatrix took too long to answer. Try again.",
+  );
+
+  // Caller cancellation passes through unchanged (never reclassified as a retryable 504).
+  const caller = new AbortController();
+  const callerReason = new DOMException("caller stopped", "AbortError");
+  caller.abort(callerReason);
+  await assert.rejects(
+    withAttemptTimeout(1_000, caller.signal, (attemptSignal) => Promise.reject(attemptSignal.reason)),
+    (error) => error === callerReason && !isTransientFailure(error),
+  );
+  client.clear();
+});

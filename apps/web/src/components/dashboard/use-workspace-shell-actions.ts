@@ -2492,6 +2492,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const controller = new AbortController();
     olderHistoryAbortRef.current = controller;
     olderHistoryInFlightChannelRef.current = channelId;
+    if (s.olderLoadFailed) setHistoryError(null);
     setOlderErrorChannelId((current) => (current === channelId ? null : current));
     if (!stagedPage) {
       setOlderLoadingChannelId(channelId);
@@ -2505,11 +2506,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               channelId,
               olderCursor,
               contentRevision,
-              (cursor) => fetchChannelHistory(accessToken, channelId, {
+              (cursor, fetchSignal) => fetchChannelHistory(accessToken, channelId, {
                 limit: OLDER_HISTORY_LIMIT,
                 beforePosition: cursor.beforePosition,
                 ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
                 timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
+                signal: fetchSignal,
               }),
               controller.signal,
             )
