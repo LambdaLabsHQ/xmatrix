@@ -1,5 +1,6 @@
 import { PostgresRegistrationLaunchRepository, PostgresSpacePlacementDirectory } from "@xmatrix/db";
 import { postgresJsonText, TEXT_TASK_HARNESSES } from "@xmatrix/protocol";
+import { selectLightweightTextTaskOptions } from "./channel-about-policy";
 import { machineDaemonCommand } from "./machines";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "./postgres-authority-http";
@@ -20,6 +21,8 @@ export interface TextTaskMachine {
   machineId: string;
   hostId: string;
   harness: string;
+  model?: string;
+  effort?: string;
   daemon: { id: string; email: string };
 }
 
@@ -52,11 +55,14 @@ export async function* textTaskMachines(
     if (options.exclude?.has(textTaskTargetKey(candidate.key.ownerUserId, candidate.key.machineId, candidate.key.harness))) {
       continue;
     }
+    const lightweight = selectLightweightTextTaskOptions(candidate);
     yield {
       ownerUserId: candidate.key.ownerUserId,
       machineId: candidate.key.machineId,
       hostId: daemon.hostId,
       harness: candidate.key.harness,
+      ...(lightweight.model ? { model: lightweight.model } : {}),
+      ...(lightweight.effort ? { effort: lightweight.effort } : {}),
       daemon: { id: daemon.id, email: daemon.email },
     };
   }
@@ -71,6 +77,8 @@ export async function issueTextTask(env: Env, machine: TextTaskMachine,
     commandId: `issue:${task.requestId}`, action: "issue", controlId: task.requestId, commandType: "text_task",
     principal: { kind: "user", id: machine.ownerUserId },
     payload: { type: "machine_text_task", requestId: task.requestId, presetId: machine.harness,
-      instruction: postgresJsonText(task.instruction), input: postgresJsonText(task.input) },
+      instruction: postgresJsonText(task.instruction), input: postgresJsonText(task.input),
+      ...(machine.model ? { model: machine.model } : {}),
+      ...(machine.effort ? { effort: machine.effort } : {}) },
   });
 }

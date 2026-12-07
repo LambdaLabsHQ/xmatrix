@@ -1,5 +1,6 @@
 import {
   collaboratorBirthplaceEditDispatch,
+  collaboratorBirthplaceStopOutcome,
   collaboratorFenceStep,
   collaboratorSlotTransition,
   findTrailingConditionSummonField,
@@ -7,8 +8,6 @@ import {
   markdownParseFenceLine,
   parseStoppedCollaboratorComment,
   scanTrailingFieldPrefixWord,
-  trimHorizontalWhitespaceEnd,
-  trimHorizontalWhitespaceStart,
   trimJsWhitespaceEnd,
 } from "@xmatrix/core-mbt";
 
@@ -41,6 +40,7 @@ import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
+import { isOperationalMentionStart, nonOperationalMentionRanges } from "./operational-mention-context.js";
 
 /**
  * Pure functional collaborator declaration algebra (`Runtime = f(Doc)`).
@@ -912,6 +912,28 @@ export interface BirthplaceRewriteInput {
   readonly mode: BirthplaceRewriteMode;
 }
 
+export interface BirthplaceStopPlanInput {
+  /** Exact 0-based summon index recorded at launch (`registration_launch_intents.selection_index`). */
+  readonly selectionIndex?: number;
+  /** Agent/harness name without leading `@`, e.g. `antigravity`, `codex`. */
+  readonly agentName?: string;
+  /** Assigned Channel-local ordinal (`:N`), used when matching inside fenced ` ```collaborators ` blocks. */
+  readonly ordinal?: number;
+  /** True when the birthplace block carries non-text attachments (images, files). */
+  readonly hasAttachments?: boolean;
+  /**
+   * True when another Agent Instance born from this same block is still live/resident.
+   * When omitted on a multi-summon prose block, defaults conservatively to `true` so
+   * sibling summons are never deleted without liveness knowledge.
+   */
+  readonly hasLiveSiblings?: boolean;
+}
+
+export type BirthplaceStopMutation =
+  | { readonly kind: "keep_unchanged" }
+  | { readonly kind: "edit"; readonly body: string }
+  | { readonly kind: "delete_block" };
+
 export interface BirthplaceLiveInstance {
   readonly instanceId: string;
   readonly selectionIndex?: number;
@@ -1010,12 +1032,44 @@ function locateBirthplaceSummon(
   return spans.length === 1 ? spans[0]! : undefined;
 }
 
-function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteInput): string | null {
+interface InlineCollaboratorFenceMatch {
+  readonly eol: string;
+  readonly lines: readonly string[];
+  readonly target: {
+    readonly lineIndex: number;
+    readonly span: CollaboratorFenceSpan;
+    readonly fact: CollaboratorFact;
+  };
+}
+
+function scanBodyCollaboratorFences(body: string): {
+  readonly eol: string;
+  readonly lines: readonly string[];
+  readonly spans: readonly CollaboratorFenceSpan[];
+} | null {
   if (!body || (!body.includes("```") && !body.includes("~~~"))) return null;
   const eol = body.includes("\r\n") ? "\r\n" : "\n";
   const lines = body.split(/\r?\n/u);
   const spans = scanCollaboratorFences(lines);
-  if (spans.length === 0) return null;
+  return spans.length > 0 ? { eol, lines, spans } : null;
+}
+
+function locateValidBirthplaceSummon(
+  body: string,
+  query: { readonly selectionIndex?: number; readonly agentName?: string },
+): { readonly spans: readonly ParsedSummonSpan[]; readonly target: ParsedSummonSpan } | null {
+  const spans = summonMentions(body).map((summon) => parseSummonSpan(body, summon));
+  const target = locateBirthplaceSummon(spans, query);
+  return target && !target.parsed.error ? { spans, target } : null;
+}
+
+function locateInlineCollaboratorFenceTarget(
+  body: string,
+  input: { readonly agentName?: string; readonly ordinal?: number },
+): InlineCollaboratorFenceMatch | null {
+  const scanned = scanBodyCollaboratorFences(body);
+  if (!scanned) return null;
+  const { eol, lines, spans } = scanned;
 
   interface CandidateLine {
     readonly lineIndex: number;
@@ -1032,6 +1086,105 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
       }
     }
   }
+  if (candidates.length === 0) return null;
+
+  let target = input.ordinal !== undefined
+    ? candidates.find((candidate) => candidate.fact.ordinal === input.ordinal)
+    : undefined;
+  if (!target && input.agentName) {
+    const byAgent = candidates.filter(
+      (candidate) => candidate.fact.ordinal === undefined && sameCaseInsensitive(candidate.fact.agent, input.agentName),
+    );
+    if (byAgent.length === 1) target = byAgent[0];
+  }
+  return target ? { eol, lines, target } : null;
+}
+
+/**
+ * Plans the zero-relic document mutation when stopping an Agent Instance anchored
+ * at a birthplace block (`Runtime -> Doc`, proved by `collaborator_birthplace_stop_outcome`):
+ *
+ * - Pure summon blocks or standalone ` ```collaborators ` blocks whose last live
+ *   instance stops -> `delete_block` (clean removal, zero `~~` or `# stopped` relics).
+ * - Inline ` ```collaborators ` fences with remaining declarations or surrounding
+ *   prose -> `edit` (removes the stopped line or empty fence in place).
+ * - Mixed prose / attachment blocks (or multi-summon blocks with live siblings) ->
+ *   `keep_unchanged` (preserves human prose verbatim; UI renders stopped runtime state).
+ */
+export function planBirthplaceStopMutation(
+  body: string,
+  input: BirthplaceStopPlanInput,
+): BirthplaceStopMutation {
+  if (!body) return { kind: "keep_unchanged" };
+
+  const fenceMatch = locateInlineCollaboratorFenceTarget(body, input);
+  if (fenceMatch) {
+    const { eol, lines, target } = fenceMatch;
+    const nextLines = [...lines];
+    nextLines.splice(target.lineIndex, 1);
+    const { startLine, endLine } = target.span;
+    const remainingInner = nextLines.slice(startLine + 1, endLine - 1);
+    const hasRemainingDeclarations = remainingInner.some((l) => {
+      const trimmed = l.trim();
+      return trimmed.length > 0 && !trimmed.startsWith("#");
+    });
+    const hasProseOutside = nextLines.some((l, idx) => (idx < startLine || idx > endLine - 1) && l.trim().length > 0);
+    const hasOtherContent = hasProseOutside || Boolean(input.hasAttachments);
+    const outcome = collaboratorBirthplaceStopOutcome({
+      isCollaboratorFence: true,
+      hasRemainingDeclarations,
+      hasOtherContent,
+      hasLiveSiblings: Boolean(input.hasLiveSiblings),
+    });
+    if (outcome === "delete_block") return { kind: "delete_block" };
+    if (outcome === "keep_unchanged") return { kind: "keep_unchanged" };
+    if (!hasRemainingDeclarations) {
+      nextLines.splice(startLine, endLine - startLine);
+      while (nextLines.length > 0 && nextLines[0]!.trim() === "") nextLines.shift();
+      while (nextLines.length > 0 && nextLines[nextLines.length - 1]!.trim() === "") nextLines.pop();
+    }
+    const nextBody = nextLines.join(eol);
+    return nextBody === body ? { kind: "keep_unchanged" } : { kind: "edit", body: nextBody };
+  }
+
+  const located = locateValidBirthplaceSummon(body, input);
+  if (!located) return { kind: "keep_unchanged" };
+  const { spans } = located;
+
+  let hasProse = false;
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor && body.slice(cursor, span.start).trim().length > 0) {
+      hasProse = true;
+      break;
+    }
+    if (span.end > cursor) cursor = span.end;
+  }
+  if (!hasProse && cursor < body.length && body.slice(cursor).trim().length > 0) {
+    hasProse = true;
+  }
+
+  const hasOtherContent = hasProse || Boolean(input.hasAttachments);
+  const hasLiveSiblings = input.hasLiveSiblings ?? spans.length > 1;
+  const outcome = collaboratorBirthplaceStopOutcome({
+    isCollaboratorFence: false,
+    hasRemainingDeclarations: false,
+    hasOtherContent,
+    hasLiveSiblings,
+  });
+  return outcome === "delete_block" ? { kind: "delete_block" } : { kind: "keep_unchanged" };
+}
+
+function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteInput): string | null {
+  if (!body || (!body.includes("```") && !body.includes("~~~"))) return null;
+  if (input.mode.kind === "remove") {
+    const plan = planBirthplaceStopMutation(body, input);
+    return plan.kind === "edit" ? plan.body : null;
+  }
+
+  const scanned = scanBodyCollaboratorFences(body);
+  if (!scanned) return null;
+  const { eol, lines, spans } = scanned;
 
   if (input.mode.kind === "restore") {
     const nextLines = [...lines];
@@ -1054,40 +1207,12 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
     return null;
   }
 
-  if (candidates.length === 0) return null;
-
-  let target = input.ordinal !== undefined
-    ? candidates.find((candidate) => candidate.fact.ordinal === input.ordinal)
-    : undefined;
-  if (!target && input.agentName) {
-    const byAgent = candidates.filter(
-      (candidate) => candidate.fact.ordinal === undefined && sameCaseInsensitive(candidate.fact.agent, input.agentName),
-    );
-    if (byAgent.length === 1) target = byAgent[0];
-  }
-  if (!target) return null;
+  const match = locateInlineCollaboratorFenceTarget(body, input);
+  if (!match) return null;
+  const { target } = match;
 
   const nextLines = [...lines];
-  if (input.mode.kind === "remove") {
-    nextLines.splice(target.lineIndex, 1);
-    const { startLine, endLine } = target.span;
-    const remainingInner = nextLines.slice(startLine + 1, endLine - 1);
-    const hasRemainingDeclarations = remainingInner.some((l) => {
-      const trimmed = l.trim();
-      return trimmed.length > 0 && !trimmed.startsWith("#");
-    });
-    if (!hasRemainingDeclarations) {
-      const hasProseOutside = nextLines.some((l, idx) => (idx < startLine || idx > endLine - 1) && l.trim().length > 0);
-      if (hasProseOutside) {
-        nextLines.splice(startLine, endLine - startLine);
-      } else {
-        const label = target.fact.ordinal !== undefined
-          ? `@${target.fact.agent}:${target.fact.ordinal}`
-          : `@${target.fact.agent}`;
-        nextLines.splice(target.lineIndex, 0, `# stopped ${label}`);
-      }
-    }
-  } else {
+  {
     const mode = input.mode;
     const prev = target.fact;
     const pick = (nextVal: string | null | undefined, prevVal: string | undefined): string | undefined =>
@@ -1126,13 +1251,19 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
  * Supports inline fenced ` ```collaborators ` blocks and canonical
  * unparenthesized summons (`@antigravity model:... effort:...`, `@auto ...`,
  * `@machine:...`). Returns `null` when the birthplace expression cannot be
- * safely located or already reflects the requested state.
+ * safely located, already reflects the requested state, or requires block-level
+ * handling (see `planBirthplaceStopMutation`).
  */
 export function rewriteBirthplaceSummonExpression(
   body: string,
   input: BirthplaceRewriteInput,
 ): string | null {
   if (!body) return null;
+
+  if (input.mode.kind === "remove") {
+    const plan = planBirthplaceStopMutation(body, input);
+    return plan.kind === "edit" ? plan.body : null;
+  }
 
   const fenceRewritten = rewriteInlineCollaboratorFence(body, input);
   if (fenceRewritten !== null) return fenceRewritten;
@@ -1144,29 +1275,9 @@ export function rewriteBirthplaceSummonExpression(
     return struckPlain !== body ? struckPlain : null;
   }
 
-  const spans = summonMentions(body).map((summon) => parseSummonSpan(body, summon));
-  const target = locateBirthplaceSummon(spans, input);
-  if (!target || target.parsed.error) return null;
-
-  if (input.mode.kind === "remove") {
-    const before = body.slice(0, target.start);
-    const after = body.slice(target.end);
-    const beforeTrimmedEnd = trimHorizontalWhitespaceEnd(before);
-    const afterTrimmedStart = trimHorizontalWhitespaceStart(after);
-    let candidate: string;
-    if (beforeTrimmedEnd.length < before.length && afterTrimmedStart.length < after.length) {
-      candidate = `${before}${afterTrimmedStart}`;
-    } else if (before.length === 0 || before.endsWith("\n")) {
-      candidate = `${before}${afterTrimmedStart}`;
-    } else {
-      candidate = `${beforeTrimmedEnd}${after}`;
-    }
-    if (!candidate.trim()) {
-      const struck = `${body.slice(0, target.start)}\`~~${target.text}~~\`${body.slice(target.end)}`;
-      return struck === body ? null : struck;
-    }
-    return candidate === body ? null : candidate;
-  }
+  const located = locateValidBirthplaceSummon(body, input);
+  if (!located) return null;
+  const { target } = located;
 
   const mode = input.mode;
   const edits: Array<{ start: number; end: number; text: string }> = [];
@@ -1415,7 +1526,102 @@ const CONDITION_SUMMON_PREFIX_FIELDS: ReadonlySet<string> = new Set([
   "harness",
   "fast",
   "param",
+  "goal",
 ]);
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isFieldNameChar(code: number): boolean {
+  return isAsciiLetter(code)
+    || (code >= 0x30 && code <= 0x39)
+    || code === 0x5f
+    || code === 0x2d
+    || code === 0x2e;
+}
+
+function isHorizontalAsciiSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09;
+}
+
+function isWhitespaceOrLineEnd(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x3000;
+}
+
+/**
+ * Scans an incomplete launch field (`field:` with no value, or `field:"...`
+ * with an unclosed quote on the same line) starting immediately at `fieldStart`.
+ * Returns the end offset of the incomplete field token, or `-1` if none.
+ */
+function scanIncompleteFieldTokenEnd(markdown: string, fieldStart: number): number {
+  const len = markdown.length;
+  if (fieldStart >= len || !isAsciiLetter(markdown.charCodeAt(fieldStart))) return -1;
+  let i = fieldStart + 1;
+  while (i < len && isFieldNameChar(markdown.charCodeAt(i))) i += 1;
+  if (i >= len || markdown.charCodeAt(i) !== 0x3a) return -1; // ':'
+  const field = markdown.slice(fieldStart, i).toLowerCase();
+  if (!isConditionSummonPrefixField(field)) return -1;
+  const afterColon = i + 1;
+  if (afterColon >= len || isWhitespaceOrLineEnd(markdown.charCodeAt(afterColon))) {
+    return afterColon;
+  }
+  if (markdown.charCodeAt(afterColon) === 0x22) { // '"'
+    let q = afterColon + 1;
+    while (q < len) {
+      const ch = markdown.charCodeAt(q);
+      if (ch === 0x0a || ch === 0x0d) return q;
+      if (ch === 0x22) {
+        if (q + 1 < len && markdown.charCodeAt(q + 1) === 0x22) {
+          q += 2;
+          continue;
+        }
+        return -1; // Closed quote — complete value, not incomplete.
+      }
+      q += 1;
+    }
+    return len; // Unclosed quote reaching EOF.
+  }
+  return -1;
+}
+
+/**
+ * Length (from `afterOffset`) of an immediate incomplete launch field on the
+ * same line (e.g. `@antigravity model: 帮我看` or `@antigravity pwd:"/work`),
+ * or `0` when none follows. Strictly O(n), works anywhere in a block (not just EOF).
+ */
+function scanImmediateIncompleteFieldLength(markdown: string, afterOffset: number): number {
+  const len = markdown.length;
+  let i = afterOffset;
+  while (i < len && isHorizontalAsciiSpace(markdown.charCodeAt(i))) i += 1;
+  if (i === afterOffset || i >= len) return 0;
+  const end = scanIncompleteFieldTokenEnd(markdown, i);
+  return end > i ? end - afterOffset : 0;
+}
+
+const CONDITION_SUMMON_BOUNDARY_RE = /[\s([{（【「『,，;；:：]/u;
+
+/**
+ * Operational spans of incomplete condition-first summons (`@repo:`, `@model:`,
+ * `@pwd:"/work`) anywhere in `markdown`, excluding code fences/inline code/links.
+ */
+function scanIncompleteConditionSummons(markdown: string): Array<{ readonly start: number; readonly end: number }> {
+  if (!markdown.includes("@") && !markdown.includes("＠")) return [];
+  const excluded = nonOperationalMentionRanges(markdown);
+  const found: Array<{ readonly start: number; readonly end: number }> = [];
+  for (let i = 0; i < markdown.length; i += 1) {
+    const ch = markdown.charCodeAt(i);
+    if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
+    if (i > 0 && !CONDITION_SUMMON_BOUNDARY_RE.test(markdown[i - 1]!)) continue;
+    if (!isOperationalMentionStart(i, excluded)) continue;
+    const end = scanIncompleteFieldTokenEnd(markdown, i + 1);
+    if (end > i + 1) {
+      found.push({ start: i, end });
+      i = end - 1;
+    }
+  }
+  return found;
+}
 
 function isConditionSummonPrefixField(field: string): boolean {
   if (CONDITION_SUMMON_PREFIX_FIELDS.has(field)) return true;
@@ -1472,6 +1678,7 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
   const trimmedEnd = markdown.trimEnd();
   const conditionField = findTrailingConditionSummonField(trimmedEnd);
   if (conditionField !== null && isConditionSummonPrefixField(conditionField)) return true;
+  if (scanIncompleteConditionSummons(markdown).length > 0) return true;
   if (hasTrailingHandoffIncomplete(trimmedEnd)) {
     const handoffs = parseHandoffInstanceMentions(trimmedEnd);
     const completeAtEnd = handoffs.some((item) => item.end === trimmedEnd.length && !item.error);
@@ -1480,12 +1687,20 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
 
   const autoMentions = parseAutoLaunchMentions(markdown);
   for (const mention of autoMentions) {
-    if (mention.error || hasTrailingIncompleteFieldWord(markdown, mention.end)) return true;
+    if (
+      mention.error
+      || scanImmediateIncompleteFieldLength(markdown, mention.end) > 0
+      || hasTrailingIncompleteFieldWord(markdown, mention.end)
+    ) return true;
   }
 
   const handoffMentions = parseHandoffInstanceMentions(markdown);
   for (const handoff of handoffMentions) {
-    if (handoff.error || hasTrailingIncompleteFieldWord(markdown, handoff.end)) return true;
+    if (
+      handoff.error
+      || scanImmediateIncompleteFieldLength(markdown, handoff.end) > 0
+      || hasTrailingIncompleteFieldWord(markdown, handoff.end)
+    ) return true;
   }
 
   return hasIncompleteConnectorCommand(markdown);
@@ -1522,8 +1737,12 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
   if (!markdown) return [];
   const commands: WrittenBlockCommand[] = [];
   const handoffs = parseHandoffInstanceMentions(markdown);
-  // A field still being typed at the end (`model:`, `m`, `pwd:"/wo`) belongs to its command, never to the prose.
+  // A field still being typed right after the command (`model:`, `pwd:"/wo`
+  // anywhere on the line, or a trailing field prefix word like `m` at block end)
+  // belongs to its command, never to the prose.
   const typedEnd = (end: number) => {
+    const immediateLen = scanImmediateIncompleteFieldLength(markdown, end);
+    if (immediateLen > 0) return end + immediateLen;
     const tail = markdown.slice(end).trimEnd();
     if (!tail) return end;
     if (hasTrailingIncompleteFieldWord(markdown, end)) return end + tail.length;
@@ -1539,10 +1758,20 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
       key: `handoff:${markdown.slice(item.start, end).trim().toLowerCase()}`,
     });
   }
-  for (const item of parseAutoLaunchMentions(markdown)) {
+  const autoMentions = parseAutoLaunchMentions(markdown);
+  for (const item of autoMentions) {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
     const end = typedEnd(item.end);
     commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
+  }
+  for (const span of scanIncompleteConditionSummons(markdown)) {
+    if (commands.some((existing) => span.start >= existing.start && span.start < existing.end)) continue;
+    commands.push({
+      kind: "summon",
+      start: span.start,
+      end: span.end,
+      key: `summon:${markdown.slice(span.start, span.end).trim().toLowerCase()}`,
+    });
   }
   const connector = parseConnectorInvocation(markdown);
   if (connector) {
@@ -1606,33 +1835,87 @@ export function pendingBlockCommands(
 }
 
 /**
- * What of `currentMarkdown` may land on a pause: the block as written, except
- * that every command that has not landed is held back. An edited command
- * keeps its landed text (paired with the landed command of its kind it
- * replaced, in order); a newly written one is left out. Prose around and
- * after commands is never held, so it lands live while a command is edited in
- * place. Returns `null` when a landed command was deleted outright: the
- * deletion is itself a command edit (it stops an Agent) and has no place to
- * hold it, so the block waits for an explicit landing as a whole.
+ * Why a live block is being persisted. ONLY explicit `"shortcut"` (`↵` on a
+ * command's line or `⌘↵`) may land declarative command edits; every other
+ * reason persists prose live while holding unlanded commands in draft.
  */
-export function landedCommandProjection(landedMarkdown: string, currentMarkdown: string): string | null {
+export type BlockFlushReason =
+  | "pause"
+  | "keepup"
+  | "blur"
+  | "navigate"
+  | "split"
+  | "shortcut"
+  | "disconnect"
+  | "idle";
+
+/**
+ * Single authoritative command diff between `landedMarkdown` and
+ * `currentMarkdown`. Shared by Web (`LiveBlockEditor` draft highlights, `↵`/`⌘↵`
+ * hints, Enter landing) and Hub (`ChannelBlockSession` CRDT flush) so draft UI
+ * and persistence gating can never drift apart.
+ */
+export interface BlockCommandDiff {
+  readonly pending: readonly WrittenBlockCommand[];
+  readonly deleted: readonly WrittenBlockCommand[];
+  readonly hasIncomplete: boolean;
+  readonly hasDraftCommandChanges: boolean;
+  /** Safe body for any non-shortcut flush (prose live, commands held), or `null` when blocked. */
+  readonly nonShortcutBody: string | null;
+}
+
+export type BlockFlushPlan =
+  | { readonly action: "reject_incomplete"; readonly diff: BlockCommandDiff }
+  | { readonly action: "hold"; readonly diff: BlockCommandDiff }
+  | {
+      readonly action: "commit";
+      readonly body: string;
+      readonly holdsCommands: boolean;
+      readonly allowAutoSummon: boolean;
+      readonly diff: BlockCommandDiff;
+    };
+
+/**
+ * Computes the single authoritative command diff and non-shortcut prose
+ * projection between `landedMarkdown` and `currentMarkdown`.
+ */
+export function diffBlockCommands(
+  landedMarkdown: string,
+  currentMarkdown: string,
+): BlockCommandDiff {
   const current = writtenBlockCommands(currentMarkdown);
   const landed = writtenBlockCommands(landedMarkdown);
+  const hasIncomplete = hasIncompleteAgentDeclaration(currentMarkdown);
+
   const unmatchedCurrent = new Map<string, number>();
-  for (const command of current) unmatchedCurrent.set(command.key, (unmatchedCurrent.get(command.key) ?? 0) + 1);
+  for (const command of current) {
+    unmatchedCurrent.set(command.key, (unmatchedCurrent.get(command.key) ?? 0) + 1);
+  }
   const replaced: WrittenBlockCommand[] = [];
   for (const command of landed) {
     const remaining = unmatchedCurrent.get(command.key) ?? 0;
     if (remaining > 0) unmatchedCurrent.set(command.key, remaining - 1);
     else replaced.push(command);
   }
-  const pending = pendingBlockCommands(landedMarkdown, currentMarkdown);
+
+  const landedCounts = new Map<string, number>();
+  for (const command of landed) {
+    landedCounts.set(command.key, (landedCounts.get(command.key) ?? 0) + 1);
+  }
+  const pending: WrittenBlockCommand[] = [];
+  for (const command of current) {
+    const remaining = landedCounts.get(command.key) ?? 0;
+    if (remaining === 0) pending.push(command);
+    else landedCounts.set(command.key, remaining - 1);
+  }
+
+  const remainingReplaced = [...replaced];
   let out = "";
   let cursor = 0;
   for (const command of pending) {
     if (command.start < cursor) continue;
-    const pairIndex = replaced.findIndex((item) => item.kind === command.kind);
-    const pair = pairIndex >= 0 ? replaced.splice(pairIndex, 1)[0]! : null;
+    const pairIndex = remainingReplaced.findIndex((item) => item.kind === command.kind);
+    const pair = pairIndex >= 0 ? remainingReplaced.splice(pairIndex, 1)[0]! : null;
     out += currentMarkdown.slice(cursor, command.start);
     cursor = command.end;
     if (pair) {
@@ -1649,10 +1932,82 @@ export function landedCommandProjection(landedMarkdown: string, currentMarkdown:
       cursor += 1;
     }
   }
-  if (replaced.length > 0) return null;
-  if (pending.length === 0) return currentMarkdown;
-  out += currentMarkdown.slice(cursor);
-  return /\s$/u.test(currentMarkdown) ? out : trimJsWhitespaceEnd(out);
+
+  const deleted = remainingReplaced;
+  let nonShortcutBody: string | null;
+  if (deleted.length > 0) {
+    nonShortcutBody = null;
+  } else if (pending.length === 0) {
+    nonShortcutBody = hasIncomplete ? null : currentMarkdown;
+  } else {
+    out += currentMarkdown.slice(cursor);
+    const projected = /\s$/u.test(currentMarkdown) ? out : trimJsWhitespaceEnd(out);
+    nonShortcutBody = hasIncompleteAgentDeclaration(projected) ? null : projected;
+  }
+
+  return {
+    pending,
+    deleted,
+    hasIncomplete,
+    hasDraftCommandChanges: pending.length > 0 || deleted.length > 0 || hasIncomplete,
+    nonShortcutBody,
+  };
+}
+
+/**
+ * Single unbypassable persistence decision for both Web (`LiveBlockEditor`) and
+ * Hub (`ChannelBlockSession`). Only `reason === "shortcut"` may land draft
+ * declarative commands; every other reason (`pause`, `keepup`, `blur`,
+ * `navigate`, `disconnect`, `idle`) holds commands in draft via
+ * `diffBlockCommands` and suppresses zero-agent auto-summon whenever draft
+ * commands are held.
+ */
+export function resolveBlockFlushPlan(
+  reason: BlockFlushReason,
+  landedMarkdown: string,
+  currentMarkdown: string,
+): BlockFlushPlan {
+  const diff = diffBlockCommands(landedMarkdown, currentMarkdown);
+  if (reason === "shortcut") {
+    if (diff.hasIncomplete) {
+      return { action: "reject_incomplete", diff };
+    }
+    return {
+      action: "commit",
+      body: currentMarkdown,
+      holdsCommands: false,
+      allowAutoSummon: !diff.hasDraftCommandChanges,
+      diff,
+    };
+  }
+  if (diff.nonShortcutBody === null) {
+    return { action: "hold", diff };
+  }
+  const holdsCommands = diff.nonShortcutBody !== currentMarkdown;
+  if (holdsCommands && diff.nonShortcutBody.trim().length === 0) {
+    return { action: "hold", diff };
+  }
+  return {
+    action: "commit",
+    body: diff.nonShortcutBody,
+    holdsCommands,
+    allowAutoSummon: !holdsCommands && !diff.hasDraftCommandChanges,
+    diff,
+  };
+}
+
+/**
+ * What of `currentMarkdown` may land on a pause: the block as written, except
+ * that every command that has not landed is held back. An edited command
+ * keeps its landed text (paired with the landed command of its kind it
+ * replaced, in order); a newly written one is left out. Prose around and
+ * after commands is never held, so it lands live while a command is edited in
+ * place. Returns `null` when a landed command was deleted outright: the
+ * deletion is itself a command edit (it stops an Agent) and has no place to
+ * hold it, so the block waits for an explicit landing as a whole.
+ */
+export function landedCommandProjection(landedMarkdown: string, currentMarkdown: string): string | null {
+  return diffBlockCommands(landedMarkdown, currentMarkdown).nonShortcutBody;
 }
 
 function collaborationDeclarationSignature(markdown: string): {
@@ -1673,8 +2028,8 @@ function collaborationDeclarationSignature(markdown: string): {
  * Returns `true` when an in-place edit writes or modifies a command (birthplace
  * summon, handoff, connector `@provider:action`, inline ` ```collaborators ` or
  * ` ```norn ` block) or holds an incomplete/malformed one, so pause/idle
- * auto-commit holds the draft until the command lands (`↵` on its line,
- * `⌘↵`, or `blur`).
+ * auto-commit holds the draft until the command lands (`↵` on its line
+ * or `⌘↵`).
  *
  * Editing ordinary prose around an unchanged declaration stays live (returns `false`).
  */

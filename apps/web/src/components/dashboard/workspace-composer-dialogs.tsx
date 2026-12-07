@@ -34,6 +34,7 @@ import {
 } from "@xmatrix/protocol";
 
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
+import { channelCatalogContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { DetailBlock } from "./workspace-admin-views";
 
 
@@ -2033,10 +2034,20 @@ export function ComposerIcon({
   );
 }
 
-/** Messages landed since a summary was written; 0 when up to date or sequence is unknown. */
-function summaryBehindCount(source: ChannelSummarySource | undefined, historyHeadSequence: number | undefined): number {
-  if (!source?.throughSequence) return 0;
-  return Math.max(0, (historyHeadSequence ?? 0) - source.throughSequence);
+/** Messages or in-place edits landed since a summary was written. */
+function summaryStaleness(
+  source: ChannelSummarySource | undefined,
+  historyHeadSequence: number | undefined,
+  currentContentRevision: number | undefined,
+): { newerMessages: number; editedSince: boolean } {
+  const newerMessages = source?.throughSequence
+    ? Math.max(0, (historyHeadSequence ?? 0) - source.throughSequence)
+    : 0;
+  const editedSince =
+    source?.throughContentRevision !== undefined &&
+    currentContentRevision !== undefined &&
+    currentContentRevision > source.throughContentRevision;
+  return { newerMessages, editedSince };
 }
 
 export const ChannelDetails = memo(function ChannelDetails({
@@ -2268,7 +2279,18 @@ export const ChannelDetails = memo(function ChannelDetails({
   const summaryParagraphs = channel.summary?.trim()
     ? channel.summary.trim().split(/\n{2,}/u)
     : [];
-  const summaryBehind = summaryBehindCount(channel.summarySource, channel.historyHeadSequence);
+  const currentContentRevision = (() => {
+    const catalogRev = channelCatalogContentRevision(channel);
+    const appliedRev = latestChannelContentRevision(channel.id);
+    if (catalogRev === undefined) return appliedRev;
+    if (appliedRev === undefined) return catalogRev;
+    return Math.max(catalogRev, appliedRev);
+  })();
+  const { newerMessages: summaryBehind, editedSince: summaryEditedSince } = summaryStaleness(
+    channel.summarySource,
+    channel.historyHeadSequence,
+    currentContentRevision,
+  );
   const handleJumpInDetails = mobileOverlayOpen && onCloseMobileOverlay && onJumpToMessage
     ? (messageId: string, sequence?: number, actorKey?: string) => {
         onCloseMobileOverlay();
@@ -2389,6 +2411,14 @@ export const ChannelDetails = memo(function ChannelDetails({
                         >
                           <MessageSquarePlus className="size-3 shrink-0" aria-hidden="true" />
                           <span>{summaryBehind} newer</span>
+                        </span>
+                      ) : summaryEditedSince ? (
+                        <span
+                          className="inline-flex items-center gap-1 font-medium text-[oklch(0.5_0.11_65)]"
+                          title="Edited since this summary"
+                        >
+                          <MessageSquarePlus className="size-3 shrink-0" aria-hidden="true" />
+                          <span>edited</span>
                         </span>
                       ) : null}
                     </span>

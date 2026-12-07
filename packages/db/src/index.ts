@@ -10,6 +10,15 @@ export {
   openCloudflarePostgresSockets,
 } from "./cloudflare-socket.js";
 export {
+  CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL,
+  CHANNEL_ABOUT_DUE_SQL,
+  clearChannelAboutSchedule,
+  deferChannelAboutSchedule,
+  readChannelAboutSchedule,
+  scheduleChannelAboutUpdate,
+  type ChannelAboutScheduleRow,
+} from "./channel-about-schedule.js";
+export {
   legacyChannelRouteUuidRanges,
   PostgresChannelCatalogRepository,
   type ChannelCatalogPageCursor,

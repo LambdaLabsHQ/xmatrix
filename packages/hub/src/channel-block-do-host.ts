@@ -526,11 +526,10 @@ export class ChannelBlockDoHost {
       return;
     }
     const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
-    if (session.hasPendingEdits && (activeClients === 0 || !session.shouldDeferIdleFlush())) {
+    if (session.hasPendingEdits && !session.shouldDeferIdleFlush()) {
       await session.flush({
         notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
-        reason: "pause",
-        holdCommands: activeClients > 0,
+        reason: "idle",
       });
     }
     if (activeClients === 0) {

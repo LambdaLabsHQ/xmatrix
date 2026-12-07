@@ -139,11 +139,16 @@ jobs:
               return;
             }
             const finalizer = jobs.find(job => job.name === "selected train receipt");
-            if (finalizer?.conclusion !== "success" && finalizer?.conclusion !== "skipped") {
-              core.setFailed("Archive source has no determinate production finalizer result");
-              return;
+            if (finalizer) {
+              if (finalizer.conclusion !== "success" && finalizer.conclusion !== "skipped") {
+                core.setFailed("Archive source has no determinate production finalizer result");
+                return;
+              }
+              core.setOutput("recover_receipt", String(finalizer.conclusion === "skipped"));
+            } else {
+              // Unified deployment receipt publishes the immutable GitHub Release directly.
+              core.setOutput("recover_receipt", "false");
             }
-            core.setOutput("recover_receipt", String(finalizer.conclusion === "skipped"));
 
       - name: Verify source production identity
         id: identity

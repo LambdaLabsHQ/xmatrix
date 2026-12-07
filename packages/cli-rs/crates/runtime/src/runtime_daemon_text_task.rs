@@ -66,6 +66,22 @@ pub(crate) fn one_shot_args(preset_id: &str) -> Option<Vec<&'static str>> {
     }
 }
 
+/// Optional flags checked in the harness's help text (both stateless flags and
+/// lightweight model/effort override flags).
+fn detectable_flags(preset_id: &str) -> &'static [&'static str] {
+    match preset_id {
+        "claude" => &[
+            "--no-session-persistence",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--model",
+            "--effort",
+        ],
+        "codex" => &["--ephemeral", "--ignore-user-config", "--model", "-m", "--config", "-c"],
+        _ => &[],
+    }
+}
+
 /// The flags that keep a one-shot harness to its task: no saved session, and
 /// none of its user's memory, instructions, hooks or MCP servers. A harness is
 /// given those its installed version lists in its help, so an older one still
@@ -80,6 +96,79 @@ fn stateless_flags(preset_id: &str) -> &'static [&'static str] {
         "codex" => &["--ephemeral", "--ignore-user-config"],
         _ => &[],
     }
+}
+
+fn is_safe_option_value(value: &str, max_len: usize) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    value.len() <= max_len
+        && first.is_ascii_alphanumeric()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '@' | '/' | '-'))
+}
+
+/// Builds verified optional lightweight model/effort CLI arguments for a harness
+/// from flags confirmed in its `--help` output.
+pub(crate) fn optional_override_args(
+    preset_id: &str,
+    supported: &[&str],
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Vec<String> {
+    let mut extra = Vec::new();
+    let model = model.map(str::trim).filter(|v| is_safe_option_value(v, 120));
+    let effort = effort.map(str::trim).filter(|v| is_safe_option_value(v, 40));
+    match preset_id {
+        "claude" => {
+            if let Some(m) = model
+                && supported.contains(&"--model")
+            {
+                extra.push("--model".to_string());
+                extra.push(m.to_string());
+            }
+            if let Some(e) = effort
+                && supported.contains(&"--effort")
+            {
+                extra.push("--effort".to_string());
+                extra.push(e.to_string());
+            }
+        }
+        "codex" => {
+            if let Some(m) = model {
+                if supported.contains(&"-m") {
+                    extra.push("-m".to_string());
+                    extra.push(m.to_string());
+                } else if supported.contains(&"--model") {
+                    extra.push("--model".to_string());
+                    extra.push(m.to_string());
+                }
+            }
+            if let Some(e) = effort {
+                if supported.contains(&"-c") {
+                    extra.push("-c".to_string());
+                    extra.push(format!("model_reasoning_effort=\"{e}\""));
+                } else if supported.contains(&"--config") {
+                    extra.push("--config".to_string());
+                    extra.push(format!("model_reasoning_effort=\"{e}\""));
+                }
+            }
+        }
+        _ => {}
+    }
+    extra
+}
+
+/// Inserts additional CLI arguments before the trailing stdin marker (`-`) when present.
+pub(crate) fn splice_before_stdin(base: &[&str], extra: &[String]) -> Vec<String> {
+    let mut argv: Vec<String> = base.iter().map(|s| (*s).to_string()).collect();
+    let at = if argv.last().map(String::as_str) == Some("-") {
+        argv.len() - 1
+    } else {
+        argv.len()
+    };
+    argv.splice(at..at, extra.iter().cloned());
+    argv
 }
 
 /// Where a harness lists its one-shot mode's flags.
@@ -123,7 +212,7 @@ const MAX_HELP_BYTES: u64 = 256 * 1024;
 static LISTED_FLAGS: LazyLock<Mutex<HashMap<PathBuf, Vec<&'static str>>>> =
     LazyLock::new(Default::default);
 
-async fn supported_stateless_flags(program: &Path, preset_id: &str) -> Vec<&'static str> {
+async fn supported_help_flags(program: &Path, preset_id: &str) -> Vec<&'static str> {
     if let Some(flags) = LISTED_FLAGS.lock_unpoisoned()
         .get(program)
     {
@@ -132,7 +221,7 @@ async fn supported_stateless_flags(program: &Path, preset_id: &str) -> Vec<&'sta
     let Some(help) = help_text(program, help_args(preset_id)).await else {
         return Vec::new();
     };
-    let flags = listed_flags(stateless_flags(preset_id), &help);
+    let flags = listed_flags(detectable_flags(preset_id), &help);
     LISTED_FLAGS.lock_unpoisoned()
         .insert(program.to_path_buf(), flags.clone());
     flags
@@ -178,6 +267,8 @@ pub(crate) async fn execute(
     preset_id: &str,
     instruction: &str,
     input: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
 ) -> MachineTextTaskOutcome {
     if instruction.trim().is_empty()
         || instruction.len() > MAX_INSTRUCTION_BYTES
@@ -218,16 +309,27 @@ pub(crate) async fn execute(
             Some("could not create a private directory"),
         );
     }
-    let stateless = supported_stateless_flags(&program, preset_id).await;
-    let argv = one_shot_argv(&args, &stateless);
-    let result = run(
-        preset_id,
-        &program,
-        &argv,
-        &directory,
-        &prompt(instruction, input),
-    )
-    .await;
+    let supported = supported_help_flags(&program, preset_id).await;
+    let stateless: Vec<&str> = stateless_flags(preset_id)
+        .iter()
+        .copied()
+        .filter(|flag| supported.contains(flag))
+        .collect();
+    let base_argv = one_shot_argv(&args, &stateless);
+    let overrides = optional_override_args(preset_id, &supported, model, effort);
+    let formatted_prompt = prompt(instruction, input);
+    let result = if overrides.is_empty() {
+        run(preset_id, &program, &base_argv, &directory, &formatted_prompt).await
+    } else {
+        let with_overrides = splice_before_stdin(&base_argv, &overrides);
+        let override_refs: Vec<&str> = with_overrides.iter().map(String::as_str).collect();
+        match run(preset_id, &program, &override_refs, &directory, &formatted_prompt).await {
+            Ok(text) => Ok(text),
+            // If an observed lightweight model/effort override fails (e.g. retired model or
+            // changed CLI acceptance), fall back once to the harness default.
+            Err(_) => run(preset_id, &program, &base_argv, &directory, &formatted_prompt).await,
+        }
+    };
     let _ = tokio::fs::remove_dir_all(&directory).await;
     match result {
         Ok(text) => outcome(preset_id, "completed", Some(text), None),
@@ -370,14 +472,51 @@ mod tests {
 
     #[tokio::test]
     async fn a_task_that_is_empty_or_names_no_known_harness_starts_nothing() {
-        assert_eq!(execute("r", "claude", "  ", "text").await.status, "failed");
+        assert_eq!(execute("r", "claude", "  ", "text", None, None).await.status, "failed");
         assert_eq!(
-            execute("r", "nope", "Summarise.", "text").await.status,
+            execute("r", "nope", "Summarise.", "text", None, None).await.status,
             "unavailable"
         );
         assert_eq!(
-            execute("r", "cursor", "Summarise.", "text").await.status,
+            execute("r", "cursor", "Summarise.", "text", None, None).await.status,
             "unavailable"
+        );
+    }
+
+    #[test]
+    fn optional_override_args_respect_help_flags_and_reject_unsafe_values() {
+        assert_eq!(
+            optional_override_args(
+                "claude",
+                &["--model", "--effort"],
+                Some("haiku-observed"),
+                Some("low"),
+            ),
+            vec!["--model", "haiku-observed", "--effort", "low"]
+        );
+        assert_eq!(
+            optional_override_args("claude", &["--model"], Some("haiku-observed"), Some("low")),
+            vec!["--model", "haiku-observed"],
+            "effort is omitted when --effort is absent from help"
+        );
+        assert_eq!(
+            optional_override_args(
+                "codex",
+                &["-m", "-c"],
+                Some("mini-observed"),
+                Some("minimal"),
+            ),
+            vec!["-m", "mini-observed", "-c", "model_reasoning_effort=\"minimal\""]
+        );
+        assert!(
+            optional_override_args("claude", &["--model", "--effort"], Some("--injected"), Some("low;rm")).is_empty(),
+            "leading dashes and shell metacharacters are rejected"
+        );
+        let codex_base = one_shot_args("codex").unwrap();
+        assert_eq!(
+            splice_before_stdin(&codex_base, &["-m".into(), "m1".into()]),
+            vec!["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-m", "m1", "-"],
+            "codex overrides go before the stdin marker"
         );
     }
 

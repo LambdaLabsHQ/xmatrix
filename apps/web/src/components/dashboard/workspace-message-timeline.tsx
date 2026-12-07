@@ -174,6 +174,7 @@ import {
 } from "./mention-read-chip";
 import {
   buildMentionReadIndex,
+  liveResidentMentionInstanceIds,
   machineOfflineMentionSubjects,
   withInvocationMentionTargets,
   type MentionReadIndex,
@@ -1734,11 +1735,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     return (mentionIndexRef.current = held && sameValue(held, next) ? held : next);
   }, [channel, localContext, space, launchedMentions]);
   const machineOfflineRef = useRef<ReadonlySet<string> | null>(null);
+  const liveResidentRef = useRef<ReadonlySet<string> | undefined>(undefined);
   const channelPresence = channel?.presence;
   const machineOfflineSubjectIds = useMemo(() => {
     const next = machineOfflineMentionSubjects({ presence: channelPresence });
     const held = machineOfflineRef.current;
     return (machineOfflineRef.current = held && sameValue(held, next) ? held : next);
+  }, [channelPresence]);
+  const liveResidentInstanceIds = useMemo(() => {
+    const next = liveResidentMentionInstanceIds({ presence: channelPresence });
+    const held = liveResidentRef.current;
+    return (liveResidentRef.current = held !== undefined && next !== undefined && sameValue(held, next) ? held : next);
   }, [channelPresence]);
   const memberReadSequences = channel?.memberReadSequences;
   const mentionReadScope = useMemo<MentionReadChannelScope>(() => ({
@@ -1746,7 +1753,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     ...(memberReadSequences ? { memberReadSequences } : {}),
     ...(currentUserIdentityId ? { currentUserIdentityId } : {}),
     machineOfflineSubjectIds,
-  }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds]);
+    ...(liveResidentInstanceIds !== undefined ? { liveResidentInstanceIds } : {}),
+  }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds, liveResidentInstanceIds]);
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;

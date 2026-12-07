@@ -11,6 +11,7 @@ import {
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   parseCollaboratorDeclaration,
+  planBirthplaceStopMutation,
   rewriteBirthplaceSummonExpression,
   summonMentions,
   type AutoLaunchTags,
@@ -290,6 +291,46 @@ export async function reconcileInlineCollaboratorBlockDelta(input: {
   );
 }
 
+function matchBornInstanceFacts(
+  born: readonly InstanceBirthplace[],
+  facts: readonly CollaboratorFact[],
+): Array<{ readonly entry: InstanceBirthplace; readonly fact: CollaboratorFact & { readonly ordinal: number } }> {
+  const byInstanceId = new Map<string, CollaboratorFact>();
+  const byOrdinal = new Map<number, CollaboratorFact>();
+  for (const fact of facts) {
+    if (fact.instanceId) byInstanceId.set(fact.instanceId, fact);
+    if (fact.ordinal !== undefined) byOrdinal.set(fact.ordinal, fact);
+  }
+  const matched: Array<{ readonly entry: InstanceBirthplace; readonly fact: CollaboratorFact & { readonly ordinal: number } }> = [];
+  for (const entry of born) {
+    const fact = byInstanceId.get(entry.instanceId)
+      ?? (entry.ordinal !== undefined ? byOrdinal.get(entry.ordinal) : undefined);
+    if (!fact || fact.ordinal === undefined) continue;
+    matched.push({ entry, fact: fact as CollaboratorFact & { readonly ordinal: number } });
+  }
+  return matched;
+}
+
+async function reconcileMatchedBirthplaceInstances(
+  input: {
+    readonly sourceMessageId: string;
+    readonly port: ChannelCollaboratorReconcilePort;
+    readonly isHumanAuthor?: boolean;
+  },
+  computeActions: (
+    matched: readonly { readonly entry: InstanceBirthplace; readonly fact: CollaboratorFact & { readonly ordinal: number } }[],
+  ) => readonly CollaboratorReconcileAction[],
+): Promise<CollaboratorReconcileResponse> {
+  if (input.isHumanAuthor === false || !input.sourceMessageId) {
+    return { ok: true, applied: [] };
+  }
+  const born = await input.port.listBirthplaceInstances?.(input.sourceMessageId);
+  if (!born?.length) return { ok: true, applied: [] };
+  return reconcileWritableDocDelta(input.port, (facts) => ({
+    actions: computeActions(matchBornInstanceFacts(born, facts)),
+  }));
+}
+
 /**
  * Direction 2 (`Doc -> Runtime`): when a Human edits a document block where one
  * or more live Agent Instances were born (summoned), diffs their birthplace
@@ -302,43 +343,50 @@ export async function reconcileBirthplaceSummonEditDelta(input: {
   port: ChannelCollaboratorReconcilePort;
   isHumanAuthor?: boolean;
 }): Promise<CollaboratorReconcileResponse> {
-  if (
-    input.isHumanAuthor === false ||
-    input.previousBody === input.body ||
-    summonMentions(input.previousBody).length === 0
-  ) {
+  if (input.previousBody === input.body || summonMentions(input.previousBody).length === 0) {
     return { ok: true, applied: [] };
   }
-  const born = await input.port.listBirthplaceInstances?.(input.sourceMessageId);
-  if (!born?.length) return { ok: true, applied: [] };
-  return reconcileWritableDocDelta(input.port, (facts) => {
-    const factsByInstanceId = new Map<string, CollaboratorFact>();
-    const factsByOrdinal = new Map<number, CollaboratorFact>();
-    for (const fact of facts) {
-      if (fact.instanceId) factsByInstanceId.set(fact.instanceId, fact);
-      if (fact.ordinal !== undefined) factsByOrdinal.set(fact.ordinal, fact);
-    }
-    const liveBorn: BirthplaceLiveInstance[] = [];
-    for (const entry of born) {
-      const fact = factsByInstanceId.get(entry.instanceId)
-        ?? (entry.ordinal !== undefined ? factsByOrdinal.get(entry.ordinal) : undefined);
-      if (!fact || fact.ordinal === undefined) continue;
-      liveBorn.push({
-        instanceId: fact.instanceId ?? entry.instanceId,
-        ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
-        agent: fact.agent,
+  return reconcileMatchedBirthplaceInstances(input, (matched) => {
+    const liveBorn: BirthplaceLiveInstance[] = matched.map(({ entry, fact }) => ({
+      instanceId: fact.instanceId ?? entry.instanceId,
+      ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
+      agent: fact.agent,
+      ordinal: fact.ordinal,
+      ...(fact.machine ? { machine: fact.machine } : {}),
+      ...(fact.model ? { model: fact.model } : {}),
+      ...(fact.effort ? { effort: fact.effort } : {}),
+      ...(fact.repo ? { repo: fact.repo } : {}),
+      ...(fact.pwd ? { pwd: fact.pwd } : {}),
+      ...(fact.goal ? { goal: fact.goal } : {}),
+    }));
+    return liveBorn.length > 0 ? diffBirthplaceSummonDelta(input.previousBody, input.body, liveBorn).actions : [];
+  });
+}
+
+/**
+ * Direction 2 (`Doc -> Runtime`) symmetry for block deletion/recall: when a
+ * Human deletes or recalls a document block where live Agent Instances were
+ * born, stops those live instances without writing back to the tombstoned block.
+ */
+export async function reconcileBirthplaceBlockDeleted(input: {
+  sourceMessageId: string;
+  port: ChannelCollaboratorReconcilePort;
+  isHumanAuthor?: boolean;
+}): Promise<CollaboratorReconcileResponse> {
+  return reconcileMatchedBirthplaceInstances(input, (matched) => {
+    const stopActions: CollaboratorReconcileAction[] = [];
+    const seenOrdinals = new Set<number>();
+    for (const { entry, fact } of matched) {
+      if (seenOrdinals.has(fact.ordinal)) continue;
+      seenOrdinals.add(fact.ordinal);
+      stopActions.push({
+        kind: "stop",
+        target: `${fact.agent}:${fact.ordinal}`,
         ordinal: fact.ordinal,
-        ...(fact.machine ? { machine: fact.machine } : {}),
-        ...(fact.model ? { model: fact.model } : {}),
-        ...(fact.effort ? { effort: fact.effort } : {}),
-        ...(fact.repo ? { repo: fact.repo } : {}),
-        ...(fact.pwd ? { pwd: fact.pwd } : {}),
-        ...(fact.goal ? { goal: fact.goal } : {}),
+        instanceId: fact.instanceId ?? entry.instanceId,
       });
     }
-    return {
-      actions: liveBorn.length > 0 ? diffBirthplaceSummonDelta(input.previousBody, input.body, liveBorn).actions : [],
-    };
+    return stopActions;
   });
 }
 
@@ -407,6 +455,29 @@ export async function reconcileChannelCollaboratorAction(input: {
   if (action.kind === "stop_all") {
     if (input.port.stopAll) {
       const results = await input.port.stopAll(action.reason ? { reason: action.reason } : {});
+      const hasBirthplace = typeof input.port.syncBirthplace === "function";
+      const factsByInstanceId = new Map<string, CollaboratorFact>();
+      for (const fact of current.facts) {
+        if (fact.instanceId) factsByInstanceId.set(fact.instanceId, fact);
+      }
+      for (const item of results) {
+        const fact = item.instanceId ? factsByInstanceId.get(item.instanceId) : undefined;
+        const itemOrdinal = fact?.ordinal ?? resolveTargetOrdinal(item.target);
+        const plan = collaboratorBirthplaceSyncPlan({
+          origin: "reconcile_api",
+          actionKind: "stop",
+          actionSucceeded: item.status === "applied",
+          hasBirthplace: hasBirthplace && itemOrdinal !== undefined,
+        });
+        if (plan.rewriteMode === "remove" && itemOrdinal !== undefined) {
+          await input.port.syncBirthplace!({
+            instanceId: item.instanceId ?? fact?.instanceId,
+            target: item.target,
+            ordinal: itemOrdinal,
+            mode: { kind: "remove" },
+          }).catch(() => null);
+        }
+      }
       return {
         status: 200,
         body: { ok: results.every((item) => item.status !== "error"), applied: results },
@@ -624,27 +695,29 @@ export function createChannelCollaboratorReconcilePort(input: {
   const sourceMessageId = `collaborators-reconcile:${requestId}`.slice(0, 180);
   const principal = { kind: "user" as const, id: actorUserId };
 
+  const loadCurrentFacts = async () => {
+    const [{ channel }, daemons] = await Promise.all([
+      getChannel(env, { channelId, principal, includeQuota: false, purpose: "collaborators.reconcile" }),
+      listOwnerMachineDaemons(machineRepository(env), actorUserId).catch(() => []),
+    ]);
+    const record = channel as Record<string, unknown>;
+    const canWrite = record.canWrite !== false;
+    const memberPresence = record.memberPresence as Record<string, ChannelMemberPresence> | undefined;
+    const machines: CollaboratorMachineInfo[] = Array.isArray(daemons)
+      ? (daemons as Array<Record<string, unknown>>).map((daemon) => ({
+          machineId: typeof daemon.machineId === "string" ? daemon.machineId : undefined,
+          displayName: typeof daemon.displayName === "string" ? daemon.displayName : undefined,
+          name: typeof daemon.hostname === "string" ? daemon.hostname : undefined,
+        }))
+      : [];
+    return {
+      canWrite,
+      facts: collaboratorFactsFromPresence(memberPresence, machines),
+    };
+  };
+
   return {
-    async readCurrentFacts() {
-      const [{ channel }, daemons] = await Promise.all([
-        getChannel(env, { channelId, principal, includeQuota: false, purpose: "collaborators.reconcile" }),
-        listOwnerMachineDaemons(machineRepository(env), actorUserId).catch(() => []),
-      ]);
-      const record = channel as Record<string, unknown>;
-      const canWrite = record.canWrite !== false;
-      const memberPresence = record.memberPresence as Record<string, ChannelMemberPresence> | undefined;
-      const machines: CollaboratorMachineInfo[] = Array.isArray(daemons)
-        ? (daemons as Array<Record<string, unknown>>).map((daemon) => ({
-            machineId: typeof daemon.machineId === "string" ? daemon.machineId : undefined,
-            displayName: typeof daemon.displayName === "string" ? daemon.displayName : undefined,
-            name: typeof daemon.hostname === "string" ? daemon.hostname : undefined,
-          }))
-        : [];
-      return {
-        canWrite,
-        facts: collaboratorFactsFromPresence(memberPresence, machines),
-      };
-    },
+    readCurrentFacts: loadCurrentFacts,
 
     async spawn(spec, index) {
       const target = `@${spec.agent}`;
@@ -1068,6 +1141,57 @@ export function createChannelCollaboratorReconcilePort(input: {
       }).catch(() => null);
       if (!block) return null;
       const agentName = birthplace.agentName ?? target.replace(/:[1-9]\d*$/u, "");
+      if (mode.kind === "remove") {
+        const siblings = await runtimeRepository(env).listBirthplaceInstances({
+          requestId: `collab-birthplace-siblings:${requestId}:${ordinal}`.slice(0, 200),
+          channelId,
+          sourceMessageId: birthplace.sourceMessageId,
+        }).catch(() => []);
+        const otherSiblings = siblings.filter(
+          (entry) => entry.instanceId !== birthplace.instanceId && (entry.ordinal === undefined || entry.ordinal !== ordinal),
+        );
+        let hasLiveSiblings = false;
+        if (otherSiblings.length > 0) {
+          const live = await loadCurrentFacts().catch(() => null);
+          const liveFacts = live?.facts ?? [];
+          hasLiveSiblings = otherSiblings.some((entry) =>
+            liveFacts.some(
+              (fact) =>
+                (fact.instanceId !== undefined && fact.instanceId === entry.instanceId) ||
+                (entry.ordinal !== undefined && fact.ordinal === entry.ordinal),
+            ),
+          );
+        }
+        const stopPlan = planBirthplaceStopMutation(block.body, {
+          ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
+          agentName,
+          ordinal,
+          hasAttachments: block.hasAttachments === true,
+          hasLiveSiblings,
+        });
+        if (stopPlan.kind === "keep_unchanged") {
+          return { sourceMessageId: birthplace.sourceMessageId, updated: false };
+        }
+        if (stopPlan.kind === "delete_block") {
+          await channelMessageCommand(env, channelId, "delete-message", {
+            commandId: `collab-birthplace-delete:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
+            messageId: birthplace.sourceMessageId,
+            channelId,
+            principal,
+          });
+          return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+        }
+        await channelMessageCommand(env, channelId, "edit-message", {
+          commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
+          messageId: birthplace.sourceMessageId,
+          channelId,
+          body: stopPlan.body,
+          baseBody: block.body,
+          notifyAgents: false,
+          principal,
+        });
+        return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+      }
       const nextBody = rewriteBirthplaceSummonExpression(block.body, {
         ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
         agentName,
