@@ -62,8 +62,8 @@ jobs:
           XMATRIX_HYPERDRIVE_SHARD_1_ID: ${{ secrets.XMATRIX_HYPERDRIVE_SHARD_1_ID }}
           XMATRIX_PLATFORM_ADMIN_EMAILS: ${{ secrets.XMATRIX_PLATFORM_ADMIN_EMAILS }}
           XMATRIX_PLATFORM_ADMIN_SPACE_ID: ${{ secrets.XMATRIX_PLATFORM_ADMIN_SPACE_ID }}
+          XMATRIX_SECRET_CATALOG_KEY: ${{ secrets.XMATRIX_SECRET_CATALOG_KEY }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_DSN_HUB: ${{ secrets.SENTRY_DSN_HUB }}
           SENTRY_DSN_WEB: ${{ secrets.SENTRY_DSN_WEB }}
-          XMATRIX_PRODUCTION_SECRETS_JSON: ${{ toJSON(secrets) }}
         run: node scripts/server-beta-deploy.mjs deploy --components "${{ inputs.components }}"
