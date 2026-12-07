@@ -50,17 +50,24 @@ test("a new conversation opens as borderless WYSIWYG paper identical to the crea
   expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
 });
 
-test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
+async function setupSeamlessNewConversation(
+  page: import("@playwright/test").Page,
+  opts: {
+    readonly messageId: string;
+    readonly firstBody: string;
+    readonly editedBody: string;
+    readonly delayMs: number;
+  },
+) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "first part" };
-  await fixtureConversationCreate(page, created);
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: opts.firstBody });
   const firstMessage = {
-    messageId: "m-seam",
+    messageId: opts.messageId,
     channelId: "echoed",
     sequence: 1,
     entityVersion: 1,
     from: E2E_USER_SENDER,
-    body: "first part",
+    body: opts.firstBody,
     sentAt: "2026-07-01T00:00:00.000Z",
   };
   await fixtureJson(
@@ -68,7 +75,7 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
     "conversation-first-message",
     new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
     { message: firstMessage },
-    { method: "POST", delayMs: 400, echoChannelId: true },
+    { method: "POST", delayMs: opts.delayMs, echoChannelId: true },
   );
   await fixtureJson(
     page,
@@ -80,17 +87,26 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   await fixtureJson(
     page,
     "conversation-first-message-edit",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/m-seam$`, "u"),
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/${opts.messageId}$`, "u"),
     {
       message: {
         ...firstMessage,
         entityVersion: 2,
-        body: "first part while saving and after",
+        body: opts.editedBody,
         editedAt: "2026-07-01T00:00:05.000Z",
       },
     },
     { method: "PATCH", echoChannelId: true },
   );
+}
+
+test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
+  await setupSeamlessNewConversation(page, {
+    messageId: "m-seam",
+    firstBody: "first part",
+    editedBody: "first part while saving and after",
+    delayMs: 400,
+  });
 
   const composer = await startNewConversation(page);
   const draftEditor = composer.getByLabel("What should happen");
@@ -124,46 +140,12 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
 });
 
 test("text typed during first pause commit auto-commits and survives channel switch without reverting to first few chars", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "明明已经" };
-  await fixtureConversationCreate(page, created);
-  const firstMessage = {
+  await setupSeamlessNewConversation(page, {
     messageId: "m-mid-commit",
-    channelId: "echoed",
-    sequence: 1,
-    entityVersion: 1,
-    from: E2E_USER_SENDER,
-    body: "明明已经",
-    sentAt: "2026-07-01T00:00:00.000Z",
-  };
-  await fixtureJson(
-    page,
-    "conversation-first-message",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
-    { message: firstMessage },
-    { method: "POST", delayMs: 500, echoChannelId: true },
-  );
-  await fixtureJson(
-    page,
-    "conversation-created-history",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/history`, "u"),
-    { messages: [firstMessage], hasMore: false },
-    { echoChannelId: true },
-  );
-  await fixtureJson(
-    page,
-    "conversation-first-message-edit",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/m-mid-commit$`, "u"),
-    {
-      message: {
-        ...firstMessage,
-        entityVersion: 2,
-        body: "明明已经打进去字了，不能只剩前面几个字",
-        editedAt: "2026-07-01T00:00:05.000Z",
-      },
-    },
-    { method: "PATCH", echoChannelId: true },
-  );
+    firstBody: "明明已经",
+    editedBody: "明明已经打进去字了，不能只剩前面几个字",
+    delayMs: 500,
+  });
   await fixtureJson(
     page,
     "channel-general-history",

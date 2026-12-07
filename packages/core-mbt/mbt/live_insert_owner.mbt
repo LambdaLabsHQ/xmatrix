@@ -254,23 +254,11 @@ pub fn live_insert_post_commit_action(
   has_unsent_attachments : Bool,
   has_bound_or_edit_target : Bool,
 ) -> Int where {
-  proof_ensure: res => res >= 0 &&
-    res <= 3 &&
-    (if !dismissed && (doc_diverged || has_unsent_attachments) {
-      res == 1 || res == 3
-    } else {
-      true
-    }) &&
-    (if dismissed && has_unmount_snapshot && has_bound_or_edit_target {
-      res == 2
-    } else {
-      true
-    }) &&
-    (if dismissed && (!has_unmount_snapshot || !has_bound_or_edit_target) {
-      res == 0
-    } else {
-      true
-    }),
+  proof_ensure: res => res >= 0 && res <= 3,
+  proof_ensure: res => !(!dismissed && has_queued_commit) || res == 1,
+  proof_ensure: res => !(!dismissed && !has_queued_commit && (doc_diverged || has_unsent_attachments)) || res == 3,
+  proof_ensure: res => !(dismissed && has_unmount_snapshot && has_bound_or_edit_target) || res == 2,
+  proof_ensure: res => !(dismissed && (!has_unmount_snapshot || !has_bound_or_edit_target)) || res == 0,
 } {
   if !dismissed {
     if has_queued_commit {
@@ -316,17 +304,12 @@ pub fn live_insert_unmount_flush_action(
   pending_blur_commit : Bool,
   should_commit_on_unmount : Bool,
 ) -> Int where {
-  proof_ensure: res => res >= 0 &&
-    res <= 2 &&
-    (if dismissed || active_ime_composing || uploading || !has_dirty_content {
-      res == 0
-    } else if committing {
-      res == 2
-    } else if is_bound_or_edit || (pending_blur_commit && should_commit_on_unmount) {
-      res == 1
-    } else {
-      res == 0
-    }),
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => !(dismissed || active_ime_composing || uploading || !has_dirty_content) || res == 0,
+  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && committing) || res == 2,
+  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && is_bound_or_edit) || res == 1,
+  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && pending_blur_commit && should_commit_on_unmount) || res == 1,
+  proof_ensure: res => !(!dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !(pending_blur_commit && should_commit_on_unmount)) || res == 0,
 } {
   if dismissed || active_ime_composing || uploading || !has_dirty_content {
     0
