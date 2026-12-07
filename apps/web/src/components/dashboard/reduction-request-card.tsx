@@ -311,7 +311,7 @@ function InlineCommentComposerCard({
             }
           }}
           placeholder="添加评论…"
-          className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
+          className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground caret-current placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
         />
       </div>
 
@@ -646,7 +646,7 @@ export function InlineCommentThreadCard({
                 }
               }}
               placeholder="回复…"
-              className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
+              className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground caret-current placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
             />
             <button
               type="button"

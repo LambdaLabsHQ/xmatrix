@@ -94,3 +94,43 @@ export function shouldUseCustomLocalCaret(params: {
     params.finePointer,
   );
 }
+
+/**
+ * Pure focus classification for ProseMirror surfaces that host nested UI
+ * (inline selection-comment widgets). Nested form controls own the browser caret;
+ * treating them as editor focus would keep `caret-color: transparent` on the
+ * editor root (inherited by the textarea) and park the custom 2.5px bar on the
+ * document selection instead.
+ */
+export function localHumanEditorSurfaceFocus(params: {
+  readonly activeIsEditor: boolean;
+  readonly activeInsideEditor: boolean;
+  readonly activeIsNestedChrome: boolean;
+}): boolean {
+  if (params.activeIsEditor) return true;
+  if (!params.activeInsideEditor) return false;
+  return !params.activeIsNestedChrome;
+}
+
+function isNestedOwnCaretControl(active: Element): boolean {
+  const tag = active.tagName;
+  if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return true;
+  if (active instanceof HTMLElement && active.isContentEditable) return true;
+  return Boolean(active.closest("[data-inline-comment-slot], [data-reduction-request-card]"));
+}
+
+/**
+ * True when keyboard focus is on the ProseMirror surface itself (not a nested
+ * comment/composer control living inside a decoration widget).
+ */
+export function isLocalHumanEditorSurfaceFocus(
+  editorDom: HTMLElement,
+  active: Element | null,
+): boolean {
+  if (!active) return false;
+  return localHumanEditorSurfaceFocus({
+    activeIsEditor: active === editorDom,
+    activeInsideEditor: editorDom.contains(active),
+    activeIsNestedChrome: active !== editorDom && isNestedOwnCaretControl(active),
+  });
+}
