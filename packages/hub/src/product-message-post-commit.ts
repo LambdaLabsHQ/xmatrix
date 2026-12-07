@@ -6,7 +6,9 @@ import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, p
   isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, preparationRejectionMessage,
   AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
-import { nameDiscussionByFirstMessage, startChannelAbout, startChannelAboutIfBehind } from "./channel-about";
+import { nameDiscussionByFirstMessage } from "./channel-about";
+import { scheduleChannelAbout } from "./channel-about-schedule";
+import type { ChannelAboutTriggerEvent } from "./channel-about-policy";
 import {
   dispatchProductNewConversationStart,
   dispatchProductAgentSystemNotice,
@@ -74,17 +76,24 @@ export interface ProductMessagePostCommitInput {
   replyOrigin?: CrossChannelReplyOrigin;
   /** Authoritative single-Agent work target decided at append for unaddressed messages. */
   workTarget?: { mode: "all_live" | "live" | "resting" | "none"; targetInstanceId: string | null };
+  /** True when this Agent message carries `finalReplyExecutionId` (completes a turn). */
+  isFinalReply?: boolean;
 }
 
 /**
- * When a conversation's About (summary, and its name while automatic) is
- * written: after every fifth message, and after the first one while nobody
- * has named the conversation (`unnamedOnly`), so a new conversation is named at once.
+ * Semantic Channel About scheduling trigger for a newly committed message:
+ * `#1` uses a short debounce so quick follow-up edits settle before first AI naming;
+ * an Agent's final reply uses a short turn-completion debounce; ordinary messages
+ * (`#2+`) coalesce onto a trailing debounce instead of waiting for multiples of 5.
  */
-export function channelAboutDue(sequence: number | undefined): { unnamedOnly: boolean } | undefined {
-  if (sequence === 1) return { unnamedOnly: true };
-  if (!Number.isInteger(sequence) || sequence! < 5 || sequence! % 5 !== 0) return undefined;
-  return { unnamedOnly: false };
+export function channelAboutEventForMessage(
+  sequence: number | undefined,
+  isFinalReply?: boolean,
+): ChannelAboutTriggerEvent | undefined {
+  if (!Number.isInteger(sequence) || sequence! < 1) return undefined;
+  if (sequence === 1) return { kind: "first_message" };
+  if (isFinalReply === true) return { kind: "final_turn" };
+  return { kind: "new_message" };
 }
 
 /**
@@ -497,25 +506,17 @@ export async function dispatchProductMessagePostCommit(
     body: started.refusal, replyToMessageId: input.messageId }) : undefined).catch((error) => {
     logPostCommitFailure("post_commit.norn_refusal_notice", input, error);
   }));
-  const about = channelAboutDue(input.sequence);
-  if (about) {
+  const aboutEvent = channelAboutEventForMessage(input.sequence, input.isFinalReply);
+  if (aboutEvent) {
     // A discussion's first message names it before the About reads it.
     const named = input.sequence === 1 ? nameDiscussionByFirstMessage(input.env, input).catch((error) => {
       logPostCommitFailure("post_commit.discussion_name", input, error);
     }) : Promise.resolve();
     sideTasks.push(
-      named.then(() => startChannelAbout(input.env, { channelId: input.channelId, unnamedOnly: about.unnamedOnly }))
+      named.then(() => scheduleChannelAbout(input.env, { channelId: input.channelId, event: aboutEvent }))
         .catch((error) => {
-          logPostCommitFailure("post_commit.channel_about", input, error);
+          logPostCommitFailure("post_commit.channel_about_schedule", input, error);
         }),
-    );
-  } else if (Number.isInteger(input.sequence) && input.sequence! >= 2 && input.actorUserId) {
-    sideTasks.push(
-      startChannelAboutIfBehind(input.env, {
-        channelId: input.channelId, actorUserId: input.actorUserId, sequence: input.sequence!,
-      }).catch((error) => {
-        logPostCommitFailure("post_commit.channel_about_catchup", input, error);
-      }),
     );
   }
   if (interaction.refused === "retired_control_syntax") {

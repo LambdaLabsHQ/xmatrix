@@ -758,6 +758,8 @@ export interface MachineDaemonTextTaskCommand {
   presetId: string;
   instruction: string;
   input: string;
+  model?: string;
+  effort?: string;
   relayLease?: MachineDaemonCommandLease;
 }
 

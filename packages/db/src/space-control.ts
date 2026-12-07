@@ -134,6 +134,8 @@ export type PostgresChannelMutation = PostgresChannelMutationBase & {
    * name that is still automatic; any other rename makes the name a person's.
    */
   automaticName?: boolean;
+  /** Freezes automatic renaming after the initial exchange calibration completes. */
+  settleAutomaticName?: boolean;
   restoreRevision?: number;
   topic?: string | null;
   summary?: string | null;
@@ -580,7 +582,9 @@ function recordSummarySource(
   const author = input.summaryAuthor;
   if (input.summary === null || input.summary === undefined || !author) return;
   metadata.summarySource = { author: { kind: "task", agentName: author.agentName }, generatedAt: at,
-    ...(author.throughSequence > 0 ? { throughSequence: author.throughSequence } : {}) };
+    ...(author.throughSequence > 0 ? { throughSequence: author.throughSequence } : {}),
+    ...(author.throughContentRevision !== undefined && Number.isSafeInteger(author.throughContentRevision)
+      && author.throughContentRevision >= 0 ? { throughContentRevision: author.throughContentRevision } : {}) };
 }
 
 function applyChannelTopicSummaryPatch(
@@ -3294,6 +3298,7 @@ export class PostgresSpaceControlRepository {
           else nextMetadata.summary = restored[0].summary;
           if (restored[0].auto_name) nextMetadata.autoName = true;
           else delete nextMetadata.autoName;
+          delete nextMetadata.autoNameSettled;
           if (restored[0].summary_source_json === null) delete nextMetadata.summarySource;
           else nextMetadata.summarySource = restored[0].summary_source_json;
         }
@@ -3301,7 +3306,13 @@ export class PostgresSpaceControlRepository {
           if (input.automaticName && nextMetadata.autoName !== true) {
             throw new SpaceControlError("channel_named_by_person", 409, "Someone named this conversation");
           }
-          if (!input.automaticName) delete nextMetadata.autoName;
+          if (!input.automaticName) {
+            delete nextMetadata.autoName;
+            delete nextMetadata.autoNameSettled;
+          }
+        }
+        if (input.settleAutomaticName === true && nextMetadata.autoName === true) {
+          nextMetadata.autoNameSettled = true;
         }
         applyChannelTopicSummaryPatch(nextMetadata, input, at);
         if (input.name !== undefined || input.summary !== undefined || input.restoreRevision !== undefined) {
