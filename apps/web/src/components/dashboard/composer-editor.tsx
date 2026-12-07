@@ -37,6 +37,8 @@ export interface ComposerField {
   readonly selectionEnd: number;
   readonly disabled: boolean;
   setSelectionRange(start: number, end: number): void;
+  /** Focuses the end of the field without reopening completion popovers (e.g. canvas click). */
+  focusEndWithoutCompletion?(): void;
   focus(options?: FocusOptions): void;
   blur(): void;
 }
