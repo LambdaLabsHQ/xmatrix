@@ -174,41 +174,43 @@ async function connect() {
 
 export async function readOperationalSnapshot(client, options, preloaded = {}) {
   const manifest = preloaded.manifest ?? await loadMigrationManifest();
-  const ledger = await client.query(`SELECT migration_id, checksum_sha256, phase,
-    app_revision, execution_ms, applied_at
-    FROM control.schema_migrations ORDER BY migration_id`);
+  const [ledger, tables, views, shards, localIdentity, counts, facts] = await Promise.all([
+    client.query(`SELECT migration_id, checksum_sha256, phase,
+      app_revision, execution_ms, applied_at
+      FROM control.schema_migrations ORDER BY migration_id`),
+    client.query(`SELECT table_schema || '.' || table_name AS name
+      FROM information_schema.tables
+      WHERE table_schema IN ('control', 'data') AND table_type = 'BASE TABLE'
+      ORDER BY table_schema, table_name`),
+    client.query(`SELECT table_schema || '.' || table_name AS name
+      FROM information_schema.views
+      WHERE table_schema IN ('control', 'data')
+      ORDER BY table_schema, table_name`),
+    client.query(`SELECT shard_id, state, capacity_class
+      FROM control.postgres_shards ORDER BY shard_id`),
+    client.query(`SELECT shard_id
+      FROM control.postgres_local_identity WHERE singleton = true`),
+    client.query(`SELECT
+      (SELECT count(*) FROM control.auth_accounts) AS auth_accounts,
+      (SELECT count(*) FROM control.auth_jwks) AS auth_jwks,
+      (SELECT count(*) FROM control.auth_sessions) AS auth_sessions,
+      (SELECT count(*) FROM control.auth_users) AS auth_users,
+      (SELECT count(*) FROM control.auth_verifications) AS auth_verifications,
+      (SELECT count(*) FROM control.retired_human_handles) AS retired_human_handles`),
+    client.query(`SELECT
+      (SELECT count(*) FROM control.space_placement) AS space_placement,
+      (SELECT count(*) FROM data.agent_launches) AS agent_launches,
+      (SELECT count(*) FROM data.agent_reborn_intents) AS agent_reborn_intents,
+      (SELECT count(*) FROM data.idempotency_keys) AS idempotency_keys,
+      (SELECT count(*) FROM data.outbox) AS outbox,
+      (SELECT count(*) FROM data.space_storage_usage) AS space_storage_usage,
+      (SELECT count(*) FROM data.user_space_channel_view_preferences)
+        AS user_space_channel_view_preferences,
+      (SELECT count(*) FROM data.user_space_locale_preferences)
+        AS user_space_locale_preferences`),
+  ]);
   const pendingMigrations = reconcileMigrationState(manifest, ledger.rows)
     .map(({ id }) => id);
-  const tables = await client.query(`SELECT table_schema || '.' || table_name AS name
-    FROM information_schema.tables
-    WHERE table_schema IN ('control', 'data') AND table_type = 'BASE TABLE'
-    ORDER BY table_schema, table_name`);
-  const views = await client.query(`SELECT table_schema || '.' || table_name AS name
-    FROM information_schema.views
-    WHERE table_schema IN ('control', 'data')
-    ORDER BY table_schema, table_name`);
-  const shards = await client.query(`SELECT shard_id, state, capacity_class
-    FROM control.postgres_shards ORDER BY shard_id`);
-  const localIdentity = await client.query(`SELECT shard_id
-    FROM control.postgres_local_identity WHERE singleton = true`);
-  const counts = await client.query(`SELECT
-    (SELECT count(*) FROM control.auth_accounts) AS auth_accounts,
-    (SELECT count(*) FROM control.auth_jwks) AS auth_jwks,
-    (SELECT count(*) FROM control.auth_sessions) AS auth_sessions,
-    (SELECT count(*) FROM control.auth_users) AS auth_users,
-    (SELECT count(*) FROM control.auth_verifications) AS auth_verifications,
-    (SELECT count(*) FROM control.retired_human_handles) AS retired_human_handles`);
-  const facts = await client.query(`SELECT
-    (SELECT count(*) FROM control.space_placement) AS space_placement,
-    (SELECT count(*) FROM data.agent_launches) AS agent_launches,
-    (SELECT count(*) FROM data.agent_reborn_intents) AS agent_reborn_intents,
-    (SELECT count(*) FROM data.idempotency_keys) AS idempotency_keys,
-    (SELECT count(*) FROM data.outbox) AS outbox,
-    (SELECT count(*) FROM data.space_storage_usage) AS space_storage_usage,
-    (SELECT count(*) FROM data.user_space_channel_view_preferences)
-      AS user_space_channel_view_preferences,
-    (SELECT count(*) FROM data.user_space_locale_preferences)
-      AS user_space_locale_preferences`);
   const snapshot = {
     ledger: ledger.rows.map((row) => ({
       migrationId: row.migration_id,
@@ -298,19 +300,21 @@ export async function readRuntimeAccessSnapshot(
       deniedSequences: [], deniedSchemas: [] };
     assertRuntimeAccessSnapshot(snapshot);
   }
-  const relations = await client.query(`SELECT namespace.nspname||'.'||class.relname AS relation,
-      has_table_privilege($1,class.oid,'SELECT,INSERT,UPDATE,DELETE') AS full_access
-    FROM pg_class class JOIN pg_namespace namespace ON namespace.oid=class.relnamespace
-    WHERE namespace.nspname IN ('control','data') AND class.relkind IN ('r','p','v')
-    ORDER BY namespace.nspname,class.relname`, [roleName]);
-  const sequences = await client.query(`SELECT namespace.nspname||'.'||class.relname AS relation,
-      has_sequence_privilege($1,class.oid,'USAGE,SELECT') AS full_access
-    FROM pg_class class JOIN pg_namespace namespace ON namespace.oid=class.relnamespace
-    WHERE namespace.nspname IN ('control','data') AND class.relkind='S'
-    ORDER BY namespace.nspname,class.relname`, [roleName]);
-  const schemas = await client.query(`SELECT nspname,
-      has_schema_privilege($1,oid,'USAGE') AS full_access
-    FROM pg_namespace WHERE nspname IN ('control','data') ORDER BY nspname`, [roleName]);
+  const [relations, sequences, schemas] = await Promise.all([
+    client.query(`SELECT namespace.nspname||'.'||class.relname AS relation,
+        has_table_privilege($1,class.oid,'SELECT,INSERT,UPDATE,DELETE') AS full_access
+      FROM pg_class class JOIN pg_namespace namespace ON namespace.oid=class.relnamespace
+      WHERE namespace.nspname IN ('control','data') AND class.relkind IN ('r','p','v')
+      ORDER BY namespace.nspname,class.relname`, [roleName]),
+    client.query(`SELECT namespace.nspname||'.'||class.relname AS relation,
+        has_sequence_privilege($1,class.oid,'USAGE,SELECT') AS full_access
+      FROM pg_class class JOIN pg_namespace namespace ON namespace.oid=class.relnamespace
+      WHERE namespace.nspname IN ('control','data') AND class.relkind='S'
+      ORDER BY namespace.nspname,class.relname`, [roleName]),
+    client.query(`SELECT nspname,
+        has_schema_privilege($1,oid,'USAGE') AS full_access
+      FROM pg_namespace WHERE nspname IN ('control','data') ORDER BY nspname`, [roleName]),
+  ]);
   const snapshot = {
     runtimeRole: roleName,
     roleExists: true,

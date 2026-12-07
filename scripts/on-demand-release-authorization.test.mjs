@@ -90,7 +90,6 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
   const authority = { name: `authorize ${authorityScope} production ${authorityTag}`, status: authorityStatus,
     conclusion: authorityConclusion, steps: [] };
   jobs.push(...Array.from({ length: authorityCount }, () => authority));
-  jobs.push({ name: "authorize-and-dispatch", status: "completed", conclusion: "success", steps: [] });
   let reads = 0;
   let runReads = 0;
   let jobThrows = jobFaults;
@@ -312,17 +311,17 @@ test("exact-scope job authorization works without steps and never accepts failed
 });
 
 
-test("scope authority is a passed-gates job that the dispatcher must await", () => {
+test("scope authority is a passed-gates job that dispatches without requiring web-prebuild success", () => {
   const jobs = parse(awaitedRequest).jobs;
   assert.equal(jobs.authorization.name, "authorize ${{ needs.plan.outputs.scope }} production ${{ needs.plan.outputs.tag }}");
-  assert.deepEqual(jobs.authorization.needs, ["plan", "gates"]);
-  assert.ok(jobs["authorize-and-dispatch"].needs.includes("authorization"));
-  for (const [job, prerequisites] of [[jobs.authorization, ["plan", "gates"]],
-    [jobs["authorize-and-dispatch"], ["plan", "gates", "authorization"]]]) {
-    const permits = new Function("needs", "always", `return (${job.if});`);
-    const passed = Object.fromEntries(prerequisites.map(name => [name, { result: "success" }]));
-    assert.equal(permits(passed, () => true), true);
-    for (const name of prerequisites) for (const result of ["failure", "skipped", "cancelled"])
-      assert.equal(permits({ ...passed, [name]: { result } }, () => true), false, `${name} ${result}`);
+  assert.deepEqual(jobs.authorization.needs, ["plan", "gates", "web-prebuild"]);
+  assert.equal(jobs["authorize-and-dispatch"], undefined);
+  const permits = new Function("needs", "always", `return (${jobs.authorization.if});`);
+  const passed = { plan: { result: "success" }, gates: { result: "success" }, "web-prebuild": { result: "success" } };
+  assert.equal(permits(passed, () => true), true);
+  for (const prebuildResult of ["failure", "skipped", "cancelled"]) {
+    assert.equal(permits({ ...passed, "web-prebuild": { result: prebuildResult } }, () => true), true, `web-prebuild ${prebuildResult}`);
   }
+  for (const name of ["plan", "gates"]) for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(permits({ ...passed, [name]: { result } }, () => true), false, `${name} ${result}`);
 });

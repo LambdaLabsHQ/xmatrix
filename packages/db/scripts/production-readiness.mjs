@@ -53,42 +53,58 @@ export async function runShardReadiness({
 
   const rows = await readLedgerFn(client);
   const pending = await assertTargetFn(client, manifest, rows, shardId);
-  await client.query("SET lock_timeout = '5s'");
-  await client.query("SET statement_timeout = '25s'");
 
   const plan = printablePlan(manifest, pending);
   const applied = [];
-  for (const migration of pending) {
-    if (await applyMigrationFn(client, migration, revision, role)) {
-      applied.push(migration.id);
+  if (pending.length > 0) {
+    await client.query("SET lock_timeout = '5s'; SET statement_timeout = '25s'");
+    for (const migration of pending) {
+      if (await applyMigrationFn(client, migration, revision, role)) {
+        applied.push(migration.id);
+      }
     }
   }
 
   let runtimeAccessSnapshot = null;
   let applyRuntimeAccess;
+  let substrate;
   if (applied.length === 0) {
-    try {
-      runtimeAccessSnapshot = await runtimeAccessFn(client, role);
+    const [accessAttempt, operationalResult] = await Promise.all([
+      runtimeAccessFn(client, role).then(
+        (value) => ({ ok: true, value }),
+        () => ({ ok: false }),
+      ),
+      operationalFn(
+        client,
+        { shardId, fleetShardIds: [...fleetShardIds].sort(), capacityClass },
+        { manifest, expectedRelations },
+      ),
+    ]);
+    substrate = operationalResult;
+    if (accessAttempt.ok) {
+      runtimeAccessSnapshot = accessAttempt.value;
       applyRuntimeAccess = {
         runtimeRole: role,
         checkedRelations: runtimeAccessSnapshot.checkedRelations,
         checkedSequences: runtimeAccessSnapshot.checkedSequences,
         converged: "already-granted",
       };
-    } catch {
+    } else {
+      await client.query("SET lock_timeout = '5s'; SET statement_timeout = '25s'");
       applyRuntimeAccess = await convergeFn(client, role);
       runtimeAccessSnapshot = await runtimeAccessFn(client, role);
     }
   } else {
     applyRuntimeAccess = await convergeFn(client, role);
-    runtimeAccessSnapshot = await runtimeAccessFn(client, role);
+    [runtimeAccessSnapshot, substrate] = await Promise.all([
+      runtimeAccessFn(client, role),
+      operationalFn(
+        client,
+        { shardId, fleetShardIds: [...fleetShardIds].sort(), capacityClass },
+        { manifest, expectedRelations },
+      ),
+    ]);
   }
-
-  const substrate = await operationalFn(
-    client,
-    { shardId, fleetShardIds: [...fleetShardIds].sort(), capacityClass },
-    { manifest, expectedRelations },
-  );
 
   return {
     plan,

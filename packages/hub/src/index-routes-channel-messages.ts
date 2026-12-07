@@ -27,7 +27,7 @@ import { agentMessagePresentationForLiveBinding, loadLiveAgentPresenceFromRuntim
 import { recordChannelBlockAttention } from "./runtime-transport/agent-attention";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { requireAgentRunChannelDelegation } from "./agent-run-channel-delegation";
-import { dispatchProductMessageEditPostCommit, dispatchProductMessagePostCommit, productMessageControlFinishesBeforeResponse } from "./product-message-post-commit";
+import { dispatchProductMessageEditPostCommit, dispatchProductMessagePostCommit, dispatchProductMessageTombstonePostCommit, productMessageControlFinishesBeforeResponse, scheduleBestEffortPostCommit } from "./product-message-post-commit";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { readStoredProfile } from "./human-profile-store";
 import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
@@ -723,19 +723,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (!result.ok) return result.response;
     const editPostCommit = committedEditPostCommit(result.payload);
     if (editPostCommit) {
-      const postCommitTask = dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit }).catch(() => {
-        /* best-effort post-commit reconciliation */
-      });
-      let scheduled = false;
-      try {
-        if (typeof c.executionCtx?.waitUntil === "function") {
-          c.executionCtx.waitUntil(postCommitTask);
-          scheduled = true;
-        }
-      } catch {
-        /* Hono throws when executionCtx is unavailable in unit tests */
-      }
-      if (!scheduled) await postCommitTask;
+      await scheduleBestEffortPostCommit(c, dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit }));
     }
     recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
     return mutationMessageResponse(c, mutation, result.payload, {
@@ -910,6 +898,19 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, commandKind, command));
     if (!result.ok) return result.response;
+    if (principal.kind === "user") {
+      const committedAt = typeof result.payload.committedAt === "string" ? result.payload.committedAt : undefined;
+      await scheduleBestEffortPostCommit(
+        c,
+        dispatchProductMessageTombstonePostCommit({
+          env: c.env,
+          channelId,
+          messageId,
+          actorUserId: principal.id,
+          ...(committedAt ? { committedAt } : {}),
+        }),
+      );
+    }
     return mutationMessageResponse(c, mutation, result.payload, {
       body: "",
       sentAt: result.payload.committedAt,
