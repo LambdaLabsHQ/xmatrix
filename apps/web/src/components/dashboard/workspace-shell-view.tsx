@@ -1943,6 +1943,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) : undefined),
     [companion, hasSelectedChannel, mobileConversationPages, openMobileDetailsOverlay, openPage, selectedChannelSummary],
   );
+  const boundTailChannelByBlockIdRef = useRef<Map<string, string>>(new Map());
+  const rememberBoundTailChannel = useCallback((blockId: string, channelId: string) => {
+    const map = boundTailChannelByBlockIdRef.current;
+    map.set(blockId, channelId);
+    if (map.size > 32) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }, []);
   const commitDraftChannelFirstBlock = useStableCallback(async (
     body: string,
     meta: import("./lazy-live-block-editor").LiveBlockCommitMeta,
@@ -1976,6 +1985,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             ...(silentPending ? { silentPending: true } : {}),
           },
         );
+        if (committedId) rememberBoundTailChannel(committedId, ch.id);
         return committedId ?? null;
       },
     );
@@ -1985,7 +1995,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     body: string,
     meta: import("./lazy-live-block-editor").LiveBlockCommitMeta,
   ) => {
-    const targetChannelId = newConversationCreatedChannelRef.current?.id ?? selectedChannelIdRef.current ?? undefined;
+    const targetChannelId =
+      boundTailChannelByBlockIdRef.current.get(blockId)
+      ?? newConversationCreatedChannelRef.current?.id
+      ?? selectedChannelIdRef.current
+      ?? undefined;
     return handleTimelineEdit(
       resolveBoundTimelineItem(timeline, blockId, targetChannelId, `user:${user?.id ?? ""}`),
       body,
@@ -2093,7 +2107,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 const targetId = selectedChannelIdRef.current;
                 if (!targetId) return null;
                 const replyTarget = composerDraftAtom.read(channelKey(targetId)).replyTarget ?? undefined;
-                return await runTailInsertCommit(
+                const committedId = await runTailInsertCommit(
                   meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
                   () => dismissTailDraft(targetId),
                   ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
@@ -2104,11 +2118,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     }),
                   ),
                 );
+                if (committedId) rememberBoundTailChannel(committedId, targetId);
+                return committedId;
               }}
               onBindBlock={(blockId) => {
                 bindTailInsertBlock(blockId);
                 const createdChannel = newConversationCreatedChannelRef.current;
                 if (createdChannel && composingConversationRef.current) {
+                  rememberBoundTailChannel(blockId, createdChannel.id);
                   // Adopt the created channel IN PLACE under the EXACT SAME
                   // `tailDraftKey` and mounted `<LiveBlockEditor>` so the
                   // contenteditable DOM node NEVER unmounts or interrupts IME.
@@ -2117,6 +2134,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   ));
                   activateCreatedConversation(createdChannel);
                 } else if (selectedChannelIdRef.current) {
+                  rememberBoundTailChannel(blockId, selectedChannelIdRef.current);
                   clearTailDraftText(selectedChannelIdRef.current);
                 }
               }}
@@ -2192,6 +2210,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     newConversationLocked,
     newConversationMode,
     releaseTailInsertClientId,
+    rememberBoundTailChannel,
     runTailInsertCommit,
     selectedChannelId,
     setComposingConversation,
