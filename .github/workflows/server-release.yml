@@ -1073,10 +1073,7 @@ jobs:
           test -z "$(git status --porcelain)"
           secrets_file="$RUNNER_TEMP/production-web-stage-secrets.json"
           trap 'rm -f "$secrets_file"' EXIT
-          node <<'EOF' > "$secrets_file"
-          if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token");
-          process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));
-          EOF
+          node -e 'if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token"); process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));' > "$secrets_file"
           chmod 600 "$secrets_file"
           upload_log="$RUNNER_TEMP/web-stage-upload.log"
           if pnpm exec wrangler versions upload --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file" --tag "$XMATRIX_DEPLOY_SHA" 2>&1 | tee "$upload_log"; then
@@ -1140,10 +1137,7 @@ jobs:
             test -z "$(git status --porcelain)"
             secrets_file="$RUNNER_TEMP/production-web-secrets.json"
             trap 'rm -f "$secrets_file"' EXIT
-            node <<'EOF' > "$secrets_file"
-            if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token");
-            process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));
-            EOF
+            node -e 'if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token"); process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));' > "$secrets_file"
             chmod 600 "$secrets_file"
             for attempt in 1 2 3; do
               if pnpm exec wrangler deploy --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file"; then
