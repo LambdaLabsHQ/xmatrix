@@ -18,13 +18,13 @@ const OLDER_HISTORY_LOOKAHEAD_TTL_MS = 5 * 60_000;
 /** Interactive older-page fetch timeout (fail fast instead of stalling 20s x 3 retries). */
 export const OLDER_HISTORY_FETCH_TIMEOUT_MS = 10_000;
 
-interface OlderHistoryPagePayload {
+export interface OlderHistoryPagePayload {
   readonly messages: readonly ChannelMessage[];
   readonly hasMore: boolean;
   readonly contentRevision?: number;
 }
 
-interface PrefetchedOlderPage {
+export interface PrefetchedOlderPage {
   readonly cursor: HistoryPositionCursor;
   readonly nextCursor: HistoryPositionCursor | undefined;
   readonly messages: readonly ChannelMessage[];
