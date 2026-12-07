@@ -518,6 +518,8 @@ function PagesView({
   });
   const pageComments = useMemo(() => pageCommentsQuery.data ?? [], [pageCommentsQuery.data]);
   const [promotingCommentIds, setPromotingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [resolvingCommentIds, setResolvingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const resolvingCommentIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     setPromotingCommentIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, [pageId]);
@@ -1005,7 +1007,7 @@ function PagesView({
   };
 
   const resolvePageComment = async (target: PageComment) => {
-    if (!page || !spaceId) return;
+    if (!page || !spaceId || resolvingCommentIdsRef.current.has(target.commentId)) return;
     const taker = takerOf(target.blockId);
     const targetConversationId = target.promotedConversationId ?? taker?.conversationId ?? null;
     const decision = pageCommentTransition({
@@ -1016,11 +1018,14 @@ function PagesView({
       alreadyPromoted: Boolean(target.promotedConversationId),
     });
     if (!decision.allowed) return;
-    if (!decision.notifiesAi || !targetConversationId) {
-      await forceResolvePageComment(target.commentId);
-      return;
-    }
+    resolvingCommentIdsRef.current.add(target.commentId);
+    setResolvingCommentIds((prev) => new Set(prev).add(target.commentId));
+    let transitionedToResolving = false;
     try {
+      if (!decision.notifiesAi || !targetConversationId) {
+        await forceResolvePageComment(target.commentId);
+        return;
+      }
       const home = conversation(targetConversationId) ?? await onResolveConversation(targetConversationId);
       if (!home) {
         await forceResolvePageComment(target.commentId);
@@ -1029,6 +1034,7 @@ function PagesView({
       const { comment: resolvingComment } = await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, {
         status: decision.nextStatus,
       });
+      transitionedToResolving = true;
       updatePageCommentsCache(page.pageId, (current) =>
         current.map((item) => item.commentId === resolvingComment.commentId ? resolvingComment : item));
       const instances = isLiveChannel(home) ? channelPresenceInstances(home.presence) : [];
@@ -1048,13 +1054,23 @@ function PagesView({
       const sentId = await onSend(home, message);
       if (!sentId) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
     } catch (cause) {
-      await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, { status: "open" })
-        .then(({ comment: reopened }) => {
-          updatePageCommentsCache(page.pageId, (current) =>
-            current.map((item) => item.commentId === reopened.commentId ? reopened : item));
-        })
-        .catch(() => {});
+      if (transitionedToResolving) {
+        await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, { status: "open" })
+          .then(({ comment: reopened }) => {
+            updatePageCommentsCache(page.pageId, (current) =>
+              current.map((item) => item.commentId === reopened.commentId ? reopened : item));
+          })
+          .catch(() => {});
+      }
       setNotice(userErrorMessage(cause, "That didn't work"));
+    } finally {
+      resolvingCommentIdsRef.current.delete(target.commentId);
+      setResolvingCommentIds((prev) => {
+        if (!prev.has(target.commentId)) return prev;
+        const next = new Set(prev);
+        next.delete(target.commentId);
+        return next;
+      });
     }
   };
   const resolveDiscussion = async (linkId: string) => {
@@ -1543,6 +1559,7 @@ function PagesView({
                                   comment={item}
                                   focused={focused === itemKey}
                                   canResolve={canEdit}
+                                  resolving={resolvingCommentIds.has(item.commentId)}
                                   promoting={promotingCommentIds.has(item.commentId)}
                                   hasAiResolver={liveOnPage.length > 0}
                                   onFocus={(isFocused) => setFocused(isFocused ? itemKey : null)}
@@ -1586,6 +1603,7 @@ function PagesView({
                           {...(onExpandConversation ? { onExpand: onExpandConversation } : {})}
                           onOpen={openConversation} onResolve={(linkId) => void resolveDiscussion(linkId)}
                           resolvingLinkIds={resolvingLinkIds}
+                          resolvingCommentIds={resolvingCommentIds}
                           promotingCommentIds={promotingCommentIds}
                           hasAiResolver={liveOnPage.length > 0}
                           onReplyComment={replyPageComment}
