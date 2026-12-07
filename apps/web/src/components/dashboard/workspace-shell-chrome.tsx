@@ -199,11 +199,11 @@ export const WorkspaceRail = memo(function WorkspaceRail({
       </button>
       <BetaTag className="mt-2" />
       <div className="mt-5 flex flex-1 flex-col items-center gap-2">
-        <RailButton active={activeView === "pages"} icon={BookOpen} label="Pages" onClick={() => onChangeView("pages")} />
+        <RailButton active={activeView === "pages"} icon={BookOpen} label="Memory" onClick={() => onChangeView("pages")} />
         <RailButton
           active={conversations}
           icon={MessagesSquare}
-          label="Channels"
+          label="Flow"
           onClick={() => onChangeView("messages")}
         />
         {/* One destination for the Space's machines and the agents on them; its pulse runs while one works. */}
@@ -401,8 +401,8 @@ export const MobileTabDock = memo(function MobileTabDock({
 }) {
   if (hidden) return null;
   const items: Array<{ view: AppView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { view: "pages", label: "Pages", icon: BookOpen },
-    { view: "messages", label: "Channels", icon: MessagesSquare },
+    { view: "pages", label: "Memory", icon: BookOpen },
+    { view: "messages", label: "Flow", icon: MessagesSquare },
     { view: "status", label: "Agents", icon: statusLive ? StatusPulseIconLive : StatusPulseIcon },
     { view: "more", label: "More", icon: MoreHorizontal },
   ];
@@ -649,7 +649,7 @@ export function TopWorkspaceBar({
       : conversationOpen && channel
       ? channelTitle(channel)
       : composingOpen
-      ? "New conversation"
+      ? "New flow"
       : pageOpen && page
       ? page.title
       : tabRoot

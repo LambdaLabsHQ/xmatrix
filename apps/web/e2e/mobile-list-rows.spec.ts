@@ -146,7 +146,7 @@ test.describe("a phone's list rows", () => {
     expect((await edges(conversation.locator(".app-channel-row-time"), { text: true })).right).toBeCloseTo(line.end, 0);
 
     const dock = page.getByRole("navigation", { name: "Primary" });
-    await dock.getByRole("button", { name: "Pages" }).tap();
+    await dock.getByRole("button", { name: "Memory" }).tap();
     const pageRow = page.getByTestId("page-list").locator(".app-page-row", { hasText: "Home" });
     await expect(pageRow).toBeVisible();
     await settled(page);
