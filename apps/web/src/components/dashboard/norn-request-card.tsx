@@ -160,6 +160,16 @@ function inferLegacyResolution(
   return undefined;
 }
 
+type NornPendingTarget =
+  | { kind: "option"; values: readonly string[] }
+  | { kind: "suggestion"; value: string }
+  | { kind: "decline" }
+  | { kind: "other" }
+  | { kind: "words" }
+  | { kind: "form" }
+  | { kind: "delegate" }
+  | { kind: "revise" };
+
 export function NornRequestCard({
   request,
   channelId,
@@ -211,6 +221,7 @@ export function NornRequestCard({
       note: string;
       resolution: NornRequestResolution;
       failure: Parameters<typeof userErrorMessage>[1];
+      pendingTarget?: NornPendingTarget;
     }) => ({
       refusal: await postNornRequest(fetch, token, asked.url, asked.body),
       note: asked.note,
@@ -226,6 +237,7 @@ export function NornRequestCard({
   });
 
   const busy = reply.isPending;
+  const pendingTarget = busy ? (reply.variables?.pendingTarget ?? null) : null;
   const error = reply.error && reply.variables
     ? userErrorMessage(reply.error, reply.variables.failure)
     : reply.data?.refusal || null;
@@ -265,6 +277,7 @@ export function NornRequestCard({
     text: string,
     selectedValues?: string[],
     answers?: Record<string, string[]>,
+    pendingTarget?: NornPendingTarget,
   ) {
     const note = result === "answered"
       ? `You answered: ${text}`
@@ -296,6 +309,7 @@ export function NornRequestCard({
       note,
       resolution: optimisticResolution,
       failure: "Couldn't send your answer",
+      ...(pendingTarget ? { pendingTarget } : {}),
     });
   }
 
@@ -330,6 +344,7 @@ export function NornRequestCard({
         ...(previousText && previousText !== trimmed ? { previousText } : {}),
       },
       failure: "Couldn't send your answer",
+      pendingTarget: { kind: "revise" },
     });
   }
 
@@ -340,7 +355,7 @@ export function NornRequestCard({
     const custom = otherText.trim();
     const parts = custom ? [...selectedLabels, custom] : selectedLabels;
     if (parts.length === 0) return;
-    send("answered", parts.join(", "), selectedLabels);
+    send("answered", parts.join(", "), selectedLabels, undefined, { kind: "option", values: selectedLabels });
   }
 
   function delegate() {
@@ -359,6 +374,7 @@ export function NornRequestCard({
         ...(why.trim() ? { text: why.trim() } : {}),
       },
       failure: "Couldn't delegate the request",
+      pendingTarget: { kind: "delegate" },
     });
   }
 
@@ -367,6 +383,7 @@ export function NornRequestCard({
       current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
   };
 
+  const isDeclinePending = pendingTarget?.kind === "decline";
   const decline = (
     <span className="flex items-center gap-1">
       {!request.delegatedBy && (
@@ -384,11 +401,13 @@ export function NornRequestCard({
       <button
         type="button"
         disabled={busy}
-        onClick={() => void send("refused", words.trim() || (request.delegatedBy ? "Given back" : "Declined"))}
+        onClick={() => void send("refused", words.trim() || (request.delegatedBy ? "Given back" : "Declined"), undefined, undefined, { kind: "decline" })}
         className={actionClass({ variant: "quiet", size: "sm" })}
       >
-        <X className="size-3.5" />
-        {request.delegatedBy ? "Give back" : "Decline"}
+        {isDeclinePending ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
+        {isDeclinePending
+          ? (request.delegatedBy ? "Giving back…" : "Declining…")
+          : (request.delegatedBy ? "Give back" : "Decline")}
       </button>
     </span>
   );
@@ -538,7 +557,9 @@ export function NornRequestCard({
           ? { tone: "secondary", label: primaryActiveCursor ? `${request.holder} evaluating` : `Waiting for ${request.holder}` }
           : !isHolder
             ? { tone: "secondary", label: `Waiting for ${request.holder}` }
-            : options.length === 0 && { tone: "attention", label: "Waiting for your answer" }}
+            : busy
+              ? { tone: "attention", label: pendingTarget?.kind === "delegate" ? "Delegating…" : "Saving…" }
+              : options.length === 0 && { tone: "attention", label: "Waiting for your answer" }}
     >
       <AskError error={error} loadError={null} action="Couldn't send your answer" onRetry={() => reply.reset()} />
 
@@ -599,50 +620,65 @@ export function NornRequestCard({
                   busy={busy}
                   render={render}
                   submitLabel="确认提交"
-                  onSubmit={(text, selectedValues, answers) => send("answered", text, selectedValues, answers)}
+                  onSubmit={(text, selectedValues, answers) => send("answered", text, selectedValues, answers, { kind: "form" })}
                 />
               )}
 
               {!isMultiQuestionForm && options.length > 0 && !hasRichDetails && (
-                <div className="flex flex-wrap items-center gap-2">
-                  {options.map((option, index) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      disabled={busy}
-                      aria-pressed={option.takesWords ? picked === option.value : undefined}
-                      onClick={() => (option.takesWords ? pickWordsOption(option) : void send("answered", option.value, [option.value]))}
-                      className={actionClass({ variant: index === 0 || picked === option.value ? "primary" : "secondary", size: "sm" })}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2" aria-busy={busy || undefined}>
+                  {options.map((option, index) => {
+                    const isOptionPending = pendingTarget?.kind === "option" && pendingTarget.values.includes(option.value);
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        disabled={busy}
+                        aria-pressed={option.takesWords ? picked === option.value : isOptionPending || undefined}
+                        data-redex-option-pending={isOptionPending ? "true" : undefined}
+                        onClick={() => (option.takesWords
+                          ? pickWordsOption(option)
+                          : void send("answered", option.value, [option.value], undefined, { kind: "option", values: [option.value] }))}
+                        className={actionClass(
+                          { variant: isOptionPending || index === 0 || picked === option.value ? "primary" : "secondary", size: "sm" },
+                          cn("transition-opacity duration-150", busy && !isOptionPending && "opacity-50"),
+                        )}
+                      >
+                        {isOptionPending ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : null}
+                        {option.label}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
               {!isMultiQuestionForm && options.length > 0 && hasRichDetails && (
-                <div className="flex flex-col gap-1.5" role={isMultiple ? "group" : "radiogroup"} aria-label={asked}>
-                  {options.map((option) => (
-                    <RedexOptionRow
-                      key={option.value}
-                      option={option}
-                      multiple={isMultiple}
-                      checked={isMultiple ? multiSelected.includes(option.value) : picked === option.value}
-                      busy={busy}
-                      previewShown={previewOpen === option.value}
-                      onTogglePreview={() => setPreviewOpen(previewOpen === option.value ? null : option.value)}
-                      render={render}
-                      onSelect={() => {
-                        if (isMultiple) {
-                          toggleMulti(option.value);
-                        } else if (option.takesWords) {
-                          pickWordsOption(option);
-                        } else {
-                          void send("answered", option.value, [option.value]);
-                        }
-                      }}
-                    />
-                  ))}
+                <div className="flex flex-col gap-1.5" role={isMultiple ? "group" : "radiogroup"} aria-label={asked} aria-busy={busy || undefined}>
+                  {options.map((option) => {
+                    const isOptionPending = pendingTarget?.kind === "option" && pendingTarget.values.includes(option.value);
+                    return (
+                      <RedexOptionRow
+                        key={option.value}
+                        option={option}
+                        multiple={isMultiple}
+                        checked={isMultiple ? multiSelected.includes(option.value) : (picked === option.value || isOptionPending)}
+                        pending={isOptionPending}
+                        dimmed={busy && !isOptionPending}
+                        busy={busy}
+                        previewShown={previewOpen === option.value}
+                        onTogglePreview={() => setPreviewOpen(previewOpen === option.value ? null : option.value)}
+                        render={render}
+                        onSelect={() => {
+                          if (isMultiple) {
+                            toggleMulti(option.value);
+                          } else if (option.takesWords) {
+                            pickWordsOption(option);
+                          } else {
+                            void send("answered", option.value, [option.value], undefined, { kind: "option", values: [option.value] });
+                          }
+                        }}
+                      />
+                    );
+                  })}
 
                   {allowOther && (
                     <div
@@ -661,7 +697,7 @@ export function NornRequestCard({
                         onKeyDown={(event) => {
                           if (event.key === "Enter" && !isMultiple && otherText.trim()) {
                             event.preventDefault();
-                            void send("answered", otherText.trim());
+                            void send("answered", otherText.trim(), undefined, undefined, { kind: "other" });
                           } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && isMultiple && canSubmitMulti) {
                             event.preventDefault();
                             submitMulti();
@@ -675,7 +711,7 @@ export function NornRequestCard({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void send("answered", otherText.trim())}
+                          onClick={() => void send("answered", otherText.trim(), undefined, undefined, { kind: "other" })}
                           className={actionClass({ variant: "primary", size: "icon-sm" }, "rounded-full")}
                           aria-label="Send other answer"
                         >
@@ -703,18 +739,27 @@ export function NornRequestCard({
 
               {/* Quick suggestion chips for open `ask` questions */}
               {!isMultiQuestionForm && options.length === 0 && request.suggestions?.length ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {request.suggestions.map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void send("answered", suggestion)}
-                      className="app-paper-tile px-2.5 py-1 text-[12.5px] font-semibold text-foreground"
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-1.5" aria-busy={busy || undefined}>
+                  {request.suggestions.map((suggestion) => {
+                    const isSuggestionPending = pendingTarget?.kind === "suggestion" && pendingTarget.value === suggestion;
+                    return (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        disabled={busy}
+                        data-redex-option-pending={isSuggestionPending ? "true" : undefined}
+                        onClick={() => void send("answered", suggestion, undefined, undefined, { kind: "suggestion", value: suggestion })}
+                        className={cn(
+                          "app-paper-tile inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-semibold text-foreground transition-[background-color,box-shadow,transform,opacity] duration-150 active:scale-[0.98] disabled:cursor-wait",
+                          isSuggestionPending && "ring-1 ring-inset ring-[var(--app-ask-ink)]/55",
+                          busy && !isSuggestionPending && "opacity-50",
+                        )}
+                      >
+                        {isSuggestionPending ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin text-[var(--app-ask-ink)]" /> : null}
+                        {suggestion}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
 
@@ -738,7 +783,7 @@ export function NornRequestCard({
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && words.trim()) {
                         event.preventDefault();
-                        void send("answered", words.trim());
+                        void send("answered", words.trim(), undefined, undefined, { kind: "words" });
                       }
                     }}
                     placeholder={picked ? "Complete the option you picked" : "Write your answer here…"}
@@ -750,7 +795,7 @@ export function NornRequestCard({
                     title="Send"
                     aria-label="Send"
                     disabled={busy || !words.trim()}
-                    onClick={() => void send("answered", words.trim())}
+                    onClick={() => void send("answered", words.trim(), undefined, undefined, { kind: "words" })}
                     className={actionClass({ variant: "primary", size: "icon-sm" }, "rounded-full")}
                   >
                     {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
@@ -981,11 +1026,14 @@ export function NornRequestCard({
 
 const REDEX_OPTION_BASE = "rounded-[8px] px-[11px] py-[9px] bg-[color-mix(in_oklch,var(--app-panel-paper,oklch(0.976_0.005_85))_72%,transparent)]";
 const REDEX_OPTION_CHOSEN = "rounded-[8px] px-[11px] py-[9px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15";
+const REDEX_OPTION_PENDING = "rounded-[8px] px-[11px] py-[9px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-[var(--app-ask-ink)]/55";
 
 function RedexOptionRow({
   option,
   multiple,
   checked,
+  pending = false,
+  dimmed = false,
   busy,
   previewShown,
   onTogglePreview,
@@ -995,6 +1043,8 @@ function RedexOptionRow({
   option: NornRequestOption;
   multiple: boolean;
   checked: boolean;
+  pending?: boolean;
+  dimmed?: boolean;
   busy: boolean;
   previewShown: boolean;
   onTogglePreview: () => void;
@@ -1011,14 +1061,28 @@ function RedexOptionRow({
           type="button"
           disabled={busy}
           role={multiple ? "checkbox" : "radio"}
-          aria-checked={checked}
+          aria-checked={checked || pending}
+          data-redex-option-pending={pending ? "true" : undefined}
           onClick={onSelect}
           className={cn(
-            checked ? REDEX_OPTION_CHOSEN : REDEX_OPTION_BASE,
-            "flex min-w-0 flex-1 items-start gap-2.5 text-left transition-colors hover:bg-[var(--app-panel-paper,oklch(0.976_0.005_85))]",
+            pending ? REDEX_OPTION_PENDING : checked ? REDEX_OPTION_CHOSEN : REDEX_OPTION_BASE,
+            "group/redex-opt flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition-[background-color,box-shadow,transform,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--app-ask-ink)]/55",
+            !busy && "hover:bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] hover:ring-1 hover:ring-inset hover:ring-[var(--app-ask-ink)]/35 active:scale-[0.995]",
+            busy && "disabled:cursor-wait",
+            dimmed && "opacity-50",
           )}
         >
-          <Mark className="mt-[2px] size-4 shrink-0 text-[var(--app-ask-ink)]" aria-hidden="true" />
+          {pending
+            ? <AnimatedIcon icon={Loader2} className="mt-[2px] size-4 shrink-0 animate-spin text-[var(--app-ask-ink)]" aria-hidden="true" />
+            : (
+              <Mark
+                className={cn(
+                  "mt-[2px] size-4 shrink-0 text-[var(--app-ask-ink)] transition-transform duration-150",
+                  !busy && !checked && "group-hover/redex-opt:scale-110",
+                )}
+                aria-hidden="true"
+              />
+            )}
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-1.5">
               <span className="text-[14px] font-bold leading-snug text-foreground">{option.label}</span>
@@ -1026,6 +1090,14 @@ function RedexOptionRow({
                 <span className="inline-flex items-center gap-0.5 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--m-ink-attention,var(--accent))]">
                   <Sparkles className="size-2.5" aria-hidden="true" />
                   推荐
+                </span>
+              ) : null}
+              {pending ? (
+                <span
+                  data-redex-option-saving="true"
+                  className="ml-auto inline-flex items-center rounded bg-[color-mix(in_oklch,var(--app-ask-ink)_12%,transparent)] px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--app-ask-ink)]"
+                >
+                  保存中…
                 </span>
               ) : null}
             </span>

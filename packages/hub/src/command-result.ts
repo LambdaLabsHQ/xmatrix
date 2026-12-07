@@ -56,7 +56,7 @@ function readEarlySettlements(previousPayload: Record<string, unknown> | undefin
  * same command writes the same annotation once.
  */
 export async function recordCommandResult(env: Env, input: {
-  channelId: string; messageId: string; key: string; entry: CommandResultEntry;
+  channelId: string; spaceId?: string; messageId: string; key: string; entry: CommandResultEntry;
 }, dependencies: CommandResultDependencies = {}): Promise<void> {
   const annotationId = `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:${input.messageId}:${input.key}`.slice(0, 200);
   if ("controls" in input.entry && !dependencies.annotate) {
@@ -64,6 +64,7 @@ export async function recordCommandResult(env: Env, input: {
     let publishedPayload: Record<string, unknown> | undefined;
     const annotation = await (dependencies.patchAnnotate ?? postgresMessagePatchSystemAnnotation)(env, {
       channelId: input.channelId,
+      ...(input.spaceId ? { spaceId: input.spaceId } : {}),
       messageId: input.messageId,
       namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE,
       annotationId,
@@ -90,7 +91,9 @@ export async function recordCommandResult(env: Env, input: {
       ? { interrupts: input.entry.interrupts.map((item) => ({ ...item, at })) }
       : { note: { ...input.entry.note, at } };
   const annotation = await (dependencies.annotate ?? postgresMessageSystemAnnotation)(env, {
-    channelId: input.channelId, messageId: input.messageId,
+    channelId: input.channelId,
+    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+    messageId: input.messageId,
     namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId, payload,
   });
   if (!annotation) return;

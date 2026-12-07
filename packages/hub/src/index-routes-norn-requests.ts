@@ -178,8 +178,13 @@ export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: "Give the answer, or the reason you decline" }, 400, NO_STORE);
     }
     const answers = parseAnswersMap(body.answers);
+    let waitUntil: ((task: Promise<unknown>) => void) | undefined;
+    try {
+      const ctx = c.executionCtx;
+      waitUntil = (task) => ctx.waitUntil(task);
+    } catch { /* no ExecutionContext outside Workers */ }
     const result = await answerNornRequestAsPerson(c.env, { channelId, userId: auth.id,
-      requestRef, outcome, text: body.text.trim(), ...(answers ? { answers } : {}) });
+      requestRef, outcome, text: body.text.trim(), ...(answers ? { answers } : {}), ...(waitUntil ? { waitUntil } : {}) });
     return result ? c.json(result, 200, NO_STORE) : c.json({ error: "This request is not open for you" }, 404, NO_STORE);
   }));
   // A person revises an already-settled Norn question card in place and wakes the asking Agent (Phase 3B).

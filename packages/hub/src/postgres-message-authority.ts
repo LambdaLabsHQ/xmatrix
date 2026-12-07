@@ -339,11 +339,14 @@ async function postgresMessageContext(
   requestId: string,
   authorityDatabase = database(env),
   requestScoped = false,
+  knownSpaceId?: string,
 ) {
   const channelId = bounded(channelIdValue, "channelId");
-  const spaceId = await new PostgresSpaceControlRepository(
-    authorityDatabase, configuredShardId(env),
-  ).resolveChannelSpaceId({ requestId, channelId });
+  const spaceId = knownSpaceId
+    ? bounded(knownSpaceId, "spaceId")
+    : await new PostgresSpaceControlRepository(
+      authorityDatabase, configuredShardId(env),
+    ).resolveChannelSpaceId({ requestId, channelId });
   return {
     authorityDatabase,
     channelId,
@@ -359,6 +362,7 @@ async function postgresMessageCommandContext(
   operation: string,
   authorityDatabase: AuthorityDatabase,
   requestScoped = false,
+  knownSpaceId?: string,
 ) {
   const commandId = bounded(input.commandId, "commandId");
   const actor = principal(input.principal);
@@ -368,7 +372,7 @@ async function postgresMessageCommandContext(
     actor,
     requestId,
     ...await postgresMessageContext(
-      env, channelIdValue, requestId, authorityDatabase, requestScoped,
+      env, channelIdValue, requestId, authorityDatabase, requestScoped, knownSpaceId,
     ),
   };
 }
@@ -379,10 +383,11 @@ async function postgresMessageCommandContextFromDependencies(
   input: Record<string, unknown>,
   operation: string,
   dependencies: PostgresMessageDependencies,
+  knownSpaceId?: string,
 ) {
   return postgresMessageCommandContext(
     env, channelId, input, operation, dependencies.database ?? database(env),
-    dependencies.requestScoped === true,
+    dependencies.requestScoped === true, knownSpaceId,
   );
 }
 
@@ -784,6 +789,19 @@ export async function postgresMessageAppend(
   }
 }
 
+const channelRouteHintsByDirectory = new Map<string, SettledCache<string, PostgresMessagePlacement>>();
+
+function directoryChannelRouteHints(env: Env): SettledCache<string, PostgresMessagePlacement> | null {
+  const key = env.RELAY_POSTGRES?.connectionString?.trim();
+  if (!key) return null;
+  let cache = channelRouteHintsByDirectory.get(key);
+  if (!cache) {
+    cache = new SettledCache(CHANNEL_SPACE_HINT_MAX_ENTRIES);
+    channelRouteHintsByDirectory.set(key, cache);
+  }
+  return cache;
+}
+
 export async function postgresMessageRoute(
   env: Env,
   channelId: string,
@@ -794,11 +812,38 @@ export async function postgresMessageRoute(
   const route = await new PostgresSpaceControlRepository(
     authorityDatabase, configuredShardId(env),
   ).resolveChannelSpaceRoute({ requestId, channelId });
-  return {
+  const placement: PostgresMessagePlacement = {
     spaceId: route.spaceId,
     shardId: route.shardId,
     placementEpoch: route.placementEpoch,
   };
+  if (!dependencies.database) {
+    directoryChannelRouteHints(env)?.set(channelId, placement, Date.now() + CHANNEL_SPACE_HINT_TTL_MS);
+  }
+  return placement;
+}
+
+/**
+ * Isolate-cached Channel route lookup for hot paths whose shard transaction
+ * independently enforces placement fencing. Callers should call
+ * `evictCachedMessageRoute` and fall back to `postgresMessageRoute` on miss or
+ * placement failure.
+ */
+export async function postgresCachedMessageRoute(
+  env: Env,
+  channelId: string,
+  requestId: string,
+  dependencies: { database?: AuthorityDatabase } = {},
+): Promise<{ placement: PostgresMessagePlacement; fromCache: boolean }> {
+  const hints = !dependencies.database ? directoryChannelRouteHints(env) : null;
+  const cached = hints?.get(channelId);
+  if (cached) return { placement: cached, fromCache: true };
+  const placement = await postgresMessageRoute(env, channelId, requestId, dependencies);
+  return { placement, fromCache: false };
+}
+
+export function evictCachedMessageRoute(env: Env, channelId: string): void {
+  directoryChannelRouteHints(env)?.delete(channelId);
 }
 
 export async function postgresMessageReceipt(
@@ -1124,11 +1169,11 @@ export async function postgresMessageAcknowledge(
   env: Env,
   channelIdValue: string,
   input: Record<string, unknown>,
-  dependencies: PostgresMessageDependencies = {},
+  dependencies: PostgresMessageDependencies & { spaceId?: string } = {},
 ) {
   const { commandId, actor, requestId, channelId, spaceId, messages } =
     await postgresMessageCommandContextFromDependencies(
-      env, channelIdValue, input, "message-ack", dependencies,
+      env, channelIdValue, input, "message-ack", dependencies, dependencies.spaceId,
     );
   const sequence = input.sequence === undefined ? undefined : Number(input.sequence);
   const messageId = input.messageId === undefined ? undefined : bounded(input.messageId, "messageId");
@@ -2274,6 +2319,7 @@ export async function postgresMessageSystemAnnotation(
   env: Env,
   input: {
     channelId: string;
+    spaceId?: string;
     messageId: string;
     namespace: string;
     annotationId: string;
@@ -2283,6 +2329,7 @@ export async function postgresMessageSystemAnnotation(
 ): Promise<Record<string, unknown> | null> {
   return postgresMessagePatchSystemAnnotation(env, {
     channelId: input.channelId,
+    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
     messageId: input.messageId,
     namespace: input.namespace,
     annotationId: input.annotationId,
@@ -2294,6 +2341,7 @@ export async function postgresMessagePatchSystemAnnotation(
   env: Env,
   input: {
     channelId: string;
+    spaceId?: string;
     messageId: string;
     namespace: string;
     annotationId: string;
@@ -2304,7 +2352,7 @@ export async function postgresMessagePatchSystemAnnotation(
   const requestId = `message-system-annotation:${crypto.randomUUID()}`;
   const { channelId, spaceId, messages } = await postgresMessageContext(
     env, input.channelId, requestId, dependencies.database ?? database(env),
-    dependencies.requestScoped === true,
+    dependencies.requestScoped === true, input.spaceId,
   );
   return messages.patchSystemAnnotation({
     requestId, spaceId, channelId,
