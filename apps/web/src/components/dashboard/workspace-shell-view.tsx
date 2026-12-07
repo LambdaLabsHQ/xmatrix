@@ -2585,6 +2585,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       currentUserMemberId={humanMemberId}
       currentUserId={user.id}
       timeline={timeline}
+      timelineScrollRef={timelineScrollRef}
       events={events}
       stoppingAgentInstanceIds={stoppingAgentInstanceIds}
       reborningAgentInstanceIds={reborningAgentInstanceIds}
