@@ -1,3 +1,4 @@
+import { channelAboutCoalesceSchedule } from "@xmatrix/core-mbt";
 import { PostgresSpacePlacementDirectory, scheduleChannelAboutUpdate } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import {
@@ -40,11 +41,16 @@ export async function scheduleChannelAbout(
   });
   const nowMs = Date.now();
   const delayMs = channelAboutTriggerDelayMs(input.event);
+  const { dueAtMs } = channelAboutCoalesceSchedule({
+    nowMs,
+    delayMs,
+    maxWaitMs: ACTIVE_EDIT_MAX_WAIT_MS,
+  });
   await scheduleChannelAboutUpdate(database, {
     spaceId,
     channelId: input.channelId,
     now: new Date(nowMs).toISOString(),
-    dueAt: new Date(nowMs + delayMs).toISOString(),
+    dueAt: new Date(dueAtMs).toISOString(),
     maxWaitMs: ACTIVE_EDIT_MAX_WAIT_MS,
     placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
   });
