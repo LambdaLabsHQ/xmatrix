@@ -78,12 +78,13 @@ export function useChannelInlineComments(options: {
     [onOpenInternalAppLink],
   );
 
-  const commitCommentPlacement = useStableCallback(async (
+  // Keep the originating compose context when a comment action resumes after an await.
+  async function commitCommentPlacement(
     placement: { readonly anchorId: string; readonly placement: "under" | "after" } | null,
     body: string,
     attachments?: readonly ChannelAttachment[],
     clientMessageId?: string,
-  ): Promise<string | null> => {
+  ): Promise<string | null> {
     if (!placement || !composeContext?.commitInlineBlock) {
       throw new UserFacingProblem("当前频道暂不支持发送评论。");
     }
@@ -100,7 +101,7 @@ export function useChannelInlineComments(options: {
       ),
     );
     return typeof committedId === "string" && committedId.trim() ? committedId.trim() : null;
-  });
+  }
 
   const commitCommentMessage = useStableCallback(async (
     anchor: TimelineItem,
@@ -206,8 +207,8 @@ export function useChannelInlineComments(options: {
     });
     const created = await onPromoteCommentToChannel({ openingBody });
     if (created?.channelId && composeContext?.commitInlineBlock) {
-      await commitCommentReply(
-        thread,
+      await commitCommentPlacement(
+        placementForCommentReply(thread),
         `已拆出至独立频道：channel:${created.channelId}`,
       ).catch(() => undefined);
     }

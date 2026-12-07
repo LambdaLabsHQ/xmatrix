@@ -203,7 +203,8 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
   await expect.poll(() => draftValue(editor)).toMatch(/你好$/u);
 });
 
-test("inline comment Resolve initiates AI crystallization and keeps the thread visible until resolved", async ({ page }) => {
+test("inline comment Resolve sends crystallization to the original channel after switching away", async ({ page }) => {
+  const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
   const channelWithAgent = {
     ...E2E_CHANNEL,
     memberPresence: {
@@ -259,46 +260,55 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
     from: E2E_USER_SENDER,
     body: openCommentBody,
   };
-  const messages = [
-    {
-      messageId: "m-target",
-      channelId: E2E_CHANNEL.id,
+  const targetMessage = {
+    messageId: "m-target",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "新约定：解决评论应该交由 AI 总结结晶，而不是由人直接关闭。",
+  };
+  const resolvingRoot = { ...commentRoot, body: resolvingCommentBody, entityVersion: 2 };
+  const resolveRequest = {
+    messageId: "c-resolve-reply",
+    channelId: E2E_CHANNEL.id,
+    sequence: 3,
+    parentMessageId: "m-target",
+    sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+    from: E2E_USER_SENDER,
+    body: "@codex:1 发起解决：请总结这条评论讨论。",
+  };
+
+  await openGeneralChannelWithHistory(page, channelWithAgent, [targetMessage, commentRoot], [otherChannel]);
+  await fixtureJson(page, "other-history", `**/api/xmatrix/channels/${otherChannel.id}/history**`, {
+    messages: [{
+      messageId: "m-other",
+      channelId: otherChannel.id,
       sequence: 1,
       sentAt: E2E_NOW,
       from: E2E_USER_SENDER,
-      body: "新约定：解决评论应该交由 AI 总结结晶，而不是由人直接关闭。",
-    },
-    commentRoot,
-  ];
-
-  await openGeneralChannelWithHistory(page, channelWithAgent, messages);
+      body: "A different channel",
+    }],
+    hasMore: false,
+  });
+  const commentEndpoint = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/c-open`;
   await fixtureRule(page, {
     id: "comment-patch",
-    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/c-open`,
+    pattern: commentEndpoint,
     method: "PATCH",
     responder: {
-      kind: "sequence",
-      responses: [
-        { json: { message: { ...commentRoot, body: resolvingCommentBody, entityVersion: 2 } } },
-        { json: { message: { ...commentRoot, body: resolvedCommentBody, entityVersion: 3 } } },
-      ],
+      kind: "deferred",
+      json: { message: resolvingRoot },
     },
   });
+  await fixtureJson(page, "other-post", `**/api/xmatrix/channels/${otherChannel.id}/messages`, {
+    error: "Position target is unavailable",
+  }, { method: "POST", status: 400 });
   await fixtureJson(
     page,
     "comment-resolve-reply",
     `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
-    {
-      message: {
-        messageId: "c-resolve-reply",
-        channelId: E2E_CHANNEL.id,
-        sequence: 3,
-        parentMessageId: "c-open",
-        sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
-        from: E2E_USER_SENDER,
-        body: "@codex:1 发起解决：请总结这条评论讨论。",
-      },
-    },
+    { message: resolveRequest },
     { method: "POST" },
   );
 
@@ -318,25 +328,40 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
   expect(String(firstPatch?.body)).toContain("status: resolving");
   expect(firstPatch?.notifyAgents).not.toBe(true);
 
+  await page.locator(`[data-channel-row-id="${otherChannel.id}"]`).click();
+  await expect(page.locator("[data-message-body='m-other']")).toContainText("A different channel");
+  await releaseFixture(page, "comment-patch");
+
   await expect.poll(async () => (await fixtureRequestBodies(page, "comment-resolve-reply")).length).toBe(1);
   const [resolveReply] = await fixtureRequestBodies(page, "comment-resolve-reply");
+  expect(resolveReply?.afterMessageId).toBe("c-open");
   expect(String(resolveReply?.body)).toMatch(/^@codex:1 发起解决/u);
   expect(String(resolveReply?.body)).toContain("`c-open`");
   expect(String(resolveReply?.body)).toContain("status: resolved");
+  expect(await fixtureRequestBodies(page, "other-post")).toHaveLength(0);
 
   // Card stays visible in resolving state showing AI crystallization progress.
+  await fixtureJson(page, "channel-general-history", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/history**`, {
+    messages: [targetMessage, resolvingRoot, resolveRequest],
+    hasMore: false,
+  });
+  await page.locator(`[data-channel-row-id="${E2E_CHANNEL.id}"]`).click();
   await expect(card).toHaveAttribute("data-reduction-request-card", "resolving");
   await expect(card.locator("[data-comment-resolve-state='resolving']")).toContainText("AI 结晶中…");
 
   // Direct dismiss fallback marks status: resolved and removes the embedded card cleanly.
+  await fixtureJson(page, "comment-dismiss", commentEndpoint, {
+    message: { ...commentRoot, body: resolvedCommentBody, entityVersion: 3 },
+  }, { method: "PATCH" });
   await card.locator("[data-action='mark-reduction-resolved']").click();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-patch")).length).toBe(2);
-  const [, secondPatch] = await fixtureRequestBodies(page, "comment-patch");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-dismiss")).length).toBe(1);
+  const [secondPatch] = await fixtureRequestBodies(page, "comment-dismiss");
   expect(String(secondPatch?.body)).toContain("status: resolved");
   await expect(card).toHaveCount(0);
 });
 
 test("unified Comment toolbar anchors repeated passages with links across read and edit mode and supports Turn into Channel", async ({ page }) => {
+  const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
   const body = [
     "First [docs](https://example.com/same-line) has same line here.",
     "",
@@ -364,7 +389,11 @@ test("unified Comment toolbar anchors repeated passages with links across read a
       from: E2E_USER_SENDER,
       body,
     },
-  ]);
+  ], [otherChannel]);
+  await fixtureJson(page, "other-history", `**/api/xmatrix/channels/${otherChannel.id}/history**`, {
+    messages: [],
+    hasMore: false,
+  });
 
   await fixtureJson(
     page,
@@ -449,7 +478,7 @@ test("unified Comment toolbar anchors repeated passages with links across read a
 
   // Explicit "拆出频道" creates a new Channel with quoted passage + source back-link.
   const promoted = { ...E2E_CHANNEL, id: CREATED_CHANNEL_ID, name: "锚定第二段" };
-  await fixtureChannelCreate(page, "promote-channel-create", promoted);
+  await fixtureChannelCreate(page, "promote-channel-create", promoted, { held: true });
   await fixtureJson(
     page,
     "promote-opening-message",
@@ -468,9 +497,13 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   );
   await card.locator("[data-action='promote-comment-to-channel']").click();
   await expect.poll(async () => (await fixtureRequestBodies(page, "promote-channel-create")).length).toBe(1);
+  await page.locator(`[data-channel-row-id="${otherChannel.id}"]`).click();
+  await expect(targetBody).toHaveCount(0);
+  await releaseFixture(page, "promote-channel-create");
   await expect.poll(async () => (await fixtureRequestBodies(page, "promote-opening-message")).length).toBe(1);
   await expect.poll(async () => (await fixtureRequestBodies(page, "comment-create")).length).toBe(2);
   const [, backlinkReply] = await fixtureRequestBodies(page, "comment-create");
+  expect(backlinkReply?.afterMessageId).toBe("c-second");
   expect(String(backlinkReply?.body)).toMatch(new RegExp(`channel:${CREATED_CHANNEL_ID}`, "u"));
   const [opening] = await fixtureRequestBodies(page, "promote-opening-message");
   expect(String(opening?.body)).toContain("> same line");
