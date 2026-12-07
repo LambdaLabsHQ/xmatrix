@@ -1436,34 +1436,75 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     );
   }
 
+  private blockStreamResultMessage(input: {
+    readonly requestId?: string;
+    readonly channelId: string;
+    readonly blockId: string;
+    readonly action: "open" | "close" | "abort";
+    readonly ok: boolean;
+    readonly entityVersion?: number;
+    readonly sequence?: number;
+    readonly body?: string;
+    readonly notice?: string;
+    readonly code?: string;
+    readonly error?: string;
+  }): AgentInstanceServerMessage {
+    return {
+      type: "block_stream_result",
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      channelId: input.channelId,
+      blockId: input.blockId,
+      action: input.action,
+      ok: input.ok,
+      ...(typeof input.entityVersion === "number" ? { entityVersion: input.entityVersion } : {}),
+      ...(typeof input.sequence === "number" ? { sequence: input.sequence } : {}),
+      ...(typeof input.body === "string" ? { body: input.body } : {}),
+      ...(typeof input.notice === "string" ? { notice: input.notice } : {}),
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.error ? { error: input.error } : {}),
+    };
+  }
+
+  private blockStreamUnavailable(
+    action: "open" | "close",
+    requestId: string | undefined,
+    channelId: string,
+    blockId: string,
+  ): AgentInstanceServerMessage {
+    return this.blockStreamResultMessage({
+      requestId,
+      channelId,
+      blockId,
+      action,
+      ok: false,
+      code: "block_stream_unavailable",
+      error: "Block stream DO port is unavailable",
+    });
+  }
+
+  private invalidBlockStreamFrame(
+    action: "open" | "close",
+    message: { readonly requestId?: string; readonly channelId: string; readonly blockId?: unknown },
+  ): AgentInstanceServerMessage {
+    return this.blockStreamResultMessage({
+      requestId: message.requestId,
+      channelId: message.channelId,
+      blockId: typeof message.blockId === "string" ? message.blockId : "",
+      action,
+      ok: false,
+      code: `invalid_block_stream_${action}`,
+      error: `Invalid block_stream_${action} frame`,
+    });
+  }
+
   private async handleBlockStreamOpen(
     session: Readonly<AgentInstanceRuntimeSession>,
     message: Message<"block_stream_open">,
   ): Promise<AgentInstanceServerMessage | undefined> {
     const parsed = parseAgentBlockStreamOpen(message);
-    if (!parsed) {
-      return {
-        type: "block_stream_result",
-        ...(message.requestId ? { requestId: message.requestId } : {}),
-        channelId: message.channelId,
-        blockId: typeof message.blockId === "string" ? message.blockId : "",
-        action: "open",
-        ok: false,
-        code: "invalid_block_stream_open",
-        error: "Invalid block_stream_open frame",
-      };
-    }
+    if (!parsed) return this.invalidBlockStreamFrame("open", message);
     if (!this.dependencies.blockStream) {
-      return {
-        type: "block_stream_result",
-        ...(parsed.requestId ? { requestId: parsed.requestId } : {}),
-        channelId: parsed.channelId,
-        blockId: parsed.blockId,
-        action: "open",
-        ok: false,
-        code: "block_stream_unavailable",
-        error: "Block stream DO port is unavailable",
-      };
+      return this.blockStreamUnavailable("open", parsed.requestId, parsed.channelId, parsed.blockId);
     }
     const sender = this.agentStreamSender(session);
     const authorLabel = this.agentStreamAuthorLabel(session);
@@ -1490,16 +1531,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
     }
     if (!parsed.requestId && res.ok) return undefined;
-    return {
-      type: "block_stream_result",
-      ...(parsed.requestId ? { requestId: parsed.requestId } : {}),
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
       channelId: parsed.channelId,
       blockId: parsed.blockId,
       action: "open",
       ok: res.ok,
-      ...(res.code ? { code: res.code } : {}),
-      ...(res.error ? { error: res.error } : {}),
-    };
+      code: res.code,
+      error: res.error,
+    });
   }
 
   private async handleBlockStreamDelta(
@@ -1526,29 +1566,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     message: Message<"block_stream_close">,
   ): Promise<AgentInstanceServerMessage> {
     const parsed = parseAgentBlockStreamClose(message);
-    if (!parsed) {
-      return {
-        type: "block_stream_result",
-        ...(message.requestId ? { requestId: message.requestId } : {}),
-        channelId: message.channelId,
-        blockId: typeof message.blockId === "string" ? message.blockId : "",
-        action: "close",
-        ok: false,
-        code: "invalid_block_stream_close",
-        error: "Invalid block_stream_close frame",
-      };
-    }
+    if (!parsed) return this.invalidBlockStreamFrame("close", message);
     if (!this.dependencies.blockStream) {
-      return {
-        type: "block_stream_result",
-        requestId: parsed.requestId,
-        channelId: parsed.channelId,
-        blockId: parsed.blockId,
-        action: "close",
-        ok: false,
-        code: "block_stream_unavailable",
-        error: "Block stream DO port is unavailable",
-      };
+      return this.blockStreamUnavailable("close", parsed.requestId, parsed.channelId, parsed.blockId);
     }
     const rejectAndAbort = async (code: string, error: string): Promise<AgentInstanceServerMessage> => {
       this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
@@ -1558,8 +1578,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         ownerId: session.run.instanceId,
       }).catch(() => undefined);
       if (aborted?.stateFrame) this.publishBlockState?.(aborted.stateFrame);
-      return {
-        type: "block_stream_result",
+      return this.blockStreamResultMessage({
         requestId: parsed.requestId,
         channelId: parsed.channelId,
         blockId: parsed.blockId,
@@ -1567,7 +1586,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         ok: false,
         code,
         error,
-      };
+      });
     };
     if (typeof parsed.finalBody === "string" && containsRawSayMarker(parsed.finalBody)) {
       return rejectAndAbort(
@@ -1585,9 +1604,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     const presentation = agentMessagePresentation(session.presentation) ?? {};
     const senderSnapshot = { ...sender, ...presentation };
     const appMetadata = parsed.metadata ? callerMessageMetadata(parsed.metadata) : {};
-    const residual: Record<string, unknown> = {
-      ...(Object.keys(appMetadata).length > 0 ? { appMetadata } : {}),
-    };
+    const residual: Record<string, unknown> = Object.keys(appMetadata).length > 0
+      ? { appMetadata }
+      : {};
     const principal = {
       kind: "agent" as const,
       id: session.principal.agentId,
@@ -1633,20 +1652,19 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     });
     this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
     if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
-    return {
-      type: "block_stream_result",
+    return this.blockStreamResultMessage({
       requestId: parsed.requestId,
       channelId: parsed.channelId,
       blockId: parsed.blockId,
       action: "close",
       ok: res.ok,
-      ...(typeof res.entityVersion === "number" ? { entityVersion: res.entityVersion } : {}),
-      ...(typeof res.sequence === "number" ? { sequence: res.sequence } : {}),
-      ...(typeof res.body === "string" ? { body: res.body } : {}),
-      ...(typeof res.notice === "string" ? { notice: res.notice } : {}),
-      ...(res.code ? { code: res.code } : {}),
-      ...(res.error ? { error: res.error } : {}),
-    };
+      entityVersion: res.entityVersion,
+      sequence: res.sequence,
+      body: res.body,
+      notice: res.notice,
+      code: res.code,
+      error: res.error,
+    });
   }
 
   private async handleBlockStreamAbort(
@@ -1663,16 +1681,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     });
     if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
     if (!parsed.requestId) return undefined;
-    return {
-      type: "block_stream_result",
+    return this.blockStreamResultMessage({
       requestId: parsed.requestId,
       channelId: parsed.channelId,
       blockId: parsed.blockId,
       action: "abort",
       ok: res.ok,
-      ...(res.code ? { code: res.code } : {}),
-      ...(res.error ? { error: res.error } : {}),
-    };
+      code: res.code,
+      error: res.error,
+    });
   }
 
   private async acknowledgeMessage(

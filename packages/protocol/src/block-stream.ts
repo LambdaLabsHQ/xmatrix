@@ -221,130 +221,132 @@ export function parseHumanChannelBlockStateMessage(
   };
 }
 
-export function parseAgentBlockStreamOpen(
+function parseStreamScope(
   value: unknown,
-): AgentInstanceBlockStreamOpenMessage | undefined {
-  if (!isPlainRecord(value) || value.type !== "block_stream_open") return undefined;
+  expectedType: string,
+): { readonly raw: Record<string, unknown>; readonly channelId: string; readonly blockId: string } | undefined {
+  if (!isPlainRecord(value) || value.type !== expectedType) return undefined;
   if (
     !boundedId(value.channelId, BLOCK_STREAM_CHANNEL_ID_MAX_CHARS) ||
     !boundedId(value.blockId, BLOCK_STREAM_ID_MAX_CHARS)
   ) {
     return undefined;
   }
-  if (value.mode !== "create" && value.mode !== "replace" && value.mode !== "append") {
+  return { raw: value, channelId: value.channelId.trim(), blockId: value.blockId.trim() };
+}
+
+export function parseAgentBlockStreamOpen(
+  value: unknown,
+): AgentInstanceBlockStreamOpenMessage | undefined {
+  const scope = parseStreamScope(value, "block_stream_open");
+  if (!scope) return undefined;
+  const raw = scope.raw;
+  if (raw.mode !== "create" && raw.mode !== "replace" && raw.mode !== "append") {
     return undefined;
   }
-  const placement = parseBlockStreamPlacement(value.placement);
+  const placement = parseBlockStreamPlacement(raw.placement);
   if (placement === null) return undefined;
-  if (value.requestId !== undefined && !boundedId(value.requestId, 200)) return undefined;
+  if (raw.requestId !== undefined && !boundedId(raw.requestId, 200)) return undefined;
   if (
-    value.initialText !== undefined &&
-    (typeof value.initialText !== "string" || utf8ByteLength(value.initialText) > BLOCK_STREAM_BODY_MAX_BYTES)
+    raw.initialText !== undefined &&
+    (typeof raw.initialText !== "string" || utf8ByteLength(raw.initialText) > BLOCK_STREAM_BODY_MAX_BYTES)
   ) {
     return undefined;
   }
   if (
-    value.baseBody !== undefined &&
-    (typeof value.baseBody !== "string" || utf8ByteLength(value.baseBody) > BLOCK_STREAM_BODY_MAX_BYTES)
+    raw.baseBody !== undefined &&
+    (typeof raw.baseBody !== "string" || utf8ByteLength(raw.baseBody) > BLOCK_STREAM_BODY_MAX_BYTES)
   ) {
     return undefined;
   }
   return {
     type: "block_stream_open",
-    ...(typeof value.requestId === "string" ? { requestId: value.requestId.trim() } : {}),
-    channelId: value.channelId.trim(),
-    blockId: value.blockId.trim(),
-    mode: value.mode,
+    ...(typeof raw.requestId === "string" ? { requestId: raw.requestId.trim() } : {}),
+    channelId: scope.channelId,
+    blockId: scope.blockId,
+    mode: raw.mode,
     ...(placement ? { placement } : {}),
-    ...(typeof value.initialText === "string" ? { initialText: value.initialText } : {}),
-    ...(typeof value.baseBody === "string" ? { baseBody: value.baseBody } : {}),
+    ...(typeof raw.initialText === "string" ? { initialText: raw.initialText } : {}),
+    ...(typeof raw.baseBody === "string" ? { baseBody: raw.baseBody } : {}),
   };
 }
 
 export function parseAgentBlockStreamDelta(
   value: unknown,
 ): AgentInstanceBlockStreamDeltaMessage | undefined {
-  if (!isPlainRecord(value) || value.type !== "block_stream_delta") return undefined;
+  const scope = parseStreamScope(value, "block_stream_delta");
+  if (!scope) return undefined;
+  const raw = scope.raw;
   if (
-    !boundedId(value.channelId, BLOCK_STREAM_CHANNEL_ID_MAX_CHARS) ||
-    !boundedId(value.blockId, BLOCK_STREAM_ID_MAX_CHARS) ||
-    !nonNegativeSafeInt(value.seq) ||
-    value.seq < 1 ||
-    typeof value.append !== "string" ||
-    value.append.length === 0 ||
-    value.append.length > BLOCK_STREAM_DELTA_MAX_CHARS
+    !nonNegativeSafeInt(raw.seq) ||
+    raw.seq < 1 ||
+    typeof raw.append !== "string" ||
+    raw.append.length === 0 ||
+    raw.append.length > BLOCK_STREAM_DELTA_MAX_CHARS
   ) {
     return undefined;
   }
   return {
     type: "block_stream_delta",
-    channelId: value.channelId.trim(),
-    blockId: value.blockId.trim(),
-    seq: value.seq,
-    append: value.append,
+    channelId: scope.channelId,
+    blockId: scope.blockId,
+    seq: raw.seq,
+    append: raw.append,
   };
 }
 
 export function parseAgentBlockStreamClose(
   value: unknown,
 ): AgentInstanceBlockStreamCloseMessage | undefined {
-  if (!isPlainRecord(value) || value.type !== "block_stream_close") return undefined;
+  const scope = parseStreamScope(value, "block_stream_close");
+  if (!scope) return undefined;
+  const raw = scope.raw;
+  if (!boundedId(raw.requestId, 200)) return undefined;
   if (
-    !boundedId(value.requestId, 200) ||
-    !boundedId(value.channelId, BLOCK_STREAM_CHANNEL_ID_MAX_CHARS) ||
-    !boundedId(value.blockId, BLOCK_STREAM_ID_MAX_CHARS)
+    raw.finalBody !== undefined &&
+    (typeof raw.finalBody !== "string" || utf8ByteLength(raw.finalBody) > BLOCK_STREAM_BODY_MAX_BYTES)
   ) {
     return undefined;
   }
-  if (
-    value.finalBody !== undefined &&
-    (typeof value.finalBody !== "string" || utf8ByteLength(value.finalBody) > BLOCK_STREAM_BODY_MAX_BYTES)
-  ) {
-    return undefined;
-  }
-  if (value.finalReplyExecutionId !== undefined && !boundedId(value.finalReplyExecutionId, 200)) return undefined;
-  if (value.launch !== undefined && typeof value.launch !== "boolean") return undefined;
-  if (value.wait !== undefined && typeof value.wait !== "boolean") return undefined;
-  if (value.notifyAgents !== undefined && typeof value.notifyAgents !== "boolean") return undefined;
-  if (value.readThroughSequence !== undefined && !nonNegativeSafeInt(value.readThroughSequence)) return undefined;
-  if (value.metadata !== undefined && !isPlainRecord(value.metadata)) return undefined;
+  if (raw.finalReplyExecutionId !== undefined && !boundedId(raw.finalReplyExecutionId, 200)) return undefined;
+  if (raw.launch !== undefined && typeof raw.launch !== "boolean") return undefined;
+  if (raw.wait !== undefined && typeof raw.wait !== "boolean") return undefined;
+  if (raw.notifyAgents !== undefined && typeof raw.notifyAgents !== "boolean") return undefined;
+  if (raw.readThroughSequence !== undefined && !nonNegativeSafeInt(raw.readThroughSequence)) return undefined;
+  if (raw.metadata !== undefined && !isPlainRecord(raw.metadata)) return undefined;
   return {
     type: "block_stream_close",
-    requestId: value.requestId.trim(),
-    channelId: value.channelId.trim(),
-    blockId: value.blockId.trim(),
-    ...(typeof value.finalBody === "string" ? { finalBody: value.finalBody } : {}),
-    ...(typeof value.finalReplyExecutionId === "string"
-      ? { finalReplyExecutionId: value.finalReplyExecutionId.trim() }
+    requestId: raw.requestId.trim(),
+    channelId: scope.channelId,
+    blockId: scope.blockId,
+    ...(typeof raw.finalBody === "string" ? { finalBody: raw.finalBody } : {}),
+    ...(typeof raw.finalReplyExecutionId === "string"
+      ? { finalReplyExecutionId: raw.finalReplyExecutionId.trim() }
       : {}),
-    ...(value.launch !== undefined ? { launch: value.launch } : {}),
-    ...(value.wait !== undefined ? { wait: value.wait } : {}),
-    ...(value.notifyAgents !== undefined ? { notifyAgents: value.notifyAgents } : {}),
-    ...(value.readThroughSequence !== undefined ? { readThroughSequence: value.readThroughSequence } : {}),
-    ...(value.attachments !== undefined ? { attachments: value.attachments } : {}),
-    ...(isPlainRecord(value.metadata) ? { metadata: value.metadata } : {}),
+    ...(raw.launch !== undefined ? { launch: raw.launch } : {}),
+    ...(raw.wait !== undefined ? { wait: raw.wait } : {}),
+    ...(raw.notifyAgents !== undefined ? { notifyAgents: raw.notifyAgents } : {}),
+    ...(raw.readThroughSequence !== undefined ? { readThroughSequence: raw.readThroughSequence } : {}),
+    ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
+    ...(isPlainRecord(raw.metadata) ? { metadata: raw.metadata } : {}),
   };
 }
 
 export function parseAgentBlockStreamAbort(
   value: unknown,
 ): AgentInstanceBlockStreamAbortMessage | undefined {
-  if (!isPlainRecord(value) || value.type !== "block_stream_abort") return undefined;
-  if (
-    !boundedId(value.channelId, BLOCK_STREAM_CHANNEL_ID_MAX_CHARS) ||
-    !boundedId(value.blockId, BLOCK_STREAM_ID_MAX_CHARS)
-  ) {
-    return undefined;
-  }
-  if (value.requestId !== undefined && !boundedId(value.requestId, 200)) return undefined;
-  if (value.reason !== undefined && (typeof value.reason !== "string" || value.reason.length > BLOCK_STREAM_REASON_MAX_CHARS)) {
+  const scope = parseStreamScope(value, "block_stream_abort");
+  if (!scope) return undefined;
+  const raw = scope.raw;
+  if (raw.requestId !== undefined && !boundedId(raw.requestId, 200)) return undefined;
+  if (raw.reason !== undefined && (typeof raw.reason !== "string" || raw.reason.length > BLOCK_STREAM_REASON_MAX_CHARS)) {
     return undefined;
   }
   return {
     type: "block_stream_abort",
-    ...(typeof value.requestId === "string" ? { requestId: value.requestId.trim() } : {}),
-    channelId: value.channelId.trim(),
-    blockId: value.blockId.trim(),
-    ...(typeof value.reason === "string" && value.reason.trim() ? { reason: value.reason.trim() } : {}),
+    ...(typeof raw.requestId === "string" ? { requestId: raw.requestId.trim() } : {}),
+    channelId: scope.channelId,
+    blockId: scope.blockId,
+    ...(typeof raw.reason === "string" && raw.reason.trim() ? { reason: raw.reason.trim() } : {}),
   };
 }

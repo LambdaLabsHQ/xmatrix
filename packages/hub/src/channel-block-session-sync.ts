@@ -1,10 +1,13 @@
 import type {
   BlockStreamMode,
   BlockStreamPlacement,
-  HumanChannelBlockStateMessage,
   MessageSender,
 } from "@xmatrix/protocol";
-import type { ChannelBlockSessionPrincipal } from "./channel-block-session";
+import type {
+  ChannelBlockAgentStreamCloseResult,
+  ChannelBlockAgentStreamStepResult,
+  ChannelBlockSessionPrincipal,
+} from "./channel-block-session";
 import { channelBlockSessionId } from "./page-session-id";
 import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
@@ -27,6 +30,14 @@ export function channelBlockSessionStub(
   return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
 }
 
+function channelBlockJsonRequest(path: string, payload: Record<string, unknown>): Request {
+  return new Request(`https://page-session${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 async function postChannelBlockInternal(
   env: Env,
   channelId: string,
@@ -36,17 +47,9 @@ async function postChannelBlockInternal(
 ): Promise<void> {
   const stub = channelBlockSessionStub(env, channelId, blockId);
   if (!stub) return;
-  await stub
-    .fetch(
-      new Request(`https://page-session${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      }),
-    )
-    .catch(() => {
-      /* best-effort live CRDT notification; PostgreSQL remains authoritative */
-    });
+  await stub.fetch(channelBlockJsonRequest(path, payload)).catch(() => {
+    /* best-effort live CRDT notification; PostgreSQL remains authoritative */
+  });
 }
 
 /**
@@ -138,24 +141,8 @@ export function closeLiveChannelBlockSession(
   );
 }
 
-export interface LiveChannelBlockStreamStepResponse {
-  readonly ok: boolean;
-  readonly duplicate?: boolean;
-  readonly code?: string;
-  readonly error?: string;
-  readonly stateFrame?: HumanChannelBlockStateMessage;
-}
-
-export interface LiveChannelBlockStreamCloseResponse {
-  readonly ok: boolean;
-  readonly entityVersion?: number;
-  readonly sequence?: number;
-  readonly body?: string;
-  readonly notice?: string;
-  readonly code?: string;
-  readonly error?: string;
-  readonly stateFrame?: HumanChannelBlockStateMessage;
-}
+export type LiveChannelBlockStreamStepResponse = ChannelBlockAgentStreamStepResult;
+export type LiveChannelBlockStreamCloseResponse = ChannelBlockAgentStreamCloseResult;
 
 async function callChannelBlockStream<T extends { readonly ok: boolean }>(
   env: Env,
@@ -169,13 +156,7 @@ async function callChannelBlockStream<T extends { readonly ok: boolean }>(
     return { ok: false, code: "channel_block_session_unavailable", error: "Live block session DO is unavailable" } as unknown as T;
   }
   try {
-    const response = await stub.fetch(
-      new Request(`https://page-session${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      }),
-    );
+    const response = await stub.fetch(channelBlockJsonRequest(path, payload));
     const json = await response.json<T>().catch(() => null);
     if (!json || typeof json.ok !== "boolean") {
       return { ok: false, code: "invalid_do_response", error: `Unexpected DO response (${response.status})` } as unknown as T;

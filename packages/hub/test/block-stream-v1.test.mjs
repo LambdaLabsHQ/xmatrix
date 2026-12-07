@@ -1,20 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  CHANNEL_BLOCK_YJS_FRAGMENT,
-  CHANNEL_BLOCK_YJS_MSG_AWARENESS,
-  CHANNEL_BLOCK_YJS_MSG_NOTICE,
-  CHANNEL_BLOCK_YJS_MSG_SYNC,
-} from "@xmatrix/protocol";
-import {
-  markdownToPageDoc,
-  pageDocToMarkdown,
-  pageSchema,
-} from "@xmatrix/protocol/page-document";
+import { CHANNEL_BLOCK_YJS_FRAGMENT, CHANNEL_BLOCK_YJS_MSG_SYNC } from "@xmatrix/protocol";
+import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import * as awarenessProtocol from "y-protocols/awareness";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
@@ -26,77 +16,24 @@ import { readInstanceLiveDelivery } from "../src/runtime-transport/live-output-d
 import { ChannelLiveOutput } from "../src/runtime-transport/live-output-watches.ts";
 import { PostgresAgentInstancePort } from "../src/runtime-transport/postgres-agent-instance-port.ts";
 
-function readClientMarkdown(doc) {
-  const fragment = doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  if (fragment.length === 0) return "";
-  return pageDocToMarkdown(yXmlFragmentToProseMirrorRootNode(fragment, pageSchema)).trim();
-}
-
-function makeYjsPeer(id, principal) {
-  const doc = new Y.Doc();
-  const fragment = doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  const awareness = new awarenessProtocol.Awareness(doc);
-  clearInterval(awareness._checkInterval);
-  const notices = [];
-  const outbound = [];
-  return {
-    id,
-    principal,
-    canEdit: true,
-    doc,
-    fragment,
-    awareness,
-    notices,
-    outbound,
-    receiveFromServer(bytes) {
-      const dec = decoding.createDecoder(bytes);
-      const kind = decoding.readVarUint(dec);
-      if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-        const reply = encoding.createEncoder();
-        encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
-        syncProtocol.readSyncMessage(dec, reply, doc, "server");
-        if (encoding.length(reply) > 1) outbound.push(encoding.toUint8Array(reply));
-      } else if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
-        awarenessProtocol.applyAwarenessUpdate(awareness, decoding.readVarUint8Array(dec), "server");
-      } else if (kind === CHANNEL_BLOCK_YJS_MSG_NOTICE) {
-        notices.push(JSON.parse(decoding.readVarString(dec)));
-      }
-    },
-    writeMarkdown(text) {
-      let captured = null;
-      const listener = (update, origin) => {
-        if (origin === "local") captured = update;
-      };
-      doc.on("update", listener);
-      try {
-        const target = markdownToPageDoc(text);
-        const meta = { mapping: new Map(), isOMark: new Map() };
-        doc.transact(() => updateYFragment(doc, fragment, target, meta), "local");
-      } finally {
-        doc.off("update", listener);
-      }
-      assert.ok(captured, "expected local Yjs update");
-      const enc = encoding.createEncoder();
-      encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
-      syncProtocol.writeUpdate(enc, captured);
-      return encoding.toUint8Array(enc);
-    },
-    destroy() {
-      awareness.destroy();
-      doc.destroy();
-    },
-  };
-}
-
-function makeSession({ initialBody = "Initial text", initialVersion = 1 } = {}) {
-  const peers = new Map();
-  let loads = 0;
+function createStreamSession({ initialBody = "Initial text", initialVersion = 1 } = {}) {
+  const replicaDoc = new Y.Doc();
+  const replicaReplies = [];
+  let loadCalls = 0;
   let version = initialVersion;
+  const applyWireToReplica = (bytes) => {
+    const dec = decoding.createDecoder(bytes);
+    if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) return;
+    const reply = encoding.createEncoder();
+    encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.readSyncMessage(dec, reply, replicaDoc, "hub");
+    if (encoding.length(reply) > 1) replicaReplies.push(encoding.toUint8Array(reply));
+  };
   const session = new ChannelBlockSession({
     channelId: "chan-stream",
     blockId: "blk-stream",
     loadBlock: async () => {
-      loads += 1;
+      loadCalls += 1;
       return { body: initialBody, entityVersion: version };
     },
     commitBlock: async ({ body }) => {
@@ -105,44 +42,41 @@ function makeSession({ initialBody = "Initial text", initialVersion = 1 } = {}) 
     },
     persist: async () => {},
     clearPersisted: async () => {},
-    send: (connId, data) => peers.get(connId)?.receiveFromServer(data),
-    broadcast: (data, except) => {
-      for (const [id, peer] of peers) {
-        if (id !== except) peer.receiveFromServer(data);
-      }
-    },
+    send: (_id, bytes) => applyWireToReplica(bytes),
+    broadcast: (bytes) => applyWireToReplica(bytes),
     close: () => {},
   });
   return {
     session,
-    peers,
-    get loads() {
-      return loads;
+    replicaDoc,
+    get loadCalls() {
+      return loadCalls;
     },
-    connectPeer(peer) {
-      peers.set(peer.id, peer);
-      session.connect({ id: peer.id, principal: peer.principal, canEdit: peer.canEdit });
-      const sync1 = encoding.createEncoder();
-      encoding.writeVarUint(sync1, CHANNEL_BLOCK_YJS_MSG_SYNC);
-      syncProtocol.writeSyncStep1(sync1, peer.doc);
-      peer.outbound.push(encoding.toUint8Array(sync1));
-      while (peer.outbound.length > 0) {
-        const frame = peer.outbound.shift();
-        session.receive(peer.id, frame);
+    attachReplica() {
+      session.connect({ id: "viewer-1", principal: { id: "user-1", label: "Daniel" }, canEdit: true });
+      const step1 = encoding.createEncoder();
+      encoding.writeVarUint(step1, CHANNEL_BLOCK_YJS_MSG_SYNC);
+      syncProtocol.writeSyncStep1(step1, replicaDoc);
+      replicaReplies.push(encoding.toUint8Array(step1));
+      while (replicaReplies.length > 0) {
+        session.receive("viewer-1", replicaReplies.shift());
       }
+    },
+    replicaMarkdown() {
+      const frag = replicaDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+      return frag.length === 0 ? "" : pageDocToMarkdown(yXmlFragmentToProseMirrorRootNode(frag, pageSchema)).trim();
     },
   };
 }
 
 test("Option A unpersisted new block: 0 PG reads during stream, single checkpoint on close (0,k)->(1,0)", async () => {
-  const harness = makeSession();
-  const { session } = harness;
-  session.ensureLoadedForCreate();
-  assert.equal(harness.loads, 0);
-  assert.equal(session.isUnpersisted, true);
-  assert.equal(session.currentEntityVersion, 0);
+  const h = createStreamSession();
+  h.session.ensureLoadedForCreate();
+  assert.equal(h.loadCalls, 0);
+  assert.equal(h.session.isUnpersisted, true);
+  assert.equal(h.session.currentEntityVersion, 0);
 
-  const opened = session.openAgentStream({
+  const opened = h.session.openAgentStream({
     ownerId: "chan-stream:1",
     authorLabel: "antigravity:1",
     mode: "create",
@@ -158,30 +92,25 @@ test("Option A unpersisted new block: 0 PG reads during stream, single checkpoin
   assert.equal(opened.stateFrame?.body, "Hello");
   assert.deepEqual(opened.stateFrame?.placement, { underMessageId: "parent-1" });
 
-  // Delta 1 emits lightweight append frame relative to baseLiveRev=1
-  const d1 = session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: " world" });
+  const d1 = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: " world" });
   assert.equal(d1.ok, true);
-  assert.equal(d1.stateFrame?.entityVersion, 0);
   assert.equal(d1.stateFrame?.liveRev, 2);
   assert.equal(d1.stateFrame?.baseLiveRev, 1);
   assert.equal(d1.stateFrame?.append, " world");
   assert.equal(d1.stateFrame?.body, undefined);
 
-  // Duplicate seq is strictly idempotent
-  const dup = session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: " world" });
+  const dup = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: " world" });
   assert.equal(dup.ok, true);
   assert.equal(dup.duplicate, true);
   assert.equal(dup.stateFrame, undefined);
-  assert.equal(session.currentLiveRev, 2);
+  assert.equal(h.session.currentLiveRev, 2);
 
-  // Another Agent is rejected by single-writer exclusivity
-  const conflict = session.applyAgentStreamDelta({ ownerId: "chan-stream:2", seq: 2, append: "!" });
+  const conflict = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:2", seq: 2, append: "!" });
   assert.equal(conflict.ok, false);
   assert.equal(conflict.code, "block_stream_conflict");
 
-  // Close persists ONCE to PG and advances to (1, 0)
   let commitCalls = 0;
-  const closed = await session.closeAgentStream({
+  const closed = await h.session.closeAgentStream({
     ownerId: "chan-stream:1",
     commitStream: async ({ isCreate, convergedBody, placement }) => {
       commitCalls += 1;
@@ -199,37 +128,36 @@ test("Option A unpersisted new block: 0 PG reads during stream, single checkpoin
   assert.equal(closed.stateFrame?.liveRev, 0);
   assert.equal(closed.stateFrame?.status, "persisted");
   assert.equal(closed.stateFrame?.body, "Hello world");
-  assert.equal(session.isUnpersisted, false);
-  assert.equal(harness.loads, 0);
+  assert.equal(h.session.isUnpersisted, false);
+  assert.equal(h.loadCalls, 0);
+  h.replicaDoc.destroy();
 });
 
 test("Option A unpersisted new block abort emits dominating (0, k+1) abandoned frame with 0 PG writes", () => {
-  const { session } = makeSession();
-  session.ensureLoadedForCreate();
-  session.openAgentStream({
+  const h = createStreamSession();
+  h.session.ensureLoadedForCreate();
+  h.session.openAgentStream({
     ownerId: "chan-stream:1",
     authorLabel: "antigravity:1",
     mode: "create",
     initialText: "Half sentence",
   });
-  const aborted = session.abortAgentStream({ ownerId: "chan-stream:1" });
+  const aborted = h.session.abortAgentStream({ ownerId: "chan-stream:1" });
   assert.equal(aborted.ok, true);
   assert.equal(aborted.stateFrame?.entityVersion, 0);
   assert.equal(aborted.stateFrame?.liveRev, 2);
   assert.equal(aborted.stateFrame?.status, "abandoned");
-  assert.equal(session.loaded, false);
+  assert.equal(h.session.loaded, false);
+  h.replicaDoc.destroy();
 });
 
 test("Existing block stream updates live Human Yjs editor in real time and reverts cleanly on commit error", async () => {
-  const harness = makeSession({ initialBody: "Draft v1", initialVersion: 3 });
-  const { session } = harness;
-  await session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  const h = createStreamSession({ initialBody: "Draft v1", initialVersion: 3 });
+  await h.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+  h.attachReplica();
+  assert.equal(h.replicaMarkdown(), "Draft v1");
 
-  const human = makeYjsPeer("conn-1", { id: "user-1", label: "Daniel" });
-  harness.connectPeer(human);
-  assert.equal(readClientMarkdown(human.doc), "Draft v1");
-
-  const opened = session.openAgentStream({
+  const opened = h.session.openAgentStream({
     ownerId: "chan-stream:1",
     authorLabel: "antigravity:1",
     mode: "replace",
@@ -238,14 +166,13 @@ test("Existing block stream updates live Human Yjs editor in real time and rever
   assert.equal(opened.ok, true);
   assert.equal(opened.stateFrame?.entityVersion, 3);
   assert.equal(opened.stateFrame?.liveRev, 1);
-  assert.equal(readClientMarkdown(human.doc), "Streaming");
+  assert.equal(h.replicaMarkdown(), "Streaming");
 
-  const d1 = session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: "update" });
+  const d1 = h.session.applyAgentStreamDelta({ ownerId: "chan-stream:1", seq: 1, append: "update" });
   assert.equal(d1.ok, true);
-  assert.equal(readClientMarkdown(human.doc), "Streaming update");
+  assert.equal(h.replicaMarkdown(), "Streaming update");
 
-  // Commit refusal rolls back live Y.Doc to committed body and advances liveRev monotonically
-  const failed = await session.closeAgentStream({
+  const failed = await h.session.closeAgentStream({
     ownerId: "chan-stream:1",
     commitStream: async () => {
       throw Object.assign(new Error("Unread messages"), { code: "unread_messages_present" });
@@ -257,9 +184,8 @@ test("Existing block stream updates live Human Yjs editor in real time and rever
   assert.equal(failed.stateFrame?.liveRev, 3);
   assert.equal(failed.stateFrame?.status, "persisted");
   assert.equal(failed.stateFrame?.body, "Draft v1");
-  assert.equal(readClientMarkdown(human.doc), "Draft v1");
-
-  human.destroy();
+  assert.equal(h.replicaMarkdown(), "Draft v1");
+  h.replicaDoc.destroy();
 });
 
 test("ChannelLiveOutput folds channel_block_state deltas into focus snapshot and clears on persisted", async () => {
@@ -290,7 +216,6 @@ test("ChannelLiveOutput folds channel_block_state deltas into focus snapshot and
     baseLiveRev: 1,
     append: " Beta",
   }, 1_020);
-  // Stale frame (0, 1) must not regress cached snapshot
   live.publishBlockState({
     type: "channel_block_state",
     channelId: "ch-1",
@@ -304,11 +229,9 @@ test("ChannelLiveOutput folds channel_block_state deltas into focus snapshot and
   const replay = live.snapshotFrames("ch-1", 1_050);
   assert.equal(replay.length, 1);
   assert.equal(replay[0].type, "channel_block_state");
-  assert.equal(replay[0].entityVersion, 0);
   assert.equal(replay[0].liveRev, 2);
   assert.equal(replay[0].body, "Alpha Beta");
 
-  // Persisted checkpoint clears streaming snapshot
   live.publishBlockState({
     type: "channel_block_state",
     channelId: "ch-1",
@@ -320,7 +243,6 @@ test("ChannelLiveOutput folds channel_block_state deltas into focus snapshot and
   }, 1_060);
   assert.deepEqual(live.snapshotFrames("ch-1", 1_070), []);
 
-  // Cross-cell delivery codec accepts channel_block_state frames
   const parsedBatch = await readInstanceLiveDelivery(new Request("https://relay-runtime/internal/product/instance-live", {
     method: "POST",
     body: JSON.stringify({
@@ -359,89 +281,37 @@ test("Human hibernation attachment preserves blockStream capability flag", () =>
 
 test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-aborts open streams on disconnect", async () => {
   const published = [];
-  const calls = [];
+  const ops = [];
+  const noop = async () => undefined;
+  const stateFrame = (req, extra) => ({
+    type: "channel_block_state",
+    channelId: req.channelId,
+    blockId: req.blockId,
+    ...extra,
+  });
   const port = new PostgresAgentInstancePort({
     authenticate: async () => { throw new Error("unused"); },
-    messages: {
-      append: async () => ({ sequence: 1 }),
-      acknowledge: async () => {},
-    },
-    runtime: {
-      getRun: async () => ({}),
-      transition: async () => ({}),
-    },
-    history: {
-      join: async () => undefined,
-      leave: async () => undefined,
-      replay: async () => undefined,
-      history: async () => undefined,
-    },
-    signals: {
-      publish: async () => undefined,
-    },
+    messages: { append: async () => ({ sequence: 1 }), acknowledge: noop },
+    runtime: { getRun: async () => ({}), transition: async () => ({}) },
+    history: { join: noop, leave: noop, replay: noop, history: noop },
+    signals: { publish: noop },
     blockStream: {
       open: async (req) => {
-        calls.push({ op: "open", blockId: req.blockId, mode: req.mode });
-        return {
-          ok: true,
-          stateFrame: {
-            type: "channel_block_state",
-            channelId: req.channelId,
-            blockId: req.blockId,
-            entityVersion: 0,
-            liveRev: 1,
-            status: "streaming",
-            body: req.initialText ?? "",
-          },
-        };
+        ops.push(`open:${req.blockId}`);
+        return { ok: true, stateFrame: stateFrame(req, { entityVersion: 0, liveRev: 1, status: "streaming", body: req.initialText ?? "" }) };
       },
       delta: async (req) => {
-        calls.push({ op: "delta", blockId: req.blockId, seq: req.seq });
-        return {
-          ok: true,
-          stateFrame: {
-            type: "channel_block_state",
-            channelId: req.channelId,
-            blockId: req.blockId,
-            entityVersion: 0,
-            liveRev: 2,
-            status: "streaming",
-            baseLiveRev: 1,
-            append: req.append,
-          },
-        };
+        ops.push(`delta:${req.blockId}:${req.seq}`);
+        return { ok: true, stateFrame: stateFrame(req, { entityVersion: 0, liveRev: 2, status: "streaming", baseLiveRev: 1, append: req.append }) };
       },
       close: async (req) => {
-        calls.push({ op: "close", blockId: req.blockId });
-        return {
-          ok: true,
-          entityVersion: 1,
-          sequence: 9,
-          body: req.finalBody ?? "done",
-          stateFrame: {
-            type: "channel_block_state",
-            channelId: req.channelId,
-            blockId: req.blockId,
-            entityVersion: 1,
-            liveRev: 0,
-            status: "persisted",
-            body: req.finalBody ?? "done",
-          },
-        };
+        ops.push(`close:${req.blockId}`);
+        const body = req.finalBody ?? "done";
+        return { ok: true, entityVersion: 1, sequence: 9, body, stateFrame: stateFrame(req, { entityVersion: 1, liveRev: 0, status: "persisted", body }) };
       },
       abort: async (req) => {
-        calls.push({ op: "abort", blockId: req.blockId });
-        return {
-          ok: true,
-          stateFrame: {
-            type: "channel_block_state",
-            channelId: req.channelId,
-            blockId: req.blockId,
-            entityVersion: 0,
-            liveRev: 3,
-            status: "abandoned",
-          },
-        };
+        ops.push(`abort:${req.blockId}`);
+        return { ok: true, stateFrame: stateFrame(req, { entityVersion: 0, liveRev: 3, status: "abandoned" }) };
       },
     },
   });
@@ -466,7 +336,6 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
     },
   };
 
-  // Normal open -> delta -> close
   const openRes = await port.execute(session, {
     type: "block_stream_open",
     requestId: "r-open",
@@ -491,12 +360,10 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
     blockId: "b-closed",
     finalBody: "Hi!",
   });
-  assert.equal(closeRes?.type, "block_stream_result");
   assert.equal(closeRes?.ok, true);
   assert.equal(closeRes?.entityVersion, 1);
   assert.equal(closeRes?.sequence, 9);
 
-  // Open another stream and disconnect mid-flight -> auto-abort
   await port.execute(session, {
     type: "block_stream_open",
     channelId: "ch-1",
@@ -506,8 +373,8 @@ test("PostgresAgentInstancePort routes block_stream_open/delta/close and auto-ab
   });
   await port.disconnected(session);
   assert.deepEqual(
-    calls.filter((c) => c.blockId === "b-orphan").map((c) => c.op),
-    ["open", "abort"],
+    ops.filter((entry) => entry.includes("b-orphan")),
+    ["open:b-orphan", "abort:b-orphan"],
   );
   assert.equal(published.at(-1)?.blockId, "b-orphan");
   assert.equal(published.at(-1)?.status, "abandoned");

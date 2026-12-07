@@ -289,6 +289,28 @@ export class ChannelBlockDoHost {
     }
   }
 
+  private requireLoadedStreamSession(channelId: string, blockId: string): ChannelBlockSession | Response {
+    if (!this.session?.loaded) {
+      return Response.json(
+        { ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" },
+        { status: 200 },
+      );
+    }
+    this.bind(channelId, blockId);
+    return this.session;
+  }
+
+  private async settleIdleAlarmAfterMutation(session: ChannelBlockSession, hibernateIfIdle: boolean): Promise<void> {
+    if (session.hasPendingEdits) {
+      await this.scheduleIdleCommit({ reset: true });
+      return;
+    }
+    await this.clearIdleCommit();
+    if (hibernateIfIdle && this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
+      session.hibernate();
+    }
+  }
+
   async onRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -357,14 +379,7 @@ export class ChannelBlockDoHost {
         authorLabel: body.authorLabel || "external",
         ...(typeof body.authorId === "string" && body.authorId ? { authorId: body.authorId } : {}),
       });
-      if (session.hasPendingEdits) {
-        await this.scheduleIdleCommit({ reset: true });
-      } else {
-        await this.clearIdleCommit();
-        if (activeSockets.length === 0) {
-          session.hibernate();
-        }
-      }
+      await this.settleIdleAlarmAfterMutation(session, true);
       return Response.json(outcome);
     }
 
@@ -517,11 +532,9 @@ export class ChannelBlockDoHost {
       ) {
         return Response.json({ ok: false, code: "invalid_payload", error: "Invalid block stream delta payload" }, { status: 400 });
       }
-      if (!this.session?.loaded) {
-        return Response.json({ ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" }, { status: 200 });
-      }
-      this.bind(payload.channelId, payload.blockId);
-      const outcome = this.session.applyAgentStreamDelta({
+      const loaded = this.requireLoadedStreamSession(payload.channelId, payload.blockId);
+      if (loaded instanceof Response) return loaded;
+      const outcome = loaded.applyAgentStreamDelta({
         ownerId: payload.ownerId,
         seq: payload.seq,
         append: payload.append,
@@ -545,15 +558,13 @@ export class ChannelBlockDoHost {
       if (!payload?.channelId || !payload?.blockId || !payload?.ownerId) {
         return Response.json({ ok: false, code: "invalid_payload", error: "Invalid block stream close payload" }, { status: 400 });
       }
-      if (!this.session?.loaded) {
-        return Response.json({ ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" }, { status: 200 });
-      }
-      this.bind(payload.channelId, payload.blockId);
+      const loaded = this.requireLoadedStreamSession(payload.channelId, payload.blockId);
+      if (loaded instanceof Response) return loaded;
       const scheduleBg = (task: Promise<unknown>) => {
         if (typeof this.ctx.waitUntil === "function") this.ctx.waitUntil(task);
         else void task;
       };
-      const result = await this.session.closeAgentStream({
+      const result = await loaded.closeAgentStream({
         ownerId: payload.ownerId,
         ...(typeof payload.finalBody === "string" ? { finalBody: payload.finalBody } : {}),
         commitStream: async ({ isCreate, convergedBody, placement }) => {
@@ -669,15 +680,7 @@ export class ChannelBlockDoHost {
           };
         },
       });
-      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
-      if (this.session.hasPendingEdits) {
-        await this.scheduleIdleCommit({ reset: true });
-      } else {
-        await this.clearIdleCommit();
-        if (activeSockets.length === 0) {
-          this.session.hibernate();
-        }
-      }
+      await this.settleIdleAlarmAfterMutation(loaded, true);
       return Response.json(result);
     }
 

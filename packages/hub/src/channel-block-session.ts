@@ -143,16 +143,8 @@ export interface ChannelBlockAgentStreamCommitReceipt {
   readonly notice?: string;
 }
 
-export interface ChannelBlockAgentStreamCloseResult {
-  readonly ok: boolean;
-  readonly entityVersion?: number;
-  readonly sequence?: number;
-  readonly body?: string;
-  readonly notice?: string;
-  readonly code?: string;
-  readonly error?: string;
-  readonly stateFrame?: HumanChannelBlockStateMessage;
-}
+export type ChannelBlockAgentStreamCloseResult = ChannelBlockAgentStreamStepResult &
+  ChannelBlockAgentStreamCommitReceipt;
 
 interface ActiveAgentBlockStream {
   readonly ownerId: string;
@@ -393,37 +385,111 @@ export class ChannelBlockSession {
     return normalizeBlockBody(streamedText);
   }
 
+  private buildStreamingStateFrame(
+    stream: Pick<ActiveAgentBlockStream, "from" | "placement" | "since">,
+    payload: { readonly body: string } | { readonly baseLiveRev: number; readonly append: string },
+  ): HumanChannelBlockStateMessage {
+    const createMeta = this.entityVersion === 0
+      ? {
+          ...(stream.from ? { from: stream.from } : {}),
+          ...(stream.placement ? { placement: stream.placement } : {}),
+          since: stream.since,
+        }
+      : {};
+    return {
+      type: "channel_block_state",
+      channelId: this.ports.channelId,
+      blockId: this.ports.blockId,
+      entityVersion: this.entityVersion,
+      liveRev: this.liveRev,
+      status: "streaming",
+      ...payload,
+      ...createMeta,
+    };
+  }
+
+  private guardAgentStreamOp(
+    ownerId: string,
+    op: "open" | "delta" | "close" | "abort",
+    incomingSeq?: number,
+  ): "apply" | "duplicate" | ChannelBlockAgentStreamStepResult {
+    if (!this.doc || !this.fragment) {
+      return { ok: false, code: "session_inactive", error: "Block session is not loaded" };
+    }
+    const plan = blockStreamDoOpPlan({
+      hasActiveStream: this.activeAgentStream !== null,
+      sameOwner: this.activeAgentStream?.ownerId === ownerId,
+      op,
+      incomingSeq,
+      lastSeq: this.activeAgentStream?.lastSeq ?? 0,
+    });
+    if (plan === "reject_conflict") {
+      return { ok: false, code: "block_stream_conflict", error: "Another writer is currently streaming to this block" };
+    }
+    if (plan === "reject_not_open") {
+      return { ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" };
+    }
+    if (plan === "ignore_duplicate_seq") return "duplicate";
+    return "apply";
+  }
+
+  private computeSafeLocalBody(incomingBody: string): string {
+    const rawLocalBody = readShardFragment(this.fragment!);
+    const reconciledLocal = reconcileUnresolvedAttachmentRefs(
+      this.committedBody,
+      rawLocalBody,
+      incomingBody,
+    );
+    if (hasNewUnresolvedAttachmentRef(this.committedBody, reconciledLocal)) {
+      return this.committedBody;
+    }
+    const landed = landedCommandProjection(this.committedBody, reconciledLocal);
+    if (landed === null) return this.committedBody;
+    return landed !== reconciledLocal ? normalizeBlockBody(landed) : reconciledLocal;
+  }
+
+  private writeAgentStreamToFragment(shouldMerge: boolean, mergeBase: string, targetBody: string): string {
+    const rawLocal = readShardFragment(this.fragment!);
+    const nextBody = shouldMerge
+      ? normalizeBlockBody(mergePageConverging(`${mergeBase}\n`, `${rawLocal}\n`, `${targetBody}\n`, "ours").text)
+      : targetBody;
+    if (nextBody !== rawLocal) {
+      writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
+    }
+    return nextBody;
+  }
+
+  private emitExternalSyncNotice(entityVersion: number, authorLabel: string): void {
+    this.ports.broadcast(
+      encodeChannelBlockNotice({
+        type: "external_sync",
+        blockId: this.ports.blockId,
+        entityVersion,
+        authorLabel: authorLabel || "external",
+        hadConflict: false,
+      }),
+    );
+  }
+
   /**
    * Opens a single-writer Agent stream directly onto this block's live `Y.Doc`.
    * Connected Human Yjs editors immediately receive native Yjs `SYNC` updates;
    * watching Humans receive the returned monotonic `channel_block_state` frame.
    */
   openAgentStream(input: ChannelBlockAgentStreamOpenInput): ChannelBlockAgentStreamStepResult {
-    if (!this.doc || !this.fragment) {
-      return { ok: false, code: "session_inactive", error: "Block session is not loaded" };
-    }
-    const plan = blockStreamDoOpPlan({
-      hasActiveStream: this.activeAgentStream !== null,
-      sameOwner: this.activeAgentStream?.ownerId === input.ownerId,
-      op: "open",
-    });
-    if (plan === "reject_conflict") {
-      return { ok: false, code: "block_stream_conflict", error: "Another writer is currently streaming to this block" };
-    }
+    const guard = this.guardAgentStreamOp(input.ownerId, "open");
+    if (guard !== "apply") return guard === "duplicate" ? { ok: true, duplicate: true } : guard;
     const baseBody = input.mode === "create"
       ? ""
       : normalizeBlockBody(typeof input.baseBody === "string" ? input.baseBody : this.committedBody);
     const initialText = input.initialText ?? "";
     const nextAgentBody = this.computeAgentStreamBody(input.mode, baseBody, initialText);
-    const rawLocal = readShardFragment(this.fragment);
-    const nextBody = this.dirty && !this.unpersisted && rawLocal !== this.committedBody && nextAgentBody.length > 0
-      ? normalizeBlockBody(
-          mergePageConverging(`${baseBody}\n`, `${rawLocal}\n`, `${nextAgentBody}\n`, "ours").text,
-        )
-      : nextAgentBody;
-    if (nextBody !== rawLocal) {
-      writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
-    }
+    const rawLocal = readShardFragment(this.fragment!);
+    const nextBody = this.writeAgentStreamToFragment(
+      this.dirty && !this.unpersisted && rawLocal !== this.committedBody && nextAgentBody.length > 0,
+      baseBody,
+      nextAgentBody,
+    );
     this.liveRev = blockStreamNextLiveRev(this.liveRev);
     const since = input.since ?? Date.now();
     this.activeAgentStream = {
@@ -437,19 +503,7 @@ export class ChannelBlockSession {
       ...(input.from ? { from: input.from } : {}),
       since,
     };
-    const stateFrame: HumanChannelBlockStateMessage = {
-      type: "channel_block_state",
-      channelId: this.ports.channelId,
-      blockId: this.ports.blockId,
-      entityVersion: this.entityVersion,
-      liveRev: this.liveRev,
-      status: "streaming",
-      body: nextBody,
-      ...(this.entityVersion === 0 && input.from ? { from: input.from } : {}),
-      ...(this.entityVersion === 0 && input.placement ? { placement: input.placement } : {}),
-      ...(this.entityVersion === 0 ? { since } : {}),
-    };
-    return { ok: true, stateFrame };
+    return { ok: true, stateFrame: this.buildStreamingStateFrame(this.activeAgentStream, { body: nextBody }) };
   }
 
   /**
@@ -462,70 +516,38 @@ export class ChannelBlockSession {
     readonly seq: number;
     readonly append: string;
   }): ChannelBlockAgentStreamStepResult {
-    if (!this.doc || !this.fragment) {
-      return { ok: false, code: "session_inactive", error: "Block session is not loaded" };
-    }
-    const plan = blockStreamDoOpPlan({
-      hasActiveStream: this.activeAgentStream !== null,
-      sameOwner: this.activeAgentStream?.ownerId === input.ownerId,
-      op: "delta",
-      incomingSeq: input.seq,
-      lastSeq: this.activeAgentStream?.lastSeq ?? 0,
-    });
-    if (plan === "reject_conflict") {
-      return { ok: false, code: "block_stream_conflict", error: "Another writer owns this block stream" };
-    }
-    if (plan === "reject_not_open") {
-      return { ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" };
-    }
-    if (plan === "ignore_duplicate_seq") {
-      return { ok: true, duplicate: true };
-    }
+    const guard = this.guardAgentStreamOp(input.ownerId, "delta", input.seq);
+    if (guard === "duplicate") return { ok: true, duplicate: true };
+    if (guard !== "apply") return guard;
     const stream = this.activeAgentStream!;
     const prevLiveRev = this.liveRev;
     const prevAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, stream.streamedText);
     stream.streamedText += input.append;
     stream.lastSeq = input.seq;
     const nextAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, stream.streamedText);
-    const rawLocal = readShardFragment(this.fragment);
+    const rawLocal = readShardFragment(this.fragment!);
     const humanDiverged = this.dirty && !this.unpersisted && rawLocal !== prevAgentBody;
-    const nextBody = humanDiverged
-      ? normalizeBlockBody(
-          mergePageConverging(`${prevAgentBody}\n`, `${rawLocal}\n`, `${nextAgentBody}\n`, "ours").text,
-        )
-      : nextAgentBody;
-    if (nextBody !== rawLocal) {
-      writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
-    }
+    const nextBody = this.writeAgentStreamToFragment(humanDiverged, prevAgentBody, nextAgentBody);
     this.liveRev = blockStreamNextLiveRev(this.liveRev);
     const isPureSuffix = !humanDiverged && nextBody.startsWith(prevAgentBody) && nextBody.length > prevAgentBody.length;
-    const stateFrame: HumanChannelBlockStateMessage = isPureSuffix
-      ? {
-          type: "channel_block_state",
-          channelId: this.ports.channelId,
-          blockId: this.ports.blockId,
-          entityVersion: this.entityVersion,
-          liveRev: this.liveRev,
-          status: "streaming",
-          baseLiveRev: prevLiveRev,
-          append: nextBody.slice(prevAgentBody.length),
-          ...(this.entityVersion === 0 && stream.from ? { from: stream.from } : {}),
-          ...(this.entityVersion === 0 && stream.placement ? { placement: stream.placement } : {}),
-          ...(this.entityVersion === 0 ? { since: stream.since } : {}),
-        }
-      : {
-          type: "channel_block_state",
-          channelId: this.ports.channelId,
-          blockId: this.ports.blockId,
-          entityVersion: this.entityVersion,
-          liveRev: this.liveRev,
-          status: "streaming",
-          body: nextBody,
-          ...(this.entityVersion === 0 && stream.from ? { from: stream.from } : {}),
-          ...(this.entityVersion === 0 && stream.placement ? { placement: stream.placement } : {}),
-          ...(this.entityVersion === 0 ? { since: stream.since } : {}),
-        };
-    return { ok: true, stateFrame };
+    const payload = isPureSuffix
+      ? { baseLiveRev: prevLiveRev, append: nextBody.slice(prevAgentBody.length) }
+      : { body: nextBody };
+    return { ok: true, stateFrame: this.buildStreamingStateFrame(stream, payload) };
+  }
+
+  private async runSerializedCommit<T>(work: () => Promise<T>): Promise<T> {
+    while (this.flushing) {
+      await this.flushing.catch(() => null);
+    }
+    const task = work();
+    const tracked = task.then(() => null, () => null);
+    this.flushing = tracked;
+    try {
+      return await task;
+    } finally {
+      if (this.flushing === tracked) this.flushing = null;
+    }
   }
 
   /**
@@ -543,24 +565,9 @@ export class ChannelBlockSession {
       readonly placement?: BlockStreamPlacement;
     }) => Promise<ChannelBlockAgentStreamCommitReceipt>;
   }): Promise<ChannelBlockAgentStreamCloseResult> {
-    while (this.flushing) {
-      await this.flushing.catch(() => null);
-    }
-    const task = (async (): Promise<ChannelBlockAgentStreamCloseResult> => {
-      if (!this.doc || !this.fragment) {
-        return { ok: false, code: "session_inactive", error: "Block session is not loaded" };
-      }
-      const plan = blockStreamDoOpPlan({
-        hasActiveStream: this.activeAgentStream !== null,
-        sameOwner: this.activeAgentStream?.ownerId === input.ownerId,
-        op: "close",
-      });
-      if (plan === "reject_conflict") {
-        return { ok: false, code: "block_stream_conflict", error: "Another writer owns this block stream" };
-      }
-      if (plan === "reject_not_open") {
-        return { ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" };
-      }
+    return this.runSerializedCommit(async (): Promise<ChannelBlockAgentStreamCloseResult> => {
+      const guard = this.guardAgentStreamOp(input.ownerId, "close");
+      if (guard !== "apply") return guard === "duplicate" ? { ok: true, duplicate: true } : guard;
       const stream = this.activeAgentStream!;
       const finalStreamedText = typeof input.finalBody === "string" ? input.finalBody : stream.streamedText;
       const targetAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, finalStreamedText);
@@ -568,23 +575,7 @@ export class ChannelBlockSession {
       let convergedBody = targetAgentBody;
       let safeLocalForCommit = this.committedBody;
       if (!isCreate) {
-        const rawLocalBody = readShardFragment(this.fragment);
-        const reconciledLocal = reconcileUnresolvedAttachmentRefs(
-          this.committedBody,
-          rawLocalBody,
-          targetAgentBody,
-        );
-        safeLocalForCommit = reconciledLocal;
-        if (hasNewUnresolvedAttachmentRef(this.committedBody, reconciledLocal)) {
-          safeLocalForCommit = this.committedBody;
-        } else {
-          const landed = landedCommandProjection(this.committedBody, reconciledLocal);
-          if (landed === null) {
-            safeLocalForCommit = this.committedBody;
-          } else if (landed !== reconciledLocal) {
-            safeLocalForCommit = normalizeBlockBody(landed);
-          }
-        }
+        safeLocalForCommit = this.computeSafeLocalBody(targetAgentBody);
         const prevAgentBody = this.computeAgentStreamBody(stream.mode, stream.baseBody, stream.streamedText);
         const humanHasOwnDelta = this.dirty && safeLocalForCommit !== prevAgentBody && safeLocalForCommit !== this.committedBody;
         convergedBody = humanHasOwnDelta
@@ -673,15 +664,7 @@ export class ChannelBlockSession {
         this.activeAgentStream = null;
         if (this.clients.size > 0) {
           await this.persistSnapshot();
-          this.ports.broadcast(
-            encodeChannelBlockNotice({
-              type: "external_sync",
-              blockId: this.ports.blockId,
-              entityVersion: nextVersion,
-              authorLabel: stream.authorLabel,
-              hadConflict: false,
-            }),
-          );
+          this.emitExternalSyncNotice(nextVersion, stream.authorLabel);
         }
         return {
           ok: true,
@@ -712,14 +695,7 @@ export class ChannelBlockSession {
           ...(rollbackFrame ? { stateFrame: rollbackFrame } : {}),
         };
       }
-    })();
-    const tracked = task.then(() => null, () => null);
-    this.flushing = tracked;
-    try {
-      return await task;
-    } finally {
-      if (this.flushing === tracked) this.flushing = null;
-    }
+    });
   }
 
   /**
@@ -728,20 +704,8 @@ export class ChannelBlockSession {
    * newer `(entityVersion, liveRev + 1)` frame so every viewer converges cleanly.
    */
   abortAgentStream(input: { readonly ownerId: string }): ChannelBlockAgentStreamStepResult {
-    if (!this.doc || !this.fragment) {
-      return { ok: false, code: "session_inactive", error: "Block session is not loaded" };
-    }
-    const plan = blockStreamDoOpPlan({
-      hasActiveStream: this.activeAgentStream !== null,
-      sameOwner: this.activeAgentStream?.ownerId === input.ownerId,
-      op: "abort",
-    });
-    if (plan === "reject_conflict") {
-      return { ok: false, code: "block_stream_conflict", error: "Another writer owns this block stream" };
-    }
-    if (plan === "reject_not_open") {
-      return { ok: false, code: "block_stream_not_open", error: "No active stream is open on this block" };
-    }
+    const guard = this.guardAgentStreamOp(input.ownerId, "abort");
+    if (guard !== "apply") return guard === "duplicate" ? { ok: true, duplicate: true } : guard;
     const stateFrame = this.rollbackActiveAgentStream();
     return { ok: true, ...(stateFrame ? { stateFrame } : {}) };
   }
@@ -1205,31 +1169,12 @@ export class ChannelBlockSession {
     readonly authorId?: string;
     readonly commitExternal: (convergedBody: string) => Promise<T>;
   }): Promise<T> {
-    while (this.flushing) {
-      await this.flushing.catch(() => null);
-    }
-    const task = (async (): Promise<T> => {
+    return this.runSerializedCommit(async (): Promise<T> => {
       if (!this.doc || !this.fragment) {
         return await input.commitExternal(input.incomingBody);
       }
       const normalizedIncoming = normalizeBlockBody(input.incomingBody);
-      const rawLocalBody = readShardFragment(this.fragment);
-      const reconciledLocal = reconcileUnresolvedAttachmentRefs(
-        this.committedBody,
-        rawLocalBody,
-        normalizedIncoming,
-      );
-      let safeLocalForCommit = reconciledLocal;
-      if (hasNewUnresolvedAttachmentRef(this.committedBody, reconciledLocal)) {
-        safeLocalForCommit = this.committedBody;
-      } else {
-        const landed = landedCommandProjection(this.committedBody, reconciledLocal);
-        if (landed === null) {
-          safeLocalForCommit = this.committedBody;
-        } else if (landed !== reconciledLocal) {
-          safeLocalForCommit = normalizeBlockBody(landed);
-        }
-      }
+      const safeLocalForCommit = this.computeSafeLocalBody(normalizedIncoming);
       const mergeBase = typeof input.baseBody === "string"
         ? normalizeBlockBody(input.baseBody)
         : this.committedBody;
@@ -1291,24 +1236,9 @@ export class ChannelBlockSession {
       this.unnotifiedCommit = false;
       this.dirty = reconciled !== persistedBody;
       await this.persistSnapshot();
-      this.ports.broadcast(
-        encodeChannelBlockNotice({
-          type: "external_sync",
-          blockId: this.ports.blockId,
-          entityVersion: nextVersion,
-          authorLabel: input.authorLabel || "external",
-          hadConflict: false,
-        }),
-      );
+      this.emitExternalSyncNotice(nextVersion, input.authorLabel);
       return receipt;
-    })();
-    const tracked = task.then(() => null, () => null);
-    this.flushing = tracked;
-    try {
-      return await task;
-    } finally {
-      if (this.flushing === tracked) this.flushing = null;
-    }
+    });
   }
 
   /** Closes all active editors and reclaims memory + persisted CRDT storage when recalled or deleted. */
