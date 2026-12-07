@@ -132,6 +132,8 @@ export interface CrdtAttachReconcileInput {
   readonly syncedMd: string;
   readonly hasUserDocChange: boolean;
   readonly hasLocalHttpCommit: boolean;
+  /** True when the live ProseMirror doc differs structurally from the synced Y.Doc (e.g. empty paragraph, hard_break, trailing spaces). */
+  readonly hasStructuralLocalDiff?: boolean;
 }
 
 export type CrdtAttachReconcileResult =
@@ -142,7 +144,8 @@ export type CrdtAttachReconcileResult =
 /**
  * Reconciles the local ProseMirror document with a newly synced `Y.Doc` on CRDT
  * attach so stale pre-edit or pre-PATCH snapshots never pop back over newly
- * typed or already-committed local text, while true concurrent remote edits are
+ * typed or already-committed local text (including pending blank lines,
+ * hard breaks, or trailing spaces), while true concurrent remote edits are
  * three-way merged cleanly.
  */
 export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAttachReconcileResult {
@@ -155,9 +158,19 @@ export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAt
     input.hasLocalHttpCommit
     || (
       input.hasUserDocChange
-      && (input.preSyncMd !== input.preSyncBaseline || input.preSyncMd !== input.initialOpenBody)
+      && (
+        input.preSyncMd !== input.preSyncBaseline
+        || input.preSyncMd !== input.initialOpenBody
+        || Boolean(input.hasStructuralLocalDiff)
+      )
     );
-  if (!hasLocalEdits || preSyncTrimmed === syncedTrimmed) {
+  if (!hasLocalEdits) {
+    return { action: "keep_synced" };
+  }
+  if (preSyncTrimmed === syncedTrimmed) {
+    if (input.preSyncMd !== input.syncedMd || input.hasStructuralLocalDiff) {
+      return { action: "restore_local", body: input.preSyncMd };
+    }
     return { action: "keep_synced" };
   }
   const isStaleSynced =

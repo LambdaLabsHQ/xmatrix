@@ -29,7 +29,7 @@ import {
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { markdownToPageDoc, pageSchema } from "@xmatrix/protocol/page-document";
+import { markdownToPageDoc, pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
 import { ImagePlus, Link2, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
@@ -2538,6 +2538,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       setIsEmptyDoc(syncedMd.trim().length === 0);
 
+      const hasStructuralLocalDiff = !preSyncDoc.eq(syncedDoc);
       const reconciled = reconcileCrdtAttachBody({
         initialOpenBody,
         preSyncBaseline,
@@ -2546,13 +2547,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         syncedMd,
         hasUserDocChange: preSyncHasUserChange,
         hasLocalHttpCommit: preSyncHasLocalHttpCommit,
+        hasStructuralLocalDiff,
       });
-      if (reconciled.action === "restore_local" || reconciled.action === "merge") {
-        if (reconciled.body !== syncedMd) {
-          const reconciledDoc = buildInitialDoc(reconciled.body);
-          const diffTr = minimalDocDiffTransaction(view.state, reconciledDoc);
-          if (diffTr) view.dispatch(diffTr);
-        }
+      if (reconciled.action === "restore_local") {
+        const diffTr = minimalDocDiffTransaction(view.state, preSyncDoc);
+        if (diffTr) view.dispatch(diffTr);
+        setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
+      } else if (reconciled.action === "merge") {
+        const reconciledDoc = preserveLiveEmptyParagraphs(preSyncDoc, buildInitialDoc(reconciled.body));
+        const diffTr = minimalDocDiffTransaction(view.state, reconciledDoc);
+        if (diffTr) view.dispatch(diffTr);
         setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
       } else {
         setDraftText(syncedMd);

@@ -167,3 +167,48 @@ test("changed document blocks parse only the sections whose text differs", async
   assert.deepEqual(await pageChangedDocBlocksAsync(before, after, canonical), ["status"]);
   assert.deepEqual(parsed, ["# Status\nold\n\n", "# Status\nnew\n\n"]);
 });
+
+test("preserveLiveEmptyParagraphs keeps pending trailing, leading, and interior empty lines", async () => {
+  const { Fragment } = await import("prosemirror-model");
+  const { pageSchema, preserveLiveEmptyParagraphs } = await import("../dist/page-document.js");
+  const p = (text) => (text ? pageSchema.nodes.paragraph.create(null, pageSchema.text(text)) : pageSchema.nodes.paragraph.create());
+  const doc = (...children) => pageSchema.topNodeType.create(null, Fragment.fromArray(children));
+
+  // Trailing single & double empty paragraphs survive an edit to an earlier paragraph.
+  const trailingBefore = doc(p("Line 1"), p(""), p(""));
+  const trailingTarget = doc(p("Line 1 edited"));
+  const trailingPreserved = preserveLiveEmptyParagraphs(trailingBefore, trailingTarget);
+  assert.equal(trailingPreserved.childCount, 3);
+  assert.equal(trailingPreserved.child(0).textContent, "Line 1 edited");
+  assert.equal(trailingPreserved.child(1).content.size, 0);
+  assert.equal(trailingPreserved.child(2).content.size, 0);
+  assert.equal(pageDocToMarkdown(trailingPreserved), pageDocToMarkdown(trailingTarget));
+
+  // Interior empty paragraph survives when either the preceding or following paragraph changes.
+  const midBefore = doc(p("First"), p(""), p("Second"));
+  const midAfterSecondEdit = preserveLiveEmptyParagraphs(midBefore, doc(p("First"), p("Second edited")));
+  assert.equal(midAfterSecondEdit.childCount, 3);
+  assert.equal(midAfterSecondEdit.child(1).content.size, 0);
+  assert.equal(midAfterSecondEdit.child(2).textContent, "Second edited");
+
+  const midAfterFirstEdit = preserveLiveEmptyParagraphs(midBefore, doc(p("First edited"), p("Second")));
+  assert.equal(midAfterFirstEdit.childCount, 3);
+  assert.equal(midAfterFirstEdit.child(0).textContent, "First edited");
+  assert.equal(midAfterFirstEdit.child(1).content.size, 0);
+
+  // Leading empty paragraph survives an edit below it.
+  const leadingPreserved = preserveLiveEmptyParagraphs(doc(p(""), p("Body")), doc(p("Body edited")));
+  assert.equal(leadingPreserved.childCount, 2);
+  assert.equal(leadingPreserved.child(0).content.size, 0);
+  assert.equal(leadingPreserved.child(1).textContent, "Body edited");
+
+  // An initially empty placeholder doc does not keep a spurious empty paragraph once populated.
+  const fromEmpty = preserveLiveEmptyParagraphs(doc(p("")), doc(p("Hello")));
+  assert.equal(fromEmpty.childCount, 1);
+  assert.equal(fromEmpty.child(0).textContent, "Hello");
+
+  // Clearing a document to empty does not multiply empty paragraphs.
+  const cleared = preserveLiveEmptyParagraphs(doc(p("Hello"), p("")), doc(p("")));
+  assert.equal(cleared.childCount, 1);
+  assert.equal(cleared.child(0).content.size, 0);
+});
