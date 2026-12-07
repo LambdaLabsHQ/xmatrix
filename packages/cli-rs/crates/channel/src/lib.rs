@@ -699,7 +699,6 @@ struct SendResponse {
 struct OutgoingMessage<'a> {
     channel_id: &'a str,
     client_message_id: &'a str,
-    stream_segment_id: Option<&'a str>,
     body: String,
     final_for: Option<&'a str>,
     reply_to: Option<&'a str>,
@@ -716,7 +715,6 @@ struct OutgoingMessage<'a> {
 pub const JOURNALED_MESSAGE_PAYLOAD_FIELDS: &[&str] = &[
     "body",
     "clientMessageId",
-    "streamSegmentId",
     "senderAgentId",
     "senderAgentName",
     "senderAgentInstanceId",
@@ -740,7 +738,6 @@ fn message_payload(
     let OutgoingMessage {
         channel_id: _,
         client_message_id,
-        stream_segment_id,
         body,
         final_for,
         reply_to,
@@ -786,15 +783,6 @@ fn message_payload(
         "clientMessageId".into(),
         serde_json::Value::String(client_message_id.to_string()),
     );
-    if let Some(segment_id) = stream_segment_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        payload.insert(
-            "streamSegmentId".into(),
-            serde_json::Value::String(segment_id.to_string()),
-        );
-    }
     for (key, value) in [
         ("senderAgentId", sender.agent_id),
         ("senderAgentName", sender.agent_name),
@@ -979,7 +967,6 @@ pub(crate) async fn cmd_send(
     let outgoing = OutgoingMessage {
         channel_id,
         client_message_id: &client_message_id,
-        stream_segment_id: None,
         body: message,
         final_for,
         reply_to,
@@ -1871,16 +1858,6 @@ pub(crate) fn edit_message_payload(
     }
     if options.notify_agents {
         payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
-    }
-    if let Some(segment_id) = options
-        .stream_segment_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        payload.insert(
-            "streamSegmentId".into(),
-            serde_json::Value::String(segment_id.to_string()),
-        );
     }
     payload
 }
@@ -4281,7 +4258,6 @@ mod tests {
         let message = super::OutgoingMessage {
             channel_id: "ch-1",
             client_message_id: "client-1",
-            stream_segment_id: Some("seg-1"),
             body: "hello".to_string(),
             final_for: Some("exec-1"),
             reply_to: Some("msg-0"),
@@ -4292,7 +4268,6 @@ mod tests {
             attachments: vec![serde_json::json!({ "attachmentId": "att-1" })],
         };
         let payload = super::message_payload(sender, message);
-        assert_eq!(payload["streamSegmentId"], "seg-1");
         for key in payload.keys() {
             assert!(
                 super::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()),
