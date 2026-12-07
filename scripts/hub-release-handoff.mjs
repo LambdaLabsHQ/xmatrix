@@ -137,7 +137,8 @@ const commands = {
   "restore-content": restoreHubContentHandoff,
 };
 
-runCliMain(import.meta.url, async ([command, ...args]) => {
+runCliMain(import.meta.url, async (argv = process.argv.slice(2)) => {
+  const [command, ...args] = argv;
   if (!Object.hasOwn(commands, command)) {
     throw new Error("Usage: node scripts/hub-release-handoff.mjs <tree-key|content-key|create-content|verify-content|restore-content> ...");
   }
