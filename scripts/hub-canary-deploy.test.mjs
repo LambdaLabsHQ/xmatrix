@@ -100,8 +100,9 @@ test("direct Cloudflare REST API skips all wrangler control-plane spawns and use
   const uploadedId = "3501810e-5a59-406b-ba73-19daa2e380c3";
   const wranglerCalls = [];
   const apiCalls = [];
-  const healthCalls = [];
+  const parts = harness();
   const result = await deployWithCanary({
+    ...options(parts),
     run: async (args) => {
       wranglerCalls.push(args.join(" "));
       return { stdout: `Total Upload: 100 KiB\nWorker Version ID: ${uploadedId}\n` };
@@ -124,15 +125,6 @@ test("direct Cloudflare REST API skips all wrangler control-plane spawns and use
         return { id: "dep" };
       },
     },
-    health: async (opts) => { healthCalls.push(opts); },
-    sleep: async () => {},
-    log: () => {},
-    workerName: "xmatrix-hub",
-    tag: TAG,
-    config: "wrangler.generated.production.toml",
-    secretsFile: "/tmp/secrets.json",
-    outdir: "/tmp/bundle",
-    url: "https://xmatrix-hub.example.test/",
     holdMs: 2_000,
   });
   assert.equal(result.versionId, uploadedId);
@@ -144,7 +136,7 @@ test("direct Cloudflare REST API skips all wrangler control-plane spawns and use
     `deploy:${uploadedId}@10,${PREVIOUS}@90`,
     `deploy:${uploadedId}@100`,
   ]);
-  assert.equal(healthCalls.length, 3);
+  assert.equal(parts.healthCalls.length, 3);
 });
 
 test("the uploaded version carries the selected secrets before any traffic", async () => {
