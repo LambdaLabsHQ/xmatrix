@@ -1,3 +1,4 @@
+import { trimOuterChar } from "@xmatrix/core-mbt";
 import {
   formatChannelDocumentHash,
   parseChannelDocumentHash,
@@ -105,12 +106,14 @@ export function entityToken(id: string, prefix: "s" | "c"): string {
 }
 
 export function slugForRoute(value: string): string {
-  const slug = value
-    .trim()
-    .toLowerCase()
-    .replace(/^#+/, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const slug = trimOuterChar(
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^#+/, "")
+      .replace(/[^a-z0-9]+/g, "-"),
+    "-",
+  );
   return slug || "untitled";
 }
 

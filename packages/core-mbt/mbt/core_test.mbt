@@ -908,6 +908,16 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
   assert_eq(@core.trim_trailing_class_end_index(ws_tail, 1), 3) // stops at '\n'
   let lf_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x0A] // "a \n\n"
   assert_eq(@core.trim_trailing_class_end_index(lf_tail, 2), 2) // strips trailing '\n's
+  let hyphens : FixedArray[Int] = [0x2D, 0x2D, 0x61, 0x2D, 0x62, 0x2D] // "--a-b-"
+  let hb = @core.trim_outer_code_bounds(hyphens, 0x2D)
+  assert_eq(hb.span_start, 2)
+  assert_eq(hb.span_end, 5)
+  let only_hyphens : FixedArray[Int] = [0x2D, 0x2D]
+  let oh = @core.trim_outer_code_bounds(only_hyphens, 0x2D)
+  assert_eq(oh.span_start, 2)
+  assert_eq(oh.span_end, 2)
+  let slashes : FixedArray[Int] = [0x61, 0x2F, 0x5C, 0x2F] // "a/\/"
+  assert_eq(@core.trim_trailing_codes_end_index(slashes, 0x2F, 0x5C), 1)
 }
 
 ///|

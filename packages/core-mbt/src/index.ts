@@ -1796,6 +1796,33 @@ export const trimTrailingNewlines = (text: string): string =>
     ? text
     : text.slice(0, mbt.trim_trailing_class_end_index(toUtf16Codes(text), 2));
 
+export const trimOuterChar = (text: string, ch: string): string => {
+  if (!text || !ch) return text;
+  const code = ch.charCodeAt(0);
+  if (text.charCodeAt(0) !== code && text.charCodeAt(text.length - 1) !== code) return text;
+  const bounds = mbt.trim_outer_code_bounds(toUtf16Codes(text), code) as {
+    span_start: number;
+    span_end: number;
+  };
+  return text.slice(bounds.span_start, bounds.span_end);
+};
+
+export const trimTrailingChar = (text: string, ch: string): string => {
+  if (!text || !ch) return text;
+  const code = ch.charCodeAt(0);
+  if (text.charCodeAt(text.length - 1) !== code) return text;
+  return text.slice(0, mbt.trim_trailing_codes_end_index(toUtf16Codes(text), code, code));
+};
+
+export const trimTrailingChars = (text: string, chA: string, chB: string): string => {
+  if (!text || !chA || !chB) return text;
+  const a = chA.charCodeAt(0);
+  const b = chB.charCodeAt(0);
+  const last = text.charCodeAt(text.length - 1);
+  if (last !== a && last !== b) return text;
+  return text.slice(0, mbt.trim_trailing_codes_end_index(toUtf16Codes(text), a, b));
+};
+
 // --- Quota retry state machine, startup failure policy & Norn request policy ---
 
 const QUOTA_RETRY_STATES = ["offered", "waiting", "dispatching", "dispatched", "cancelled"] as const;

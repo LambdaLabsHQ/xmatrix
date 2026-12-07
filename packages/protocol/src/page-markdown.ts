@@ -1,4 +1,4 @@
-import { trimJsWhitespaceEndIndex } from "@xmatrix/core-mbt";
+import { trimJsWhitespaceEndIndex, trimOuterChar } from "@xmatrix/core-mbt";
 import { diff3Merge, diffComm, diffIndices } from "node-diff3";
 import { trimEnd } from "./field-validation.js";
 import { stripHtmlTags } from "./html-text.js";
@@ -745,7 +745,7 @@ export function gitHubFileReferenceFrom(text: string): GitHubFileReference | nul
     return null;
   }
   if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname)) return null;
-  const parts = url.pathname.replace(/^\/+|\/+$/gu, "").split("/").map(decodedSegment);
+  const parts = trimOuterChar(url.pathname, "/").split("/").map(decodedSegment);
   if (parts.length < 5 || parts.some((part) => part === null) || parts[2] !== "blob") return null;
   const [owner, repo, , ref, ...path] = parts as string[];
   return gitHubFileReferenceOf(owner!, repo!, path, ref!);

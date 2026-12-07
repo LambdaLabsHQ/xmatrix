@@ -1,3 +1,4 @@
+import { trimOuterChar } from "@xmatrix/core-mbt";
 import {
   planPageBlockDiff,
   type IncomingPageBlock,
@@ -94,7 +95,7 @@ interface LiveBlockShard {
 }
 
 export function normalizeBlockBody(body: string): string {
-  return body.replace(/\r\n?/gu, "\n").replace(/^\n+|\n+$/gu, "");
+  return trimOuterChar(body.replace(/\r\n?/gu, "\n"), "\n");
 }
 
 function fastBodyFingerprint(body: string): string {

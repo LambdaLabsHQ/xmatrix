@@ -488,7 +488,11 @@ pub fn trim_horizontal_ws_bounds(FixedArray[Int32]) -> SpanBounds
 
 pub fn trim_js_ws_end_index(FixedArray[Int32]) -> Int32
 
+pub fn trim_outer_code_bounds(FixedArray[Int32], Int32) -> SpanBounds
+
 pub fn trim_trailing_class_end_index(FixedArray[Int32], Int32) -> Int32
+
+pub fn trim_trailing_codes_end_index(FixedArray[Int32], Int32, Int32) -> Int32
 
 pub fn turn_retry_delay_ms(Int32) -> Int64
 
