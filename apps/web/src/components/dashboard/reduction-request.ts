@@ -582,10 +582,20 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
   const threadsByTarget = new Map<string, InlineCommentThread<T>[]>();
   const threadById = new Map<string, InlineCommentThread<T>>();
   const hostedMessageIds = new Set<string>();
+  const pushTargetThread = (targetId: string, thread: InlineCommentThread<T>) => {
+    const list = threadsByTarget.get(targetId) ?? [];
+    list.push(thread);
+    threadsByTarget.set(targetId, list);
+  };
+  const markHosted = (commentId: string, replies: readonly T[]) => {
+    hostedMessageIds.add(commentId);
+    for (const reply of replies) {
+      if (reply.messageId) hostedMessageIds.add(reply.messageId);
+    }
+  };
 
   // Phase 2: project character-range document comments stored outside `channel_messages`
-  // inside `message.annotations` (`xmatrix.doc_comment.v1`). These never pollute the
-  // message stream or require `hostedMessageIds` filtering.
+  // inside `message.annotations` (`xmatrix.doc_comment.v1`).
   for (const target of messages) {
     if (target.recalledAt || !target.messageId || !Array.isArray(target.annotations)) continue;
     for (const raw of target.annotations) {
@@ -600,18 +610,6 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
         : "";
       const quote = payload.quote || slicedQuote || "（原文已修改）";
       if (!payload.body.trim() && !payload.quote && !slicedQuote) continue;
-      const syntheticRoot = {
-        messageId: annotationId,
-        body: payload.body,
-        author: payload.authorLabel,
-        sentAt: payload.createdAt,
-      } as unknown as T;
-      const syntheticReplies = payload.replies.map((reply) => ({
-        messageId: reply.id,
-        body: reply.body,
-        author: reply.authorLabel,
-        sentAt: reply.createdAt,
-      }) as unknown as T);
       const annotationRange = payload.charEnd > payload.charStart
         ? { start: payload.charStart, end: payload.charEnd }
         : undefined;
@@ -629,23 +627,28 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
           status: payload.status,
           content: payload.body,
         },
-        root: syntheticRoot,
-        replies: syntheticReplies,
+        root: {
+          messageId: annotationId,
+          body: payload.body,
+          author: payload.authorLabel,
+          sentAt: payload.createdAt,
+        } as unknown as T,
+        replies: payload.replies.map((reply) => ({
+          messageId: reply.id,
+          body: reply.body,
+          author: reply.authorLabel,
+          sentAt: reply.createdAt,
+        }) as unknown as T),
       };
       threadById.set(annotationId, thread);
-      const list = threadsByTarget.get(target.messageId) ?? [];
-      list.push(thread);
-      threadsByTarget.set(target.messageId, list);
+      pushTargetThread(target.messageId, thread);
     }
   }
 
   for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
     const replies = repliesByCommentId.get(commentId) ?? [];
     if (parsed.status === "resolved") {
-      hostedMessageIds.add(commentId);
-      for (const reply of replies) {
-        if (reply.messageId) hostedMessageIds.add(reply.messageId);
-      }
+      markHosted(commentId, replies);
       continue;
     }
 
@@ -665,13 +668,8 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
     threadById.set(commentId, thread);
     if (!anchoredInTarget) continue;
 
-    const list = threadsByTarget.get(parsed.targetMessageId) ?? [];
-    list.push(thread);
-    threadsByTarget.set(parsed.targetMessageId, list);
-    hostedMessageIds.add(commentId);
-    for (const reply of replies) {
-      if (reply.messageId) hostedMessageIds.add(reply.messageId);
-    }
+    pushTargetThread(parsed.targetMessageId, thread);
+    markHosted(commentId, replies);
   }
 
   return { threadsByTarget, threadById, hostedMessageIds };
