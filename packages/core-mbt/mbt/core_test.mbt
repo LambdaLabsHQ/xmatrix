@@ -1643,3 +1643,24 @@ test "block_stream_lattice: Z3-proved monotonic semilattice & single-writer DO o
   assert_eq(@core.block_stream_do_op_plan(true, true, 2, false), 3)
   assert_eq(@core.block_stream_do_op_plan(true, true, 3, false), 3)
 }
+
+test "memory transclusion invariants" {
+  // Render mode: 0=unavailable, 1=chip_only, 2=live_window
+  assert_eq(@core.memory_transclusion_render_mode(0, false, false), 0)
+  assert_eq(@core.memory_transclusion_render_mode(0, false, true), 2)
+  assert_eq(@core.memory_transclusion_render_mode(1, false, true), 1)
+  assert_eq(@core.memory_transclusion_render_mode(2, false, true), 1)
+  assert_eq(@core.memory_transclusion_render_mode(0, true, true), 1)
+
+  // Edit authority: 0=read_only, 1=suggest_only, 2=direct_edit
+  assert_eq(@core.memory_transclusion_edit_authority(false, false, false), 0)
+  assert_eq(@core.memory_transclusion_edit_authority(false, true, false), 0)
+  assert_eq(@core.memory_transclusion_edit_authority(true, true, true), 1)
+  assert_eq(@core.memory_transclusion_edit_authority(true, false, true), 2)
+  assert_eq(@core.memory_transclusion_edit_authority(true, true, false), 2)
+
+  // Unplace effect: 0=deny, 1=remove_window_only
+  assert_eq(@core.memory_transclusion_unplace_effect(true, true), 0)
+  assert_eq(@core.memory_transclusion_unplace_effect(false, false), 0)
+  assert_eq(@core.memory_transclusion_unplace_effect(false, true), 1)
+}

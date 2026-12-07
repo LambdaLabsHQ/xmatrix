@@ -99,7 +99,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { createPortal, flushSync } from "react-dom";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
@@ -120,6 +120,8 @@ import { channelAboutWatermarkStaleness } from "@xmatrix/core-mbt";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
 
 import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
+import { useConversationPages } from "@/components/pages/conversation-page-cards";
+import { pageApi } from "@/lib/pages/page-client";
 
 import {
   ChevronLeft,
@@ -2087,6 +2089,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   updatingVisibility = false,
   onDeleteChannel,
   onOpenSearch,
+  onOpenPage,
   wideOnly = false,
   mobileOverlayOpen = false,
   mobileOverlayMode = "details",
@@ -2125,6 +2128,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   updatingVisibility?: boolean;
   onDeleteChannel?: () => void;
   onOpenSearch?: () => void;
+  onOpenPage?: (pageId: string, blockId?: string | null) => void;
   wideOnly?: boolean;
   /** Mobile "More" or Collaborators entry: present this rail as a full-screen paper sheet. */
   mobileOverlayOpen?: boolean;
@@ -2239,7 +2243,25 @@ export const ChannelDetails = memo(function ChannelDetails({
     }).then((payload) => payload.connections ?? []),
     enabled: Boolean(token && channelId && channelSpaceId && !channelCreating),
   });
+  const queryClient = useQueryClient();
   const connectorConnections = connectorsQuery.data ?? [];
+  const linkedMemoryPages = useConversationPages({
+    spaceId: channelSpaceId ?? "",
+    conversationId: channelId ?? "",
+    token: channelSpaceId && channelId && !channelCreating ? (token ?? null) : null,
+  });
+  const unlinkMemoryMutation = useMutation({
+    mutationFn: (pageId: string) =>
+      pageApi.unlinkPage(channelSpaceId!, token!, { conversationId: channelId!, pageId }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: currentUserId ?? "anonymous" },
+          "conversation-page-links",
+          [channelSpaceId ?? "", channelId ?? ""],
+        ),
+      }),
+  });
   const runsOnlyOverlay = Boolean(
     mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
   );
@@ -2536,6 +2558,57 @@ export const ChannelDetails = memo(function ChannelDetails({
                   : null
               }
             />
+          )}
+
+          {!runsOnlyOverlay && linkedMemoryPages.length > 0 && onOpenPage && (
+            <DetailBlock
+              title="Memory"
+              icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+            >
+              <div className="space-y-1" data-testid="channel-details-memory">
+                {linkedMemoryPages.map((entry) => (
+                  <div
+                    key={entry.pageId}
+                    data-testid="channel-details-memory-row"
+                    className="group flex items-start gap-1.5 rounded-md px-1 py-1 hover:bg-foreground/5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeOverlayOnPhoneOnly();
+                        onOpenPage(entry.pageId, entry.blockId || null);
+                      }}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <FileText aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">
+                          {entry.page.title}
+                          {entry.section ? (
+                            <span className="font-normal text-muted-foreground"> › {entry.section.title}</span>
+                          ) : null}
+                        </span>
+                        {entry.quote ? (
+                          <span className="block truncate text-xs italic text-muted-foreground">“{entry.quote}”</span>
+                        ) : null}
+                      </span>
+                    </button>
+                    {token && channelSpaceId && channelId && (
+                      <button
+                        type="button"
+                        title={`Unlink ${entry.page.title}`}
+                        aria-label={`Unlink ${entry.page.title}`}
+                        disabled={unlinkMemoryMutation.isPending}
+                        onClick={() => unlinkMemoryMutation.mutate(entry.pageId)}
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:opacity-30"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </DetailBlock>
           )}
 
           {!runsOnlyOverlay && webPages.length > 0 && (
