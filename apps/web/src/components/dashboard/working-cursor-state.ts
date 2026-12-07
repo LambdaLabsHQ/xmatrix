@@ -18,8 +18,8 @@ import {
 } from "@xmatrix/protocol";
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
 import { createChannelFrameStream } from "./channel-frame-stream";
+import { commonAffixLengths } from "./coedit-inline-trace";
 import {
-  commonAffixLengths,
   extractWorkingPresenceSelection,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";

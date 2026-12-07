@@ -1,19 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowUpRight, Check, Loader2, MessageSquarePlus, Reply, Send } from "lucide-react";
+import { Check, Loader2, Reply, Send } from "lucide-react";
 import type { PageComment } from "@/lib/pages/page-client";
-import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
-
-function CommentPinIcon() {
-  return (
-    <svg className="page-comment-icon flex-none fill-[#f2b632]" width="15" height="13" viewBox="0 0 34 30" aria-hidden="true">
-      <path d="M6 2h22a4 4 0 0 1 4 4v13a4 4 0 0 1-4 4H14l-6 5v-5H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4z" />
-    </svg>
-  );
-}
+import {
+  CommentAuthorMeta,
+  CommentBubbleIcon,
+  CommentPromoteButton,
+} from "@/components/ui/comment-thread-primitives";
 
 export function PageResolvingBadge({
   onForceResolve,
@@ -48,8 +44,7 @@ export function PageResolvingBadge({
 
 /**
  * Persisted in-place comment card anchored directly on a Page passage.
- * Supports threaded in-place replies, direct or AI-assisted resolution, and explicit
- * promotion into a full Channel ("拆出频道") when deeper multi-turn work is needed.
+ * Reuses shared paper comment primitives with Channel inline comments.
  */
 export function PageCommentCard({
   comment,
@@ -109,8 +104,8 @@ export function PageCommentCard({
       )}
     >
       <div className="flex items-start gap-2 pr-7">
-        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center">
-          <CommentPinIcon />
+        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center text-[#f2b632]">
+          <CommentBubbleIcon className="page-comment-icon h-[13px] w-[15px]" />
         </span>
         <div className="min-w-0 flex-1">
           {comment.anchor?.quote && (
@@ -118,9 +113,12 @@ export function PageCommentCard({
               “{comment.anchor.quote}”
             </p>
           )}
-          <div className="mt-0.5 flex items-baseline gap-1.5">
-            <span className="truncate text-[12.5px] font-semibold text-foreground">{comment.authorLabel}</span>
-            <span className="shrink-0 text-[11px] text-muted-foreground">{formatRelativeAge(comment.createdAt) ?? ""}</span>
+          <div className="mt-0.5">
+            <CommentAuthorMeta
+              author={comment.authorLabel}
+              timestamp={comment.createdAt}
+              authorClassName="text-[12.5px]"
+            />
           </div>
           <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-[1.45] text-foreground/90">
             {comment.body}
@@ -153,10 +151,11 @@ export function PageCommentCard({
         <div className="mt-2 space-y-1.5 border-l-2 border-border/60 pl-2.5">
           {comment.replies.map((reply) => (
             <div key={reply.id} data-testid="page-comment-reply" className="text-[12.5px] leading-[1.4]">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-semibold text-foreground">{reply.authorLabel}</span>
-                <span className="text-[11px] text-muted-foreground">{formatRelativeAge(reply.createdAt) ?? ""}</span>
-              </div>
+              <CommentAuthorMeta
+                author={reply.authorLabel}
+                timestamp={reply.createdAt}
+                authorClassName="text-[12.5px]"
+              />
               <p className="whitespace-pre-wrap break-words text-foreground/85">{reply.body}</p>
             </div>
           ))}
@@ -208,28 +207,16 @@ export function PageCommentCard({
           <Reply className="size-3" aria-hidden="true" />
           <span>回复</span>
         </button>
-        {comment.promotedConversationId ? (
-          <button
-            type="button"
-            data-action="open-promoted-page-comment"
-            onClick={() => onOpenPromoted(comment.promotedConversationId!)}
-            className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary transition-colors hover:bg-primary/15"
-          >
-            <ArrowUpRight className="size-3" aria-hidden="true" />
-            <span>查看拆出的频道</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            data-action="promote-page-comment"
-            disabled={promoting}
-            onClick={() => void onPromote(comment)}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground disabled:opacity-50"
-          >
-            {promoting ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <MessageSquarePlus className="size-3" aria-hidden="true" />}
-            <span>拆出频道</span>
-          </button>
-        )}
+        <CommentPromoteButton
+          promoted={Boolean(comment.promotedConversationId)}
+          busy={promoting}
+          dataAction="promote-page-comment"
+          openDataAction="open-promoted-page-comment"
+          onPromote={() => void onPromote(comment)}
+          onOpenPromoted={comment.promotedConversationId ? () => onOpenPromoted(comment.promotedConversationId!) : undefined}
+          usePlusIcon
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground disabled:opacity-50"
+        />
       </div>
     </div>
   );

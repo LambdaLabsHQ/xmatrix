@@ -13,7 +13,7 @@ import {
   type CommandResult,
 } from "@xmatrix/protocol";
 import { dateTimeFormat, formatInstant, formatZonedDateTime } from "./time-display";
-import { isSameHumanEditor, type CoEditActorIdentity } from "./collaborative-selection";
+import { isSameHumanEditor, type CoEditActorIdentity } from "./coedit-inline-trace";
 
 type SequencedHistoryEntry = {
   sequence?: number;
