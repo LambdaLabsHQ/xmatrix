@@ -3074,6 +3074,10 @@ struct AcpInterrupter {
     /// Shared tracker for mid-turn `session/prompt` steers across all ACP
     /// sessions; automatically disables itself if this session rejects one.
     steered_prompts: AcpSteeredPrompts,
+    /// False for ACP vendors whose concurrent `session/prompt` destructively
+    /// cancels the active prompt and runs immediately (Cursor CLI), rather than
+    /// injecting, queueing, or rejecting with a JSON-RPC error.
+    supports_mid_turn_steer: bool,
     /// True only for ACP vendors verified to inject concurrent `session/prompt`
     /// mid-turn (Antigravity), not vendors that queue until turn end (Grok).
     injects_mid_turn_steer: bool,
@@ -3164,7 +3168,7 @@ impl AcpInterrupter {
 
 impl ActiveTurnInterrupter for AcpInterrupter {
     fn can_steer(&self) -> bool {
-        self.steered_prompts.can_steer()
+        self.supports_mid_turn_steer && self.steered_prompts.can_steer()
     }
 
     fn has_parked_questions(&self) -> bool {
@@ -3352,11 +3356,20 @@ struct AcpVendorConfig {
     /// demand via `read_file`, so skipping eager inlining avoids media bloat
     /// across long resumed sessions and duplicate image ingestion.
     pub(crate) inline_prompt_images: bool,
+    /// Whether this ACP vendor supports mid-turn concurrent `session/prompt`
+    /// steering (either by injecting, queueing behind the active prompt, or
+    /// cleanly rejecting with a JSON-RPC error). Disabled for Cursor CLI, which
+    /// immediately cancels the running prompt and executes the concurrent prompt.
+    pub(crate) supports_mid_turn_steer: bool,
     /// Whether this ACP vendor genuinely injects concurrent `session/prompt`
     /// into an active turn (Antigravity), rather than queuing it behind turn
     /// completion (Grok). Only true-injection vendors receive automatic
     /// mid-turn live-sync nudges.
     pub(crate) injects_mid_turn_steer: bool,
+    /// Whether this ACP vendor needs child-process liveness tracking for
+    /// background shells that report `completed` immediately and then wait
+    /// silently without ACP events (Cursor CLI `Shell` + `AwaitShell`).
+    pub(crate) tracks_child_process_waits: bool,
     /// A URL of the vendor's sign-in service. When a credential retry hangs,
     /// a machine that cannot reach it is offline, not waiting for a sign-in.
     service_probe_url: Option<&'static str>,
@@ -3410,7 +3423,9 @@ impl AcpVendorConfig {
             supports_background_tasks: false,
             uses_antigravity_transcript: false,
             inline_prompt_images: true,
+            supports_mid_turn_steer: true,
             injects_mid_turn_steer: false,
+            tracks_child_process_waits: false,
             service_probe_url: None,
         }
     }
@@ -3462,7 +3477,9 @@ impl AcpVendorConfig {
             supports_background_tasks: stem == "antigravity",
             uses_antigravity_transcript: stem == "antigravity",
             inline_prompt_images: stem != "antigravity",
+            supports_mid_turn_steer: stem != "cursor",
             injects_mid_turn_steer: stem == "antigravity",
+            tracks_child_process_waits: stem == "cursor",
             // Google accounts refresh their tokens here.
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
                 .then_some("https://oauth2.googleapis.com/"),
@@ -3619,6 +3636,9 @@ struct AcpSession {
     questions: crate::runtime_harness_questions::PendingQuestions<(Value, Value)>,
     /// Non-daemon tool calls still running after their turn ended (Antigravity).
     background_tasks: crate::runtime_waiting::AcpBackgroundTasks,
+    /// Live background shell processes that outlived a completed execute tool
+    /// call while Cursor waits silently in `AwaitShell`.
+    cursor_bg_commands: crate::runtime_waiting::CursorBackgroundCommands,
     /// Pull request creation activity observed from ACP shell tool calls.
     activity: crate::runtime_channel_activity::AcpActivityObserver,
     /// Active Antigravity subagents detected from local session files.

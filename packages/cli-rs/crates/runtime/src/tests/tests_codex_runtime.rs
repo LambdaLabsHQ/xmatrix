@@ -2755,6 +2755,93 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
     .expect("rejected ACP steer fallback test should not hang");
 }
 
+/// Cursor CLI cancels the active prompt and immediately executes a concurrent
+/// `session/prompt`, so xMatrix disables mid-turn steer for Cursor and leaves
+/// non-interrupt messages queued in `pending_events` for the next turn.
+#[tokio::test]
+async fn cursor_acp_disables_mid_turn_steer_and_queues_non_interrupt_messages() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let cwd = env!("CARGO_MANIFEST_DIR");
+        let mut session = spawn_generic_acp_fixture("acp-steer-preempt-cancel", "cursor-agent").await;
+        session
+            .initialize(Some(cwd), None, false, None)
+            .await
+            .expect("initialize cursor ACP fixture");
+        let interrupter = session.interrupter().expect("ACP interrupter");
+        assert!(
+            !interrupter.can_steer(),
+            "Cursor ACP must disable mid-turn concurrent session/prompt steering"
+        );
+        let agent = test_serialized_agent("cursor-fixture");
+        let runtime_state = AgentRuntimeStateTracker::new("cursor_acp");
+        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
+        let non_interrupt = channel_live_event(
+            test_channel_message("m2", "channel-1", "follow-up context"),
+            Some(false),
+            Some(true),
+        );
+        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
+            &mut session,
+            &agent,
+            &runtime_state,
+            non_interrupt,
+        )
+        .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(turn.local_output, "working;primary-done");
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
+            "non-interrupt mid-turn message on Cursor must queue cleanly for the next turn, got {pending_events:?}"
+        );
+        assert_eq!(
+            active_execution_source_ids(&runtime_state),
+            vec!["m1"],
+            "queued mid-turn message must not join the running Cursor execution"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("cursor mid-turn steer disable test should not hang");
+}
+
+/// Even for an ACP server not named `cursor`, if a concurrent steered
+/// `session/prompt` causes the server to cancel the primary prompt without
+/// xMatrix sending `session/cancel`, `submit_turn` must wait for the open
+/// steered prompt to finish instead of rolling it back and re-sending it.
+#[tokio::test]
+async fn acp_preemptive_steer_cancel_waits_for_open_steer_instead_of_requeuing() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let cwd = env!("CARGO_MANIFEST_DIR");
+        let mut session = spawn_generic_acp_fixture("acp-steer-preempt-cancel", "kimi").await;
+        session
+            .initialize(Some(cwd), None, false, None)
+            .await
+            .expect("initialize preemptive-steer ACP fixture");
+        let agent = test_serialized_agent("kimi-fixture");
+        let runtime_state = AgentRuntimeStateTracker::new("kimi_acp");
+        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
+        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
+            &mut session,
+            &agent,
+            &runtime_state,
+            steering_channel_message_event("m2", "channel-1", "steer while running"),
+        )
+        .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(turn.local_output, "working;preempted-steer-done");
+        assert!(
+            pending_events.is_empty(),
+            "running steered prompt must not be rolled back and re-queued, got {pending_events:?}"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("preemptive steer cancel test should not hang");
+}
+
 /// Regression test for Antigravity ACP `-32603` cancel-race after a first steer
 /// took over the turn (making `prompt_answered == true`): a second mid-turn
 /// steer rejected with "the running prompt is being cancelled" must NOT fail
