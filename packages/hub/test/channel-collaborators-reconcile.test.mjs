@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyResolvedLaunchConditionsToBody,
+  reconcileBirthplaceBlockDeleted,
   reconcileBirthplaceSummonEditDelta,
   reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
@@ -51,6 +52,22 @@ function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} 
     },
   };
   return { port, calls };
+}
+
+function createReadTrackedPort(options) {
+  let readCalls = 0;
+  const { port, calls } = createFakePort(options);
+  return {
+    calls,
+    getReadCalls: () => readCalls,
+    port: {
+      ...port,
+      async readCurrentFacts() {
+        readCalls += 1;
+        return port.readCurrentFacts();
+      },
+    },
+  };
 }
 
 test("reconcileChannelCollaborators applies stop, handoff, reconfigure (model/effort/goal), and spawn atomically", async () => {
@@ -199,8 +216,7 @@ test("reconcileInlineCollaboratorBlockDelta short-circuits prose edits and scope
 });
 
 test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birthplace blocks without re-writing", async () => {
-  let readCalls = 0;
-  const { port, calls } = createFakePort({
+  const { port: trackedPort, calls, getReadCalls } = createReadTrackedPort({
     facts: [
       { agent: "antigravity", ordinal: 6, instanceId: "ch:6", machine: "srv-a", model: "gemini-3-pro", effort: "high" },
     ],
@@ -210,13 +226,6 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
       ],
     },
   });
-  const trackedPort = {
-    ...port,
-    async readCurrentFacts() {
-      readCalls += 1;
-      return port.readCurrentFacts();
-    },
-  };
 
   // Non-summon block -> short-circuits with zero DB reads.
   const noSummon = await reconcileBirthplaceSummonEditDelta({
@@ -226,7 +235,7 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
     port: trackedPort,
   });
   assert.equal(noSummon.ok, true);
-  assert.equal(readCalls, 0);
+  assert.equal(getReadCalls(), 0);
   assert.equal(calls.length, 0);
 
   // Non-birthplace message -> short-circuits after listBirthplaceInstances (zero readCurrentFacts).
@@ -237,7 +246,7 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
     port: trackedPort,
   });
   assert.equal(notBirthplace.ok, true);
-  assert.equal(readCalls, 0);
+  assert.equal(getReadCalls(), 0);
   assert.equal(calls.length, 0);
 
   // Editing effort in place at birthplace -> reconciles live instance WITHOUT calling syncBirthplace.
@@ -248,7 +257,7 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
     port: trackedPort,
   });
   assert.equal(res.ok, true);
-  assert.equal(readCalls, 1);
+  assert.equal(getReadCalls(), 1);
   assert.deepEqual(calls, [
     { op: "switchControl", target: "antigravity:6", kind: "effort", value: "xhigh" },
   ]);
@@ -409,4 +418,76 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
     stopAllPort.calls.filter((c) => c.op === "stop").map((c) => c.target),
     ["claude:1", "codex:2"],
   );
+
+  // Port with dedicated stopAll also syncs birthplaces cleanly for every stopped instance.
+  const bulkCalls = [];
+  const bulkStopAllPort = {
+    ...stopAllPort.port,
+    async stopAll() {
+      bulkCalls.push({ op: "stopAll" });
+      return [
+        { kind: "stop", target: "claude:1", status: "applied", instanceId: "ch:1" },
+        { kind: "stop", target: "codex:2", status: "applied", instanceId: "ch:2" },
+      ];
+    },
+    async syncBirthplace(input) {
+      bulkCalls.push({ op: "syncBirthplace", ...input });
+      return { sourceMessageId: "msg-birthplace", updated: true };
+    },
+  };
+  const bulkResult = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop_all", reason: "Clean stop all" },
+    port: bulkStopAllPort,
+  });
+  assert.equal(bulkResult.status, 200);
+  assert.equal(bulkResult.body.ok, true);
+  assert.deepEqual(
+    bulkCalls.map((c) => (c.op === "syncBirthplace" ? `${c.op}:${c.target}:${c.mode.kind}` : c.op)),
+    ["stopAll", "syncBirthplace:claude:1:remove", "syncBirthplace:codex:2:remove"],
+  );
+});
+
+test("reconcileBirthplaceBlockDeleted symmetrically stops live born instances without calling syncBirthplace", async () => {
+  const { port: trackedPort, calls, getReadCalls } = createReadTrackedPort({
+    facts: [
+      { agent: "cursor", ordinal: 1, instanceId: "ch:1", machine: "srv-a", model: "default" },
+      { agent: "codex", ordinal: 2, instanceId: "ch:2", machine: "srv-a", model: "gpt-5.4" },
+    ],
+    birthplaceByMessage: {
+      "msg-birth-1": [
+        { instanceId: "ch:1", sourceMessageId: "msg-birth-1", selectionIndex: 0, agentName: "cursor", ordinal: 1 },
+        { instanceId: "ch:99", sourceMessageId: "msg-birth-1", selectionIndex: 1, agentName: "claude", ordinal: 99 },
+      ],
+    },
+  });
+
+  // Non-human origin -> no-op.
+  const nonHuman = await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: "msg-birth-1",
+    port: trackedPort,
+    isHumanAuthor: false,
+  });
+  assert.equal(nonHuman.ok, true);
+  assert.equal(getReadCalls(), 0);
+  assert.equal(calls.length, 0);
+
+  // Non-birthplace block -> short-circuits after listBirthplaceInstances with zero readCurrentFacts.
+  const ordinary = await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: "msg-ordinary",
+    port: trackedPort,
+  });
+  assert.equal(ordinary.ok, true);
+  assert.equal(getReadCalls(), 0);
+  assert.equal(calls.length, 0);
+
+  // Deleting a birthplace block stops only its live born instances and NEVER calls syncBirthplace.
+  const deleted = await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: "msg-birth-1",
+    port: trackedPort,
+  });
+  assert.equal(deleted.ok, true);
+  assert.equal(getReadCalls(), 1);
+  assert.deepEqual(calls, [
+    { op: "stop", target: "cursor:1", ordinal: 1, instanceId: "ch:1" },
+  ]);
 });
