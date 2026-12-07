@@ -212,12 +212,15 @@ pub fn collaborator_birthplace_stop_outcome(
   has_live_siblings : Bool,
 ) -> Int where {
   proof_ensure: result => result >= 0 && result <= 2,
-  // Theorem ZR-1 (Prose & Attachment Preservation): non-fence blocks with prose/attachments or live siblings are never mutated.
-  proof_ensure: result => !(!is_collaborator_fence && (has_other_content || has_live_siblings)) || result == 0,
+  // Theorem ZR-1 (Prose, Attachment & Sibling Preservation): non-fence blocks with prose/attachments or live siblings are never mutated.
+  proof_ensure: result => is_collaborator_fence || !has_other_content || result == 0,
+  proof_ensure: result => is_collaborator_fence || !has_live_siblings || result == 0,
   // Theorem ZR-2 (Zero Empty-Block Relic): stopping the last live summon or declaration in a contentless block deletes the block cleanly.
-  proof_ensure: result => !(!has_other_content && !has_live_siblings && (!is_collaborator_fence || !has_remaining_declarations)) || result == 2,
+  proof_ensure: result => has_other_content || has_live_siblings || is_collaborator_fence || result == 2,
+  proof_ensure: result => has_other_content || has_live_siblings || has_remaining_declarations || result == 2,
   // Theorem ZR-3 (Collaborator Fence Precision): a fence with remaining lines or surrounding prose is edited in place, never deleted whole.
-  proof_ensure: result => !(is_collaborator_fence && (has_remaining_declarations || has_other_content)) || result == 1,
+  proof_ensure: result => !is_collaborator_fence || !has_remaining_declarations || result == 1,
+  proof_ensure: result => !is_collaborator_fence || !has_other_content || result == 1,
   // Theorem ZR-4 (No Orphan Delete While Siblings Live): a block with live sibling instances is never deleted.
   proof_ensure: result => !has_live_siblings || result != 2,
 } {
