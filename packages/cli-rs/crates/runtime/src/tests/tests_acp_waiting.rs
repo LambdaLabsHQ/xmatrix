@@ -48,7 +48,7 @@ async fn wait_until_wait_clears(
     assert!(runtime_state.waiting_snapshot().is_none());
 }
 
-async fn spawn_acp_waiting_fixture(
+async fn spawn_acp_waiting_fixture_with_traces(
     name: &str,
     tool: &str,
     mode: &str,
@@ -57,11 +57,12 @@ async fn spawn_acp_waiting_fixture(
     SerializedAgent,
     Arc<AgentInstanceConnectionClient>,
     TraceFixtureLog,
+    TraceFixtureLog,
     AcpSession,
 ) {
     require_node_fixture_runtime();
     let agent = test_serialized_agent(name);
-    let (url, frames, _, _) = trace_fixture_hub(agent.clone()).await;
+    let (url, frames, traces, _) = trace_fixture_hub(agent.clone()).await;
     let relay =
         AgentInstanceConnectionClient::new(url, "token".into(), name.into(), tool.into(), None);
     relay.register().await.expect("register relay");
@@ -78,7 +79,23 @@ async fn spawn_acp_waiting_fixture(
     app.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None)
         .await
         .expect("initialize ACP waiting fixture");
-    (agent, Arc::new(relay), frames, app)
+    (agent, Arc::new(relay), frames, traces, app)
+}
+
+async fn spawn_acp_waiting_fixture(
+    name: &str,
+    tool: &str,
+    mode: &str,
+    config: AcpVendorConfig,
+) -> (
+    SerializedAgent,
+    Arc<AgentInstanceConnectionClient>,
+    TraceFixtureLog,
+    AcpSession,
+) {
+    let (agent, relay, frames, _traces, app) =
+        spawn_acp_waiting_fixture_with_traces(name, tool, mode, config).await;
+    (agent, relay, frames, app)
 }
 
 async fn submit_acp_waiting_turn(
@@ -119,14 +136,14 @@ async fn spawn_antigravity_fixture(
     (config, agent, relay, frames, app, runtime_state)
 }
 
-async fn start_settled_acp_run<'a>(
+fn build_test_acp_run<'a>(
     app: AcpSession,
     config: &'a AcpVendorConfig,
     relay: &'a Arc<AgentInstanceConnectionClient>,
     agent: &'a SerializedAgent,
     runtime_state: &'a AgentRuntimeStateTracker,
 ) -> super::AcpRun<'a> {
-    let mut run = super::AcpRun {
+    super::AcpRun {
         app,
         config,
         relay,
@@ -149,7 +166,17 @@ async fn start_settled_acp_run<'a>(
         pending_bg_message: None,
         reactive_wakeup: None,
         subagent_wakeup_grace_deadline: None,
-    };
+    }
+}
+
+async fn start_settled_acp_run<'a>(
+    app: AcpSession,
+    config: &'a AcpVendorConfig,
+    relay: &'a Arc<AgentInstanceConnectionClient>,
+    agent: &'a SerializedAgent,
+    runtime_state: &'a AgentRuntimeStateTracker,
+) -> super::AcpRun<'a> {
+    let mut run = build_test_acp_run(app, config, relay, agent, runtime_state);
     let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
     let turn = submit_acp_waiting_turn(&mut run.app, agent, relay, runtime_state).await;
     let cancelled = run
@@ -395,16 +422,20 @@ async fn antigravity_turn_silent_on_its_subagents_reports_a_wait_not_a_stall() {
     .expect("antigravity in-turn subagent fixture must not hang");
 }
 
-/// Sets the ACP turn timeout to one second for the test's lifetime.
+/// Sets the ACP turn timeout for the test's lifetime.
 struct ScopedAcpTurnTimeout(Option<std::ffi::OsString>);
 
 impl ScopedAcpTurnTimeout {
-    fn one_second() -> Self {
+    fn secs(seconds: u64) -> Self {
         let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_ACP_TURN_TIMEOUT_SECS");
         unsafe {
-            std::env::set_var("XMATRIX_ACP_TURN_TIMEOUT_SECS", "1");
+            std::env::set_var("XMATRIX_ACP_TURN_TIMEOUT_SECS", seconds.to_string());
         }
         Self(previous)
+    }
+
+    fn one_second() -> Self {
+        Self::secs(1)
     }
 }
 
@@ -417,19 +448,32 @@ impl Drop for ScopedAcpTurnTimeout {
     }
 }
 
-async fn run_silent_turn(name: &str, tool: &str, mode: &str) -> super::CodexTurnResult {
+async fn run_silent_turn_with_traces(
+    name: &str,
+    tool: &str,
+    mode: &str,
+) -> (
+    super::CodexTurnResult,
+    TraceFixtureLog,
+    Arc<AgentInstanceConnectionClient>,
+) {
     let _env_guard = crate::tests::test_process_env_lock();
     let _app_data = ScopedAppDataDir::new("xmatrix-acp-silent-turn");
     let _timeout = ScopedAcpTurnTimeout::one_second();
     let config = AcpVendorConfig::generic(tool);
-    let (agent, relay, _frames, mut app) = spawn_acp_waiting_fixture(name, tool, mode, config).await;
+    let (agent, relay, _frames, traces, mut app) =
+        spawn_acp_waiting_fixture_with_traces(name, tool, mode, config).await;
     let runtime_state = AgentRuntimeStateTracker::new("acp");
     let _turn_guard = runtime_state.begin_turn(Some("channel-1"), None);
     let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
         .await
         .expect("silent ACP turn");
     app.shutdown().await;
-    turn
+    (turn, traces, relay)
+}
+
+async fn run_silent_turn(name: &str, tool: &str, mode: &str) -> super::CodexTurnResult {
+    run_silent_turn_with_traces(name, tool, mode).await.0
 }
 
 #[tokio::test]
@@ -560,4 +604,265 @@ async fn startup_quota_read_survives_a_cancelled_wait() {
     release.send(()).expect("read still running");
     let landed = super::landed_quota_usage(&mut slot).await;
     assert_eq!(landed.and_then(|usage| usage.input_tokens), Some(3));
+}
+
+#[tokio::test]
+async fn acp_timeout_graceful_cancel_unwinds_without_process_restart() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (turn, traces, _relay) = run_silent_turn_with_traces(
+            "acp-cancel-unwind",
+            "copilot",
+            "silent-cancel-unwind",
+        )
+        .await;
+        assert!(turn.failed);
+        assert!(
+            !turn.restart_after_turn,
+            "responsive ACP server that unwound via session/cancel must not be SIGKILLed"
+        );
+        assert_eq!(
+            turn.acp_recovery.as_ref().map(|h| h.kind),
+            Some(super::AcpRecoveryKind::TimedOutUnwound)
+        );
+        assert!(
+            turn.failure_detail
+                .as_deref()
+                .is_some_and(|d| d.contains("unwound cleanly after session/cancel")),
+            "{:?}",
+            turn.failure_detail
+        );
+        // Stall warning diagnostic trace was emitted before session/cancel.
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["payload"]["category"] == "stall"
+        })
+        .await;
+    })
+    .await
+    .expect("graceful cancel fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_timeout_unresponsive_escalates_to_restart_with_stderr_tail() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let turn = run_silent_turn(
+            "acp-cancel-unresponsive",
+            "copilot",
+            "silent-cancel-unresponsive",
+        )
+        .await;
+        assert!(turn.failed);
+        assert!(
+            turn.restart_after_turn,
+            "unresponsive ACP server must escalate to process restart"
+        );
+        assert_eq!(
+            turn.acp_recovery.as_ref().map(|h| h.kind),
+            Some(super::AcpRecoveryKind::TimedOutRestarted)
+        );
+        let detail = turn.failure_detail.as_deref().unwrap_or("");
+        assert!(
+            detail.contains("did not respond to session/cancel")
+                && detail.contains("mock unresponsive stderr detail"),
+            "expected escalation note and stderr tail, got: {detail}"
+        );
+    })
+    .await
+    .expect("unresponsive cancel fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_dead_child_with_open_stdout_fails_fast_instead_of_waiting_turn_timeout() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _app_data = ScopedAppDataDir::new("xmatrix-acp-dead-child");
+        // Set a long 30s turn timeout so passing within 4s proves child.try_wait()
+        // caught the exit while the grandchild kept stdout open.
+        let _timeout = ScopedAcpTurnTimeout::secs(30);
+        let config = AcpVendorConfig::generic("copilot");
+        let (agent, relay, _frames, mut app) = spawn_acp_waiting_fixture(
+            "acp-dead-child",
+            "copilot",
+            "child-exit-open-stdout",
+            config,
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("acp");
+        let _turn_guard = runtime_state.begin_turn(Some("channel-1"), None);
+        let started = Instant::now();
+        let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+            .await
+            .expect("dead child turn");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "expected fast detection of exited child, took {elapsed:?}"
+        );
+        assert!(turn.failed);
+        assert!(turn.restart_after_turn);
+        assert_eq!(
+            turn.acp_recovery.as_ref().map(|h| h.kind),
+            Some(super::AcpRecoveryKind::ChildExitedWithOpenStdout)
+        );
+        let detail = turn.failure_detail.as_deref().unwrap_or("");
+        assert!(
+            detail.contains("while stdout remained open")
+                && detail.contains("mock child exited leaving stdout open"),
+            "unexpected detail: {detail}"
+        );
+        app.shutdown().await;
+    })
+    .await
+    .expect("dead child fixture must not hang");
+}
+
+#[tokio::test]
+async fn antigravity_turn_silent_with_disk_progress_outlives_turn_timeout() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let turn = run_silent_turn(
+            "antigravity-disk-progress",
+            "antigravity",
+            "antigravity-disk-progress",
+        )
+        .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert!(turn.local_output.contains("Workflow completed via disk progress."));
+    })
+    .await
+    .expect("disk progress fixture must not hang");
+}
+
+#[tokio::test]
+async fn antigravity_turn_with_recent_undelivered_wakeup_outlives_turn_timeout() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let turn = run_silent_turn(
+            "antigravity-undelivered",
+            "antigravity",
+            "antigravity-undelivered-wakeup",
+        )
+        .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert!(turn.local_output.contains("Woke up after undelivered task."));
+    })
+    .await
+    .expect("undelivered wakeup fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_execute_turn_with_recovery_recovers_once_after_timeout() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _app_data = ScopedAppDataDir::new("xmatrix-acp-recover-once");
+        let _timeout = ScopedAcpTurnTimeout::one_second();
+        let config = AcpVendorConfig::generic("antigravity");
+        let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
+            "antigravity-recover",
+            "antigravity",
+            "recover-after-timeout",
+            config.clone(),
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut events =
+            crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
+        let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
+        let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+        let mut images = Vec::new();
+        let cancelled = run
+            .execute_turn_with_recovery(
+                &mut events,
+                Some("channel-1"),
+                None,
+                "do long task",
+                vec![serde_json::json!({"type":"text","text":"do long task"})],
+                None,
+                true,
+                Some(&mut runtime_turn),
+                &mut images,
+            )
+            .await
+            .expect("recovered turn should complete");
+        assert!(!cancelled);
+
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["payload"]["category"] == "recovery"
+        })
+        .await;
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["phase"] == "assistant_delta"
+                && frame["metadata"]["payload"]["payload"]["delta"] == "recovered cleanly"
+        })
+        .await;
+        // Self-healing succeeded, so no agent turn-failure lifecycle notice was posted.
+        let recorded = frames.lock().unwrap();
+        assert!(
+            !recorded.iter().any(|frame| {
+                frame["type"] == "agent_lifecycle" && frame["reason"] == "turn_failed"
+            }),
+            "recovered turn must not post a false-alarm turn_failed notice"
+        );
+        drop(recorded);
+        run.app.shutdown().await;
+    })
+    .await
+    .expect("recovery fixture must not hang");
+}
+
+#[test]
+fn acp_recovery_policy_enforces_bounds_and_safety_guards() {
+    let hint = |kind, saw_output, saw_tool_call, externally_terminated| super::AcpTurnRecoveryHint {
+        kind,
+        saw_output,
+        saw_tool_call,
+        externally_terminated,
+    };
+    assert_eq!(
+        super::decide_acp_turn_recovery(
+            Some(&hint(super::AcpRecoveryKind::TimedOutUnwound, false, false, false)),
+            0,
+            false,
+            false,
+            Some("Antigravity ACP turn timed out"),
+        ),
+        super::AcpRecoveryAction::ContinueOnce {
+            verify_side_effects: false,
+        }
+    );
+    assert_eq!(
+        super::decide_acp_turn_recovery(
+            Some(&hint(super::AcpRecoveryKind::StreamClosed, true, false, false)),
+            0,
+            false,
+            false,
+            Some("Antigravity ACP event stream closed"),
+        ),
+        super::AcpRecoveryAction::ContinueOnce {
+            verify_side_effects: true,
+        }
+    );
+    // Hard cap: never exceeds 1 automatic recovery attempt.
+    assert_eq!(
+        super::decide_acp_turn_recovery(
+            Some(&hint(super::AcpRecoveryKind::TimedOutRestarted, false, true, false)),
+            super::ACP_MAX_AUTO_RECOVERY_ATTEMPTS,
+            false,
+            false,
+            Some("timed out"),
+        ),
+        super::AcpRecoveryAction::StopAndReport
+    );
+    // User cancel, queued delivery, external kill, missing hint, and auth/network failures never auto-recover.
+    for (h, cancelled, queued, detail) in [
+        (Some(hint(super::AcpRecoveryKind::TimedOutUnwound, false, false, false)), true, false, None),
+        (Some(hint(super::AcpRecoveryKind::TimedOutUnwound, false, false, false)), false, true, None),
+        (Some(hint(super::AcpRecoveryKind::ChildExitedWithOpenStdout, false, false, true)), false, false, None),
+        (None, false, false, Some("generic error")),
+        (Some(hint(super::AcpRecoveryKind::StreamClosed, false, false, false)), false, false, Some("401 Unauthorized")),
+        (Some(hint(super::AcpRecoveryKind::StreamClosed, false, false, false)), false, false, Some("ECONNRESET")),
+    ] {
+        assert_eq!(
+            super::decide_acp_turn_recovery(h.as_ref(), 0, cancelled, queued, detail),
+            super::AcpRecoveryAction::StopAndReport
+        );
+    }
 }

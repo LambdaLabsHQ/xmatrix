@@ -497,6 +497,7 @@ fn acp_mid_turn_abort_is_not_a_successful_completion() {
         usage: None,
         goal: None,
         model: None,
+        acp_recovery: None,
     };
     assert!(super::acp_turn_result_is_cancelled(&turn));
     assert_eq!(
