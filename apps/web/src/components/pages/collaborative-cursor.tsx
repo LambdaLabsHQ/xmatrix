@@ -77,6 +77,7 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   persistedStartedAt,
   preferFallback = false,
   announceStatus = true,
+  streaming = false,
   className,
 }: {
   instanceId: string;
@@ -86,6 +87,8 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   preferFallback?: boolean;
   /** Emit `role="status"` for standalone in-document cursors; omit inside interactive buttons. */
   announceStatus?: boolean;
+  /** True while this row is actively streaming block content (`block_stream_v1`). */
+  streaming?: boolean;
   className?: string;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
@@ -110,7 +113,7 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
     : progressText && !(progress?.label === "Writing" && isProseFallback)
       ? progressText
       : fallback;
-  const ariaStatusLabel = progress?.label === "Writing" && isProseFallback ? "Writing" : stage;
+  const ariaStatusLabel = (streaming || progress?.label === "Writing") && isProseFallback ? "Writing" : stage;
   const combined = stage && elapsed ? `${stage} ${elapsed}` : (stage || elapsed);
   if (!combined) return null;
   return (
@@ -189,6 +192,7 @@ export function PageCollaborativeCursor({
           instanceId={liveInstanceId}
           fallback={statusText}
           persistedStartedAt={persistedWorkStartedAt}
+          streaming={streaming}
         />
       ) : (live || parked) && statusText ? (
         <span className="truncate font-medium text-white/95">

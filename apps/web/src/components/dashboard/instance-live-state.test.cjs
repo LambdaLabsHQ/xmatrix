@@ -171,3 +171,13 @@ test("a tool step learns its file diff live and clears toolDiff outside tool sta
   assert.equal(state.instances.get("instance-1").toolDiff, undefined);
   assert.equal(state.instances.get("instance-1").steps[0].diff, "@@ -1 +1 @@\n-old\n+new");
 });
+
+test("committing an interim block transitions an active writer back to thinking", () => {
+  const writing = after([{ seq: 1, state: "writing" }]);
+  const committed = clearLiveWork(writing, "reply-ack", 1_500, "instance-1");
+  const active = committed.instances.get("instance-1");
+  assert.ok(active);
+  assert.equal(active.state, "thinking");
+  assert.equal(active.anchorMessageId, "reply-ack");
+  assert.equal(instanceLiveProgress(active)?.label, "Thinking");
+});

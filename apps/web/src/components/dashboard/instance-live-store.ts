@@ -113,10 +113,10 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
         commit(keepLiveInstances(state, liveIds()));
       }
     },
-    /** A Channel work-activity message finalized: flush pending frames, then reset that stretch. */
-    committedWork(messageId: string): void {
+    /** A Channel message finalized: flush pending frames, then reset a matching work stretch or writing phase. */
+    committedWork(messageId: string, senderInstanceId?: string): void {
       if (pending.length > 0) flush();
-      commit(clearLiveWork(state, messageId, now()));
+      commit(clearLiveWork(state, messageId, now(), senderInstanceId));
     },
     /** The socket closed or its reader left: nothing held outlives it. */
     clear(): void {

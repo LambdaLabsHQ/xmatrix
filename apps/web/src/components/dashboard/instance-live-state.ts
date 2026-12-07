@@ -158,25 +158,44 @@ export function applyInstanceLive(
   });
 }
 
-/** Finalizes an Instance's current work stretch once its work-activity message commits. */
+/** Finalizes an Instance's current work stretch, or steps an active writer back to thinking on block commit. */
 export function clearLiveWork(
   state: InstanceLiveState,
   messageId: string,
   now: number = Date.now(),
+  senderInstanceId?: string,
 ): InstanceLiveState {
   const worker = [...state.instances.values()].find((entry) => entry.workMessageId === messageId);
-  if (!worker) return state;
-  const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
-    ...worker,
-    workSince: now,
-    actions: 0,
-    steps: [],
-    workEnded: messageId,
-  };
-  delete next.workMessageId;
-  delete next.toolDetail;
-  delete next.toolDiff;
-  return withInstance(state, worker.instanceId, next);
+  if (worker) {
+    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
+      ...worker,
+      workSince: now,
+      actions: 0,
+      steps: [],
+      workEnded: messageId,
+    };
+    delete next.workMessageId;
+    delete next.toolDetail;
+    delete next.toolDiff;
+    return withInstance(state, worker.instanceId, next);
+  }
+  const writer = senderInstanceId ? state.instances.get(senderInstanceId) : undefined;
+  if (writer && writer.state === "writing") {
+    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
+      ...writer,
+      state: "thinking",
+      workSince: now,
+      actions: 0,
+      steps: [],
+      anchorMessageId: messageId,
+    };
+    delete next.workMessageId;
+    delete next.toolName;
+    delete next.toolDetail;
+    delete next.toolDiff;
+    return withInstance(state, writer.instanceId, next);
+  }
+  return state;
 }
 
 /** Drops live work progress for any Instance no longer present in the focused Channel. */
