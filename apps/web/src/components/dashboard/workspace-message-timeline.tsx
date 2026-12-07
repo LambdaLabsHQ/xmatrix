@@ -386,8 +386,10 @@ import {
   InlineCommentSlotProvider,
   prepareRichMessageContent,
   RichMessageContent,
+  type InlineCommentSlotRenderFn,
   type RichMessageCollaborativeCursor,
 } from "./workspace-shell-rich-message";
+import { useReadInlineCommentLayout } from "./use-read-inline-comment-layout";
 
 export type { TimelineItem } from "./workspace-shell-message-model";
 export { timelineBelongsToChannel } from "./timeline-view-model";
@@ -3310,7 +3312,7 @@ const MessageRow = memo(function MessageRow({
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
   openReductionAnchors?: readonly ReductionAnchorReference[];
-  renderInlineCommentSlot?: (commentIds: readonly string[]) => ReactNode;
+  renderInlineCommentSlot?: InlineCommentSlotRenderFn;
   onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
@@ -4297,11 +4299,16 @@ const MessageRow = memo(function MessageRow({
     () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
     [displayBody, hasCardBody, recalled],
   );
-  const { anchorSelections, unmatchedAnchorIds } = useMemo(() => {
+  const { anchorSelections, matchedAnchors, unmatchedAnchorIds } = useMemo(() => {
     if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
-      return { anchorSelections: undefined as readonly CollaborativeSelectionRange[] | undefined, unmatchedAnchorIds: [] as string[] };
+      return {
+        anchorSelections: undefined as readonly CollaborativeSelectionRange[] | undefined,
+        matchedAnchors: [] as readonly ReductionAnchorReference[],
+        unmatchedAnchorIds: [] as string[],
+      };
     }
     const out: CollaborativeSelectionRange[] = [];
+    const matched: ReductionAnchorReference[] = [];
     const unmatched: string[] = [];
     for (const anchor of openReductionAnchors) {
       const span = findAnchorQuoteRange(displayBody, anchor.quote, anchor.range);
@@ -4309,6 +4316,7 @@ const MessageRow = memo(function MessageRow({
         unmatched.push(anchor.commentMessageId);
         continue;
       }
+      matched.push(anchor);
       out.push({
         start: span.start,
         end: span.end,
@@ -4319,8 +4327,20 @@ const MessageRow = memo(function MessageRow({
         ...(anchor.commentMessageId === "__draft__" ? { active: true } : {}),
       });
     }
-    return { anchorSelections: out.length > 0 ? out : undefined, unmatchedAnchorIds: unmatched };
+    return {
+      anchorSelections: out.length > 0 ? out : undefined,
+      matchedAnchors: matched,
+      unmatchedAnchorIds: unmatched,
+    };
   }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled]);
+  const readCommentBodyRef = useRef<HTMLDivElement | null>(null);
+  const readInlineComments = useReadInlineCommentLayout({
+    containerRef: readCommentBodyRef,
+    enabled: Boolean(!editing && !hasCardBody && !parsedReductionRequest && matchedAnchors.length > 0),
+    matchedAnchors,
+    bodyKey: displayBody,
+    renderSlot: renderInlineCommentSlot,
+  });
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     const out: CollaborativeSelectionRange[] = [];
     if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
@@ -4478,8 +4498,9 @@ const MessageRow = memo(function MessageRow({
       connectorChip,
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
+      ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
     }),
-    [hasCardBody, parsedReductionRequest, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
+    [hasCardBody, parsedReductionRequest, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
@@ -4487,9 +4508,12 @@ const MessageRow = memo(function MessageRow({
   };
   const renderedProseContent = (
     <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
-      <div {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
+      <div
+        ref={readCommentBodyRef}
+        {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}
+      >
         <MessagePicturesContext.Provider value={drawPicture}>
-          <InlineCommentSlotProvider value={renderInlineCommentSlot}>
+          <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
             {programSpaceId && token && message.messageId ? (
               <MessageProgramFlowProvider
                 spaceId={programSpaceId}
@@ -4504,6 +4528,7 @@ const MessageRow = memo(function MessageRow({
             ) : richMessage.content}
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
+        {readInlineComments.portals}
       </div>
     </MentionReadMessageScopeProvider>
   );

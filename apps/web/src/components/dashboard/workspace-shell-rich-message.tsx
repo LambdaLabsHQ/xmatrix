@@ -9,6 +9,8 @@ import {
   Fragment,
   memo,
   useContext,
+  useLayoutEffect,
+  useRef,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -40,6 +42,7 @@ import {
   type CollaborativeSelectionRange,
   type SelectionHastNode,
 } from "./collaborative-selection";
+import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
 
@@ -96,28 +99,111 @@ const CARET_BLOCK_CONTAINERS = new Set([
 ]);
 const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 const CollaborativeCursorContext = createContext<RichMessageCollaborativeCursor | undefined>(undefined);
-const InlineCommentSlotContext = createContext<((commentIds: readonly string[]) => ReactNode) | undefined>(undefined);
+export type InlineCommentSlotRenderFn = (
+  commentIds: readonly string[],
+  anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+) => ReactNode;
+
+export interface InlineCommentSlotContextValue {
+  readonly renderSlot: InlineCommentSlotRenderFn;
+  readonly getPortalHost?: (commentId: string) => HTMLDivElement | null;
+  readonly alignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>;
+}
+
+const InlineCommentSlotContext = createContext<InlineCommentSlotContextValue | undefined>(undefined);
 
 export function InlineCommentSlotProvider({
   value,
   children,
 }: {
-  readonly value: ((commentIds: readonly string[]) => ReactNode) | undefined;
+  readonly value: InlineCommentSlotRenderFn | InlineCommentSlotContextValue | undefined;
   readonly children: ReactNode;
 }) {
-  return <InlineCommentSlotContext.Provider value={value}>{children}</InlineCommentSlotContext.Provider>;
+  const normalized: InlineCommentSlotContextValue | undefined =
+    typeof value === "function" ? { renderSlot: value } : value;
+  return <InlineCommentSlotContext.Provider value={normalized}>{children}</InlineCommentSlotContext.Provider>;
+}
+
+function attachPortalHostsPreservingFocus(
+  slotEl: HTMLDivElement,
+  hosts: readonly HTMLDivElement[],
+): void {
+  const doc = slotEl.ownerDocument;
+  const active = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+  const restoreFocus = Boolean(active && hosts.some((host) => host.contains(active)));
+  const selection =
+    restoreFocus && (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement)
+      ? {
+          start: active.selectionStart,
+          end: active.selectionEnd,
+          direction: active.selectionDirection ?? undefined,
+        }
+      : null;
+
+  let unchanged = slotEl.childElementCount === hosts.length;
+  if (unchanged) {
+    for (let i = 0; i < hosts.length; i += 1) {
+      if (slotEl.children[i] !== hosts[i]) {
+        unchanged = false;
+        break;
+      }
+    }
+  }
+  if (unchanged) return;
+
+  for (let i = 0; i < hosts.length; i += 1) {
+    const host = hosts[i]!;
+    const current = slotEl.children[i];
+    if (current !== host) {
+      slotEl.insertBefore(host, current ?? null);
+    }
+  }
+  while (slotEl.childElementCount > hosts.length) {
+    slotEl.lastElementChild?.remove();
+  }
+
+  if (restoreFocus && active && doc.activeElement !== active) {
+    active.focus({ preventScroll: true });
+    if (selection && (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement)) {
+      active.setSelectionRange(selection.start, selection.end, selection.direction);
+    }
+  }
 }
 
 function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
-  const renderSlot = useContext(InlineCommentSlotContext);
-  if (!renderSlot || !rawIds) return null;
-  const ids = rawIds.split(",").map((id) => id.trim()).filter(Boolean);
-  if (ids.length === 0) return null;
-  const content = renderSlot(ids);
+  const ctx = useContext(InlineCommentSlotContext);
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  const ids = rawIds ? rawIds.split(",").map((id) => id.trim()).filter(Boolean) : [];
+  const usePortalHosts = Boolean(ctx?.getPortalHost);
+
+  useLayoutEffect(() => {
+    if (!usePortalHosts || !ctx?.getPortalHost || !slotRef.current) return;
+    const hosts: HTMLDivElement[] = [];
+    for (const id of ids) {
+      const host = ctx.getPortalHost(id);
+      if (host) hosts.push(host);
+    }
+    attachPortalHostsPreservingFocus(slotRef.current, hosts);
+  });
+
+  if (!ctx || ids.length === 0) return null;
+  if (usePortalHosts) {
+    return (
+      <div
+        ref={slotRef}
+        data-inline-comment-slot="true"
+        data-comment-slot-ids={ids.join(",")}
+        className="block w-full"
+        onClick={(event) => event.stopPropagation()}
+      />
+    );
+  }
+  const content = ctx.renderSlot(ids, ctx.alignments);
   if (!content) return null;
   return (
     <div
       data-inline-comment-slot="true"
+      data-comment-slot-ids={ids.join(",")}
       className="block w-full"
       onClick={(event) => event.stopPropagation()}
     >
@@ -187,6 +273,7 @@ function rehypeCollaborativeCursor(
   options?: {
     readonly rawSource?: string;
     readonly selections?: readonly CollaborativeSelectionRange[];
+    readonly visualLineBreaks?: ReadonlyMap<string, number>;
   },
 ) {
   return (tree: HastNode) => {
@@ -282,6 +369,9 @@ function rehypeCollaborativeCursor(
       applyCollaborativeSelectionsToHast(tree, activeSelections, {
         rawSource: options?.rawSource,
         mapRawRange: mapRawRangeToRendered,
+        ...(options?.visualLineBreaks && options.visualLineBreaks.size > 0
+          ? { visualLineBreaks: options.visualLineBreaks }
+          : {}),
       });
     }
   };
@@ -346,6 +436,8 @@ type RichMessageInput = {
   collaborativeCursor?: RichMessageCollaborativeCursor;
   /** Remote collaborators' active text selections (`start < end`) to highlight in ~22% cursor color. */
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
+  /** Measured block-local visual line-end offsets so inline comments open directly below their highlighted line. */
+  visualLineBreaks?: ReadonlyMap<string, number>;
 };
 
 export const RichMessageContent = memo(function RichMessageContent(input: RichMessageInput) {
@@ -480,6 +572,7 @@ export function prepareRichMessageContent({
   connectorChip,
   collaborativeCursor,
   collaborativeSelections,
+  visualLineBreaks,
 }: RichMessageInput) {
   const picturedPlaces = new Set<number>();
   const nornRunBlocks = { count: 0 };
@@ -550,6 +643,7 @@ export function prepareRichMessageContent({
             {
               ...(rawSource ? { rawSource } : {}),
               ...(activeSelections.length > 0 ? { selections: activeSelections } : {}),
+              ...(visualLineBreaks && visualLineBreaks.size > 0 ? { visualLineBreaks } : {}),
             },
           ],
         ]

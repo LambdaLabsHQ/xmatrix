@@ -77,6 +77,7 @@ import {
   taskShortcut,
 } from "../pages/page-editor-setup";
 import { useLiveBlockComments } from "./live-block-comments";
+import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import { findAnchorQuoteRange, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
@@ -248,7 +249,10 @@ export interface LiveBlockEditorProps {
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
   readonly commentAnchors?: readonly ReductionAnchorReference[];
-  readonly renderCommentSlot?: (ids: readonly string[]) => React.ReactNode;
+  readonly renderCommentSlot?: (
+    ids: readonly string[],
+    anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+  ) => React.ReactNode;
   readonly onStartComment?: (anchor: { readonly quote: string; readonly range: AnchorTextRange }) => void;
   /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
   readonly initialTableScrollOffsets?: readonly number[];

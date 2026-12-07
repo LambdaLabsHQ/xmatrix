@@ -306,6 +306,19 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_visual_line_slot_pos(can_split_block: MoonBit.Bool,
+                                             anchor_end_pos: MoonBit.Int,
+                                             line_end_pos: MoonBit.Int,
+                                             block_end_pos: MoonBit.Int,
+                                             block_after_pos: MoonBit.Int): any;
+
+export function comment_inline_anchor_alignment(has_anchor: MoonBit.Bool,
+                                                anchor_left: MoonBit.Int,
+                                                anchor_right: MoonBit.Int,
+                                                container_width: MoonBit.Int,
+                                                card_width: MoonBit.Int,
+                                                pointer_inset: MoonBit.Int): any;
+
 export function comment_reply_placement_decision(root_has_parent: MoonBit.Bool,
                                                  confirmed_reply_count: MoonBit.Int): any;
 

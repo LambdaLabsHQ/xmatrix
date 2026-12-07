@@ -770,3 +770,95 @@ test("child-block inline comment replies stay in chronological order across inve
   await expect.poll(entryIds).toEqual(["m5", "m6", "m7", "m8"]);
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
 });
+
+test("multi-line paragraph inline comment attaches directly below the highlighted visual line with horizontal anchor alignment and upward pointer", async ({ page }) => {
+  const quote = "前端状态机";
+  const body = "已定位到 `apps/web/src/components/dashboard/workspace-message-timeline.tsx:1796` 的 `Loading` `earlier messages...` 渲染与加载逻辑。正在排查前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长阻塞的根因。";
+  const quoteStart = body.indexOf(quote);
+  const quoteEnd = quoteStart + quote.length;
+  const t0 = Date.parse(E2E_NOW);
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-multiline",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: new Date(t0).toISOString(),
+      from: E2E_USER_SENDER,
+      body,
+    },
+    {
+      messageId: "c-multiline",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      parentMessageId: "m-multiline",
+      sentAt: new Date(t0 + 1000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: `\`\`\`comment\ntarget: m-multiline\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\nprefer 函数式 over 状态机!`,
+    },
+  ]);
+
+  const msgBody = page.locator("[data-message-body='m-multiline']");
+  const anchor = msgBody.locator("[data-comment-id='c-multiline']").last();
+  const card = msgBody.locator("[data-comment-card-id='c-multiline']");
+  const pointer = card.locator("[data-comment-anchor-pointer='true']");
+  const firstPart = msgBody.locator("p[data-comment-split-part='first']");
+  const contPart = msgBody.locator("p[data-comment-split-part='cont']");
+
+  await expect(anchor).toBeVisible();
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-comment-anchor-aligned", "true");
+  await expect(pointer).toBeVisible();
+  await expect(firstPart).toBeVisible();
+  await expect(contPart).toBeVisible();
+
+  const [anchorBox, cardBox, pointerBox, firstBox, contBox] = await Promise.all([
+    anchor.boundingBox(),
+    card.boundingBox(),
+    pointer.boundingBox(),
+    firstPart.boundingBox(),
+    contPart.boundingBox(),
+  ]);
+  expect(anchorBox && cardBox && pointerBox && firstBox && contBox).toBeTruthy();
+
+  // 1) Vertically: card sits directly beneath the highlighted visual line (<= 16px gap)
+  //    and strictly ABOVE the continuation line ("阻塞的根因。").
+  expect(cardBox!.y).toBeGreaterThanOrEqual(anchorBox!.y + anchorBox!.height - 1);
+  expect(cardBox!.y - (anchorBox!.y + anchorBox!.height)).toBeLessThanOrEqual(16);
+  expect(contBox!.y).toBeGreaterThanOrEqual(cardBox!.y + cardBox!.height - 2);
+
+  // 2) Horizontally: card aligns directly to the highlight's left edge (clamped inside the paragraph width)
+  //    and never overflows the paragraph's right edge.
+  const expectedCardLeft = Math.min(
+    Math.max(0, anchorBox!.x - firstBox!.x),
+    Math.max(0, firstBox!.width - cardBox!.width),
+  );
+  expect(cardBox!.x).toBeGreaterThan(firstBox!.x + 40);
+  expect(Math.abs((cardBox!.x - firstBox!.x) - expectedCardLeft)).toBeLessThanOrEqual(4);
+  expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(firstBox!.x + firstBox!.width + 2);
+
+  // 3) Upward pointer aligns directly with the horizontal center of the highlighted phrase.
+  const anchorCenterX = anchorBox!.x + anchorBox!.width / 2;
+  const pointerCenterX = pointerBox!.x + pointerBox!.width / 2;
+  expect(Math.abs(pointerCenterX - anchorCenterX)).toBeLessThanOrEqual(4);
+
+  // 4) Entering Edit mode keeps the embedded comment aligned to the exact highlight line & horizontal anchor.
+  await firstPart.click();
+  const editCard = page.locator("[data-live-block-editor='edit'] [data-comment-card-id='c-multiline']");
+  const editAnchor = page.locator("[data-live-block-editor='edit'] [data-comment-id='c-multiline']").last();
+  const editPointer = editCard.locator("[data-comment-anchor-pointer='true']");
+  await expect(editCard).toBeVisible();
+  await expect(editCard).toHaveAttribute("data-comment-anchor-aligned", "true");
+  await expect(editPointer).toBeVisible();
+  const [editAnchorBox, editCardBox, editPointerBox] = await Promise.all([
+    editAnchor.boundingBox(),
+    editCard.boundingBox(),
+    editPointer.boundingBox(),
+  ]);
+  expect(editAnchorBox && editCardBox && editPointerBox).toBeTruthy();
+  expect(editCardBox!.y).toBeGreaterThanOrEqual(editAnchorBox!.y + editAnchorBox!.height - 1);
+  expect(editCardBox!.y - (editAnchorBox!.y + editAnchorBox!.height)).toBeLessThanOrEqual(16);
+  const editAnchorCenterX = editAnchorBox!.x + editAnchorBox!.width / 2;
+  const editPointerCenterX = editPointerBox!.x + editPointerBox!.width / 2;
+  expect(Math.abs(editPointerCenterX - editAnchorCenterX)).toBeLessThanOrEqual(4);
+});

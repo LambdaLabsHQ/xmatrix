@@ -14,6 +14,7 @@ const {
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
   applyCollaborativeSelectionsToHast,
+  collectVisibleHastText,
   collaborativeSelectionBackground,
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
@@ -720,4 +721,99 @@ test("resolveCoEditBaselineBody walks back past consecutive edits by the same hu
     ),
     null,
   );
+});
+
+test("visualLineBreaks splits multi-line paragraphs cleanly at exact visual line end without breaking inline tags or final lines", () => {
+  const { commentInlineAnchorAlignment, commentVisualLineSlotPos } = require("@xmatrix/core-mbt");
+
+  const line12 = "正在排查前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长";
+  const line3 = "阻塞的根因。";
+  const full = line12 + line3;
+  const quoteStart = full.indexOf("前端状态机");
+  const quoteEnd = quoteStart + "前端状态机".length;
+
+  // 1. Mid-paragraph visual line break splits <p> into first + slot + cont siblings.
+  const splitTree = paragraphTree(full);
+  splitTree.children[0].position = { start: { offset: 0 }, end: { offset: full.length } };
+  splitTree.children[0].children[0].position = { start: { offset: 0 }, end: { offset: full.length } };
+  applyCollaborativeSelectionsToHast(
+    splitTree,
+    [{ start: quoteStart, end: quoteEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-mid" }],
+    { visualLineBreaks: new Map([["c-mid", line12.length]]) },
+  );
+  assert.equal(splitTree.children.length, 3);
+  assert.equal(splitTree.children[0].tagName, "p");
+  assert.equal(splitTree.children[0].properties.dataCommentSplitPart, "first");
+  assert.equal(splitTree.children[0].properties.dataCommentSplitGroup, "g0");
+  assert.equal(collectVisibleHastText(splitTree.children[0]), line12);
+  assert.equal(splitTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(splitTree.children[1].properties.dataCommentIds, "c-mid");
+  assert.equal(splitTree.children[2].tagName, "p");
+  assert.equal(splitTree.children[2].properties.dataCommentSplitPart, "cont");
+  assert.equal(splitTree.children[2].properties.dataCommentSplitGroup, "g0");
+  assert.equal(collectVisibleHastText(splitTree.children[2]), line3);
+
+  // 2. Final visual line (offset == full.length) leaves <p> unsplit and emits slot after <p>.
+  const lastLineTree = paragraphTree(full);
+  applyCollaborativeSelectionsToHast(
+    lastLineTree,
+    [{ start: quoteStart, end: quoteEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-last" }],
+    { visualLineBreaks: new Map([["c-last", full.length]]) },
+  );
+  assert.equal(lastLineTree.children.length, 2);
+  assert.equal(lastLineTree.children[0].tagName, "p");
+  assert.equal(lastLineTree.children[0].properties.dataCommentSplitPart, undefined);
+  assert.equal(lastLineTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+
+  // 3. Tight <li> splits inline children cleanly directly inside <li>.
+  const tightLiTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "ul",
+        properties: {},
+        children: [
+          {
+            type: "element",
+            tagName: "li",
+            properties: {},
+            children: [{ type: "text", value: full }],
+          },
+        ],
+      },
+    ],
+  };
+  applyCollaborativeSelectionsToHast(
+    tightLiTree,
+    [{ start: quoteStart, end: quoteEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-li" }],
+    { visualLineBreaks: new Map([["c-li", line12.length]]) },
+  );
+  const liChildren = tightLiTree.children[0].children[0].children;
+  const slotIdx = liChildren.findIndex((n) => n.tagName === INLINE_COMMENT_SLOT_TAG);
+  assert.ok(slotIdx > 0 && slotIdx < liChildren.length - 1, "tight li slot must sit between upper and lower inline halves");
+  assert.equal(liChildren[slotIdx].properties.dataCommentIds, "c-li");
+
+  // 4. Z3-proved horizontal alignment & pointer bounds.
+  const midAlign = commentInlineAnchorAlignment({
+    hasAnchor: true,
+    anchorLeft: 325,
+    anchorRight: 400,
+    containerWidth: 760,
+    cardWidth: 448,
+    pointerInset: 18,
+  });
+  assert.equal(midAlign.cardLeft, 312);
+  assert.equal(midAlign.pointerLeft, 50);
+  assert.equal(midAlign.showPointer, true);
+
+  const visualMid = commentVisualLineSlotPos({
+    canSplitBlock: true,
+    anchorEndPos: quoteEnd,
+    lineEndPos: line12.length,
+    blockEndPos: full.length,
+    blockAfterPos: full.length + 1,
+  });
+  assert.equal(visualMid.splitInline, true);
+  assert.equal(visualMid.slotPos, line12.length);
 });

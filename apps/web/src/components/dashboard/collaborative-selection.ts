@@ -2,6 +2,7 @@ import {
   commentAstRunMapRange,
   commentBlockSlotDecision,
   commentInlineCodeRawSpan,
+  commentVisualLineSlotPos,
   readingSelectionPhase,
   selectionNormalizeSpan,
 } from "@xmatrix/core-mbt";
@@ -344,6 +345,8 @@ export function applyCollaborativeSelectionsToHast(
       rawStart: number,
       rawEnd: number,
     ) => { readonly start: number; readonly end: number };
+    /** Optional measured block-local visual line-end offsets keyed by commentId. */
+    readonly visualLineBreaks?: ReadonlyMap<string, number>;
   },
 ): boolean {
   if (selections.length === 0) return false;
@@ -491,7 +494,7 @@ export function applyCollaborativeSelectionsToHast(
 
   visit(tree);
   if (expectedAnchors.length > 0) {
-    insertInlineCommentSlots(tree, expectedAnchors);
+    insertInlineCommentSlots(tree, expectedAnchors, options?.visualLineBreaks);
   }
   return highlighted || expectedAnchors.length > 0;
 }
@@ -515,6 +518,107 @@ function collectCommentIds(node: SelectionHastNode, out: Set<string>, skipLists:
   for (const child of node.children) collectCommentIds(child, out, skipLists);
 }
 
+function collectAnchorEndOffsets(
+  node: SelectionHastNode,
+  cursor: { offset: number },
+  out: Map<string, number>,
+  skipLists: boolean,
+): void {
+  if (node.type === "text" && typeof node.value === "string") {
+    cursor.offset += node.value.length;
+    return;
+  }
+  if (node.type === "element" && skipLists && node.tagName && LIST_CONTAINERS.has(node.tagName)) {
+    return;
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      collectAnchorEndOffsets(child, cursor, out, skipLists);
+    }
+  }
+  if (node.type === "element") {
+    const id = node.properties?.dataCommentId;
+    if (typeof id === "string" && id) {
+      out.set(id, cursor.offset);
+    }
+  }
+}
+
+function hastVisibleLength(node: SelectionHastNode): number {
+  if (node.type === "text" && typeof node.value === "string") return node.value.length;
+  if (!Array.isArray(node.children)) return 0;
+  let total = 0;
+  for (const child of node.children) total += hastVisibleLength(child);
+  return total;
+}
+
+function splitHastNodesAtOffset(
+  nodes: readonly SelectionHastNode[],
+  cutOffset: number,
+): { readonly left: SelectionHastNode[]; readonly right: SelectionHastNode[] } {
+  const left: SelectionHastNode[] = [];
+  const right: SelectionHastNode[] = [];
+  let offset = 0;
+
+  for (const node of nodes) {
+    const len = hastVisibleLength(node);
+    if (len === 0) {
+      if (offset <= cutOffset) left.push(node);
+      else right.push(node);
+      continue;
+    }
+    const end = offset + len;
+    if (end <= cutOffset) {
+      left.push(node);
+    } else if (offset >= cutOffset) {
+      right.push(node);
+    } else if (node.type === "text" && typeof node.value === "string") {
+      const localCut = cutOffset - offset;
+      left.push(sliceHastTextNode(node, node.value, 0, localCut));
+      right.push(sliceHastTextNode(node, node.value, localCut, node.value.length));
+    } else if (Array.isArray(node.children)) {
+      const split = splitHastNodesAtOffset(node.children, cutOffset - offset);
+      if (split.left.length > 0) {
+        left.push({
+          ...node,
+          properties: node.properties ? { ...node.properties } : undefined,
+          children: split.left,
+        });
+      }
+      if (split.right.length > 0) {
+        right.push({
+          ...node,
+          properties: node.properties ? { ...node.properties } : undefined,
+          children: split.right,
+        });
+      }
+    } else {
+      left.push(node);
+    }
+    offset = end;
+  }
+
+  return { left, right };
+}
+
+function splitHastNodesAtOffsets(
+  nodes: readonly SelectionHastNode[],
+  sortedOffsets: readonly number[],
+): SelectionHastNode[][] {
+  const segments: SelectionHastNode[][] = [];
+  let remaining: readonly SelectionHastNode[] = nodes;
+  let consumed = 0;
+  for (const offset of sortedOffsets) {
+    const localCut = Math.max(0, offset - consumed);
+    const { left, right } = splitHastNodesAtOffset(remaining, localCut);
+    segments.push(left);
+    remaining = right;
+    consumed = offset;
+  }
+  segments.push([...remaining]);
+  return segments;
+}
+
 function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
   return {
     type: "element",
@@ -534,16 +638,19 @@ function nodeRawBounds(node: SelectionHastNode): { readonly hasPos: boolean; rea
 }
 
 /**
- * Injects `<xmatrix-comment-slot>` in-flow directly after the exact paragraph,
- * heading, table, code block, or list item containing each comment passage.
- * Uses Z3-proved `commentBlockSlotDecision` (highlighted spans first, then exact
- * AST block position overlap) so comments never spuriously fall to message bottom.
+ * Injects `<xmatrix-comment-slot>` in-flow directly after the exact visual
+ * line (when `visualLineBreaks` marks a mid-paragraph/mid-item wrap) or block
+ * containing each comment passage. Uses Z3-proved `commentBlockSlotDecision`
+ * and `commentVisualLineSlotPos` so comments attach directly beneath the
+ * highlighted line without breaking sentences mid-line or drifting to block end.
  */
 function insertInlineCommentSlots(
   root: SelectionHastNode,
   expectedAnchors: readonly ExpectedCommentAnchor[] = [],
+  visualLineBreaks?: ReadonlyMap<string, number>,
 ): void {
   const emitted = new Set<string>();
+  let splitGroupSeq = 0;
 
   const claimMatchingAnchors = (
     highlightedIds: ReadonlySet<string>,
@@ -573,6 +680,138 @@ function insertInlineCommentSlots(
     return fresh;
   };
 
+  const partitionVisualLineSlots = (
+    fresh: readonly string[],
+    anchorEnds: ReadonlyMap<string, number>,
+    totalLen: number,
+  ): {
+    readonly splitBuckets: ReadonlyMap<number, string[]>;
+    readonly sortedOffsets: readonly number[];
+    readonly afterIds: readonly string[];
+  } => {
+    const splitBuckets = new Map<number, string[]>();
+    const afterIds: string[] = [];
+    for (const id of fresh) {
+      const measuredLineEnd = visualLineBreaks?.get(id);
+      const anchorEnd = anchorEnds.get(id);
+      const decision = commentVisualLineSlotPos({
+        canSplitBlock: measuredLineEnd !== undefined && anchorEnd !== undefined,
+        anchorEndPos: anchorEnd ?? 0,
+        lineEndPos: measuredLineEnd ?? totalLen,
+        blockEndPos: totalLen,
+        blockAfterPos: totalLen,
+      });
+      if (decision.splitInline) {
+        const list = splitBuckets.get(decision.slotPos);
+        if (list) list.push(id);
+        else splitBuckets.set(decision.slotPos, [id]);
+      } else {
+        afterIds.push(id);
+      }
+    }
+    const sortedOffsets = [...splitBuckets.keys()].sort((a, b) => a - b);
+    return { splitBuckets, sortedOffsets, afterIds };
+  };
+
+  const emitSplitSegments = (
+    nodes: readonly SelectionHastNode[],
+    splitBuckets: ReadonlyMap<number, string[]>,
+    sortedOffsets: readonly number[],
+    afterIds: readonly string[],
+    target: SelectionHastNode[],
+    emitSegment: (segmentChildren: SelectionHastNode[], index: number) => void,
+  ): void => {
+    const segments = splitHastNodesAtOffsets(nodes, sortedOffsets);
+    for (let i = 0; i < segments.length; i += 1) {
+      emitSegment(segments[i]!, i);
+      if (i < sortedOffsets.length) {
+        target.push(makeCommentSlotNode(splitBuckets.get(sortedOffsets[i]!)!));
+      }
+    }
+    if (afterIds.length > 0) {
+      target.push(makeCommentSlotNode(afterIds));
+    }
+  };
+
+  const emitBlockWithSlots = (
+    blockNode: SelectionHastNode,
+    fresh: readonly string[],
+    target: SelectionHastNode[],
+  ): void => {
+    if (fresh.length === 0) {
+      target.push(blockNode);
+      return;
+    }
+    const canSplitParagraph =
+      blockNode.type === "element"
+      && blockNode.tagName === "p"
+      && Array.isArray(blockNode.children)
+      && Boolean(visualLineBreaks && visualLineBreaks.size > 0);
+    if (!canSplitParagraph) {
+      target.push(blockNode);
+      target.push(makeCommentSlotNode(fresh));
+      return;
+    }
+
+    const cursor = { offset: 0 };
+    const anchorEnds = new Map<string, number>();
+    collectAnchorEndOffsets(blockNode, cursor, anchorEnds, false);
+    const { splitBuckets, sortedOffsets, afterIds } = partitionVisualLineSlots(fresh, anchorEnds, cursor.offset);
+
+    if (sortedOffsets.length === 0) {
+      target.push(blockNode);
+      if (afterIds.length > 0) target.push(makeCommentSlotNode(afterIds));
+      return;
+    }
+
+    const groupId = `g${splitGroupSeq++}`;
+    emitSplitSegments(blockNode.children!, splitBuckets, sortedOffsets, afterIds, target, (segmentChildren, i) => {
+      if (segmentChildren.length === 0) return;
+      target.push({
+        ...blockNode,
+        properties: {
+          ...blockNode.properties,
+          dataCommentSplitGroup: groupId,
+          dataCommentSplitPart: i === 0 ? "first" : "cont",
+        },
+        children: segmentChildren,
+      });
+    });
+  };
+
+  const emitTightListInlineWithSlots = (
+    inlineNodes: readonly SelectionHastNode[],
+    fresh: readonly string[],
+    target: SelectionHastNode[],
+  ): void => {
+    if (fresh.length === 0) {
+      target.push(...inlineNodes);
+      return;
+    }
+    if (!visualLineBreaks || visualLineBreaks.size === 0 || inlineNodes.length === 0) {
+      target.push(...inlineNodes);
+      target.push(makeCommentSlotNode(fresh));
+      return;
+    }
+
+    const cursor = { offset: 0 };
+    const anchorEnds = new Map<string, number>();
+    for (const inlineNode of inlineNodes) {
+      collectAnchorEndOffsets(inlineNode, cursor, anchorEnds, true);
+    }
+    const { splitBuckets, sortedOffsets, afterIds } = partitionVisualLineSlots(fresh, anchorEnds, cursor.offset);
+
+    if (sortedOffsets.length === 0) {
+      target.push(...inlineNodes);
+      if (afterIds.length > 0) target.push(makeCommentSlotNode(afterIds));
+      return;
+    }
+
+    emitSplitSegments(inlineNodes, splitBuckets, sortedOffsets, afterIds, target, (segmentChildren) => {
+      target.push(...segmentChildren);
+    });
+  };
+
   const walk = (node: SelectionHastNode): void => {
     if (!Array.isArray(node.children) || node.children.length === 0) return;
 
@@ -580,33 +819,40 @@ function insertInlineCommentSlots(
       const nextChildren: SelectionHastNode[] = [];
       let insertedOwnSlot = false;
       const ownIds = new Set<string>();
+      const ownInlineBuffer: SelectionHastNode[] = [];
+
+      const flushOwnInline = () => {
+        if (insertedOwnSlot) return;
+        const fresh = claimMatchingAnchors(ownIds, node);
+        emitTightListInlineWithSlots(ownInlineBuffer, fresh, nextChildren);
+        ownInlineBuffer.length = 0;
+        insertedOwnSlot = true;
+      };
+
       for (const child of node.children) {
         if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+          if (ownInlineBuffer.length > 0) {
+            nextChildren.push(...ownInlineBuffer);
+            ownInlineBuffer.length = 0;
+          }
           const childIds = new Set<string>();
           collectCommentIds(child, childIds, false);
-          nextChildren.push(child);
           const fresh = claimMatchingAnchors(childIds, child);
-          if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
+          emitBlockWithSlots(child, fresh, nextChildren);
           continue;
         }
         if (child.type === "element" && child.tagName && LIST_CONTAINERS.has(child.tagName)) {
-          if (!insertedOwnSlot) {
-            const fresh = claimMatchingAnchors(ownIds, node);
-            if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
-            insertedOwnSlot = true;
-          }
+          flushOwnInline();
           walk(child);
           nextChildren.push(child);
           continue;
         }
         collectCommentIds(child, ownIds, true);
         walk(child);
-        nextChildren.push(child);
+        if (insertedOwnSlot) nextChildren.push(child);
+        else ownInlineBuffer.push(child);
       }
-      if (!insertedOwnSlot) {
-        const fresh = claimMatchingAnchors(ownIds, node);
-        if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
-      }
+      flushOwnInline();
       node.children = nextChildren;
       return;
     }
@@ -616,9 +862,8 @@ function insertInlineCommentSlots(
       if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
         const childIds = new Set<string>();
         collectCommentIds(child, childIds, false);
-        nextChildren.push(child);
         const fresh = claimMatchingAnchors(childIds, child);
-        if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
+        emitBlockWithSlots(child, fresh, nextChildren);
         continue;
       }
       walk(child);
