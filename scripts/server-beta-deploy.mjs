@@ -162,19 +162,17 @@ export async function orchestrateServerBetaDeploy({
     return result;
   };
 
-  // Phase 1: Parallel bundle prep & PG expand readiness.
-  const [hubPrep, webPrep] = await Promise.all([
-    shipHub
-      ? Promise.all([timed("prepare-hub", prepareHub), timed("verify-postgres", verifyPostgres)]).then(([prep]) => prep)
-      : Promise.resolve(null),
-    shipWeb ? timed("prepare-web", prepareWeb) : Promise.resolve(null),
-  ]);
-
-  // Phase 2: Causal deployment — Hub deploys while Web stages at 0% traffic.
-  const [hubResult, stagedWeb] = await Promise.all([
-    shipHub ? timed("deploy-hub", () => deployAndVerifyHub(hubPrep)) : Promise.resolve(null),
-    shipWeb ? timed("stage-web", () => stageWebInactive(webPrep)) : Promise.resolve(null),
-  ]);
+  // Run Hub lane (`prepare-hub` || `verify-postgres` -> `deploy-hub`) in
+  // parallel with Web 0%-traffic staging (`prepare-web` -> `stage-web`), so
+  // Web staging overlaps both PG expand and Hub canary without mutating live traffic.
+  const hubLane = shipHub
+    ? Promise.all([timed("prepare-hub", prepareHub), timed("verify-postgres", verifyPostgres)])
+        .then(([hubPrep]) => timed("deploy-hub", () => deployAndVerifyHub(hubPrep)))
+    : Promise.resolve(null);
+  const webStageLane = shipWeb
+    ? timed("prepare-web", prepareWeb).then((webPrep) => timed("stage-web", () => stageWebInactive(webPrep)))
+    : Promise.resolve(null);
+  const [hubResult, stagedWeb] = await Promise.all([hubLane, webStageLane]);
 
   // Phase 3: Web compatibility check & 1s REST activation (strictly after Hub is 100% live).
   let webResult = null;
@@ -516,7 +514,7 @@ async function runDeployCli(argv) {
         "--expected-sha", deploySha,
       ]);
       await Promise.all([
-        runAsync(process.execPath, ["scripts/mcp-edge-policy.mjs"]),
+        runAsync(process.execPath, ["scripts/mcp-edge-policy.mjs"], { env: { ...env, XMATRIX_HUB_ORIGIN: hubOrigin } }),
         runAsync(process.execPath, ["scripts/https-postdeploy-smoke.mjs", hubOrigin]),
       ]);
       rmSync(hubBundleDir, { recursive: true, force: true });
