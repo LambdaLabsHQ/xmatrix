@@ -1067,14 +1067,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const syncLandedDraft = () => {
       setLandedDraft(landedMarkdown());
     };
-    const landBaseline = (next: string) => {
+    const landBaseline = (next: string, targetView?: EditorView) => {
       baselineMarkdown = next;
       syncLandedDraft();
       if (commandRefreshQueued) return;
       commandRefreshQueued = true;
       queueMicrotask(() => {
         commandRefreshQueued = false;
-        if (!view.isDestroyed) view.setProps({});
+        const currentView = targetView ?? viewRef.current;
+        if (currentView && !currentView.isDestroyed) currentView.setProps({});
       });
     };
     let lastConfirmedServerBody = baselineMarkdown;
@@ -1233,11 +1234,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     window.addEventListener("blur", onWindowPointerEnd);
     window.addEventListener("focus", onWindowFocus);
 
-    const currentMarkdown = () => editableMarkdownOf(view.state.doc);
-    const isImeBusy = (): boolean =>
+    const currentMarkdown = (targetView: EditorView = view) => editableMarkdownOf(targetView.state.doc);
+    const isImeBusy = (targetView: EditorView = view): boolean =>
       shouldDeferLiveBlockCommit({
         composing,
-        viewComposing: !view.isDestroyed && view.composing,
+        viewComposing: !targetView.isDestroyed && targetView.composing,
         settling: compositionSettling,
       }) || imeKeyGraceTimer !== null;
     const isAnyCompletionOpen = () => Boolean(
@@ -1245,13 +1246,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       || mentionOpenRef.current,
     );
 
-    const emitDraft = (active: boolean, immediate = false) => {
+    const emitDraft = (active: boolean, immediate = false, targetView: EditorView = view) => {
       const p = propsRef.current;
       const sendNow = () => {
         broadcastTimer = null;
+        if (targetView.isDestroyed) return;
         lastBroadcastAt = Date.now();
-        const { from, to, head } = view.state.selection;
-        sendDraftRef.current(buildDraftPayload(p, view.state.doc, from, to, head, active));
+        const { from, to, head } = targetView.state.selection;
+        sendDraftRef.current(buildDraftPayload(p, targetView.state.doc, from, to, head, active));
       };
       if (!active || immediate) {
         if (broadcastTimer !== null) {
@@ -1802,18 +1804,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
     };
 
-    const canAutoCommitNow = (forAutoSummonSettle = false): boolean => {
+    const canAutoCommitNow = (forAutoSummonSettle = false, targetView: EditorView = view): boolean => {
       if (
         dismissed
         || writeLoop.isInFlight()
-        || isImeBusy()
+        || isImeBusy(targetView)
         || imeKeyGraceTimer !== null
         || isAnyCompletionOpen()
         || uploadingCountRef.current > 0
       ) {
         return false;
       }
-      const raw = currentMarkdown();
+      const raw = currentMarkdown(targetView);
       if (forAutoSummonSettle) {
         const plan = resolveBlockFlushPlan("pause", landedMarkdown(), raw);
         return plan.action === "commit" && plan.allowAutoSummon;
@@ -1826,9 +1828,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       );
     };
 
-    const scheduleAutoCommit = () => {
+    const scheduleAutoCommit = (targetView: EditorView = view) => {
       writeLoop.cancelTimers();
-      if (!canAutoCommitNow()) return;
+      if (!canAutoCommitNow(false, targetView)) return;
       const unsentCount = boundBlockId !== null
         ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id)).length
         : attachedFilesRef.current.length;
@@ -1840,7 +1842,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         commitIfDirty("pause", closeAfter);
       });
     };
-    resumeAutoCommitRef.current = scheduleAutoCommit;
+    resumeAutoCommitRef.current = () => scheduleAutoCommit();
 
     const cancelAndRevertIfBuffered = () => {
       const effectiveBaseline = propsRef.current.mode === "edit" ? baselineMarkdown : "";
@@ -2159,13 +2161,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }, LIVE_BLOCK_IME_SETTLE_MS);
     };
 
-    const updateMentionMenu = () => {
-      const { selection, doc } = view.state;
+    const updateMentionMenu = (targetView: EditorView = view) => {
+      const { selection, doc } = targetView.state;
       if (propsRef.current.completion?.enabled) {
         // Pause completion churn while IME composes so intermediate pinyin
         // letters never flash the `@` dropdown; `compositionend` syncs once settled.
-        if (isImeBusy()) return;
-        if (!selection.empty || isLiveBlockCodeSelection(view.state)) {
+        if (isImeBusy(targetView)) return;
+        if (!selection.empty || isLiveBlockCodeSelection(targetView.state)) {
           completionRef.current.setCursor(-1);
           return;
         }
@@ -2173,7 +2175,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         syncCaretRectRef.current();
         return;
       }
-      if (!selection.empty || isImeBusy()) {
+      if (!selection.empty || isImeBusy(targetView)) {
         setMentionQuery(null);
         return;
       }
@@ -2354,10 +2356,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           : DecorationSet.empty;
         decoCache = { doc: state.doc, inputs, landed, commands, set };
       }
+      const currentView = viewRef.current;
       if (
         (commands.inline.length === 0 && commands.fences.length === 0 && !commands.hasDeletedCommand)
-        || view.isDestroyed
-        || !view.hasFocus()
+        || !currentView
+        || currentView.isDestroyed
+        || !currentView.hasFocus()
       ) {
         return set;
       }
@@ -2820,11 +2824,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           return false;
         },
-        input: (_view, event) => {
+        input: (inputView, event) => {
           const input = event as InputEvent;
           if (isLiveBlockImeInputEvent(input)) {
             enterImeComposition();
-          } else if (composing && !view.composing) {
+          } else if (composing && !inputView.composing) {
             scheduleCompositionSettle();
           }
           return false;
@@ -2904,8 +2908,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return false;
         },
       },
-      dispatchTransaction(transaction: Transaction) {
-        const imeBusy = isImeBusy();
+      // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
+      // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
+      dispatchTransaction(this: EditorView, transaction: Transaction) {
+        const imeBusy = isImeBusy(this);
         if (
           isDeferrableImeDecorationTransaction(transaction, imeBusy)
           && (transaction.getMeta(yCursorPluginKey) || transaction.getMeta(referencesKey))
@@ -2913,11 +2919,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (transaction.getMeta(yCursorPluginKey)) pendingAwarenessRefresh = true;
           return;
         }
-        const applied = applyLiveBlockTransaction(view, transaction);
+        const applied = applyLiveBlockTransaction(this, transaction);
         if (!applied) return;
         if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
           localCursorSyncRef.current?.();
-          syncSelectionBarRef.current(view);
+          syncSelectionBarRef.current(this);
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
@@ -2963,12 +2969,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           setIsEmptyDoc(nextMd.trim().length === 0);
           if (isRemoteYjsChange || transaction.getMeta("liveBlockAttachmentRewrite")) {
-            if (isRemoteYjsChange && !hasUserDocChange) landBaseline(nextMd);
+            if (isRemoteYjsChange && !hasUserDocChange) landBaseline(nextMd, this);
             setDraftText(nextMd);
             if (canPublishDraft()) {
               propsRef.current.onBodyChange?.(nextMd);
             }
-            updateMentionMenu();
+            updateMentionMenu(this);
             return;
           }
           hasUserDocChange = true;
@@ -2986,17 +2992,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (canPublishDraft()) {
             propsRef.current.onBodyChange?.(nextMd);
           }
-          updateMentionMenu();
-          if (!isImeBusy()) {
-            emitDraft(true);
-            scheduleAutoCommit();
+          updateMentionMenu(this);
+          if (!isImeBusy(this)) {
+            emitDraft(true, false, this);
+            scheduleAutoCommit(this);
           }
         } else if (transaction.selectionSet) {
           if (!transaction.getMeta("liveBlockInit") && !transaction.getMeta("liveBlockSync")) {
-            updateMentionMenu();
+            updateMentionMenu(this);
           }
-          if (!isImeBusy()) {
-            emitDraft(true);
+          if (!isImeBusy(this)) {
+            emitDraft(true, false, this);
           }
         }
       },
