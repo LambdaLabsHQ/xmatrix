@@ -485,6 +485,102 @@ pub(crate) const SILENT_COMMAND_WAIT_MAX: Duration = Duration::from_secs(4 * 60 
 /// turn open forever.
 pub(crate) const ANTIGRAVITY_TASK_STALE_AFTER: Duration = SILENT_COMMAND_WAIT_MAX;
 
+/// Bounded grace window while an Antigravity wakeup message sits in
+/// `.system_generated/messages/undelivered/` waiting for `agy` to consume it
+/// and resume model inference. Prevents a false timeout during the narrow gap
+/// between a long background task finishing and the parent model waking up,
+/// while refusing to hold the turn open indefinitely if `agy` is wedged.
+pub(crate) const ANTIGRAVITY_UNDELIVERED_WAKEUP_GRACE: Duration = Duration::from_secs(90);
+
+/// Local filesystem activity observed under Antigravity's
+/// `<brain>/<session_id>/.system_generated/` directory without touching
+/// Antigravity's SQLite state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AntigravityDiskActivity {
+    /// Most recent modification time (unix nanos) across `logs/transcript.jsonl`,
+    /// `logs/transcript_full.jsonl`, the `steps/` directory, and active task logs.
+    pub(crate) latest_progress_nanos: Option<i128>,
+    /// Whether `messages/undelivered/` currently holds a recent wakeup message
+    /// (younger than [`ANTIGRAVITY_UNDELIVERED_WAKEUP_GRACE`]).
+    pub(crate) has_recent_undelivered_wakeup: bool,
+}
+
+/// Observe local Antigravity disk progress and pending wakeup notifications
+/// for `session_id`.
+pub(crate) fn read_antigravity_disk_activity(
+    brain_dir: &Path,
+    session_id: &str,
+) -> AntigravityDiskActivity {
+    read_antigravity_disk_activity_at(brain_dir, session_id, std::time::SystemTime::now())
+}
+
+fn read_antigravity_disk_activity_at(
+    brain_dir: &Path,
+    session_id: &str,
+    now: std::time::SystemTime,
+) -> AntigravityDiskActivity {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return AntigravityDiskActivity::default();
+    }
+    let sys = brain_dir.join(session_id).join(".system_generated");
+    let mut latest_progress_nanos: Option<i128> = None;
+    let mut observe_mtime = |path: &Path| {
+        let Some(modified) = std::fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+        else {
+            return;
+        };
+        let Ok(nanos) = modified
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as i128)
+        else {
+            return;
+        };
+        latest_progress_nanos = Some(latest_progress_nanos.map_or(nanos, |prev| prev.max(nanos)));
+    };
+    observe_mtime(&sys.join("logs").join("transcript.jsonl"));
+    observe_mtime(&sys.join("logs").join("transcript_full.jsonl"));
+    observe_mtime(&sys.join("steps"));
+    if let Ok(entries) = std::fs::read_dir(sys.join("tasks")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_task_log = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("task-") && name.ends_with(".log"));
+            if is_task_log {
+                observe_mtime(&path);
+            }
+        }
+    }
+
+    let mut has_recent_undelivered_wakeup = false;
+    if let Ok(entries) = std::fs::read_dir(sys.join("messages").join("undelivered")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") || !path.is_file() {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+                continue;
+            };
+            let within_grace = match now.duration_since(modified) {
+                Ok(age) => age <= ANTIGRAVITY_UNDELIVERED_WAKEUP_GRACE,
+                Err(_) => true,
+            };
+            if within_grace {
+                has_recent_undelivered_wakeup = true;
+                break;
+            }
+        }
+    }
+
+    AntigravityDiskActivity {
+        latest_progress_nanos,
+        has_recent_undelivered_wakeup,
+    }
+}
+
 /// Background commands (`run_command` past `WaitMsBeforeAsync`) of this
 /// Antigravity session that are still running.
 ///
@@ -1260,6 +1356,46 @@ mod tests {
         assert_eq!(
             read_antigravity_subagent_state(&brain, parent).active_count,
             1
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn antigravity_disk_activity_tracks_transcript_steps_and_bounded_undelivered_wakeup() {
+        let root = std::env::temp_dir().join(format!(
+            "xmatrix-agy-disk-activity-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let brain = root.join("brain");
+        let session = "parent-session";
+        let sys = brain.join(session).join(".system_generated");
+        let now = std::time::SystemTime::now();
+
+        assert_eq!(
+            read_antigravity_disk_activity_at(&brain, session, now),
+            AntigravityDiskActivity::default()
+        );
+
+        // Writing transcript records advances latest_progress_nanos.
+        let transcript = sys.join("logs/transcript.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{\"type\":\"STEP\"}\n").unwrap();
+        let after_transcript = read_antigravity_disk_activity_at(&brain, session, now);
+        assert!(after_transcript.latest_progress_nanos.is_some());
+        assert!(!after_transcript.has_recent_undelivered_wakeup);
+
+        // Fresh undelivered wakeup message counts within grace, but expires after grace.
+        let undelivered = sys.join("messages/undelivered/m1.json");
+        std::fs::create_dir_all(undelivered.parent().unwrap()).unwrap();
+        std::fs::write(&undelivered, "{\"id\":\"m1\"}").unwrap();
+        assert!(
+            read_antigravity_disk_activity_at(&brain, session, now).has_recent_undelivered_wakeup
+        );
+        let past_grace = now + ANTIGRAVITY_UNDELIVERED_WAKEUP_GRACE + Duration::from_secs(5);
+        assert!(
+            !read_antigravity_disk_activity_at(&brain, session, past_grace)
+                .has_recent_undelivered_wakeup
         );
 
         let _ = std::fs::remove_dir_all(&root);
