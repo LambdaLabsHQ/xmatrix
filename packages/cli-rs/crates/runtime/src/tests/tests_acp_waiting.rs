@@ -404,15 +404,11 @@ async fn antigravity_turn_silent_on_its_subagents_reports_a_wait_not_a_stall() {
         assert!(!turn.failed, "{:?}", turn.failure_detail);
 
         // The quiet turn reported its live subagent as what it waits on...
-        let waiting = wait_for_frame(&frames, 0, |frame| {
-            acp_waiting_report(frame) && frame["runtimeState"]["waiting"]["kind"] == "background"
-        })
-        .await;
-        {
-            let recorded = frames.lock().unwrap();
-            assert_eq!(recorded[waiting]["runtimeState"]["waiting"]["count"], 1);
-            assert_eq!(recorded[waiting]["runtimeState"]["status"], "running");
-        }
+        let waiting = wait_for_background_wait(&frames, 1).await;
+        assert_eq!(
+            frames.lock().unwrap()[waiting]["runtimeState"]["status"],
+            "running"
+        );
         // ...and the report waking the turn cleared that wait.
         wait_until_wait_clears(&frames, waiting + 1, &runtime_state).await;
 
@@ -501,10 +497,21 @@ async fn acp_turn_silent_on_an_open_tool_call_outlives_the_turn_timeout() {
     .expect("open tool call fixture must not hang");
 }
 
-#[tokio::test]
-async fn acp_turn_silent_with_nothing_running_still_times_out() {
+async fn wait_for_background_wait(frames: &TraceFixtureLog, expected_count: u64) -> usize {
+    let waiting = wait_for_frame(frames, 0, |frame| {
+        acp_waiting_report(frame) && frame["runtimeState"]["waiting"]["kind"] == "background"
+    })
+    .await;
+    assert_eq!(
+        frames.lock().unwrap()[waiting]["runtimeState"]["waiting"]["count"],
+        expected_count
+    );
+    waiting
+}
+
+async fn assert_silent_turn_times_out(name: &str, tool: &str) {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let turn = run_silent_turn("generic-silent", "copilot", "silent-no-tool").await;
+        let turn = run_silent_turn(name, tool, "silent-no-tool").await;
         assert!(turn.failed);
         assert!(
             turn.failure_detail
@@ -516,6 +523,11 @@ async fn acp_turn_silent_with_nothing_running_still_times_out() {
     })
     .await
     .expect("silent turn fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_turn_silent_with_nothing_running_still_times_out() {
+    assert_silent_turn_times_out("generic-silent", "copilot").await;
 }
 
 #[tokio::test]
@@ -953,4 +965,45 @@ async fn acp_execute_turn_with_recovery_ignores_queued_app_notifications_and_emi
     })
     .await
     .expect("app-queued recovery fixture must not hang");
+}
+
+#[tokio::test]
+async fn cursor_turn_silent_on_background_shell_reports_wait_and_outlives_turn_timeout() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _timeout = ScopedAcpTurnTimeout::one_second();
+        let config = AcpVendorConfig::generic("cursor-agent");
+        assert!(config.tracks_child_process_waits);
+        assert!(!config.supports_mid_turn_steer);
+        let (agent, relay, frames, mut app) = spawn_acp_waiting_fixture(
+            "cursor-bg-shell",
+            "cursor-agent",
+            "cursor-background-shell",
+            config,
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("cursor_acp");
+        let _turn_guard = runtime_state.begin_turn(Some("channel-1"), None);
+        let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+            .await
+            .expect("cursor background shell turn");
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert!(turn.local_output.contains("Cursor AwaitShell finished."));
+
+        let waiting = wait_for_background_wait(&frames, 1).await;
+        assert_eq!(
+            frames.lock().unwrap()[waiting]["runtimeState"]["waiting"]["details"],
+            serde_json::json!(["xmatrix channel subscribe pr --wait"])
+        );
+        wait_until_wait_clears(&frames, waiting + 1, &runtime_state).await;
+
+        app.shutdown().await;
+    })
+    .await
+    .expect("cursor background shell fixture must not hang");
+}
+
+#[tokio::test]
+async fn cursor_turn_silent_without_background_shell_still_times_out() {
+    assert_silent_turn_times_out("cursor-silent", "cursor-agent").await;
 }

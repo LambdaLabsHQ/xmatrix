@@ -577,6 +577,18 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         "Grok queues concurrent ACP prompts behind turn end so automatic live-sync nudges stay disabled"
     );
     assert!(
+        !AcpVendorConfig::generic("cursor-agent").supports_mid_turn_steer
+            && !AcpVendorConfig::generic("cursor-agent").injects_mid_turn_steer
+            && AcpVendorConfig::generic("cursor-agent").tracks_child_process_waits,
+        "Cursor CLI cancels active prompts on concurrent session/prompt and needs child-process background shell wait tracking"
+    );
+    assert!(
+        AcpVendorConfig::generic("antigravity").supports_mid_turn_steer
+            && AcpVendorConfig::grok().supports_mid_turn_steer
+            && !AcpVendorConfig::grok().tracks_child_process_waits,
+        "Antigravity and Grok keep mid-turn steer support without Cursor child-process tracking"
+    );
+    assert!(
         shared_contract.contains("Skip empty acknowledgments")
             && shared_contract.contains("first 1–2 inspection steps")
             && !shared_contract.contains("in your first step"),
