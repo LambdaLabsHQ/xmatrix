@@ -34,6 +34,7 @@ jobs:
       channel: ${{ steps.plan.outputs.channel }}
       source_sha: ${{ steps.plan.outputs.source_sha }}
       gates_reused: ${{ steps.ledger.outputs.hit || 'false' }}
+      web_content_hit: ${{ steps.web_content.outputs.hit || 'false' }}
     steps:
       - name: Require the default branch
         uses: actions/github-script@v7
@@ -137,6 +138,20 @@ jobs:
         shell: bash
         run: node scripts/ci-ledger.mjs lookup-release "$RELEASE_SCOPE"
 
+      # Advisory check (~200ms ls-remote, no secrets): if a content-addressed
+      # Web bundle for this exact tree + channel is already in R2, skip the
+      # `web-prebuild` job. `web / deploy` still recomputes the secret-bound
+      # `contentKey` and verifies SHA-256 digests before deploying.
+      - id: web_content
+        name: Check whether a prebuilt content-addressed Web bundle exists
+        if: steps.plan.outputs.scope != '' && contains(format(',{0},', steps.plan.outputs.scope), ',web,')
+        env:
+          RELEASE_CHANNEL: ${{ steps.plan.outputs.channel }}
+          DEPLOY_SHA: ${{ steps.stamp.outputs.deploy_sha }}
+          NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
+        shell: bash
+        run: node scripts/web-release-handoff.mjs lookup-ledger "$RELEASE_CHANNEL" "$DEPLOY_SHA"
+
   # The gates are the CI jobs themselves (ci.yml), run on the exact release
   # commit for the components this train ships: the same partitions, layout,
   # caches and content ledger as pull request CI, on whichever fleet
@@ -189,6 +204,7 @@ jobs:
     needs: plan
     if: >-
       contains(format(',{0},', needs.plan.outputs.scope), ',web,') &&
+      needs.plan.outputs.web_content_hit != 'true' &&
       (!contains(format(',{0},', needs.plan.outputs.scope), ',hub,') || needs.plan.outputs.gates_reused != 'true')
     uses: ./.github/workflows/server-release.yml
     permissions:

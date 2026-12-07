@@ -53,6 +53,7 @@ jobs:
       tag: ${{ steps.identity.outputs.tag }}
       scope: ${{ steps.identity.outputs.scope }}
       channel: ${{ steps.identity.outputs.channel }}
+      web_content_hit: ${{ steps.web_content.outputs.hit || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -169,6 +170,20 @@ jobs:
         run: |
           node scripts/version.mjs check
           node scripts/production-release-policy.mjs validate-checkout "$GITHUB_REF_NAME"
+
+      # Advisory check (~200ms ls-remote, no secrets): if a content-addressed
+      # Web bundle for this exact tree + channel is already in R2, skip the
+      # `web-build` job so `web / deploy` starts immediately alongside `hub`.
+      # `web / deploy` independently recomputes the secret-bound `contentKey`
+      # and verifies SHA-256 digests before deploying (falling back inline on miss).
+      - id: web_content
+        name: Check whether a prebuilt content-addressed Web bundle exists
+        if: contains(format(',{0},', steps.identity.outputs.scope), ',web,')
+        env:
+          RELEASE_CHANNEL: ${{ steps.identity.outputs.channel }}
+          DEPLOY_SHA: ${{ steps.identity.outputs.deploy_sha }}
+          NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
+        run: node scripts/web-release-handoff.mjs lookup-ledger "$RELEASE_CHANNEL" "$DEPLOY_SHA"
 
       - name: Require successful exact-SHA selected request evidence
         uses: actions/github-script@v7
@@ -450,7 +465,8 @@ jobs:
     if: >-
       needs.preflight.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
-      contains(format(',{0},', needs.preflight.outputs.scope), ',hub,')
+      contains(format(',{0},', needs.preflight.outputs.scope), ',hub,') &&
+      needs.preflight.outputs.web_content_hit != 'true'
     uses: ./.github/workflows/server-release.yml
     permissions:
       actions: read
@@ -463,17 +479,18 @@ jobs:
     secrets: inherit
 
   # Starts alongside `hub / deploy` (after PG readiness and `web-build`) so
-  # checkout, Wrangler install, request re-verification, and R2 bundle download
-  # overlap with Hub's deploy. When Hub ships in the same train, `web / deploy`
-  # waits on Hub's R2 live signal + live Hub compatibility smoke before running
-  # `wrangler deploy`, so Web never mutates production ahead of Hub.
+  # checkout, Wrangler install, request re-verification, R2 bundle download,
+  # and staged `wrangler versions upload` overlap with Hub's deploy. When Hub
+  # ships in the same train, `web / deploy` waits on Hub's R2 live signal +
+  # live Hub compatibility smoke before activating traffic, so Web never
+  # mutates production ahead of Hub.
   web:
     needs: [preflight, verify-production-postgres, web-build]
     if: >-
       always() && needs.preflight.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
       (needs.verify-production-postgres.result == 'skipped' || needs.verify-production-postgres.result == 'success') &&
-      (needs.web-build.result == 'success' || (!contains(format(',{0},', needs.preflight.outputs.scope), ',hub,') && needs.web-build.result == 'skipped'))
+      (needs.web-build.result == 'success' || ((needs.preflight.outputs.web_content_hit == 'true' || !contains(format(',{0},', needs.preflight.outputs.scope), ',hub,')) && needs.web-build.result == 'skipped'))
     uses: ./.github/workflows/server-release.yml
     permissions:
       actions: read
