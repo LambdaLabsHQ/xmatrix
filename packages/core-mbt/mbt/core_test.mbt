@@ -1425,4 +1425,82 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(wide_margin.mode, 2)
   assert_eq(wide_margin.left_px, 920)
   assert_eq(wide_margin.top_px, 176)
+
+  // 12. Comment thread reply order comparator: sequence monotonicity, confirmed-before-pending even under clock skew, deterministic tie-break.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 1000L, true, 7L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(true, 7L, true, 2000L, true, 6L, true, 1000L, -1), 1)
+  // Confirmed reply precedes pending/writing reply even when local client clock lags behind server clock.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 5000L, false, 0L, true, 1000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, true, 6L, true, 5000L, -1), 1)
+  // Two unsequenced replies (pending or annotation) order by timestamp ascending, then id tie-break.
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, false, 0L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 2000L, false, 0L, true, 2000L, -1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, false, 0L, false, 0L, false, 0L, 0), 0)
+
+  // 13. Comment reply placement decision: append after last confirmed reply whenever one exists; else under top-level root or after child root.
+  let first_on_top = @core.comment_reply_placement_decision(false, 0)
+  assert_eq(first_on_top.mode, 1)
+  assert_eq(first_on_top.anchor_kind, 0)
+
+  let first_on_child = @core.comment_reply_placement_decision(true, 0)
+  assert_eq(first_on_child.mode, 2)
+  assert_eq(first_on_child.anchor_kind, 0)
+
+  let followup_on_child = @core.comment_reply_placement_decision(true, 1)
+  assert_eq(followup_on_child.mode, 2)
+  assert_eq(followup_on_child.anchor_kind, 1)
+
+  let followup_on_top = @core.comment_reply_placement_decision(false, 2)
+  assert_eq(followup_on_top.mode, 2)
+  assert_eq(followup_on_top.anchor_kind, 1)
+}
+
+///|
+test "collaborator birthplace stop outcome zero-relic algebra" {
+  // Exhaustively verify all 16 truth-table combinations against Theorems ZR-1..ZR-4.
+  let bools : FixedArray[Bool] = [false, true]
+  for i = 0; i < 2; i = i + 1 {
+    let is_fence = bools[i]
+    for j = 0; j < 2; j = j + 1 {
+      let has_rem = bools[j]
+      for k = 0; k < 2; k = k + 1 {
+        let has_other = bools[k]
+        for l = 0; l < 2; l = l + 1 {
+          let has_live = bools[l]
+          let out = @core.collaborator_birthplace_stop_outcome(
+            is_fence,
+            has_rem,
+            has_other,
+            has_live,
+          )
+          assert_true(out >= 0 && out <= 2)
+          if !is_fence && (has_other || has_live) {
+            assert_eq(out, 0)
+          }
+          if !has_other && !has_live && (!is_fence || !has_rem) {
+            assert_eq(out, 2)
+          }
+          if is_fence && (has_rem || has_other) {
+            assert_eq(out, 1)
+          }
+          if has_live {
+            assert_true(out != 2)
+          }
+        }
+      }
+    }
+  }
+  // Concrete scenarios:
+  // 1) Pure summon block, last live instance -> delete_block (2)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false, false), 2)
+  // 2) Mixed prose + summon -> keep_unchanged (0)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, true, false), 0)
+  // 3) Multi-summon pure block with live sibling -> keep_unchanged (0)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false, true), 0)
+  // 4) Standalone collaborator fence, last line -> delete_block (2)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, false, false), 2)
+  // 5) Collaborator fence with remaining declarations -> edit_in_place (1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, false, false), 1)
+  // 6) Collaborator fence with surrounding prose, last line -> edit_in_place (1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, true, false), 1)
 }

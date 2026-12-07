@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { E2E_CHANNEL, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, openWorkspaceWithStubs, releaseFixture } from "./workspace-fixtures";
 import { expectDraft, setDraftSelection } from "./composer-draft";
@@ -340,28 +341,36 @@ test("pressing Space after picking a summon dismisses optional parameters cleanl
   await expectDraft(input, "@codex model check");
 });
 
-test("end-of-line @ declarations in lists and headings preserve trailing space so Enter lands and inserts a new line", async ({ page }) => {
-  const validMessage = (body: string) => ({
+function e2eMessagePayload(messageId: string, body: string) {
+  return {
     message: {
-      messageId: "list-msg-1",
+      messageId,
       channelId: E2E_CHANNEL.id,
       sequence: 1,
       from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
       body,
       sentAt: "2026-07-01T00:00:00.000Z",
     },
-  });
-  await fixtureJson(page, "list-post", "**/api/xmatrix/channels/channel-general/messages",
-    validMessage("1. check @codex"), { method: "POST" });
-  await fixtureJson(page, "list-patch", "**/api/xmatrix/channels/channel-general/messages/**",
-    validMessage("1. check @codex\n2. second @codex model:test-model"), { method: "PATCH" });
+  };
+}
+
+async function openTailAndPickCodex(page: Page, prefix = "") {
   const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
   const overlay = page.locator(".app-mention-suggestions");
   await input.click();
-  await input.pressSequentially("1. check @cod");
+  await input.pressSequentially(`${prefix}@cod`);
   await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
   await input.press("Enter");
-  await expectDraft(input, "1. check @codex ");
+  await expectDraft(input, `${prefix}@codex `);
+  return { input, overlay };
+}
+
+test("end-of-line @ declarations in lists and headings preserve trailing space so Enter lands and inserts a new line", async ({ page }) => {
+  await fixtureJson(page, "list-post", "**/api/xmatrix/channels/channel-general/messages",
+    e2eMessagePayload("list-msg-1", "1. check @codex"), { method: "POST" });
+  await fixtureJson(page, "list-patch", "**/api/xmatrix/channels/channel-general/messages/**",
+    e2eMessagePayload("list-msg-1", "1. check @codex\n2. second @codex model:test-model"), { method: "PATCH" });
+  const { input, overlay } = await openTailAndPickCodex(page, "1. check ");
   // First Enter lands the command and dismisses passive parameter completion; second Enter creates item 2.
   await input.press("Enter");
   await expect(overlay).toHaveCount(0);
@@ -457,28 +466,16 @@ test("pressing Enter while an earlier commit is in flight dismisses Condition im
     responder: {
       kind: "deferred",
       status: 200,
-      json: {
-        message: {
-          messageId: "inflight-msg-1",
-          channelId: E2E_CHANNEL.id,
-          sequence: 1,
-          from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
-          body: "第一行",
-          sentAt: "2026-07-01T00:00:00.000Z",
-        },
-      },
+      json: e2eMessagePayload("inflight-msg-1", "第一行"),
     },
   });
-  await fixtureJson(page, "inflight-patch", "**/api/xmatrix/channels/channel-general/messages/**", {
-    message: {
-      messageId: "inflight-msg-1",
-      channelId: E2E_CHANNEL.id,
-      sequence: 1,
-      from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
-      body: "第一行 @codex\n\n第二行",
-      sentAt: "2026-07-01T00:00:00.000Z",
-    },
-  }, { method: "PATCH" });
+  await fixtureJson(
+    page,
+    "inflight-patch",
+    "**/api/xmatrix/channels/channel-general/messages/**",
+    e2eMessagePayload("inflight-msg-1", "第一行 @codex\n\n第二行"),
+    { method: "PATCH" },
+  );
 
   const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
   const overlay = page.locator(".app-mention-suggestions");
@@ -504,4 +501,56 @@ test("pressing Enter while an earlier commit is in flight dismisses Condition im
 
   await releaseFixture(page, "inflight-post");
   await expect.poll(async () => (await fixtureRequestBodies(page, "inflight-patch")).length).toBe(1);
+});
+
+test("declarative expression edits stay in draft across blur until confirmed with Enter, and editing a landed summon re-enters draft", async ({ page }) => {
+  await fixtureJson(
+    page,
+    "draft-post",
+    "**/api/xmatrix/channels/channel-general/messages",
+    e2eMessagePayload("draft-msg-1", "@codex "),
+    { method: "POST" },
+  );
+  await fixtureJson(
+    page,
+    "draft-patch",
+    "**/api/xmatrix/channels/channel-general/messages/**",
+    e2eMessagePayload("draft-msg-1", "@codex model:test-model "),
+    { method: "PATCH" },
+  );
+
+  const { input, overlay } = await openTailAndPickCodex(page);
+  // Unlanded summon is in draft state with dashed outline and ↵ land hint.
+  await expect(input.locator('[data-command-state="editing"]')).toHaveCount(1);
+  await expect(input.getByTestId("live-block-command-land-hint")).toBeVisible();
+
+  // Clicking outside (blur) before pressing Enter must NEVER silently post/execute the unlanded summon.
+  await page.getByRole("heading", { name: "Recent" }).click();
+  await page.waitForTimeout(600);
+  expect((await fixtureRequestBodies(page, "draft-post")).length).toBe(0);
+
+  // Focusing back and pressing Enter lands the summon cleanly; draft state and ↵ hint disappear.
+  await input.click();
+  await input.press("Enter");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "draft-post")).length).toBe(1);
+  await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
+  await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
+
+  // Editing the landed summon by adding `model:test-model` re-enters draft state and waits for Enter even across blur.
+  await input.pressSequentially("model:tes");
+  await expect(overlay.getByRole("option").filter({ hasText: "model:test-model" })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, "@codex model:test-model ");
+  await expect(input.locator('[data-command-state="editing"]')).toHaveCount(1);
+  await expect(input.getByTestId("live-block-command-land-hint")).toBeVisible();
+  await page.getByRole("heading", { name: "Recent" }).click();
+  await page.waitForTimeout(600);
+  expect((await fixtureRequestBodies(page, "draft-patch")).length).toBe(0);
+
+  // Focusing back and pressing Enter lands the edited summon; editing state clears.
+  await input.click();
+  await input.press("Enter");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "draft-patch")).length).toBe(1);
+  await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
+  await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
 });

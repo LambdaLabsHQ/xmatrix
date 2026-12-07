@@ -1221,6 +1221,7 @@ export interface CollaborativeChannelBlockSnapshot {
   body: string;
   entityVersion: number;
   canEdit: boolean;
+  hasAttachments?: boolean;
 }
 
 /**
@@ -1313,6 +1314,7 @@ export async function postgresReadCollaborativeChannelBlock(
     body: bundle.body,
     entityVersion: Number(candidate.entityVersion),
     canEdit: true,
+    hasAttachments: Array.isArray(candidate.attachments) && candidate.attachments.length > 0,
   };
 }
 

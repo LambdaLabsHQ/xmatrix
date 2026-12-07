@@ -20,9 +20,29 @@ export const TEXT_TASK_CLAIM_TTL_MS = 5 * 60 * 1_000;
 export const TEXT_TASK_STATUSES = ["completed", "unavailable", "failed"] as const;
 export type TextTaskStatus = typeof TEXT_TASK_STATUSES[number];
 
-export interface TextTaskRequest { requestId: string; presetId: string; instruction: string; input: string }
+export interface TextTaskRequest {
+  requestId: string;
+  presetId: string;
+  instruction: string;
+  input: string;
+  /** Optional model selector derived from the machine's observed harness catalog. */
+  model?: string;
+  /** Optional reasoning effort derived from the machine's observed harness parameters. */
+  effort?: string;
+}
 export interface TextTaskResult { presetId: string; status: TextTaskStatus; text?: string; reason?: string }
 
+const TEXT_TASK_MODEL_MAX_LENGTH = 120;
+const TEXT_TASK_EFFORT_MAX_LENGTH = 40;
+const SAFE_CLI_OPTION_VALUE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/u;
+
+function optionalSafeOption(value: unknown, maxLength: number, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value || value.length > maxLength || !SAFE_CLI_OPTION_VALUE.test(value)) {
+    throw new Error(`Text task ${label} is invalid`);
+  }
+  return value;
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Text task is not an object");
@@ -39,7 +59,9 @@ export function parseTextTaskRequest(value: unknown): TextTaskRequest {
     throw new Error("Text task instruction is empty or too long");
   }
   if (typeof input !== "string" || bytes(input) > TEXT_TASK_INPUT_MAX_BYTES) throw new Error("Text task input is too long");
-  return { requestId, presetId, instruction, input };
+  const model = optionalSafeOption(task.model, TEXT_TASK_MODEL_MAX_LENGTH, "model");
+  const effort = optionalSafeOption(task.effort, TEXT_TASK_EFFORT_MAX_LENGTH, "effort");
+  return { requestId, presetId, instruction, input, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
 /** A daemon's answer to the task it was issued; an answer about another harness is not one. */

@@ -15,6 +15,7 @@ import { rollUpAdminActivityOnSchedule } from "./postgres-admin-activity-rollup"
 import { redeliverOwedQuotaWakes } from "./quota-waits";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
 import { durableObjectResetForCodeUpdate } from "./durable-object-failure";
+import { ScheduledMinuteFailure, type ScheduledMinuteEvidence } from "./scheduled-minute-failure";
 import { runScheduledLanes, scheduledPassesDue, type ScheduledPass } from "./scheduled-passes";
 import { scheduledTaskFailed } from "./scheduled-task-failure";
 import { timedScheduledStep } from "./do-wake-observation";
@@ -86,25 +87,31 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
  */
 export async function runMinutePassesBesidePostgres(env: Env, scheduledTime: number,
   local: typeof runMinutePasses = runMinutePasses): Promise<"cell" | "cron" | "deferred"> {
+  const started = Date.now();
+  let phase: ScheduledMinuteEvidence["phase"] = "runtime_fetch";
+  let responseStatus = 0;
   let response: Response;
   try {
     response = await relayRuntimeSingleCell(env).fetch(new Request(
       `https://relay-runtime${RELAY_RUNTIME_SCHEDULED_MINUTE_PATH}`, { method: "POST",
         headers: { "content-type": "application/json" }, body: JSON.stringify({ scheduledTime }) }));
+    responseStatus = response.status;
+    if (response.status === 204) return "cell";
+    phase = "response_body";
+    const body = await response.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    if (response.status === 404 && typeof body.workerVersion === "string" && body.workerVersion !== analyticsWorkerVersion(env)) {
+      await local(env, scheduledTime, false);
+      return "cron";
+    }
+    phase = "response_status";
+    throw new Error(`Scheduled minute answered ${response.status}: ${String(body.error ?? "no error")}`);
   } catch (error) {
-    if (durableObjectResetForCodeUpdate(error)) {
+    if (phase === "runtime_fetch" && durableObjectResetForCodeUpdate(error)) {
       console.warn("Scheduled minute deferred: Runtime cell reset because its code was updated", { scheduledTime });
       return "deferred";
     }
-    throw error;
+    throw new ScheduledMinuteFailure(error, phase, started, responseStatus);
   }
-  if (response.status === 204) return "cell";
-  const body = await response.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-  if (response.status === 404 && typeof body.workerVersion === "string" && body.workerVersion !== analyticsWorkerVersion(env)) {
-    await local(env, scheduledTime, false);
-    return "cron";
-  }
-  throw new Error(`Scheduled minute answered ${response.status}: ${String(body.error ?? "no error")}`);
 }
 
 /** The Runtime cell's side: the minute's passes, each reporting its own failure. */

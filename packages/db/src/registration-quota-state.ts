@@ -17,8 +17,9 @@ export async function observeRegistrationQuota(database: AuthorityDatabase, key:
   usage: unknown, requestId: string): Promise<boolean> {
   const record = routingQuotaRecord(fromPreScopeCursorWire(usage, key.harness), Date.now());
   if (!record) return false;
-  // HUB-FK: database-only upsert; CONNECTION_TERMINATED before COMMIT committed
-  // nothing, so one fresh session may run it again (same fence as presentation).
+  // HUB-FK / HUB-FN: database-only upsert. A lost connection or a 55P03 lock
+  // deadline aborts before COMMIT and writes nothing, so one fresh session may
+  // run it again (same fence as presentation).
   return retryBeforeCommit(() => database.transaction({ requestId, operation: "registration.quota.observe-instance" }, async tx => {
     const rows = await tx.query<QueryResultRow>({ name: "registration_quota_instance_pool_v1",
       text: `SELECT ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
@@ -27,7 +28,7 @@ export async function observeRegistrationQuota(database: AuthorityDatabase, key:
     if (!rows[0]) return false;
     return upsertRegistrationQuotaObservation(tx, { ownerUserId: key.ownerUserId,
       quotaPoolId: String(rows[0].quota_pool_id), record });
-  }));
+  }), { lockTimeout: true });
 }
 
 /** A registration and its pool's reading, as both readers select them. */

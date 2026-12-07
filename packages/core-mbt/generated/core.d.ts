@@ -275,6 +275,11 @@ export function compat_compare_core(a_maj: MoonBit.Int64,
                                     b_min: MoonBit.Int64,
                                     b_pat: MoonBit.Int64): MoonBit.Int;
 
+export function collaborator_birthplace_stop_outcome(is_collaborator_fence: MoonBit.Bool,
+                                                     has_remaining_declarations: MoonBit.Bool,
+                                                     has_other_content: MoonBit.Bool,
+                                                     has_live_siblings: MoonBit.Bool): MoonBit.Int;
+
 export function collaborator_birthplace_edit_dispatch(is_human_author: MoonBit.Bool,
                                                       is_live_born_instance: MoonBit.Bool,
                                                       summon_removed: MoonBit.Bool,
@@ -300,6 +305,19 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              has_ordinal: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
+
+export function comment_reply_placement_decision(root_has_parent: MoonBit.Bool,
+                                                 confirmed_reply_count: MoonBit.Int): any;
+
+export function comment_reply_order_cmp(a_has_seq: MoonBit.Bool,
+                                        a_seq: MoonBit.Int64,
+                                        a_has_time: MoonBit.Bool,
+                                        a_time_ms: MoonBit.Int64,
+                                        b_has_seq: MoonBit.Bool,
+                                        b_seq: MoonBit.Int64,
+                                        b_has_time: MoonBit.Bool,
+                                        b_time_ms: MoonBit.Int64,
+                                        id_cmp: MoonBit.Int): MoonBit.Int;
 
 export function comment_popover_anchor_layout(anchor_left: MoonBit.Int,
                                               anchor_top: MoonBit.Int,

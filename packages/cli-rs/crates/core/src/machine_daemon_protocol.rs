@@ -542,6 +542,10 @@ pub enum MachineDaemonCommand {
         instruction: String,
         input: String,
         #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
     /// The Hub decided a resting Run has been idle long enough to sleep. The

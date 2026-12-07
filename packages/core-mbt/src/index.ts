@@ -968,6 +968,30 @@ export function collaboratorBirthplaceEditDispatch(i: {
   };
 }
 
+const BIRTHPLACE_STOP_OUTCOMES = ["keep_unchanged", "edit_in_place", "delete_block"] as const;
+export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
+
+/**
+ * Z3-proved zero-relic stop outcome classifier for a birthplace block:
+ * - pure summon / empty `collaborators` blocks with no prose, attachments, or live siblings -> `"delete_block"`
+ * - `collaborators` fences with remaining lines or surrounding prose -> `"edit_in_place"`
+ * - mixed prose / attachment blocks or blocks with live sibling instances -> `"keep_unchanged"`
+ */
+export function collaboratorBirthplaceStopOutcome(i: {
+  readonly isCollaboratorFence: boolean;
+  readonly hasRemainingDeclarations: boolean;
+  readonly hasOtherContent: boolean;
+  readonly hasLiveSiblings: boolean;
+}): BirthplaceStopOutcome {
+  const code = mbt.collaborator_birthplace_stop_outcome(
+    i.isCollaboratorFence,
+    i.hasRemainingDeclarations,
+    i.hasOtherContent,
+    i.hasLiveSiblings,
+  ) as number;
+  return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
+}
+
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
 
 const PROBLEM_SURFACE_PRIMARY_KINDS = [
@@ -1443,21 +1467,6 @@ export function collaboratorFenceStep(i: {
     spanEnd: raw.span_end,
   };
 }
-
-function trimHorizontalWhitespace(text: string, side: "start" | "end"): string {
-  if (!text) return text;
-  const bounds = mbt.trim_horizontal_ws_bounds(toUtf16Codes(text)) as {
-    span_start: number;
-    span_end: number;
-  };
-  if (side === "start") {
-    return bounds.span_start === 0 ? text : text.slice(bounds.span_start);
-  }
-  return bounds.span_end === text.length ? text : text.slice(0, bounds.span_end);
-}
-
-export const trimHorizontalWhitespaceStart = (text: string): string => trimHorizontalWhitespace(text, "start");
-export const trimHorizontalWhitespaceEnd = (text: string): string => trimHorizontalWhitespace(text, "end");
 
 export function nornStripTrailingRecommended(text: string): {
   readonly matched: boolean;
@@ -2838,5 +2847,52 @@ export function commentPopoverAnchorLayout(i: {
     mode: COMMENT_POPOVER_ANCHOR_MODES[raw.mode] ?? "under_selection",
     leftPx: raw.left_px,
     topPx: raw.top_px,
+  };
+}
+
+export function commentReplyOrderCmp(i: {
+  readonly aHasSeq: boolean;
+  readonly aSeq: number;
+  readonly aHasTime: boolean;
+  readonly aTimeMs: number;
+  readonly bHasSeq: boolean;
+  readonly bSeq: number;
+  readonly bHasTime: boolean;
+  readonly bTimeMs: number;
+  readonly idCmp: -1 | 0 | 1;
+}): -1 | 0 | 1 {
+  const safeI64 = (valid: boolean, v: number) =>
+    valid && Number.isFinite(v) ? i64(Math.trunc(v)) : i64(0);
+  const raw = mbt.comment_reply_order_cmp(
+    i.aHasSeq,
+    safeI64(i.aHasSeq, i.aSeq),
+    i.aHasTime,
+    safeI64(i.aHasTime, i.aTimeMs),
+    i.bHasSeq,
+    safeI64(i.bHasSeq, i.bSeq),
+    i.bHasTime,
+    safeI64(i.bHasTime, i.bTimeMs),
+    i.idCmp < 0 ? -1 : i.idCmp > 0 ? 1 : 0,
+  ) as number;
+  return raw < 0 ? -1 : raw > 0 ? 1 : 0;
+}
+
+export interface CommentReplyPlacementDecisionResult {
+  readonly placement: "under" | "after";
+  readonly anchorKind: "root" | "last_confirmed_reply";
+}
+
+export function commentReplyPlacementDecision(i: {
+  readonly rootHasParent: boolean;
+  readonly confirmedReplyCount: number;
+}): CommentReplyPlacementDecisionResult {
+  const count = Number.isFinite(i.confirmedReplyCount) ? Math.max(0, Math.trunc(i.confirmedReplyCount)) : 0;
+  const raw = mbt.comment_reply_placement_decision(i.rootHasParent, count) as {
+    mode: number;
+    anchor_kind: number;
+  };
+  return {
+    placement: raw.mode === 1 ? "under" : "after",
+    anchorKind: raw.anchor_kind === 1 ? "last_confirmed_reply" : "root",
   };
 }
