@@ -194,7 +194,7 @@ export function isDeferrableImeDecorationTransaction(
  *   connector command, ` ```norn ` or ` ```collaborators ` block) is held back
  *   in place while the prose around it lands (`landedCommandProjection`);
  * - when what would land still holds a half-written command, or a landed
- *   command was deleted, the block waits for `↵` / `⌘↵` / `blur`.
+ *   command was deleted, the block waits for `↵` / `⌘↵`.
  * A fresh `insert` has landed nothing, so its baseline is empty.
  */
 export function liveBlockPauseLanding(

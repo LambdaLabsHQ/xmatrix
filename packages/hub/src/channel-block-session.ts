@@ -11,10 +11,11 @@ import {
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
   hasIncompleteAgentDeclaration,
-  landedCommandProjection,
   mergePagePreservingConflicts,
   mergePageWords,
   parseChannelBlockYjsFlushPayload,
+  resolveBlockFlushPlan,
+  type BlockFlushReason,
   type ChannelBlockYjsFlushReason,
   type ChannelBlockYjsNotice,
 } from "@xmatrix/protocol";
@@ -179,25 +180,16 @@ export class ChannelBlockSession {
    * True when an idle-alarm flush has nothing to land: the only uncommitted
    * edits are commands being edited in place (a summon, handoff, connector
    * command, ` ```norn ` / ` ```collaborators ` block), which wait for an
-   * explicit landing (`↵` / `⌘↵` / `blur`) while prose lands live.
+   * explicit `shortcut` (`↵` / `⌘↵`) while prose lands live.
    */
   shouldDeferIdleFlush(): boolean {
     if (!this.dirty || !this.fragment) return false;
-    const landing = this.pauseLanding();
-    return landing === null || landing === this.committedBody;
-  }
-
-  /**
-   * What a pause may land: the live body with every command that has not
-   * landed held back in place (`landedCommandProjection`), or `null` when the
-   * block must wait as a whole.
-   */
-  private pauseLanding(): string | null {
     const live = this.currentMarkdown();
-    if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return null;
-    const landing = landedCommandProjection(this.committedBody, live);
-    if (landing === null || hasIncompleteAgentDeclaration(landing)) return null;
-    return landing === live ? live : normalizeBlockBody(landing);
+    if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return true;
+    const plan = resolveBlockFlushPlan("idle", this.committedBody, live);
+    if (plan.action !== "commit") return true;
+    const body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
+    return body === this.committedBody;
   }
 
   /** True when the live Y.Doc currently holds a half-typed or malformed agent declaration. */
@@ -374,7 +366,6 @@ export class ChannelBlockSession {
         principal: client.principal,
         notifyAgents: payload.notifyAgents,
         reason: payload.reason,
-        holdCommands: payload.reason === "pause",
         ...(payload.invocationSelections !== undefined
           ? { invocationSelections: payload.invocationSelections }
           : {}),
@@ -452,13 +443,13 @@ export class ChannelBlockSession {
   /**
    * Flushes current Y.Doc content to authoritative PostgreSQL via `edit-message`.
    * Serialized single-flight; preserves `dirty` if new keystrokes arrive mid-commit.
+   * Command-holding is derived solely from `reason` via `resolveBlockFlushPlan`
+   * (only `"shortcut"` may land declarative commands — no boolean override exists).
    */
   async flush(options: {
     principal?: ChannelBlockSessionPrincipal;
     notifyAgents?: boolean;
-    reason?: ChannelBlockYjsFlushReason;
-    /** Land the prose and hold commands being edited in place (a pause). */
-    holdCommands?: boolean;
+    reason?: BlockFlushReason;
     invocationSelections?: unknown;
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
@@ -481,8 +472,7 @@ export class ChannelBlockSession {
   private async performFlush(options: {
     principal?: ChannelBlockSessionPrincipal;
     notifyAgents?: boolean;
-    reason?: ChannelBlockYjsFlushReason;
-    holdCommands?: boolean;
+    reason?: BlockFlushReason;
     invocationSelections?: unknown;
   }): Promise<ChannelBlockCommitResult | null> {
     if (!this.doc || !this.fragment) return null;
@@ -491,10 +481,16 @@ export class ChannelBlockSession {
     const epochBefore = this.editEpoch;
     const live = readShardFragment(this.fragment);
     if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return null;
-    const landing = options.holdCommands ? this.pauseLanding() : live;
-    // Holding commands back may leave nothing to land yet (a block that is only a new command).
-    if (landing === null || (landing !== live && landing.trim().length === 0)) return null;
-    const body = landing;
+    const flushReason: BlockFlushReason = options.reason ?? "pause";
+    const plan = resolveBlockFlushPlan(flushReason, this.committedBody, live);
+    if (plan.action !== "commit") return null;
+    const body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
+    const commitReason: ChannelBlockYjsFlushReason | undefined =
+      flushReason === "pause" || flushReason === "blur" || flushReason === "shortcut"
+        ? flushReason
+        : flushReason === "disconnect"
+          ? "blur"
+          : "pause";
 
     const action = blockSessionFlushAction({
       bodyEqCommitted: body === this.committedBody,
@@ -532,7 +528,7 @@ export class ChannelBlockSession {
         baseBody: this.committedBody,
         ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
         notifyAgents,
-        ...(options.reason ? { reason: options.reason } : {}),
+        ...(commitReason ? { reason: commitReason } : {}),
         ...(options.invocationSelections !== undefined
           ? { invocationSelections: options.invocationSelections }
           : {}),
@@ -546,7 +542,7 @@ export class ChannelBlockSession {
       if (!persistedEqBody) {
         const latestLocal = readShardFragment(this.fragment);
         // Merge whenever the live Y.Doc diverges from the flushed projection (either
-        // because keystrokes arrived mid-flush OR because `holdCommands` intentionally
+        // because keystrokes arrived mid-flush OR because `resolveBlockFlushPlan`
         // held unlanded command edits out of `body`), so `persistedBody` never wipes
         // live text in the browser.
         if (latestLocal !== body && latestLocal !== persistedBody) {
@@ -712,7 +708,7 @@ export class ChannelBlockSession {
         await this.flush({
           principal: leaving?.principal ?? this.lastEditor,
           notifyAgents: !this.hasIncompleteDeclaration(),
-          reason: "blur",
+          reason: "disconnect",
         });
       }
       await this.destroy();

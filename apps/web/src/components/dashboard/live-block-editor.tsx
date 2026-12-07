@@ -14,10 +14,12 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
+  diffBlockCommands,
   hasIncompleteAgentDeclaration,
   isAutoSummonCandidateBody,
   landedCommandProjection,
   pendingBlockCommands,
+  resolveBlockFlushPlan,
   shouldBufferCollaborationDeclarationEdit,
   type AgentInvocationSelection,
   type ChannelAttachment,
@@ -1275,7 +1277,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (!pendingAutoSummonSettle || dismissed || !isZeroAgentChannel()) return;
       autoSummonSettleTimer = window.setTimeout(() => {
         autoSummonSettleTimer = null;
-        if (!pendingAutoSummonSettle || !canAutoCommitNow()) return;
+        if (!pendingAutoSummonSettle || !canAutoCommitNow(true)) return;
         commitIfDirty("pause", false, true);
       }, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS);
     };
@@ -1427,7 +1429,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const allowUnchangedShortcut = reason === "shortcut"
         && (propsRef.current.allowUnchangedShortcutCommit ?? (propsRef.current.mode === "insert" && !isBoundInsert));
       const hasPendingShortcutCommands = reason === "shortcut"
-        && pendingBlockCommands(landedMarkdown(), rawMd).length > 0;
+        && diffBlockCommands(landedMarkdown(), rawMd).hasDraftCommandChanges;
       const changed = (hasUserDocChange && rawMd.trim() !== baselineMarkdown.trim())
         || (Boolean(propsRef.current.initialDirty) && hasUserDocChange)
         || allowUnchangedShortcut
@@ -1444,34 +1446,61 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         return false;
       }
-      // A pause lands the prose and holds every command being edited in place, in
-      // its own highlight; ↵ on its line, ⌘↵ or blur lands the block as written.
-      const pauseLanding = (reason === "pause" || reason === "keepup") && !closeAfter
-        ? liveBlockPauseLanding("edit", landedMarkdown(), rawMd)
-        : rawMd;
-      if (pauseLanding === null) return false;
-      const holdsCommands = pauseLanding !== rawMd;
-      if (holdsCommands && attachments.length === 0 && pauseLanding.trim() === baselineMarkdown.trim()) return false;
-      const md = pauseLanding;
-      // `↵` on a command line (or a non-closing blur flush) lands in place and keeps editing.
-      const landsInPlace = (reason === "shortcut" || reason === "blur") && !closeAfter;
-      const incompleteDeclaration = hasIncompleteAgentDeclaration(md);
-      if (incompleteDeclaration && reason === "shortcut") {
+      // Single authoritative flush policy shared with Hub (`resolveBlockFlushPlan`):
+      // only explicit `"shortcut"` (`↵` / `⌘↵`) lands declarative commands; every
+      // other reason (`pause`, `keepup`, `blur`, `navigate`) holds draft commands
+      // in place and suppresses zero-agent auto-summon when commands are held.
+      const bareTriggerHold = reason !== "shortcut"
+        && liveBlockPauseLanding("edit", landedMarkdown(), rawMd) === null;
+      const plan = bareTriggerHold
+        ? { action: "hold" as const, diff: diffBlockCommands(landedMarkdown(), rawMd) }
+        : resolveBlockFlushPlan(reason, landedMarkdown(), rawMd);
+      if (plan.action === "reject_incomplete") {
         setCommitError("Finish the command before it lands (↵), or press Esc to cancel.");
         return false;
       }
+      if (plan.action === "hold") {
+        // Keep any block holding unlanded draft commands open on blur so clicking outside
+        // never discards the user's in-progress declarative edit (only explicit navigate/Esc closes).
+        if (closeAfter && reason !== "blur" && (propsRef.current.mode === "edit" || isBoundInsert)) {
+          dismissAndClose();
+        }
+        return false;
+      }
+      const holdsCommands = plan.holdsCommands;
+      if (holdsCommands) {
+        // Never strip and send an unbound insert draft on blur/navigate while a
+        // declarative command is still in draft — preserve the draft until `↵`/`⌘↵`.
+        if (propsRef.current.mode === "insert" && !isBoundInsert && (closeAfter || reason === "blur" || reason === "navigate")) {
+          return false;
+        }
+        if (attachments.length === 0 && plan.body.trim() === baselineMarkdown.trim()) {
+          if (closeAfter && reason !== "blur" && (propsRef.current.mode === "edit" || isBoundInsert)) {
+            dismissAndClose();
+          }
+          return false;
+        }
+      }
+      const shouldCloseAfter = closeAfter && !(holdsCommands && reason === "blur");
+      const md = plan.body;
+      // `↵` on a command line (or a non-closing blur flush) lands in place and keeps editing.
+      const landsInPlace = (reason === "shortcut" || reason === "blur") && !shouldCloseAfter;
       if (reason === "shortcut" && propsRef.current.completion?.enabled) {
         completionRef.current.dismissCompletion();
       }
       // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
       // trigger Hub auto-summon once the user pauses cleanly (1.5s) or commits explicitly.
-      const deferAutoSummon = !explicitCommit && !settleAutoSummon && isZeroAgentChannel() && isAutoSummonCandidateBody(rawMd);
+      // When holding draft commands (`!plan.allowAutoSummon`), NEVER trigger auto-summon
+      // or arm `pendingAutoSummonSettle`.
+      const suppressAutoSummon = isZeroAgentChannel() && !plan.allowAutoSummon;
+      const deferAutoSummon = !suppressAutoSummon && !explicitCommit && !settleAutoSummon
+        && isZeroAgentChannel() && isAutoSummonCandidateBody(md);
       if (deferAutoSummon) {
         pendingAutoSummonSettle = true;
-      } else if (settleAutoSummon || explicitCommit || !isZeroAgentChannel()) {
+      } else if (suppressAutoSummon || settleAutoSummon || explicitCommit || !isZeroAgentChannel()) {
         pendingAutoSummonSettle = false;
       }
-      const notifyAgents = !incompleteDeclaration && !deferAutoSummon;
+      const notifyAgents = !plan.diff.hasIncomplete && !suppressAutoSummon && !deferAutoSummon && !holdsCommands;
 
       const drainQueuedCommit = () => {
         if (!queuedCommit || dismissed || view.isDestroyed) {
@@ -1525,7 +1554,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
       if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && !settleFlush && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
         if (!hasUserDocChange && !hasPendingShortcutCommands) {
-          if (closeAfter) {
+          if (shouldCloseAfter) {
             dismissAndClose();
           }
           return false;
@@ -1538,7 +1567,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             hasUserDocChange = holdsCommands;
             setCommitError(null);
             const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
-            if (closeAfter) {
+            if (shouldCloseAfter) {
               flushedBeforeDestroy = true;
               dismissed = true;
               clearTimers();
@@ -1569,7 +1598,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 });
                 if (sent) {
                   clearCommittedAgentPicks();
-                  if (closeAfter) {
+                  if (shouldCloseAfter) {
                     flushedBeforeDestroy = true;
                     dismissed = true;
                     clearTimers();
@@ -1579,7 +1608,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   return;
                 }
               }
-              if (closeAfter) {
+              if (shouldCloseAfter) {
                 dismissed = true;
                 clearTimers();
                 emitDraft(false, true);
@@ -1622,7 +1651,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       hasUserDocChange = holdsCommands;
       committing = true;
       setCommitError(null);
-      if (closeAfter) {
+      if (shouldCloseAfter) {
         dismissed = true;
         clearTimers();
         emitDraft(false, true);
@@ -1636,7 +1665,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         : builtBody;
       const effectiveMeta: LiveBlockCommitMeta = {
         ...meta,
-        ...(deferAutoSummon && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
+        ...((deferAutoSummon || suppressAutoSummon) && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
       };
       const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit" || isBoundInsert
         ? { ...effectiveMeta, baseBody: httpBaseBody }
@@ -1644,14 +1673,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const committedIds = new Set(attachments.map((item) => item.id));
       // Z3-proved media buffer invariant: NEVER clear `attachedFiles` while the
       // editor stays mounted during channel-create / POST / bound edit PATCH.
-      if (attachments.length > 0 && liveMediaShouldClearEditorBuffer(closeAfter, false)) {
+      if (attachments.length > 0 && liveMediaShouldClearEditorBuffer(shouldCloseAfter, false)) {
         setAttachedFiles((prev) => prev.filter((item) => !committedIds.has(item.id)));
       }
       const activeBoundId = isBoundInsert ? boundBlockId : null;
       const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
         ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then(() => activeBoundId)
         : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
-      if (closeAfter && activeBoundId) {
+      if (shouldCloseAfter && activeBoundId) {
         releaseBoundOwnership();
         propsRef.current.onCancel();
       }
@@ -1670,7 +1699,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             rewriteInlineAttachmentRefsInDoc(attachmentPlaceMap);
             landBaseline(normalizeAttachmentRefs(baselineMarkdown, attachments));
           }
-          if (deferAutoSummon && !closeAfter) {
+          if (deferAutoSummon && !shouldCloseAfter) {
             scheduleAutoSummonSettle();
           }
           if (propsRef.current.mode === "edit") {
@@ -1681,7 +1710,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (
             attachments.length > 0
             && propsRef.current.mode === "edit"
-            && liveMediaShouldClearEditorBuffer(closeAfter, true)
+            && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true)
           ) {
             const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
             attachedFilesRef.current = nextAttached;
@@ -1692,7 +1721,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const queuedCloseClean = Boolean(queuedCommit?.closeAfter) && currentMarkdown().trim() === builtBody.trim();
           const resolvedAction = liveInsertCommitResolvedAction({
             isInsert: propsRef.current.mode === "insert",
-            closeAfter,
+            closeAfter: shouldCloseAfter,
             dismissed,
             queuedCloseAfter: queuedCloseClean,
             hasBlockId,
@@ -1717,7 +1746,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             queuedCommit = null;
             queuedShortcutBody = null;
             dismissAndClose();
-          } else if (propsRef.current.mode === "insert" && !hasBlockId && !closeAfter) {
+          } else if (propsRef.current.mode === "insert" && !hasBlockId && !shouldCloseAfter) {
             // A non-closing insert commit that did not bind a block must not lock
             // out later shortcut/Enter commits via stale `committedOnce`.
             committedOnce = false;
@@ -1735,18 +1764,29 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return true;
     };
 
-    const canAutoCommitNow = (): boolean => (
-      !dismissed &&
-      !committing &&
-      !isImeBusy() &&
-      imeKeyGraceTimer === null &&
-      !isAnyCompletionOpen() &&
-      uploadingCountRef.current === 0 &&
-      !shouldBufferLiveBlockAutoCommit("edit", landedMarkdown(), currentMarkdown()) &&
-      // A fresh insert closes when it lands on a pause, so it never lands without its commands.
-      (propsRef.current.mode === "edit" || boundBlockId !== null || propsRef.current.onEditBoundBlock !== undefined
-        || liveBlockPauseLanding("edit", "", currentMarkdown()) === currentMarkdown())
-    );
+    const canAutoCommitNow = (forAutoSummonSettle = false): boolean => {
+      if (
+        dismissed
+        || committing
+        || isImeBusy()
+        || imeKeyGraceTimer !== null
+        || isAnyCompletionOpen()
+        || uploadingCountRef.current > 0
+      ) {
+        return false;
+      }
+      const raw = currentMarkdown();
+      if (forAutoSummonSettle) {
+        const plan = resolveBlockFlushPlan("pause", landedMarkdown(), raw);
+        return plan.action === "commit" && plan.allowAutoSummon;
+      }
+      return (
+        !shouldBufferLiveBlockAutoCommit("edit", landedMarkdown(), raw)
+        // A fresh insert closes when it lands on a pause, so it never lands without its commands.
+        && (propsRef.current.mode === "edit" || boundBlockId !== null || propsRef.current.onEditBoundBlock !== undefined
+          || liveBlockPauseLanding("edit", "", raw) === raw)
+      );
+    };
 
     const scheduleAutoCommit = () => {
       if (autoCommitTimer !== null) {
@@ -2143,12 +2183,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const landCommandOnEnter = (): boolean => {
       const { state } = view;
       const commands = commandStateOf(state);
-      if (commands.inline.length === 0) return false;
+      if (commands.inline.length === 0 && !commands.hasDeletedCommand) return false;
       const text = editableMarkdownOf(state.doc);
       const holds = caretLineHoldsEditingCommand(
         caretLineOf(state),
         commands.inline,
         (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
+        commands.hasDeletedCommand,
       );
       if (!holds) return false;
       // If an earlier Enter already queued a shortcut landing for this exact body
@@ -2246,7 +2287,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
     const caretLineOf = (state: EditorState) => {
       const { $from } = state.selection;
-      return { lineStart: $from.start(), lineEnd: $from.end(), inCode: $from.parent.type.spec.code === true };
+      const inCode = $from.parent.type.spec.code === true;
+      return {
+        lineStart: $from.start(),
+        lineEnd: $from.end(),
+        inCode,
+        ...(inCode ? { codeLanguage: String($from.parent.attrs.language ?? ""), codeText: $from.parent.textContent } : {}),
+      };
     };
     const mentionDecorations = (state: EditorState): DecorationSet => {
       const inputs = decorationInputsRef.current;
@@ -2274,12 +2321,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           : DecorationSet.empty;
         decoCache = { doc: state.doc, inputs, landed, commands, set };
       }
-      if (commands.inline.length === 0 || view.isDestroyed || !view.hasFocus()) return set;
+      if (
+        (commands.inline.length === 0 && commands.fences.length === 0 && !commands.hasDeletedCommand)
+        || view.isDestroyed
+        || !view.hasFocus()
+      ) {
+        return set;
+      }
       const text = editableMarkdownOf(state.doc);
       const hint = landHintDecoration(
         caretLineOf(state),
-        commands.inline,
+        commands,
         (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
+        text,
       );
       return hint ? set.add(state.doc, [hint]) : set;
     };
@@ -2689,6 +2743,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         },
         focus: (focusedView) => {
           syncSelectionBarRef.current(focusedView);
+          const cmds = commandStateOf(focusedView.state);
+          if (cmds.inline.length > 0 || cmds.fences.length > 0 || cmds.hasDeletedCommand) {
+            focusedView.setProps({});
+          }
           return false;
         },
         mouseup: (mouseView) => {
