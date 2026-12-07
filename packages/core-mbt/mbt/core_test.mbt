@@ -730,7 +730,12 @@ test "collaborator_reconcile: birthplace loop-freedom and zero double-launch" {
   assert_eq(p_stop.run_post_commit, false)
 
   let p_reborn = @core.collaborator_birthplace_sync_plan(0, 6, true, true)
-  assert_eq(p_reborn.rewrite_mode, 3)
+  assert_eq(p_reborn.rewrite_mode, 0)
+
+  let p_bind = @core.collaborator_birthplace_sync_plan(0, 7, true, true)
+  assert_eq(p_bind.rewrite_mode, 3)
+  assert_eq(p_bind.notify_agents, false)
+  assert_eq(p_bind.run_post_commit, false)
 
   assert_eq(@core.collaborator_birthplace_sync_plan(1, 2, true, true).rewrite_mode, 0)
   assert_eq(@core.collaborator_birthplace_sync_plan(0, 5, true, true).rewrite_mode, 0)
@@ -1592,53 +1597,45 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
 }
 
 ///|
-test "collaborator birthplace stop outcome zero-relic algebra" {
-  // Exhaustively verify all 16 truth-table combinations against Theorems ZR-1..ZR-4.
+test "collaborator birthplace stop outcome surgical algebra and target match precedence" {
+  // Exhaustively verify all 8 truth-table combinations for surgical stop outcome (never deletes block).
   let bools : FixedArray[Bool] = [false, true]
   for i = 0; i < 2; i = i + 1 {
-    let is_fence = bools[i]
+    let found = bools[i]
     for j = 0; j < 2; j = j + 1 {
-      let has_rem = bools[j]
+      let is_fence = bools[j]
       for k = 0; k < 2; k = k + 1 {
-        let has_other = bools[k]
-        for l = 0; l < 2; l = l + 1 {
-          let has_live = bools[l]
-          let out = @core.collaborator_birthplace_stop_outcome(
-            is_fence,
-            has_rem,
-            has_other,
-            has_live,
-          )
-          assert_true(out >= 0 && out <= 2)
-          if !is_fence && (has_other || has_live) {
-            assert_eq(out, 0)
-          }
-          if !has_other && !has_live && (!is_fence || !has_rem) {
-            assert_eq(out, 2)
-          }
-          if is_fence && (has_rem || has_other) {
-            assert_eq(out, 1)
-          }
-          if has_live {
-            assert_true(out != 2)
-          }
+        let has_rem = bools[k]
+        let out = @core.collaborator_birthplace_stop_outcome(
+          found,
+          is_fence,
+          has_rem,
+        )
+        assert_true(out >= 0 && out <= 2)
+        if !found {
+          assert_eq(out, 0)
+        } else if !is_fence {
+          assert_eq(out, 1)
+        } else if has_rem {
+          assert_eq(out, 1)
+        } else {
+          assert_eq(out, 2)
         }
       }
     }
   }
-  // Concrete scenarios:
-  // 1) Pure summon block, last live instance -> delete_block (2)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false, false), 2)
-  // 2) Mixed prose + summon -> keep_unchanged (0)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, true, false), 0)
-  // 3) Multi-summon pure block with live sibling -> keep_unchanged (0)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false, true), 0)
-  // 4) Standalone collaborator fence, last line -> delete_block (2)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, false, false), 2)
-  // 5) Collaborator fence with remaining declarations -> edit_in_place (1)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, false, false), 1)
-  // 6) Collaborator fence with surrounding prose, last line -> edit_in_place (1)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, true, false), 1)
+  // Concrete surgical stop scenarios:
+  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false), 0)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, false), 1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, true), 1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, false), 2)
+
+  // Exhaustively verify exact `:N` ordinal precedence over positional selection_index.
+  assert_eq(@core.collaborator_birthplace_target_match(true, true, true), 1)
+  assert_eq(@core.collaborator_birthplace_target_match(true, false, false), 1)
+  assert_eq(@core.collaborator_birthplace_target_match(false, true, true), 2)
+  assert_eq(@core.collaborator_birthplace_target_match(false, false, true), 3)
+  assert_eq(@core.collaborator_birthplace_target_match(false, false, false), 0)
 }
 
 ///|

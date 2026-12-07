@@ -10,10 +10,10 @@ import {
   diffCollaboratorDeclarations,
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
+  hasBirthplaceDeclarationCandidates,
   parseCollaboratorDeclaration,
   planBirthplaceStopMutation,
   rewriteBirthplaceSummonExpression,
-  summonMentions,
   type AutoLaunchTags,
   type BirthplaceLiveInstance,
   type BirthplaceRewriteMode,
@@ -152,6 +152,7 @@ async function executeCollaboratorActions(
             ordinal: action.ordinal,
             mode: {
               kind: "update",
+              clearOrdinal: true,
               ...(action.to.agent && action.to.agent.toLowerCase() !== "auto" ? { agent: action.to.agent } : {}),
               ...(action.to.machine ? { machine: action.to.machine } : {}),
               ...(action.to.model ? { model: action.to.model } : {}),
@@ -343,7 +344,7 @@ export async function reconcileBirthplaceSummonEditDelta(input: {
   port: ChannelCollaboratorReconcilePort;
   isHumanAuthor?: boolean;
 }): Promise<CollaboratorReconcileResponse> {
-  if (input.previousBody === input.body || summonMentions(input.previousBody).length === 0) {
+  if (input.previousBody === input.body || !hasBirthplaceDeclarationCandidates(input.previousBody)) {
     return { ok: true, applied: [] };
   }
   return reconcileMatchedBirthplaceInstances(input, (matched) => {
@@ -546,7 +547,17 @@ export async function reconcileChannelCollaboratorAction(input: {
       ...(effectiveOrdinal !== undefined ? { ordinal: effectiveOrdinal } : {}),
       ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
     });
-    if (result.status !== "error") await syncBirthplace(result.instanceId, { kind: "restore" });
+    // Operational restart of an existing live/failed-wake slot never mutates document spec
+    // (proved by Theorem BP-4 in `collaborator_birthplace_sync_plan`).
+    const rebornPlan = collaboratorBirthplaceSyncPlan({
+      origin: "reconcile_api",
+      actionKind: "reborn",
+      actionSucceeded: result.status !== "error",
+      hasBirthplace: typeof input.port.syncBirthplace === "function" && effectiveOrdinal !== undefined,
+    });
+    if (rebornPlan.rewriteMode === "bind" && effectiveOrdinal !== undefined) {
+      await syncBirthplace(result.instanceId, { kind: "bind", ordinal: effectiveOrdinal });
+    }
     return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
   }
 
@@ -560,7 +571,15 @@ export async function reconcileChannelCollaboratorAction(input: {
       ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
       ...(action.reason ? { reason: action.reason } : {}),
     });
-    if (result.status === "applied") await syncBirthplace(result.instanceId, { kind: "remove" });
+    const stopPlan = collaboratorBirthplaceSyncPlan({
+      origin: "reconcile_api",
+      actionKind: "stop",
+      actionSucceeded: result.status === "applied",
+      hasBirthplace: typeof input.port.syncBirthplace === "function",
+    });
+    if (stopPlan.rewriteMode === "remove") {
+      await syncBirthplace(result.instanceId, { kind: "remove" });
+    }
     return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
   }
 
@@ -993,15 +1012,6 @@ export function createChannelCollaboratorReconcilePort(input: {
             status: "applied",
             instanceId: candidate.instanceId,
           });
-          const ordinalMatch = /:([1-9]\d*)$/u.exec(candidate.mentionTarget);
-          if (ordinalMatch) {
-            await this.syncBirthplace?.({
-              instanceId: candidate.instanceId,
-              target: candidate.mentionTarget,
-              ordinal: Number(ordinalMatch[1]),
-              mode: { kind: "remove" },
-            }).catch(() => null);
-          }
         } catch (error) {
           results.push({
             kind: "stop",
@@ -1021,15 +1031,6 @@ export function createChannelCollaboratorReconcilePort(input: {
             status: "applied",
             instanceId: item.instanceId,
           });
-          const ordinalMatch = /:([1-9]\d*)$/u.exec(item.mentionTarget);
-          if (ordinalMatch) {
-            await this.syncBirthplace?.({
-              instanceId: item.instanceId,
-              target: item.mentionTarget,
-              ordinal: Number(ordinalMatch[1]),
-              mode: { kind: "remove" },
-            }).catch(() => null);
-          }
         }
       }
       if (results.some((entry) => entry.status === "applied")) {
@@ -1142,45 +1143,15 @@ export function createChannelCollaboratorReconcilePort(input: {
       if (!block) return null;
       const agentName = birthplace.agentName ?? target.replace(/:[1-9]\d*$/u, "");
       if (mode.kind === "remove") {
-        const siblings = await runtimeRepository(env).listBirthplaceInstances({
-          requestId: `collab-birthplace-siblings:${requestId}:${ordinal}`.slice(0, 200),
-          channelId,
-          sourceMessageId: birthplace.sourceMessageId,
-        }).catch(() => []);
-        const otherSiblings = siblings.filter(
-          (entry) => entry.instanceId !== birthplace.instanceId && (entry.ordinal === undefined || entry.ordinal !== ordinal),
-        );
-        let hasLiveSiblings = false;
-        if (otherSiblings.length > 0) {
-          const live = await loadCurrentFacts().catch(() => null);
-          const liveFacts = live?.facts ?? [];
-          hasLiveSiblings = otherSiblings.some((entry) =>
-            liveFacts.some(
-              (fact) =>
-                (fact.instanceId !== undefined && fact.instanceId === entry.instanceId) ||
-                (entry.ordinal !== undefined && fact.ordinal === entry.ordinal),
-            ),
-          );
-        }
         const stopPlan = planBirthplaceStopMutation(block.body, {
           ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
           agentName,
           ordinal,
-          hasAttachments: block.hasAttachments === true,
-          hasLiveSiblings,
         });
         if (stopPlan.kind === "keep_unchanged") {
           return { sourceMessageId: birthplace.sourceMessageId, updated: false };
         }
-        if (stopPlan.kind === "delete_block") {
-          await channelMessageCommand(env, channelId, "delete-message", {
-            commandId: `collab-birthplace-delete:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
-            messageId: birthplace.sourceMessageId,
-            channelId,
-            principal,
-          });
-          return { sourceMessageId: birthplace.sourceMessageId, updated: true };
-        }
+        // Never auto-delete the host document block: surgically remove only the declaration span in place.
         await channelMessageCommand(env, channelId, "edit-message", {
           commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
           messageId: birthplace.sourceMessageId,
@@ -1188,6 +1159,7 @@ export function createChannelCollaboratorReconcilePort(input: {
           body: stopPlan.body,
           baseBody: block.body,
           notifyAgents: false,
+          skipLaunchDispatch: true,
           principal,
         });
         return { sourceMessageId: birthplace.sourceMessageId, updated: true };
@@ -1198,7 +1170,7 @@ export function createChannelCollaboratorReconcilePort(input: {
         ordinal,
         mode,
       });
-      if (!nextBody) {
+      if (nextBody === null) {
         return { sourceMessageId: birthplace.sourceMessageId, updated: false };
       }
       await channelMessageCommand(env, channelId, "edit-message", {
@@ -1208,6 +1180,7 @@ export function createChannelCollaboratorReconcilePort(input: {
         body: nextBody,
         baseBody: block.body,
         notifyAgents: false,
+        skipLaunchDispatch: true,
         principal,
       });
       return { sourceMessageId: birthplace.sourceMessageId, updated: true };
@@ -1221,6 +1194,49 @@ export function createChannelCollaboratorReconcilePort(input: {
       });
     },
   };
+}
+
+/**
+ * Materializes `:N` (`@agent:N`) onto the instance's birthplace declaration
+ * once the Agent Instance connects and becomes live (`Runtime -> Doc`).
+ * Idempotent on reconnects and loop-free (`notifyAgents: false`, `skipLaunchDispatch: true`).
+ */
+export async function bindBirthplaceInstanceOnConnect(input: {
+  readonly env: Env;
+  readonly channelId: string;
+  readonly instanceId: string;
+  readonly ordinal: number;
+  readonly actorUserId: string;
+  readonly agentName?: string;
+  readonly requestId?: string;
+}): Promise<{ sourceMessageId: string; updated: boolean } | null> {
+  if (!input.channelId || !input.instanceId || !input.actorUserId) {
+    return null;
+  }
+  const port = createChannelCollaboratorReconcilePort({
+    env: input.env,
+    channelId: input.channelId,
+    actorUserId: input.actorUserId,
+    requestId: input.requestId ?? `bind:${input.instanceId}:${input.ordinal}`,
+  });
+  const plan = collaboratorBirthplaceSyncPlan({
+    origin: "reconcile_api",
+    actionKind: "bind_ordinal",
+    actionSucceeded: Number.isInteger(input.ordinal) && input.ordinal >= 1,
+    hasBirthplace: typeof port.syncBirthplace === "function",
+  });
+  if (plan.rewriteMode !== "bind") return null;
+  const agent = input.agentName?.trim().replace(/:[1-9]\d*$/u, "") || undefined;
+  return await port.syncBirthplace?.({
+    instanceId: input.instanceId,
+    target: agent ? `${agent}:${input.ordinal}` : `agent:${input.ordinal}`,
+    ordinal: input.ordinal,
+    mode: {
+      kind: "bind",
+      ...(agent ? { agent } : {}),
+      ordinal: input.ordinal,
+    },
+  }) ?? null;
 }
 
 export { applyResolvedLaunchConditionsToBody } from "./channel-messages";
