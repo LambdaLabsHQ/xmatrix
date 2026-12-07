@@ -1,3 +1,13 @@
+import type {
+  BlockStreamMode,
+  BlockStreamPlacement,
+  MessageSender,
+} from "@xmatrix/protocol";
+import type {
+  ChannelBlockAgentStreamCloseResult,
+  ChannelBlockAgentStreamStepResult,
+  ChannelBlockSessionPrincipal,
+} from "./channel-block-session";
 import { channelBlockSessionId } from "./page-session-id";
 import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
@@ -20,6 +30,14 @@ export function channelBlockSessionStub(
   return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
 }
 
+function channelBlockJsonRequest(path: string, payload: Record<string, unknown>): Request {
+  return new Request(`https://page-session${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 async function postChannelBlockInternal(
   env: Env,
   channelId: string,
@@ -29,17 +47,9 @@ async function postChannelBlockInternal(
 ): Promise<void> {
   const stub = channelBlockSessionStub(env, channelId, blockId);
   if (!stub) return;
-  await stub
-    .fetch(
-      new Request(`https://page-session${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      }),
-    )
-    .catch(() => {
-      /* best-effort live CRDT notification; PostgreSQL remains authoritative */
-    });
+  await stub.fetch(channelBlockJsonRequest(path, payload)).catch(() => {
+    /* best-effort live CRDT notification; PostgreSQL remains authoritative */
+  });
 }
 
 /**
@@ -127,6 +137,121 @@ export function closeLiveChannelBlockSession(
     input.channelId,
     input.blockId,
     "/internal/channel-block/close",
+    input,
+  );
+}
+
+export type LiveChannelBlockStreamStepResponse = ChannelBlockAgentStreamStepResult;
+export type LiveChannelBlockStreamCloseResponse = ChannelBlockAgentStreamCloseResult;
+
+async function callChannelBlockStream<T extends { readonly ok: boolean }>(
+  env: Env,
+  channelId: string,
+  blockId: string,
+  path: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const stub = channelBlockSessionStub(env, channelId, blockId);
+  if (!stub) {
+    return { ok: false, code: "channel_block_session_unavailable", error: "Live block session DO is unavailable" } as unknown as T;
+  }
+  try {
+    const response = await stub.fetch(channelBlockJsonRequest(path, payload));
+    const json = await response.json<T>().catch(() => null);
+    if (!json || typeof json.ok !== "boolean") {
+      return { ok: false, code: "invalid_do_response", error: `Unexpected DO response (${response.status})` } as unknown as T;
+    }
+    return json;
+  } catch (error) {
+    return {
+      ok: false,
+      code: "do_request_failed",
+      error: error instanceof Error ? error.message : "Failed to reach block session DO",
+    } as unknown as T;
+  }
+}
+
+export function openLiveChannelBlockStream(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    ownerId: string;
+    authorLabel: string;
+    mode: BlockStreamMode;
+    initialText?: string;
+    baseBody?: string;
+    placement?: BlockStreamPlacement;
+    from?: MessageSender;
+    since?: number;
+    principal?: ChannelBlockSessionPrincipal;
+  },
+): Promise<LiveChannelBlockStreamStepResponse> {
+  return callChannelBlockStream<LiveChannelBlockStreamStepResponse>(
+    env,
+    input.channelId,
+    input.blockId,
+    "/internal/channel-block/stream-open",
+    input,
+  );
+}
+
+export function deltaLiveChannelBlockStream(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    ownerId: string;
+    seq: number;
+    append: string;
+  },
+): Promise<LiveChannelBlockStreamStepResponse> {
+  return callChannelBlockStream<LiveChannelBlockStreamStepResponse>(
+    env,
+    input.channelId,
+    input.blockId,
+    "/internal/channel-block/stream-delta",
+    input,
+  );
+}
+
+export function closeLiveChannelBlockStream(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    ownerId: string;
+    finalBody?: string;
+    actorUserId?: string;
+    senderInstanceId?: string;
+    senderRunId?: string;
+    fallbackSender?: Record<string, unknown>;
+    createCommand?: Record<string, unknown>;
+    editCommand?: Record<string, unknown>;
+  },
+): Promise<LiveChannelBlockStreamCloseResponse> {
+  return callChannelBlockStream<LiveChannelBlockStreamCloseResponse>(
+    env,
+    input.channelId,
+    input.blockId,
+    "/internal/channel-block/stream-close",
+    input,
+  );
+}
+
+export function abortLiveChannelBlockStream(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    ownerId: string;
+  },
+): Promise<LiveChannelBlockStreamStepResponse> {
+  return callChannelBlockStream<LiveChannelBlockStreamStepResponse>(
+    env,
+    input.channelId,
+    input.blockId,
+    "/internal/channel-block/stream-abort",
     input,
   );
 }

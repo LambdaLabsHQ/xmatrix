@@ -1,4 +1,11 @@
 import {
+  abortLiveChannelBlockStream,
+  closeLiveChannelBlockStream,
+  deltaLiveChannelBlockStream,
+  openLiveChannelBlockStream,
+} from "../channel-block-session-sync";
+import { containsRawSayMarker } from "../raw-say-marker";
+import {
   createChannelCollaboratorReconcilePort,
   reconcileChannelCollaboratorAction,
 } from "../channel-collaborators-reconcile";
@@ -24,8 +31,11 @@ import {
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
 import {
+  AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1,
   normalizeAgentInstanceDurablePresentation,
   type AgentInstanceDurablePresentation,
+  type HumanChannelBlockStateMessage,
+  type MessageSender,
   AGENT_SIGNED_OUT_LIFECYCLE_REASON,
   AGENT_TURN_FAILURE_LIFECYCLE_LAYER,
   AGENT_TURN_FAILURE_LIFECYCLE_REASON,
@@ -49,9 +59,14 @@ import {
   isAgentUsageLimitLifecycle,
   isLiveAgentStatus,
   normalizeChannelActivity,
+  parseAgentBlockStreamAbort,
+  parseAgentBlockStreamClose,
+  parseAgentBlockStreamDelta,
+  parseAgentBlockStreamOpen,
   parseInstanceRecord,
   repoSummonReference,
   sha256Hex,
+  summonMentions,
 } from "@xmatrix/protocol";
 
 import { InvalidAuthTokenError, verifyAuthToken, type AgentRunPrincipal, type AuthUser } from "../auth";
@@ -121,7 +136,9 @@ type RuntimeSignalMessage = Exclude<
   PortMessage,
   HistoryMessage | Message<"unregister"> | Message<"channel_message"> | Message<"channel_activity"> |
   Message<"channel_message_ack"> | Message<"agent_turn_retry"> | Message<"harness_question_closed"> |
-  Message<"agent_parameter_control_result"> | Message<"agent_control_switch_applied">
+  Message<"agent_parameter_control_result"> | Message<"agent_control_switch_applied"> |
+  Message<"block_stream_open"> | Message<"block_stream_delta"> |
+  Message<"block_stream_close"> | Message<"block_stream_abort">
 >;
 type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServerMessage[] | undefined;
 
@@ -135,7 +152,8 @@ export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_act
   AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY,
-  HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1] as const;
+  HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
+  AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1] as const;
 
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
 const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
@@ -214,6 +232,13 @@ export interface PostgresAgentInstancePortDependencies {
     session: Readonly<AgentInstanceRuntimeSession>;
     message: Message<"agent_control_switch_applied">;
   }): Promise<void>;
+  /** Single-writer `ChannelBlockDoHost` stream RPC port (defaults to `env.RELAY_PAGE_SESSION` in `fromEnv`). */
+  blockStream?: {
+    open(input: Parameters<typeof openLiveChannelBlockStream>[1]): ReturnType<typeof openLiveChannelBlockStream>;
+    delta(input: Parameters<typeof deltaLiveChannelBlockStream>[1]): ReturnType<typeof deltaLiveChannelBlockStream>;
+    close(input: Parameters<typeof closeLiveChannelBlockStream>[1]): ReturnType<typeof closeLiveChannelBlockStream>;
+    abort(input: Parameters<typeof abortLiveChannelBlockStream>[1]): ReturnType<typeof abortLiveChannelBlockStream>;
+  };
   /** Optional Hub version/channel identity returned on `agent_instance_connected`. */
   hubIdentity?: HubHandshakeIdentity;
 }
@@ -329,6 +354,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }),
       invocationsChanged: (channelId) => publishChannelInvocationsChanged(input.env, channelId),
       ...(input.instanceRecords ? { instanceRecords: input.instanceRecords } : {}),
+      blockStream: {
+        open: (req) => openLiveChannelBlockStream(input.env, req),
+        delta: (req) => deltaLiveChannelBlockStream(input.env, req),
+        close: (req) => closeLiveChannelBlockStream(input.env, req),
+        abort: (req) => abortLiveChannelBlockStream(input.env, req),
+      },
       hubIdentity: resolveHubHandshakeIdentity(input.env),
       ...(input.env.RELAY_RUNTIME
         ? { runtimeCells: (ownerUserId: string) => relayRuntimeCellsForOwners(input.env, [ownerUserId]) }
@@ -438,6 +469,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       case "get_channel_history": return this.dependencies.history.history(session, message);
       case "channel_message": return this.appendMessage(session, message);
       case "channel_activity": return this.appendActivity(session, message);
+      case "block_stream_open": return this.handleBlockStreamOpen(session, message);
+      case "block_stream_delta": return this.handleBlockStreamDelta(session, message);
+      case "block_stream_close": return this.handleBlockStreamClose(session, message);
+      case "block_stream_abort": return this.handleBlockStreamAbort(session, message);
       case "channel_message_ack": return this.acknowledgeMessage(session, message);
       case "unregister": return this.unregister(session, message.requestId);
       case "event_publish":
@@ -576,9 +611,16 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   }
 
   private machineReachable?: (session: Readonly<AgentInstanceRuntimeSession>) => boolean;
+  private publishBlockState?: (frame: HumanChannelBlockStateMessage) => void;
+  /** Active open block streams per Instance (`instanceId -> Map<blockId, channelId>`) for disconnect cleanup. */
+  private readonly activeBlockStreams = new Map<string, Map<string, string>>();
 
   observeMachineReachability(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
     this.machineReachable = reachable;
+  }
+
+  observeBlockStatePublisher(publish: (frame: HumanChannelBlockStateMessage) => void): void {
+    this.publishBlockState = publish;
   }
 
   async reproject(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
@@ -589,6 +631,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // Drop this connection's ephemeral state before awaiting the database. A
     // successor may register while its predecessor's offline CAS is in flight.
     this.persistedPresentationDigests.delete(session.run.instanceId);
+    await this.abortActiveBlockStreamsForInstance(session.run.instanceId);
     await this.dependencies.signals.disconnected?.(session);
     try {
       await this.persistTransportOffline(session);
@@ -1337,6 +1380,316 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       channelId: input.channelId,
       recipients: [],
     };
+  }
+
+  private agentStreamSender(session: Readonly<AgentInstanceRuntimeSession>): MessageSender {
+    const pres = session.presentation;
+    return {
+      kind: "agent",
+      identityId: session.principal.agentId,
+      label: session.principal.agentName,
+      agentName: session.principal.agentName,
+      userId: session.principal.ownerUserId,
+      email: "",
+      instanceId: session.run.instanceId,
+      ...(session.run.channelInstanceId ? { channelInstanceId: session.run.channelInstanceId } : {}),
+      ...(pres?.gitBranch ? { gitBranch: pres.gitBranch } : {}),
+      ...(pres?.model ? { model: pres.model } : {}),
+      ...(pres?.effort ? { effort: pres.effort } : {}),
+    };
+  }
+
+  private agentStreamAuthorLabel(session: Readonly<AgentInstanceRuntimeSession>): string {
+    return session.run.channelInstanceId
+      ? `${session.principal.agentName}:${session.run.channelInstanceId}`
+      : session.principal.agentName;
+  }
+
+  private trackActiveBlockStream(instanceId: string, channelId: string, blockId: string): void {
+    let streams = this.activeBlockStreams.get(instanceId);
+    if (!streams) {
+      this.activeBlockStreams.set(instanceId, streams = new Map());
+    }
+    streams.set(blockId, channelId);
+  }
+
+  private untrackActiveBlockStream(instanceId: string, blockId: string): void {
+    const streams = this.activeBlockStreams.get(instanceId);
+    if (!streams) return;
+    streams.delete(blockId);
+    if (streams.size === 0) this.activeBlockStreams.delete(instanceId);
+  }
+
+  private async abortActiveBlockStreamsForInstance(instanceId: string): Promise<void> {
+    const streams = this.activeBlockStreams.get(instanceId);
+    if (!streams || !this.dependencies.blockStream) return;
+    this.activeBlockStreams.delete(instanceId);
+    await Promise.all(
+      [...streams.entries()].map(async ([blockId, channelId]) => {
+        const res = await this.dependencies.blockStream!.abort({
+          channelId,
+          blockId,
+          ownerId: instanceId,
+        }).catch(() => undefined);
+        if (res?.stateFrame) this.publishBlockState?.(res.stateFrame);
+      }),
+    );
+  }
+
+  private blockStreamResultMessage(input: {
+    readonly requestId?: string;
+    readonly channelId: string;
+    readonly blockId: string;
+    readonly action: "open" | "close" | "abort";
+    readonly ok: boolean;
+    readonly entityVersion?: number;
+    readonly sequence?: number;
+    readonly body?: string;
+    readonly notice?: string;
+    readonly code?: string;
+    readonly error?: string;
+  }): AgentInstanceServerMessage {
+    return {
+      type: "block_stream_result",
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      channelId: input.channelId,
+      blockId: input.blockId,
+      action: input.action,
+      ok: input.ok,
+      ...(typeof input.entityVersion === "number" ? { entityVersion: input.entityVersion } : {}),
+      ...(typeof input.sequence === "number" ? { sequence: input.sequence } : {}),
+      ...(typeof input.body === "string" ? { body: input.body } : {}),
+      ...(typeof input.notice === "string" ? { notice: input.notice } : {}),
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.error ? { error: input.error } : {}),
+    };
+  }
+
+  private blockStreamUnavailable(
+    action: "open" | "close",
+    requestId: string | undefined,
+    channelId: string,
+    blockId: string,
+  ): AgentInstanceServerMessage {
+    return this.blockStreamResultMessage({
+      requestId,
+      channelId,
+      blockId,
+      action,
+      ok: false,
+      code: "block_stream_unavailable",
+      error: "Block stream DO port is unavailable",
+    });
+  }
+
+  private invalidBlockStreamFrame(
+    action: "open" | "close",
+    message: { readonly requestId?: string; readonly channelId: string; readonly blockId?: unknown },
+  ): AgentInstanceServerMessage {
+    return this.blockStreamResultMessage({
+      requestId: message.requestId,
+      channelId: message.channelId,
+      blockId: typeof message.blockId === "string" ? message.blockId : "",
+      action,
+      ok: false,
+      code: `invalid_block_stream_${action}`,
+      error: `Invalid block_stream_${action} frame`,
+    });
+  }
+
+  private async handleBlockStreamOpen(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_open">,
+  ): Promise<AgentInstanceServerMessage | undefined> {
+    const parsed = parseAgentBlockStreamOpen(message);
+    if (!parsed) return this.invalidBlockStreamFrame("open", message);
+    if (!this.dependencies.blockStream) {
+      return this.blockStreamUnavailable("open", parsed.requestId, parsed.channelId, parsed.blockId);
+    }
+    const sender = this.agentStreamSender(session);
+    const authorLabel = this.agentStreamAuthorLabel(session);
+    const res = await this.dependencies.blockStream.open({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+      authorLabel,
+      mode: parsed.mode,
+      ...(parsed.initialText !== undefined ? { initialText: parsed.initialText } : {}),
+      ...(parsed.baseBody !== undefined ? { baseBody: parsed.baseBody } : {}),
+      ...(parsed.placement ? { placement: parsed.placement } : {}),
+      ...(parsed.mode === "create" ? { from: sender, since: Date.now() } : {}),
+      principal: {
+        kind: "agent",
+        id: session.principal.agentId,
+        agentSpaceId: session.principal.spaceId,
+        label: authorLabel,
+        actorSnapshot: sender as unknown as Record<string, unknown>,
+      },
+    });
+    if (res.ok) {
+      this.trackActiveBlockStream(session.run.instanceId, parsed.channelId, parsed.blockId);
+      if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    }
+    if (!parsed.requestId && res.ok) return undefined;
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      action: "open",
+      ok: res.ok,
+      code: res.code,
+      error: res.error,
+    });
+  }
+
+  private async handleBlockStreamDelta(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_delta">,
+  ): Promise<AgentInstanceServerMessage | undefined> {
+    const parsed = parseAgentBlockStreamDelta(message);
+    if (!parsed || !this.dependencies.blockStream) return undefined;
+    const res = await this.dependencies.blockStream.delta({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+      seq: parsed.seq,
+      append: parsed.append,
+    });
+    if (res.ok && !res.duplicate && res.stateFrame) {
+      this.publishBlockState?.(res.stateFrame);
+    }
+    return undefined;
+  }
+
+  private async handleBlockStreamClose(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_close">,
+  ): Promise<AgentInstanceServerMessage> {
+    const parsed = parseAgentBlockStreamClose(message);
+    if (!parsed) return this.invalidBlockStreamFrame("close", message);
+    if (!this.dependencies.blockStream) {
+      return this.blockStreamUnavailable("close", parsed.requestId, parsed.channelId, parsed.blockId);
+    }
+    const rejectAndAbort = async (code: string, error: string): Promise<AgentInstanceServerMessage> => {
+      this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+      const aborted = await this.dependencies.blockStream!.abort({
+        channelId: parsed.channelId,
+        blockId: parsed.blockId,
+        ownerId: session.run.instanceId,
+      }).catch(() => undefined);
+      if (aborted?.stateFrame) this.publishBlockState?.(aborted.stateFrame);
+      return this.blockStreamResultMessage({
+        requestId: parsed.requestId,
+        channelId: parsed.channelId,
+        blockId: parsed.blockId,
+        action: "close",
+        ok: false,
+        code,
+        error,
+      });
+    };
+    if (typeof parsed.finalBody === "string" && containsRawSayMarker(parsed.finalBody)) {
+      return rejectAndAbort(
+        "raw_say_marker_in_message_body",
+        "Refusing raw ⟦say⟧ reply markers in message body",
+      );
+    }
+    if (parsed.launch !== true && typeof parsed.finalBody === "string" && summonMentions(parsed.finalBody).length > 0) {
+      return rejectAndAbort(
+        "agent_instance_required",
+        "Mention an existing @agent:N instance or pass launch to start a new Agent",
+      );
+    }
+    const sender = this.agentStreamSender(session);
+    const presentation = agentMessagePresentation(session.presentation) ?? {};
+    const senderSnapshot = { ...sender, ...presentation };
+    const appMetadata = parsed.metadata ? callerMessageMetadata(parsed.metadata) : {};
+    const residual: Record<string, unknown> = Object.keys(appMetadata).length > 0
+      ? { appMetadata }
+      : {};
+    const principal = {
+      kind: "agent" as const,
+      id: session.principal.agentId,
+      agentSpaceId: session.principal.spaceId,
+    };
+    const createCommand: Record<string, unknown> = {
+      commandId: runtimeCommandId("agent-stream-create", parsed.requestId),
+      messageId: parsed.blockId,
+      channelId: parsed.channelId,
+      principal,
+      agentRunProof: {
+        runId: session.principal.runId,
+        executionKey: session.principal.executionKey,
+        instanceId: session.run.instanceId,
+      },
+      senderSnapshot,
+      ...(parsed.finalReplyExecutionId ? { finalReplyExecutionId: parsed.finalReplyExecutionId } : {}),
+      ...(parsed.readThroughSequence !== undefined ? { readThroughSequence: parsed.readThroughSequence } : {}),
+      ...(parsed.wait !== undefined ? { awaitsResponse: parsed.wait } : {}),
+      ...(parsed.launch !== undefined ? { launch: parsed.launch } : {}),
+      ...(parsed.attachments !== undefined ? { attachments: parsed.attachments } : {}),
+      ...(Object.keys(residual).length > 0 ? { residual } : {}),
+    };
+    const editCommand: Record<string, unknown> = {
+      commandId: runtimeCommandId("agent-stream-edit", parsed.requestId),
+      messageId: parsed.blockId,
+      channelId: parsed.channelId,
+      actorSnapshot: senderSnapshot,
+      ...(parsed.notifyAgents === true ? { notifyAgents: true } : {}),
+      principal,
+    };
+    const res = await this.dependencies.blockStream.close({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+      ...(parsed.finalBody !== undefined ? { finalBody: parsed.finalBody } : {}),
+      actorUserId: session.principal.ownerUserId,
+      senderInstanceId: session.run.instanceId,
+      senderRunId: session.principal.runId,
+      fallbackSender: sender as unknown as Record<string, unknown>,
+      createCommand,
+      editCommand,
+    });
+    this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      action: "close",
+      ok: res.ok,
+      entityVersion: res.entityVersion,
+      sequence: res.sequence,
+      body: res.body,
+      notice: res.notice,
+      code: res.code,
+      error: res.error,
+    });
+  }
+
+  private async handleBlockStreamAbort(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_abort">,
+  ): Promise<AgentInstanceServerMessage | undefined> {
+    const parsed = parseAgentBlockStreamAbort(message);
+    if (!parsed || !this.dependencies.blockStream) return undefined;
+    this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    const res = await this.dependencies.blockStream.abort({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+    });
+    if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    if (!parsed.requestId) return undefined;
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      action: "abort",
+      ok: res.ok,
+      code: res.code,
+      error: res.error,
+    });
   }
 
   private async acknowledgeMessage(

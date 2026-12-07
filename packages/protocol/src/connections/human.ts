@@ -343,6 +343,7 @@ export type HumanServerMessage =
   | HumanInstanceLiveMessage
   | HumanWorkingPresenceMessage
   | HumanLiveBlockDraftMessage
+  | import("../block-stream.js").HumanChannelBlockStateMessage
   | { type: "instance_records"; records: import("../instance-record.js").InstanceRecord[] }
   | HumanRegistrationQuotaMessage
   | {

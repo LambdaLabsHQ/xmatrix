@@ -352,6 +352,9 @@ export function createRelayRuntimeProductAdapter(
   };
   const agentBackend = factory.agentInstance();
   agentBackend.observeMachineReachability?.((session) => machineReachable(liveAgentMachineRoute(session)));
+  agentBackend.observeBlockStatePublisher?.((frame) => {
+    liveOutput.publishBlockState(frame);
+  });
   agentInstance = new AgentInstanceRuntimeTransport(
     agentBackend,
     undefined,

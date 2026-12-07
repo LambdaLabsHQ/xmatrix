@@ -1,5 +1,6 @@
 import {
   isPlainRecord,
+  parseHumanChannelBlockStateMessage,
   parseLiveBlockDraftRecord,
   parseWorkingPresenceRecord,
   utf8ByteLength,
@@ -169,6 +170,12 @@ export async function readInstanceLiveDelivery(request: Request): Promise<Instan
       const draft = parseLiveBlockDraftRecord(entry.draft);
       if (!draft || !boundedText(entry.channelId, 180)) return undefined;
       frames.push({ type: "channel_live_block_draft", channelId: entry.channelId, draft });
+      continue;
+    }
+    if (isPlainRecord(entry) && entry.type === "channel_block_state") {
+      const blockState = parseHumanChannelBlockStateMessage(entry);
+      if (!blockState) return undefined;
+      frames.push(blockState);
       continue;
     }
     const frame = parseLiveOutputFrame(entry);

@@ -36,7 +36,7 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
       !hibernationHasOnlyKeys(session, [
         "user", "connectedAt", "lastSeenAt", "focusedChannelId",
         "deviceClient", "deviceLabel", "platform", "clientVersion", "releaseChannel", "clientProtocolVersion", "presenceDigest",
-        "presenceCoverage", "instanceRecords", "browserRead", "instanceLive", "workingPresence", "workingPresenceCharSpan", "liveBlockDraft",
+        "presenceCoverage", "instanceRecords", "browserRead", "instanceLive", "workingPresence", "workingPresenceCharSpan", "liveBlockDraft", "blockStream",
       ]) ||
       !hibernationValidDate(session.connectedAt) || !hibernationValidDate(session.lastSeenAt) ||
       !(session.focusedChannelId === null || hibernationBoundedString(session.focusedChannelId)) ||
@@ -54,7 +54,8 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
       !(session.instanceLive === undefined || session.instanceLive === true) ||
       !(session.workingPresence === undefined || session.workingPresence === true) ||
       !(session.workingPresenceCharSpan === undefined || session.workingPresenceCharSpan === true) ||
-      !(session.liveBlockDraft === undefined || session.liveBlockDraft === true)) {
+      !(session.liveBlockDraft === undefined || session.liveBlockDraft === true) ||
+      !(session.blockStream === undefined || session.blockStream === true)) {
     return undefined;
   }
   const user = session.user;
@@ -87,6 +88,7 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
       ...(session.workingPresence === true ? { workingPresence: true } : {}),
       ...(session.workingPresenceCharSpan === true ? { workingPresenceCharSpan: true } : {}),
       ...(session.liveBlockDraft === true ? { liveBlockDraft: true } : {}),
+      ...(session.blockStream === true ? { blockStream: true } : {}),
     },
   };
 }
