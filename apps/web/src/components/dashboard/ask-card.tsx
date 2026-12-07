@@ -46,7 +46,7 @@ export function AskCard({
   visualState?: AskCardVisualState;
   /** Optional solid cursor color applied to the kicker ink while an AI evaluates the card. */
   accentColor?: string;
-  /** Optional live AI cursor pill rendered on the card's header strip. */
+  /** Optional live status strip rendered below the card body so it never squeezes the headline. */
   liveStatus?: ReactNode;
   question: ReactNode;
   /** Visual weight of the prompt: bold headline for short questions, calm body copy for long routine/task prompts. */
@@ -68,22 +68,19 @@ export function AskCard({
       data-ask-card={cardState}
       style={accentStyle}
     >
-      <div className="flex min-w-0 items-start gap-2">
-        <div className="min-w-0 flex-1">
-          {header ? (
-            <span className="mb-1.5 inline-flex items-center rounded bg-foreground/[0.07] px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-[var(--app-ask-ink)]">
-              {header}
-            </span>
-          ) : null}
-          <h3
-            className={questionTone === "body"
-              ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
-              : "text-[16.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]"}
-          >
-            {question}
-          </h3>
-        </div>
-        {liveStatus ? <div className="shrink-0 pt-0.5">{liveStatus}</div> : null}
+      <div className="min-w-0">
+        {header ? (
+          <span className="mb-1.5 inline-flex items-center rounded bg-foreground/[0.07] px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-[var(--app-ask-ink)]">
+            {header}
+          </span>
+        ) : null}
+        <h3
+          className={questionTone === "body"
+            ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
+            : "text-[16.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]"}
+        >
+          {question}
+        </h3>
       </div>
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2">
         <span className="app-ask-card-kicker flex min-w-0 items-center gap-1.5 text-xs font-extrabold">
@@ -102,6 +99,7 @@ export function AskCard({
       </div>
       {detail ? <div className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">{detail}</div> : null}
       {children}
+      {liveStatus ? <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-1.5">{liveStatus}</div> : null}
     </section>
   );
 }
