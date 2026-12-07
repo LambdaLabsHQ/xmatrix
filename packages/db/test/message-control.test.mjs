@@ -1028,18 +1028,15 @@ commandId: "command-delete"}));
 });
 
 test("Message edit collapses finalize writes and copy-on-first-edit revisions to stay within connection round-trip budget", async () => {
+  const replies = {
+    message_mutation_candidate_lock_v1: [mutableMessageRow({ timeline_sequence: 4, entity_version: 1, block_kind: "prose", payload_bundle_base64: "AA", recalled_at: null, sent_at: "2026-12-07T08:00:00.000Z" })],
+    message_edit_update_v1: [{ message_id: "message-1" }],
+    message_mutation_finalize_v1: [{ content_revision: "12" }],
+  };
   const db = database((query) => placement(query) ?? (
     query.name?.startsWith("channel_capability_message_")
       ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
-      : query.name === "message_mutation_candidate_lock_v1"
-        ? [mutableMessageRow({ timeline_sequence: 4, entity_version: 1, block_kind: "prose", payload_bundle_base64: "AA", recalled_at: null, sent_at: "2026-12-07T08:00:00.000Z" })]
-        : query.name === "message_edit_update_v1"
-          ? [{ message_id: "message-1" }]
-          : query.name === "block_revision_latest_v1"
-            ? []
-            : query.name === "message_mutation_finalize_v1"
-              ? [{ content_revision: "12" }]
-              : []
+      : (replies[query.name] ?? [])
   ));
   const result = await new PostgresMessageRepository(db).updatePrepared({
     requestId: "req-edit-budget",

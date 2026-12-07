@@ -45,6 +45,7 @@ import type { BlockActorRef, BlockRevisionRecord } from "./block-store.js";
 import {
   allocateBlockPosition,
   bumpChannelContentRevision,
+  parseContentRevision,
   effectiveMessagePosition,
   finalizeMoveCommit,
   lockChannelMoves,
@@ -1018,9 +1019,7 @@ async function finalizeMutation(
     values,
     maxRows: 1,
   });
-  const rawRevision = rows[0]?.content_revision;
-  const parsedRevision = rawRevision === undefined || rawRevision === null ? Number.NaN : Number(rawRevision);
-  return Number.isSafeInteger(parsedRevision) && parsedRevision >= 0 ? parsedRevision : undefined;
+  return parseContentRevision(rows[0]?.content_revision);
 }
 
 /** The empty-body hash every delete tombstone records. */
