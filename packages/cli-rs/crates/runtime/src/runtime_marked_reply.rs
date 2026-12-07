@@ -21,9 +21,11 @@ use xmatrix_cli_channel::{
     edit_marked_reply_with_options, execute_marked_control, fetch_recent_channel_messages,
     send_marked_question, send_marked_reply,
 };
-use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
+use xmatrix_cli_core::agent_instance_connection::{
+    AgentInstanceConnectionClient, BlockStreamCloseError, BlockStreamCloseRequest,
+};
 use xmatrix_cli_core::page_co_write::{PageWritePart, page_write_parts};
-use xmatrix_cli_core::protocol::SerializedAgent;
+use xmatrix_cli_core::protocol::{BLOCK_STREAM_V1_CAPABILITY, BlockStreamMode, SerializedAgent};
 
 use crate::runtime_live_output::{ClosedReply, ReplyEnd};
 use crate::runtime_page_stream_write::{locked, tell};
@@ -1009,6 +1011,80 @@ async fn deliver(send: Outgoing) {
     let coalesce_exec_id = execution_id
         .as_deref()
         .filter(|_| reply_eligible_for_progress_coalesce(&reply, &rendered_body));
+    // Unified single-writer DO stream (`block_stream_v1`): close directly over the
+    // same FIFO Agent WS without an extra HTTP POST/PATCH round-trip. Falls back to
+    // HTTP only if the WS transport dropped mid-stream.
+    if let Some(bs) = reply.block_stream.as_ref()
+        && target_channel == channel_id
+        && relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY)
+    {
+        let close_req = BlockStreamCloseRequest {
+            channel_id: channel_id.clone(),
+            block_id: bs.block_id.clone(),
+            final_body: Some(rendered_body.clone()),
+            final_reply_execution_id: (bs.mode == BlockStreamMode::Create)
+                .then(|| final_for.clone())
+                .flatten(),
+            launch: (bs.mode == BlockStreamMode::Create && reply.launch).then_some(true),
+            wait: (bs.mode == BlockStreamMode::Create && reply.wait).then_some(true),
+            notify_agents: match bs.mode {
+                BlockStreamMode::Append => Some(false),
+                BlockStreamMode::Replace => Some(should_notify_agents_on_edit(
+                    reply.launch,
+                    reply.final_reply,
+                    &rendered_body,
+                )),
+                BlockStreamMode::Create => None,
+            },
+            read_through_sequence: None,
+        };
+        match relay.close_block_stream(close_req).await {
+            Ok(outcome) => {
+                let committed_body = outcome.body.as_deref().unwrap_or(&rendered_body);
+                remember_channel_block(
+                    &channel_id,
+                    &bs.block_id,
+                    outcome.sequence,
+                    Some(committed_body),
+                );
+                let targets_self = reply.edit.as_deref() == Some(SELF_BLOCK_REF);
+                let has_own = resolve_known_block_id(&channel_id, SELF_BLOCK_REF).is_some();
+                if bs.mode == BlockStreamMode::Create || targets_self || !has_own {
+                    remember_own_channel_block(&channel_id, execution_id.as_deref(), &bs.block_id);
+                }
+                record_progress_block_commit(
+                    &channel_id,
+                    &bs.block_id,
+                    bs.mode != BlockStreamMode::Create,
+                    coalesce_exec_id,
+                    reply.final_reply,
+                    execution_id.as_deref(),
+                    committed_body,
+                );
+                self::sent(&channel_id, &bs.block_id, &rendered_body);
+                if let Some(notice) = outcome.notice {
+                    notify(&relay, &channel_id, format!("[Reply] {notice}"));
+                }
+                return;
+            }
+            Err(BlockStreamCloseError::Refused { error, .. }) => {
+                if bs.mode == BlockStreamMode::Append && is_missing_or_uneditable(&error) {
+                    locked(&PROGRESS_BLOCKS).remove(&channel_id);
+                } else {
+                    if reply.edit.as_deref() == Some(SELF_BLOCK_REF)
+                        && is_missing_or_uneditable(&error)
+                    {
+                        clear_own_channel_block(&channel_id, Some(&bs.block_id));
+                    }
+                    notify(&relay, &channel_id, refusal_prompt(&bs.block_id, &error));
+                    return;
+                }
+            }
+            Err(BlockStreamCloseError::Transport(_)) => {
+                // Socket dropped mid-stream: fall through to HTTP so the reply is never lost.
+            }
+        }
+    }
     // Runtime-enforced progress coalescing: within the same execution reference,
     // subsequent qualifying non-final progress segments append (separated by a
     // blank line) onto the first progress block instead of appending new blocks.
@@ -1234,35 +1310,18 @@ async fn deliver(send: Outgoing) {
                     remember_own_channel_block(target_channel, execution_id.as_deref(), delivered_id);
                 }
             }
-            if let Some(edit_id) = effective_edit_id {
-                if local_streamed {
-                    crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
-                }
-                if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(target_channel)
-                    && block.message_id == edit_id
-                {
-                    block.body = committed_body.to_string();
-                }
-            } else if let Some(exec_id) = coalesce_exec_id {
-                locked(&PROGRESS_BLOCKS).insert(
-                    channel_id.clone(),
-                    ProgressBlock {
-                        execution_id: exec_id.to_string(),
-                        message_id: reply.reply.message_id.clone(),
-                        body: committed_body.to_string(),
-                    },
-                );
-            } else if reply.final_reply
-                && let Some(exec_id) = execution_id.as_deref()
-            {
-                let mut blocks = locked(&PROGRESS_BLOCKS);
-                if blocks
-                    .get(&channel_id)
-                    .is_some_and(|block| block.execution_id == exec_id)
-                {
-                    blocks.remove(&channel_id);
-                }
+            if effective_edit_id.is_some() && local_streamed {
+                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
             }
+            record_progress_block_commit(
+                target_channel,
+                delivered_id,
+                effective_edit_id.is_some(),
+                coalesce_exec_id,
+                reply.final_reply,
+                execution_id.as_deref(),
+                committed_body,
+            );
             self::sent(&channel_id, delivered_id, effective_body);
             if let Some(notice) = notice {
                 notify(&relay, &channel_id, format!("[Reply] {notice}"));
@@ -1277,6 +1336,43 @@ async fn deliver(send: Outgoing) {
             }
             abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
             notify(&relay, &channel_id, refusal_prompt(delivered_id, &reason));
+        }
+    }
+}
+
+fn record_progress_block_commit(
+    channel_id: &str,
+    block_id: &str,
+    was_edit: bool,
+    coalesce_exec_id: Option<&str>,
+    final_reply: bool,
+    execution_id: Option<&str>,
+    committed_body: &str,
+) {
+    if was_edit {
+        if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(channel_id)
+            && block.message_id == block_id
+        {
+            block.body = committed_body.to_string();
+        }
+    } else if let Some(exec_id) = coalesce_exec_id {
+        locked(&PROGRESS_BLOCKS).insert(
+            channel_id.to_string(),
+            ProgressBlock {
+                execution_id: exec_id.to_string(),
+                message_id: block_id.to_string(),
+                body: committed_body.to_string(),
+            },
+        );
+    } else if final_reply
+        && let Some(exec_id) = execution_id
+    {
+        let mut blocks = locked(&PROGRESS_BLOCKS);
+        if blocks
+            .get(channel_id)
+            .is_some_and(|block| block.execution_id == exec_id)
+        {
+            blocks.remove(channel_id);
         }
     }
 }

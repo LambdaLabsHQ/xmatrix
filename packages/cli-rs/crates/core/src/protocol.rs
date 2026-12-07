@@ -1394,6 +1394,31 @@ pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
 pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
 /// (`AGENT_RUNTIME_QUEUED_CONTROL_SWITCH` in protocol/connections/agent-instance.ts).
 pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
+/// Unified single-writer DO block streaming capability (`BLOCK_STREAM_V1_CAPABILITY` in protocol/block-stream.ts).
+pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
+/// Maximum characters per `block_stream_delta` chunk (`BLOCK_STREAM_DELTA_MAX_CHARS` in protocol/block-stream.ts).
+pub const BLOCK_STREAM_DELTA_MAX_CHARS: usize = 8_000;
+
+/// Single-writer DO block stream mode (`BlockStreamMode` in protocol/block-stream.ts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockStreamMode {
+    Create,
+    Replace,
+    Append,
+}
+
+/// Optional placement metadata for unpersisted new blocks (`BlockStreamPlacement` in protocol/block-stream.ts).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockStreamPlacement {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub after_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub under_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_to_message_id: Option<String>,
+}
 /// A frame appends at most this many characters; longer text is split.
 pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
 /// A tool detail carries at most this many sanitized single-line characters.
@@ -1806,6 +1831,54 @@ pub enum AgentInstanceClientMessage {
         #[serde(flatten)]
         frame: LiveOutputFrame,
     },
+    BlockStreamOpen {
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        request_id: Option<String>,
+        channel_id: String,
+        block_id: String,
+        mode: BlockStreamMode,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        placement: Option<BlockStreamPlacement>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        initial_text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        base_body: Option<String>,
+    },
+    BlockStreamDelta {
+        channel_id: String,
+        block_id: String,
+        seq: u64,
+        append: String,
+    },
+    BlockStreamClose {
+        request_id: String,
+        channel_id: String,
+        block_id: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        final_body: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        final_reply_execution_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        launch: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        wait: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        notify_agents: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        read_through_sequence: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        attachments: Option<serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        metadata: Option<serde_json::Value>,
+    },
+    BlockStreamAbort {
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        request_id: Option<String>,
+        channel_id: String,
+        block_id: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        reason: Option<String>,
+    },
 }
 
 /// Usage wire types are owned by the independently publishable
@@ -2064,6 +2137,26 @@ pub enum AgentInstanceServerMessage {
         recipient_id: String,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         recipient_name: Option<String>,
+    },
+    BlockStreamResult {
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        request_id: Option<String>,
+        channel_id: String,
+        block_id: String,
+        action: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        entity_version: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        sequence: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        body: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        notice: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<String>,
     },
 }
 
@@ -2967,5 +3060,74 @@ mod tests {
         assert_eq!(sender.label, "xMatrix");
         assert_eq!(sender.user_id, "");
         assert_eq!(sender.email, "");
+    }
+
+    #[test]
+    fn block_stream_v1_frames_match_protocol_wire_shape() {
+        let open = serde_json::to_value(AgentInstanceClientMessage::BlockStreamOpen {
+            request_id: Some("req-open".into()),
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            mode: BlockStreamMode::Create,
+            placement: Some(BlockStreamPlacement {
+                after_message_id: None,
+                under_message_id: Some("m-1".into()),
+                reply_to_message_id: None,
+            }),
+            initial_text: Some("Hello".into()),
+            base_body: None,
+        })
+        .unwrap();
+        assert_eq!(open["type"], "block_stream_open");
+        assert_eq!(open["channelId"], "ch-1");
+        assert_eq!(open["blockId"], "b-1");
+        assert_eq!(open["mode"], "create");
+        assert_eq!(open["placement"]["underMessageId"], "m-1");
+        assert_eq!(open["initialText"], "Hello");
+
+        let delta = serde_json::to_value(AgentInstanceClientMessage::BlockStreamDelta {
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            seq: 2,
+            append: " world".into(),
+        })
+        .unwrap();
+        assert_eq!(delta["type"], "block_stream_delta");
+        assert_eq!(delta["seq"], 2);
+        assert_eq!(delta["append"], " world");
+
+        let close = serde_json::to_value(AgentInstanceClientMessage::BlockStreamClose {
+            request_id: "req-close".into(),
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            final_body: Some("Hello world".into()),
+            final_reply_execution_id: Some("exec-1".into()),
+            launch: Some(true),
+            wait: None,
+            notify_agents: None,
+            read_through_sequence: None,
+            attachments: None,
+            metadata: None,
+        })
+        .unwrap();
+        assert_eq!(close["type"], "block_stream_close");
+        assert_eq!(close["requestId"], "req-close");
+        assert_eq!(close["finalBody"], "Hello world");
+        assert_eq!(close["finalReplyExecutionId"], "exec-1");
+
+        let result: AgentInstanceServerMessage = serde_json::from_str(
+            r#"{"type":"block_stream_result","requestId":"req-close","channelId":"ch-1","blockId":"b-1","action":"close","ok":true,"entityVersion":1,"sequence":42,"body":"Hello world"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            result,
+            AgentInstanceServerMessage::BlockStreamResult {
+                request_id: Some(ref rid),
+                ok: true,
+                entity_version: Some(1),
+                sequence: Some(42),
+                ..
+            } if rid == "req-close"
+        ));
     }
 }
