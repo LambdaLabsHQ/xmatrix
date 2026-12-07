@@ -167,23 +167,17 @@ test("Sentry drain failures name their stage and safe provider status, retain re
   const captureError = mock.method(console, "error", (...args) => errors.push(args));
   const captureWarn = mock.method(console, "warn", (...args) => warnings.push(args));
   try {
-    // Provider 429/5xx are expected outages: warn only so CaptureConsole stays quiet (HUB-8Z).
-    for (const [flag, stage, providerStatus] of [["failRefresh", "refresh", 503], ["failProvider", "project", 429]]) {
+    // Provider 429/5xx warn only (HUB-8Z); auth refusals and Hub-side failures stay errors.
+    for (const [channel, flag, stage, providerStatus] of [
+      ["warn", "failRefresh", "refresh", 503], ["warn", "failProvider", "project", 429],
+      ["error", "failCredentials", "credentials"], ["error", "failVerify", "installation", 401],
+      ["error", "failAppend", "channel"], ["error", "failAutomation", "automation"],
+    ]) {
       const run = drainer();
+      const sink = channel === "warn" ? warnings : errors;
       run.state[flag] = true;
       await run.run();
-      assert.deepEqual(warnings.at(-1), ["Sentry event attempt failed", { stage, providerStatus }]);
-      assert.equal(run.calls.finish[0].outcome, "retry");
-      run.state[flag] = false;
-      await run.run();
-      assert.equal(run.calls.finish[1].outcome, "done");
-    }
-    for (const [flag, stage, providerStatus] of [["failCredentials", "credentials"],
-      ["failVerify", "installation", 401], ["failAppend", "channel"], ["failAutomation", "automation"]]) {
-      const run = drainer();
-      run.state[flag] = true;
-      await run.run();
-      assert.deepEqual(errors.at(-1), ["Sentry event attempt failed", { stage,
+      assert.deepEqual(sink.at(-1), ["Sentry event attempt failed", { stage,
         ...(providerStatus ? { providerStatus } : {}) }]);
       assert.equal(run.calls.finish[0].outcome, "retry");
       run.state[flag] = false;
