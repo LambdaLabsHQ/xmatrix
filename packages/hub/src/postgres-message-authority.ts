@@ -28,7 +28,7 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { blockSessionPgMergeMode } from "@xmatrix/core-mbt";
+import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
@@ -1321,7 +1321,7 @@ export async function postgresReadCollaborativeChannelBlock(
 const MAX_MESSAGE_MUTATION_CONFLICT_ATTEMPTS = 5;
 
 function normalizeMessageBodyForMerge(body: string): string {
-  return body.replace(/\r\n?/gu, "\n").replace(/^\n+|\n+$/gu, "");
+  return trimOuterChar(body.replace(/\r\n?/gu, "\n"), "\n");
 }
 
 function prepareTombstoneCandidate(

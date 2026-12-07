@@ -1142,6 +1142,13 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
 
+export function trim_trailing_codes_end_index(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                              code_a: MoonBit.Int,
+                                              code_b: MoonBit.Int): MoonBit.Int;
+
+export function trim_outer_code_bounds(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                       target: MoonBit.Int): any;
+
 export function trim_js_ws_end_index(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Int;
 
 export function trim_trailing_class_end_index(codes: MoonBit.FixedArray<MoonBit.Int>,

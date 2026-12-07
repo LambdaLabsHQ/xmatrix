@@ -8,6 +8,8 @@
  * remain readable on parse so existing links keep working seamlessly.
  */
 
+import { trimOuterChar, trimTrailingChar } from "@xmatrix/core-mbt";
+
 export type ChannelDocumentFragment =
   | { readonly kind: "section"; readonly slug: string; readonly occurrence: number }
   | { readonly kind: "heading"; readonly blockId: string; readonly headingIndex: number }
@@ -35,15 +37,17 @@ function safeDecode(value: string): string {
  * heading title (supporting both Latin and CJK headings).
  */
 export function slugifyChannelDocumentHeading(title: string): string {
-  const normalized = title
-    .normalize("NFKC")
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/gu, "");
+  const normalized = trimOuterChar(
+    title
+      .normalize("NFKC")
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, "-"),
+    "-",
+  );
   if (!normalized) return "section";
   if (normalized.length <= MAX_SECTION_SLUG_CHARS) return normalized;
-  return normalized.slice(0, MAX_SECTION_SLUG_CHARS).replace(/-+$/gu, "") || "section";
+  return trimTrailingChar(normalized.slice(0, MAX_SECTION_SLUG_CHARS), "-") || "section";
 }
 
 /**

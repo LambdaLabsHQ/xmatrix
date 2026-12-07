@@ -1,3 +1,4 @@
+import { trimTrailingChars } from "@xmatrix/core-mbt";
 import type { DesktopWorkspaceCandidate } from "@/lib/desktop/bridge";
 import { isXmatrixManagedWorkspacePath } from "./space-first-task";
 
@@ -51,7 +52,7 @@ export function reviewChosenWorkspace(
 }
 
 export function isRootOrHomeDirectory(path: string): boolean {
-  const normalized = path.replace(/[\\/]+$/u, "");
+  const normalized = trimTrailingChars(path, "/", "\\");
   if (!normalized) return true;
   /* Windows drive root, e.g. `C:`. */
   if (/^[A-Za-z]:$/u.test(normalized)) return true;
