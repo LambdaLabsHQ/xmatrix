@@ -306,6 +306,19 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_reply_placement_decision(root_has_parent: MoonBit.Bool,
+                                                 confirmed_reply_count: MoonBit.Int): any;
+
+export function comment_reply_order_cmp(a_has_seq: MoonBit.Bool,
+                                        a_seq: MoonBit.Int64,
+                                        a_has_time: MoonBit.Bool,
+                                        a_time_ms: MoonBit.Int64,
+                                        b_has_seq: MoonBit.Bool,
+                                        b_seq: MoonBit.Int64,
+                                        b_has_time: MoonBit.Bool,
+                                        b_time_ms: MoonBit.Int64,
+                                        id_cmp: MoonBit.Int): MoonBit.Int;
+
 export function comment_popover_anchor_layout(anchor_left: MoonBit.Int,
                                               anchor_top: MoonBit.Int,
                                               anchor_bottom: MoonBit.Int,

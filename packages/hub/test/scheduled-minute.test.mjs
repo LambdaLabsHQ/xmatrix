@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { answerScheduledMinute, RELAY_RUNTIME_SCHEDULED_MINUTE_PATH, runMinutePassesBesidePostgres } from "../src/scheduled-minute.ts";
+import { ScheduledMinuteFailure } from "../src/scheduled-minute-failure.ts";
 
 /** An env whose Runtime cell answers with `answer`, recording what it was asked. */
 function cellEnv(answer) {
@@ -32,13 +33,18 @@ test("a cell still on an earlier release has no route, so the cron runs the minu
 });
 
 test("any other answer is a failure and never a second run: the cell may have run the passes", async () => {
-  for (const answer of [
-    () => Response.json({ error: "boom" }, { status: 500 }),
-    () => Response.json({ error: "Not found", workerVersion: "this-release" }, { status: 404 }),
+  for (const [status, answer] of [
+    [500, () => Response.json({ error: "boom" }, { status: 500 })],
+    [404, () => Response.json({ error: "Not found", workerVersion: "this-release" }, { status: 404 })],
   ]) {
     const { env } = cellEnv(answer);
     const local = [];
-    await assert.rejects(runMinutePassesBesidePostgres(env, 42, async () => { local.push(1); }), /Scheduled minute answered (500|404)/);
+    await assert.rejects(runMinutePassesBesidePostgres(env, 42, async () => { local.push(1); }), error =>
+      error instanceof ScheduledMinuteFailure &&
+      error.evidence.phase === "response_status" &&
+      error.evidence.responseStatus === status &&
+      error.cause instanceof Error &&
+      new RegExp(`Scheduled minute answered ${status}`).test(error.cause.message));
     assert.equal(local.length, 0);
   }
 });
@@ -58,16 +64,24 @@ test("a deploy code-update reset of the Runtime cell defers to the next minute w
   assert.equal(warnings.length, 1);
 });
 
-test("non-deploy Durable Object failures still reject and never replay the minute", async () => {
-  const retryableOther = Object.assign(new Error("Network connection lost."), { retryable: true });
-  for (const failure of [
-    retryableOther,
-    new Error("Durable Object is overloaded."),
-    new Error("Internal error in Durable Object storage caused object to be reset; reference = abc123"),
+test("non-deploy Durable Object failures reject with bounded diagnostics and never replay the minute", async () => {
+  const retryableOther = Object.assign(new Error("Network connection lost."), { retryable: true, remote: true });
+  for (const [failure, expected] of [
+    [retryableOther, { retryable: true, overloaded: false, remote: true }],
+    [Object.assign(new Error("Durable Object is overloaded."), { overloaded: true }), { retryable: false, overloaded: true, remote: "unavailable" }],
+    [new Error("Internal error in Durable Object storage caused object to be reset; reference = abc123"), { retryable: false, overloaded: false, remote: "unavailable" }],
   ]) {
     const { env } = cellEnv(() => { throw failure; });
     const local = [];
-    await assert.rejects(runMinutePassesBesidePostgres(env, 42, async () => { local.push(1); }), error => error === failure);
+    await assert.rejects(runMinutePassesBesidePostgres(env, 42, async () => { local.push(1); }), error =>
+      error instanceof ScheduledMinuteFailure &&
+      error.cause === failure &&
+      error.evidence.phase === "runtime_fetch" &&
+      error.evidence.responseStatus === 0 &&
+      error.evidence.retryable === expected.retryable &&
+      error.evidence.overloaded === expected.overloaded &&
+      error.evidence.remote === expected.remote &&
+      Number.isSafeInteger(error.evidence.durationMs) && error.evidence.durationMs >= 0);
     assert.equal(local.length, 0);
   }
 });

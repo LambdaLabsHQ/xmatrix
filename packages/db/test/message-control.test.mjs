@@ -1005,7 +1005,7 @@ test("Message tombstone binds the redaction scope inside its transaction", async
 entity_version: 1})]
         : query.name === "message_delete_update_v1"
           ? [{ message_id: "message-1" }]
-          : query.name === "message_mutation_content_revision_v2"
+          : query.name === "message_mutation_finalize_v1"
             ? [{ content_revision: "9" }]
             : []
   ));
@@ -1018,8 +1018,50 @@ commandId: "command-delete"}));
   const tombstone = db.calls.find((call) => call.name === "message_delete_update_v1");
   assert.match(tombstone.text, /payload_ref = \$8/u);
   assert.equal(tombstone.values[7], `redacted:${"2".repeat(64)}`);
-  const outbox = db.calls.find((call) => call.name === "message_mutation_outbox_v1");
-  assert.match(String(outbox.values[6]), /channel:channel-1/u);
+  const finalize = db.calls.find((call) => call.name === "message_mutation_finalize_v1");
+  assert.ok(finalize, "mutation ledger, outbox, content revision, and replay collapse into one round trip");
+  assert.match(String(finalize.values[10]), /channel:channel-1/u);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_ledger_v1"), false);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_outbox_v1"), false);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_content_revision_v2"), false);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_idempotency_write_v1"), false);
+});
+
+test("Message edit collapses finalize writes and copy-on-first-edit revisions to stay within connection round-trip budget", async () => {
+  const replies = {
+    message_mutation_candidate_lock_v1: [mutableMessageRow({ timeline_sequence: 4, entity_version: 1, block_kind: "prose", payload_bundle_base64: "AA", recalled_at: null, sent_at: "2026-12-07T08:00:00.000Z" })],
+    message_edit_update_v1: [{ message_id: "message-1" }],
+    message_mutation_finalize_v1: [{ content_revision: "12" }],
+  };
+  const db = database((query) => placement(query) ?? (
+    query.name?.startsWith("channel_capability_message_")
+      ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
+      : (replies[query.name] ?? [])
+  ));
+  const result = await new PostgresMessageRepository(db).updatePrepared({
+    requestId: "req-edit-budget",
+    commandId: "cmd-edit-budget",
+    spaceId: "space-1",
+    channelId: "channel-1",
+    messageId: "message-1",
+    expectedEntityVersion: 1,
+    requestDigest: "1".repeat(64),
+    principal: { kind: "user", id: "user-1" },
+    editedAt: "2026-12-07T09:00:00.000Z",
+    prepared: preparedMessage(),
+    recordBlockRevision: true,
+    previousBody: "before",
+    nextBody: "after",
+  });
+  assert.equal(result.entityVersion, 2);
+  assert.equal(result.contentRevision, 12);
+  const names = db.calls.map((call) => call.name);
+  assert.ok(names.includes("block_revision_insert_pair_v1"), "copy-on-first-edit inserts baseline and next revision in one statement");
+  assert.equal(names.includes("block_revision_insert_v1"), false);
+  assert.ok(names.includes("message_mutation_finalize_v1"));
+  // Excluding placement resolution and unnamed BEGIN/COMMIT, the copy-on-first-edit transaction runs 8 SQL queries (10 round trips total, well under the 12-round-trip budget).
+  const txQueries = names.filter((name) => Boolean(name) && name !== "space_placement_resolve_v1");
+  assert.equal(txQueries.length, 8, `expected 8 named SQL queries inside message.edit transaction, got ${txQueries.length}: ${txQueries.join(", ")}`);
 });
 
 test("Message reads hide the nonempty PostgreSQL redaction sentinel", async () => {

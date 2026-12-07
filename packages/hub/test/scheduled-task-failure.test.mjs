@@ -4,6 +4,7 @@ import test from "node:test";
 import { createAuthorityDatabase, PostgresFeishuRoomRepository } from "@xmatrix/db";
 import { startErrorReporting, sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { scheduledTaskFailed } from "../src/scheduled-task-failure.ts";
+import { runMinutePassesBesidePostgres } from "../src/scheduled-minute.ts";
 import { watchHarnessReleasesBesidePostgres } from "../src/harness-release-watch.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 import { noticeCliReleases, fetchCliChannelVersion } from "../src/cli-release-notice.ts";
@@ -160,4 +161,54 @@ test("Feishu's exhausted replay exposes independent session timings without chan
   assert.equal(pools.length, 2, "no third attempt");
   assert.ok(pools.every(pool => pool.ended && pool.destroyed));
   assert.ok(pools.every(pool => !pool.queries.includes("COMMIT") && !pool.queries.includes("ROLLBACK")));
+});
+
+// HUB-A0 reopened with stackless "Network connection lost." and no platform flags or
+// elapsed duration. Verify the sent envelope and issue reader retain bounded diagnostics.
+test("scheduled minute transport failures retain bounded diagnostics without replaying", async t => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  const transport = Object.assign(new Error("Network connection lost."), { retryable: true, overloaded: false, remote: true });
+  transport.stack = undefined;
+  let cellCalls = 0;
+  let localCalls = 0;
+  const env = {
+    CF_VERSION_METADATA: { id: "this-release" },
+    XMATRIX_RUNTIME_LOCATION_HINT: "apac",
+    RELAY_RUNTIME: {
+      idFromName: () => "cell-0@apac",
+      get: () => ({ fetch: async () => { cellCalls++; throw transport; } }),
+    },
+  };
+  await assert.rejects(
+    runMinutePassesBesidePostgres(env, 1_800_000_000_000, async () => { localCalls++; }),
+    error => {
+      assert.equal(error.cause, transport);
+      scheduledTaskFailed("Scheduled minute", error);
+      return true;
+    },
+  );
+  await sendErrorReports();
+  assert.equal(cellCalls, 1, "must not replay a partial minute pass");
+  assert.equal(localCalls, 0);
+  const events = exceptionEvents(envelopes);
+  assert.equal(events.length, 1);
+  const event = events[0];
+  const evidence = JSON.parse(event.extra.scheduled_minute_failure);
+  assert.deepEqual(
+    { phase: evidence.phase, responseStatus: evidence.responseStatus, retryable: evidence.retryable, overloaded: evidence.overloaded, remote: evidence.remote },
+    { phase: "runtime_fetch", responseStatus: 0, retryable: true, overloaded: false, remote: true },
+  );
+  assert.ok(Number.isSafeInteger(evidence.durationMs) && evidence.durationMs >= 0);
+  const metadata = sentryEventMetadata({ tags: [{ key: "operation", value: event.tags.operation }], context: event.extra }).join("\n");
+  assert.match(metadata, /Scheduled task: Scheduled minute/);
+  assert.match(metadata, /Scheduled minute failure: runtime_fetch · \d+ ms · HTTP unavailable · retryable=true · overloaded=false · remote=true/);
+  for (const invalid of [
+    { ...evidence, extra: "private" },
+    { ...evidence, phase: "private" },
+    { ...evidence, durationMs: 120001 },
+    { ...evidence, remote: "yes" },
+  ]) {
+    assert.deepEqual(sentryEventMetadata({ context: { scheduled_minute_failure: JSON.stringify(invalid) } }), []);
+  }
 });
