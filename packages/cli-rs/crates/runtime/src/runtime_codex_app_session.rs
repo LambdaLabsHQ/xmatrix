@@ -384,6 +384,7 @@ struct CodexTurnResult {
     usage: Option<protocol::LlmUsage>,
     goal: Option<protocol::AgentGoalStatus>,
     model: Option<String>,
+    acp_recovery: Option<AcpTurnRecoveryHint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3131,6 +3132,7 @@ impl CodexAppSession {
                         usage: progress.latest_usage.clone(),
                         goal: latest_goal.clone(),
                         model: progress.latest_model.clone(),
+                        acp_recovery: None,
                     });
                 }
                 Some("error") => {
@@ -3414,6 +3416,7 @@ impl CodexTurnProgress {
             usage: self.latest_usage.clone(),
             goal: None,
             model: self.latest_model.clone(),
+            acp_recovery: None,
         })
     }
 
@@ -3432,6 +3435,7 @@ impl CodexTurnProgress {
             usage: self.latest_usage,
             goal,
             model: self.latest_model,
+            acp_recovery: None,
         }
     }
 }
