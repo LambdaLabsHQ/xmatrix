@@ -8,12 +8,16 @@ import {
   trailingAsciiSpaces,
   trimAsciiSpacesEnd,
   trimJsWhitespaceEnd,
+  trimOuterChar,
+  trimTrailingChar,
+  trimTrailingChars,
   trimTrailingNewlines,
 } from "@xmatrix/core-mbt";
 import {
   agentFailureEvidence,
   landedCommandProjection,
   replacePageSection,
+  slugifyChannelDocumentHeading,
 } from "../dist/index.js";
 import { sanitizeMachineFailureDetail } from "../dist/machine-failure-detail.js";
 
@@ -47,7 +51,11 @@ const BANNED_REDOS_PATTERNS = [
   },
   {
     name: "Unanchored trailing whitespace/newline regex `/\\s[+*]$/`, `/[ \\t][+*]$/`, `/\\n[+*]$/` (use Z3-verified trim helpers from @xmatrix/core-mbt)",
-    pattern: /\/(?:\\[snrtv]|\[[ \t\\r\\n]+\])[+*]\$\/[dgimsuvy]*/u,
+    pattern: /\/(?:\^[^/\n]+[+*]\|)?(?:\\[snrtv]|\[[ \t\\r\\n]+\])[+*]\$\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Unanchored leading/trailing hyphen or slash strip regex `/^-+|-+$/`, `/-+$/`, `/\\/+$/`, `/[\\\\/]+$/` (use Z3-verified trimOuterChar/trimTrailingChar(s) from @xmatrix/core-mbt)",
+    pattern: /\/(?:\^(?:-|\\\\?\/)[+*]\|)?(?:-|\\\\?\/|\[[\\/]{2,3}\])[+*]\$\/[dgimsuvy]*/u,
   },
   {
     name: "Adjacent whitespace quantifiers separated by optional delimiter `\\s*[:=]?\\s*`",
@@ -99,6 +107,13 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(trailingAsciiSpaces(`x \t`), " \t");
   assert.equal(trimTrailingNewlines(`${newlines}x`), `${newlines}x`);
   assert.equal(trimTrailingNewlines(`x ${newlines}`), "x ");
+
+  const hyphens = "-".repeat(25_000);
+  assert.equal(slugifyChannelDocumentHeading(`a${hyphens}b`), "a-b");
+  assert.equal(slugifyChannelDocumentHeading(`${hyphens}`), "section");
+  assert.equal(trimOuterChar(`${hyphens}x${hyphens}`, "-"), "x");
+  assert.equal(trimTrailingChar(`https://example.com${"/".repeat(25_000)}`, "/"), "https://example.com");
+  assert.equal(trimTrailingChars(`C:${"\\/".repeat(12_500)}`, "/", "\\"), "C:");
 
   const evidence = agentFailureEvidence(`status${spaces}x exit code${spaces}y`);
   assert.deepEqual(evidence.httpStatuses, []);
