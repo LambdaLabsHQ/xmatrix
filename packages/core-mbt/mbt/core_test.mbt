@@ -1498,6 +1498,43 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   let followup_on_top = @core.comment_reply_placement_decision(false, 2)
   assert_eq(followup_on_top.mode, 2)
   assert_eq(followup_on_top.anchor_kind, 1)
+
+  // 13. Inline comment horizontal anchor alignment & visual-line slot decision.
+  let exact_left = @core.comment_inline_anchor_alignment(true, 120, 200, 760, 448, 18)
+  assert_eq(exact_left.card_left, 120)
+  assert_eq(exact_left.pointer_left, 40)
+  assert_eq(exact_left.show_pointer, true)
+
+  // Highlight near right edge: card clamps flush right (760 - 448 = 312), pointer tracks center (717 - 312 = 405).
+  let clamped_right = @core.comment_inline_anchor_alignment(true, 680, 754, 760, 448, 18)
+  assert_eq(clamped_right.card_left, 312)
+  assert_eq(clamped_right.pointer_left, 405)
+  assert_eq(clamped_right.show_pointer, true)
+
+  // Narrow viewport (container < card): card_left = 0, pointer stays within [18, 340 - 18].
+  let narrow = @core.comment_inline_anchor_alignment(true, 260, 320, 340, 448, 18)
+  assert_eq(narrow.card_left, 0)
+  assert_eq(narrow.pointer_left, 290)
+  assert_eq(narrow.show_pointer, true)
+
+  // Unanchored fallback: card_left = 0, no pointer.
+  let unanchored = @core.comment_inline_anchor_alignment(false, 200, 260, 760, 448, 18)
+  assert_eq(unanchored.card_left, 0)
+  assert_eq(unanchored.pointer_left, 0)
+  assert_eq(unanchored.show_pointer, false)
+
+  // Visual-line slot decision: mid-paragraph line end splits inline; last line mounts after block.
+  let mid_line = @core.comment_visual_line_slot_pos(true, 79, 112, 118, 120)
+  assert_eq(mid_line.split_inline, true)
+  assert_eq(mid_line.slot_pos, 112)
+
+  let last_line = @core.comment_visual_line_slot_pos(true, 112, 118, 118, 120)
+  assert_eq(last_line.split_inline, false)
+  assert_eq(last_line.slot_pos, 120)
+
+  let non_splittable = @core.comment_visual_line_slot_pos(false, 20, 40, 100, 102)
+  assert_eq(non_splittable.split_inline, false)
+  assert_eq(non_splittable.slot_pos, 102)
 }
 
 ///|

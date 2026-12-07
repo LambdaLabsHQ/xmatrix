@@ -1210,3 +1210,185 @@ pub fn comment_reply_placement_decision(
     { mode: 2, anchor_kind: 0 }
   }
 }
+
+///|
+/// Horizontal alignment & upward pointer geometry for an always-visible
+/// embedded comment card anchored beneath its highlighted passage.
+pub(all) struct CommentInlineAnchorAlignment {
+  card_left : Int
+  pointer_left : Int
+  show_pointer : Bool
+}
+
+///|
+/// Computes exact horizontal card offset (`card_left`) and upward pointer offset
+/// (`pointer_left`, relative to the card's left edge) so an embedded comment
+/// card attaches directly beneath its highlighted phrase without ever
+/// overflowing its horizontal container or clipping rounded card corners.
+///
+/// Z3-proved invariants:
+///   1. `card_left >= 0` and `card_left + eff_card <= container_width` always.
+///   2. When anchored with room on the right (`0 <= anchor_left` and
+///      `anchor_left + eff_card <= container_width`), `card_left == anchor_left`
+///      (exact left alignment directly under the highlighted text).
+///   3. When anchored near the right edge (`anchor_left + eff_card > container_width`),
+///      the card clamps flush right (`card_left == container_width - eff_card`)
+///      while the upward pointer slides along the card's top border to stay
+///      aligned with the highlight's center.
+///   4. `show_pointer` is true iff anchored with valid non-empty bounds and
+///      `eff_card >= pointer_inset * 2`, in which case `pointer_left` is
+///      strictly inside `[pointer_inset, eff_card - pointer_inset]`.
+#export_name("comment_inline_anchor_alignment")
+pub fn comment_inline_anchor_alignment(
+  has_anchor : Bool,
+  anchor_left : Int,
+  anchor_right : Int,
+  container_width : Int,
+  card_width : Int,
+  pointer_inset : Int,
+) -> CommentInlineAnchorAlignment where {
+  proof_require: anchor_left >= -100_000 && anchor_left <= 100_000,
+  proof_require: anchor_right >= -100_000 && anchor_right <= 100_000,
+  proof_require: container_width >= 0 && container_width <= 100_000,
+  proof_require: card_width >= 0 && card_width <= 100_000,
+  proof_require: pointer_inset >= 0 && pointer_inset <= 1_000,
+  proof_ensure: res => res.card_left >= 0,
+  proof_ensure: res => res.card_left +
+    (if card_width > container_width { container_width } else { card_width }) <=
+    container_width,
+  proof_ensure: res => if !has_anchor ||
+    anchor_right <= anchor_left ||
+    container_width <= 0 ||
+    card_width <= 0 {
+    res.card_left == 0 && res.pointer_left == 0 && !res.show_pointer
+  } else {
+    res.show_pointer ==
+    ((if card_width > container_width { container_width } else { card_width }) >=
+    pointer_inset * 2) &&
+    (if res.show_pointer {
+      res.pointer_left >= pointer_inset &&
+      res.pointer_left <=
+      (if card_width > container_width { container_width } else { card_width }) -
+      pointer_inset
+    } else {
+      res.pointer_left == 0
+    })
+  },
+  proof_ensure: res => if has_anchor &&
+    anchor_right > anchor_left &&
+    container_width > 0 &&
+    card_width > 0 &&
+    anchor_left >= 0 &&
+    anchor_left +
+    (if card_width > container_width { container_width } else { card_width }) <=
+    container_width {
+    res.card_left == anchor_left
+  } else {
+    true
+  },
+  proof_ensure: res => if has_anchor &&
+    anchor_right > anchor_left &&
+    container_width > 0 &&
+    card_width > 0 &&
+    anchor_left +
+    (if card_width > container_width { container_width } else { card_width }) >
+    container_width {
+    res.card_left ==
+    container_width -
+    (if card_width > container_width { container_width } else { card_width })
+  } else {
+    true
+  },
+} {
+  if !has_anchor ||
+    anchor_right <= anchor_left ||
+    container_width <= 0 ||
+    card_width <= 0 {
+    { card_left: 0, pointer_left: 0, show_pointer: false }
+  } else {
+    let eff_card = if card_width > container_width {
+      container_width
+    } else {
+      card_width
+    }
+    let max_left = container_width - eff_card
+    let clamped_anchor_left = if anchor_left < 0 {
+      0
+    } else if anchor_left > container_width {
+      container_width
+    } else {
+      anchor_left
+    }
+    let clamped_anchor_right = if anchor_right < clamped_anchor_left {
+      clamped_anchor_left
+    } else if anchor_right > container_width {
+      container_width
+    } else {
+      anchor_right
+    }
+    let card_left = if clamped_anchor_left > max_left {
+      max_left
+    } else {
+      clamped_anchor_left
+    }
+    if eff_card < pointer_inset * 2 {
+      { card_left, pointer_left: 0, show_pointer: false }
+    } else {
+      let anchor_center = (clamped_anchor_left + clamped_anchor_right) / 2
+      let raw_pointer = anchor_center - card_left
+      let max_pointer = eff_card - pointer_inset
+      let pointer_left = if raw_pointer < pointer_inset {
+        pointer_inset
+      } else if raw_pointer > max_pointer {
+        max_pointer
+      } else {
+        raw_pointer
+      }
+      { card_left, pointer_left, show_pointer: true }
+    }
+  }
+}
+
+///|
+/// Visual-line slot placement decision shared by Read-mode HAST splitting and
+/// Edit-mode ProseMirror widget mounting.
+pub(all) struct CommentVisualLineSlot {
+  split_inline : Bool
+  slot_pos : Int
+}
+
+///|
+/// Decides whether an embedded comment opens directly at `line_end_pos` (the
+/// natural end of the visual line containing the highlight, pushing only later
+/// lines below the card without breaking the highlighted line) or after the
+/// block (`block_after_pos`) when the highlight already sits on the final line
+/// or the block cannot be split (e.g. `<pre>` / `<table>`).
+#export_name("comment_visual_line_slot_pos")
+pub fn comment_visual_line_slot_pos(
+  can_split_block : Bool,
+  anchor_end_pos : Int,
+  line_end_pos : Int,
+  block_end_pos : Int,
+  block_after_pos : Int,
+) -> CommentVisualLineSlot where {
+  proof_require: anchor_end_pos >= 0 && anchor_end_pos <= COMMENT_MAX_OFFSET,
+  proof_require: line_end_pos >= 0 && line_end_pos <= COMMENT_MAX_OFFSET,
+  proof_require: block_end_pos >= 0 && block_end_pos <= COMMENT_MAX_OFFSET,
+  proof_require: block_after_pos >= block_end_pos && block_after_pos <= COMMENT_MAX_OFFSET,
+  proof_ensure: res => if res.split_inline {
+    can_split_block &&
+    res.slot_pos == line_end_pos &&
+    res.slot_pos >= anchor_end_pos &&
+    res.slot_pos < block_end_pos
+  } else {
+    res.slot_pos == block_after_pos
+  },
+} {
+  if can_split_block &&
+    line_end_pos >= anchor_end_pos &&
+    line_end_pos < block_end_pos {
+    { split_inline: true, slot_pos: line_end_pos }
+  } else {
+    { split_inline: false, slot_pos: block_after_pos }
+  }
+}
