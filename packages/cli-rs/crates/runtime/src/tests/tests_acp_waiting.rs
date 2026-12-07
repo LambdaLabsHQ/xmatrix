@@ -747,62 +747,79 @@ async fn antigravity_turn_with_recent_undelivered_wakeup_outlives_turn_timeout()
     .expect("undelivered wakeup fixture must not hang");
 }
 
+async fn run_antigravity_recovery_fixture(
+    name: &str,
+    queued_events: Vec<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
+    expect_interactive_queued: bool,
+) -> (TraceFixtureLog, TraceFixtureLog) {
+    let _env_guard = crate::tests::test_process_env_lock();
+    let _app_data = ScopedAppDataDir::new(name);
+    let _timeout = ScopedAcpTurnTimeout::one_second();
+    let config = AcpVendorConfig::generic("antigravity");
+    let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
+        name,
+        "antigravity",
+        "recover-after-timeout",
+        config.clone(),
+    )
+    .await;
+    let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    for event in queued_events {
+        tx.send(event).expect("queue event");
+    }
+    let mut events =
+        crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
+    assert_eq!(
+        events.has_queued_interactive_channel_delivery(),
+        expect_interactive_queued
+    );
+    let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
+    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+    let mut images = Vec::new();
+    let cancelled = run
+        .execute_turn_with_recovery(
+            &mut events,
+            Some("channel-1"),
+            None,
+            "do long task",
+            vec![serde_json::json!({"type":"text","text":"do long task"})],
+            None,
+            true,
+            Some(&mut runtime_turn),
+            &mut images,
+        )
+        .await
+        .expect("recovered turn should complete");
+    assert!(!cancelled);
+
+    wait_for_frame(&traces, 0, |frame| {
+        frame["metadata"]["payload"]["payload"]["category"] == "recovery"
+    })
+    .await;
+    wait_for_frame(&traces, 0, |frame| {
+        frame["metadata"]["payload"]["phase"] == "assistant_delta"
+            && frame["metadata"]["payload"]["payload"]["delta"] == "recovered cleanly"
+    })
+    .await;
+    // Self-healing succeeded, so no agent turn-failure lifecycle notice was posted.
+    let recorded = frames.lock().unwrap();
+    assert!(
+        !recorded.iter().any(|frame| {
+            frame["type"] == "agent_lifecycle" && frame["reason"] == "turn_failed"
+        }),
+        "recovered turn must not post a false-alarm turn_failed notice"
+    );
+    drop(recorded);
+    run.app.shutdown().await;
+    (frames, traces)
+}
+
 #[tokio::test]
 async fn acp_execute_turn_with_recovery_recovers_once_after_timeout() {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let _env_guard = crate::tests::test_process_env_lock();
-        let _app_data = ScopedAppDataDir::new("xmatrix-acp-recover-once");
-        let _timeout = ScopedAcpTurnTimeout::one_second();
-        let config = AcpVendorConfig::generic("antigravity");
-        let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
-            "antigravity-recover",
-            "antigravity",
-            "recover-after-timeout",
-            config.clone(),
-        )
-        .await;
-        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
-        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut events =
-            crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
-        let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
-        let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
-        let mut images = Vec::new();
-        let cancelled = run
-            .execute_turn_with_recovery(
-                &mut events,
-                Some("channel-1"),
-                None,
-                "do long task",
-                vec![serde_json::json!({"type":"text","text":"do long task"})],
-                None,
-                true,
-                Some(&mut runtime_turn),
-                &mut images,
-            )
-            .await
-            .expect("recovered turn should complete");
-        assert!(!cancelled);
-
-        wait_for_frame(&traces, 0, |frame| {
-            frame["metadata"]["payload"]["payload"]["category"] == "recovery"
-        })
-        .await;
-        wait_for_frame(&traces, 0, |frame| {
-            frame["metadata"]["payload"]["phase"] == "assistant_delta"
-                && frame["metadata"]["payload"]["payload"]["delta"] == "recovered cleanly"
-        })
-        .await;
-        // Self-healing succeeded, so no agent turn-failure lifecycle notice was posted.
-        let recorded = frames.lock().unwrap();
-        assert!(
-            !recorded.iter().any(|frame| {
-                frame["type"] == "agent_lifecycle" && frame["reason"] == "turn_failed"
-            }),
-            "recovered turn must not post a false-alarm turn_failed notice"
-        );
-        drop(recorded);
-        run.app.shutdown().await;
+        let _ = run_antigravity_recovery_fixture("xmatrix-acp-recover-once", Vec::new(), false)
+            .await;
     })
     .await
     .expect("recovery fixture must not hang");
@@ -865,4 +882,75 @@ fn acp_recovery_policy_enforces_bounds_and_safety_guards() {
             super::AcpRecoveryAction::StopAndReport
         );
     }
+}
+
+#[tokio::test]
+async fn antigravity_turn_end_refreshes_running_background_commands_to_zero() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _app_data = ScopedAppDataDir::new("xmatrix-acp-bg-cmd-clear");
+        let _timeout = ScopedAcpTurnTimeout::one_second();
+        let config = AcpVendorConfig::generic("antigravity");
+        let (agent, relay, _frames, mut app) = spawn_acp_waiting_fixture(
+            "antigravity-bg-clear",
+            "antigravity",
+            "antigravity-background-command",
+            config,
+        )
+        .await;
+        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+        let _turn_guard = runtime_state.begin_turn(Some("channel-1"), None);
+        let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+            .await
+            .expect("background command turn");
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(
+            app.running_background_commands, 0,
+            "completed background command must be refreshed to 0 at turn end so daemon handoff is not blocked"
+        );
+        app.shutdown().await;
+    })
+    .await
+    .expect("background command clear fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_execute_turn_with_recovery_ignores_queued_app_notifications_and_emits_stall_code() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        // Queue a passive GitHub app notification before the timeout occurs.
+        let app_msg: protocol::ChannelMessage = serde_json::from_value(serde_json::json!({
+            "messageId": "app:github:commit:test",
+            "channelId": "channel-1",
+            "from": { "kind": "app", "label": "GitHub" },
+            "body": "CI passed",
+            "sentAt": "2026-12-07T14:00:00Z"
+        }))
+        .expect("app channel message");
+        let queued = vec![
+            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                protocol::AgentInstanceServerMessage::ChannelMessageReceived {
+                    message: app_msg,
+                    client_message_id: None,
+                    ack_required: Some(true),
+                    interrupt_requested: Some(false),
+                    steer_allowed: Some(false),
+                    delivery_intent: None,
+                    prompt: None,
+                },
+            ),
+        ];
+        let (_frames, traces) =
+            run_antigravity_recovery_fixture("xmatrix-acp-recover-app-queued", queued, false).await;
+        let stall_idx = wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["payload"]["category"] == "stall"
+        })
+        .await;
+        let recorded = traces.lock().unwrap();
+        assert_eq!(
+            recorded[stall_idx]["metadata"]["payload"]["payload"]["details"]["stallCode"],
+            "acp_turn_stalled"
+        );
+    })
+    .await
+    .expect("app-queued recovery fixture must not hang");
 }

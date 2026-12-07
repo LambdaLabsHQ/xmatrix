@@ -330,6 +330,25 @@ fn is_channel_delivery_connection_event(
     )
 }
 
+/// Whether a queued channel delivery comes from a person or another Agent
+/// (rather than a passive app/integration notification such as GitHub CI/PR
+/// webhooks). Only interactive deliveries should supersede automatic ACP
+/// turn recovery; passive app updates stay queued for after recovery finishes.
+fn is_interactive_channel_delivery_connection_event(
+    event: &agent_instance_connection::AgentInstanceConnectionEvent,
+) -> bool {
+    match event {
+        agent_instance_connection::AgentInstanceConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
+            | protocol::AgentInstanceServerMessage::ChannelHistoryReplay { message, .. },
+        ) => {
+            let kind = message.from.kind.trim();
+            kind.eq_ignore_ascii_case("user") || kind.eq_ignore_ascii_case("agent")
+        }
+        _ => false,
+    }
+}
+
 /// Shared accept / batch-drain prefix for vendor run loops.
 async fn prepare_channel_delivery_batch(
     auto_join_channel_id: Option<&str>,

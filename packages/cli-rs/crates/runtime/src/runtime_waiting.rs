@@ -248,7 +248,21 @@ pub(crate) fn codex_item_wait(item: &Value) -> Option<ToolWait> {
 
 /// Whether an ACP `tool_call` / `tool_call_update` status marks the call ended.
 pub(crate) fn acp_tool_is_terminal(status: Option<&str>) -> bool {
-    matches!(status, Some("completed" | "failed" | "cancelled"))
+    status.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "completed"
+                | "failed"
+                | "cancelled"
+                | "canceled"
+                | "error"
+                | "done"
+                | "succeeded"
+                | "finished"
+                | "rejected"
+                | "aborted"
+        )
+    })
 }
 
 /// Whether an ACP tool call explicitly started a long-lived daemon process or
@@ -371,6 +385,28 @@ impl AcpBackgroundTasks {
         self.since_millis = None;
     }
 
+    /// Drop promoted tool entries that outlived `max_age` without ever
+    /// receiving a terminal `tool_call_update` so ghost entries cannot
+    /// permanently suppress turn timeouts or block daemon idle-run upgrades.
+    pub(crate) fn prune_stale(&mut self, now_millis: u64, max_age: Duration) -> bool {
+        if self.running.is_empty() {
+            return false;
+        }
+        let max_age_millis = u64::try_from(max_age.as_millis()).unwrap_or(u64::MAX);
+        let before = self.running.len();
+        self.running
+            .retain(|_, task| now_millis.saturating_sub(task.opened_millis) < max_age_millis);
+        if self.running.len() == before {
+            return false;
+        }
+        self.since_millis = self
+            .running
+            .values()
+            .map(|task| task.opened_millis)
+            .min();
+        true
+    }
+
     pub(crate) fn count(&self) -> u32 {
         self.running.len() as u32
     }
@@ -481,9 +517,11 @@ pub(crate) fn read_antigravity_subagent_state(
 pub(crate) const SILENT_COMMAND_WAIT_MAX: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// A background command whose log has not changed for this long no longer
-/// counts as running: a task killed without a finish message must not keep a
-/// turn open forever.
-pub(crate) const ANTIGRAVITY_TASK_STALE_AFTER: Duration = SILENT_COMMAND_WAIT_MAX;
+/// counts as running: a hung or silently killed task must not keep a turn open
+/// for the full 4h `SILENT_COMMAND_WAIT_MAX` or block daemon idle-run upgrades.
+/// Actively logging commands keep touching their task log mtime and still
+/// outlive this window up to `SILENT_COMMAND_WAIT_MAX`.
+pub(crate) const ANTIGRAVITY_TASK_STALE_AFTER: Duration = Duration::from_secs(45 * 60);
 
 /// Bounded grace window while an Antigravity wakeup message sits in
 /// `.system_generated/messages/undelivered/` waiting for `agy` to consume it
@@ -1399,5 +1437,50 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acp_background_tasks_prune_stale_and_recognize_terminal_statuses() {
+        for status in [
+            "completed",
+            "failed",
+            "cancelled",
+            "canceled",
+            "error",
+            "DONE",
+            "Succeeded",
+            "finished",
+            "rejected",
+            "aborted",
+        ] {
+            assert!(
+                acp_tool_is_terminal(Some(status)),
+                "expected {status} to be terminal"
+            );
+        }
+        for status in ["pending", "in_progress", "running", ""] {
+            assert!(
+                !acp_tool_is_terminal(Some(status)),
+                "expected {status} not to be terminal"
+            );
+        }
+        assert!(!acp_tool_is_terminal(None));
+
+        let mut bg = AcpBackgroundTasks::default();
+        bg.insert("old".into(), "stale tool".into(), 1_000);
+        bg.insert("fresh".into(), "recent tool".into(), 50_000);
+        assert_eq!(bg.count(), 2);
+        assert!(!bg.prune_stale(55_000, Duration::from_secs(60)));
+        assert_eq!(bg.count(), 2);
+
+        // Once "old" crosses max_age, it is pruned and since_millis advances to "fresh".
+        assert!(bg.prune_stale(62_000, Duration::from_secs(60)));
+        assert_eq!(bg.count(), 1);
+        assert_eq!(bg.waiting().map(|w| w.since_millis), Some(50_000));
+
+        // Once "fresh" also ages out, waiting clears completely.
+        assert!(bg.prune_stale(120_000, Duration::from_secs(60)));
+        assert!(bg.is_empty());
+        assert!(bg.waiting().is_none());
     }
 }
