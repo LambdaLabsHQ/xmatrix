@@ -19,9 +19,6 @@ import { isPlainRecord } from "./plain-record.js";
  */
 
 export const BLOCK_STREAM_V1_CAPABILITY = "block_stream_v1";
-export const AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1 = BLOCK_STREAM_V1_CAPABILITY;
-export const HUMAN_CLIENT_BLOCK_STREAM_V1 = BLOCK_STREAM_V1_CAPABILITY;
-export const HUB_CAPABILITY_BLOCK_STREAM_V1 = BLOCK_STREAM_V1_CAPABILITY;
 
 export const BLOCK_STREAM_MODES = ["create", "replace", "append"] as const;
 export type BlockStreamMode = (typeof BLOCK_STREAM_MODES)[number];

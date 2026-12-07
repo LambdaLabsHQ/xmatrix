@@ -16,7 +16,7 @@ import {
   HUMAN_CLIENT_WORKING_PRESENCE,
 } from "@xmatrix/protocol/connections/human";
 import {
-  HUMAN_CLIENT_BLOCK_STREAM_V1,
+  BLOCK_STREAM_V1_CAPABILITY,
   HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN,
   inferClientReleaseChannel,
   normalizeClientPlatform,
@@ -467,7 +467,7 @@ export class HumanRuntimeTransport {
       const workingPresenceCharSpan = Array.isArray(device.capabilities) &&
         device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN);
       const liveBlockDraft = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_LIVE_BLOCK_DRAFT);
-      const blockStream = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_BLOCK_STREAM_V1);
+      const blockStream = Array.isArray(device.capabilities) && device.capabilities.includes(BLOCK_STREAM_V1_CAPABILITY);
       const session: HumanRuntimeSession = {
         user: authentication.user,
         connectedAt: now,

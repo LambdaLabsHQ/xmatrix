@@ -31,7 +31,7 @@ import {
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
 import {
-  AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1,
+  BLOCK_STREAM_V1_CAPABILITY,
   normalizeAgentInstanceDurablePresentation,
   type AgentInstanceDurablePresentation,
   type HumanChannelBlockStateMessage,
@@ -153,7 +153,7 @@ export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_act
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY,
   HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
-  AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1] as const;
+  BLOCK_STREAM_V1_CAPABILITY] as const;
 
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
 const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";

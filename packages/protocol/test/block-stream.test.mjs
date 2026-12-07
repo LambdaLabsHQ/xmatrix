@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1,
   BLOCK_STREAM_DELTA_MAX_CHARS,
-  HUMAN_CLIENT_BLOCK_STREAM_V1,
+  BLOCK_STREAM_V1_CAPABILITY,
   parseAgentBlockStreamAbort,
   parseAgentBlockStreamClose,
   parseAgentBlockStreamDelta,
@@ -11,9 +10,8 @@ import {
   parseHumanChannelBlockStateMessage,
 } from "../dist/index.js";
 
-test("block_stream_v1 capability constants match across Agent and Human handshakes", () => {
-  assert.equal(AGENT_HUB_CAPABILITY_BLOCK_STREAM_V1, "block_stream_v1");
-  assert.equal(HUMAN_CLIENT_BLOCK_STREAM_V1, "block_stream_v1");
+test("block_stream_v1 capability constant is canonical", () => {
+  assert.equal(BLOCK_STREAM_V1_CAPABILITY, "block_stream_v1");
 });
 
 test("parseHumanChannelBlockStateMessage validates full, delta, and abandoned frames strictly", () => {
