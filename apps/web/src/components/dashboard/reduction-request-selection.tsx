@@ -41,14 +41,6 @@ function subscribeViewportLayoutEvents(listener: () => void): () => void {
   };
 }
 
-export function CommentBubbleIcon({ className = "size-3.5" }: { readonly className?: string }) {
-  return (
-    <svg className={`flex-none fill-current ${className}`} viewBox="0 0 34 30" aria-hidden="true">
-      <path d="M6 2h22a4 4 0 0 1 4 4v13a4 4 0 0 1-4 4H14l-6 5v-5H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4z" />
-    </svg>
-  );
-}
-
 function isExcludedSelectionNode(node: Node | null): boolean {
   if (!node) return false;
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
