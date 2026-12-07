@@ -449,9 +449,6 @@ export function selection_toolbar_capabilities(has_non_empty_selection: MoonBit.
                                                quote_len: MoonBit.Int,
                                                min_comment_quote_len: MoonBit.Int): any;
 
-export function margin_comment_visibility_plan(total_open_comments: MoonBit.Int,
-                                               placed_by_layout: MoonBit.Int): any;
-
 export function page_comment_transition(current_status: MoonBit.Int,
                                         action: MoonBit.Int,
                                         can_edit: MoonBit.Bool,

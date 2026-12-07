@@ -68,7 +68,7 @@ export interface VoiceSessionTransport {
   sendDelegationResult(delegationItemId: string, text: string): void;
   sendToolResult(callId: string, success: boolean, text: string): Promise<void>;
   setMuted(nextMuted: boolean): void;
-  stop(): Promise<void>;
+  stop(options?: { notifyRemote?: boolean; keepalive?: boolean }): Promise<void>;
 }
 
 export interface CodexVoiceCatalog {
@@ -324,6 +324,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     dynamicTools?: readonly CodexVoiceDynamicTool[];
     voice?: string;
   }): Promise<void> {
+    if (this.closed) return;
     this.callbacks.onStateChange("connecting");
     try {
       if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
@@ -334,6 +335,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       const audioEl = document.createElement("audio");
       audioEl.autoplay = true;
       audioEl.setAttribute("playsinline", "true");
+      audioEl.dataset.codexVoiceSession = this.sessionId;
       audioEl.style.display = "none";
       document.body.appendChild(audioEl);
       this.remoteAudio = audioEl;
@@ -343,6 +345,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       });
       if (this.closed) {
         stream.getTracks().forEach((t) => t.stop());
+        this.cleanupLocal();
         return;
       }
       this.localStream = stream;
@@ -355,6 +358,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       }
 
       pc.ontrack = (event) => {
+        if (this.closed) return;
         const remoteStream = event.streams[0] ?? new MediaStream([event.track]);
         if (!this.remoteAudio) return;
         this.remoteAudio.srcObject = remoteStream;
@@ -378,13 +382,16 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       pc.oniceconnectionstatechange = handleDisconnect;
 
       const wireDataChannel = (channel: RTCDataChannel) => {
-        channel.onmessage = (event) => this.handleServerEvent(event.data);
+        channel.onmessage = (event) => {
+          if (!this.closed) this.handleServerEvent(event.data);
+        };
       };
 
       const dc = pc.createDataChannel("oai-events");
       this.dc = dc;
       wireDataChannel(dc);
       pc.ondatachannel = (event) => {
+        if (this.closed) return;
         if (!this.dc || this.dc.readyState !== "open") {
           this.dc = event.channel;
         }
@@ -392,8 +399,20 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       };
 
       const offer = await pc.createOffer();
+      if (this.closed) {
+        this.cleanupLocal();
+        return;
+      }
       await pc.setLocalDescription(offer);
+      if (this.closed) {
+        this.cleanupLocal();
+        return;
+      }
       await waitForIceGathering(pc);
+      if (this.closed) {
+        this.cleanupLocal();
+        return;
+      }
 
       const localSdp = pc.localDescription?.sdp ?? offer.sdp;
       if (!localSdp) throw new Error("Browser failed to create a WebRTC SDP offer");
@@ -415,19 +434,31 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         this.abortController.signal,
       );
 
-      if (this.closed) return;
+      if (this.closed) {
+        this.cleanupLocal();
+        if (outcome.status === "ready") {
+          void this.notifyRemoteStop(false);
+        }
+        return;
+      }
       if (outcome.status !== "ready" || !outcome.sdpAnswer) {
         this.callbacks.onStateChange("error", outcome.error || "Codex machine could not start a live voice session");
-        await this.cleanupLocal();
+        this.cleanupLocal();
         return;
       }
 
       await pc.setRemoteDescription({ type: "answer", sdp: outcome.sdpAnswer });
-      if (this.closed) return;
+      if (this.closed) {
+        this.cleanupLocal();
+        return;
+      }
 
       this.callbacks.onStateChange("connecting", "Connecting audio…");
       const transportOutcome = await waitForTransportReady(pc, dc, this.abortController.signal);
-      if (this.closed || transportOutcome === "aborted") return;
+      if (this.closed || transportOutcome === "aborted") {
+        this.cleanupLocal();
+        return;
+      }
       if (transportOutcome !== "ready") {
         this.callbacks.onStateChange(
           "error",
@@ -445,7 +476,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       if (this.closed) return;
       const message = userErrorMessage(error, "Couldn't start Codex Voice") ?? "Couldn't start Codex Voice";
       this.callbacks.onStateChange("error", message);
-      await this.cleanupLocal();
+      this.cleanupLocal();
     }
   }
 
@@ -628,6 +659,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
                 at: Date.now(),
               });
             } else if (ev.kind === "closed") {
+              void this.stop({ notifyRemote: false });
               return;
             }
           }
@@ -637,12 +669,13 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         if (outcome.status === "failed") {
           const msg = (outcome.error ?? "").toLowerCase();
           // Older daemons do not implement `poll_events`; exit quietly without affecting audio.
-          if (
-            msg.includes("unsupported") ||
-            msg.includes("unknown") ||
-            msg.includes("no longer active") ||
-            msg.includes("closed")
-          ) {
+          if (msg.includes("unsupported") || msg.includes("unknown")) {
+            return;
+          }
+          // When the daemon closed or evicted this session (e.g. superseded by a newer call),
+          // immediately tear down local audio and WebRTC so two sessions never overlap.
+          if (msg.includes("no longer active") || msg.includes("closed")) {
+            void this.stop({ notifyRemote: false });
             return;
           }
         }
@@ -738,7 +771,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
-  private async cleanupLocal(): Promise<void> {
+  private cleanupLocal(): void {
     this.abortController.abort();
     this.stopMicrophoneMeter?.();
     this.stopMicrophoneMeter = undefined;
@@ -766,19 +799,38 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
-  async stop(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    await this.cleanupLocal();
-    this.callbacks.onStateChange("closed");
+  private async notifyRemoteStop(keepalive: boolean): Promise<void> {
     try {
+      if (keepalive) {
+        await xmatrixApiRequest({
+          url: `/api/xmatrix/spaces/${encodeURIComponent(this.spaceId)}/voice/codex/actions`,
+          method: "POST",
+          token: this.token,
+          keepalive: true,
+          body: {
+            sessionId: this.sessionId,
+            machineId: this.machineId,
+            action: "stop",
+          },
+        });
+        return;
+      }
       await runCodexVoiceAction(this.spaceId, this.token, {
         sessionId: this.sessionId,
         machineId: this.machineId,
         action: "stop",
       });
     } catch {
-      // Daemon also enforces a bounded lifetime reaper.
+      // Daemon also enforces single-session eviction and a bounded lifetime reaper.
     }
+  }
+
+  async stop(options?: { notifyRemote?: boolean; keepalive?: boolean }): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.cleanupLocal();
+    this.callbacks.onStateChange("closed");
+    if (options?.notifyRemote === false) return;
+    await this.notifyRemoteStop(options?.keepalive === true);
   }
 }

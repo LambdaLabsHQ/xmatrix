@@ -2233,7 +2233,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
-  const pageMarginTailSlot = useMemo(() => renderMemoizedTailSlot(true), [renderMemoizedTailSlot]);
 
   if (loading || !user) {
     return (
@@ -2380,10 +2379,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
 
   // One conversation surface, shown as the Conversations view or docked beside
-  // the page it is about (pages-live-document.md §4.4).
-  // A page's conversation opens in the page's margin at what it is about, docks beside the page when
-  // the margin has no room, and on a phone is a screen pushed over the page (pages-live-document.md §4.4).
-  const renderConversationSurface = (placement: "main" | "beside-page" | "page-margin") => {
+  // the page it is about (on a phone, pushed over the page).
+  const renderConversationSurface = (placement: "main" | "beside-page") => {
     const canDockDesktopDetails = !companion && placement === "main" && isDesktopDetailsRailViewport;
     const channelDetailsOpen = canDockDesktopDetails ? desktopDetailsOpen : mobileChannelDetailsOpen;
     const isDraftSurface = placement === "main" && isMainDraftChannel;
@@ -2398,7 +2395,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     className={cn(
       "flex min-h-0 min-w-0 overflow-hidden",
       placement === "main" ? "flex-1"
-        : placement === "page-margin" ? "app-page-conversation flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
       !companion && placement === "main" && (selectedChannel || isDraftSurface) && desktopDetailsOpen && "app-has-details-rail",
       !selectedChannel && !isDraftSurface && "hidden md:flex"
@@ -2441,7 +2437,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onOpenSearch={openWorkspaceSearch}
         />
       )}
-      {!companion && !isDraftSurface && selectedChannel && placement !== "page-margin" && (
+      {!companion && !isDraftSurface && selectedChannel && (
         <ChannelHeader
           channel={selectedChannel}
           spaces={spaces}
@@ -2471,7 +2467,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ) : undefined}
         />
       )}
-      {!companion && !isDraftSurface && selectedChannel && token && placement !== "page-margin" && (
+      {!companion && !isDraftSurface && selectedChannel && token && (
         <ConversationPageCards spaceId={selectedChannel.spaceId} conversationId={selectedChannel.id} token={token}
           conversationName={selectedChannel.name ?? null} onOpenPage={openPage}
           excludePageId={placement === "beside-page" ? selectedPageId : null} />
@@ -2544,14 +2540,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onMessageExposed={handleTimelineMessageExposed}
         threadRootMessage={isDraftSurface ? undefined : selectedThreadRootContext?.message}
         threadRootChannel={isDraftSurface ? undefined : selectedThreadRootContext?.channel}
-        inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
-        mobileHeaderSlot={placement !== "page-margin" && !isDraftSurface ? memoizedMobileHeaderSlot : undefined}
+        mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
         desktopDocumentFlow={unifiedDocumentTail}
         draftChannelMode={isDraftSurface}
         timelineEditBridgeRef={timelineEditBridgeRef}
         suppressedClientMessageIds={suppressedTailClientIds}
-        tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
+        tailSlot={mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleOpenSelectedTailDraft : undefined}
         onAttachTailFiles={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleAttachSelectedTailFiles : undefined}
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
@@ -2569,7 +2564,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           {composerAllowance && currentSpaceId && <SpaceAllowanceNotice docked spaceId={currentSpaceId}
             token={token ?? null} userId={composerAllowance.userId} onOpenBilling={composerAllowance.onOpenBilling} />}
           {!isDraftSurface && channelHasPendingApprovals && <ChannelApprovalsDock
-            mobileSheet={isMobileViewport && !companion && placement !== "page-margin"}
+            mobileSheet={isMobileViewport && !companion}
             summaries={[...pendingCrossSpaceReads.map((request) => ({ key: `read:${request.grantId}`,
                 agent: request.agentName || "Agent", what: "read another Space" })),
               ...pendingConnectorActions.map(request => ({ key: request.requestId, agent: request.providerId, what: request.actionId }))]}
@@ -2584,7 +2579,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             ))}
           </ChannelApprovalsDock>}
         </>) : null}
-        inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
         desktopTailFlow={unifiedDocumentTail}
       />
@@ -2675,11 +2669,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation} onRegisterSectionTarget={registerPageSectionTarget}
       onReturnToMessage={(from) => navigateToChannel(from.channelId, from.messageId)}
       activeConversationId={selectedPageId ? selectedChannelId : null}
-      {...(selectedChannel && selectedPageId ? { renderConversation: (placement: "margin" | "dock") =>
-        renderConversationSurface(placement === "margin" ? "page-margin" : "beside-page") } : {})}
+      {...(selectedChannel && selectedPageId ? { renderConversation: () =>
+        renderConversationSurface("beside-page") } : {})}
       onConversationDockChange={setPageConversationDocked}
       onCloseConversation={closePageConversation}
-      onExpandConversation={(conversationId) => navigateToChannel(conversationId)}
       onOpenConversation={(conversationId, at) => openPageConversation(conversationId, at ? { at } : {})}
       onConversationIntent={resolvePageConversation} onResolveConversation={readPageConversation}
       onDiscuss={({ firstMessage, firstSelections, quote, open, coWrite, planned, sent, existing, ...input }) => startPageConversation(input,

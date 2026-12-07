@@ -25,14 +25,14 @@ interface CommentDecorationCache {
   decorations: Decoration[];
 }
 
-function escapeAttrValue(value: string): string {
+export function escapeAttrValue(value: string): string {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
     return CSS.escape(value);
   }
   return value.replace(/["\\]/gu, "\\$&");
 }
 
-function findProseMirrorVisualLineEndPos(
+export function findProseMirrorVisualLineEndPos(
   view: EditorView,
   anchorEndPos: number,
   textblockEndPos: number,
@@ -145,7 +145,7 @@ export function liveBlockCommentDecorationList(
   return decorations.slice();
 }
 
-function mapsEqualAlignments(
+export function mapsEqualAlignments(
   a: ReadonlyMap<string, InlineCommentAnchorAlignment>,
   b: ReadonlyMap<string, InlineCommentAnchorAlignment>,
 ): boolean {
@@ -164,7 +164,7 @@ function mapsEqualAlignments(
   return true;
 }
 
-function mapsEqualNumbers(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
+export function mapsEqualNumbers(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
   if (a.size !== b.size) return false;
   for (const [key, val] of a) {
     if (b.get(key) !== val) return false;
