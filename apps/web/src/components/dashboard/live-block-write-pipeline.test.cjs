@@ -1,0 +1,194 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  coalesceLiveBlockCommitRequest,
+  createLiveBlockWriteLoop,
+  planLiveBlockCommit,
+} = require("./live-block-write-pipeline.ts");
+
+function basePlanInput(overrides = {}) {
+  return {
+    mode: "edit",
+    isBoundInsert: false,
+    committedOnce: false,
+    reason: "pause",
+    closeAfter: false,
+    settleAutoSummon: false,
+    rawMd: "Updated prose",
+    baselineMarkdown: "Initial prose",
+    landedMarkdown: "Initial prose",
+    hasUserDocChange: true,
+    initialDirty: false,
+    totalAttachmentCount: 0,
+    pendingAttachmentCount: 0,
+    pendingAutoSummonSettle: false,
+    isZeroAgentChannel: false,
+    isAutoSummonCandidate: false,
+    ...overrides,
+  };
+}
+
+test("coalesceLiveBlockCommitRequest preserves strongest reason, monotonic closeAfter, and latest shortcut body", () => {
+  const first = coalesceLiveBlockCommitRequest(null, { reason: "pause", closeAfter: false });
+  assert.deepEqual(first, { reason: "pause", closeAfter: false });
+
+  const withBlur = coalesceLiveBlockCommitRequest(first, { reason: "blur", closeAfter: true });
+  assert.deepEqual(withBlur, { reason: "blur", closeAfter: true });
+
+  const withShortcut = coalesceLiveBlockCommitRequest(withBlur, {
+    reason: "shortcut",
+    closeAfter: false,
+    shortcutBody: "@claude fix",
+  });
+  assert.deepEqual(withShortcut, {
+    reason: "shortcut",
+    closeAfter: true,
+    shortcutBody: "@claude fix",
+  });
+
+  // Lower-priority pause arriving later must not downgrade shortcut or lose closeAfter/shortcutBody.
+  const afterPause = coalesceLiveBlockCommitRequest(withShortcut, { reason: "pause", closeAfter: false });
+  assert.deepEqual(afterPause, {
+    reason: "shortcut",
+    closeAfter: true,
+    shortcutBody: "@claude fix",
+  });
+});
+
+test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter landing, and unbound-draft blur preservation", () => {
+  // Unchanged unbound insert draft stays open on blur instead of dismissing.
+  assert.deepEqual(
+    planLiveBlockCommit(basePlanInput({
+      mode: "insert",
+      reason: "blur",
+      closeAfter: true,
+      rawMd: "Draft text",
+      baselineMarkdown: "Draft text",
+      landedMarkdown: "",
+      hasUserDocChange: false,
+    })),
+    { kind: "noop", shouldDismiss: false },
+  );
+
+  // Bare trigger holds on pause.
+  assert.deepEqual(
+    planLiveBlockCommit(basePlanInput({
+      reason: "pause",
+      rawMd: "Hello @",
+      baselineMarkdown: "Hello",
+      landedMarkdown: "Hello",
+    })),
+    { kind: "hold", shouldDismiss: false },
+  );
+
+  // Explicit shortcut lands a summon in a zero-agent channel without suppressing auto-summon.
+  const shortcutPlan = planLiveBlockCommit(basePlanInput({
+    mode: "insert",
+    reason: "shortcut",
+    closeAfter: false,
+    rawMd: "@claude investigate this",
+    baselineMarkdown: "",
+    landedMarkdown: "",
+    isZeroAgentChannel: true,
+    isAutoSummonCandidate: true,
+  }));
+  assert.equal(shortcutPlan.kind, "commit");
+  assert.equal(shortcutPlan.suppressAutoSummon, false);
+  assert.equal(shortcutPlan.deferAutoSummon, false);
+  assert.equal(shortcutPlan.notifyAgents, true);
+  assert.equal(shortcutPlan.landsInPlace, true);
+
+  // Pause in a zero-agent channel defers auto-summon and arms settle flush.
+  const pauseZeroAgent = planLiveBlockCommit(basePlanInput({
+    reason: "pause",
+    rawMd: "Please help investigate",
+    baselineMarkdown: "",
+    landedMarkdown: "",
+    isZeroAgentChannel: true,
+    isAutoSummonCandidate: true,
+  }));
+  assert.equal(pauseZeroAgent.kind, "commit");
+  assert.equal(pauseZeroAgent.deferAutoSummon, true);
+  assert.equal(pauseZeroAgent.nextPendingAutoSummonSettle, true);
+  assert.equal(pauseZeroAgent.notifyAgents, false);
+});
+
+test("createLiveBlockWriteLoop serializes async commits, drains coalesced requests, and runs onIdle strictly after inFlight clears", async () => {
+  const events = [];
+  let resolveFirst;
+  let commitCount = 0;
+
+  const loop = createLiveBlockWriteLoop({
+    execute: (req) => {
+      commitCount += 1;
+      events.push(`start:${commitCount}:${req.reason}:${req.closeAfter ? "close" : "open"}`);
+      if (commitCount === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = () => {
+            events.push("end:1");
+            resolve();
+          };
+        });
+      }
+      events.push(`end:${commitCount}`);
+      return true;
+    },
+    onIdle: () => {
+      events.push(`idle:inFlight=${loop.isInFlight()}`);
+    },
+    onQueuedShortcut: () => {
+      events.push("queued-shortcut");
+    },
+  });
+
+  // First commit goes in flight.
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), true);
+  assert.equal(loop.isInFlight(), true);
+
+  // Concurrent requests coalesce rather than launching parallel HTTP/CRDT writes.
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
+  assert.equal(loop.submit({ reason: "shortcut", closeAfter: false, shortcutBody: "@claude go" }), false);
+  assert.equal(loop.queuedShortcutBody(), "@claude go");
+  assert.equal(commitCount, 1);
+
+  // Completing the first commit serially drains the coalesced shortcut, then fires onIdle with inFlight === false.
+  resolveFirst();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.deepEqual(events, [
+    "start:1:pause:open",
+    "queued-shortcut",
+    "end:1",
+    "start:2:shortcut:open",
+    "end:2",
+    "idle:inFlight=false",
+  ]);
+  assert.equal(loop.isInFlight(), false);
+  assert.equal(loop.queuedShortcutBody(), null);
+  loop.stop();
+});
+
+test("createLiveBlockWriteLoop aborts debounce and settle timers cleanly on stop()", async () => {
+  let fired = 0;
+  const loop = createLiveBlockWriteLoop({
+    execute: () => {
+      fired += 1;
+      return true;
+    },
+    onIdle: () => {},
+  });
+
+  loop.scheduleDebounce(15, () => {
+    fired += 1;
+  });
+  loop.scheduleSettle(15, () => {
+    fired += 1;
+  });
+  loop.stop();
+
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(fired, 0);
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
+});
