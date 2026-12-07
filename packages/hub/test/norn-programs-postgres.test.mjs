@@ -6,7 +6,7 @@ import { createAuthorityDatabase, enqueueNornEventDeliveries, PostgresNornProgra
 import { fenceChannelRunsForStop } from "../../db/dist/channel-stop-fence.js";
 import { initialMessageSource } from "../../db/dist/runtime-initial-input.js";
 import { integration, isolatedPostgres, seedOwnedTestSpace } from "../../db/test/postgres-database.fixture.mjs";
-import { nornStartLedger, nornStep } from "../src/norn-host.ts";
+import { nornQuestionSource, nornStartLedger, nornStep } from "../src/norn-host.ts";
 
 const placement = { spaceId: "space", shardId: "shard-0", placementEpoch: 1 };
 const source = `switch run(@codex, "Review the design")->wait {
@@ -617,6 +617,57 @@ integration("starting a new Page program Run or removing a stopped block clears 
     const revAfterClear = await sql(`SELECT revision FROM data.message_attention_revisions
       WHERE space_id='space' AND subject_id='user:owner' AND channel_id='channel'`);
     assert.equal(Number(revAfterClear[0].revision), 2);
+  }));
+
+integration("advancePersonRequest verifies person ownership, locks, advances, and settles in a single transaction", () =>
+  conversation("norn_person_fast", async ({ sql, message, programs, scope }) => {
+    await message("person-fast", 1, "user", "owner");
+    await sql(`INSERT INTO control.auth_users (id,name,email,handle,profile_version,created_at,updated_at)
+      VALUES ('owner','Owner','owner@example.com','owner',1,now(),now()) ON CONFLICT (id) DO NOTHING`);
+    const built = nornQuestionSource({ verb: "choose", who: "@Owner", question: "Pick one", options: ["A", "B"] });
+    assert.ok(!("refusal" in built), "choice question compiles cleanly");
+    const started = await programs.start({
+      ...scope("person-fast"),
+      authorKind: "user",
+      authorId: "owner",
+      authorityUserId: "owner",
+      source: built.source,
+      ledger: nornStartLedger,
+    }, nornStep());
+    assert.equal(started.status, "running");
+    const [delivery] = (await programs.channelWork(scope())).deliveries;
+    await programs.delivered({
+      ...scope("person-fast"),
+      ledgerRequestId: delivery.requestId,
+      epoch: 0,
+      holderUserId: "owner",
+    });
+
+    // Someone else cannot answer the person's card.
+    const wrongUser = await programs.advancePersonRequest(
+      { requestId: randomUUID(), channelId: "channel", requestRef: delivery.requestRef, userId: "someone-else" },
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "A" } }),
+    );
+    assert.equal(wrongUser, undefined);
+
+    // The holder answers in a single transaction; settledReply + settled_at commit together.
+    const answered = await programs.advancePersonRequest(
+      { requestId: randomUUID(), channelId: "channel", requestRef: delivery.requestRef, userId: "owner" },
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "A" } }),
+    );
+    assert.ok(answered);
+    assert.equal(answered.held.programId, "person-fast");
+    assert.equal(answered.held.deliveryMessageId, delivery.deliveryMessageId);
+    assert.equal(answered.result.status, "completed");
+    assert.equal(answered.result.refusal, undefined);
+    assert.equal(answered.result.settledReply?.tag, "Answered");
+
+    // A second call after settlement returns undefined because settled_at IS NOT NULL.
+    const repeat = await programs.advancePersonRequest(
+      { requestId: randomUUID(), channelId: "channel", requestRef: delivery.requestRef, userId: "owner" },
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "B" } }),
+    );
+    assert.equal(repeat, undefined);
   }));
 });
 

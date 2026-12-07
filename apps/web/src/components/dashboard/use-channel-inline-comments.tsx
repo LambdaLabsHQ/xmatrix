@@ -13,7 +13,7 @@ import {
   type CommentDraftAnchor,
   type InlineCommentThread,
 } from "./reduction-request";
-import { renderInlineCommentSlotItems } from "./reduction-request-card";
+import { renderAnchoredCommentCard, renderInlineCommentPinItems } from "./reduction-request-card";
 import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
   attachmentSource,
@@ -33,6 +33,8 @@ export function useChannelInlineComments(options: {
   readonly composeContext: DocumentComposeContextValue | null;
   readonly activeReductionComposer: CommentDraftAnchor | null;
   readonly setActiveReductionComposer: (next: CommentDraftAnchor | null) => void;
+  readonly activeCommentId: string | null;
+  readonly setActiveCommentId: (next: string | null | ((prev: string | null) => string | null)) => void;
   readonly messageById: ReadonlyMap<string, TimelineItem>;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<TimelineItem>>;
   readonly onEdit: (
@@ -52,6 +54,8 @@ export function useChannelInlineComments(options: {
     composeContext,
     activeReductionComposer,
     setActiveReductionComposer,
+    activeCommentId,
+    setActiveCommentId,
     messageById,
     threadById,
     onEdit,
@@ -159,9 +163,21 @@ export function useChannelInlineComments(options: {
     created?.open?.();
   });
 
+  const toggleCommentPopover = useStableCallback((commentId: string) => {
+    setActiveCommentId((prev) => (prev === commentId ? null : commentId));
+  });
+
   const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
-    renderInlineCommentSlotItems({
+    renderInlineCommentPinItems({
       commentIds,
+      activeCommentId,
+      threadById,
+      onToggleComment: toggleCommentPopover,
+    }), [activeCommentId, threadById, toggleCommentPopover]);
+
+  const renderAnchoredComment = useCallback((commentId: string | null): ReactNode =>
+    renderAnchoredCommentCard({
+      activeCommentId: commentId,
       activeComposer: activeReductionComposer,
       getMessageById: (id) => messageById.get(id),
       threadById,
@@ -170,6 +186,7 @@ export function useChannelInlineComments(options: {
       onUploadImage: composeContext?.uploadInlineImage,
       resolveAttachmentUrl: resolveCommentAttachmentUrl,
       onCancelComposer: () => setActiveReductionComposer(null),
+      onCloseThread: () => setActiveCommentId(null),
       onCommitComment: commitCommentMessage,
       onInitiateResolveThread: initiateCommentResolve,
       onDismissThread: (root, nextBody) => onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body }),
@@ -189,6 +206,7 @@ export function useChannelInlineComments(options: {
     onPromoteCommentToChannel,
     promoteThreadToChannel,
     resolveCommentAttachmentUrl,
+    setActiveCommentId,
     setActiveReductionComposer,
     threadById,
   ]);
@@ -196,5 +214,7 @@ export function useChannelInlineComments(options: {
   return {
     initiateFallbackCommentResolve,
     renderInlineCommentSlot,
+    renderAnchoredComment,
+    toggleCommentPopover,
   };
 }

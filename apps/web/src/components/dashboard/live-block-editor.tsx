@@ -650,6 +650,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   reportHumanCursorRef.current = reportHumanCursor;
 
   const [draftText, setDraftText] = useState(() => props.initialBody);
+  const [landedDraft, setLandedDraft] = useState<string>(() => (
+    props.mode === "edit"
+      ? editableMarkdownOf(buildInitialDoc(props.initialBaselineBody ?? props.initialBody))
+      : ""
+  ));
   const [mentionQuery, setMentionQuery] = useState<ActiveMentionQuery | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [caretRect, setCaretRect] = useState<CaretRect | null>(null);
@@ -964,6 +969,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   }
   const completion = useComposerCompletion({
     draft: draftText,
+    landedDraft,
     onDraftChange: (next) => {
       updatePicks(updateComposerInvocationDraft(picksRef.current, next));
       setDraftText(next);
@@ -1035,8 +1041,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       : initialOpenBody;
     // The landed body: commands it holds keep their landed look; any other is drawn editing.
     let commandRefreshQueued = false;
+    const syncLandedDraft = () => {
+      setLandedDraft(landedMarkdown());
+    };
     const landBaseline = (next: string) => {
       baselineMarkdown = next;
+      syncLandedDraft();
       if (commandRefreshQueued) return;
       commandRefreshQueued = true;
       queueMicrotask(() => {
@@ -1061,6 +1071,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let dismissed = false;
     let committing = false;
     let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
+    let queuedShortcutBody: string | null = null;
     let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
     const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null);
     canPublishDraftRef.current = canPublishDraft;
@@ -1095,6 +1106,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     picksRef.current = initialPicks;
     setPicks(initialPicks);
     setDraftText(baselineMarkdown);
+    syncLandedDraft();
     setIsEmptyDoc(!baselineMarkdown.trim());
     setCommitError(null);
 
@@ -1378,6 +1390,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           reason,
           closeAfter: closeAfter || Boolean(queuedCommit?.closeAfter),
         };
+        if (reason === "shortcut") {
+          queuedShortcutBody = currentMarkdown().trim();
+          if (propsRef.current.completion?.enabled) {
+            completionRef.current.dismissCompletion();
+          }
+        }
         return false;
       }
       const isBoundInsert = propsRef.current.mode === "insert" && boundBlockId !== null;
@@ -1419,9 +1437,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         || attachments.length > 0;
 
       if (!hasContent || !changed) {
-        // Never wipe or unmount a non-empty persisted insert draft merely because
+        // Never wipe or unmount a non-empty unbound insert draft merely because
         // focus moved away without editing it (e.g. clicking an existing block above).
-        if (closeAfter && !(propsRef.current.mode === "insert" && hasContent && reason === "blur")) {
+        // Once bound to a persisted server block, blur releases cleanly back to the timeline.
+        if (closeAfter && !(propsRef.current.mode === "insert" && !isBoundInsert && hasContent && reason === "blur")) {
           dismissAndClose();
         }
         return false;
@@ -1442,6 +1461,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         setCommitError("Finish the command before it lands (↵), or press Esc to cancel.");
         return false;
       }
+      if (reason === "shortcut" && propsRef.current.completion?.enabled) {
+        completionRef.current.dismissCompletion();
+      }
       // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
       // trigger Hub auto-summon once the user pauses cleanly (1.5s) or commits explicitly.
       const deferAutoSummon = !explicitCommit && !settleAutoSummon && isZeroAgentChannel() && isAutoSummonCandidateBody(rawMd);
@@ -1455,10 +1477,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const drainQueuedCommit = () => {
         if (!queuedCommit || dismissed || view.isDestroyed) {
           queuedCommit = null;
+          queuedShortcutBody = null;
           return;
         }
         const next = queuedCommit;
         queuedCommit = null;
+        queuedShortcutBody = null;
         commitIfDirty(next.reason, next.closeAfter);
       };
 
@@ -1476,10 +1500,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         restoreAttachments?: readonly ChannelAttachment[],
         restorePicks?: ComposerInvocationDraft,
       ) => {
+        if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
+        queuedShortcutBody = null;
         landBaseline(prevBaseline);
         hasUserDocChange = prevDirty || true;
         dismissed = false;
-        if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
         if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
         if (restorePicks) updatePicks(restorePicks);
         setCommitError(userErrorMessage(error, "That didn't work"));
@@ -1593,10 +1618,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (propsRef.current.mode === "edit") {
         hasReceivedPostCommitSync = false;
       }
+      if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
       landBaseline(md);
       hasUserDocChange = holdsCommands;
       committing = true;
-      if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
       setCommitError(null);
       if (closeAfter) {
         dismissed = true;
@@ -1679,6 +1704,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             // exact mounted editor with 0 DOM unmounts, 0 EditorView recreations,
             // and 0 IME interruptions.
             boundBlockId = committedId;
+            syncLandedDraft();
             if (!view.isDestroyed) {
               view.dom.setAttribute("data-live-block-editor", "edit");
               view.dom.setAttribute("data-live-block-id", committedId);
@@ -1690,11 +1716,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             }
           } else if (resolvedAction === "dismiss") {
             queuedCommit = null;
+            queuedShortcutBody = null;
             dismissAndClose();
           } else if (propsRef.current.mode === "insert" && !hasBlockId && !closeAfter) {
             // A non-closing insert commit that did not bind a block must not lock
             // out later shortcut/Enter commits via stale `committedOnce`.
             committedOnce = false;
+            syncLandedDraft();
           }
         })
         .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
@@ -2124,6 +2152,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
       );
       if (!holds) return false;
+      // If an earlier Enter already queued a shortcut landing for this exact body
+      // while a prior HTTP commit was in flight, let the next Enter split the line
+      // instead of swallowing keystrokes until the network finishes.
+      if (committing && queuedShortcutBody !== null && queuedShortcutBody === text.trim()) {
+        return false;
+      }
       const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
         && propsRef.current.onEditBoundBlock === undefined;
       if (commitIfDirty("shortcut", sendsMessage)) {
@@ -2851,6 +2885,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (propsRef.current.completion?.enabled) {
           completionRef.current.syncCursor(fieldAdapter);
         }
+      },
+      focusEndWithoutCompletion() {
+        if (view.isDestroyed) return;
+        const end = Selection.atEnd(view.state.doc);
+        if (!view.state.selection.eq(end)) {
+          const tr = view.state.tr.setSelection(end).setMeta("liveBlockSync", true);
+          view.dispatch(tr);
+        }
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissCompletion();
+          completionRef.current.setCursor(-1);
+        }
+        setMentionQuery(null);
+        view.dom.focus();
+        if (!view.hasFocus()) view.focus();
       },
       focus(options?: FocusOptions) {
         if (view.isDestroyed) return;
