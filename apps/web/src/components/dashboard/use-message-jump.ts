@@ -9,6 +9,7 @@ import { findBlockElement, findCursorElement } from "./use-working-cursor";
 import { timelineRowMemberKeys, type TimelineRowIdentityLike } from "./timeline-view-model";
 import {
   resolveTimelineAnchor,
+  scrollElementIntoContainerCenter,
   scrollElementIntoContainerTop,
   timelineElementIsAtTop,
   timelineRowIsInFullView,
@@ -186,6 +187,61 @@ export function resolveTimelineJumpTarget(
     }
   }
   return { rowEl, focusEl: rowEl, hasCursorEl: false, hasHeadingEl: false };
+}
+
+/** Stable cache key distinguishing two jumps to the same message with different targets. */
+export function timelineJumpKey(
+  requestId: number | undefined,
+  messageId: string,
+  target: TimelineJumpTarget,
+): string {
+  const targetPart =
+    target.kind === "heading"
+      ? `heading:${target.headingIndexInMessage}`
+      : target.kind === "cursor"
+        ? `cursor:${target.actorKey}`
+        : "message";
+  return `${requestId ?? 0}:${messageId}:${targetPart}`;
+}
+
+/** Scrolls the timeline (Virtuoso or raw container) to place `target` in its required alignment. */
+export function scrollTimelineJumpTarget(params: {
+  readonly list: { scrollToIndex: (location: { index: number; align: "start" | "center" }) => void } | null;
+  readonly index: number;
+  readonly container: HTMLElement | null;
+  readonly target: TimelineJumpTarget;
+  readonly current: ResolvedTimelineJumpTarget;
+  readonly resolveTarget: () => ResolvedTimelineJumpTarget;
+}): void {
+  const { list, index, container, target, current, resolveTarget } = params;
+  if (!list) {
+    if (!current.focusEl || !container) return;
+    if (target.kind === "heading") {
+      scrollElementIntoContainerTop(current.focusEl, container);
+    } else {
+      scrollElementIntoContainerCenter(current.focusEl, container);
+    }
+    return;
+  }
+  if (target.kind === "heading") {
+    if (current.focusEl && container) {
+      scrollElementIntoContainerTop(current.focusEl, container);
+      return;
+    }
+    list.scrollToIndex({ index, align: "start" });
+    const mounted = resolveTarget();
+    if (mounted.focusEl && container) scrollElementIntoContainerTop(mounted.focusEl, container);
+    return;
+  }
+  if (current.hasCursorEl && current.focusEl && container) {
+    scrollElementIntoContainerCenter(current.focusEl, container);
+    return;
+  }
+  list.scrollToIndex({ index, align: "center" });
+  const mounted = resolveTarget();
+  if (mounted.hasCursorEl && mounted.focusEl && container) {
+    scrollElementIntoContainerCenter(mounted.focusEl, container);
+  }
 }
 
 /** True when a jump target (exact heading/cursor when mounted, else its host row) is visibly settled. */

@@ -224,6 +224,8 @@ import {
   findTimelineJumpRowIndex,
   isTimelineJumpTargetLanded,
   resolveTimelineJumpTarget,
+  scrollTimelineJumpTarget,
+  timelineJumpKey,
   type TimelineJumpTarget,
 } from "./use-message-jump";
 import { useSmoothStreamState } from "./smooth-stream-text";
@@ -362,8 +364,6 @@ import {
   presentationAttachmentKind,
   productMessageAttachmentMediaClient,
   relayV2AttachmentMediaIdentity,
-  scrollElementIntoContainerCenter,
-  scrollElementIntoContainerTop,
   scrollTimelineToBottom,
   timelineRowIsInFullView,
   useStableCallback,
@@ -1411,13 +1411,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (index < 0) return "unavailable";
     const matchedRow = rows[index]!;
     const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target);
-    const targetKey =
-      target.kind === "heading"
-        ? `heading:${target.headingIndexInMessage}`
-        : target.kind === "cursor"
-          ? `cursor:${target.actorKey}`
-          : "message";
-    const jumpKey = `${options?.requestId ?? 0}:${messageId}:${targetKey}`;
+    const jumpKey = timelineJumpKey(options?.requestId, messageId, target);
     if (jumpStartRef.current?.key !== jumpKey) {
       jumpScrollTargetRef.current = null;
       const initial = resolveTarget();
@@ -1449,46 +1443,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
     const list = timelineVirtuosoRef.current;
     const current = resolveTarget();
-    if (!list) {
-      if (!current.focusEl || !container) return "unavailable";
-      if (isHeadingJump) {
-        scrollElementIntoContainerTop(current.focusEl, container);
-      } else {
-        scrollElementIntoContainerCenter(current.focusEl, container);
-      }
-      if (isTimelineJumpTargetLanded(current, container, target)) {
-        holdLanded(current.rowEl);
-        return "landed";
-      }
-      return "settling";
-    }
-    if (jumpScrollTargetRef.current === jumpKey
+    if (!list && (!current.focusEl || !container)) return "unavailable";
+    if (list && (jumpScrollTargetRef.current === jumpKey
       ? isTimelineJumpTargetLanded(current, container, target)
-      : !isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
+      : !isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container))) {
       holdLanded(current.rowEl);
       return "landed";
     }
-    if (isHeadingJump) {
-      if (current.focusEl && container) {
-        scrollElementIntoContainerTop(current.focusEl, container);
-      } else {
-        list.scrollToIndex({ index, align: "start" });
-        const mounted = resolveTarget();
-        if (mounted.focusEl && container) {
-          scrollElementIntoContainerTop(mounted.focusEl, container);
-        }
-      }
-    } else if (current.hasCursorEl && current.focusEl && container) {
-      scrollElementIntoContainerCenter(current.focusEl, container);
-    } else {
-      list.scrollToIndex({ index, align: "center" });
-      const mounted = resolveTarget();
-      if (mounted.hasCursorEl && mounted.focusEl && container) {
-        scrollElementIntoContainerCenter(mounted.focusEl, container);
-      }
-    }
-    jumpScrollTargetRef.current = jumpKey;
-    const placed = resolveTarget();
+    scrollTimelineJumpTarget({ list, index, container, target, current, resolveTarget });
+    if (list) jumpScrollTargetRef.current = jumpKey;
+    const placed = list ? resolveTarget() : current;
     if (isTimelineJumpTargetLanded(placed, container, target)) {
       holdLanded(placed.rowEl);
       return "landed";
