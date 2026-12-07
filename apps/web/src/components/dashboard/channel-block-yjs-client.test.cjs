@@ -363,20 +363,20 @@ test("createChannelBlockLocalUndoManager reverts ONLY local collaborator A's edi
   seed.destroy();
 });
 
-test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends one merged update on settle", async () => {
+async function openSyncedBlockSession(blockId, initialBody) {
   const serverDoc = new Y.Doc();
   const serverFrag = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  prosemirrorToYXmlFragment(markdownToPageDoc("不是命令"), serverFrag);
+  prosemirrorToYXmlFragment(markdownToPageDoc(initialBody), serverFrag);
 
   const socket = createFakeSocket();
   const session = new ChannelBlockYjsSession({
     channelId: "ch-1",
-    blockId: "blk-ime",
+    blockId,
     token: "tok",
     user: { id: "u1", name: "Daniel", color: "#2563eb" },
     requestTicket: async () => ({
-      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-ime`,
-      socketPath: "/ws/channels/ch-1/blocks/blk-ime/yjs",
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-${blockId}`,
+      socketPath: `/ws/channels/ch-1/blocks/${blockId}/yjs`,
       canEdit: true,
       entityVersion: 1,
       fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
@@ -387,21 +387,29 @@ test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends on
 
   const applyClientSyncToServer = (frame) => {
     const dec = decoding.createDecoder(frame);
-    assert.equal(decoding.readVarUint(dec), CHANNEL_BLOCK_YJS_MSG_SYNC);
+    if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) return null;
     const reply = encoding.createEncoder();
     encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
     syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
     return encoding.length(reply) > 1 ? encoding.toUint8Array(reply) : null;
   };
 
+  session.start();
+  await flushMicrotasks();
+  socket.open();
+  const step2 = applyClientSyncToServer(socket.sent[0]);
+  assert.ok(step2);
+  socket.receiveBinary(step2);
+  assert.equal(session.synced, true);
+  return { serverDoc, serverFrag, socket, session, applyClientSyncToServer };
+}
+
+test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends one merged update on settle", async () => {
+  const { serverDoc, serverFrag, socket, session, applyClientSyncToServer } = await openSyncedBlockSession(
+    "blk-ime",
+    "不是命令",
+  );
   try {
-    session.start();
-    await flushMicrotasks();
-    socket.open();
-    const step2 = applyClientSyncToServer(socket.sent[0]);
-    assert.ok(step2);
-    socket.receiveBinary(step2);
-    assert.equal(session.synced, true);
     assert.equal(fragmentToMarkdown(session.fragment), "不是命令");
 
     // 1) Fast path: pre-edit pinyin ("s" -> "shi") is buffered locally and collapsed on settle via Y.mergeUpdates.
@@ -555,5 +563,31 @@ test("ChannelBlockYjsSession refuses SyncStep1 on disjoint crdtEpoch reconnect t
     session.destroy();
     serverDoc1.destroy();
     serverDoc2.destroy();
+  }
+});
+
+test("ChannelBlockYjsSession flushes buffered IME updates before draining on destroy", async () => {
+  const { serverDoc, serverFrag, socket, session, applyClientSyncToServer } = await openSyncedBlockSession(
+    "blk-ime-destroy",
+    "前面几个字",
+  );
+  try {
+    const beforeIme = socket.sent.length;
+    session.setComposing(true);
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "后面打进去的完整内容");
+    }, ySyncPluginKey);
+    assert.equal(socket.sent.length, beforeIme);
+
+    session.destroy({ drainFlush: true });
+    assert.ok(socket.sent.length > beforeIme, "destroy(drainFlush) must transmit buffered IME updates");
+    for (let i = beforeIme; i < socket.sent.length; i += 1) {
+      applyClientSyncToServer(socket.sent[i]);
+    }
+    assert.equal(fragmentToMarkdown(serverFrag), "前面几个字后面打进去的完整内容");
+  } finally {
+    session.destroy();
+    serverDoc.destroy();
   }
 });

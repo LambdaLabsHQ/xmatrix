@@ -226,3 +226,119 @@ pub fn live_insert_scope_edit_action(
     2
   }
 }
+
+///|
+/// Decides the authoritative follow-up immediately after an async HTTP commit
+/// settles (`committing` transitions `true -> false`):
+///   0 = idle
+///   1 = drain_queued_commit    (explicit blur/shortcut/navigate queued mid-flight)
+///   2 = flush_unmount_snapshot (editor unmounted mid-flight with newer text and a
+///                               persisted/bound block target to PATCH)
+///   3 = schedule_auto_commit   (editor still open, doc or attachments diverged from
+///                               baseline during the in-flight commit — never strand
+///                               mid-commit typing with no follow-up timer)
+///
+/// Proved invariants (verified by Z3 via `moon prove`):
+///   - While mounted (`!dismissed`), any dirty divergence or unsent attachment
+///     ALWAYS transitions to `drain_queued_commit` (1) or `schedule_auto_commit` (3),
+///     NEVER `idle` (0).
+///   - After unmount (`dismissed`), any captured unmount snapshot targeting an
+///     existing/bound block ALWAYS transitions to `flush_unmount_snapshot` (2).
+///   - After unmount without a bound/edit target, never double-sends (`0`).
+#export_name("live_insert_post_commit_action")
+pub fn live_insert_post_commit_action(
+  dismissed : Bool,
+  has_queued_commit : Bool,
+  has_unmount_snapshot : Bool,
+  doc_diverged : Bool,
+  has_unsent_attachments : Bool,
+  has_bound_or_edit_target : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 3,
+  proof_ensure: res => if !dismissed && has_queued_commit { res == 1 } else { true },
+  proof_ensure: res => if !dismissed && !has_queued_commit && doc_diverged { res == 3 } else { true },
+  proof_ensure: res => if !dismissed && !has_queued_commit && has_unsent_attachments { res == 3 } else { true },
+  proof_ensure: res => if !dismissed && !has_queued_commit && !doc_diverged && !has_unsent_attachments { res == 0 } else { true },
+  proof_ensure: res => if dismissed && has_unmount_snapshot && has_bound_or_edit_target { res == 2 } else { true },
+  proof_ensure: res => if dismissed && !has_unmount_snapshot { res == 0 } else { true },
+  proof_ensure: res => if dismissed && !has_bound_or_edit_target { res == 0 } else { true },
+} {
+  if dismissed {
+    if !has_unmount_snapshot {
+      0
+    } else if has_bound_or_edit_target {
+      2
+    } else {
+      0
+    }
+  } else if has_queued_commit {
+    1
+  } else if doc_diverged {
+    3
+  } else if has_unsent_attachments {
+    3
+  } else {
+    0
+  }
+}
+
+///|
+/// Decides how `LiveBlockEditor` cleanup preserves uncommitted edits on unmount:
+///   0 = skip                 (already dismissed, uploading, actively mid-IME preedit,
+///                             or unbound draft preserved in draft store on channel switch)
+///   1 = commit_now           (no commit in flight: flush dirty edits now)
+///   2 = capture_for_inflight (commit currently in flight: snapshot current doc/attachments
+///                             before destroying the view so `.finally()` flushes them once
+///                             the in-flight POST/PATCH resolves)
+///
+/// Proved invariants (verified by Z3 via `moon prove`):
+///   - Already-persisted blocks (`is_bound_or_edit`, where draft storage was cleared
+///     and the server currently only holds earlier text) ALWAYS flush (`1` or `2`) on
+///     unmount regardless of `pending_blur_commit` or `should_commit_on_unmount`, whenever
+///     `!dismissed && !active_ime_composing && !uploading && has_dirty_content`.
+///   - An unbound insert whose first POST is already in flight (`committing`) ALWAYS
+///     captures (`2`) when dirty so text typed during the first POST is never abandoned.
+///   - Actively mid-IME composition (`active_ime_composing`) or active upload NEVER flushes
+///     intermediate preedit (`0`).
+#export_name("live_insert_unmount_flush_action")
+pub fn live_insert_unmount_flush_action(
+  dismissed : Bool,
+  active_ime_composing : Bool,
+  uploading : Bool,
+  has_dirty_content : Bool,
+  is_bound_or_edit : Bool,
+  committing : Bool,
+  pending_blur_commit : Bool,
+  should_commit_on_unmount : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => if dismissed { res == 0 } else { true },
+  proof_ensure: res => if active_ime_composing { res == 0 } else { true },
+  proof_ensure: res => if uploading { res == 0 } else { true },
+  proof_ensure: res => if !has_dirty_content { res == 0 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && committing { res == 2 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && is_bound_or_edit { res == 1 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && pending_blur_commit && should_commit_on_unmount { res == 1 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !pending_blur_commit { res == 0 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !should_commit_on_unmount { res == 0 } else { true },
+} {
+  if dismissed {
+    0
+  } else if active_ime_composing {
+    0
+  } else if uploading {
+    0
+  } else if !has_dirty_content {
+    0
+  } else if committing {
+    2
+  } else if is_bound_or_edit {
+    1
+  } else if !pending_blur_commit {
+    0
+  } else if should_commit_on_unmount {
+    1
+  } else {
+    0
+  }
+}
