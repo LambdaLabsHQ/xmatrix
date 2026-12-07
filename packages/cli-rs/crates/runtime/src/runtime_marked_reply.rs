@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    EditMessageOptions, MarkedControl, MarkedReply, MoveTarget, ReplyAuthor, edit_marked_reply,
+    EditMessageOptions, MarkedControl, MarkedReply, MoveTarget, ReplyAuthor,
     edit_marked_reply_with_options, execute_marked_control, fetch_recent_channel_messages,
     send_marked_question, send_marked_reply,
 };
@@ -1025,8 +1025,22 @@ async fn deliver(send: Outgoing) {
                         let channel_id = &channel_id;
                         let prev_id = &prev.message_id;
                         let combined = &combined;
+                        let segment_id = reply.reply.segment_id.as_str();
                         async move {
-                            edit_marked_reply(&hub_url, &token, channel_id, prev_id, combined).await
+                            edit_marked_reply_with_options(
+                                &hub_url,
+                                &token,
+                                channel_id,
+                                prev_id,
+                                combined,
+                                EditMessageOptions {
+                                    base_body: None,
+                                    notify_agents: false,
+                                    stream_segment_id: Some(segment_id),
+                                },
+                            )
+                            .await
+                            .map(|_| ())
                         }
                     })
                     .await;
@@ -1174,6 +1188,7 @@ async fn deliver(send: Outgoing) {
                             reply.final_reply,
                             effective_body,
                         ),
+                        stream_segment_id: Some(reply.reply.segment_id.as_str()),
                     },
                 )
                 .await
@@ -1190,6 +1205,7 @@ async fn deliver(send: Outgoing) {
                     },
                     MarkedReply {
                         message_id: &reply.reply.message_id,
+                        stream_segment_id: Some(reply.reply.segment_id.as_str()),
                         body: effective_body,
                         reply_to: resolved_reply_to,
                         after: resolved_after,
