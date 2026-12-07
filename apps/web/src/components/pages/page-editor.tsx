@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   selectionBarVerticalPlacement,
@@ -20,7 +20,7 @@ import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  staticFace, type AgentInvocationSelection, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
+  staticFace, type AgentInvocationSelection, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
 import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "@/components/dashboard/composer-completion";
@@ -54,7 +54,6 @@ import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { programsKey, type AnswerPageProgramCard } from "./page-program-chips";
-import { PageFactsStrip } from "./page-facts-strip";
 import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
@@ -62,20 +61,25 @@ import {
   insertPageMediaFiles, PAGE_MEDIA_ACCEPT, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
 } from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
-import { PageCommentBox, type PageCommentComposerContext, type PageCommentText } from "./page-comment-box";
-import type { MarginAgent } from "./page-margin-model";
-import { PageAuthorGutterLayer, PageBlameLayer, PageByline, type PageBlameSource } from "./page-blame";
-import { SectionAgentsInPage } from "./page-section-agents";
+import type { PageCommentComposerContext, PageCommentText } from "./page-comment-box";
+import { PageAuthorGutterLayer, type PageBlameSource } from "./page-blame";
 import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-mention-summons";
 import type { PageSessionChanges } from "./page-session-changes";
 import {
   addColumnAfter, addRowAfter, anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, deleteColumn, deleteRow, deleteTable, discussionsKey,
   editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
-  sectionsKey, selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
-  type HeadingActions, type ReadCard, type SectionNote,
+  selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
+  type ReadCard,
 } from "./page-editor-setup";
+import {
+  pageInlineCommentsKey,
+  pageInlineCommentsPlugin,
+  usePageInlineComments,
+  type PageInlineCommentDraft,
+  type PageInlineCommentHandlers,
+} from "./page-inline-comments";
 import { insertReference, triggersKey, type PageTrigger } from "./page-triggers";
-import type { WriteAgent } from "./page-write-with";
+import type { WriteAgent } from "./page-writers";
 import { instanceMention, type PageInstance } from "./page-instances";
 import {
   currentSuggestionTop, leaveSuggestion, pageSuggestions, showSuggestions, stepSuggestion, suggestionsKey,
@@ -84,7 +88,7 @@ import {
 
 /** The page's own controls over the suggestions laid over it. */
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
-export type { CursorPresence, Discussion, HeadingActions, SectionNote };
+export type { CursorPresence, Discussion };
 
 /**
  * The page, edited as a document (docs/design/pages-live-document.md §4):
@@ -93,29 +97,16 @@ export type { CursorPresence, Discussion, HeadingActions, SectionNote };
  * markdown for Agents, revisions and git.
  */
 
-/**
- * What a selected passage offers; the page view owns the action. Only Discuss: what acts on the whole
- * section (copying its link, who changed it) is the heading's, and asking an Agent is mentioning it in
- * the discussion.
- */
 export interface PageSectionActions {
   /** A conversation about the section; from a selection, anchored to that text. */
   discuss?: (blockId: string, anchor?: PassageAnchor) => void;
-  /**
-   * A comment on a passage (§4.2): a discussion of the passage whose first message is the comment, which an
-   * Agent takes and answers there and in the page.
-   */
+  /** An in-place comment anchored directly on a Page passage. */
   comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void;
-  /** The Agent at work on the page that takes a comment on the block, shown under the box. */
-  commentTaker?: (blockId: string) => MarginAgent | undefined;
-  /** What the comment box completes from, as a conversation's composer does. */
+  /** What the inline `@` composer completes from. */
   commentComposer?: PageCommentComposerContext;
 }
 
 type PassageAnchor = { quote: string; from: unknown; to: unknown };
-
-/** A comment being written on a passage, in the box under it. */
-interface CommentDraft { blockId: string; anchor: PassageAnchor; left: number; top: number; text: string }
 
 interface Toolbar {
   kind: BlockKind;
@@ -396,17 +387,15 @@ function activeTextblockSnapshot(state: EditorState): {
   return { blockStart, text, start, end: start };
 }
 
-export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, sections, follow, writeOn,
-  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, headingActions, focusedConversationId = null, readCard = null,
-  onFocusConversation,
-  onAnchorOffsets, cursorPresence, cursorFace, onReady, commentInMargin = false, onCommentBox,
+export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, follow, writeOn,
+  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
+  onFocusConversation, inlineComments,
+  onAnchorOffsets, cursorPresence, cursorFace, onReady,
   suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, insertMediaRef, onChanges, blame, writing, summons }: {
+  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons }: {
   session: PageLiveSession;
-  /** Who wrote what, shown where the reader rests or selects and under the title; without it the page does not say. */
+  /** Who wrote what, revealed on hover in the left margin gutter. */
   blame?: PageBlameSource;
-  /** Whether one of the page's authors is changing it now. */
-  writing?: (author: PageAuthor) => boolean;
   /** What an empty page asks for instead of its title: someone co-writing it asks for its first line. */
   placeholder?: string;
   canEdit: boolean;
@@ -414,15 +403,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   /** The page's sections, whenever they change. */
   onBlocks?: (blocks: PageDocBlock[]) => void;
   actions?: PageSectionActions;
-  /** The page has a margin beside it: the comment box stands there, level with its passage, as a comment card does. */
-  commentInMargin?: boolean;
-  /**
-   * Where the comment box stands in the margin, from the top of the editor, and how tall it is; null when it is
-   * closed or under its passage. The margin makes room for it, so it never lies over a card or an open thread.
-   */
-  onCommentBox?: (box: { top: number; height: number } | null) => void;
-  /** Who is on each section and when it last changed, drawn beside it. */
-  sections?: Map<string, SectionNote>;
   /** A section to bring into view; a new `seq` follows again. */
   follow?: { blockId: string; seq: number; align?: "center" | "start" } | null;
   /** Each new value puts the writer's caret at the end of the text, to go on writing there. */
@@ -435,17 +415,14 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   onProgramsPresent?: (present: boolean) => void;
   /** Answers an open Norn request card rendered inline under a `norn run` block. */
   onAnswerOpenCard?: AnswerPageProgramCard;
-  /** What a heading offers: its conversations, and on a phone a menu to write it with an Agent. */
-  headingActions?: HeadingActions;
-  /** The conversation whose passage is marked, because its card is being read. */
+  /** The conversation or comment whose passage is highlighted as focused. */
   focusedConversationId?: string | null;
-  /** The card being read in the margin: the section it is about is marked when it has no passage to mark. */
+  /** The conversation whose section is marked when its passage is gone. */
   readCard?: ReadCard | null;
-  onFocusConversation?: (conversationId: string) => void;
-  /**
-   * Where the margin's anchors are, from the top of the editor, whenever the
-   * document or its layout moves them (pages-live-document.md §4.4).
-   */
+  onFocusConversation?: (conversationId: string | null) => void;
+  /** Inline persisted Page comments rendered directly below their anchored visual line. */
+  inlineComments?: PageInlineCommentHandlers;
+  /** Where anchors are from the top of the editor (used for suggestions & collaborator jump). */
   onAnchorOffsets?: (offsets: Map<string, number>) => void;
   /** Which others' carets show, and which of them are idle; carets are drawn again when it changes. */
   cursorPresence?: CursorPresence;
@@ -475,6 +452,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   uploadMedia?: UploadPageMedia;
   /** Imperative handle for toolbar buttons to open the inline photo/video picker at the caret or trailing paragraph. */
   insertMediaRef?: MutableRefObject<(() => void) | null>;
+  /** Imperative handle for the sticky PageHeader to rename the document's leading `# H1` in Yjs. */
+  renameTitleRef?: MutableRefObject<((title: string) => void) | null>;
 }) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
@@ -547,8 +526,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   answerOpenCard.current = onAnswerOpenCard;
   const focusConversation = useRef(onFocusConversation);
   focusConversation.current = onFocusConversation;
-  const heading = useRef<HeadingActions>(headingActions ?? { canEdit });
-  heading.current = headingActions ?? { canEdit };
   const ready = useRef(onReady);
   ready.current = onReady;
   const readFile = useRef(readGitHubFile);
@@ -566,6 +543,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         const element = document.createElement("span");
         element.className = "page-mention-summon";
         element.contentEditable = "false";
+        // Opening the summon popover leaves the editor's selection outside the `@mention`,
+        // otherwise ProseMirror's mousedown moves the caret into the raw mention and unmounts the chip.
+        element.addEventListener("mousedown", (event) => event.preventDefault());
         summonChips.set(element, mountSummonChip(element, summon.id));
         return element;
       } } : null;
@@ -619,33 +599,11 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [deliverPickedMedia, mediaPickerOwnerId, session.doc.guid]);
   const passageActions = useRef(actions);
   passageActions.current = actions;
-  const inMargin = useRef(commentInMargin);
-  inMargin.current = commentInMargin;
-  const [commentDraft, setCommentDraftState] = useState<CommentDraft | null>(null);
-  const draftRef = useRef<CommentDraft | null>(null);
-  const commentBox = useRef<HTMLDivElement | null>(null);
-  const commentBoxChange = useRef(onCommentBox);
-  commentBoxChange.current = onCommentBox;
-  const commentTop = commentDraft && commentInMargin ? commentDraft.top : null;
-  // The box grows as it is typed in; each height it takes is the room the margin keeps for it.
-  useLayoutEffect(() => {
-    const node = commentBox.current;
-    if (commentTop === null || !node) {
-      commentBoxChange.current?.(null);
-      return;
-    }
-    const report = () => commentBoxChange.current?.({ top: commentTop, height: node.offsetHeight });
-    report();
-    const observer = new ResizeObserver(report);
-    observer.observe(node);
-    return () => {
-      observer.disconnect();
-      commentBoxChange.current?.(null);
-    };
-  }, [commentTop]);
+  const [commentDraft, setCommentDraftState] = useState<PageInlineCommentDraft | null>(null);
+  const draftRef = useRef<PageInlineCommentDraft | null>(null);
   /** A comment closed before it was sent, by its passage's text. */
   const unsent = useRef<{ quote: string; text: string } | null>(null);
-  const setCommentDraft = useCallback((next: CommentDraft | null) => {
+  const setCommentDraft = useCallback((next: PageInlineCommentDraft | null) => {
     draftRef.current = next;
     setCommentDraftState(next);
   }, []);
@@ -769,32 +727,22 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     current.focus();
   }, []);
 
-  /** Opens the comment box under the selection, or, with `caretBlock`, under the caret's paragraph. */
+  /** Opens the inline comment box directly below the selection (or caret's paragraph). */
   const openComment = useCallback((current: EditorView, caretBlock: boolean) => {
-    if (!passageActions.current?.comment || !frame.current) return false;
+    if (!passageActions.current?.comment) return false;
     const { selection } = current.state;
     const anchor = selectionAnchor(current.state, session.fragment)
       ?? (caretBlock ? caretBlockAnchor(current.state, session.fragment) : null);
     if (!anchor) return false;
-    const [from, to] = selection.empty ? [selection.$from.start(), selection.$from.end()] : [selection.from, selection.to];
-    const box = frame.current.getBoundingClientRect();
-    const start = current.coordsAtPos(from, 1);
-    const end = current.coordsAtPos(to, -1);
-    // In the margin, level with the passage's first line; else under its last line, from where it starts when it
-    // is one line, else from the text's edge.
-    const oneLine = Math.abs(start.top - end.top) < 4;
-    const left = Math.max(0, Math.min(oneLine ? start.left - box.left - 10 : 0, box.width - 448));
-    const top = inMargin.current ? start.top - box.top - 8 : end.bottom - box.top + 6;
+    const from = selection.empty ? selection.$from.start() : selection.from;
     const text = unsent.current?.quote === anchor.quote ? unsent.current.text : "";
-    setCommentDraft({ blockId: pageDocBlockAt(current.state.doc, from), anchor, left, top, text });
-    current.dispatch(current.state.tr.setMeta(discussionsKey, { draft: { from: anchor.from, to: anchor.to } }));
+    setCommentDraft({ blockId: pageDocBlockAt(current.state.doc, from), anchor, text });
     return true;
   }, [session, setCommentDraft]);
 
   /**
-   * Closes the box. Sent (`collapse`) or left for somewhere else (`away`), the passage is no longer selected, so
-   * what is typed next does not replace it; left, the focus stays where the reader went. A comment closed unsent
-   * is kept for the passage.
+   * Closes the inline comment box. Sent (`collapse`) or left for somewhere else (`away`),
+   * the passage is no longer selected so typing next does not replace it.
    */
   const closeComment = useCallback(({ collapse = false, away = false } = {}) => {
     const draft = draftRef.current;
@@ -802,12 +750,41 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     unsent.current = !collapse && draft.text.trim() ? { quote: draft.anchor.quote, text: draft.text } : null;
     setCommentDraft(null);
     const current = view.current;
-    if (!current) return;
-    const tr = current.state.tr.setMeta(discussionsKey, { draft: null });
-    if (collapse || away) tr.setSelection(TextSelection.create(tr.doc, current.state.selection.to));
-    current.dispatch(tr);
+    if (!current || current.isDestroyed) return;
+    if (collapse || away) {
+      current.dispatch(current.state.tr.setSelection(TextSelection.create(current.state.doc, current.state.selection.to)));
+    }
     if (!away) current.focus();
   }, [setCommentDraft]);
+
+  const handleDraftText = useCallback((text: string) => {
+    const draft = draftRef.current;
+    if (draft) setCommentDraft({ ...draft, text });
+  }, [setCommentDraft]);
+  const handleDraftSend = useCallback((comment: PageCommentText) => {
+    const draft = draftRef.current;
+    if (!draft) return;
+    passageActions.current?.comment?.(draft.blockId, draft.anchor, comment);
+    closeComment({ collapse: true });
+  }, [closeComment]);
+  const handleDraftClose = useCallback((away?: boolean) => {
+    closeComment({ away });
+  }, [closeComment]);
+
+  const inlineCommentState = usePageInlineComments({
+    view: drawn?.view ?? null,
+    doc: drawn?.doc ?? null,
+    fragment: session.fragment,
+    handlers: inlineComments,
+    draft: commentDraft,
+    focusedConversationId,
+    onFocusConversation,
+    onDraftText: handleDraftText,
+    onDraftSend: handleDraftSend,
+    onDraftClose: handleDraftClose,
+  });
+  const inlineCommentDecorationsRef = useRef(inlineCommentState.getDecorations);
+  inlineCommentDecorationsRef.current = inlineCommentState.getDecorations;
 
   const sessionChanges = useRef(onChanges);
   sessionChanges.current = onChanges;
@@ -921,7 +898,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         onProgramsPresent: (present) => programsPresent.current?.(present),
         onAnswerOpenCard: (input) => answerOpenCard.current?.(input) ?? Promise.resolve(undefined),
         focusConversation: (conversationId) => focusConversation.current?.(conversationId),
-        headingActions: () => heading.current,
         cursorPresence: () => presenceOf.current,
         cursorAppearance: () => cursorAppearanceRef.current,
         readGitHubFile: () => readFile.current,
@@ -929,6 +905,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         uploadMedia: () => media.current.upload,
         localMedia,
         onMediaFailure: setMediaFailure,
+        extraPlugins: [pageInlineCommentsPlugin(() => inlineCommentDecorationsRef.current)],
       }), pageSuggestions(() => suggestionReport.current)] }),
       nodeViews: nodeViews(() => media.current.url
         ? { url: media.current.url, local: (file) => localMedia.get(file) } : undefined),
@@ -942,7 +919,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         // contenteditable and abort active CJK IME composition; defer until compositionend.
         if (isDeferrableImeDecorationTransaction(tr, isPageImeBusy(this))) {
           const deferrableKeys: readonly unknown[] = [
-            yCursorPluginKey, discussionsKey, programsKey, referencesKey, sectionsKey, suggestionsKey, "placeholder",
+            yCursorPluginKey, discussionsKey, pageInlineCommentsKey, programsKey, referencesKey, suggestionsKey, "placeholder",
           ];
           let captured = false;
           for (const key of deferrableKeys) {
@@ -960,7 +937,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         }
         if (tr.docChanged) {
           readBlocks(this);
-          setDrawn({ view: this, doc: this.state.doc });
+          const nextDoc = this.state.doc;
+          startTransition(() => setDrawn({ view: this, doc: nextDoc }));
         }
         const next = readToolbar(this);
         if (triggerKey(next.trigger) !== triggerKey(menu.current.trigger)) {
@@ -971,14 +949,24 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         const blockSnap = activeTextblockSnapshot(this.state);
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
-        setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-        if (!isPageImeBusy(this) && pageFieldRef.current) {
-          if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
-          else pageComposerCompletionRef.current.setCursor(-1);
+        const syncComposer = () => {
+          setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
+          if (!isPageImeBusy(this) && pageFieldRef.current) {
+            if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+            else pageComposerCompletionRef.current.setCursor(-1);
+          }
+        };
+        if (nextBlockText.includes("@") || pageComposerCompletionRef.current.isCompletionOpen) {
+          syncComposer();
+        } else {
+          startTransition(syncComposer);
         }
-        // Metadata-only transactions do not move the selection menu. Document and selection changes
-        // still render it, even when its controls match, to update its position.
-        if (tr.docChanged || tr.selectionSet || tr.storedMarksSet || !sameValue(shownToolbar.current, next)) showToolbar(next);
+        // Metadata-only transactions do not move the selection menu. Reposition on document/selection
+        // changes only when an inline surface (selection bar, table tools, or trigger menu) is active.
+        const needsReposition = !next.empty || next.inTable || Boolean(next.trigger);
+        if ((needsReposition && (tr.docChanged || tr.selectionSet || tr.storedMarksSet)) || !sameValue(shownToolbar.current, next)) {
+          showToolbar(next);
+        }
         measure();
       },
       handleDOMEvents: {
@@ -1122,18 +1110,23 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
-  const prevSectionsEmptyRef = useRef(true);
-  const prevSectionsCanEditRef = useRef(canEdit);
   useEffect(() => {
-    const current = view.current;
-    // What a heading offers depends on whether this person can edit; skip empty-to-empty churn.
-    const isEmpty = !sections || sections.size === 0;
-    const canEditChanged = prevSectionsCanEditRef.current !== canEdit;
-    prevSectionsCanEditRef.current = canEdit;
-    if (isEmpty && prevSectionsEmptyRef.current && !canEditChanged) return;
-    prevSectionsEmptyRef.current = isEmpty;
-    if (current && sections) current.dispatch(current.state.tr.setMeta(sectionsKey, new Map(sections)));
-  }, [sections, canEdit]);
+    if (!renameTitleRef) return;
+    renameTitleRef.current = canEdit
+      ? (nextTitle: string) => {
+          const current = view.current;
+          const trimmed = nextTitle.trim();
+          if (!current || current.isDestroyed || !trimmed) return;
+          const first = current.state.doc.firstChild;
+          const titleNode = pageSchema.text(trimmed);
+          const tr = first && first.type === pageSchema.nodes.heading && first.attrs.level === 1
+            ? current.state.tr.replaceWith(1, 1 + first.content.size, titleNode)
+            : current.state.tr.insert(0, pageSchema.nodes.heading.create({ level: 1 }, titleNode));
+          current.dispatch(tr);
+        }
+      : null;
+    return () => { renameTitleRef.current = null; };
+  }, [canEdit, renameTitleRef]);
 
   useEffect(() => {
     if (view.current && follow) scrollToSection(view.current, follow.blockId, follow.align);
@@ -1343,8 +1336,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
           }}
         />
       )}
-      <SectionAgentsInPage />
       {summons && <PageMentionSummons summons={summons} />}
+      {inlineCommentState.portals}
       {/* Surfaces are slips of the page's paper (PaperPopover); the wrappers place them. */}
       {/* Over the page, above the table: taking room in the page would move the text under the pointer. */}
       {canEdit && toolbar?.inTable && tableAt && (
@@ -1410,22 +1403,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
             onClick={() => setMediaFailure(null)}>Dismiss</button>
         </div>
       )}
-      <PageFactsStrip
-        doc={drawn?.doc ?? null}
-        canEdit={canEdit}
-        onFocusFact={(pos, editable) => {
-          const editor = view.current;
-          if (!editor) return;
-          const target = Math.min(pos + 1, editor.state.doc.content.size);
-          if (editable) {
-            editor.dispatch(editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(target))).scrollIntoView());
-            editor.focus();
-          } else {
-            const dom = editor.nodeDOM(pos);
-            if (dom instanceof HTMLElement) dom.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        }}
-      />
       <div ref={host} className="min-h-[50vh]" />
       <LocalHumanEditorCursor
         view={drawn?.view ?? null}
@@ -1505,22 +1482,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
           </div>
         );
       })()}
-      {commentDraft && (
-        <div ref={commentBox} className={commentInMargin ? "absolute z-30 w-80" : "absolute z-30 w-[28rem] max-w-full"}
-          style={{ left: commentInMargin ? "calc(100% + 1.5rem)" : commentDraft.left, top: commentDraft.top }}>
-          <PageCommentBox text={commentDraft.text}
-            onText={(text) => setCommentDraft({ ...commentDraft, text })}
-            onClose={(away) => closeComment({ away })}
-            onSend={(comment) => {
-              actions?.comment?.(commentDraft.blockId, commentDraft.anchor, comment);
-              closeComment({ collapse: true });
-            }} />
-        </div>
-      )}
-      {blame && <PageBlameLayer view={view} frame={frame} source={blame} inMargin={commentInMargin} />}
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
-      {blame && drawn && <PageByline view={drawn.view} doc={drawn.doc} frame={frame} source={blame}
-        writing={writing ?? (() => false)} />}
       {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (() => {
         const popover = (
           <div

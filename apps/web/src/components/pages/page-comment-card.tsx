@@ -5,6 +5,9 @@ import { Check, Loader2, Reply, Send } from "lucide-react";
 import type { PageComment } from "@/lib/pages/page-client";
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
+import { PaperPopover } from "@/components/ui/material-surfaces";
+import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
+import { inlineCommentCardChrome } from "@/components/dashboard/reduction-request-card";
 import {
   CommentAuthorMeta,
   CommentBubbleIcon,
@@ -54,6 +57,7 @@ export function PageCommentCard({
   resolving: resolvingPending = false,
   promoting = false,
   hasAiResolver = false,
+  alignment,
   onFocus,
   onReply,
   onResolve,
@@ -67,6 +71,7 @@ export function PageCommentCard({
   resolving?: boolean;
   promoting?: boolean;
   hasAiResolver?: boolean;
+  alignment?: InlineCommentAnchorAlignment;
   onFocus: (focused: boolean) => void;
   onReply: (commentId: string, body: string) => Promise<void> | void;
   onResolve: (comment: PageComment) => Promise<void> | void;
@@ -78,6 +83,7 @@ export function PageCommentCard({
   const [replyDraft, setReplyDraft] = useState("");
   const [submittingReply, setSubmittingReply] = useState(false);
   const resolving = comment.status === "resolving";
+  const chrome = inlineCommentCardChrome(alignment);
 
   const submitReply = async () => {
     const trimmed = replyDraft.trim();
@@ -93,19 +99,22 @@ export function PageCommentCard({
   };
 
   return (
-    <div
+    <PaperPopover
       data-testid="page-comment-card"
       data-comment-id={comment.commentId}
       data-comment-status={comment.status}
+      {...chrome.dataAttrs}
+      style={chrome.style}
+      onMouseDown={(event) => event.stopPropagation()}
       onMouseEnter={() => onFocus(true)}
       onMouseLeave={() => onFocus(false)}
       className={cn(
-        "page-comment-card group relative rounded-xl px-3 py-2.5 text-left transition-[background-color,box-shadow]",
-        focused
-          ? "bg-card shadow-[0_1px_2px_oklch(0.3_0.02_60/0.18),0_1px_3px_1px_oklch(0.3_0.02_60/0.1)]"
-          : "bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] hover:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]",
+        "page-comment-card group text-left transition-[box-shadow,ring-color]",
+        chrome.className,
+        focused && "ring-1 ring-[#f2b632]/70",
       )}
     >
+      {chrome.pointerNode}
       <div className="flex items-start gap-2 pr-7">
         <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center text-[#f2b632]">
           <CommentBubbleIcon className="page-comment-icon h-[13px] w-[15px]" />
@@ -224,6 +233,6 @@ export function PageCommentCard({
           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground disabled:opacity-50"
         />
       </div>
-    </div>
+    </PaperPopover>
   );
 }

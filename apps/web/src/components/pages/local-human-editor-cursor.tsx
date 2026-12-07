@@ -164,6 +164,31 @@ export function LocalHumanEditorCursor({
     let hasPaintedOnce = false;
     let lastCaretKey = "";
     let instantNextFrame = true;
+    let isTyping = false;
+    let isVisible = false;
+    let isBarShown = false;
+    let currentPlacement: LocalHumanCursorPillPlacement = "inline";
+
+    const commitTyping = (next: boolean) => {
+      if (isTyping === next) return;
+      isTyping = next;
+      setTyping(next);
+    };
+    const commitVisible = (next: boolean) => {
+      if (isVisible === next) return;
+      isVisible = next;
+      setVisible(next);
+    };
+    const commitShowBar = (next: boolean) => {
+      if (isBarShown === next) return;
+      isBarShown = next;
+      setShowBar(next);
+    };
+    const commitPlacement = (next: LocalHumanCursorPillPlacement) => {
+      if (currentPlacement === next) return;
+      currentPlacement = next;
+      setPlacement(next);
+    };
 
     const clearTypingTimer = () => {
       if (typingTimer !== null) {
@@ -173,11 +198,11 @@ export function LocalHumanEditorCursor({
     };
 
     const markTypingActive = () => {
-      setTyping(true);
+      commitTyping(true);
       clearTypingTimer();
       typingTimer = window.setTimeout(() => {
         typingTimer = null;
-        setTyping(false);
+        commitTyping(false);
       }, TYPING_SETTLE_MS);
     };
 
@@ -215,9 +240,9 @@ export function LocalHumanEditorCursor({
         instantNextFrame = true;
         lastCaretKey = "";
         clearTypingTimer();
-        setTyping(false);
-        setShowBar(false);
-        setVisible(false);
+        commitTyping(false);
+        commitShowBar(false);
+        commitVisible(false);
         return;
       }
 
@@ -228,7 +253,7 @@ export function LocalHumanEditorCursor({
         caretBox = null;
       }
       if (!caretBox) {
-        setVisible(false);
+        commitVisible(false);
         return;
       }
 
@@ -269,8 +294,8 @@ export function LocalHumanEditorCursor({
 
       if (!layout.visible) {
         instantNextFrame = true;
-        setShowBar(false);
-        setVisible(false);
+        commitShowBar(false);
+        commitVisible(false);
         return;
       }
 
@@ -299,9 +324,9 @@ export function LocalHumanEditorCursor({
 
       hasPaintedOnce = true;
       instantNextFrame = false;
-      setPlacement((prev) => (prev === layout.placement ? prev : layout.placement));
-      setShowBar((prev) => (prev === useCustomBar ? prev : useCustomBar));
-      setVisible((prev) => (prev ? prev : true));
+      commitPlacement(layout.placement);
+      commitShowBar(useCustomBar);
+      commitVisible(true);
     };
 
     const schedule = (instant = false) => {

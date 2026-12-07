@@ -13,9 +13,6 @@ export const DOCUMENT_COLUMN_CLASS_NAME =
 /** Adaptive Page reading column shared by PagesView and StartupShell skeletons. */
 export const PAGE_COLUMN_CLASS_NAME =
   "mx-auto w-full max-w-[var(--app-page-column-max-width)]";
-/** Adaptive Page column when the right margin rail (`20rem` + `1.5rem` gap) is open. */
-export const PAGE_COLUMN_ROOMY_CLASS_NAME =
-  "mx-auto w-full max-w-[var(--app-page-column-roomy-max-width)]";
 /** Top breathing room above the first block of a Channel timeline (shared by header and short skeleton). */
 export const TIMELINE_TOP_PADDING_CLASS_NAME = "pt-6!";
 /** Quiet click-to-write tail clearance below the last desktop Channel block (shared by timeline, opening tail, and skeleton). */
