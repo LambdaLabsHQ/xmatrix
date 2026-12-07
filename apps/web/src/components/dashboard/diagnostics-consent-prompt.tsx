@@ -2,12 +2,11 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { HUB_ROUTES, WEB_PROXY_ROUTES, type DiagnosticsChoice } from "@xmatrix/protocol";
+import type { DiagnosticsChoice } from "@xmatrix/protocol";
 import { X } from "lucide-react";
 
 import {
   chooseDiagnostics,
-  configureDiagnosticsConsent,
   currentDiagnosticsDecision,
   diagnosticsPreferenceVersion,
   diagnosticsPromptDismissed,
@@ -17,8 +16,6 @@ import {
 } from "@/lib/diagnostics-preference";
 import { cn } from "@/lib/utils";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
-import { hubReadResponse } from "@/lib/query/hub-read";
 
 /**
  * Connects the diagnostics gate to this session's Hub, re-reads it whenever
@@ -44,22 +41,8 @@ export function DiagnosticsConsentPrompt({
 }) {
   useEffect(() => {
     if (!token) return;
-    configureDiagnosticsConsent({
-      async read(build, signal) {
-        const query = `?build=${build}`;
-        const response = await hubReadResponse({
-          hubPath: `${HUB_ROUTES.me_diagnostics}${query}`,
-          webUrl: `${WEB_PROXY_ROUTES.me_diagnostics}${query}`,
-          token,
-          signal,
-        });
-        if (!response.ok) throw new Error(`Diagnostics consent read failed (${response.status})`);
-        return response.json();
-      },
-      async write(choice) {
-        await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.me_diagnostics, token, method: "PUT", body: { choice } });
-      },
-    });
+    // Transport is owned by AuthProvider above route error boundaries so a screen crash
+    // does not clear consent on unmount; keep refreshing on mount and after reconnects.
     void refreshDiagnosticsConsent();
     // Reconnecting after a drop can mean a new network, and so a new country:
     // ask again on reconnect or online, without repeating the initial mount read.
@@ -81,7 +64,6 @@ export function DiagnosticsConsentPrompt({
     return () => {
       window.removeEventListener("xmatrix:human-push", onPush);
       window.removeEventListener("online", onOnline);
-      configureDiagnosticsConsent(null);
     };
   }, [token]);
 
