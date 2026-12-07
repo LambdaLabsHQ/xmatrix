@@ -532,11 +532,11 @@ const TABLE_DELIMITER = /^(\s*(?:>\s*)*)\|((?:\s*:?-+:?\s*\|)+)\s*$/u;
 function tidy(markdown: string, doc: DocNode): string {
   const lines = markdown.split("\n");
   const runs = lineRuns(lines);
-  const quick = unescape(lines, runs, null);
+  const { lines: quick, hadEscapes } = unescape(lines, runs, null);
   const joined = quick.join("\n");
-  if (markdownToPageDoc(joined).eq(doc)) return joined;
+  if (!hadEscapes || markdownToPageDoc(joined).eq(doc)) return joined;
   const whole = markdown.split("\n");
-  return unescape(whole, lineRuns(whole), doc).join("\n");
+  return unescape(whole, lineRuns(whole), doc).lines.join("\n");
 }
 
 interface LineRun { start: number; end: number; doc?: DocNode; local?: boolean; spans?: Uint32Array }
@@ -631,7 +631,7 @@ function spanStarts(lines: string[], run: LineRun): Uint32Array {
  * A line is tried whole first. `doc` judges it against that document;
  * otherwise it is judged inside its own block, falling back to its run.
  */
-function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): string[] {
+function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): { lines: string[]; hadEscapes: boolean } {
   let fence: string | null = null;
   const escaped: number[] = [];
   for (let index = 0; index < lines.length; index++) {
@@ -651,6 +651,7 @@ function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): string
       escaped.push(index);
     }
   }
+  if (escaped.length === 0) return { lines, hadEscapes: false };
   const source = doc ? [...lines] : null;
   if (!doc) {
     for (const run of runs) {
@@ -692,19 +693,78 @@ function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): string
     }
     lines[index] = current;
   }
-  return lines;
+  return { lines, hadEscapes: true };
+}
+
+const TO_MARKDOWN_OPTIONS: NonNullable<Parameters<typeof toMarkdown>[1]> = {
+  bullet: "-",
+  emphasis: "*",
+  strong: "*",
+  fence: "`",
+  rule: "-",
+  listItemIndent: "one",
+  incrementListMarker: true,
+  setext: false,
+  extensions: [gfmToMarkdown({ tablePipeAlign: false })],
+};
+
+const pageDocMarkdownCache = new WeakMap<DocNode, string>();
+const pageTopBlockTidyCache = new WeakMap<DocNode, string>();
+
+function isListNodeType(name: string): boolean {
+  return name === "bullet_list" || name === "ordered_list";
+}
+
+function canSerializeTopLevelBlocksIndependently(doc: DocNode): boolean {
+  if (doc.childCount < 2) return false;
+  let prevName = "";
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const name = doc.child(i).type.name;
+    // Raw markdown/html nodes may contain link definitions or comments; consecutive
+    // lists or blockquotes use special joiners (`<!-- -->`) in mdast-util-to-markdown.
+    if (name === "markdown") return false;
+    if (isListNodeType(name) && isListNodeType(prevName)) return false;
+    if (name === "blockquote" && prevName === "blockquote") return false;
+    prevName = name;
+  }
+  return true;
+}
+
+function serializeTopLevelBlockTidy(child: DocNode): string {
+  const cached = pageTopBlockTidyCache.get(child);
+  if (cached !== undefined) return cached;
+  const block = mdBlock(child);
+  if (!block) {
+    pageTopBlockTidyCache.set(child, "");
+    return "";
+  }
+  const raw = trimTrailingNewlines(toMarkdown({ type: "root", children: [block] } as never, TO_MARKDOWN_OPTIONS));
+  const tidied = raw.trim()
+    ? tidy(raw, pageSchema.topNodeType.create(null, Fragment.from(child)))
+    : "";
+  pageTopBlockTidyCache.set(child, tidied);
+  return tidied;
 }
 
 /** A page document's canonical markdown. */
 export function pageDocToMarkdown(doc: DocNode): string {
-  const root = { type: "root", children: mdBlocks(doc) };
-  const text = toMarkdown(root as never, {
-    bullet: "-", emphasis: "*", strong: "*", fence: "`", rule: "-", listItemIndent: "one",
-    incrementListMarker: true, setext: false,
-    extensions: [gfmToMarkdown({ tablePipeAlign: false })],
-  });
-  const trimmedText = trimTrailingNewlines(text);
-  return trimmedText.trim() ? `${tidy(trimmedText, doc)}\n` : "";
+  const cached = pageDocMarkdownCache.get(doc);
+  if (cached !== undefined) return cached;
+  let result: string;
+  if (canSerializeTopLevelBlocksIndependently(doc)) {
+    const parts: string[] = [];
+    for (let i = 0; i < doc.childCount; i += 1) {
+      parts.push(serializeTopLevelBlockTidy(doc.child(i)));
+    }
+    const joined = trimTrailingNewlines(parts.join("\n\n"));
+    result = joined.trim() ? `${joined}\n` : "";
+  } else {
+    const root = { type: "root", children: mdBlocks(doc) };
+    const trimmedText = trimTrailingNewlines(toMarkdown(root as never, TO_MARKDOWN_OPTIONS));
+    result = trimmedText.trim() ? `${tidy(trimmedText, doc)}\n` : "";
+  }
+  pageDocMarkdownCache.set(doc, result);
+  return result;
 }
 
 /** A page's markdown in canonical form, as the editor saves it. */
