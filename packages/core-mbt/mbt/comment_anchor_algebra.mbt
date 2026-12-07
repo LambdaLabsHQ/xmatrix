@@ -870,3 +870,227 @@ pub fn comment_block_slot_decision(
     { should_emit: false, reason: 0 }
   }
 }
+
+///|
+/// Unified hosting verdict for Channel comment roots and replies across both
+/// optimistic pending (`has_server_message_id == false`) and persisted
+/// (`has_server_message_id == true`) states. Proved by Z3 via `moon prove`.
+pub(all) struct CommentTimelineHostingDecision {
+  render_in_inline_slot : Bool
+  filter_from_main_timeline : Bool
+  render_orphan_fallback : Bool
+  mutations_ready : Bool
+}
+
+///|
+/// Proves optimistic == persisted hosting equivalence and Zero-Timeline-Escape:
+///   1. Mutual exclusion: a comment NEVER renders both inline and as an orphan row.
+///   2. Optimistic == Persisted Invariance: hosting (`render_in_inline_slot`,
+///      `filter_from_main_timeline`, `render_orphan_fallback`) is strictly
+///      independent of `has_server_message_id` (pending vs persisted); only
+///      `mutations_ready` tracks server acknowledgment.
+///   3. Active anchored comments ALWAYS render inline and are filtered from the
+///      main timeline (never flashing below the target message during send).
+///   4. Hosted replies ALWAYS stay filtered from the main timeline (never
+///      flashing below the target message during send).
+///   5. Resolved comments disappear cleanly from both surfaces.
+///   6. Unanchored open comments remain visible via the unified fallback card.
+#export_name("comment_timeline_hosting_decision")
+pub fn comment_timeline_hosting_decision(
+  is_recalled : Bool,
+  has_stable_id : Bool,
+  has_server_message_id : Bool,
+  is_comment_root : Bool,
+  is_resolved : Bool,
+  has_target_anchor : Bool,
+  is_hosted_reply : Bool,
+) -> CommentTimelineHostingDecision where {
+  proof_ensure: res => !(res.render_in_inline_slot && res.render_orphan_fallback),
+  proof_ensure: res => res.mutations_ready == has_server_message_id,
+  proof_ensure: res => if is_recalled || !has_stable_id {
+    !res.render_in_inline_slot &&
+    !res.filter_from_main_timeline &&
+    !res.render_orphan_fallback
+  } else {
+    true
+  },
+  proof_ensure: res => if !is_recalled && has_stable_id && is_comment_root && is_resolved {
+    !res.render_in_inline_slot &&
+    res.filter_from_main_timeline &&
+    !res.render_orphan_fallback
+  } else {
+    true
+  },
+  proof_ensure: res => if !is_recalled && has_stable_id && is_comment_root && !is_resolved && has_target_anchor {
+    res.render_in_inline_slot &&
+    res.filter_from_main_timeline &&
+    !res.render_orphan_fallback
+  } else {
+    true
+  },
+  proof_ensure: res => if !is_recalled && has_stable_id && is_comment_root && !is_resolved && !has_target_anchor {
+    !res.render_in_inline_slot &&
+    !res.filter_from_main_timeline &&
+    res.render_orphan_fallback
+  } else {
+    true
+  },
+  proof_ensure: res => if !is_recalled && has_stable_id && !is_comment_root && is_hosted_reply {
+    !res.render_in_inline_slot &&
+    res.filter_from_main_timeline &&
+    !res.render_orphan_fallback
+  } else {
+    true
+  },
+  proof_ensure: res => if !is_recalled && has_stable_id && !is_comment_root && !is_hosted_reply {
+    !res.render_in_inline_slot &&
+    !res.filter_from_main_timeline &&
+    !res.render_orphan_fallback
+  } else {
+    true
+  },
+} {
+  if is_recalled || !has_stable_id {
+    {
+      render_in_inline_slot: false,
+      filter_from_main_timeline: false,
+      render_orphan_fallback: false,
+      mutations_ready: has_server_message_id,
+    }
+  } else if is_comment_root {
+    if is_resolved {
+      {
+        render_in_inline_slot: false,
+        filter_from_main_timeline: true,
+        render_orphan_fallback: false,
+        mutations_ready: has_server_message_id,
+      }
+    } else if has_target_anchor {
+      {
+        render_in_inline_slot: true,
+        filter_from_main_timeline: true,
+        render_orphan_fallback: false,
+        mutations_ready: has_server_message_id,
+      }
+    } else {
+      {
+        render_in_inline_slot: false,
+        filter_from_main_timeline: false,
+        render_orphan_fallback: true,
+        mutations_ready: has_server_message_id,
+      }
+    }
+  } else if is_hosted_reply {
+    {
+      render_in_inline_slot: false,
+      filter_from_main_timeline: true,
+      render_orphan_fallback: false,
+      mutations_ready: has_server_message_id,
+    }
+  } else {
+    {
+      render_in_inline_slot: false,
+      filter_from_main_timeline: false,
+      render_orphan_fallback: false,
+      mutations_ready: has_server_message_id,
+    }
+  }
+}
+
+///|
+/// Atomic draft -> optimistic -> persisted handoff and layout-chrome parity
+/// verdict for inline comment cards. Proved by Z3 via `moon prove`.
+pub(all) struct CommentComposerHandoffDecision {
+  show_draft_composer : Bool
+  clear_composer_state : Bool
+  show_thread_chrome : Bool
+  show_reply_bar : Bool
+  enable_server_actions : Bool
+  enable_reply_submit : Bool
+}
+
+///|
+/// Proves zero-overlap, zero-gap composer handoff and pixel-identical chrome
+/// parity across optimistic pending and persisted confirmed comment threads:
+///   1. Zero-Double-Render: once the optimistic thread with matching
+///      `pending_client_id` lands in `threadsByTarget`, `__draft__` is suppressed
+///      and cleared in the exact same render frame (`!show_draft_composer && clear_composer_state`).
+///   2. Zero-Gap: while active on the matching row before the optimistic thread
+///      lands, `__draft__` stays mounted (`show_draft_composer && !clear_composer_state`).
+///   3. Optimistic == Persisted Layout Parity: `show_thread_chrome` and
+///      `show_reply_bar` depend ONLY on `can_edit` / `can_reply`, NEVER on
+///      `has_server_message_id`, guaranteeing zero height jump when server ack lands.
+///   4. Server-mutation actions (`resolve`, `promote`, `reply` submit) stay
+///      disabled until `has_server_message_id` is true.
+#export_name("comment_composer_handoff_decision")
+pub fn comment_composer_handoff_decision(
+  has_active_composer : Bool,
+  composer_matches_row : Bool,
+  has_pending_client_id : Bool,
+  optimistic_thread_present : Bool,
+  can_edit : Bool,
+  can_reply : Bool,
+  has_server_message_id : Bool,
+) -> CommentComposerHandoffDecision where {
+  proof_ensure: res => if has_active_composer && has_pending_client_id && optimistic_thread_present {
+    !res.show_draft_composer && res.clear_composer_state
+  } else if has_active_composer && composer_matches_row {
+    res.show_draft_composer && !res.clear_composer_state
+  } else {
+    !res.show_draft_composer && !res.clear_composer_state
+  },
+  proof_ensure: res => res.show_thread_chrome == can_edit,
+  proof_ensure: res => res.show_reply_bar == (can_edit && can_reply),
+  proof_ensure: res => res.enable_server_actions == (can_edit && has_server_message_id),
+  proof_ensure: res => res.enable_reply_submit == (can_edit && can_reply && has_server_message_id),
+} {
+  let settled = has_active_composer && has_pending_client_id && optimistic_thread_present
+  let show_draft = has_active_composer && composer_matches_row && !settled
+  {
+    show_draft_composer: show_draft,
+    clear_composer_state: settled,
+    show_thread_chrome: can_edit,
+    show_reply_bar: can_edit && can_reply,
+    enable_server_actions: can_edit && has_server_message_id,
+    enable_reply_submit: can_edit && can_reply && has_server_message_id,
+  }
+}
+
+///|
+/// Stable React / ProseMirror portal mount-key source across optimistic pending
+/// -> persisted confirmed transitions:
+///   - `0`: none
+///   - `1`: `client:<clientMessageId>` (preserved identically across pending & confirmed!)
+///   - `2`: `item.id`
+///   - `3`: `messageId`
+///
+/// Z3-proved invariant: whenever `has_client_id` holds, the mount key source is
+/// ALWAYS `1` regardless of `has_server_message_id`, guaranteeing zero unmount /
+/// remount when the server assigns `messageId`.
+#export_name("comment_mount_key_source")
+pub fn comment_mount_key_source(
+  has_client_id : Bool,
+  has_item_id : Bool,
+  has_server_message_id : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 3,
+  proof_ensure: res => if has_client_id {
+    res == 1
+  } else if has_item_id {
+    res == 2
+  } else if has_server_message_id {
+    res == 3
+  } else {
+    res == 0
+  },
+} {
+  if has_client_id {
+    1
+  } else if has_item_id {
+    2
+  } else if has_server_message_id {
+    3
+  } else {
+    0
+  }
+}

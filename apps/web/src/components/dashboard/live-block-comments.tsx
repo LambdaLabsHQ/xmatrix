@@ -25,9 +25,12 @@ export function useLiveBlockComments(
 
   useLayoutEffect(() => {
     if (!view || view.isDestroyed) return;
-    const oldMounts = new Map(mountsRef.current.map((mount) => [mount.anchor.commentMessageId, mount.element]));
+    const oldMounts = new Map(
+      mountsRef.current.map((mount) => [mount.anchor.stableKey ?? mount.anchor.commentMessageId, mount.element]),
+    );
     const next = (anchors ?? []).map((anchor) => {
-      const element = oldMounts.get(anchor.commentMessageId) ?? view.dom.ownerDocument.createElement("div");
+      const mountKey = anchor.stableKey ?? anchor.commentMessageId;
+      const element = oldMounts.get(mountKey) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
       return { anchor, element };
     });
@@ -66,6 +69,7 @@ export function useLiveBlockComments(
         textblockAfter: inTextblock && resolved ? resolved.after() : doc.content.size,
         docEnd: doc.content.size,
       });
+      const widgetKey = anchor.stableKey ?? anchor.commentMessageId;
       if (placement.mode === "inline_passage") {
         decorations.push(
           Decoration.inline(placement.highlightFrom, placement.highlightTo, {
@@ -73,7 +77,7 @@ export function useLiveBlockComments(
           }),
           Decoration.widget(placement.widgetPos, element, {
             side: -1,
-            key: anchor.commentMessageId,
+            key: widgetKey,
             stopEvent: () => true,
             ignoreSelection: true,
           }),
@@ -82,7 +86,7 @@ export function useLiveBlockComments(
         decorations.push(
           Decoration.widget(placement.widgetPos, element, {
             side: 1,
-            key: anchor.commentMessageId,
+            key: widgetKey,
             stopEvent: () => true,
             ignoreSelection: true,
           }),
@@ -96,6 +100,10 @@ export function useLiveBlockComments(
   return {
     decorationsFor,
     portals: renderSlot && mounts.map(({ anchor, element }) =>
-      createPortal(renderSlot([anchor.commentMessageId]), element, anchor.commentMessageId)),
+      createPortal(
+        renderSlot([anchor.commentMessageId]),
+        element,
+        anchor.stableKey ?? anchor.commentMessageId,
+      )),
   };
 }

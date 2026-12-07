@@ -284,6 +284,26 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_mount_key_source(has_client_id: MoonBit.Bool,
+                                         has_item_id: MoonBit.Bool,
+                                         has_server_message_id: MoonBit.Bool): MoonBit.Int;
+
+export function comment_composer_handoff_decision(has_active_composer: MoonBit.Bool,
+                                                  composer_matches_row: MoonBit.Bool,
+                                                  has_pending_client_id: MoonBit.Bool,
+                                                  optimistic_thread_present: MoonBit.Bool,
+                                                  can_edit: MoonBit.Bool,
+                                                  can_reply: MoonBit.Bool,
+                                                  has_server_message_id: MoonBit.Bool): any;
+
+export function comment_timeline_hosting_decision(is_recalled: MoonBit.Bool,
+                                                  has_stable_id: MoonBit.Bool,
+                                                  has_server_message_id: MoonBit.Bool,
+                                                  is_comment_root: MoonBit.Bool,
+                                                  is_resolved: MoonBit.Bool,
+                                                  has_target_anchor: MoonBit.Bool,
+                                                  is_hosted_reply: MoonBit.Bool): any;
+
 export function comment_block_slot_decision(anchor_raw_start: MoonBit.Int,
                                             anchor_raw_end: MoonBit.Int,
                                             block_has_highlighted_span: MoonBit.Bool,

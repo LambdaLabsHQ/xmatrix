@@ -1,7 +1,7 @@
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { draftValue, expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -374,6 +374,7 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   const secondPara = targetBody.locator("p").filter({ hasText: "Second paragraph" });
   const thirdPara = targetBody.getByText("Third trailing paragraph.", { exact: true });
   await expect(secondPara).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
   await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
   await secondPara.evaluate((p) => {
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
@@ -465,4 +466,140 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(String(opening?.body)).toContain(`channel:${E2E_CHANNEL.id}`);
   expect(String(opening?.body)).toContain("锚定第二段");
   expect(opening?.launch).toBe(false);
+});
+
+test("optimistic inline comment and reply stay hosted in place with zero jump to message bottom while POST is in flight", async ({ page }) => {
+  const targetBody = [
+    "1. 第一条背景说明，保证列表有足够高度。",
+    "2. 这里的 `card.tsx` 单文件里塞了 4 套卡片变体（新旧两套 composer + thread + 兜底），可以合并成一套统一组件。",
+    "3. 第三条后续条目，用来确认评论绝不会先插到整条消息下方。",
+  ].join("\n");
+  const trailingBody = "紧跟在后的下一条独立消息，绝不应被 pending 评论顶下去再弹回来。";
+  const quote = "单文件里塞了 4 套卡片变体";
+  const quoteStart = targetBody.indexOf(quote);
+  const quoteEnd = quoteStart + quote.length;
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-target",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: targetBody,
+    },
+    {
+      messageId: "m-next",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      sentAt: new Date(Date.parse(E2E_NOW) + 500).toISOString(),
+      from: E2E_USER_SENDER,
+      body: trailingBody,
+    },
+  ]);
+
+  await fixtureRule(page, {
+    id: "held-comment-post",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        message: {
+          messageId: "c-confirmed-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 3,
+          parentMessageId: "m-target",
+          sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+          from: E2E_USER_SENDER,
+          body: `\`\`\`comment\ntarget: m-target\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\n都是些什么变体？`,
+        },
+      },
+    },
+  });
+
+  const targetMsg = page.locator("[data-message-body='m-target']");
+  const item2 = targetMsg.locator("li").nth(1);
+  await expect(item2).toBeVisible();
+  await expect(page.locator("[data-message-body='m-next']")).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
+
+  await item2.evaluate((li, q) => {
+    const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const idx = node.textContent?.indexOf(q) ?? -1;
+      if (idx < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + q.length);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      return;
+    }
+  }, quote);
+  await item2.dispatchEvent("mouseup");
+
+  const popover = page.getByTestId("reduction-selection-popover");
+  await expect(popover).toBeVisible();
+  await popover.locator("[data-action='start-reduction-request']").click();
+
+  const composer = page.getByTestId("reduction-request-composer");
+  await expect(composer).toBeVisible();
+  await composer.locator("textarea").fill("都是些什么变体？");
+  await composer.locator("textarea").press("Enter");
+
+  // While POST #1 is STILL in flight:
+  // 1) Composer hands off atomically (zero overlap).
+  await expect(composer).toHaveCount(0);
+  // 2) Optimistic thread renders INSIDE target message (never as a standalone row below it).
+  const inlineCard = targetMsg.getByTestId("inline-comment-thread");
+  await expect(inlineCard).toHaveCount(1);
+  await expect(inlineCard).toContainText("都是些什么变体？");
+  await expect(page.getByTestId("inline-comment-thread")).toHaveCount(1);
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+
+  const pendingBox = await inlineCard.boundingBox();
+  expect(pendingBox).toBeTruthy();
+
+  // Release POST #1 and verify optimistic -> persisted keeps identical layout height & zero extra rows.
+  await releaseFixture(page, "held-comment-post");
+  const confirmedCard = targetMsg.locator("[data-comment-card-id='c-confirmed-1']");
+  await expect(confirmedCard).toBeVisible();
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+  const confirmedBox = await confirmedCard.boundingBox();
+  expect(confirmedBox).toBeTruthy();
+  expect(Math.abs(confirmedBox!.height - pendingBox!.height)).toBeLessThanOrEqual(4);
+
+  // Now send a reply while POST #2 is held in flight: reply MUST appear inside the card with zero extra timeline rows.
+  await fixtureRule(page, {
+    id: "held-reply-post",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        message: {
+          messageId: "r-confirmed-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 4,
+          parentMessageId: "c-confirmed-1",
+          sentAt: new Date(Date.parse(E2E_NOW) + 2000).toISOString(),
+          from: E2E_USER_SENDER,
+          body: "确认一下 pending 回复也不会跳",
+        },
+      },
+    },
+  });
+  const replyInput = confirmedCard.locator("input[placeholder='回复…']");
+  await replyInput.fill("确认一下 pending 回复也不会跳");
+  await replyInput.press("Enter");
+
+  await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");
+  await expect(replyInput).toHaveValue("");
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+
+  await releaseFixture(page, "held-reply-post");
+  await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
 });

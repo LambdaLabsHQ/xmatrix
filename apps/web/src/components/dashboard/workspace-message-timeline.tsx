@@ -5,6 +5,7 @@ import {
   channelEditRowSlotVisible,
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
+  commentComposerHandoffDecision,
   liveInsertScopeEditAction,
 } from "@xmatrix/core-mbt";
 import {
@@ -262,13 +263,17 @@ import {
 } from "./message-row-selection-hooks";
 import {
   collectInlineCommentThreads,
+  commentThreadMountKey,
   findAnchorQuoteRange,
+  isHostedCommentItem,
+  markReductionRequestResolved,
+  markReductionRequestResolving,
   parseReductionRequestBlock,
   selectedAnchorQuoteRange,
   type CommentDraftAnchor,
   type ReductionAnchorReference,
 } from "./reduction-request";
-import { ReductionRequestCard } from "./reduction-request-card";
+import { InlineCommentThreadCard } from "./reduction-request-card";
 import { useChannelInlineComments } from "./use-channel-inline-comments";
 import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
@@ -886,9 +891,33 @@ export const MessageTimeline = memo(function MessageTimeline({
     messageById,
     threadById: inlineComments.threadById,
     onEdit: stableOnEdit,
+    onUnsentAction: stableOnUnsentAction,
     onPromoteCommentToChannel,
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
+  const activeComposerSettledByThread = useMemo(() => {
+    const pendingId = activeReductionComposer?.pendingClientMessageId;
+    if (!pendingId || !activeReductionComposer) return false;
+    const threads = inlineComments.threadsByTarget.get(activeReductionComposer.targetMessageId);
+    if (!threads) return false;
+    const optimisticPresent = threads.some(
+      (thread) =>
+        thread.root.clientMessageId === pendingId
+        || thread.root.id === `client:${pendingId}`,
+    );
+    return commentComposerHandoffDecision({
+      hasActiveComposer: true,
+      composerMatchesRow: true,
+      hasPendingClientId: true,
+      optimisticThreadPresent: optimisticPresent,
+      canEdit: true,
+      canReply: true,
+      hasServerMessageId: false,
+    }).clearComposerState;
+  }, [activeReductionComposer, inlineComments.threadsByTarget]);
+  useEffect(() => {
+    if (activeComposerSettledByThread) setActiveReductionComposer(null);
+  }, [activeComposerSettledByThread]);
   const handleStartLiveEditorComment = useStableCallback((targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => {
     setActiveLiveEdit(null);
     setActiveLiveInsert(null);
@@ -1096,7 +1125,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         m.recalledAt
         || continuedTurnFailures.has(m.id)
         || isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)
-        || (m.messageId && inlineComments.hostedMessageIds.has(m.messageId)),
+        || isHostedCommentItem(m, inlineComments.hostedMessageIds),
       ),
     });
     const baseRows = buildConversationRows(visibleTimeline);
@@ -2024,14 +2053,24 @@ export const MessageTimeline = memo(function MessageTimeline({
         )
       : undefined;
     const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
-    const draftAnchorForRow = activeReductionComposer && message.messageId === activeReductionComposer.targetMessageId
-      ? { commentMessageId: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
+    const rowHandoff = commentComposerHandoffDecision({
+      hasActiveComposer: Boolean(activeReductionComposer),
+      composerMatchesRow: Boolean(activeReductionComposer && message.messageId === activeReductionComposer.targetMessageId),
+      hasPendingClientId: Boolean(activeReductionComposer?.pendingClientMessageId),
+      optimisticThreadPresent: activeComposerSettledByThread,
+      canEdit: Boolean(isJoined && !inPageMargin),
+      canReply: Boolean(composeContext?.commitInlineBlock),
+      hasServerMessageId: true,
+    });
+    const draftAnchorForRow = rowHandoff.showDraftComposer && activeReductionComposer
+      ? { commentMessageId: "__draft__", stableKey: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
       : null;
     const openReductionAnchors: readonly ReductionAnchorReference[] | undefined =
       rowCommentThreads?.length || draftAnchorForRow
         ? [
             ...(rowCommentThreads ?? []).map((thread) => ({
               commentMessageId: thread.id,
+              stableKey: commentThreadMountKey(thread.root) || thread.id,
               quote: thread.quote,
               range: thread.parsed.range,
               ...(thread.root.author ? { author: thread.root.author } : {}),
@@ -4506,23 +4545,35 @@ const MessageRow = memo(function MessageRow({
   );
   const presentedBody = cardBody ?? (
     parsedReductionRequest ? (
-      <ReductionRequestCard
-        parsed={parsedReductionRequest}
-        rawBody={displayBody}
-        author={message.author}
-        canEdit={Boolean(isJoined && !contextOnly && message.messageId)}
-        presentedContent={renderedProseContent}
-        onJumpToTarget={onJumpToMessage}
+      <InlineCommentThreadCard
+        commentId={message.messageId ?? message.id}
+        status={parsedReductionRequest.status === "resolving" ? "resolving" : "open"}
+        quotedPassage={parsedReductionRequest.quote || undefined}
+        onJumpToTarget={onJumpToMessage ? () => onJumpToMessage(parsedReductionRequest.targetMessageId) : undefined}
+        entries={[
+          {
+            id: message.id,
+            ...(message.messageId ? { messageId: message.messageId } : {}),
+            author: message.author,
+            sentAt: message.sentAt,
+            renderedBody: renderedProseContent,
+            ...(message.sendStatus ? { sendStatus: message.sendStatus } : {}),
+            ...(message.sendError ? { sendError: message.sendError } : {}),
+          },
+        ]}
+        canEdit={Boolean(isJoined && !contextOnly)}
+        serverActionsEnabled={Boolean(message.messageId)}
+        replySubmitEnabled={Boolean(message.messageId)}
         onInitiateResolve={
           message.messageId && onInitiateCommentResolve
-            ? () => onInitiateCommentResolve(message)
-            : undefined
+            ? async () => { await onInitiateCommentResolve(message); }
+            : message.messageId
+              ? async () => { await onEdit(message, markReductionRequestResolving(displayBody), { notifyAgents: true, baseBody: message.body }); }
+              : undefined
         }
-        onSaveEdit={
+        onDismiss={
           message.messageId
-            ? async (nextBody) => {
-                await onEdit(message, nextBody, { notifyAgents: false, baseBody: message.body });
-              }
+            ? async () => { await onEdit(message, markReductionRequestResolved(displayBody), { notifyAgents: false, baseBody: message.body }); }
             : undefined
         }
         onReplyHere={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
