@@ -41,6 +41,16 @@ function failureClass(error: unknown): string | undefined {
   return classified.length ? classified.join(":") : undefined;
 }
 
+/**
+ * Provider rate limits and transient upstream outages (XMATRIX-HUB-8Z): the
+ * durable drain already finishes `retry`, so CaptureConsole must not open a
+ * Hub issue for each blip. Auth refusals and Hub-side failures stay errors.
+ */
+function providerOutage(error: unknown): boolean {
+  return error instanceof ProviderRequestError
+    && (error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504);
+}
+
 /** Bounded, durable claim. Both post-commit wake and minute recovery use this same primary App owner. */
 export async function drainSentryEvents(env: Env, dependencies: SentryDrainDependencies = defaults): Promise<void> {
   const client = sentryInstallationClient(env);
@@ -61,10 +71,11 @@ export async function drainSentryEvents(env: Env, dependencies: SentryDrainDepen
     } catch (error) {
       // Never log provider error strings, private responses, identities or credentials.
       const classified = failureClass(error);
-      console.error("Sentry event attempt failed", { stage: progress.stage,
+      const facts = { stage: progress.stage,
         ...(classified ? { errorClass: classified } : {}),
         ...(error instanceof ProviderRequestError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599
-          ? { providerStatus: error.status } : {}) });
+          ? { providerStatus: error.status } : {}) };
+      (providerOutage(error) ? console.warn : console.error)("Sentry event attempt failed", facts);
     }
     await receipts.finish({ ...job, requestId: crypto.randomUUID(), outcome });
   }));
