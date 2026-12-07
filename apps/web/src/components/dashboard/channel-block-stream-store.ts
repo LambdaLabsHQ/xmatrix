@@ -103,8 +103,7 @@ function buildNewRows(entries: ReadonlyMap<string, BlockStreamEntry>): BlockStre
  * Single-source-of-truth monotonic `(entityVersion, liveRev)` semilattice store
  * for unified Agent + Human Channel block streaming (`block_stream_v1`).
  *
- * Replaces dual-channel `streamSegmentId` / settling / fence reconciliation:
- * every `channel_block_state`, `channel_message_received`, `channel_message_updated`,
+ * Every `channel_block_state`, `channel_message_received`, `channel_message_updated`,
  * and `channel_history` transition folds through Z3-proved `blockStreamMergeAction`.
  */
 export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOptions = {}) {
