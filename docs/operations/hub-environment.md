@@ -34,6 +34,7 @@ Set under `hub.vars` (or derived from the origins) in `deploy/profiles/<name>.js
 | `XMATRIX_INVITE_EMAIL_FROM` | var | Sender address for invites; defaults to XMATRIX_EMAIL_FROM. |
 | `XMATRIX_RELEASE_CHANNEL` | var | Release channel derived from `version.json` at Hub render time (`beta` for `-beta.*` releases, `stable` otherwise). |
 | `XMATRIX_RUNTIME_LOCATION_HINT` | var | Durable Object location hint (e.g. `apac`) for Runtime cells, which must sit next to PostgreSQL. Unset: cells are created near their first caller. |
+| `XMATRIX_SENTRY_RELEASE` | var | Release tag injected at Hub deploy time (`xmatrix-vX.Y.Z[-beta.N]`) so prebuilt Hub bundles stay content-addressed across releases. |
 
 ## Optional features
 

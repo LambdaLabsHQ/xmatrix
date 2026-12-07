@@ -223,6 +223,8 @@ export interface Env {
   GITHUB_API_BASE_URL?: string;
   /** Release channel stamped at Hub render time ("beta" for -beta.* tags, "stable" otherwise). */
   XMATRIX_RELEASE_CHANNEL?: string;
+  /** Release tag injected at Hub deploy time so prebuilt Hub bundles stay content-addressed across releases. */
+  XMATRIX_SENTRY_RELEASE?: string;
   /** Phase 2 block revision history global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in BLOCK_REVISIONS_SPACE_IDS). */
   BLOCK_REVISIONS_ENABLED?: string;
   /** Comma-separated Space ids allowed to write/read Phase 2 block_revisions when BLOCK_REVISIONS_ENABLED is unset. */

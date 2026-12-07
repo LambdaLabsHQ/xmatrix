@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 900
     env:
       XMATRIX_DEPLOY_SHA: ${{ inputs.deploy_sha }}
+      XMATRIX_SENTRY_RELEASE: ${{ github.ref_name }}
       GITHUB_TOKEN: ${{ github.token }}
       NODE_USE_ENV_PROXY: "1"
       XMATRIX_HUB_CANARY_HOLD_SECONDS: ${{ vars.XMATRIX_HUB_CANARY_HOLD_SECONDS }}
@@ -96,7 +97,7 @@ jobs:
         uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
         with:
-          pnpm-filter: "xmatrix @xmatrix/hub..."
+          pnpm-filter: "xmatrix"
 
       - name: Verify exact clean tagged checkout
         run: |
@@ -121,9 +122,45 @@ jobs:
       - name: Check exact release version after reusing the Hub gate
         run: node scripts/version.mjs check
 
+      - name: Look for prebuilt content-addressed Hub bundle
+        id: prebuilt_hub
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+          SENTRY_DSN_HUB: ${{ secrets.SENTRY_DSN_HUB }}
+          XMATRIX_HUB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && secrets.SENTRY_DSN_HUB != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          content_key="$(node scripts/hub-release-handoff.mjs content-key HEAD)"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+          handoff="$RUNNER_TEMP/xmatrix-hub-handoff"
+          bundle="$RUNNER_TEMP/hub-bundle"
+          rm -rf "$handoff" "$bundle"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/hub-content/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$handoff" \
+              --exclude-manifest &&
+            node scripts/hub-release-handoff.mjs restore-content "$handoff" "$bundle" "$content_key"; then
+            rm -rf "$handoff"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Reusing verified prebuilt Hub bundle ($content_key)"
+          else
+            rm -rf "$handoff" "$bundle"
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No verified prebuilt Hub bundle for $content_key; building inline"
+          fi
+
+      - name: Install Hub workspace dependencies on prebuild miss
+        if: steps.prebuilt_hub.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        run: pnpm install --frozen-lockfile --prefer-offline --filter "@xmatrix/hub..."
+
       - name: Cache built Hub workspace dependencies
         id: hub-dist-cache
-        if: runner.environment == 'github-hosted'
+        if: steps.prebuilt_hub.outputs.hit != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache@v6
         with:
           path: |
@@ -136,7 +173,7 @@ jobs:
       # The reused Hub gate built these as a side effect; the bundle below
       # resolves them through their dist/ exports, so build them here on a miss.
       - name: Build Hub workspace dependencies
-        if: steps.hub-dist-cache.outputs.cache-hit != 'true'
+        if: steps.prebuilt_hub.outputs.hit != 'true' && steps.hub-dist-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           pnpm --filter "@xmatrix/hub^..." run build
@@ -279,14 +316,17 @@ jobs:
           if (payload.XMATRIX_SECRET_CATALOG_KEY.trim().length < 32) {
             throw new Error("Production catalog key must contain at least 32 characters");
           }
+          const loadProtocol = (name) => {
+            const root = process.env.GITHUB_WORKSPACE || process.cwd();
+            const dist = require("node:path").join(root, `packages/protocol/dist/${name}.js`);
+            return require(require("node:fs").existsSync(dist) ? dist : require("node:path").join(root, `packages/protocol/src/${name}.ts`));
+          };
           if (process.env.APPLE_SUBSCRIPTIONS_CONFIG) {
-            const file = require("node:path").join(process.env.GITHUB_WORKSPACE || process.cwd(), "packages/protocol/dist/apple-billing-config.js");
-            require(file).parseAppleSubscriptionConfig(process.env.APPLE_SUBSCRIPTIONS_CONFIG);
+            loadProtocol("apple-billing-config").parseAppleSubscriptionConfig(process.env.APPLE_SUBSCRIPTIONS_CONFIG);
             payload.APPLE_SUBSCRIPTIONS_CONFIG = process.env.APPLE_SUBSCRIPTIONS_CONFIG;
           }
           if (process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG) {
-            const file = require("node:path").join(process.env.GITHUB_WORKSPACE || process.cwd(), "packages/protocol/dist/google-play-billing-config.js");
-            require(file).parseGooglePlaySubscriptionConfig(process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
+            loadProtocol("google-play-billing-config").parseGooglePlaySubscriptionConfig(process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
             payload.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG = process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG;
           }
           if (process.env.PUSH_CONFIG) {
@@ -313,8 +353,7 @@ jobs:
           const gmailWatchKeys = ["GMAIL_WATCH_CLIENT_ID","GMAIL_WATCH_CLIENT_SECRET","GMAIL_WATCH_TOPIC",
             "GMAIL_WATCH_PUSH_EMAIL","GMAIL_WATCH_PUSH_AUDIENCE","GMAIL_WATCH_SUBSCRIPTION"];
           if (gmailWatchKeys.some(key => process.env[key])) {
-            const file = require("node:path").join(process.env.GITHUB_WORKSPACE || process.cwd(), "packages/protocol/dist/gmail-watch-config.js");
-            require(file).parseGmailWatchConfig(process.env);
+            loadProtocol("gmail-watch-config").parseGmailWatchConfig(process.env);
             for (const key of gmailWatchKeys) payload[key] = process.env[key];
           }
           // Each optional registered application rotates as a complete pair.
@@ -545,6 +584,10 @@ jobs:
             fi
             error_reporting=(--define "XMATRIX_SENTRY_DSN:\"$SENTRY_DSN\"" --define "XMATRIX_SENTRY_RELEASE:\"$GITHUB_REF_NAME\"")
           fi
+          prebuilt_args=()
+          if [ "${{ steps.prebuilt_hub.outputs.hit }}" = "true" ]; then
+            prebuilt_args=(--prebuilt-bundle "$RUNNER_TEMP/hub-bundle")
+          fi
           # A canary window with automatic code rollback. Only expand
           # migrations have run at this point, so rolling the Worker back to
           # its previous version never crosses a schema change.
@@ -557,7 +600,11 @@ jobs:
             --worker xmatrix-hub \
             --expected-secret-names "$RUNNER_TEMP/production-hub-expected-secret-names.json" \
             --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-2}" \
+            "${prebuilt_args[@]}" \
             "${error_reporting[@]}"
+          if [ "${{ steps.prebuilt_hub.outputs.hit }}" = "true" ]; then
+            rm -rf "$RUNNER_TEMP/hub-bundle"
+          fi
 
       - name: Verify production Hub secret policy
         working-directory: packages/hub
@@ -646,8 +693,10 @@ jobs:
 
       # Hub stack traces name the bundle `index.js`; error reporting sends them
       # as `app:///index.js`, which resolves against this map. The Worker never
-      # serves it.
+      # serves it. Prebuilt Hub bundles already had Debug IDs injected and source
+      # maps uploaded by `hub-beta-prebuild.yml`.
       - name: Upload Hub source map to error reporting
+        if: steps.prebuilt_hub.outputs.hit != 'true'
         working-directory: packages/hub
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}

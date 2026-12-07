@@ -2,7 +2,7 @@
 import "./error-reporting";
 import { drainAppleCommerce } from "./connectors/app-store-connect-commerce";
 import { registerAccountDeletionRoutes } from "./index-routes-account-deletion";
-import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import { sendErrorReports, setErrorReportingRelease } from "@xmatrix/protocol/error-reporting";
 import { ackRetiredExportQueue } from "./retired-export-queue";
 import { registerMachineNameRoutes } from "./index-routes-machine-name";
 import { registerMachineRetirementRoutes } from "./index-routes-machine-retirement";
@@ -181,6 +181,7 @@ registerAccountDeletionRoutes(app);
 export default {
   // An invocation's live deliveries share one subrequest budget (runtime-principal-delivery.ts).
   fetch: (request: Request, env: Env, executionCtx: ExecutionContext) => runAsDeliveryInvocation(async () => {
+    setErrorReportingRelease(env.XMATRIX_SENTRY_RELEASE);
     countAuthMetricsIn(env.DIAGNOSTICS_AE);
     try {
       return await (redirectInsecureRequest(request) ?? app.fetch(request, env, executionCtx));
@@ -189,6 +190,7 @@ export default {
     }
   }),
   scheduled: (event: ScheduledController, env: Env, executionCtx: ExecutionContext) => runAsDeliveryInvocation(async () => {
+    setErrorReportingRelease(env.XMATRIX_SENTRY_RELEASE);
     if (event.cron === "*/5 * * * *") {
       executionCtx.waitUntil(drainAppleCommerce(env).catch(error => scheduledTaskFailed("Apple commerce recovery",error)).finally(sendErrorReports));
       return;

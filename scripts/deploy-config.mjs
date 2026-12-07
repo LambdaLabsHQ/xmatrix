@@ -39,7 +39,7 @@ const WEB_KEYS = new Set([
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL"]);
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -276,6 +276,8 @@ export function renderHubConfig(base, resolved, options = {}) {
   }
   if (unusedHyperdrive.size) fail(`hub.hyperdrive has unknown bindings ${[...unusedHyperdrive].join(", ")}`);
 
+  const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
+  if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("hub sentryRelease has invalid characters");
   rendered.vars = {
     ...config.vars,
     ...hub.vars,
@@ -283,6 +285,7 @@ export function renderHubConfig(base, resolved, options = {}) {
     ...(resolved.web.beta ? { APP_BETA_URL: resolved.web.beta.origin } : {}),
     HUB_URL: hub.origin,
     ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),
+    ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
   };
   return rendered;
 }
@@ -351,7 +354,8 @@ export async function renderComponent(component, resolved, env = process.env) {
     const { parse, stringify } = await import("smol-toml");
     const versionJson = JSON.parse(await readFile(resolve(REPO_ROOT, "version.json"), "utf8"));
     const releaseChannel = releaseChannelForVersion(versionJson?.version);
-    return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel }))}\n`;
+    const sentryRelease = env.XMATRIX_SENTRY_RELEASE?.trim() || "";
+    return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel, sentryRelease }))}\n`;
   }
   let releaseVersion = env.XMATRIX_RELEASE_VERSION?.trim() || "";
   if (!releaseVersion && env.XMATRIX_DEPLOY_SHA) {

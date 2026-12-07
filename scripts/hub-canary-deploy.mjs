@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -152,6 +152,7 @@ export async function deployWithCanary({
   config,
   secretsFile,
   outdir,
+  prebuiltBundleDir = null,
   url,
   defines = [],
   expectedSecretNames = [],
@@ -202,8 +203,21 @@ export async function deployWithCanary({
 
   let versionId;
   try {
-    const uploadResult = await retryTransient(() => run(uploadArgs), uploadAttempts, sleep);
-    versionId = extractUploadedVersionId(uploadResult?.stdout) ?? undefined;
+    if (prebuiltBundleDir && typeof api?.uploadVersion === "function") {
+      const { parse: parseToml } = await import("smol-toml");
+      const parsedConfig = parseToml(readFileSync(config, "utf8"));
+      const secrets = JSON.parse(readFileSync(secretsFile, "utf8"));
+      const uploaded = await retryTransient(
+        () => api.uploadVersion({ bundleDir: prebuiltBundleDir, config: parsedConfig, secrets, tag, message: `release ${tag}` }),
+        uploadAttempts,
+        sleep,
+      );
+      versionId = typeof uploaded?.id === "string" && uploaded.id.length > 0 ? uploaded.id : undefined;
+      log(`[hub-canary] uploaded prebuilt Hub bundle directly via Cloudflare REST (${versionId})`);
+    } else {
+      const uploadResult = await retryTransient(() => run(uploadArgs), uploadAttempts, sleep);
+      versionId = extractUploadedVersionId(uploadResult?.stdout) ?? undefined;
+    }
     // Cloudflare lists a new version some seconds after its upload returns.
     for (let attempt = 1; attempt <= VERSION_LOOKUP_ATTEMPTS && versionId === undefined; attempt += 1) {
       const versions = await readVersions();
@@ -214,6 +228,15 @@ export async function deployWithCanary({
   } catch (error) {
     if (!isDurableObjectLifecycleRefusal(`${error?.stderr ?? ""}\n${error?.message ?? ""}`)) throw error;
     log("[hub-canary] versioned upload refused by a Durable Object lifecycle change; deploying once without a canary");
+    if (prebuiltBundleDir && !existsSync(path.join(REPOSITORY_ROOT, "packages/protocol/dist/index.js"))) {
+      for (const pnpmArgs of [
+        ["install", "--frozen-lockfile", "--prefer-offline", "--filter", "@xmatrix/hub..."],
+        ["--filter", "@xmatrix/hub^...", "run", "build"],
+      ]) {
+        const res = spawnSync("pnpm", pnpmArgs, { cwd: REPOSITORY_ROOT, stdio: "inherit", windowsHide: true });
+        if (res.status !== 0) fail(`fallback workspace build failed (${res.status})`);
+      }
+    }
     await retryTransient(() => run(plainDeployArgs), deployAttempts, sleep);
     await health({ expectedSha: tag });
     return { mode: "single", reason: "durable-object-lifecycle" };
@@ -331,6 +354,7 @@ async function main(argv = process.argv.slice(2)) {
     config: argumentValue(argv, "--config"),
     secretsFile: argumentValue(argv, "--secrets-file"),
     outdir: argumentValue(argv, "--outdir"),
+    prebuiltBundleDir: argumentValue(argv, "--prebuilt-bundle") || null,
     url,
     defines: argumentValues(argv, "--define"),
     expectedSecretNames: expectedSecretNamesPath

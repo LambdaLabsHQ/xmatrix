@@ -194,6 +194,14 @@ export function reportError(error: unknown, context?: ErrorReportContext): strin
     : undefined);
 }
 
+/** Updates the active error-reporting client's release tag at runtime (for content-addressed prebuilt Workers). */
+export function setErrorReportingRelease(release: string | undefined): void {
+  const trimmed = typeof release === "string" ? release.trim() : "";
+  if (!reporting || !trimmed) return;
+  const client = getClient();
+  if (client) client.getOptions().release = trimmed;
+}
+
 /** Settles once the reports raised so far are sent; a Worker waits on it after answering. */
 export function sendErrorReports(): Promise<unknown> {
   return reporting ? flush(2000) : Promise.resolve();
