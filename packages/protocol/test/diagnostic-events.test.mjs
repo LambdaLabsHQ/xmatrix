@@ -120,6 +120,7 @@ const serverExtras = {
   cli_release_notice_failure: [{ channel: "dev", phase: "feed_body", attempt: 2, durationMs: 30, responseStatus: 503 }],
   apple_commerce_watch_failure: [{ phase: "grant", status: 0, kind: "transport", code: "TimeoutError", retryRecorded: true }],
   harness_release_watch_failure: { phase: "runtime_fetch", durationMs: 10, responseStatus: 0, retryable: true, overloaded: false },
+  scheduled_minute_failure: { phase: "runtime_fetch", durationMs: 12000, responseStatus: 0, retryable: true, overloaded: false, remote: "unavailable" },
   durable_object_failure: { operation: "POST /api/spaces/:id", retryable: true, overloaded: false,
     socket: { cell: "owner", durationMs: 9, remote: "unavailable", reason: "request_count" } },
   platform_failure: { operation: "POST /api/channels/:channelId/messages", retryable: false, overloaded: false,

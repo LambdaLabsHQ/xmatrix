@@ -2,6 +2,7 @@ import { parseDatabaseFailureEvidence } from "@xmatrix/db";
 import { clientDefectAction } from "@xmatrix/protocol";
 import { machineDaemonCredentialFailureMetadata } from "../../connections/machine-daemon/credential-failure";
 import { parseHarnessReleaseWatchEvidence } from "../../harness-release-watch-failure";
+import { parseScheduledMinuteEvidence } from "../../scheduled-minute-failure";
 import { parseCliReleaseNoticeEvidence } from "../../cli-release-notice-failure";
 import { parseAppleCommerceWatchEvidence } from "../apple-commerce-watch-failure";
 import { postgresConflictMetadata } from "../../postgres-conflict-diagnostic";
@@ -56,7 +57,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&
-          /^scheduled: (?:Account deletion maintenance|Channel deletion maintenance|Sentry event recovery|Gmail notification recovery and renewal|Harness release watch|CLI release notice|Machine load history maintenance|Apple commerce recovery|(?:Teams|Google Chat|Feishu|Telegram) lifecycle maintenance)$/u.test(tag.value)) {
+          /^scheduled: (?:Scheduled minute|Account deletion maintenance|Channel deletion maintenance|Admin activity rollup|Quota wait redelivery|Sentry event recovery|Gmail notification recovery and renewal|Gmail snapshot cleanup|Harness release watch|CLI release notice|Page briefings due|Machine load history maintenance|Apple commerce recovery|(?:Teams|Google Chat|Feishu|Telegram) lifecycle maintenance)$/u.test(tag.value)) {
         lines.push(`Scheduled task: ${tag.value.slice("scheduled: ".length)}`);
       }
       // The browser defect endpoint sets this prefix. Only fixed application copy is readable.
@@ -111,6 +112,14 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
       const evidence = parseHarnessReleaseWatchEvidence(JSON.parse(harness));
       if (evidence) lines.push(`Harness release watch failure: ${evidence.phase} · ${evidence.durationMs} ms · ` +
         `HTTP ${evidence.responseStatus || "unavailable"} · retryable=${evidence.retryable} · overloaded=${evidence.overloaded}`);
+    } catch { /* Malformed optional diagnostics do not fail the issue read. */ }
+  }
+  const scheduledMinute = extra && typeof extra === "object" ? (extra as Record<string, unknown>).scheduled_minute_failure : undefined;
+  if (typeof scheduledMinute === "string" && scheduledMinute.length <= 512) {
+    try {
+      const evidence = parseScheduledMinuteEvidence(JSON.parse(scheduledMinute));
+      if (evidence) lines.push(`Scheduled minute failure: ${evidence.phase} · ${evidence.durationMs} ms · ` +
+        `HTTP ${evidence.responseStatus || "unavailable"} · retryable=${evidence.retryable} · overloaded=${evidence.overloaded} · remote=${evidence.remote}`);
     } catch { /* Malformed optional diagnostics do not fail the issue read. */ }
   }
   const attempts = extra && typeof extra === "object" ? (extra as Record<string, unknown>).database_failure_attempts : undefined;
