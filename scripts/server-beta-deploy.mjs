@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { argumentValue, runCliMain } from "./cli-entrypoint.mjs";
 import { currentLedgerKey, HUB_SUITE_LEDGER_JOB, ledgerRef, remoteCommits } from "./ci-ledger.mjs";
 import { createCloudflareWorkersApi, extractUploadedVersionId } from "./cloudflare-workers-api.mjs";
-import { renderComponent, resolveProfile, loadProfile } from "./deploy-config.mjs";
+import { loadProfile, renderComponent, renderedConfigPath, resolveProfile } from "./deploy-config.mjs";
 import { createHealthChecker, createWranglerRunner, DEFAULT_HOLD_SECONDS, deployWithCanary } from "./hub-canary-deploy.mjs";
 import { buildProductionHubSecrets } from "./hub-production-secrets.mjs";
 import { computeHubContentKey, restoreHubContentHandoff } from "./hub-release-handoff.mjs";
@@ -246,7 +246,24 @@ function gitAuthEnv(token) {
   };
 }
 
-/** Atomically claims the next monotonic semver beta tag directly on `sha` via Git CAS. */
+/**
+ * Creates a detached sibling commit (`parent = sha`, identical tree) so the
+ * immutable semver tag never sits on `main`'s ancestor chain (preserving
+ * `check-release-order --merged-tags-only` on `main` at `1.0.0`) while
+ * remaining a valid `release-commit.mjs` child of `sha`.
+ */
+export function createSiblingReleaseCommit({ root = REPOSITORY_ROOT, sha, tag, env = process.env }) {
+  const tree = execFileSync("git", ["rev-parse", `${sha}^{tree}`], {
+    cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  return execFileSync(
+    "git",
+    [...RELEASE_IDENTITY, "commit-tree", tree, "-p", sha, "-m", `release: ${tag}`],
+    { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  ).trim();
+}
+
+/** Atomically claims the next monotonic semver beta tag on a sibling commit of `sha` via Git CAS. */
 export async function claimAndTagServerBeta({
   root = REPOSITORY_ROOT,
   sha,
@@ -281,14 +298,15 @@ export async function claimAndTagServerBeta({
     Object.assign(process.env, authEnv);
     try {
       await claimRelease({ root, tag, runId, sha, readHolderRun });
+      const tagCommitSha = createSiblingReleaseCommit({ root, sha, tag, env: authEnv });
       const message = serverBetaTagMessage({ tag, scope: components, sha, runId });
-      execFileSync("git", [...RELEASE_IDENTITY, "tag", "--force", "--annotate", "--message", message, tag, sha], {
+      execFileSync("git", [...RELEASE_IDENTITY, "tag", "--force", "--annotate", "--message", message, tag, tagCommitSha], {
         cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
       });
       execFileSync("git", ["push", "--no-verify", "origin", `refs/tags/${tag}:refs/tags/${tag}`], {
         cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
       });
-      return { tag, version, scope: components, sha };
+      return { tag, version, scope: components, sha, tagCommitSha };
     } catch (error) {
       if (attempt === maxAttempts || !/Lost the race|held by running request|already exists/iu.test(error?.message ?? "")) {
         throw error;
@@ -321,6 +339,35 @@ async function fetchJsonWithRetry(url, check, { attempts = 20, delayMs = 1000, l
   throw lastError ?? new Error(`Timed out verifying ${label}`);
 }
 
+/** Renders Hub and Beta Web configs from a resolved production profile with runtime release identity. */
+export async function renderServerBetaConfigs({ scope, profile, deploySha, tag, version, env = process.env, write = true }) {
+  const components = parseServerBetaScope(Array.isArray(scope) ? scope.join(",") : scope);
+  let hubConfigPath = null;
+  let hubConfigText = null;
+  let webConfigPath = null;
+  let webConfigText = null;
+  if (components.includes("hub")) {
+    hubConfigPath = renderedConfigPath("hub", profile);
+    hubConfigText = await renderComponent("hub", profile, {
+      ...env,
+      XMATRIX_SENTRY_RELEASE: tag,
+      XMATRIX_RELEASE_CHANNEL: "beta",
+    });
+    if (write) writeFileSync(hubConfigPath, hubConfigText);
+  }
+  if (components.includes("web")) {
+    webConfigPath = renderedConfigPath("web-beta", profile);
+    webConfigText = await renderComponent("web-beta", profile, {
+      ...env,
+      XMATRIX_DEPLOY_SHA: deploySha,
+      XMATRIX_SENTRY_RELEASE: tag,
+      XMATRIX_RELEASE_VERSION: version,
+    });
+    if (write) writeFileSync(webConfigPath, webConfigText);
+  }
+  return { hubConfigPath, hubConfigText, webConfigPath, webConfigText };
+}
+
 async function runDeployCli(argv) {
   const scope = parseServerBetaScope(argumentValue(argv, "--components", "hub,web"));
   const env = process.env;
@@ -335,12 +382,13 @@ async function runDeployCli(argv) {
   const releaseToken = env.XMATRIX_RELEASE_GITHUB_TOKEN;
   const tempRoot = env.RUNNER_TEMP || os.tmpdir();
 
-  // 1. Fail-closed CI ledger proof on exact main Git tree.
+  // 1. Validate production profile and fail-closed CI ledger proof before claiming a tag.
+  const profile = resolveProfile(await loadProfile("production"), env);
   const ledger = verifyCiLedgerForScope({ scope, rev: deploySha, cwd: REPOSITORY_ROOT });
   console.log(`[server-beta] CI ledger verified for tree ${ledger.treeKey}: ${JSON.stringify(ledger.proofs)}`);
 
-  // 2. Atomically claim and push immutable semver beta tag directly on main SHA.
-  const { tag, version } = await claimAndTagServerBeta({
+  // 2. Atomically claim and push immutable semver beta tag on a 5ms sibling commit of main.
+  const { tag, version, tagCommitSha } = await claimAndTagServerBeta({
     root: REPOSITORY_ROOT,
     sha: deploySha,
     scope,
@@ -348,24 +396,15 @@ async function runDeployCli(argv) {
     token: releaseToken,
     repository,
   });
-  console.log(`[server-beta] claimed and pushed immutable tag ${tag} -> ${deploySha}`);
+  console.log(`[server-beta] claimed and pushed immutable tag ${tag} -> ${tagCommitSha} (source ${deploySha})`);
 
-  // 3. Resolve production profile and render configs with runtime release identity.
-  const profile = resolveProfile(loadProfile("production"), env);
+  // 3. Render Hub and Beta Web configs with runtime release identity.
   const hubOrigin = profile.hub.origin;
   const webOrigin = profile.web.beta.origin;
   const webWorkerName = profile.web.beta.workerName;
-  const hubConfigPath = scope.includes("hub")
-    ? renderComponent("production", "hub", { ...env, XMATRIX_SENTRY_RELEASE: tag }).outputPath
-    : null;
-  const webConfigPath = scope.includes("web")
-    ? renderComponent("production", "web-beta", {
-        ...env,
-        XMATRIX_WEB_BUILD_ID: deploySha,
-        XMATRIX_SENTRY_RELEASE: tag,
-        XMATRIX_RELEASE_VERSION: version,
-      }).outputPath
-    : null;
+  const { hubConfigPath, webConfigPath } = await renderServerBetaConfigs({
+    scope, profile, deploySha, tag, version, env,
+  });
 
   const hubBundleDir = path.join(tempRoot, "server-beta-hub-bundle");
   const hubHandoffDir = path.join(tempRoot, "server-beta-hub-handoff");
@@ -642,6 +681,7 @@ async function runDeployCli(argv) {
       await runAsync(process.execPath, ["scripts/release-notes.mjs"], {
         env: {
           ...env,
+          GITHUB_SHA: tagCommitSha,
           GITHUB_TOKEN: releaseToken || env.GITHUB_TOKEN,
           RELEASE_TAG: tag,
           RELEASE_TITLE: `xMatrix v${version}`,

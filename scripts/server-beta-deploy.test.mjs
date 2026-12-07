@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { parse as parseYaml } from "yaml";
 
 import {
   buildServerBetaReceipt,
+  createSiblingReleaseCommit,
   orchestrateServerBetaDeploy,
   parseServerBetaScope,
+  renderServerBetaConfigs,
   requiredLedgerJobsForScope,
   serverBetaTagMessage,
   verifyCiLedgerForScope,
 } from "./server-beta-deploy.mjs";
+import { loadProfile, resolveProfile } from "./deploy-config.mjs";
+import { releaseCommitProblemAt } from "./release-commit.mjs";
+import { listReleaseTags } from "./release-version-order.mjs";
 import { verifyProductionDeploymentReceipt } from "./verify-production-deployment-receipt.mjs";
 
 const SHA = "c".repeat(40);
@@ -139,6 +147,57 @@ test("orchestrateServerBetaDeploy halts before Web activation and receipts if PG
   assert.equal(ran.includes("activateWeb"), false);
   assert.equal(ran.includes("receipt"), false);
   assert.equal(ran.includes("release"), false);
+});
+
+test("renderServerBetaConfigs resolves async production profile and stamps beta release metadata", async () => {
+  const env = {
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    XMATRIX_HYPERDRIVE_ID: "fedcba9876543210fedcba9876543210",
+    XMATRIX_HYPERDRIVE_SHARD_1_ID: "0123456789abcdef0123456789abcdef",
+    XMATRIX_PLATFORM_ADMIN_EMAILS: "admin@xmatrix.sh",
+    XMATRIX_PLATFORM_ADMIN_SPACE_ID: "space-admin",
+    XMATRIX_RUNTIME_LOCATION_HINT: "apac",
+  };
+  const profile = resolveProfile(await loadProfile("production"), env);
+  const rendered = await renderServerBetaConfigs({
+    scope: ["hub", "web"],
+    profile,
+    deploySha: SHA,
+    tag: "xmatrix-v4.16.1-beta.434",
+    version: "4.16.1-beta.434",
+    env,
+    write: false,
+  });
+  assert.match(rendered.hubConfigText, /XMATRIX_SENTRY_RELEASE = "xmatrix-v4\.16\.1-beta\.434"/u);
+  assert.match(rendered.hubConfigText, /XMATRIX_RELEASE_CHANNEL = "beta"/u);
+  const webJson = JSON.parse(rendered.webConfigText);
+  assert.equal(webJson.vars.XMATRIX_WEB_BUILD_ID, SHA);
+  assert.equal(webJson.vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v4.16.1-beta.434");
+  assert.equal(webJson.vars.XMATRIX_RELEASE_VERSION, "4.16.1-beta.434");
+});
+
+test("createSiblingReleaseCommit keeps beta tags off main's merged history and passes release-commit check", () => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "xmatrix-sibling-tag-"));
+  try {
+    const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+    git(["init", "-q"]);
+    git(["config", "user.email", "beta@xmatrix.sh"]);
+    git(["config", "user.name", "Beta"]);
+    writeFileSync(path.join(repo, "version.json"), '{"version":"1.0.0"}\n');
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "main"]);
+    const mainSha = git(["rev-parse", "HEAD"]);
+
+    const tagCommitSha = createSiblingReleaseCommit({ root: repo, sha: mainSha, tag: "xmatrix-v4.16.1-beta.434" });
+    assert.notEqual(tagCommitSha, mainSha);
+    git(["tag", "-a", "xmatrix-v4.16.1-beta.434", "-m", "beta", tagCommitSha]);
+
+    assert.equal(releaseCommitProblemAt(repo, tagCommitSha, mainSha), null);
+    assert.deepEqual(listReleaseTags(repo, { mergedOnly: true }), []);
+    assert.deepEqual(listReleaseTags(repo, { mergedOnly: false }), ["xmatrix-v4.16.1-beta.434"]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) and share explicit Hub secrets", () => {
