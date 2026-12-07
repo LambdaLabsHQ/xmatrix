@@ -631,12 +631,18 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
           messageId: annotationId,
           body: payload.body,
           author: payload.authorLabel,
+          face: payload.authorKind === "agent"
+            ? { kind: "agent", name: payload.authorLabel, harness: payload.authorLabel.split(":")[0]?.toLowerCase() }
+            : { kind: "user", id: payload.authorLabel, name: payload.authorLabel },
           sentAt: payload.createdAt,
         } as unknown as T,
         replies: payload.replies.map((reply) => ({
           messageId: reply.id,
           body: reply.body,
           author: reply.authorLabel,
+          face: reply.authorKind === "agent"
+            ? { kind: "agent", name: reply.authorLabel, harness: reply.authorLabel.split(":")[0]?.toLowerCase() }
+            : { kind: "user", id: reply.authorLabel, name: reply.authorLabel },
           sentAt: reply.createdAt,
         }) as unknown as T),
       };
