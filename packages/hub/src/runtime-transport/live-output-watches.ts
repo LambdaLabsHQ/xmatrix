@@ -1,3 +1,4 @@
+import { blockStreamMergeAction } from "@xmatrix/core-mbt";
 import {
   createAgentAttentionStream,
   HUMAN_WORKING_PRESENCE_TTL_MS,
@@ -16,6 +17,7 @@ import {
   type AgentAttentionStreamHandle,
   type AgentRuntimeWaiting,
   type AttentionLocus,
+  type HumanChannelBlockStateMessage,
   type LiveBlockDraftInput,
   type LiveBlockDraftRecord,
   type WorkingPresenceInput,
@@ -56,7 +58,8 @@ export interface ChannelLiveWatch {
 export type ChannelLiveOutputFrame =
   | HumanInstanceLiveMessage
   | HumanWorkingPresenceMessage
-  | HumanLiveBlockDraftMessage;
+  | HumanLiveBlockDraftMessage
+  | HumanChannelBlockStateMessage;
 
 /** The slice of Durable Object storage watches use to survive hibernation. */
 export type LiveWatchStorage = Pick<DurableObjectStorage, "get" | "put" | "delete">;
@@ -323,6 +326,8 @@ export class ChannelLiveOutput {
   private readonly watches: ChannelLiveWatches;
   private readonly humanWorkingPresence = new Map<string, Map<string, HeldWorkingPresence>>();
   private readonly liveBlockDrafts = new Map<string, Map<string, HeldLiveBlockDraft>>();
+  /** Active streaming `channel_block_state` snapshots per Channel for 0ms focus/refresh replay. */
+  private readonly activeBlockStates = new Map<string, Map<string, HumanChannelBlockStateMessage>>();
   /**
    * Independent functional attention stream per live Agent Instance (`scan |> dedup |> pairwise |> diffContainer`).
    * Zero global singleton, zero dual-table sync: cross-container eviction and resting trace flow from one pipe.
@@ -353,7 +358,9 @@ export class ChannelLiveOutput {
   snapshotFrames(channelId: string, now = Date.now()): ChannelLiveOutputFrame[] {
     const snapshot = this.activeWorkingPresence(channelId, now);
     const activeDrafts = this.activeLiveBlockDrafts(channelId, now);
-    if (snapshot.length === 0 && activeDrafts.length === 0) return [];
+    const activeBlocks = this.activeBlockStates.get(channelId);
+    const blockSnapshots = activeBlocks ? [...activeBlocks.values()] : [];
+    if (snapshot.length === 0 && activeDrafts.length === 0 && blockSnapshots.length === 0) return [];
     return [
       ...snapshot.map((record): HumanWorkingPresenceMessage => ({
         type: "working_presence",
@@ -365,7 +372,75 @@ export class ChannelLiveOutput {
         channelId,
         draft,
       })),
+      ...blockSnapshots,
     ];
+  }
+
+  /**
+   * Publishes a monotonic `channel_block_state` frame emitted by the single-writer
+   * `ChannelBlockSession` DO: updates the in-memory late-joiner snapshot via the
+   * Z3-proved semilattice rule and fans out to watching Humans.
+   */
+  publishBlockState(
+    frame: HumanChannelBlockStateMessage,
+    now = Date.now(),
+    extraRecipients?: readonly string[],
+  ): void {
+    const channelBlocks = this.activeBlockStates.get(frame.channelId);
+    if (frame.status !== "streaming") {
+      if (channelBlocks) {
+        channelBlocks.delete(frame.blockId);
+        if (channelBlocks.size === 0) this.activeBlockStates.delete(frame.channelId);
+      }
+    } else {
+      let target = channelBlocks;
+      if (!target) {
+        if (this.activeBlockStates.size < LIVE_WATCHED_CHANNELS) {
+          this.activeBlockStates.set(frame.channelId, target = new Map());
+        }
+      }
+      if (target) {
+        const existing = target.get(frame.blockId);
+        const incomingIsDelta = typeof frame.append === "string" && typeof frame.body !== "string";
+        const action = blockStreamMergeAction({
+          hasLocal: existing !== undefined,
+          localEntity: existing?.entityVersion ?? 0,
+          localLive: existing?.liveRev ?? 0,
+          incomingEntity: frame.entityVersion,
+          incomingLive: frame.liveRev,
+          incomingIsDelta,
+          incomingBaseLive: frame.baseLiveRev ?? 0,
+        });
+        if (action === "apply_full") {
+          if (target.has(frame.blockId) || target.size < LIVE_BLOCK_DRAFTS_PER_CHANNEL) {
+            const snapshotFrame: HumanChannelBlockStateMessage = {
+              type: "channel_block_state",
+              channelId: frame.channelId,
+              blockId: frame.blockId,
+              entityVersion: frame.entityVersion,
+              liveRev: frame.liveRev,
+              status: "streaming",
+              body: frame.body ?? "",
+              ...(frame.from ? { from: frame.from } : existing?.from ? { from: existing.from } : {}),
+              ...(frame.placement ? { placement: frame.placement } : existing?.placement ? { placement: existing.placement } : {}),
+              ...(frame.since !== undefined ? { since: frame.since } : existing?.since !== undefined ? { since: existing.since } : {}),
+            };
+            target.set(frame.blockId, snapshotFrame);
+          }
+        } else if (action === "apply_delta" && existing) {
+          target.set(frame.blockId, {
+            ...existing,
+            entityVersion: frame.entityVersion,
+            liveRev: frame.liveRev,
+            body: `${existing.body ?? ""}${frame.append ?? ""}`,
+          });
+        }
+      }
+    }
+    const recipients = this.mergeRecipients(this.watches.watchers(frame.channelId, now), extraRecipients);
+    if (recipients.length > 0) {
+      this.broadcastToWatchers(recipients, frame);
+    }
   }
 
   /**

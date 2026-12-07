@@ -16,6 +16,7 @@ import {
   HUMAN_CLIENT_WORKING_PRESENCE,
 } from "@xmatrix/protocol/connections/human";
 import {
+  BLOCK_STREAM_V1_CAPABILITY,
   HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN,
   inferClientReleaseChannel,
   normalizeClientPlatform,
@@ -105,6 +106,8 @@ export interface HumanRuntimeSession {
   workingPresenceCharSpan?: true;
   /** The client consumes real-time transient `channel_live_block_draft` frames. */
   liveBlockDraft?: true;
+  /** The client consumes unified monotonic `channel_block_state` frames (`block_stream_v1`). */
+  blockStream?: true;
 }
 
 /**
@@ -390,6 +393,7 @@ export class HumanRuntimeTransport {
         if (frame.type === "instance_live" && !session.instanceLive) continue;
         if (frame.type === "working_presence" && !session.workingPresence) continue;
         if (frame.type === "channel_live_block_draft" && !session.liveBlockDraft) continue;
+        if (frame.type === "channel_block_state" && !session.blockStream) continue;
         try {
           this.sockets.send(socket, frame);
           delivered += 1;
@@ -463,6 +467,7 @@ export class HumanRuntimeTransport {
       const workingPresenceCharSpan = Array.isArray(device.capabilities) &&
         device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN);
       const liveBlockDraft = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_LIVE_BLOCK_DRAFT);
+      const blockStream = Array.isArray(device.capabilities) && device.capabilities.includes(BLOCK_STREAM_V1_CAPABILITY);
       const session: HumanRuntimeSession = {
         user: authentication.user,
         connectedAt: now,
@@ -482,6 +487,7 @@ export class HumanRuntimeTransport {
         ...(workingPresence ? { workingPresence: true as const } : {}),
         ...(workingPresenceCharSpan ? { workingPresenceCharSpan: true as const } : {}),
         ...(liveBlockDraft ? { liveBlockDraft: true as const } : {}),
+        ...(blockStream ? { blockStream: true as const } : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);
       this.dirtyAttachments.add(ws);
@@ -550,7 +556,7 @@ export class HumanRuntimeTransport {
     const focus = {};
     this.focuses.set(ws, focus);
     const sameFocus = session.focusedChannelId === nextFocusedChannelId;
-    const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft);
+    const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft || session.blockStream);
     const sendIfCurrent = (outbound: HumanServerMessage) => {
       const active = this.sockets.get(ws);
       if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) {
@@ -619,7 +625,7 @@ export class HumanRuntimeTransport {
     if (!ctx) return;
     // A watch costs a read and a request to each cell holding the Channel's
     // Agents; a socket that could not show the frames is not granted one.
-    if ((!ctx.session.instanceLive && !ctx.session.workingPresence && !ctx.session.liveBlockDraft) || !this.onChannelLiveWatch) {
+    if ((!ctx.session.instanceLive && !ctx.session.workingPresence && !ctx.session.liveBlockDraft && !ctx.session.blockStream) || !this.onChannelLiveWatch) {
       return ctx.refuse("Live output is not available on this connection");
     }
     try {
@@ -874,5 +880,6 @@ function humanSessionAcceptsFrame(session: HumanRuntimeSession, message: HumanSe
   if (message.type === "browser_read_requested") return session.browserRead === true;
   if (message.type === "working_presence") return session.workingPresence === true;
   if (message.type === "channel_live_block_draft") return session.liveBlockDraft === true;
+  if (message.type === "channel_block_state") return session.blockStream === true;
   return message.type !== "instance_records" && message.type !== "instance_activity" || session.instanceRecords === true;
 }

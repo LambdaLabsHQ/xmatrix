@@ -225,6 +225,8 @@ export interface AgentInstanceSocketBackend {
   ): void | Promise<void>;
   /** How the cell tells whether a connection's machine can act on what it is sent. */
   observeMachineReachability?(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void;
+  /** Publishes monotonic `channel_block_state` frames emitted by the single-writer DO to Channel watchers. */
+  observeBlockStatePublisher?(publish: (frame: import("@xmatrix/protocol").HumanChannelBlockStateMessage) => void): void;
   /** Checkpoint a connection whose machine became reachable or not, at its current report count. */
   reproject?(session: Readonly<AgentInstanceRuntimeSession>): Promise<void>;
 }
