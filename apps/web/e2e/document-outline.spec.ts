@@ -18,6 +18,11 @@ import {
 
 const PAGE_ID_GUIDE = "22222222-2222-4222-8222-222222222201";
 
+const TALL_FILLER = Array.from(
+  { length: 8 },
+  (_, index) => `Section context paragraph ${index + 1}: keep enough vertical height so TOC jumps visibly align headings to the top of the viewport.`,
+).join("\n\n");
+
 const GUIDE_BODY = [
   "# Release Guide",
   "",
@@ -25,13 +30,19 @@ const GUIDE_BODY = [
   "",
   "Deploy Hub first when authority changes are included, then ship Web to beta.xmatrix.sh.",
   "",
+  TALL_FILLER,
+  "",
   "## 2. Canary Ratio",
   "",
   "Hold 5% traffic for 2 hours and watch 5xx rates before expanding to 20% and 100%.",
   "",
+  TALL_FILLER,
+  "",
   "## 3. Verification",
   "",
   "Confirm the live Worker revision matches the released commit and verify inline comments.",
+  "",
+  TALL_FILLER,
   "",
 ].join("\n");
 
@@ -73,6 +84,23 @@ async function expectSummaryAboveContents(drawer: Locator, expectedHeadings: rea
   expect(summaryBox!.y).toBeLessThan(contentsBox!.y);
 }
 
+async function expectHeadingAlignedNearViewportTop(container: Locator, heading: Locator) {
+  await expect
+    .poll(async () => {
+      const containerBox = await container.boundingBox();
+      const headingBox = await heading.boundingBox();
+      if (!containerBox || !headingBox) return Number.POSITIVE_INFINITY;
+      return headingBox.y - containerBox.y;
+    }, { timeout: 10_000 })
+    .toBeLessThanOrEqual(48);
+
+  const containerBox = await container.boundingBox();
+  const headingBox = await heading.boundingBox();
+  expect(containerBox).not.toBeNull();
+  expect(headingBox).not.toBeNull();
+  expect(headingBox!.y - containerBox!.y).toBeGreaterThanOrEqual(0);
+}
+
 test("Channel renders Contents directly under Summary inside the outer details drawer with an unobstructed prose column", async ({ page }) => {
   const channelWithHeadings = {
     ...E2E_CHANNEL,
@@ -111,6 +139,8 @@ test("Channel renders Contents directly under Summary inside the outer details d
           "```",
           "",
           "Initial rollout preparation is green across CI and staging checks.",
+          "",
+          TALL_FILLER,
         ].join("\n"),
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
@@ -124,9 +154,27 @@ test("Channel renders Contents directly under Summary inside the outer details d
           "",
           "Start with 5% traffic for 2 hours, then widen to 20% and full production.",
           "",
+          TALL_FILLER,
+          "",
           "### 2.1 Rollback Guard",
           "",
           "Revert immediately if 5xx exceeds 0.5% or P99 latency doubles.",
+          "",
+          TALL_FILLER,
+        ].join("\n"),
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "m-3",
+        channelId: "channel-toc",
+        sequence: 3,
+        body: [
+          "Post-rollout verification notes without extra headings so earlier headings can align all the way to the top edge.",
+          "",
+          TALL_FILLER,
+          "",
+          TALL_FILLER,
         ].join("\n"),
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
@@ -157,11 +205,24 @@ test("Channel renders Contents directly under Summary inside the outer details d
   // Prose column remains completely free of floating outline cards
   await expect(page.locator(".app-message-timeline").getByTestId("document-heading-outline")).toHaveCount(0);
 
-  // Clicking a heading jumps smoothly within the timeline
+  // Clicking a heading aligns it to the top of the timeline without message-row highlighting
+  const timeline = page.locator(".app-message-timeline");
+  await detailsDrawer.getByTestId("outline-heading-item").nth(1).click();
+  await expectHeadingAlignedNearViewportTop(
+    timeline,
+    timeline.getByRole("heading", { name: "2. Rollout Plan" }),
+  );
+  await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
+
   await detailsDrawer.getByTestId("outline-heading-item").nth(2).click();
   await expect(
-    page.locator(".app-message-timeline").getByText("Revert immediately if 5xx exceeds 0.5%"),
+    timeline.getByText("Revert immediately if 5xx exceeds 0.5%"),
   ).toBeVisible();
+  await expectHeadingAlignedNearViewportTop(
+    timeline,
+    timeline.getByRole("heading", { name: "2.1 Rollback Guard" }),
+  );
+  await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
 
   // Switching to a plain channel (< 2 headings) hides Contents
   await page.locator("[data-channel-row-id='channel-plain']").click();
@@ -204,6 +265,9 @@ async function setupGuidePageFixtures(page: Page) {
     headRevision: 2,
     blocks: [],
   });
+  await fixtureJson(page, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u, {
+    comments: [],
+  });
   await fixtureJson(page, "page-doc", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${PAGE_ID_GUIDE}$`, "u"), {
     page: {
       ...guideMeta,
@@ -232,7 +296,12 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   // Prose column has no floating outline card
   await expect(page.locator(".page-document").first().getByTestId("document-heading-outline")).toHaveCount(0);
 
-  await pageDetails.getByTestId("outline-heading-item").nth(3).click();
+  const article = page.locator(".app-page-article").first();
+  await pageDetails.getByTestId("outline-heading-item").nth(2).click();
+  await expectHeadingAlignedNearViewportTop(
+    article,
+    article.getByRole("heading", { name: "2. Canary Ratio" }),
+  );
 
   // Toggling Page details hides and restores the outer drawer cleanly
   const detailsBtn = page.getByRole("button", { name: "Page details" });
@@ -276,11 +345,44 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
     from: E2E_USER_SENDER,
   }));
 
+  const olderHeadingMessage = {
+    messageId: "m-100",
+    channelId: "channel-long-toc",
+    sequence: 100,
+    body: [
+      "## 频道与页面的交互讨论",
+      "",
+      TALL_FILLER,
+      "",
+      "### 随手开聊与出处",
+      "",
+      "Every TOC click should land directly at the top of the viewport without message highlight.",
+      "",
+      TALL_FILLER,
+      "",
+      "### 文档目录",
+      "",
+      TALL_FILLER,
+    ].join("\n"),
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+  };
+
   await fixtureJson(page, "history-long", "**/api/xmatrix/channels/channel-long-toc/history**", {
     messages: recentMessages,
     hasMore: true,
     historyHeadSequence: 398,
   });
+  await fixtureJson(
+    page,
+    "history-long-seek",
+    /\/api\/xmatrix\/channels\/channel-long-toc\/history\?.*beforeSequence=101\b/u,
+    {
+      messages: [olderHeadingMessage],
+      hasMore: false,
+      historyHeadSequence: 398,
+    },
+  );
 
   await page.goto("/app/personal-sspaceperso/channels/channel-long-toc");
   const detailsDrawer = page.getByRole("complementary", { name: "Channel details" });
@@ -289,7 +391,19 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
     "随手开聊与出处",
     "文档目录",
   ]);
-  await expect(page.locator(".app-message-timeline").getByTestId("document-heading-outline")).toHaveCount(0);
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByTestId("document-heading-outline")).toHaveCount(0);
+
+  // Clicking an off-window TOC heading seeks history, lands the exact heading at viewport top, and never highlights the message row
+  await detailsDrawer.getByTestId("outline-heading-item").nth(1).click();
+  await expect(
+    timeline.getByText("Every TOC click should land directly at the top of the viewport"),
+  ).toBeVisible({ timeout: 20_000 });
+  await expectHeadingAlignedNearViewportTop(
+    timeline,
+    timeline.getByRole("heading", { name: "随手开聊与出处" }),
+  );
+  await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
 });
 
 test.describe("Mobile Page details overlay", () => {

@@ -38,6 +38,7 @@ import { codeHighlight } from "./page-code-highlight";
 import { pageTriggers } from "./page-triggers";
 import { tableCells } from "./page-table-cells-plugin";
 import { mountHeadingMenu, type HeadingMenu } from "./page-heading-menu";
+import { scrollElementIntoContainerTop } from "@/components/dashboard/workspace-shell-helpers";
 import { NEW_PAGE_TITLE } from "./page-creation";
 import { mountSectionAgents, type SectionAgent } from "./page-section-agents";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
@@ -889,11 +890,25 @@ function rangeAnchor(state: EditorState, fragment: Y.XmlFragment, from: number, 
   };
 }
 
-/** Scrolls a section into view, for following someone on the page. */
-export function scrollToSection(view: EditorView, blockId: string): void {
+/** Scrolls a section into view, for following someone on the page or jumping from Contents. */
+export function scrollToSection(
+  view: EditorView,
+  blockId: string,
+  align: "center" | "start" = "center",
+): void {
   const block = pageDocBlocks(view.state.doc).find((entry) => entry.id === blockId);
   const dom = view.nodeDOM(block?.pos ?? 0);
-  if (dom instanceof HTMLElement) dom.scrollIntoView({ block: "center", behavior: "smooth" });
+  if (!(dom instanceof HTMLElement)) return;
+  if (align === "start") {
+    const scrollContainer = dom.closest<HTMLElement>(".app-page-article, .app-mobile-page-article");
+    if (scrollContainer) {
+      scrollElementIntoContainerTop(dom, scrollContainer, { behavior: "smooth" });
+      return;
+    }
+    dom.scrollIntoView({ block: "start", behavior: "smooth" });
+    return;
+  }
+  dom.scrollIntoView({ block: "center", behavior: "smooth" });
 }
 
 /**

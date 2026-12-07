@@ -212,6 +212,8 @@ import {
   type DocumentOutlineEntry,
 } from "./document-heading-outline-model";
 import { messageAnchorId } from "./timeline-view-model";
+import { findHeadingElementInMessageRow } from "./use-message-jump";
+import { scrollElementIntoContainerTop } from "./workspace-shell-helpers";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 import { cn } from "@/lib/utils";
@@ -2299,19 +2301,20 @@ export const ChannelDetails = memo(function ChannelDetails({
     : onJumpToMessage;
   const handleSelectChannelOutlineEntry = (entry: DocumentOutlineEntry) => {
     closeOverlayOnPhoneOnly();
+    if (entry.messageId && onJumpToMessage) {
+      onJumpToMessage(entry.messageId, entry.sequence, undefined, {
+        kind: "heading",
+        headingIndexInMessage: entry.headingIndexInMessage ?? 0,
+      });
+      return;
+    }
     if (entry.anchorId) {
       const host = document.getElementById(entry.anchorId);
-      if (host && host.closest(".app-message-timeline")) {
-        const headings = host.querySelectorAll<HTMLElement>("h1, h2, h3");
-        const target = typeof entry.headingIndexInMessage === "number"
-          ? headings[entry.headingIndexInMessage] ?? host
-          : host;
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        return;
+      const container = host?.closest<HTMLElement>(".app-message-timeline") ?? null;
+      if (host && container) {
+        const target = findHeadingElementInMessageRow(host, entry.headingIndexInMessage) ?? host;
+        scrollElementIntoContainerTop(target, container);
       }
-    }
-    if (entry.messageId) {
-      handleJumpInDetails?.(entry.messageId, entry.sequence);
     }
   };
   const handleOpenTraceInDetails = mobileOverlayOpen && onCloseMobileOverlay

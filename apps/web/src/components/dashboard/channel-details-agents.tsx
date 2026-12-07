@@ -27,6 +27,7 @@ import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
 import { ownerHarnessLoginAccount } from "./harness-login-account";
+import type { TimelineJumpTarget } from "./use-message-jump";
 import { useOwnerMachineDaemons } from "./use-owner-harness-account";
 import { agentInstancePendingModelSummary } from "./agent-instance-tag-edits";
 import { agentWorkAnchorMessageId, humanWorkAnchorMessageId } from "./agent-rail-helpers";
@@ -93,7 +94,12 @@ export type ChannelDetailsAgentControlsProps = {
   onRunChannelCommand?: (body: string) => void;
   onPrefillCommand?: (commandPrefix: string) => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
-  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
+  onJumpToMessage?: (
+    messageId: string,
+    sequence?: number,
+    actorKey?: string,
+    target?: TimelineJumpTarget,
+  ) => void;
 };
 
 export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({

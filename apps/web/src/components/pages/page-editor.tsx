@@ -424,7 +424,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   /** Who is on each section and when it last changed, drawn beside it. */
   sections?: Map<string, SectionNote>;
   /** A section to bring into view; a new `seq` follows again. */
-  follow?: { blockId: string; seq: number } | null;
+  follow?: { blockId: string; seq: number; align?: "center" | "start" } | null;
   /** Each new value puts the writer's caret at the end of the text, to go on writing there. */
   writeOn?: number;
   onOpenConversation?: (conversationId: string) => void;
@@ -1136,7 +1136,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [sections, canEdit]);
 
   useEffect(() => {
-    if (view.current && follow) scrollToSection(view.current, follow.blockId);
+    if (view.current && follow) scrollToSection(view.current, follow.blockId, follow.align);
   }, [follow]);
   useEffect(() => {
     const current = view.current;
