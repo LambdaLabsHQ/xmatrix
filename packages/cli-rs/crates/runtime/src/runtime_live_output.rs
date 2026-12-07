@@ -1001,15 +1001,16 @@ impl Reporter {
         } else {
             None
         };
-        if is_streamed {
+        if is_streamed || is_streamed_edit {
             if self.synced {
-                // Watchers get the rest of the reply before anything newer; the
-                // message replaces it when it lands.
+                // Watchers get the rest of the reply or in-place edit before anything
+                // newer; the committed message replaces it when it lands.
+                let reply_ref = is_streamed.then_some(&reply);
                 let mut rest = &body[self.sent.min(body.len())..];
                 while !rest.is_empty() {
                     let next = piece(rest);
                     let frame = self.frame_with_placement(
-                        Some(&reply),
+                        reply_ref,
                         Some(&draft.placement),
                         Some(next.to_string()),
                     );
@@ -1017,7 +1018,12 @@ impl Reporter {
                     rest = &rest[next.len()..];
                 }
                 if body.is_empty() && self.shown {
-                    self.abandon(&reply);
+                    if is_streamed {
+                        self.abandon(&reply);
+                    } else if let Some(block_id) = streamed_edit_block_id.as_deref() {
+                        let segment_id = self.segment_id.clone();
+                        self.abandon_edit(block_id, &segment_id);
+                    }
                 }
             }
             self.end_reply_segment();
@@ -1025,32 +1031,6 @@ impl Reporter {
                 // A non-final reply leaves the turn running: begin the next work
                 // stretch and switch back to Thinking so watchers keep a live work
                 // row even if local text or model thinking follows before any tool.
-                self.ensure_work_span();
-                self.set_state(LiveOutputState::Thinking, None, None, None);
-            }
-        } else if is_streamed_edit {
-            if self.synced {
-                let mut rest = &body[self.sent.min(body.len())..];
-                while !rest.is_empty() {
-                    let next = piece(rest);
-                    let frame = self.frame_with_placement(
-                        None,
-                        Some(&draft.placement),
-                        Some(next.to_string()),
-                    );
-                    self.outbox.push_back(frame);
-                    rest = &rest[next.len()..];
-                }
-                if body.is_empty()
-                    && self.shown
-                    && let Some(block_id) = streamed_edit_block_id.as_deref()
-                {
-                    let segment_id = self.segment_id.clone();
-                    self.abandon_edit(block_id, &segment_id);
-                }
-            }
-            self.end_reply_segment();
-            if !draft.attrs.final_reply && !body.is_empty() {
                 self.ensure_work_span();
                 self.set_state(LiveOutputState::Thinking, None, None, None);
             }

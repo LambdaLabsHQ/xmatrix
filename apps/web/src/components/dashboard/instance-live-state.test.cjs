@@ -329,29 +329,24 @@ test("in-place streamed edit settles across thinking/tool/idle frames until chan
   assert.equal(liveStreamEditCloseHandoffSource(true, true, true), "settling_edit");
 
   // Case 1: non-final `edit:self` closes and immediately emits `thinking` + `tool` before PATCH lands.
+  const expectedEdit = {
+    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
+  };
   let state = after([
     { seq: 1, segmentId: "seg-edit-1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "Phase 2: " },
     { seq: 2, segmentId: "seg-edit-1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "verified root cause." },
   ], NO_INSTANCE_LIVE, 1_000);
-  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), {
-    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
-  });
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), expectedEdit);
 
   state = applyInstanceLive(state, frame({ seq: 3, segmentId: "seg-work-2", state: "thinking" }), 1_080);
-  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), {
-    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
-  });
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), expectedEdit);
 
   state = applyInstanceLive(state, frame({ seq: 4, segmentId: "seg-work-2", state: "tool", toolName: "Bash" }), 1_160);
-  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), {
-    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
-  });
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), expectedEdit);
 
   // Settled edit survives an Instance leaving presence while its PATCH is already in flight.
   const afterLeave = keepLiveInstances(state, new Set());
-  assert.deepEqual(liveBlockEditForMessage(afterLeave, "block-1"), {
-    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
-  });
+  assert.deepEqual(liveBlockEditForMessage(afterLeave, "block-1"), expectedEdit);
 
   // Authoritative `channel_message_updated` lands and hands off cleanly.
   const committed = commitLiveReply(state, "block-1", "update", 1_500);

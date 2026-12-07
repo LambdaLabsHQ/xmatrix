@@ -1054,21 +1054,7 @@ async fn deliver(send: Outgoing) {
                         locked(&PROGRESS_BLOCKS).remove(&channel_id);
                     }
                     Err(reason) => {
-                        if local_streamed {
-                            crate::runtime_live_output::reply_abandoned(
-                                &relay,
-                                &channel_id,
-                                &reply.reply,
-                            );
-                        }
-                        if let Some(edit_block_id) = reply.streamed_edit.as_deref() {
-                            crate::runtime_live_output::edit_abandoned(
-                                &relay,
-                                &channel_id,
-                                edit_block_id,
-                                &reply.reply.segment_id,
-                            );
-                        }
+                        abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
                         notify(&relay, &channel_id, refusal_prompt(&prev.message_id, &reason));
                         return;
                     }
@@ -1081,14 +1067,7 @@ async fn deliver(send: Outgoing) {
         Some(raw) => match resolve_block_ref_with_refresh(&relay, target_channel, raw).await {
             Ok(id) => Some(id),
             Err(reason) => {
-                if let Some(edit_block_id) = reply.streamed_edit.as_deref() {
-                    crate::runtime_live_output::edit_abandoned(
-                        &relay,
-                        &channel_id,
-                        edit_block_id,
-                        &reply.reply.segment_id,
-                    );
-                }
+                abandon_streamed_preview(&relay, &channel_id, false, &reply);
                 notify(&relay, &channel_id, refusal_prompt(raw, &reason));
                 return;
             }
@@ -1280,19 +1259,28 @@ async fn deliver(send: Outgoing) {
             {
                 clear_own_channel_block(target_channel, effective_edit_id);
             }
-            if local_streamed {
-                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
-            }
-            if let Some(edit_block_id) = reply.streamed_edit.as_deref() {
-                crate::runtime_live_output::edit_abandoned(
-                    &relay,
-                    &channel_id,
-                    edit_block_id,
-                    &reply.reply.segment_id,
-                );
-            }
+            abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
             notify(&relay, &channel_id, refusal_prompt(delivered_id, &reason));
         }
+    }
+}
+
+fn abandon_streamed_preview(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    channel_id: &str,
+    local_streamed: bool,
+    reply: &ClosedReply,
+) {
+    if local_streamed {
+        crate::runtime_live_output::reply_abandoned(relay, channel_id, &reply.reply);
+    }
+    if let Some(edit_block_id) = reply.streamed_edit.as_deref() {
+        crate::runtime_live_output::edit_abandoned(
+            relay,
+            channel_id,
+            edit_block_id,
+            &reply.reply.segment_id,
+        );
     }
 }
 
