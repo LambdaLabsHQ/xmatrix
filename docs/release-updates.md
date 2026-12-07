@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: abstract Channel addressing onto canonical document addresses (`#section:` / `#doc:`)
+
+Abstracts Channel addressing onto canonical document-level URL fragments across Protocol, Web, and Chrome Extension while preserving backward-compatible parsing of legacy `#message:` links: adds `ChannelDocumentFragment` (`#section:<slug>[~N]`, `#doc:<id>`, `#doc:<id>:h<n>`) with Unicode/CJK slugification and duplicate-heading disambiguation (`packages/protocol/src/channel-document-address.ts`); updates `channel-links.ts`, `message-link-origin.ts`, `use-channel-inline-comments.tsx`, `use-workspace-shell-actions.ts`, `use-message-jump.ts`, `workspace-shell-helpers.tsx`, `extension-embed.ts`, and `apps/chrome-extension/src/background.js` so internal navigation, cross-channel origin links, promoted comment back-links, and Chrome side-panel open paths emit canonical `#section:` / `#doc:` fragments instead of leaking `#message:`; resolves cold `#section:<slug>` deep links across both Channels (including off-window paginated headings via `channel_outline`, landing at viewport top with zero message highlight) and Pages (`pages-view.tsx`); and adds hover copy-section-link controls to `DocumentHeadingOutline` for Channels and Pages. Protocol, Web, and Chrome Extension. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: assert production `message.edit` live-routing round trips in CI
 
 Connection Budget failures on `message.edit` (12.1) were already fixed by collapsing finalize writes in PR #2813, but the CI round-trip gate still exercised the path without `includeLiveRouting: true`. Production always reads `message_live_routing_v1` inside the edit transaction (`postgres-message-authority.ts`), so the budget test now enables live routing and pins the ordinary path at 9 named SQL / 11 round trips (one trip of budget remaining). DB tests only. Recovery is reverting this change.

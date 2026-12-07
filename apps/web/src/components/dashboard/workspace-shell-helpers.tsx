@@ -1,5 +1,5 @@
 "use client";
-import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, type AgentInvocationSelection } from "@xmatrix/protocol";
+import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, parseChannelDocumentHash, type AgentInvocationSelection } from "@xmatrix/protocol";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import type { UnsentMessageAction } from "./message-unsent-notice";
@@ -565,10 +565,9 @@ export function isTimelineNearBottom(scrollContainer: HTMLDivElement): boolean {
   );
 }
 
-/* The row a `#message:` hash addresses, or null. Scrolling and verifying must
-   resolve through this one function: a hash has both a raw and a
-   percent-decoded candidate, and resolving twice risks scrolling one element
-   and then checking the other. */
+/* The row a document hash (`#doc:`, `#doc:…:h<n>`, or legacy `#message:`) addresses, or null.
+   Scrolling and verifying must resolve through this one function so raw and
+   percent-decoded ids never disagree. */
 export function resolveTimelineAnchor(
   hash: string,
   scrollContainer: HTMLElement | null,
@@ -576,10 +575,15 @@ export function resolveTimelineAnchor(
   const rawAnchorId = hash.startsWith("#") ? hash.slice(1) : hash;
   if (!rawAnchorId) return null;
 
-  const anchorIds = [rawAnchorId];
+  const anchorIds: string[] = [];
+  const parsed = parseChannelDocumentHash(hash);
+  if (parsed && parsed.kind !== "section") {
+    anchorIds.push(`message:${parsed.blockId}`);
+  }
+  if (!anchorIds.includes(rawAnchorId)) anchorIds.push(rawAnchorId);
   try {
     const decodedAnchorId = decodeURIComponent(rawAnchorId);
-    if (decodedAnchorId !== rawAnchorId) anchorIds.push(decodedAnchorId);
+    if (!anchorIds.includes(decodedAnchorId)) anchorIds.push(decodedAnchorId);
   } catch {
     // Keep the raw hash when it is not percent encoded.
   }

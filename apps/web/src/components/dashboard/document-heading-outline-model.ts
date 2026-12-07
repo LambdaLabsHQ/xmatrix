@@ -1,4 +1,5 @@
 import {
+  assignChannelOutlineSectionSlugs,
   extractChannelDocumentOutline,
   isOutlineEligibleChannelBody,
   plainOutlineHeadingText,
@@ -16,6 +17,10 @@ export interface DocumentOutlineEntry {
   readonly id: string;
   readonly level: OutlineHeadingLevel;
   readonly text: string;
+  /** Deterministic document-address section slug (e.g. `2-rollout-plan`, `随手开聊与出处`). */
+  readonly sectionSlug?: string;
+  /** 0-based disambiguator when multiple headings share `sectionSlug`. */
+  readonly sectionOccurrence?: number;
   readonly messageId?: string;
   readonly anchorId?: string;
   readonly sequence?: number;
@@ -23,6 +28,16 @@ export interface DocumentOutlineEntry {
   readonly headingIndexInMessage?: number;
   readonly blockId?: string;
   readonly headingIndexInDocument?: number;
+}
+
+function attachSectionSlugs(entries: DocumentOutlineEntry[]): DocumentOutlineEntry[] {
+  if (entries.length === 0) return entries;
+  const assigned = assignChannelOutlineSectionSlugs(entries);
+  return entries.map((entry, index) => ({
+    ...entry,
+    sectionSlug: assigned[index]!.slug,
+    sectionOccurrence: assigned[index]!.occurrence,
+  }));
 }
 
 export interface ChannelOutlineRow {
@@ -86,7 +101,7 @@ export function projectChannelOutlineEntries(
       headingIndexInMessage += 1;
     }
   }
-  return entries;
+  return attachSectionSlugs(entries);
 }
 
 function outlineOrderKey(entry: Pick<DocumentOutlineEntry, "position" | "sequence">): string {
@@ -144,7 +159,7 @@ export function mergeChannelOutlineEntries(
   }
 
   if (offWindowEntries.length === 0) return liveEntries;
-  return [...offWindowEntries, ...liveEntries].sort(compareDocumentOutlineEntries);
+  return attachSectionSlugs([...offWindowEntries, ...liveEntries].sort(compareDocumentOutlineEntries));
 }
 
 /**
@@ -172,7 +187,7 @@ export function projectPageOutlineEntries(
       });
       headingIndexInDocument += 1;
     }
-    return entries;
+    return attachSectionSlugs(entries);
   }
 
   if (!fallbackMarkdown) return [];
@@ -190,5 +205,5 @@ export function projectPageOutlineEntries(
     });
     headingIndexInDocument += 1;
   }
-  return entries;
+  return attachSectionSlugs(entries);
 }

@@ -194,6 +194,7 @@ import {
 } from "@/components/dashboard/channel-about-review-request";
 
 import {
+  absoluteChannelDocumentUrl,
   channelTitle,
 } from "@/components/dashboard/channel-links";
 
@@ -2452,6 +2453,19 @@ export const ChannelDetails = memo(function ChannelDetails({
             <DocumentHeadingOutline
               entries={channelOutlineEntries}
               onSelect={handleSelectChannelOutlineEntry}
+              getEntryLink={(entry) =>
+                entry.sectionSlug
+                  ? absoluteChannelDocumentUrl(
+                      channel,
+                      space ? [space] : [],
+                      {
+                        kind: "section",
+                        slug: entry.sectionSlug,
+                        occurrence: entry.sectionOccurrence ?? 0,
+                      },
+                    )
+                  : null
+              }
             />
           )}
 
