@@ -1837,9 +1837,10 @@ mod unix_tests {
         let _ = detached.wait();
     }
 
-    #[test]
-    fn session_guard_preserves_detached_child_session() {
-        let pid_file = temp_pid_file("unix-detached-session-isolation");
+    fn spawn_detached_session_bridge_helper(
+        prefix: &str,
+    ) -> (std::path::PathBuf, std::process::Child, u32) {
+        let pid_file = temp_pid_file(prefix);
         let mut command = Command::new(std::env::current_exe().expect("resolve test executable"));
         command
             .args([
@@ -1850,9 +1851,16 @@ mod unix_tests {
             .env("XMATRIX_TEST_DETACHED_SESSION_HELPER", "1");
         configure_fixture_command(&mut command, &pid_file);
         configure_fixture_session(&mut command);
-        let mut old_leader = command.spawn().expect("spawn old session leader");
-        let mut guard = guard_std_child(&mut old_leader).expect("bind old session leader");
+        let parent = command.spawn().expect("spawn detached-session helper");
         let detached_pid = read_descendant_pid(&pid_file);
+        (pid_file, parent, detached_pid)
+    }
+
+    #[test]
+    fn session_guard_preserves_detached_child_session() {
+        let (pid_file, mut old_leader, detached_pid) =
+            spawn_detached_session_bridge_helper("unix-detached-session-isolation");
+        let mut guard = guard_std_child(&mut old_leader).expect("bind old session leader");
         assert!(process_alive(detached_pid));
 
         let old_session = unsafe { libc::getsid(old_leader.id() as libc::pid_t) };
@@ -1876,19 +1884,8 @@ mod unix_tests {
 
     #[test]
     fn live_descendant_pids_observes_detached_session_child_until_exit() {
-        let pid_file = temp_pid_file("unix-live-descendant-pids");
-        let mut command = Command::new(std::env::current_exe().expect("resolve test executable"));
-        command
-            .args([
-                "--exact",
-                "unix_tests::detached_session_bridge_helper",
-                "--ignored",
-            ])
-            .env("XMATRIX_TEST_DETACHED_SESSION_HELPER", "1");
-        configure_fixture_command(&mut command, &pid_file);
-        configure_fixture_session(&mut command);
-        let mut parent = command.spawn().expect("spawn parent");
-        let detached_pid = read_descendant_pid(&pid_file);
+        let (pid_file, mut parent, detached_pid) =
+            spawn_detached_session_bridge_helper("unix-live-descendant-pids");
 
         let descendants = super::live_descendant_pids(parent.id());
         assert!(

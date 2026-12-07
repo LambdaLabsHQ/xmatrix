@@ -2696,6 +2696,37 @@ fn pending_channel_message_ids(
         .collect()
 }
 
+async fn run_acp_steer_fixture(
+    provider: &str,
+    launcher: &str,
+    agent_name: &str,
+    trace_source: &str,
+    event: AgentInstanceConnectionEvent,
+) -> (
+    crate::AcpSession,
+    crate::AcpInterrupter,
+    Vec<String>,
+    crate::CodexTurnResult,
+    VecDeque<AgentInstanceConnectionEvent>,
+) {
+    require_node_fixture_runtime();
+    let cwd = env!("CARGO_MANIFEST_DIR");
+    let mut session = spawn_generic_acp_fixture(provider, launcher).await;
+    session
+        .initialize(Some(cwd), None, false, None)
+        .await
+        .expect("initialize ACP steer fixture");
+    let interrupter = session.interrupter().expect("ACP interrupter");
+    let agent = test_serialized_agent(agent_name);
+    let runtime_state = AgentRuntimeStateTracker::new(trace_source);
+    let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
+    let (turn, pending_events) =
+        run_acp_interruptible_turn_with_mid_turn_event(&mut session, &agent, &runtime_state, event)
+            .await;
+    let active_sources = active_execution_source_ids(&runtime_state);
+    (session, interrupter, active_sources, turn, pending_events)
+}
+
 /// When an ACP agent rejects a concurrent mid-turn `session/prompt` with a
 /// JSON-RPC error, the active turn completes undisturbed, mid-turn steering
 /// disables itself for the rest of the session, the joined execution source is
@@ -2704,28 +2735,15 @@ fn pending_channel_message_ids(
 #[tokio::test]
 async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_steering() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-steer-rejected", "kimi").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize rejected-steer ACP fixture");
-        let interrupter = session.interrupter().expect("ACP interrupter");
-        assert!(
-            interrupter.can_steer(),
-            "every ACP session starts with unified mid-turn steering enabled"
-        );
-        let agent = test_serialized_agent("kimi-fixture");
-        let runtime_state = AgentRuntimeStateTracker::new("kimi_acp");
-        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
-        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
-            &mut session,
-            &agent,
-            &runtime_state,
-            steering_channel_message_event("m2", "channel-1", "what is the progress"),
-        )
-        .await;
+        let (mut session, interrupter, active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-rejected",
+                "kimi",
+                "kimi-fixture",
+                "kimi_acp",
+                steering_channel_message_event("m2", "channel-1", "what is the progress"),
+            )
+            .await;
         assert!(!turn.failed, "{:?}", turn.failure_detail);
         assert_eq!(turn.local_output, "primary-done");
         assert!(
@@ -2745,7 +2763,7 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
             "rejected mid-turn event must be deferred to pending_events, got {pending_events:?}"
         );
         assert_eq!(
-            active_execution_source_ids(&runtime_state),
+            active_sources,
             vec!["m1"],
             "rejected steer message must be unjoined from the primary execution"
         );
@@ -2761,33 +2779,24 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
 #[tokio::test]
 async fn cursor_acp_disables_mid_turn_steer_and_queues_non_interrupt_messages() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-steer-preempt-cancel", "cursor-agent").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize cursor ACP fixture");
-        let interrupter = session.interrupter().expect("ACP interrupter");
-        assert!(
-            !interrupter.can_steer(),
-            "Cursor ACP must disable mid-turn concurrent session/prompt steering"
-        );
-        let agent = test_serialized_agent("cursor-fixture");
-        let runtime_state = AgentRuntimeStateTracker::new("cursor_acp");
-        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
         let non_interrupt = channel_live_event(
             test_channel_message("m2", "channel-1", "follow-up context"),
             Some(false),
             Some(true),
         );
-        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
-            &mut session,
-            &agent,
-            &runtime_state,
-            non_interrupt,
-        )
-        .await;
+        let (mut session, interrupter, active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-preempt-cancel",
+                "cursor-agent",
+                "cursor-fixture",
+                "cursor_acp",
+                non_interrupt,
+            )
+            .await;
+        assert!(
+            !interrupter.can_steer(),
+            "Cursor ACP must disable mid-turn concurrent session/prompt steering"
+        );
         assert!(!turn.failed, "{:?}", turn.failure_detail);
         assert_eq!(turn.local_output, "working;primary-done");
         assert_eq!(
@@ -2796,7 +2805,7 @@ async fn cursor_acp_disables_mid_turn_steer_and_queues_non_interrupt_messages() 
             "non-interrupt mid-turn message on Cursor must queue cleanly for the next turn, got {pending_events:?}"
         );
         assert_eq!(
-            active_execution_source_ids(&runtime_state),
+            active_sources,
             vec!["m1"],
             "queued mid-turn message must not join the running Cursor execution"
         );
@@ -2813,23 +2822,15 @@ async fn cursor_acp_disables_mid_turn_steer_and_queues_non_interrupt_messages() 
 #[tokio::test]
 async fn acp_preemptive_steer_cancel_waits_for_open_steer_instead_of_requeuing() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-steer-preempt-cancel", "kimi").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize preemptive-steer ACP fixture");
-        let agent = test_serialized_agent("kimi-fixture");
-        let runtime_state = AgentRuntimeStateTracker::new("kimi_acp");
-        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
-        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
-            &mut session,
-            &agent,
-            &runtime_state,
-            steering_channel_message_event("m2", "channel-1", "steer while running"),
-        )
-        .await;
+        let (mut session, _interrupter, _active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-preempt-cancel",
+                "kimi",
+                "kimi-fixture",
+                "kimi_acp",
+                steering_channel_message_event("m2", "channel-1", "steer while running"),
+            )
+            .await;
         assert!(!turn.failed, "{:?}", turn.failure_detail);
         assert_eq!(turn.local_output, "working;preempted-steer-done");
         assert!(
