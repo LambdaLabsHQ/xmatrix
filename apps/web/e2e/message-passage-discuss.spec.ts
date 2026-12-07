@@ -302,12 +302,13 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
     { method: "POST" },
   );
 
-  const pin = page.locator("[data-comment-pin-id='c-open']");
-  await expect(pin).toBeVisible();
-  await pin.click();
+  // Comment thread is always embedded directly in the document body (no pin/hover popover needed).
+  await expect(page.locator("[data-comment-pin-id]")).toHaveCount(0);
+  await expect(page.locator("[data-anchored-comment-layer]")).toHaveCount(0);
 
-  const card = page.locator("[data-comment-card-id='c-open']");
+  const card = page.locator("[data-message-body='m-target'] [data-comment-card-id='c-open']");
   await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-material", "paper-popover");
   await expect(card).toHaveAttribute("data-reduction-request-card", "open");
 
   await card.locator("[data-action='initiate-reduction-resolve']").click();
@@ -327,13 +328,12 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
   await expect(card).toHaveAttribute("data-reduction-request-card", "resolving");
   await expect(card.locator("[data-comment-resolve-state='resolving']")).toContainText("AI 结晶中…");
 
-  // Direct dismiss fallback marks status: resolved and hides both card and inline pin.
+  // Direct dismiss fallback marks status: resolved and removes the embedded card cleanly.
   await card.locator("[data-action='mark-reduction-resolved']").click();
   await expect.poll(async () => (await fixtureRequestBodies(page, "comment-patch")).length).toBe(2);
   const [, secondPatch] = await fixtureRequestBodies(page, "comment-patch");
   expect(String(secondPatch?.body)).toContain("status: resolved");
   await expect(card).toHaveCount(0);
-  await expect(pin).toHaveCount(0);
 });
 
 test("unified Comment toolbar anchors repeated passages with links across read and edit mode and supports Turn into Channel", async ({ page }) => {
@@ -402,8 +402,10 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   await expect(popover.locator("[data-action='start-reduction-request']")).toContainText("Comment");
   await popover.locator("[data-action='start-reduction-request']").click();
 
-  const composer = page.getByTestId("reduction-request-composer");
+  const composer = targetBody.getByTestId("reduction-request-composer");
   await expect(composer).toBeVisible();
+  await expect(composer).toHaveAttribute("data-material", "paper-popover");
+  await expect(page.locator("[data-anchored-comment-layer]")).toHaveCount(0);
   await composer.locator("textarea").fill("锚定第二段");
   await composer.locator("[data-action='submit-reduction-request']").click();
 
@@ -411,47 +413,38 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   const [createdBody] = await fixtureRequestBodies(page, "comment-create");
   expect(String(createdBody?.body)).toContain(`range: ${secondStart}:${secondEnd}`);
 
-  // In read mode, the inline avatar pin sits directly on paragraph 2 (never paragraph 1, never missing)
-  // and the anchored comment popover opens right at paragraph 2's selection coordinates.
-  const pin = targetBody.locator("[data-comment-pin-id='c-second']");
-  const card = page.locator("[data-anchored-comment-layer='true'] [data-comment-card-id='c-second']");
-  await expect(pin).toBeVisible();
+  // In read mode, the comment card stays permanently embedded directly under paragraph 2 (between paragraph 2 and 3).
+  await expect(page.locator("[data-comment-pin-id]")).toHaveCount(0);
+  await expect(page.locator("[data-anchored-comment-layer]")).toHaveCount(0);
+  const card = targetBody.locator("[data-comment-card-id='c-second']");
   await expect(card).toBeVisible();
-  const [p2Box, pinBox, p3Box] = await Promise.all([
+  const [p2Box, cardBox, p3Box] = await Promise.all([
     secondPara.boundingBox(),
-    pin.boundingBox(),
+    card.boundingBox(),
     thirdPara.boundingBox(),
   ]);
-  expect(p2Box && pinBox && p3Box).toBeTruthy();
-  expect(pinBox!.y).toBeGreaterThanOrEqual(p2Box!.y - 2);
-  expect(pinBox!.y).toBeLessThan(p3Box!.y);
+  expect(p2Box && cardBox && p3Box).toBeTruthy();
+  expect(cardBox!.y).toBeGreaterThanOrEqual(p2Box!.y + p2Box!.height - 4);
+  expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(p3Box!.y + 4);
 
-  // Close the floating popover (which sits directly under paragraph 2 over paragraph 3 in under_selection mode),
-  // then enter edit mode on the third paragraph: the inline pin stays anchored inside paragraph 2 (above paragraph 3),
-  // and clicking the pin opens the anchored comment popover in edit mode too.
-  await card.getByRole("button", { name: "收起评论卡片" }).click();
-  await expect(card).toHaveCount(0);
+  // Enter edit mode on the third paragraph: the embedded comment card stays always visible between paragraph 2 and 3.
   await thirdPara.click();
   const editor = page.locator('[data-live-block-editor="edit"]').first();
   await expect(editor).toBeVisible();
-  const editPin = editor.locator("[data-comment-pin-id='c-second']");
-  await expect(editPin).toBeVisible();
-  const [editP2Box, editPinBox, editP3Box] = await Promise.all([
+  const editCard = editor.locator("[data-comment-card-id='c-second']");
+  await expect(editCard).toBeVisible();
+  const [editP2Box, editCardBox, editP3Box] = await Promise.all([
     editor.locator("p").filter({ hasText: "Second paragraph" }).boundingBox(),
-    editPin.boundingBox(),
+    editCard.boundingBox(),
     editor.getByText("Third trailing paragraph.", { exact: true }).boundingBox(),
   ]);
-  expect(editP2Box && editPinBox && editP3Box).toBeTruthy();
-  expect(editPinBox!.y).toBeGreaterThanOrEqual(editP2Box!.y - 2);
-  expect(editPinBox!.y).toBeLessThan(editP3Box!.y);
-  await editPin.click();
-  await expect(card).toBeVisible();
+  expect(editP2Box && editCardBox && editP3Box).toBeTruthy();
+  expect(editCardBox!.y).toBeGreaterThanOrEqual(editP2Box!.y + editP2Box!.height - 4);
+  expect(editCardBox!.y + editCardBox!.height).toBeLessThanOrEqual(editP3Box!.y + 4);
 
-  // Exit edit mode by clicking outside: the inline pin remains visible on paragraph 2 (never disappears).
+  // Exit edit mode by clicking outside: the embedded card remains always visible in read mode without clicking any pin.
   await page.locator(".app-message-timeline").click({ position: { x: 8, y: 8 } });
   await expect(editor).toHaveCount(0);
-  await expect(pin).toBeVisible();
-  await pin.click();
   await expect(card).toBeVisible();
 
   // Explicit "拆出频道" creates a new Channel with quoted passage + source back-link.
@@ -567,7 +560,7 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   await expect(popover).toBeVisible();
   await popover.locator("[data-action='start-reduction-request']").click();
 
-  const composer = page.getByTestId("reduction-request-composer");
+  const composer = targetMsg.getByTestId("reduction-request-composer");
   await expect(composer).toBeVisible();
   await composer.locator("textarea").fill("都是些什么变体？");
   await composer.locator("textarea").press("Enter");
@@ -575,46 +568,39 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   // While POST #1 is STILL in flight:
   // 1) Composer hands off atomically (zero overlap).
   await expect(composer).toHaveCount(0);
-  // 2) Inline pin sits directly on item 2 (never at message bottom) and anchored popover renders the optimistic thread.
-  const pendingPin = targetMsg.locator("[data-comment-pin-id]");
-  await expect(pendingPin).toHaveCount(1);
-  const [item2Box, pendingPinBox, item3Box] = await Promise.all([
-    item2.boundingBox(),
-    pendingPin.boundingBox(),
-    item3.boundingBox(),
-  ]);
-  expect(item2Box && pendingPinBox && item3Box).toBeTruthy();
-  expect(pendingPinBox!.y).toBeGreaterThanOrEqual(item2Box!.y - 2);
-  expect(pendingPinBox!.y).toBeLessThan(item3Box!.y);
-
-  const anchoredLayer = page.locator("[data-anchored-comment-layer='true']");
-  const inlineCard = anchoredLayer.getByTestId("inline-comment-thread");
+  await expect(page.locator("[data-anchored-comment-layer]")).toHaveCount(0);
+  await expect(page.locator("[data-comment-pin-id]")).toHaveCount(0);
+  // 2) Optimistic thread card is embedded directly under item 2 (between item 2 and item 3, never at message bottom).
+  const inlineCard = targetMsg.getByTestId("inline-comment-thread");
   await expect(inlineCard).toHaveCount(1);
   await expect(inlineCard).toContainText("都是些什么变体？");
   await expect(page.getByTestId("inline-comment-thread")).toHaveCount(1);
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
-  const pendingNextBox = await nextMsg.boundingBox();
-  expect(pendingNextBox).toBeTruthy();
-  expect(Math.abs(pendingNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+  const [item2Box, pendingBox, item3Box, pendingNextBox] = await Promise.all([
+    item2.boundingBox(),
+    inlineCard.boundingBox(),
+    item3.boundingBox(),
+    nextMsg.boundingBox(),
+  ]);
+  expect(item2Box && pendingBox && item3Box && pendingNextBox).toBeTruthy();
+  expect(pendingBox!.y).toBeGreaterThanOrEqual(item2Box!.y);
+  expect(pendingBox!.y + pendingBox!.height).toBeLessThanOrEqual(item3Box!.y + 4);
 
-  const pendingBox = await inlineCard.boundingBox();
-  expect(pendingBox).toBeTruthy();
-
-  // Release POST #1 and verify optimistic -> persisted keeps identical popover geometry & zero page vertical jump.
+  // Release POST #1 and verify optimistic -> persisted keeps identical embedded card geometry & zero page vertical jump.
   await releaseFixture(page, "held-comment-post");
-  const confirmedCard = anchoredLayer.locator("[data-comment-card-id='c-confirmed-1']");
+  const confirmedCard = targetMsg.locator("[data-comment-card-id='c-confirmed-1']");
   await expect(confirmedCard).toBeVisible();
-  await expect(targetMsg.locator("[data-comment-pin-id='c-confirmed-1']")).toHaveCount(1);
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
-  const confirmedBox = await confirmedCard.boundingBox();
-  expect(confirmedBox).toBeTruthy();
+  const [confirmedBox, confirmedNextBox] = await Promise.all([
+    confirmedCard.boundingBox(),
+    nextMsg.boundingBox(),
+  ]);
+  expect(confirmedBox && confirmedNextBox).toBeTruthy();
   expect(Math.abs(confirmedBox!.height - pendingBox!.height)).toBeLessThanOrEqual(4);
   expect(Math.abs(confirmedBox!.y - pendingBox!.y)).toBeLessThanOrEqual(4);
-  const confirmedNextBox = await nextMsg.boundingBox();
-  expect(confirmedNextBox).toBeTruthy();
-  expect(Math.abs(confirmedNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(confirmedNextBox!.y - pendingNextBox!.y)).toBeLessThanOrEqual(2);
 
-  // Now send a reply while POST #2 is held in flight: reply MUST appear inside the card with zero extra rows or jump.
+  // Now send a reply while POST #2 is held in flight: reply MUST appear inside the embedded card with zero extra rows or jump.
   await fixtureRule(page, {
     id: "held-reply-post",
     pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
@@ -642,11 +628,12 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   await expect(replyInput).toHaveValue("");
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
   const pendingReplyNextBox = await nextMsg.boundingBox();
-  expect(Math.abs(pendingReplyNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+  expect(pendingReplyNextBox).toBeTruthy();
 
   await releaseFixture(page, "held-reply-post");
   await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
   const confirmedReplyNextBox = await nextMsg.boundingBox();
-  expect(Math.abs(confirmedReplyNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+  expect(confirmedReplyNextBox).toBeTruthy();
+  expect(Math.abs(confirmedReplyNextBox!.y - pendingReplyNextBox!.y)).toBeLessThanOrEqual(2);
 });

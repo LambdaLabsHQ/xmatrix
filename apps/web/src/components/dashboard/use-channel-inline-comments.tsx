@@ -10,13 +10,12 @@ import {
   commentThreadMountKey,
   formatPromotedCommentOpeningMessage,
   initiateChannelCommentResolve,
-  parseReductionRequestBlock,
   placementForReductionRequest,
   type CommentDraftAnchor,
   type InlineCommentThread,
   type ReductionAnchorReference,
 } from "./reduction-request";
-import { renderAnchoredCommentCard, renderInlineCommentPinItems } from "./reduction-request-card";
+import { renderInlineCommentSlotItems } from "./reduction-request-card";
 import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
   attachmentSource,
@@ -42,8 +41,6 @@ export function useChannelInlineComments(options: {
   readonly composeContext: DocumentComposeContextValue | null;
   readonly activeReductionComposer: CommentDraftAnchor | null;
   readonly setActiveReductionComposer: Dispatch<SetStateAction<CommentDraftAnchor | null>>;
-  readonly activeCommentId: string | null;
-  readonly setActiveCommentId: (next: string | null | ((prev: string | null) => string | null)) => void;
   readonly messageById: ReadonlyMap<string, TimelineItem>;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<TimelineItem>>;
   readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<TimelineItem>[]>;
@@ -65,8 +62,6 @@ export function useChannelInlineComments(options: {
     composeContext,
     activeReductionComposer,
     setActiveReductionComposer,
-    activeCommentId,
-    setActiveCommentId,
     messageById,
     threadById,
     threadsByTarget,
@@ -111,13 +106,11 @@ export function useChannelInlineComments(options: {
     attachments?: readonly ChannelAttachment[],
   ) => {
     const clientMessageId = allocateCommentClientMessageId();
-    const optimisticKey = `client:${clientMessageId}`;
     setActiveReductionComposer((current) =>
       current && current.targetMessageId === anchor.messageId
         ? { ...current, pendingClientMessageId: clientMessageId }
         : current,
     );
-    setActiveCommentId(optimisticKey);
     try {
       const committedId = await commitCommentMessage(anchor, formattedBody, attachments, clientMessageId);
       setActiveReductionComposer((current) => {
@@ -126,16 +119,12 @@ export function useChannelInlineComments(options: {
           ? null
           : { targetMessageId: current.targetMessageId, quote: current.quote, range: current.range };
       });
-      if (committedId) {
-        setActiveCommentId((current) => (current === optimisticKey ? committedId : current));
-      }
     } catch (error) {
       setActiveReductionComposer((current) =>
         current?.pendingClientMessageId === clientMessageId
           ? { targetMessageId: current.targetMessageId, quote: current.quote, range: current.range }
           : current,
       );
-      setActiveCommentId((current) => (current === optimisticKey ? null : current));
       throw error;
     }
   });
@@ -178,15 +167,6 @@ export function useChannelInlineComments(options: {
         ? async (root, replyBody) => { await commitCommentMessage(root, replyBody); }
         : undefined,
     });
-  });
-
-  const initiateFallbackCommentResolve = useStableCallback(async (message: TimelineItem) => {
-    const id = message.messageId;
-    if (!id) return;
-    const parsed = parseReductionRequestBlock(message.body);
-    const thread = threadById.get(id)
-      ?? (parsed ? { id, targetMessageId: parsed.targetMessageId, quote: parsed.quote, parsed, root: message, replies: [] } : null);
-    if (thread) await initiateCommentResolve(thread);
   });
 
   const promoteThreadToChannel = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
@@ -242,7 +222,6 @@ export function useChannelInlineComments(options: {
     rowCommentThreads: readonly InlineCommentThread<TimelineItem>[] | undefined,
   ): {
     readonly openReductionAnchors: readonly ReductionAnchorReference[] | undefined;
-    readonly activeAnchoredCommentId: string | null;
   } => {
     const rowHandoff = commentComposerHandoffDecision({
       hasActiveComposer: Boolean(activeReductionComposer),
@@ -269,35 +248,12 @@ export function useChannelInlineComments(options: {
             ...(draftAnchorForRow ? [draftAnchorForRow] : []),
           ]
         : undefined;
-    const activeAnchoredCommentId = draftAnchorForRow
-      ? "__draft__"
-      : (activeCommentId
-          ? (rowCommentThreads?.find(
-              (t) => t.id === activeCommentId || commentThreadMountKey(t.root) === activeCommentId,
-            )?.id ?? null)
-          : null);
-    return { openReductionAnchors, activeAnchoredCommentId };
-  }, [activeCommentId, activeComposerSettledByThread, activeReductionComposer, composeContext?.commitInlineBlock, inPageMargin, isJoined]);
-
-  const toggleCommentPopover = useStableCallback((commentId: string) => {
-    const thread = threadById.get(commentId);
-    const mountKey = thread ? commentThreadMountKey(thread.root) : undefined;
-    setActiveCommentId((prev) =>
-      prev === commentId || (mountKey && prev === mountKey) ? null : commentId,
-    );
-  });
+    return { openReductionAnchors };
+  }, [activeComposerSettledByThread, activeReductionComposer, composeContext?.commitInlineBlock, inPageMargin, isJoined]);
 
   const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
-    renderInlineCommentPinItems({
+    renderInlineCommentSlotItems({
       commentIds,
-      activeCommentId,
-      threadById,
-      onToggleComment: toggleCommentPopover,
-    }), [activeCommentId, threadById, toggleCommentPopover]);
-
-  const renderAnchoredComment = useCallback((commentId: string | null): ReactNode =>
-    renderAnchoredCommentCard({
-      activeCommentId: commentId,
       activeComposer: activeReductionComposer,
       getMessageById: (id) => messageById.get(id),
       threadById,
@@ -306,7 +262,6 @@ export function useChannelInlineComments(options: {
       onUploadImage: composeContext?.uploadInlineImage,
       resolveAttachmentUrl: resolveCommentAttachmentUrl,
       onCancelComposer: () => setActiveReductionComposer(null),
-      onCloseThread: () => setActiveCommentId(null),
       onCommitComposerDraft: commitComposerDraft,
       onCommitComment: async (anchor, body, attachments) => {
         await commitCommentMessage(anchor, body, attachments);
@@ -332,16 +287,12 @@ export function useChannelInlineComments(options: {
     onUnsentAction,
     promoteThreadToChannel,
     resolveCommentAttachmentUrl,
-    setActiveCommentId,
     setActiveReductionComposer,
     threadById,
   ]);
 
   return {
-    initiateFallbackCommentResolve,
     resolveRowCommentState,
     renderInlineCommentSlot,
-    renderAnchoredComment,
-    toggleCommentPopover,
   };
 }

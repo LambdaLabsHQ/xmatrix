@@ -736,17 +736,14 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
 
   for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
     const replies = repliesByCommentId.get(commentId) ?? [];
-    const target = byId.get(parsed.targetMessageId);
-    const anchoredInTarget = Boolean(
-      target && parsed.quote && findAnchorQuoteRange(target.body, parsed.quote, parsed.range),
-    );
+    const targetPresent = Boolean(byId.get(parsed.targetMessageId));
     const decision = commentTimelineHostingDecision({
       isRecalled: Boolean(message.recalledAt),
       hasStableId: Boolean(commentId),
       hasServerMessageId: Boolean(message.messageId),
       isCommentRoot: true,
       isResolved: parsed.status === "resolved",
-      hasTargetAnchor: anchoredInTarget,
+      hasTargetAnchor: targetPresent,
       isHostedReply: false,
     });
     if (decision.filterFromMainTimeline && !decision.renderInInlineSlot) {
@@ -764,7 +761,13 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
       replies,
     };
     threadById.set(commentId, thread);
-    if (!decision.renderInInlineSlot) continue;
+    if (!decision.renderInInlineSlot) {
+      // Root stays visible in the timeline when its target block is outside the
+      // loaded window; host its replies inside the same unified comment card so
+      // replies never duplicate as standalone rows below it.
+      for (const reply of replies) addHostedItemKeys(reply);
+      continue;
+    }
 
     pushTargetThread(parsed.targetMessageId, thread);
     if (decision.filterFromMainTimeline) {
