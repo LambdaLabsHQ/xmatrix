@@ -395,10 +395,27 @@ export const prReviewBadgeKind = (
 
 export const prIsTerminalStatus = (status: string): boolean => mbt.pr_is_terminal_status(PR_STATUS_CODE[status] ?? 0);
 export const prStatusRank = (status: string): number => mbt.pr_status_rank(PR_STATUS_CODE[status] ?? 0);
-export const prSlipShouldCollapseSettled = (settledCount: number, liveCount: number): boolean =>
-  mbt.pr_slip_should_collapse_settled(nat(settledCount), nat(liveCount));
-export const prSlipVisibleRowCount = (settledCount: number, liveCount: number, settledExpanded: boolean): number =>
-  mbt.pr_slip_visible_row_count(Math.min(1_000_000, nat(settledCount)), Math.min(1_000_000, nat(liveCount)), settledExpanded);
+export const PR_SLIP_DEFAULT_VISIBLE_TAIL = 2;
+
+export const prSlipCollapsedPrefixCount = (
+  totalCount: number,
+  visibleTail = PR_SLIP_DEFAULT_VISIBLE_TAIL,
+): number =>
+  mbt.pr_slip_collapsed_prefix_count(
+    Math.min(1_000_000, nat(totalCount)),
+    Math.min(1_000_000, Math.max(1, nat(visibleTail))),
+  );
+
+export const prSlipTailVisibleRowCount = (
+  totalCount: number,
+  visibleTail = PR_SLIP_DEFAULT_VISIBLE_TAIL,
+  expanded = false,
+): number =>
+  mbt.pr_slip_tail_visible_row_count(
+    Math.min(1_000_000, nat(totalCount)),
+    Math.min(1_000_000, Math.max(1, nat(visibleTail))),
+    expanded,
+  );
 
 // --- 12. Timeline scroll anchor & deviation stability algebra ---
 

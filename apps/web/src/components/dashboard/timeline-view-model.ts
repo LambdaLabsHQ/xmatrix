@@ -4,7 +4,7 @@ import { useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledAgentLaunches } from "./channel-open-bundle-cache";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { prSlipVisibleRowCount } from "@xmatrix/core-mbt";
+import { prSlipTailVisibleRowCount } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
   lowercaseHex,
@@ -13,7 +13,6 @@ import {
   type ChannelReaction,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
-import { isGitHubSlipEntrySettled } from "./conversation-activity-rows";
 import { InvocationAccessError, invocationSourceMessages, isInvocationSource } from "./mention-invocation-query";
 import { readChannelInvocations } from "./channel-invocations";
 import { normalizeMessageBodyForDisplay } from "./message-text";
@@ -389,11 +388,7 @@ export function estimateTimelineRowHeight(item: TimelineItem): number {
   if (activity?.kind === "work") return 26;
   if (item.autoFold || item.connectorCalls?.length) return 38;
   if (item.githubSlip?.length) {
-    let settledCount = 0;
-    for (const entry of item.githubSlip) {
-      if (isGitHubSlipEntrySettled(entry)) settledCount += 1;
-    }
-    const visibleCount = prSlipVisibleRowCount(settledCount, item.githubSlip.length - settledCount, false);
+    const visibleCount = prSlipTailVisibleRowCount(item.githubSlip.length);
     return 96 + Math.min(Math.max(visibleCount - 1, 0), 4) * 32;
   }
   const body = item.body ?? "";
