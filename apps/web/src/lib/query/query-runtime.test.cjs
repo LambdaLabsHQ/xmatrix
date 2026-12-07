@@ -317,6 +317,15 @@ test("withAttemptTimeout converts an attempt deadline into a retryable 504 while
   const { isTransientFailure, withAttemptTimeout } = require("./api-client.ts");
   const { userErrorMessage } = require("../user-facing-error.ts");
   const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const waitForAbort = (attemptSignal) => new Promise((_resolve, reject) => {
+    // AbortSignal.timeout uses an unref'd timer in Node; hold a ref'd handle
+    // just as a real in-flight fetch socket does, and clear it on abort.
+    const keepAlive = setTimeout(() => {}, 5_000);
+    attemptSignal.addEventListener("abort", () => {
+      clearTimeout(keepAlive);
+      reject(attemptSignal.reason);
+    }, { once: true });
+  });
   let attempts = 0;
 
   // Attempt 1 hits its own timeout; bounded older-page retry (1 retry) recovers on attempt 2.
@@ -325,11 +334,7 @@ test("withAttemptTimeout converts an attempt deadline into a retryable 504 while
     retry: (failureCount, error) => failureCount < 1 && isTransientFailure(error),
     queryFn: ({ signal }) => withAttemptTimeout(15, signal, (attemptSignal) => {
       attempts += 1;
-      if (attempts === 1) {
-        return new Promise((_resolve, reject) => {
-          attemptSignal.addEventListener("abort", () => reject(attemptSignal.reason), { once: true });
-        });
-      }
+      if (attempts === 1) return waitForAbort(attemptSignal);
       return Promise.resolve("page-ok");
     }),
   });
@@ -345,9 +350,7 @@ test("withAttemptTimeout converts an attempt deadline into a retryable 504 while
       retry: (failureCount, error) => failureCount < 1 && isTransientFailure(error),
       queryFn: ({ signal }) => withAttemptTimeout(15, signal, (attemptSignal) => {
         exhaustedAttempts += 1;
-        return new Promise((_resolve, reject) => {
-          attemptSignal.addEventListener("abort", () => reject(attemptSignal.reason), { once: true });
-        });
+        return waitForAbort(attemptSignal);
       }),
     });
   } catch (err) {
