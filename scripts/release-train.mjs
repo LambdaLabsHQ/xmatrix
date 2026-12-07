@@ -426,7 +426,8 @@ async function productionStateOf(tag, token, root = null) {
       const record = tagRecord(root, tag);
       if (record.workflow === "deploy-server-beta.yml" && /^\d+$/u.test(record.run ?? "")) {
         const run = await api(`/actions/runs/${record.run}?_xmatrix_read=${randomUUID()}`, token);
-        if (run?.path === ".github/workflows/deploy-server-beta.yml" && run.head_sha === record.commit) {
+        const matchesCommit = run?.head_sha === record.commit || (record.source && run?.head_sha === record.source);
+        if (run?.path === ".github/workflows/deploy-server-beta.yml" && matchesCommit) {
           if (run.status !== "completed") return "active";
           return run.conclusion === "success" ? "success" : "failed";
         }
