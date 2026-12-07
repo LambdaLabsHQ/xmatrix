@@ -270,9 +270,10 @@ export class ChannelBlockSession {
   async ensureLoaded(
     principal?: ChannelBlockSessionPrincipal,
     persisted: ChannelBlockPersistedState | null = null,
+    prefetchedHead?: ChannelBlockLoadedHead | null,
   ): Promise<void> {
     if (this.doc) return;
-    if (!persisted && !principal) {
+    if (!persisted && !principal && !prefetchedHead) {
       throw new Error("ChannelBlockSession requires a principal when loading without persisted state");
     }
     if (!this.loading) {
@@ -298,7 +299,7 @@ export class ChannelBlockSession {
           this.unnotifiedCommit = false;
           this.lastEditor = persisted.lastEditor;
         } else {
-          const head = await this.ports.loadBlock(principal!);
+          const head = prefetchedHead ?? await this.ports.loadBlock(principal!);
           const normalized = normalizeBlockBody(head.body);
           this.crdtEpoch = crypto.randomUUID();
           writeShardFragment(fragment, normalized, ORIGIN_HYDRATE);

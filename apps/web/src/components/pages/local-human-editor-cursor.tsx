@@ -56,12 +56,11 @@ function findCaretHorizontalScrollport(view: EditorView): HTMLElement | null {
     const { node } = view.domAtPos(view.state.selection.head);
     let cur: HTMLElement | null = node instanceof HTMLElement ? node : node.parentElement;
     while (cur && cur !== view.dom) {
-      const overflowX = getComputedStyle(cur).overflowX;
-      if (
-        (overflowX === "auto" || overflowX === "scroll" || overflowX === "overlay")
-        && tableCanScrollHorizontally(cur.scrollWidth, cur.clientWidth)
-      ) {
-        return cur;
+      if (tableCanScrollHorizontally(cur.scrollWidth, cur.clientWidth)) {
+        const overflowX = getComputedStyle(cur).overflowX;
+        if (overflowX === "auto" || overflowX === "scroll" || overflowX === "overlay") {
+          return cur;
+        }
       }
       cur = cur.parentElement;
     }
