@@ -98,11 +98,15 @@ export async function committedChannelWithLiveHumanPresence(input: {
   sessions: LiveHumanPresenceRead;
   boundary?: ChannelPresenceBoundary;
 }): Promise<unknown> {
+  const resolvedSessions = await input.sessions;
+  if (resolvedSessions.length === 0) {
+    return input.committed;
+  }
   const read = await (input.boundary ?? hubBoundary).getChannel(input.env, {
     channelId: input.channelId, principal: input.principal,
   }).catch(() => undefined);
   return channelWithLiveHumanPresence(
     read?.channel && typeof read.channel === "object" ? read : { channel: input.committed },
-    input.sessions,
+    Promise.resolve(resolvedSessions),
   );
 }

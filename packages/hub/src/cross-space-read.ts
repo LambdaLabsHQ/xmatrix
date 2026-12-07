@@ -123,6 +123,20 @@ function publicGrant(grant: CrossSpaceReadGrant): Record<string, unknown> {
   return { ...grant, ref: crossSpaceReadGrantRef(grant) };
 }
 
+/** Returns pending cross-space read grants waiting on `viewerUserId` in `channelId`. */
+export async function pendingCrossSpaceReadsForChannel(
+  env: Env,
+  channelId: string,
+  viewerUserId: string,
+): Promise<Record<string, unknown>[]> {
+  const grants = await repository(env).pendingForChannel({
+    requestId: crypto.randomUUID(),
+    channelId,
+    viewerUserId,
+  });
+  return grants.map(publicGrant);
+}
+
 async function grantResponse(c: Context<{ Bindings: Env }>,
   work: () => Promise<CrossSpaceReadGrant | Response>): Promise<Response> {
   try {
@@ -176,9 +190,9 @@ export function registerCrossSpaceReadRoutes(app: Hono<{ Bindings: Env }>): void
     try {
       const authUser = await requireAuth(c.req.raw, c.env);
       if (authUser.agentRun) return c.json({ grants: [] }, 200, { "cache-control": "private, no-store" });
-      const grants = await repository(c.env).pendingForChannel({ requestId: crypto.randomUUID(),
-        channelId: c.req.param("channelId"), viewerUserId: authUser.id });
-      return c.json({ grants: grants.map(publicGrant) }, 200, { "cache-control": "private, no-store" });
+      return c.json({
+        grants: await pendingCrossSpaceReadsForChannel(c.env, c.req.param("channelId"), authUser.id),
+      }, 200, { "cache-control": "private, no-store" });
     } catch (error) {
       return failure(c, error);
     }

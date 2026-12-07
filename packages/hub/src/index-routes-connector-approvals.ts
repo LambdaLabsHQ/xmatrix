@@ -3,7 +3,7 @@ import { isXDurableAction, plainRecord } from "@xmatrix/protocol";
 import { requireAuth, requireHumanAuth, readBoundedRequestBody, requestErrorStatus } from "./index-shared";
 import { getAppConnectorProvider } from "./app-connectors";
 import { publishCommandStatus } from "./connectors/command-support";
-import { getChannel } from "./spaces";
+import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
 import { connectorActionRequestRepository } from "./connectors/credentials";
 import { connectorProvider } from "./connectors/registry";
 import { connectorActionCatalog } from "./connectors/action-catalog";
@@ -18,10 +18,8 @@ export function registerConnectorApprovalRoutes(app: Hono<{ Bindings: Env }>) {
     const authenticated = await requireAuth(request, env);
     if (authenticated.agentRun) throw Object.assign(new Error("Only a Human answers action approvals"), { status: 403 });
     const user = requireHumanAuth(authenticated);
-    const { channel } = await getChannel(env, { channelId, principal: { kind: "user", id: user.id } });
-    const spaceId = plainRecord(channel)?.spaceId;
-    if (typeof spaceId !== "string") throw Object.assign(new Error("Channel not found"), { status: 404 });
-    return { channelId, spaceId, actorUserId: user.id };
+    const { placement, fromCache } = await postgresCachedMessageRoute(env, channelId, `action-approvals:${crypto.randomUUID()}`);
+    return { channelId, spaceId: placement.spaceId, actorUserId: user.id, routeFromCache: fromCache };
   };
   const failure = (error: unknown) => Response.json({ error: error instanceof Error ? error.message : "Action approval failed" },
     { status: typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : requestErrorStatus(error),
@@ -30,8 +28,19 @@ export function registerConnectorApprovalRoutes(app: Hono<{ Bindings: Env }>) {
   app.get("/api/channels/:channelId/connector-action-requests", async c => {
     try {
       const scope = await context(c.req.raw, c.env, c.req.param("channelId"));
-      const requests = await connectorActionRequestRepository(c.env).pending(scope);
-      return c.json({ requests }, 200, { "cache-control": "private, no-store" });
+      const repository = connectorActionRequestRepository(c.env);
+      try {
+        const requests = await repository.pending(scope);
+        return c.json({ requests }, 200, { "cache-control": "private, no-store" });
+      } catch (error) {
+        if (scope.routeFromCache && (error as { status?: unknown })?.status === 404) {
+          evictCachedMessageRoute(c.env, scope.channelId);
+          const fresh = await postgresCachedMessageRoute(c.env, scope.channelId, `action-approvals-retry:${crypto.randomUUID()}`);
+          const requests = await repository.pending({ ...scope, spaceId: fresh.placement.spaceId });
+          return c.json({ requests }, 200, { "cache-control": "private, no-store" });
+        }
+        throw error;
+      }
     } catch (error) { return failure(error); }
   });
   app.post("/api/channels/:channelId/connector-action-requests/:requestId", async c => {

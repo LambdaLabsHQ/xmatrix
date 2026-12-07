@@ -1092,10 +1092,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v20");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v20");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v20");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v20");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v21");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v21");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v21");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v21");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1294,8 +1294,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v20");
-    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v19");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v21");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v20");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");
       for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {

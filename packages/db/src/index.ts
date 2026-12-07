@@ -113,7 +113,6 @@ export {
   PostgresBlockEvaluationTraceRepository,
   mergeEvaluationTraceTurns,
   upsertBlockEvaluationTraceInTx,
-  listBlockEvaluationTracesInTx,
   type UpsertBlockEvaluationTraceInput,
   type ListBlockEvaluationTracesInput,
 } from "./block-evaluation-trace-control.js";
