@@ -6,6 +6,7 @@ const {
   COEDIT_TRACE_ALPHA,
   COEDIT_TRACE_UNDERLINE_ALPHA,
   COLLABORATIVE_SELECTION_ALPHA,
+  INLINE_COMMENT_PIN_TAG,
   INLINE_COMMENT_SLOT_TAG,
   REDUCTION_ANCHOR_ALPHA,
   REDUCTION_ANCHOR_COLOR,
@@ -437,10 +438,11 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
     "app-collaborative-selection",
     "app-reduction-anchor",
   ]);
-  // In-flow comment slot is injected immediately after the highlighted paragraph.
-  assert.equal(tree.children.length, 2);
-  assert.equal(tree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
-  assert.equal(tree.children[1].properties.dataCommentIds, "c-1");
+  // Inline avatar comment pin is injected directly after the highlighted span (zero sentence splitting / no paragraph-bottom box).
+  assert.equal(tree.children.length, 1);
+  const pChildren = tree.children[0].children;
+  assert.equal(pChildren[1].tagName, INLINE_COMMENT_PIN_TAG);
+  assert.equal(pChildren[1].properties.dataCommentIds, "c-1");
 
   // AST-position exact mapping stays accurate even when Markdown links/URLs sit before and after the target passage.
   const rawWithLinks = "See [docs](https://example.com/very/long/path/target) first.\n\nSecond paragraph target phrase here with [more](https://example.com/target).";
@@ -492,10 +494,13 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   const linkSpans = findSelectionSpans(linkTree);
   assert.equal(linkSpans.length, 1);
   assert.equal(textOf(linkSpans[0]), "target phrase");
-  // Slot is injected directly after paragraph 2 (index 2), never after paragraph 1.
-  assert.equal(linkTree.children.length, 3);
-  assert.equal(linkTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
-  assert.equal(linkTree.children[2].properties.dataCommentIds, "c-link");
+  // Inline avatar pin is injected directly after the highlighted span in paragraph 2 (never in paragraph 1 or after paragraph 2).
+  assert.equal(linkTree.children.length, 2);
+  const p2Children = linkTree.children[1].children;
+  const linkPinIdx = p2Children.findIndex((child) => child.tagName === INLINE_COMMENT_PIN_TAG);
+  assert.ok(linkPinIdx > 0, "expected inline comment pin immediately after highlighted span");
+  assert.equal(p2Children[linkPinIdx - 1].properties.dataCommentId, "c-link");
+  assert.equal(p2Children[linkPinIdx].properties.dataCommentIds, "c-link");
 
   // Completeness fallback: even if an anchor's raw span cannot be mapped onto visible text, its slot is still emitted.
   const emptyMapTree = paragraphTree("Short text");
@@ -587,6 +592,9 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
       },
     ],
   };
+  // Exact in-place positioning on inline `<code>`: highlights the code span inside paragraph 2
+  // so `AnchoredCommentLayer` locks directly beneath `alpha-service` (zero bottom-of-message slot).
+  const settledCodeTree = structuredClone(codeTree);
   const inlineCodeApplied = applyCollaborativeSelectionsToHast(
     codeTree,
     [{
@@ -604,11 +612,30 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   const inlineCodeSpans = findSelectionSpans(codeTree);
   assert.equal(inlineCodeSpans.length, 1);
   assert.equal(textOf(inlineCodeSpans[0]), "alpha-service");
-  // Slot MUST sit at index 2 (immediately after paragraph 2, BEFORE paragraph 3), NEVER at index 3!
-  assert.equal(codeTree.children.length, 4);
-  assert.equal(codeTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
-  assert.equal(codeTree.children[2].properties.dataCommentIds, "__draft__");
-  assert.equal(codeTree.children[3].tagName, "p");
+  assert.equal(inlineCodeSpans[0].properties.dataCommentId, "__draft__");
+  // Draft anchor keeps the paragraph tree untouched (AnchoredCommentLayer portals right under `[data-comment-id="__draft__"]`).
+  assert.equal(codeTree.children.length, 3);
+
+  // Settled comment on inline `<code>` injects an inline avatar pin right inside `<code>` after the highlighted word.
+  const settledCodeApplied = applyCollaborativeSelectionsToHast(
+    settledCodeTree,
+    [{
+      start: codeStart + 1,
+      end: codeEnd - 1,
+      color: REDUCTION_ANCHOR_COLOR,
+      label: "Daniel",
+      kind: "anchor",
+      commentId: "c-code-1",
+    }],
+    { rawSource: rawInlineCode, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(settledCodeApplied, true);
+  const codeEl = settledCodeTree.children[1].children[1];
+  assert.equal(codeEl.tagName, "code");
+  assert.ok(
+    codeEl.children.some((child) => child.tagName === INLINE_COMMENT_PIN_TAG && child.properties.dataCommentIds === "c-code-1"),
+    "expected inline avatar pin directly after highlighted inline code span",
+  );
 
   // Fenced `<pre>` code block comment also attaches directly after the `<pre>` block (never message bottom).
   const rawFenced = "Intro.\n\n```ts\nconst x = 1;\n```\n\nTrailing paragraph.";

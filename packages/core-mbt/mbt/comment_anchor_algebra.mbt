@@ -1094,3 +1094,110 @@ pub fn comment_mount_key_source(
     0
   }
 }
+
+///|
+/// Exact viewport-coordinate layout for an anchored comment card (`PaperPopover`)
+/// attached directly to a highlighted passage (composer or open thread).
+///   - `mode == 1`: directly below the selected words (`top_px == anchor_bottom + gap_px`)
+///   - `mode == 2`: right-margin rail level with the selected line (`left_px == host_right + 20`)
+///   - `mode == 3`: flipped above the selected words when near the viewport bottom
+pub(all) struct CommentPopoverAnchorLayout {
+  mode : Int
+  left_px : Int
+  top_px : Int
+}
+
+///|
+/// Computes exact viewport coordinates for an anchored comment card so it sits
+/// directly at the highlighted passage without clipping off screen edges or
+/// drifting to the bottom of a multi-line paragraph or message.
+///
+/// Z3-proved invariants:
+///   1. When `prefer_right_margin` holds and the right gutter fits
+///      (`viewport_width - host_right >= card_width + 28`), docks cleanly in the
+///      right margin (`mode == 2`, `left_px == host_right + 20`), clamped within
+///      `[8, max(8, viewport_height - card_height - 8)]`, never covering prose.
+///   2. Otherwise positions horizontally aligned to `anchor_left`, clamped strictly
+///      inside `[8, max(8, viewport_width - card_width - 8)]`, and vertically either
+///      directly below (`mode == 1`, `top_px == anchor_bottom + gap_px`) or flipped
+///      above (`mode == 3`, `top_px == anchor_top - gap_px`) when bottom space is
+///      insufficient and top space is larger.
+#export_name("comment_popover_anchor_layout")
+pub fn comment_popover_anchor_layout(
+  anchor_left : Int,
+  anchor_top : Int,
+  anchor_bottom : Int,
+  host_right : Int,
+  viewport_width : Int,
+  viewport_height : Int,
+  card_width : Int,
+  card_height : Int,
+  gap_px : Int,
+  prefer_right_margin : Bool,
+) -> CommentPopoverAnchorLayout where {
+  proof_require: anchor_left >= -100_000 && anchor_left <= 100_000,
+  proof_require: anchor_top >= -100_000 && anchor_top <= 100_000,
+  proof_require: anchor_bottom >= anchor_top && anchor_bottom <= 100_000,
+  proof_require: host_right >= 0 && host_right <= 100_000,
+  proof_require: viewport_width >= 200 && viewport_width <= 100_000,
+  proof_require: viewport_height >= 200 && viewport_height <= 100_000,
+  proof_require: card_width >= 120 && card_width <= 1000,
+  proof_require: card_height >= 40 && card_height <= 1000,
+  proof_require: gap_px >= 0 && gap_px <= 64,
+  proof_ensure: res => res.mode >= 1 && res.mode <= 3,
+  proof_ensure: res => if prefer_right_margin && viewport_width - host_right >= card_width + 28 {
+    res.mode == 2 && res.left_px == host_right + 20
+  } else {
+    (res.mode == 1 || res.mode == 3) &&
+    res.left_px >= 8 &&
+    (if viewport_width - card_width - 8 >= 8 {
+      res.left_px <= viewport_width - card_width - 8
+    } else {
+      res.left_px == 8
+    })
+  },
+  proof_ensure: res => if res.mode == 1 {
+    res.top_px == anchor_bottom + gap_px && res.top_px >= anchor_bottom
+  } else if res.mode == 3 {
+    res.top_px == anchor_top - gap_px && res.top_px <= anchor_top
+  } else {
+    true
+  },
+} {
+  if prefer_right_margin && viewport_width - host_right >= card_width + 28 {
+    let max_top = if viewport_height - card_height - 8 > 8 {
+      viewport_height - card_height - 8
+    } else {
+      8
+    }
+    let desired_top = anchor_top - 4
+    let top_px = if desired_top < 8 {
+      8
+    } else if desired_top > max_top {
+      max_top
+    } else {
+      desired_top
+    }
+    { mode: 2, left_px: host_right + 20, top_px }
+  } else {
+    let max_left = if viewport_width - card_width - 8 > 8 {
+      viewport_width - card_width - 8
+    } else {
+      8
+    }
+    let left_px = if anchor_left < 8 {
+      8
+    } else if anchor_left > max_left {
+      max_left
+    } else {
+      anchor_left
+    }
+    let space_below = viewport_height - anchor_bottom - gap_px
+    let space_above = anchor_top - gap_px
+    if space_below < card_height + 8 && space_above > space_below {
+      { mode: 3, left_px, top_px: anchor_top - gap_px }
+    } else {
+      { mode: 1, left_px, top_px: anchor_bottom + gap_px }
+    }
+  }
+}

@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import { ArrowUpRight, Check, Loader2, MessageSquarePlus } from "lucide-react";
+import type { FaceOf } from "@xmatrix/protocol";
+import { Face } from "@/components/dashboard/face";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
+import { useAuth } from "@/lib/auth-context";
 
 export const COMMENT_PILL_BUTTON_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
@@ -16,18 +19,57 @@ export function CommentBubbleIcon({ className = "size-3.5" }: { readonly classNa
   );
 }
 
-/** Shared author + relative timestamp header for comment roots and replies. */
+/** Builds a collaborator `FaceOf` for comment roots/replies lacking a precomputed `TimelineItem.face`. */
+export function commentAuthorFace(input: {
+  readonly authorKind?: string;
+  readonly authorId?: string;
+  readonly authorLabel: string;
+}): FaceOf {
+  const name = input.authorLabel.trim() || "Unknown";
+  if (input.authorKind === "agent") {
+    const base = name.split(":")[0]?.trim().toLowerCase();
+    return {
+      kind: "agent",
+      ...(input.authorId ? { id: input.authorId } : {}),
+      ...(base ? { harness: base } : {}),
+      name,
+    };
+  }
+  const cleanUserId = input.authorId?.replace(/^user:/u, "").trim() || name;
+  return {
+    kind: "user",
+    id: cleanUserId,
+    name,
+  };
+}
+
+/** Returns the signed-in user's `FaceOf` for inline comment composer avatars. */
+export function useViewerCommentFace(): FaceOf | null {
+  const { user } = useAuth();
+  if (!user) return null;
+  return {
+    kind: "user",
+    id: user.id,
+    name: user.name?.trim() || user.email?.split("@")[0]?.trim() || "You",
+  };
+}
+
+/** Shared collaborator avatar + author + relative timestamp header for comment roots and replies. */
 export function CommentAuthorMeta({
   author,
+  face,
   timestamp,
   authorClassName = "text-[13px]",
 }: {
   readonly author: string;
+  readonly face?: FaceOf;
   readonly timestamp?: string;
   readonly authorClassName?: string;
 }) {
+  const resolvedFace = face ?? commentAuthorFace({ authorLabel: author });
   return (
-    <div className="flex items-baseline gap-1.5">
+    <div className="flex items-center gap-1.5">
+      <Face of={resolvedFace} size="xs" shape="circle" className="shrink-0" />
       <span className={`truncate font-semibold text-foreground ${authorClassName}`}>{author}</span>
       <span className="shrink-0 text-[11px] text-muted-foreground">
         {timestamp ? (formatRelativeAge(timestamp) ?? "") : ""}
