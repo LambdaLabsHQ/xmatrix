@@ -116,6 +116,9 @@ export function block_session_pg_merge_mode(base_eq_current: MoonBit.Bool,
                                             incoming_eq_current: MoonBit.Bool,
                                             same_last_writer: MoonBit.Bool): MoonBit.Int;
 
+export function block_session_external_submit_prefer(dirty: MoonBit.Bool,
+                                                     local_eq_committed: MoonBit.Bool): MoonBit.Int;
+
 export function block_session_write_route(has_live_editors: MoonBit.Bool,
                                           skip_yjs_sync: MoonBit.Bool,
                                           is_tombstone: MoonBit.Bool,
