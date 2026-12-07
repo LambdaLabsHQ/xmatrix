@@ -18,6 +18,11 @@ type BetterAuthPublicKey = Awaited<ReturnType<typeof importJWK>>;
 const publicKeysByDatabase = new WeakMap<object, SettledCache<string, BetterAuthPublicKey>>();
 const publicKeysByConnection = new Map<string, SettledCache<string, BetterAuthPublicKey>>();
 
+/** @testonly */
+export function clearBetterAuthPublicKeyCache(): void {
+  publicKeysByConnection.clear();
+}
+
 /**
  * Cache only imported public verification keys. JWT claims and verification
  * results remain request-local, so every token still receives a full signature,

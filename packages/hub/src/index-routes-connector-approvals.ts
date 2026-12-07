@@ -27,13 +27,13 @@ export function registerConnectorApprovalRoutes(app: Hono<{ Bindings: Env }>) {
 
   app.get("/api/channels/:channelId/connector-action-requests", async c => {
     try {
-      const scope = await context(c.req.raw, c.env, c.req.param("channelId"));
+      const { routeFromCache, ...scope } = await context(c.req.raw, c.env, c.req.param("channelId"));
       const repository = connectorActionRequestRepository(c.env);
       try {
         const requests = await repository.pending(scope);
         return c.json({ requests }, 200, { "cache-control": "private, no-store" });
       } catch (error) {
-        if (scope.routeFromCache && (error as { status?: unknown })?.status === 404) {
+        if (routeFromCache && (error as { status?: unknown })?.status === 404) {
           evictCachedMessageRoute(c.env, scope.channelId);
           const fresh = await postgresCachedMessageRoute(c.env, scope.channelId, `action-approvals-retry:${crypto.randomUUID()}`);
           const requests = await repository.pending({ ...scope, spaceId: fresh.placement.spaceId });
@@ -45,7 +45,7 @@ export function registerConnectorApprovalRoutes(app: Hono<{ Bindings: Env }>) {
   });
   app.post("/api/channels/:channelId/connector-action-requests/:requestId", async c => {
     try {
-      const scope = await context(c.req.raw, c.env, c.req.param("channelId"));
+      const { routeFromCache: _routeFromCache, ...scope } = await context(c.req.raw, c.env, c.req.param("channelId"));
       const bytes = await readBoundedRequestBody(c.req.raw, 1_024);
       let decision: Record<string, unknown> | undefined;
       try { decision = bytes ? plainRecord(JSON.parse(new TextDecoder().decode(bytes))) ?? undefined : undefined; } catch { /* invalid */ }

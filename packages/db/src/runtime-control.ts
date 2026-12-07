@@ -1253,24 +1253,6 @@ export class PostgresRuntimeRepository {
     const replayCommandIds = includeRejections
       ? sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`, `resting-wake-rejections:${id}`])
       : [];
-    const slimRunMetadataSql = (alias: string) => `jsonb_strip_nulls(jsonb_build_object(
-      'invocationProgress', ${alias}.metadata_json->'invocationProgress',
-      'repositoryBaseline', ${alias}.metadata_json->'repositoryBaseline',
-      'hostname', ${alias}.metadata_json->'hostname',
-      'hostName', ${alias}.metadata_json->'hostName',
-      'hostId', ${alias}.metadata_json->'hostId',
-      'sourceMention', ${alias}.metadata_json->'sourceMention',
-      'routingDecision', ${alias}.metadata_json->'routingDecision',
-      'machineReconnect', ${alias}.metadata_json->'machineReconnect'
-    ))`;
-    const slimPrevMetadataSql = (alias: string) => `jsonb_strip_nulls(jsonb_build_object(
-      'daemonTerminalEvidence', ${alias}.metadata_json->'daemonTerminalEvidence',
-      'instanceHandoff', ${alias}.metadata_json->'instanceHandoff'
-    ))`;
-    const slimStopMetadataSql = (alias: string) => `jsonb_strip_nulls(jsonb_build_object(
-      'stopRequest', ${alias}.metadata_json->'stopRequest',
-      'daemonStopEvidence', ${alias}.metadata_json->'daemonStopEvidence'
-    ))`;
     // Single fenced lock-free multi-CTE read: skips BEGIN/COMMIT and collapses
     // capability + 8 independent reads into 1 PostgreSQL round trip (XMATRIX-HUB-C6).
     return retryTransactionBeforeCommit(this.database, {
@@ -1348,76 +1330,11 @@ export class PostgresRuntimeRepository {
             ORDER BY replay.created_at,replay.command_id,item.ordinality LIMIT $5
           ),
           continuations_cte AS (
-            SELECT continuation.*,
-              to_char(continuation.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at FROM (
-              SELECT intent.successor_run_id AS run_id,intent.channel_id,intent.created_at,
-              run.created_at AS run_created_at,run.status AS run_status,run.updated_at AS run_updated_at,
-              run.finished_at AS run_finished_at,${slimRunMetadataSql("run")} AS run_metadata_json,
-              intent.run_input_json->'invocationSource' AS invocation_source_json,instance.status AS instance_status,
-              COALESCE(successor_registration.display_name,intent.run_input_json->'metadata'->>'agentName',
-                registration.display_name,intent.run_input_json->'invocationSource'->>'sourceName','Agent') AS target_name,
-              COALESCE(successor_registration.harness,intent.run_input_json->'registration'->'key'->>'harness',
-                source_binding.harness) AS target_runtime,
-              ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
-              intent.state AS reborn_state,intent.stop_required AS reborn_stop_required,
-              intent.error_code AS reborn_error_code,intent.updated_at AS reborn_updated_at
-              FROM data.agent_reborn_intents intent
-              LEFT JOIN data.runs run ON run.run_id=intent.successor_run_id AND run.channel_id=intent.channel_id
-              LEFT JOIN data.run_agent_registrations source_binding ON source_binding.run_id=intent.source_run_id
-              LEFT JOIN data.space_agent_registrations registration ON registration.space_id=source_binding.space_id
-                AND registration.owner_user_id=source_binding.owner_user_id
-                AND registration.machine_id=source_binding.machine_id AND registration.harness=source_binding.harness
-              LEFT JOIN data.space_agent_registrations successor_registration
-                ON successor_registration.space_id=intent.run_input_json->'registration'->'key'->>'spaceId'
-                AND successor_registration.owner_user_id=intent.run_input_json->'registration'->'key'->>'ownerUserId'
-                AND successor_registration.machine_id=intent.run_input_json->'registration'->'key'->>'machineId'
-                AND successor_registration.harness=intent.run_input_json->'registration'->'key'->>'harness'
-              JOIN data.messages message ON message.space_id=$1 AND message.channel_id=intent.channel_id
-                AND message.message_id=intent.run_input_json->'invocationSource'->>'sourceMessageId'
-                AND (intent.run_input_json->'invocationSource'->>'sourceMessageVersion')::bigint
-                  BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
-                AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-              LEFT JOIN data.instances instance ON instance.run_id=intent.successor_run_id
-              LEFT JOIN data.runs previous ON previous.run_id=intent.source_run_id AND previous.channel_id=intent.channel_id
-              WHERE $15::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-                AND intent.space_id=$1 AND intent.channel_id=$2 AND intent.run_input_json ? 'invocationSource'
-                AND intent.run_input_json->'invocationSource'->>'sourceMessageId'=ANY($4::text[])
-              UNION ALL
-              SELECT run.run_id,run.channel_id,run.created_at,run.created_at AS run_created_at,
-              run.status AS run_status,run.updated_at AS run_updated_at,run.finished_at AS run_finished_at,
-              ${slimRunMetadataSql("run")} AS run_metadata_json,run.invocation_source_json,instance.status AS instance_status,
-              COALESCE(registration.display_name,run.invocation_source_json->>'targetNameAtCreation','Agent') AS target_name,
-              binding.harness AS target_runtime,
-              ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
-              NULL::text AS reborn_state,NULL::boolean AS reborn_stop_required,
-              NULL::text AS reborn_error_code,NULL::timestamptz AS reborn_updated_at
-              FROM data.runs run
-              LEFT JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
-              LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-                AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-                AND registration.harness=binding.harness
-              JOIN data.messages message ON message.space_id=$1 AND message.channel_id=run.channel_id
-                AND message.message_id=run.invocation_source_json->>'sourceMessageId'
-                AND (run.invocation_source_json->>'sourceMessageVersion')::bigint
-                  BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
-                AND message.body_hash=run.invocation_source_json->>'sourceContentHash'
-                AND message.author_kind=run.invocation_source_json->>'sourceAuthorKind'
-                AND message.author_id=run.invocation_source_json->>'sourceAuthorId'
-                AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-              LEFT JOIN data.instances instance ON instance.run_id=run.run_id
-                AND instance.instance_id=run.invocation_source_json->>'targetInstanceId'
-              LEFT JOIN data.runs previous ON previous.run_id=run.invocation_source_json->>'sourceRunId'
-                AND previous.channel_id=run.channel_id
-              WHERE $15::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-                AND run.channel_id=$2 AND run.invocation_source_json IS NOT NULL
-                AND run.invocation_source_json->>'sourceMessageId'=ANY($4::text[])
-                AND NOT EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=run.run_id)
-                AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent WHERE intent.successor_run_id=run.run_id
-                  AND intent.run_input_json ? 'invocationSource')
-              ) continuation
-              WHERE ($16::timestamptz IS NULL OR (continuation.created_at,continuation.run_id)>($16::timestamptz,$17::text))
-                AND ($6::text IS NULL OR continuation.run_id=$6)
-              ORDER BY continuation.created_at,continuation.run_id LIMIT $5
+            ${continuationInvocationsSelectSql({
+              spaceId: "$1", channelId: "$2", messageIds: "$4",
+              cursorAt: "$16", cursorId: "$17", limit: "$5", runId: "$6",
+              extraWhere: "$15::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
+            })}
           ),
           executions_cte AS (
             ${messageExecutionsSelectSql({
@@ -2219,4 +2136,113 @@ export class PostgresRuntimeRepository {
       },
     );
   }
+}
+
+function slimRunMetadataSql(alias: string): string {
+  return `jsonb_strip_nulls(jsonb_build_object(
+    'invocationProgress', ${alias}.metadata_json->'invocationProgress',
+    'repositoryBaseline', ${alias}.metadata_json->'repositoryBaseline',
+    'hostname', ${alias}.metadata_json->'hostname',
+    'hostName', ${alias}.metadata_json->'hostName',
+    'hostId', ${alias}.metadata_json->'hostId',
+    'sourceMention', ${alias}.metadata_json->'sourceMention',
+    'routingDecision', ${alias}.metadata_json->'routingDecision',
+    'machineReconnect', ${alias}.metadata_json->'machineReconnect'
+  ))`;
+}
+
+function slimPrevMetadataSql(alias: string): string {
+  return `jsonb_strip_nulls(jsonb_build_object(
+    'daemonTerminalEvidence', ${alias}.metadata_json->'daemonTerminalEvidence',
+    'instanceHandoff', ${alias}.metadata_json->'instanceHandoff'
+  ))`;
+}
+
+function slimStopMetadataSql(alias: string): string {
+  return `jsonb_strip_nulls(jsonb_build_object(
+    'stopRequest', ${alias}.metadata_json->'stopRequest',
+    'daemonStopEvidence', ${alias}.metadata_json->'daemonStopEvidence'
+  ))`;
+}
+
+/** @testonly */
+export function continuationInvocationsSelectSql(params: {
+  spaceId: string;
+  channelId: string;
+  messageIds: string;
+  cursorAt: string;
+  cursorId: string;
+  limit: string;
+  runId: string;
+  extraWhere?: string;
+}): string {
+  const extra = params.extraWhere ? `${params.extraWhere} AND ` : "";
+  return `SELECT continuation.*,
+    to_char(continuation.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at FROM (
+    SELECT intent.successor_run_id AS run_id,intent.channel_id,intent.created_at,
+    run.created_at AS run_created_at,run.status AS run_status,run.updated_at AS run_updated_at,
+    run.finished_at AS run_finished_at,${slimRunMetadataSql("run")} AS run_metadata_json,
+    intent.run_input_json->'invocationSource' AS invocation_source_json,instance.status AS instance_status,
+    COALESCE(successor_registration.display_name,intent.run_input_json->'metadata'->>'agentName',
+      registration.display_name,intent.run_input_json->'invocationSource'->>'sourceName','Agent') AS target_name,
+    COALESCE(successor_registration.harness,intent.run_input_json->'registration'->'key'->>'harness',
+      source_binding.harness) AS target_runtime,
+    ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
+    intent.state AS reborn_state,intent.stop_required AS reborn_stop_required,
+    intent.error_code AS reborn_error_code,intent.updated_at AS reborn_updated_at
+    FROM data.agent_reborn_intents intent
+    LEFT JOIN data.runs run ON run.run_id=intent.successor_run_id AND run.channel_id=intent.channel_id
+    LEFT JOIN data.run_agent_registrations source_binding ON source_binding.run_id=intent.source_run_id
+    LEFT JOIN data.space_agent_registrations registration ON registration.space_id=source_binding.space_id
+      AND registration.owner_user_id=source_binding.owner_user_id
+      AND registration.machine_id=source_binding.machine_id AND registration.harness=source_binding.harness
+    LEFT JOIN data.space_agent_registrations successor_registration
+      ON successor_registration.space_id=intent.run_input_json->'registration'->'key'->>'spaceId'
+      AND successor_registration.owner_user_id=intent.run_input_json->'registration'->'key'->>'ownerUserId'
+      AND successor_registration.machine_id=intent.run_input_json->'registration'->'key'->>'machineId'
+      AND successor_registration.harness=intent.run_input_json->'registration'->'key'->>'harness'
+    JOIN data.messages message ON message.space_id=${params.spaceId} AND message.channel_id=intent.channel_id
+      AND message.message_id=intent.run_input_json->'invocationSource'->>'sourceMessageId'
+      AND (intent.run_input_json->'invocationSource'->>'sourceMessageVersion')::bigint
+        BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
+      AND message.deleted_at IS NULL AND message.recalled_at IS NULL
+    LEFT JOIN data.instances instance ON instance.run_id=intent.successor_run_id
+    LEFT JOIN data.runs previous ON previous.run_id=intent.source_run_id AND previous.channel_id=intent.channel_id
+    WHERE ${extra}intent.space_id=${params.spaceId} AND intent.channel_id=${params.channelId} AND intent.run_input_json ? 'invocationSource'
+      AND intent.run_input_json->'invocationSource'->>'sourceMessageId'=ANY(${params.messageIds}::text[])
+    UNION ALL
+    SELECT run.run_id,run.channel_id,run.created_at,run.created_at AS run_created_at,
+    run.status AS run_status,run.updated_at AS run_updated_at,run.finished_at AS run_finished_at,
+    ${slimRunMetadataSql("run")} AS run_metadata_json,run.invocation_source_json,instance.status AS instance_status,
+    COALESCE(registration.display_name,run.invocation_source_json->>'targetNameAtCreation','Agent') AS target_name,
+    binding.harness AS target_runtime,
+    ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
+    NULL::text AS reborn_state,NULL::boolean AS reborn_stop_required,
+    NULL::text AS reborn_error_code,NULL::timestamptz AS reborn_updated_at
+    FROM data.runs run
+    LEFT JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
+    LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
+      AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
+      AND registration.harness=binding.harness
+    JOIN data.messages message ON message.space_id=${params.spaceId} AND message.channel_id=run.channel_id
+      AND message.message_id=run.invocation_source_json->>'sourceMessageId'
+      AND (run.invocation_source_json->>'sourceMessageVersion')::bigint
+        BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
+      AND message.body_hash=run.invocation_source_json->>'sourceContentHash'
+      AND message.author_kind=run.invocation_source_json->>'sourceAuthorKind'
+      AND message.author_id=run.invocation_source_json->>'sourceAuthorId'
+      AND message.deleted_at IS NULL AND message.recalled_at IS NULL
+    LEFT JOIN data.instances instance ON instance.run_id=run.run_id
+      AND instance.instance_id=run.invocation_source_json->>'targetInstanceId'
+    LEFT JOIN data.runs previous ON previous.run_id=run.invocation_source_json->>'sourceRunId'
+      AND previous.channel_id=run.channel_id
+    WHERE ${extra}run.channel_id=${params.channelId} AND run.invocation_source_json IS NOT NULL
+      AND run.invocation_source_json->>'sourceMessageId'=ANY(${params.messageIds}::text[])
+      AND NOT EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=run.run_id)
+      AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent WHERE intent.successor_run_id=run.run_id
+        AND intent.run_input_json ? 'invocationSource')
+    ) continuation
+    WHERE (${params.cursorAt}::timestamptz IS NULL OR (continuation.created_at,continuation.run_id)>(${params.cursorAt}::timestamptz,${params.cursorId}::text))
+      AND (${params.runId}::text IS NULL OR continuation.run_id=${params.runId})
+    ORDER BY continuation.created_at,continuation.run_id LIMIT ${params.limit}`;
 }
