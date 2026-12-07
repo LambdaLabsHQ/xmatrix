@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, openWorkspaceWithStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, openWorkspaceWithStubs, releaseFixture } from "./workspace-fixtures";
 import { expectDraft, setDraftSelection } from "./composer-draft";
 
 test.use({ viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false });
@@ -403,4 +403,105 @@ test("end-of-line @ declaration before another paragraph inserts a space and let
   await input.press("Enter");
   await input.pressSequentially("middle line");
   await expectDraft(input, "line one @codex \n\nmiddle line\n\nline two");
+});
+
+test("landed end-of-line summon never reopens Condition dropdown on canvas click or caret return, and canvas click dismisses open dropdown", async ({ page }) => {
+  await fixtureJson(page, "eol-post", "**/api/xmatrix/channels/channel-general/messages", {
+    message: {
+      messageId: "eol-msg-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
+      body: "第一行末尾召唤 @codex",
+      sentAt: "2026-07-01T00:00:00.000Z",
+    },
+  }, { method: "POST" });
+
+  const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+  await input.click();
+  await input.pressSequentially("第一行末尾召唤 @cod");
+  await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, "第一行末尾召唤 @codex ");
+  await expect(overlay.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+
+  // Clicking the empty document canvas below line 1 dismisses the open Condition dropdown instead of reopening it.
+  const canvasBox = await page.locator(".app-message-timeline").boundingBox();
+  expect(canvasBox).not.toBeNull();
+  await page.mouse.click(canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height - 40);
+  await expect(overlay).toHaveCount(0);
+
+  // Landing the summon via Enter commits it, closes Condition, and returning to line 1 end never reopens Condition.
+  await input.press("Enter");
+  await expect(overlay).toHaveCount(0);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "eol-post")).length).toBe(1);
+
+  const endOffset = "第一行末尾召唤 @codex ".length;
+  await setDraftSelection(input, endOffset, endOffset);
+  await expect(overlay).toHaveCount(0);
+
+  // Clicking the blank canvas again keeps Condition closed, and Enter inserts a new line cleanly.
+  await page.mouse.click(canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height - 40);
+  await expect(overlay).toHaveCount(0);
+  await input.press("Enter");
+  await input.pressSequentially("第二行");
+  await expectDraft(input, "第一行末尾召唤 @codex \n\n第二行");
+});
+
+test("pressing Enter while an earlier commit is in flight dismisses Condition immediately and lets the next Enter split the line", async ({ page }) => {
+  await fixtureRule(page, {
+    id: "inflight-post",
+    pattern: "**/api/xmatrix/channels/channel-general/messages",
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      status: 200,
+      json: {
+        message: {
+          messageId: "inflight-msg-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 1,
+          from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
+          body: "第一行",
+          sentAt: "2026-07-01T00:00:00.000Z",
+        },
+      },
+    },
+  });
+  await fixtureJson(page, "inflight-patch", "**/api/xmatrix/channels/channel-general/messages/**", {
+    message: {
+      messageId: "inflight-msg-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
+      body: "第一行 @codex\n\n第二行",
+      sentAt: "2026-07-01T00:00:00.000Z",
+    },
+  }, { method: "PATCH" });
+
+  const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+  await input.click();
+  await input.pressSequentially("第一行 ");
+  // Wait for the 450ms pause auto-commit POST to start (and stay in flight).
+  await expect.poll(async () => (await fixtureRequests(page, "inflight-post")).length).toBe(1);
+
+  await input.pressSequentially("@cod");
+  await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, "第一行 @codex ");
+  await expect(overlay.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+
+  // First Enter queues the shortcut landing while POST is in flight and immediately dismisses Condition.
+  await input.press("Enter");
+  await expect(overlay).toHaveCount(0);
+
+  // Second Enter splits onto line 2 immediately without waiting for the in-flight POST.
+  await input.press("Enter");
+  await input.pressSequentially("第二行");
+  await expectDraft(input, "第一行 @codex \n\n第二行");
+
+  await releaseFixture(page, "inflight-post");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "inflight-patch")).length).toBe(1);
 });

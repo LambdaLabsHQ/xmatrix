@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
+const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, isSummonAlreadyLanded, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
 
 test("runtime picks are top-level addresses and their conditions continue at the caret", () => {
   assert.equal(completeLaunchFragment("@cod", { start: 0, tokenEnd: 4 }, { harness: "codex" }).value, "@codex ");
@@ -492,4 +492,32 @@ test("completeLaunchFragment appends a space before newlines and advances past e
   }, { model: "opus" });
   assert.deepEqual(beforeSpace, { value: "第一行 @antigravity model:opus 第二行", cursor: 28 });
   assert.equal(findLaunchFieldCompletion(beforeSpace.value, beforeSpace.cursor), null);
+});
+
+test("isSummonAlreadyLanded suppresses passive continuation for landed summons while allowing new or edited summons", () => {
+  const line = "当前 频道标题和 summary 的更新不及时，看看同类竞品怎么做的 @antigravity ";
+  const summon = summonAtCompletion(line, line.length);
+  assert.ok(summon);
+
+  // Unlanded draft (empty or prose-only baseline): summon is still pending.
+  assert.equal(isSummonAlreadyLanded(undefined, line, summon), false);
+  assert.equal(isSummonAlreadyLanded("", line, summon), false);
+  assert.equal(isSummonAlreadyLanded("当前 频道标题和 summary 的更新不及时，看看同类竞品怎么做的", line, summon), false);
+
+  // Once landed on the server (with or without trailing space), passive continuation stops.
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), line, summon), true);
+  assert.equal(isSummonAlreadyLanded(line, line, summon), true);
+
+  // Adding a second identical summon on a later line keeps the second one pending while line 1 stays landed.
+  const twoLines = `${line}\n\n@antigravity `;
+  const secondSummon = summonAtCompletion(twoLines, twoLines.length);
+  assert.ok(secondSummon);
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), twoLines, summon), true);
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), twoLines, secondSummon), false);
+
+  // Editing a landed summon with a new condition makes it pending again until landed.
+  const edited = `${line}model:gemini-4-neon-high `;
+  const editedSummon = summonAtCompletion(edited, edited.length);
+  assert.ok(editedSummon);
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), edited, editedSummon), false);
 });

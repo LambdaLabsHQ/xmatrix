@@ -50,7 +50,7 @@ import { SlashCommandPanel } from "@/components/dashboard/slash-command-panel";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields } from "./auto-launch-completion";
+import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, isSummonAlreadyLanded, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields } from "./auto-launch-completion";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -117,6 +117,8 @@ type LaunchTargetLoadState =
 /** Shared channel/context fields for composer completion and the input authority. */
 export type ComposerContextFields = {
   draft: string;
+  /** Authoritative landed body for live-block editors: summons already landed here never passively reopen Condition continuation. */
+  landedDraft?: string;
   onDraftChange: (value: string) => void;
   onInvocationSelect?: (value: string, selection: AgentInvocationSelection, label?: string) => void;
   /** Keeps a picked channel or page shown by name; without it the draft holds the id token itself. */
@@ -236,6 +238,7 @@ function stepSelectableMentionIndex(
 
 export function useComposerCompletion({
   draft,
+  landedDraft,
   onDraftChange,
   onInvocationSelect,
   onReferenceSelect,
@@ -264,13 +267,26 @@ export function useComposerCompletion({
     expanded: emptyExpandedKinds,
   }));
   const [afterLaunchPick, setAfterLaunchPick] = useState<{ body: string; cursor: number } | null>(null);
-  const boundarySummon = cursor > 0 && SINGLE_HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
+  const rawBoundarySummon = cursor > 0 && SINGLE_HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
     ? summonAtCompletion(draft.slice(0, cursor), cursor) : undefined;
-  const continuingLaunch = Boolean(boundarySummon) ||
-    afterLaunchPick?.body === draft && afterLaunchPick.cursor === cursor;
+  const boundarySummon = rawBoundarySummon && !isSummonAlreadyLanded(landedDraft, draft, rawBoundarySummon)
+    ? rawBoundarySummon : undefined;
+  const afterPickMatches = afterLaunchPick?.body === draft && afterLaunchPick.cursor === cursor;
+  const afterPickLanded = afterPickMatches && Boolean(rawBoundarySummon) && !boundarySummon;
+  const continuingLaunch = Boolean(boundarySummon) || (afterPickMatches && !afterPickLanded);
   const emptyMentionDynamicValues = useMemo<MentionDynamicCompletionValues>(() => ({}), []);
   const [dismissedCompletion, setDismissedCompletion] = useState<DismissedCompletion | null>(null);
-  const fieldCompletion = findLaunchFieldCompletion(draft, cursor);
+  const rawFieldCompletion = findLaunchFieldCompletion(draft, cursor);
+  const fieldCompletion = rawFieldCompletion && (
+    rawFieldCompletion.query.includes(":")
+    || !isSummonAlreadyLanded(
+      landedDraft,
+      draft,
+      summonAtCompletion(draft.slice(0, rawFieldCompletion.start), rawFieldCompletion.start),
+    )
+  )
+    ? rawFieldCompletion
+    : null;
   // The Space's registrations are every Agent this composer can start: summon,
   // launch conditions and handoff successors all read this one catalog.
   const registrationCatalog = useAgentRegistrationCatalog(space?.id ?? channel?.spaceId ?? "", token ?? "",
