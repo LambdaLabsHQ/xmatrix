@@ -30,6 +30,10 @@ const AGENT_INSTANCE_MESSAGE_TYPES = new Set([
   "agent_parameter_control_result",
   "event_publish",
   "live_output",
+  "block_stream_open",
+  "block_stream_delta",
+  "block_stream_close",
+  "block_stream_abort",
   "trace_history_result",
 ]);
 

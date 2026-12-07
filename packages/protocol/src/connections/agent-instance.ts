@@ -18,6 +18,13 @@ import type { ChannelActivity } from "../channel-activity.js";
 import type { LlmUsage } from "../authority-runtime.js";
 import type { WorkingPresenceInput } from "../working-presence.js";
 import type { ClientPlatform, ClientReleaseChannel } from "./client-metadata.js";
+import type {
+  AgentInstanceBlockStreamAbortMessage,
+  AgentInstanceBlockStreamCloseMessage,
+  AgentInstanceBlockStreamDeltaMessage,
+  AgentInstanceBlockStreamOpenMessage,
+  AgentInstanceBlockStreamResultMessage,
+} from "../block-stream.js";
 
 /**
  * Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
@@ -446,6 +453,10 @@ export type AgentInstanceClientMessage =
   | AgentInstanceNetworkSampleMessage
   | AgentInstanceEventPublishMessage
   | AgentInstanceLiveOutputMessage
+  | AgentInstanceBlockStreamOpenMessage
+  | AgentInstanceBlockStreamDeltaMessage
+  | AgentInstanceBlockStreamCloseMessage
+  | AgentInstanceBlockStreamAbortMessage
   | AgentInstanceTraceHistoryResultMessage;
 
 /**
@@ -594,6 +605,7 @@ export type AgentInstanceServerMessage =
       messages: ChannelMessage[];
     }
   | { type: "enhanced_presence"; agent: SerializedAgent }
+  | AgentInstanceBlockStreamResultMessage
   | { type: "rate_limited"; requestId?: string; retryAfterMs: number; message: string }
   | { type: "observable_event"; event: ObservabilityEvent };
 

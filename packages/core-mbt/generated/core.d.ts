@@ -158,6 +158,27 @@ export function block_session_should_refill_after_wait(dirty: MoonBit.Bool,
                                                        unnotified_commit: MoonBit.Bool,
                                                        has_selections: MoonBit.Bool): MoonBit.Bool;
 
+export function block_stream_do_op_plan(has_active_stream: MoonBit.Bool,
+                                        same_owner: MoonBit.Bool,
+                                        op_kind: MoonBit.Int,
+                                        seq_is_newer: MoonBit.Bool): MoonBit.Int;
+
+export function block_stream_commit_version(current_entity: MoonBit.Int64,
+                                            committed_entity: MoonBit.Int64): MoonBit.Int64;
+
+export function block_stream_next_live_rev(current_live_rev: MoonBit.Int64): MoonBit.Int64;
+
+export function block_stream_merge_action(has_local: MoonBit.Bool,
+                                          version_cmp: MoonBit.Int,
+                                          same_entity: MoonBit.Bool,
+                                          incoming_is_delta: MoonBit.Bool,
+                                          base_matches_local: MoonBit.Bool): MoonBit.Int;
+
+export function block_stream_version_cmp(a_entity: MoonBit.Int64,
+                                         a_live: MoonBit.Int64,
+                                         b_entity: MoonBit.Int64,
+                                         b_live: MoonBit.Int64): MoonBit.Int;
+
 export function cache_evict_count(current_size: MoonBit.Int,
                                   max_entries: MoonBit.Int): MoonBit.Int;
 
