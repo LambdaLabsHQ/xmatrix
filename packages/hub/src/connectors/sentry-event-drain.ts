@@ -44,7 +44,8 @@ function failureClass(error: unknown): string | undefined {
 /**
  * Provider rate limits and transient upstream outages (XMATRIX-HUB-8Z): the
  * durable drain already finishes `retry`, so CaptureConsole must not open a
- * Hub issue for each blip. Auth refusals and Hub-side failures stay errors.
+ * Hub issue for each transient provider blip. Auth refusals and Hub-side
+ * failures stay errors.
  */
 function providerOutage(error: unknown): boolean {
   return error instanceof ProviderRequestError
