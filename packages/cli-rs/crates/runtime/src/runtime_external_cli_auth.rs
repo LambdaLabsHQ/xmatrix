@@ -193,6 +193,7 @@ async fn cmd_external_inner(
     // What a turn is doing is reported live to whoever watches its Channel
     // (runtime_live_output), as far as the backend reports it to this runtime.
     runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());
+    runtime_capabilities.push(protocol::BLOCK_STREAM_V1_CAPABILITY.to_string());
     runtime_capabilities.push(protocol::AGENT_RUNTIME_TURN_INTERRUPT.to_string());
     runtime_capabilities.push(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.to_string());
     if use_codex_app_backend(tool) {

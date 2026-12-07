@@ -2044,4 +2044,82 @@ mod operation_failure_tests {
             Some("dev")
         );
     }
+
+    #[tokio::test]
+    async fn block_stream_v1_open_delta_close_respects_hub_capability_and_correlates_result() {
+        let client = super::presence_test_client();
+        let (writer, mut frames) = mpsc::channel(WRITE_CHANNEL_CAPACITY);
+        *client.write_tx.lock().unwrap() = Some(writer);
+
+        // Without hub capability, block_stream_v1 frames are not written.
+        let open_msg = AgentInstanceClientMessage::BlockStreamOpen {
+            request_id: None,
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            mode: crate::protocol::BlockStreamMode::Create,
+            placement: None,
+            initial_text: Some("Hi".into()),
+            base_body: None,
+        };
+        assert!(!client.send_block_stream_frame(open_msg.clone()));
+        assert!(frames.try_recv().is_err());
+
+        // Once Hub advertises `block_stream_v1`, open -> delta -> close write in FIFO order.
+        *client.hub_capabilities.write().unwrap() =
+            vec![crate::protocol::BLOCK_STREAM_V1_CAPABILITY.into()];
+        assert!(client.send_block_stream_frame(open_msg));
+        assert!(client.send_block_stream_frame(AgentInstanceClientMessage::BlockStreamDelta {
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            seq: 1,
+            append: " there".into(),
+        }));
+
+        let close_client = Arc::new(client);
+        let close_handle = {
+            let c = close_client.clone();
+            tokio::spawn(async move {
+                c.close_block_stream(BlockStreamCloseRequest {
+                    channel_id: "ch-1".into(),
+                    block_id: "b-1".into(),
+                    final_body: Some("Hi there".into()),
+                    final_reply_execution_id: None,
+                    launch: None,
+                    wait: None,
+                    notify_agents: None,
+                    read_through_sequence: None,
+                })
+                .await
+            })
+        };
+
+        let f1: serde_json::Value = serde_json::from_str(&frames.recv().await.unwrap()).unwrap();
+        let f2: serde_json::Value = serde_json::from_str(&frames.recv().await.unwrap()).unwrap();
+        let f3: serde_json::Value = serde_json::from_str(&frames.recv().await.unwrap()).unwrap();
+        assert_eq!(f1["type"], "block_stream_open");
+        assert_eq!(f2["type"], "block_stream_delta");
+        assert_eq!(f3["type"], "block_stream_close");
+        let rid = f3["requestId"].as_str().unwrap().to_string();
+
+        // Simulate Hub returning `block_stream_result` correlated by `requestId`.
+        let tx = close_client.pending.lock().await.remove(&rid).unwrap();
+        let _ = tx.send(AgentInstanceServerMessage::BlockStreamResult {
+            request_id: Some(rid),
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            action: "close".into(),
+            ok: true,
+            entity_version: Some(1),
+            sequence: Some(9),
+            body: Some("Hi there".into()),
+            notice: None,
+            code: None,
+            error: None,
+        });
+
+        let outcome = close_handle.await.unwrap().expect("close_block_stream ok");
+        assert_eq!(outcome.entity_version, Some(1));
+        assert_eq!(outcome.sequence, Some(9));
+        assert_eq!(outcome.body.as_deref(), Some("Hi there"));
+    }
 }
