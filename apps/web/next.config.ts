@@ -25,6 +25,33 @@ const nextConfig: NextConfig = {
   // browser specs start from is not overwritten.
   ...(process.env.XMATRIX_NEXT_DIST_DIR ? { distDir: process.env.XMATRIX_NEXT_DIST_DIR } : {}),
   outputFileTracingRoot: join(__dirname, "../.."),
+  // Keep @vercel/nft from crawling unrelated monorepo apps, Rust crates, docs,
+  // and dev-only toolchains (~30s savings per production and CI build).
+  outputFileTracingExcludes: {
+    "*": [
+      "../../.git/**",
+      "../../apps/desktop/**",
+      "../../apps/android/**",
+      "../../apps/ios/**",
+      "../../apps/chrome-extension/**",
+      "../../packages/cli-rs/**",
+      "../../packages/hub/**",
+      "../../packages/db/**",
+      "../../packages/mock-agent/**",
+      "../../packages/decision-model/**",
+      "../../docs/**",
+      "node_modules/@playwright/**",
+      "node_modules/playwright-core/**",
+      "node_modules/electron/**",
+      "node_modules/electron-builder/**",
+      "node_modules/embedded-postgres/**",
+      "node_modules/@sentry/cli/**",
+      "node_modules/typescript/**",
+      "node_modules/oxlint/**",
+      "node_modules/jscpd/**",
+      "node_modules/knip/**",
+    ],
+  },
   ...(skipBuildChecks
     ? { eslint: { ignoreDuringBuilds: true }, typescript: { ignoreBuildErrors: true } }
     : {}),
