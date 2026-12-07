@@ -1,7 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { HistoryBook } from "./channel-history-book";
 import {
-  PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
   hasMissingPrivateConnectorResults,
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
@@ -221,6 +220,7 @@ export function useWorkspaceShellTailCache(deps: {
       channelId,
       messages: cached.messages as unknown as ProductTailCacheMessage[],
       hasOlderMessages: cached.hasOlderMessages,
+      olderPositionCursor: cached.olderPositionCursor,
       cachedAt: Date.now(),
       contentRevision,
     });
@@ -458,8 +458,11 @@ export function useWorkspaceShellTailCache(deps: {
       }
       productTailCacheStoreRef.current = store;
       const requestedSpaceId = requestedSpaceIdRef.current;
-      const [entries, cachedCatalog, requestedSpaceCatalog] = await Promise.all([
-        store.readAll(),
+      const activeChannelId = selectedChannelIdRef.current;
+      // Fast-path: read the active channel's single IDB key + catalog first so
+      // cold start paints immediately without waiting for the full 8 MB getAll().
+      const [activeEntry, cachedCatalog, requestedSpaceCatalog] = await Promise.all([
+        activeChannelId ? store.read(activeChannelId) : Promise.resolve<ProductTailCacheEntry | null>(null),
         store.readCatalog(),
         requestedSpaceId ? store.readSpaceCatalog(requestedSpaceId) : Promise.resolve<ChannelSnapshot[]>([]),
       ]);
@@ -472,9 +475,17 @@ export function useWorkspaceShellTailCache(deps: {
       if (requestedSpaceId && requestedSpaceCatalog.length > 0) {
         mergeCachedSpaceCatalog(requestedSpaceId, requestedSpaceCatalog);
       }
-      productTailCacheCandidatesRef.current = new Map(
-        entries.map((entry) => [entry.channelId, entry]),
-      );
+      if (activeEntry) {
+        productTailCacheCandidatesRef.current.set(activeEntry.channelId, activeEntry);
+        setProductTailCacheAdmissionInput((current) => current + 1);
+      }
+      const entries = await store.readAll();
+      if (life.signal.aborted) return;
+      for (const entry of entries) {
+        if (!historyBook.has(entry.channelId)) {
+          productTailCacheCandidatesRef.current.set(entry.channelId, entry);
+        }
+      }
       if (entries.length > 0) setProductTailCacheAdmissionInput((current) => current + 1);
     })();
     return () => {
@@ -585,10 +596,18 @@ export function useWorkspaceShellTailCache(deps: {
         if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
           return false;
         }
-        // Disk tail cache slices by sequence rather than document position, so
-        // never fabricate an `olderPositionCursor` from disk bytes; the live
-        // `order=position` tail read establishes the authoritative boundary.
-        historyBook.set(channelId, messages, admission.entry.hasOlderMessages, admission.entry.cachedAt);
+        // Preserve persisted authoritative `olderPositionCursor` when the disk
+        // entry was not budget-trimmed, avoiding a second serial position-order
+        // history fetch right after `afterSequence` revalidation.
+        historyBook.set(
+          channelId,
+          messages,
+          admission.entry.hasOlderMessages,
+          admission.entry.cachedAt,
+          admission.entry.olderPositionCursor
+            ? { olderPositionCursor: admission.entry.olderPositionCursor }
+            : undefined,
+        );
         productTailCacheHydratedStampsRef.current.set(channelId, {
           appliedContentRevision: entry.appliedContentRevision,
         });
@@ -604,17 +623,6 @@ export function useWorkspaceShellTailCache(deps: {
       const needsPrivatePrefetch = Boolean(
         token && hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages),
       );
-      if (needsPrivatePrefetch && selectedChannelIdRef.current === channelId) {
-        void prefetchChannelPrivateConnectorResults(queryClient, {
-          userId, token, channelId, messages, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
-        }).then(() => {
-          if (!commitHydrated()) return;
-          if (selectedChannelIdRef.current === channelId && historyChannelIdRef.current === channelId &&
-              historyBook.messages(channelId).length > 0) setLoadingHistory(false);
-          setProductTailCacheHydrationTick((current) => current + 1);
-        });
-        continue;
-      }
       if (commitHydrated()) {
         hydrated = true;
         if (needsPrivatePrefetch) {

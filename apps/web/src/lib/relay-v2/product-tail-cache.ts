@@ -41,6 +41,8 @@ export interface ProductTailCacheEntry {
   appliedContentRevision: number;
   tailSequence: number;
   hasOlderMessages: boolean;
+  /** Optional authoritative position cursor for paging older messages without an extra position-order refetch. */
+  olderPositionCursor?: { readonly beforePosition: string; readonly beforeMessageId?: string };
   messages: ProductTailCacheMessage[];
   verifiedTail: Array<[string, number]>;
   cachedAt: number;
@@ -82,6 +84,7 @@ export interface BuildProductTailCacheEntryInput {
   channelId: string;
   messages: ProductTailCacheMessage[];
   hasOlderMessages: boolean;
+  olderPositionCursor?: { readonly beforePosition: string; readonly beforeMessageId?: string };
   verifiedTail?: ReadonlyMap<string, number>;
   cachedAt: number;
   contentRevision: number;
@@ -130,6 +133,7 @@ export function buildProductTailCacheEntry(
     appliedContentRevision: input.contentRevision,
     tailSequence,
     hasOlderMessages: input.hasOlderMessages || trimmedForBudget,
+    ...(!trimmedForBudget && input.olderPositionCursor ? { olderPositionCursor: input.olderPositionCursor } : {}),
     messages: window,
     verifiedTail,
     cachedAt: input.cachedAt,

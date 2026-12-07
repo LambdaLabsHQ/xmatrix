@@ -1,7 +1,8 @@
 import {
-  CHANNEL_CREATE_KEY_HEADER, WEB_PROXY_ROUTES, automaticConversationName, channelCreateId, type ChannelSnapshot,
+  CHANNEL_CREATE_KEY_HEADER, HUB_ROUTES, WEB_PROXY_ROUTES, automaticConversationName, channelCreateId, type ChannelSnapshot,
 } from "@xmatrix/protocol";
-import { errorFromResponse, xmatrixRawResponse, requireField } from "../../lib/query/api-client";
+import { errorFromResponse, requireField } from "../../lib/query/api-client";
+import { hubReadResponse } from "../../lib/query/hub-read";
 import { UserFacingProblem } from "../../lib/user-facing-error";
 
 export type ConversationRequest = {
@@ -39,15 +40,13 @@ export async function createConversation(input: ConversationRequest & {
   /** Names the create, so its id is known before the Hub answers and a retry makes no second one. */
   requestKey?: string;
 }): Promise<ChannelSnapshot> {
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.channels, {
+  const response = await hubReadResponse({
+    hubPath: HUB_ROUTES.channels,
+    webUrl: WEB_PROXY_ROUTES.channels,
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${input.token}`,
-      "content-type": "application/json",
-      ...(input.requestKey ? { [CHANNEL_CREATE_KEY_HEADER]: input.requestKey } : {}),
-    },
-    body: JSON.stringify({ ...conversationFields(input), memberName: input.memberName }),
-    cache: "no-store",
+    headers: input.requestKey ? { [CHANNEL_CREATE_KEY_HEADER]: input.requestKey } : undefined,
+    body: { ...conversationFields(input), memberName: input.memberName },
+    token: input.token,
   });
   return requireField<ChannelSnapshot>(response, "channel", "The conversation");
 }
@@ -78,14 +77,12 @@ export async function startConversation(input: {
   body: string;
 }): Promise<ChannelSnapshot> {
   const channel = await createConversation({ ...input, mode: "open" });
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_messages(channel.id), {
+  const response = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_messages(channel.id),
+    webUrl: WEB_PROXY_ROUTES.channel_messages(channel.id),
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${input.token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ body: input.body, launch: true }),
-    cache: "no-store",
+    body: { body: input.body, launch: true },
+    token: input.token,
   });
   if (!response.ok) {
     console.warn("[xmatrix] first message not sent", await errorFromResponse(response));
