@@ -5,7 +5,7 @@ import {
   type StoredPageBlock,
 } from "@xmatrix/db";
 import {
-  mergePagePreservingConflicts,
+  mergePageConverging,
   PAGE_DOCUMENT_FRAGMENT,
   reassemblePageMarkdownFromBlocks,
   splitPageMarkdownToBlocks,
@@ -486,16 +486,14 @@ export class PageBlockShardStore {
     }
     const incomingBody = normalizeBlockBody(input.body);
     let mergedBody = incomingBody;
-    let hadConflict = false;
     if (shard.currentBody !== shard.baseBody) {
-      const merged = mergePagePreservingConflicts(
+      const merged = mergePageConverging(
         `${shard.baseBody}\n`,
         `${shard.currentBody}\n`,
         `${incomingBody}\n`,
-        input.authorLabel,
+        "ours",
       );
       mergedBody = normalizeBlockBody(merged.text);
-      hadConflict = merged.conflicts > 0;
     }
     writeShardFragment(shard.fragment, mergedBody, "external-block");
     shard.baseBody = incomingBody;
@@ -507,7 +505,7 @@ export class PageBlockShardStore {
     return {
       applied: true,
       mergedBody,
-      hadConflict,
+      hadConflict: false,
       wholeMarkdown: this.reassembleMarkdown(),
     };
   }

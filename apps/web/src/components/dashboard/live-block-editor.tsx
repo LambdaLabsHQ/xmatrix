@@ -130,6 +130,7 @@ import {
   LIVE_BLOCK_IME_SETTLE_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
   markdownCursorOffsetsOf,
+  minimalDocDiffTransaction,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
   reconcileCrdtAttachBody,
@@ -1523,8 +1524,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const hasExplicitSelections = !holdsCommands && Boolean(picksRef.current?.bindings.some(isAgentBinding));
       const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
-      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && !settleFlush && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
-        if (!hasUserDocChange && !hasPendingShortcutCommands) {
+      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
+        if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush) {
           if (closeAfter) {
             dismissAndClose();
           }
@@ -2481,7 +2482,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (reconciled.action === "restore_local" || reconciled.action === "merge") {
         if (reconciled.body !== syncedMd) {
           const reconciledDoc = buildInitialDoc(reconciled.body);
-          view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, reconciledDoc.content));
+          const diffTr = minimalDocDiffTransaction(view.state, reconciledDoc);
+          if (diffTr) view.dispatch(diffTr);
         }
       } else {
         setDraftText(syncedMd);

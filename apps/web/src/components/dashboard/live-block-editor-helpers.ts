@@ -4,7 +4,7 @@ import { trailingAsciiSpaces, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import {
   hasIncompleteAgentDeclaration,
   landedCommandProjection,
-  mergePagePreservingConflicts,
+  mergePageConverging,
   mergePageWords,
 } from "@xmatrix/protocol";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
@@ -162,13 +162,34 @@ export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAt
   if (wordMerge.ok) {
     return { action: "merge", body: wordMerge.text.replace(/\n$/u, "") };
   }
-  const merged = mergePagePreservingConflicts(
+  const merged = mergePageConverging(
     `${input.initialOpenBody}\n`,
     `${input.preSyncMd}\n`,
     `${input.syncedMd}\n`,
-    "collaborator",
+    "ours",
   );
   return { action: "merge", body: merged.text.replace(/\n$/u, "") };
+}
+
+/**
+ * Builds a minimal structural ProseMirror replacement transaction between
+ * `state.doc` and `targetDoc` using `findDiffStart` / `findDiffEnd`.
+ * Preserves untouched Yjs CRDT item identities and peer cursors when
+ * reconciling local pre-sync typing into a newly attached `Y.XmlFragment`.
+ */
+export function minimalDocDiffTransaction(state: EditorState, targetDoc: DocNode): Transaction | null {
+  const diffStart = state.doc.content.findDiffStart(targetDoc.content);
+  if (diffStart === null) return null;
+  const diffEnd = state.doc.content.findDiffEnd(targetDoc.content);
+  if (!diffEnd) return null;
+  let endA = diffEnd.a;
+  let endB = diffEnd.b;
+  const overlap = diffStart - Math.min(endA, endB);
+  if (overlap > 0) {
+    endA += overlap;
+    endB += overlap;
+  }
+  return state.tr.replace(diffStart, endA, targetDoc.slice(diffStart, endB));
 }
 
 /**

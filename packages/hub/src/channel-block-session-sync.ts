@@ -40,9 +40,55 @@ async function postChannelBlockInternal(
 }
 
 /**
+ * Single-writer routing for external edits (`PATCH /messages/:id` from Agents,
+ * CLI, or Web attachment/reference commits) when live Yjs editors are currently
+ * connected to the block's DO. Returns `{ handled: true, receipt }` when the DO
+ * serialized and committed the edit, or `{ handled: false }` when no live
+ * editors are attached.
+ */
+export async function submitLiveChannelBlockExternalEdit(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    authorLabel: string;
+    authorId?: string;
+    command: Record<string, unknown>;
+  },
+): Promise<
+  | { handled: false }
+  | { handled: true; receipt: Record<string, unknown> }
+  | { handled: true; error: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown } }
+> {
+  const stub = channelBlockSessionStub(env, input.channelId, input.blockId);
+  if (!stub) return { handled: false };
+  try {
+    const response = await stub.fetch(
+      new Request("https://page-session/internal/channel-block/submit-edit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+    );
+    if (!response.ok) return { handled: false };
+    const json = await response.json<{
+      handled?: boolean;
+      receipt?: Record<string, unknown>;
+      error?: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown };
+    }>().catch(() => null);
+    if (!json || json.handled !== true) return { handled: false };
+    if (json.error) return { handled: true, error: json.error };
+    if (json.receipt) return { handled: true, receipt: json.receipt };
+    return { handled: false };
+  } catch {
+    return { handled: false };
+  }
+}
+
+/**
  * Best-effort sync of an external edit (e.g. Agent `PATCH /messages/:id` or
- * non-Yjs HTTP edit) back into a live per-block `Y.Doc` session so human
- * keystrokes and Agent edits merge without LWW overwrites.
+ * non-Yjs HTTP edit) back into a live/persisted per-block `Y.Doc` session so
+ * CRDT ancestry stays continuous across hibernation.
  */
 export function syncLiveChannelBlockEdit(
   env: Env,
