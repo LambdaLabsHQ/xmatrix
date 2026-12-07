@@ -182,9 +182,10 @@ export function useChannelInlineComments(options: {
       thread,
       instances: channel ? channelPresenceInstances(channel.presence) : [],
       targetMessage: messageById.get(thread.targetMessageId),
-      editRoot: (root, nextBody, notifyAgents) => onEdit(root, nextBody, { notifyAgents, baseBody: root.body }),
+      editRoot: (root, nextBody, notifyAgents, baseBody) =>
+        onEdit(root, nextBody, { notifyAgents, baseBody: baseBody ?? root.body }),
       postReply: composeContext?.commitInlineBlock
-        ? async (placement, replyBody) => { await commitCommentPlacement(placement, replyBody); }
+        ? (placement, replyBody) => commitCommentPlacement(placement, replyBody)
         : undefined,
     });
   });
