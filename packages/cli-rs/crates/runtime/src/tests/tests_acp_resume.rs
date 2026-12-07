@@ -150,6 +150,50 @@ fn acp_resume_failed_load_does_not_restore_historical_goal() {
 }
 
 #[test]
+fn acp_session_load_timeout_respawns_cleanly_into_fresh_session() {
+    run_acp_resume_fixture_test(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let cwd = env!("CARGO_MANIFEST_DIR");
+            let key = format!("acp-resume-timeout-{}", uuid::Uuid::new_v4());
+            let config = AcpVendorConfig::generic("cursor");
+            super::save_acp_resume_session_id(&config.resume_namespace, Some(&key), Some("loaded-session"))
+                .expect("save resume pointer");
+            let args = vec![acp_resume_fixture_path(), "load-hang".into()];
+            let mut session = AcpSession::spawn("node", &args, Some(cwd), config.clone())
+                .await
+                .expect("spawn load-hang fixture");
+            session.set_control_request_timeout(Duration::from_millis(300));
+            let err = session
+                .initialize(Some(cwd), Some(&key), true, None)
+                .await
+                .expect_err("wedged session/load must time out instead of hanging forever");
+            assert!(
+                super::acp_session_load_timed_out(&err),
+                "expected session/load timeout marker, got: {err}"
+            );
+            assert!(
+                err.to_string().contains("mock session/load wedged"),
+                "expected stderr tail on timeout, got: {err}"
+            );
+
+            // restart_acp_app_session catches a wedged session/load timeout,
+            // kills the stuck child, respawns, and opens a fresh session.
+            super::restart_acp_app_session(&mut session, "node", &args, Some(cwd), Some(&key), None)
+                .await
+                .expect("restart should fall back to a fresh session after session/load timeout");
+            assert_eq!(session.session_id.as_deref(), Some("new-session"));
+            let turn = submit_acp_resume_new_work(&mut session).await;
+            assert!(!turn.failed, "{:?}", turn.failure_detail);
+            assert_eq!(turn.local_output, "live reply");
+            let _ = super::save_acp_resume_session_id(&config.resume_namespace, Some(&key), None);
+            session.shutdown().await;
+        })
+        .await
+        .expect("load-hang fixture must not hang");
+    });
+}
+
+#[test]
 fn acp_resume_only_consumes_target_session_notifications() {
     let request = serde_json::json!({"method":"session/load","params":{"sessionId":"target"}});
     let notification =
