@@ -482,12 +482,20 @@ export function commitLiveReply(
   messageId: string,
   commitKind: LiveStreamCommitKind = "any",
   now: number = Date.now(),
+  streamSegmentId?: string,
 ): InstanceLiveState {
+  const causalSegmentId = typeof streamSegmentId === "string" && streamSegmentId.trim()
+    ? streamSegmentId.trim()
+    : undefined;
   const prevSettlingEdits = settlingEditsOf(state);
   const prevFences = committedFencesOf(state);
   const worker = [...state.instances.values()].find((entry) => entry.workMessageId === messageId);
   const hasSettlingEdit = prevSettlingEdits.some((edit) => edit.blockId === messageId);
+  const hasMatchingSettlingEdit = Boolean(
+    causalSegmentId && prevSettlingEdits.some((edit) => edit.blockId === messageId && edit.segmentId === causalSegmentId),
+  );
   const editor = [...state.instances.values()].find((entry) => entry.editMessageId === messageId);
+  const activeEditMatchesSegment = Boolean(causalSegmentId && editor && editor.segmentId === causalSegmentId);
   const hasSettlingReply = state.settling.some((reply) => reply.replyMessageId === messageId);
   const writer = [...state.instances.values()].find((entry) => entry.replyMessageId === messageId);
 
@@ -498,10 +506,16 @@ export function commitLiveReply(
     hasActiveEdit: Boolean(editor),
     hasSettlingReply,
     hasActiveReply: Boolean(writer),
+    hasStreamSegmentId: Boolean(causalSegmentId),
+    hasMatchingSettlingEdit,
+    activeEditMatchesSegment,
   });
 
   const settling = plan.clearSettlingReply ? withoutReply(state.settling, messageId) : state.settling;
   let nextFences = plan.fenceReplyId ? withCommitFence(prevFences, "reply", messageId, now) : prevFences;
+  if (plan.fenceStreamSegment && causalSegmentId) {
+    nextFences = withCommitFence(nextFences, "segment", causalSegmentId, now);
+  }
 
   if (plan.clearWorker && worker) {
     const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
@@ -518,7 +532,9 @@ export function commitLiveReply(
   }
 
   let nextSettlingEdits = prevSettlingEdits;
-  if (plan.popOldestSettlingEdit) {
+  if (plan.removeMatchingSettlingEdit && causalSegmentId) {
+    nextSettlingEdits = withoutSettlingEdit(prevSettlingEdits, messageId, causalSegmentId);
+  } else if (plan.popOldestSettlingEdit) {
     const { popped, remaining } = popOldestSettlingEdit(prevSettlingEdits, messageId);
     nextSettlingEdits = remaining;
     if (popped) nextFences = withCommitFence(nextFences, "segment", popped.segmentId, now);

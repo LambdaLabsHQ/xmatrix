@@ -442,3 +442,48 @@ test("abandoned streamed edit retracts its settling preview without disturbing a
   assert.equal(liveBlockEditForMessage(state, "B"), undefined);
   assert.equal(liveReplyText(state, "R2"), "recovery reply");
 });
+
+test("causal streamSegmentId fences late frames even when commit lands before the first WS frame", () => {
+  // Reverse race: `channel_message_updated(B, streamSegmentId="seg-early")` lands BEFORE any WS frame.
+  let state = commitLiveReply(NO_INSTANCE_LIVE, "B", "update", 1_000, "seg-early");
+  // Late streaming frames for `seg-early` must be dropped by the proactive causal fence.
+  state = applyInstanceLive(state, frame({
+    seq: 1, segmentId: "seg-early", state: "writing", editMessageId: "B", editMode: "replace", append: "stale body",
+  }), 1_050);
+  assert.equal(liveBlockEditForMessage(state, "B"), undefined);
+
+  // A subsequent newer segment `seg-next` on the same block streams normally.
+  state = applyInstanceLive(state, frame({
+    seq: 2, segmentId: "seg-next", state: "writing", editMessageId: "B", editMode: "replace", append: "fresh body",
+  }), 1_100);
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "fresh body");
+});
+
+test("causal streamSegmentId retires exact settling segment and never clears a newer active edit on mismatch", () => {
+  let state = after([
+    { seq: 1, segmentId: "seg-e1", state: "writing", editMessageId: "B", editMode: "replace", append: "edit one" },
+    { seq: 2, segmentId: "seg-e2", state: "writing", editMessageId: "B", editMode: "replace", append: "edit two" },
+    { seq: 3, segmentId: "seg-e3", state: "writing", editMessageId: "B", editMode: "replace", append: "edit three" },
+  ], NO_INSTANCE_LIVE, 1_000);
+  // Active edit is seg-e3; settling edits are [seg-e1, seg-e2].
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "edit three");
+
+  // Out-of-order commit for `seg-e2` retires ONLY `seg-e2` (leaving seg-e1 and active seg-e3 intact).
+  state = commitLiveReply(state, "B", "update", 1_100, "seg-e2");
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "edit three");
+  assert.deepEqual(state.settlingEdits?.map((e) => e.segmentId), ["seg-e1"]);
+
+  // Commit for an unseen older segment `seg-e0` MUST NOT clear active `seg-e3` or pop `seg-e1`.
+  state = commitLiveReply(state, "B", "update", 1_150, "seg-e0");
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "edit three");
+  assert.deepEqual(state.settlingEdits?.map((e) => e.segmentId), ["seg-e1"]);
+
+  // Commit for `seg-e1` retires `seg-e1`; active `seg-e3` remains intact.
+  state = commitLiveReply(state, "B", "update", 1_200, "seg-e1");
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "edit three");
+  assert.deepEqual(state.settlingEdits ?? [], []);
+
+  // Commit for `seg-e3` retires active `seg-e3`.
+  state = commitLiveReply(state, "B", "update", 1_250, "seg-e3");
+  assert.equal(liveBlockEditForMessage(state, "B"), undefined);
+});

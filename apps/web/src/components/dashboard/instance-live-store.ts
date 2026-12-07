@@ -123,9 +123,9 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
       }
     },
     /** A Channel message arrived (`create`) or was edited (`update`): flush buffered frames first, then settle and fence. */
-    committed(messageId: string, kind: LiveStreamCommitKind = "any"): void {
+    committed(messageId: string, kind: LiveStreamCommitKind = "any", streamSegmentId?: string): void {
       if (pending.length > 0) flush();
-      commit(commitLiveReply(state, messageId, kind, now()));
+      commit(commitLiveReply(state, messageId, kind, now(), streamSegmentId));
     },
     /** The socket closed or its reader left: nothing held outlives it. */
     clear(): void {

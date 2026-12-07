@@ -12,8 +12,8 @@ mod marked_question;
 pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
 pub use marked_reply::{
-    EditMessageOptions, MarkedReply, ReplyAuthor, edit_marked_reply,
-    edit_marked_reply_with_options, send_marked_reply,
+    EditMessageOptions, MarkedReply, ReplyAuthor, edit_marked_reply_with_options,
+    send_marked_reply,
 };
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
@@ -699,6 +699,7 @@ struct SendResponse {
 struct OutgoingMessage<'a> {
     channel_id: &'a str,
     client_message_id: &'a str,
+    stream_segment_id: Option<&'a str>,
     body: String,
     final_for: Option<&'a str>,
     reply_to: Option<&'a str>,
@@ -718,6 +719,7 @@ fn message_payload(
     let OutgoingMessage {
         channel_id: _,
         client_message_id,
+        stream_segment_id,
         body,
         final_for,
         reply_to,
@@ -763,6 +765,15 @@ fn message_payload(
         "clientMessageId".into(),
         serde_json::Value::String(client_message_id.to_string()),
     );
+    if let Some(segment_id) = stream_segment_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        payload.insert(
+            "streamSegmentId".into(),
+            serde_json::Value::String(segment_id.to_string()),
+        );
+    }
     for (key, value) in [
         ("senderAgentId", sender.agent_id),
         ("senderAgentName", sender.agent_name),
@@ -947,6 +958,7 @@ pub(crate) async fn cmd_send(
     let outgoing = OutgoingMessage {
         channel_id,
         client_message_id: &client_message_id,
+        stream_segment_id: None,
         body: message,
         final_for,
         reply_to,
@@ -1824,6 +1836,34 @@ fn channel_create_body(
     body
 }
 
+pub(crate) fn edit_message_payload(
+    body: &str,
+    options: EditMessageOptions<'_>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("body".into(), serde_json::Value::String(body.to_string()));
+    if let Some(base_body) = options.base_body {
+        payload.insert(
+            "baseBody".into(),
+            serde_json::Value::String(base_body.to_string()),
+        );
+    }
+    if options.notify_agents {
+        payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
+    }
+    if let Some(segment_id) = options
+        .stream_segment_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        payload.insert(
+            "streamSegmentId".into(),
+            serde_json::Value::String(segment_id.to_string()),
+        );
+    }
+    payload
+}
+
 pub(crate) async fn edit_channel_message(
     hub_url: &str,
     token: &str,
@@ -1838,17 +1878,7 @@ pub(crate) async fn edit_channel_message(
     }
     let message_id = message_receipt::validated_message_id(message_id.trim())?;
     let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
-    let mut payload = serde_json::Map::new();
-    payload.insert("body".into(), serde_json::Value::String(body.to_string()));
-    if let Some(base_body) = options.base_body {
-        payload.insert(
-            "baseBody".into(),
-            serde_json::Value::String(base_body.to_string()),
-        );
-    }
-    if options.notify_agents {
-        payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
-    }
+    let payload = edit_message_payload(body, options);
     let response = http::request_json::<serde_json::Value>(
         &with_route(
             hub_url,

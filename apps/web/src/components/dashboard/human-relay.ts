@@ -811,7 +811,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // an in-progress work checkpoint stays live until its finalized update arrives.
           const entryActivity = channelActivityOf(entry.metadata);
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
-            channelLive.store.committed(entry.messageId, "create");
+            channelLive.store.committed(entry.messageId, "create", message.streamSegmentId);
           }
           if (message.notification?.attention) {
             viewerReadsOf(userId).answered(entry.channelId);
@@ -924,7 +924,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
-            channelLive.store.committed(message.message.messageId, "update");
+            channelLive.store.committed(message.message.messageId, "update", message.streamSegmentId);
           }
           break;
         }
