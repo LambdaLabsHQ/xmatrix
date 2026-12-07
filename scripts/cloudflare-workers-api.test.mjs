@@ -131,8 +131,11 @@ test("buildWorkerVersionMetadata preserves existing secrets and uploadVersion po
       apiToken: "cf-token",
       workerName: "xmatrix-hub",
       fetchImpl: async (url, init) => {
-        if (url.endsWith("/settings") && init.method === "GET") {
-          return new Response(JSON.stringify({ success: true, result: { migration_tag: liveMigration } }));
+        if (url.endsWith("/workers/services/xmatrix-hub") && init.method === "GET") {
+          return new Response(JSON.stringify({
+            success: true,
+            result: { default_environment: { script: { migration_tag: liveMigration } } },
+          }));
         }
         if (url.endsWith("/versions") && init.method === "POST") {
           uploadedForm = init.body;

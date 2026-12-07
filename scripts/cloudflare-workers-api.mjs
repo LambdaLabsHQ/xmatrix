@@ -120,7 +120,8 @@ export function createCloudflareWorkersApi({
   timeoutMs = REQUEST_TIMEOUT_MS,
 } = {}) {
   if (!accountId || !apiToken || !workerName) return null;
-  const scriptBase = `${baseUrl.replace(/\/+$/u, "")}/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}`;
+  const accountBase = `${baseUrl.replace(/\/+$/u, "")}/accounts/${encodeURIComponent(accountId)}`;
+  const scriptBase = `${accountBase}/workers/scripts/${encodeURIComponent(workerName)}`;
 
   async function parseResponse(response, method, suffix) {
     const text = await response.text();
@@ -140,8 +141,8 @@ export function createCloudflareWorkersApi({
     return payload?.result ?? null;
   }
 
-  async function request(method, suffix, body = undefined) {
-    const response = await fetchImpl(`${scriptBase}${suffix}`, {
+  async function requestUrl(method, url, suffix, body = undefined) {
+    const response = await fetchImpl(url, {
       method,
       headers: {
         authorization: `Bearer ${apiToken}`,
@@ -151,6 +152,23 @@ export function createCloudflareWorkersApi({
       signal: AbortSignal.timeout(timeoutMs),
     });
     return parseResponse(response, method, suffix);
+  }
+
+  function request(method, suffix, body = undefined) {
+    return requestUrl(method, `${scriptBase}${suffix}`, suffix, body);
+  }
+
+  async function readLiveMigrationTag() {
+    try {
+      const service = await requestUrl("GET", `${accountBase}/workers/services/${encodeURIComponent(workerName)}`, "/workers/services");
+      const tag = service?.default_environment?.script?.migration_tag;
+      if (typeof tag === "string" && tag.length > 0) return tag;
+    } catch {
+      // Fall back to listing scripts (matches Wrangler's non-service-environment path).
+    }
+    const scripts = await requestUrl("GET", `${accountBase}/workers/scripts`, "/workers/scripts");
+    const match = Array.isArray(scripts) ? scripts.find((entry) => entry?.id === workerName) : null;
+    return typeof match?.migration_tag === "string" && match.migration_tag.length > 0 ? match.migration_tag : null;
   }
 
   return {
@@ -190,8 +208,8 @@ export function createCloudflareWorkersApi({
       });
     },
 
-    async getScriptSettings() {
-      return request("GET", "/settings");
+    async getScriptMigrationTag() {
+      return readLiveMigrationTag();
     },
 
     async uploadVersion({ bundleDir, config, secrets = {}, tag, message, mainModule = "index.js" }) {
@@ -199,8 +217,7 @@ export function createCloudflareWorkersApi({
         ? config.migrations.at(-1)?.tag
         : null;
       if (latestMigration) {
-        const settings = await request("GET", "/settings");
-        const liveMigration = settings?.migration_tag ?? null;
+        const liveMigration = await readLiveMigrationTag();
         if (liveMigration !== latestMigration) {
           throw new Error(
             `Durable Object migration ${latestMigration} differs from live ${liveMigration ?? "none"}; falling back to full deploy`,
