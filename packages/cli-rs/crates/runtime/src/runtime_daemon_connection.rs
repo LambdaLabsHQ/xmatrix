@@ -370,6 +370,8 @@ async fn execute_leased_text_task(
         preset_id,
         instruction,
         input,
+        model,
+        effort,
         relay_lease,
     } = command
     else {
@@ -379,9 +381,15 @@ async fn execute_leased_text_task(
     let lease = relay_lease.as_ref()?;
     let _heartbeat =
         hold_owner_action_lease(hub_url, relay, &request_id, lease, "text task").await?;
-    let result =
-        crate::runtime_daemon_text_task::execute(&request_id, &preset_id, &instruction, &input)
-            .await;
+    let result = crate::runtime_daemon_text_task::execute(
+        &request_id,
+        &preset_id,
+        &instruction,
+        &input,
+        model.as_deref(),
+        effort.as_deref(),
+    )
+    .await;
     Some(MachineDaemonReport::MachineTextTaskResult {
         request_id,
         result,
