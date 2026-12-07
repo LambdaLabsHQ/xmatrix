@@ -271,7 +271,7 @@ export interface LiveBlockEditorProps {
   readonly initialFiles?: readonly File[];
   /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs for WYSIWYG edit parity. */
   readonly existingAttachments?: readonly { readonly id: string; readonly name: string; readonly url?: string }[];
-  /** Show the inline `Photo / Video` attach trigger below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
+  /** Show the quiet inline media attach icon below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
   readonly showAttachButton?: boolean;
   /** Optional guard called on unmount: return false (e.g. during channel switch) to preserve an unfinished draft instead of sending it. */
   readonly shouldCommitOnUnmount?: () => boolean;
@@ -3599,21 +3599,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         <div
           ref={attachMenuRef}
           className={cn(
-            "relative mt-2 flex items-center gap-2 text-xs text-muted-foreground",
+            "relative mt-1.5 flex items-center text-muted-foreground",
             props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
           )}
         >
           <button
             type="button"
-            aria-label="Attach files"
+            aria-label="Attach photo or video"
+            title="Attach photo, video, or file"
             aria-expanded={attachMenuOpen ? true : undefined}
             data-testid="live-block-attach-button"
             onMouseDown={(event) => event.preventDefault()}
             onClick={handleAttachButtonClick}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
+            className="-ml-2 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
           >
             <ImagePlus className="size-4" aria-hidden="true" />
-            <span>Photo / Video</span>
           </button>
           {attachMenuOpen && (
             <div className="absolute left-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-2rem)]">
