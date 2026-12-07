@@ -1353,7 +1353,7 @@ export class PostgresMachineControlRepository {
       try {
         const task = parseTextTaskRequest(payload);
         if (payload.type !== "machine_text_task" || task.requestId !== controlId ||
-            Object.keys(payload).some(key => !["type", "requestId", "presetId", "instruction", "input"].includes(key))) {
+            Object.keys(payload).some(key => !["type", "requestId", "presetId", "instruction", "input", "model", "effort"].includes(key))) {
           throw new Error("Invalid text task envelope");
         }
       } catch {
