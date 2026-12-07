@@ -4,7 +4,7 @@ import type { CoordinatorStep } from "./postgres-agent-launch-coordinator";
 export type ScheduledStep = CoordinatorStep;
 
 export const SCHEDULED_STEPS: readonly ScheduledStep[] = [
-  "registrationPreparation", "registrationStop", "runTerminal", "reborn", "launch", "turnRetry", "quotaRetry", "idleSleep", "firstMessageSummon", "norn",
+  "registrationPreparation", "registrationStop", "runTerminal", "reborn", "launch", "turnRetry", "quotaRetry", "idleSleep", "firstMessageSummon", "norn", "channelAbout",
 ];
 
 /** When each kind of a Channel's work is next due; a kind with none is absent. */

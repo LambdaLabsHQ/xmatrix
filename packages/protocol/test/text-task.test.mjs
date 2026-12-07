@@ -7,8 +7,14 @@ const task = { requestId, presetId: "claude", instruction: "Say how this page st
 
 test("a text task names a one-shot harness, an instruction and bounded text", () => {
   assert.deepEqual(parseTextTaskRequest({ ...task, type: "machine_text_task" }), task);
+  assert.deepEqual(
+    parseTextTaskRequest({ ...task, type: "machine_text_task", model: "claude-haiku-4-5", effort: "low" }),
+    { ...task, model: "claude-haiku-4-5", effort: "low" },
+  );
   for (const value of [{ ...task, presetId: "cursor" }, { ...task, instruction: "  " }, { ...task, requestId: "" },
-    { ...task, input: "x".repeat(TEXT_TASK_INPUT_MAX_BYTES + 1) }, { ...task, input: 1 }, null]) {
+    { ...task, input: "x".repeat(TEXT_TASK_INPUT_MAX_BYTES + 1) }, { ...task, input: 1 },
+    { ...task, model: "--injected" }, { ...task, model: "bad model" }, { ...task, effort: "-low" },
+    { ...task, effort: "low;rm" }, null]) {
     assert.throws(() => parseTextTaskRequest(value));
   }
 });

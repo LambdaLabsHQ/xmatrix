@@ -169,10 +169,14 @@ function claimedCommand(value: unknown, capabilities: readonly string[]): Machin
   if (type === "machine_text_task") {
     const task = parseTextTaskRequest(payload);
     if (task.requestId !== requestId || Object.keys(payload).some(key =>
-        !["type", "requestId", "presetId", "instruction", "input", "relayLease"].includes(key))) {
+        !["type", "requestId", "presetId", "instruction", "input", "model", "effort", "relayLease"].includes(key))) {
       throw new Error("PostgreSQL returned an invalid text task command");
     }
-    return { type, requestId, presetId: task.presetId, instruction: task.instruction, input: task.input };
+    return {
+      type, requestId, presetId: task.presetId, instruction: task.instruction, input: task.input,
+      ...(task.model ? { model: task.model } : {}),
+      ...(task.effort ? { effort: task.effort } : {}),
+    };
   }
   if (type === "machine_worktree_action") {
     const action = parseWorktreeActionRequest(payload);

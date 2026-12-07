@@ -38,6 +38,8 @@ import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
+import { isSubstantiveChannelEdit } from "./channel-about-policy";
+import { scheduleChannelAbout } from "./channel-about-schedule";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
 import { blockSessionWriteRoute } from "@xmatrix/core-mbt";
 import {
@@ -835,6 +837,21 @@ export async function channelMessageCommand(
         })());
       }
       postWakeTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited));
+      const editedSequence = typeof edited.sequence === "number" ? edited.sequence : undefined;
+      if (isSubstantiveChannelEdit({ previousBody: storedPrevBody, nextBody: editedBody, sequence: editedSequence })) {
+        postWakeTasks.push(
+          scheduleChannelAbout(env, {
+            channelId,
+            ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+            event: { kind: editedSequence === 1 ? "first_message_edit" : "edit" },
+          }).catch((error: unknown) => {
+            captureServerErrorDiagnostic("edit_message.channel_about_schedule", error, {
+              channelId,
+              ...(typeof edited.messageId === "string" ? { messageId: edited.messageId } : {}),
+            });
+          }),
+        );
+      }
       if (input.skipYjsSync !== true) {
         postWakeTasks.push(syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId));
       }
@@ -975,9 +992,26 @@ export async function applyChannelDocumentPatchBatch(
     );
     const actorUserId = input.principal.kind === "user" ? input.principal.id : undefined;
     const postTasks: Promise<unknown>[] = [];
-    for (const { message } of edits) {
+    let substantivePatchEdit: "first_message_edit" | "edit" | undefined;
+    for (const { message, previousBody } of edits) {
       postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, message));
       postTasks.push(syncEditedChannelBlockToYjs(env, channelId, message, actorUserId));
+      const seq = typeof message.sequence === "number" ? message.sequence : undefined;
+      const body = typeof message.body === "string" ? message.body : "";
+      if (isSubstantiveChannelEdit({ previousBody, nextBody: body, sequence: seq })) {
+        substantivePatchEdit = seq === 1 ? "first_message_edit" : (substantivePatchEdit ?? "edit");
+      }
+    }
+    if (substantivePatchEdit) {
+      postTasks.push(
+        scheduleChannelAbout(env, {
+          channelId,
+          ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+          event: { kind: substantivePatchEdit },
+        }).catch((error: unknown) => {
+          captureServerErrorDiagnostic("document_patch.channel_about_schedule", error, { channelId });
+        }),
+      );
     }
     for (const tombstone of tombstones) {
       postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, tombstone, "recalled", receipt.committedAt));

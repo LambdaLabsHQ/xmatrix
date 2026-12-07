@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  channelAboutDue,
+  channelAboutEventForMessage,
   dispatchProductMessageLaunches,
   productMessageControlFinishesBeforeResponse,
   summonFirstMessageHarness,
@@ -221,16 +221,13 @@ test("an Agent's harness shout launches through its derived registration selecti
   assert.deepEqual(calls, ["owner"], "the Agent's owner is the launch actor");
 });
 
-test("Channel About runs after the first message while unnamed and again on each fifth message", () => {
-  assert.deepEqual(channelAboutDue(1), { unnamedOnly: true });
-  assert.equal(channelAboutDue(2), undefined);
-  assert.equal(channelAboutDue(4), undefined);
-  assert.deepEqual(channelAboutDue(5), { unnamedOnly: false });
-  assert.equal(channelAboutDue(9), undefined);
-  assert.deepEqual(channelAboutDue(10), { unnamedOnly: false });
-  assert.deepEqual(channelAboutDue(100), { unnamedOnly: false });
-  assert.equal(channelAboutDue(101), undefined);
-  assert.equal(channelAboutDue(undefined), undefined);
+test("Channel About schedules semantic events for message #1, final Agent replies, and subsequent messages", () => {
+  assert.deepEqual(channelAboutEventForMessage(1), { kind: "first_message" });
+  assert.deepEqual(channelAboutEventForMessage(2, true), { kind: "final_turn" });
+  assert.deepEqual(channelAboutEventForMessage(2, false), { kind: "new_message" });
+  assert.deepEqual(channelAboutEventForMessage(5), { kind: "new_message" });
+  assert.equal(channelAboutEventForMessage(0), undefined);
+  assert.equal(channelAboutEventForMessage(undefined), undefined);
 });
 
 test("an unconfirmed launch names its diagnostic reference and stable code, never the exception text", async () => {

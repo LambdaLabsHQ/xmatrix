@@ -552,6 +552,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
               ? { replyOrigin: crossChannelReplyOrigin(committed.replyOrigin) } : {}),
             ...(committedWorkTarget(committed)
               ? { workTarget: committedWorkTarget(committed) } : {}),
+            ...(body.finalReplyExecutionId ? { isFinalReply: true } : {}),
           });
           // waitUntil is cancelled after the response and the summon then vanishes.
           if (productMessageControlFinishesBeforeResponse(message.body)) {
