@@ -93,6 +93,11 @@ const en = {
         "If that computer uses a proxy or a company network, make sure it can reach the provider.",
         "Then reply to it to continue."],
     },
+    turn_stalled: {
+      title: (agent: string) => `${agent} stalled without progress`,
+      explanation: "The agent went silent for too long or waited on a stuck local command, so xMatrix stopped and reset this turn (not a network or proxy issue).",
+      steps: ["Check whether a local test or background command got stuck.", "Reply to it to continue."],
+    },
     unreachable: {
       title: (agent: string) => `${agent} couldn't reach its provider`,
       explanation: "The network between the computer it runs on and its provider failed (a timeout or a dropped connection).",
@@ -198,6 +203,11 @@ const zh: ProblemCopy = {
       title: (agent) => `服务商拒绝了 ${agent} 的请求`,
       explanation: "服务商返回了 401 或 403：通常是登录过期、账号受限，或者所在的网络被拦截。",
       steps: ["在运行它的电脑上重新登录。", "如果那台电脑用了代理或公司网络，确认它能访问服务商。", "然后回复它让它接着做。"],
+    },
+    turn_stalled: {
+      title: (agent) => `${agent} 长时间无进展，回合已中止`,
+      explanation: "Agent 长时间没有新输出，或等待的本地后台命令卡住，xMatrix 已中止并重置这一轮（并非网络或代理问题）。",
+      steps: ["检查运行它的电脑上是否有卡住的测试或后台命令。", "回复它让它接着做。"],
     },
     unreachable: {
       title: (agent) => `${agent} 连不上服务商`,

@@ -172,11 +172,12 @@ impl AcpSession {
     }
 
     /// Re-read Antigravity's running background commands for this session.
-    fn refresh_running_background_commands(&mut self) {
+    /// Returns `true` when the count changed.
+    fn refresh_running_background_commands(&mut self) -> bool {
         if !self.config.supports_background_tasks {
-            return;
+            return false;
         }
-        self.running_background_commands = self
+        let next = self
             .session_id
             .as_deref()
             .and_then(|session_id| {
@@ -187,6 +188,27 @@ impl AcpSession {
                 })
             })
             .unwrap_or(0);
+        let changed = self.running_background_commands != next;
+        self.running_background_commands = next;
+        changed
+    }
+
+    fn has_tracked_background_work(&self) -> bool {
+        self.has_active_subagents()
+            || self.running_background_commands > 0
+            || !self.background_tasks.is_empty()
+    }
+
+    /// Re-read subagents + running background commands and prune stale promoted
+    /// ACP tool entries so idle runs never retain ghost `backgroundTasks > 0`.
+    fn refresh_background_work(&mut self) -> (AcpSubagentRefresh, bool) {
+        let subagents = self.refresh_active_subagents();
+        let commands_changed = self.refresh_running_background_commands();
+        let pruned = self.background_tasks.prune_stale(
+            unix_millis_now(),
+            crate::runtime_waiting::ANTIGRAVITY_TASK_STALE_AFTER,
+        );
+        (subagents, subagents.changed || commands_changed || pruned)
     }
 
     fn refresh_active_subagents(&mut self) -> AcpSubagentRefresh {
@@ -1106,8 +1128,14 @@ impl AcpSession {
             turn_id: &turn_id,
         };
         // A new turn is running: clear any between-turns background wait while
-        // the model works; still-open background tasks stay tracked in
-        // `self.background_tasks` so their completion updates the count.
+        // the model works; prune stale promoted entries and re-read disk state
+        // so ghost counts from earlier turns do not bleed into this turn.
+        if self.config.supports_background_tasks {
+            let (_, changed) = self.refresh_background_work();
+            if changed {
+                self.publish_background_tasks();
+            }
+        }
         report_runtime_waiting(trace_relay, runtime_state, None);
         trace
             .send(
@@ -1221,6 +1249,7 @@ impl AcpSession {
         let mut next_subagent_poll = last_event_at;
         let mut saw_output = false;
         let mut saw_tool_call = false;
+        let mut saw_command_wait_extension = false;
         let mut last_disk_progress_nanos = self
             .read_antigravity_disk_activity()
             .latest_progress_nanos;
@@ -1245,8 +1274,10 @@ impl AcpSession {
             // false stalls.
             if quiet_long && now >= next_subagent_poll {
                 if self.config.supports_background_tasks {
-                    self.refresh_active_subagents();
-                    self.refresh_running_background_commands();
+                    let (_, changed) = self.refresh_background_work();
+                    if changed {
+                        self.publish_background_tasks();
+                    }
                 }
                 if self.config.uses_antigravity_transcript {
                     let disk = self.read_antigravity_disk_activity();
@@ -1301,6 +1332,7 @@ impl AcpSession {
                 Ok(Some(message)) => {
                     last_event_at = Instant::now();
                     quiet_since = (last_event_at, unix_millis_now());
+                    saw_command_wait_extension = false;
                     message
                 }
                 Ok(None) => {
@@ -1410,16 +1442,20 @@ impl AcpSession {
                     } else {
                         false
                     };
+                    if self.config.supports_background_tasks {
+                        let (_, changed) = self.refresh_background_work();
+                        if changed {
+                            self.publish_background_tasks();
+                        }
+                    }
                     if within_silent_cap
                         && (tool_waits.has_open_except(&daemon_tool_ids)
                             || !self.background_tasks.is_empty()
                             || disk_active
-                            || (self.config.supports_background_tasks && {
-                                self.refresh_active_subagents();
-                                self.refresh_running_background_commands();
-                                self.background_work_count() > 0
-                            }))
+                            || (self.config.supports_background_tasks
+                                && self.background_work_count() > 0))
                     {
+                        saw_command_wait_extension = true;
                         last_event_at = Instant::now();
                         continue;
                     }
@@ -1438,6 +1474,15 @@ impl AcpSession {
                     let quiet_secs = Instant::now()
                         .saturating_duration_since(quiet_since.0)
                         .as_secs();
+                    let elapsed_quiet_secs = quiet_secs.max(turn_timeout.as_secs());
+                    let (wait_context, stall_code) = if saw_command_wait_extension {
+                        (
+                            " while waiting on a stalled background command or tool",
+                            "acp_background_command_stalled",
+                        )
+                    } else {
+                        ("", "acp_turn_stalled")
+                    };
                     trace
                         .send(
                             "runtime_event",
@@ -1447,11 +1492,13 @@ impl AcpSession {
                                 "category": "stall",
                                 "status": "warning",
                                 "summary": format!(
-                                    "{display_name} ACP turn silent for {quiet_secs}s; sending session/cancel before recovery"
+                                    "{display_name} ACP turn silent for {elapsed_quiet_secs}s{wait_context}; sending session/cancel before recovery"
                                 ),
                                 "details": {
-                                    "quietSecs": quiet_secs,
+                                    "quietSecs": elapsed_quiet_secs,
                                     "timeoutSecs": turn_timeout.as_secs(),
+                                    "stallCode": stall_code,
+                                    "sawCommandWaitExtension": saw_command_wait_extension,
                                     "activeSubagents": self.active_subagents,
                                     "runningBackgroundCommands": self.running_background_commands,
                                     "openBackgroundTasks": self.background_tasks.count(),
@@ -1491,8 +1538,7 @@ impl AcpSession {
                     };
                     let error = with_stderr_tail(
                         format!(
-                            "{display_name} ACP turn timed out after {}s without agent events ({outcome_note})",
-                            turn_timeout.as_secs()
+                            "{display_name} ACP turn timed out after {elapsed_quiet_secs}s without agent events{wait_context} ({outcome_note}; code={stall_code})"
                         ),
                         &self.stderr_tail,
                     );
@@ -1815,7 +1861,7 @@ impl AcpSession {
                         &daemon_tool_ids,
                         &mut self.background_tasks,
                     );
-                    self.refresh_active_subagents();
+                    let _ = self.refresh_background_work();
                     self.publish_background_tasks();
                 } else {
                     tool_waits.clear();
