@@ -20,7 +20,7 @@ export type InstanceLiveStoreOptions = {
    waits unapplied for the page to be shown again. */
 const HIDDEN_FLUSH_MS = 250;
 
-function scheduleOnAnimationFrame(flush: () => void): Cancel {
+export function scheduleAnimationFlush(flush: () => void): Cancel {
   const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(flush) : undefined;
   const timer = setTimeout(flush, HIDDEN_FLUSH_MS);
   return () => {
@@ -44,7 +44,7 @@ const NO_REPLIES: readonly LiveReplyRef[] = [];
  * or one message row and never the timeline.
  */
 export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) {
-  const schedule = options.schedule ?? scheduleOnAnimationFrame;
+  const schedule = options.schedule ?? scheduleAnimationFlush;
   const setTimer = options.setTimer ?? timeout;
   const now = options.now ?? Date.now;
   const listeners = new Set<() => void>();

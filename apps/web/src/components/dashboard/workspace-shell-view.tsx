@@ -53,7 +53,7 @@ import { extractTransferFiles } from "./composer-attachment-drop";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
-import { InstanceLiveContext } from "./use-channel-live";
+import { ChannelBlockStreamContext, InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
 import {
@@ -2728,6 +2728,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <ReaderLocaleContext.Provider value={welcomeLocale}>
     <RealtimeChannelsContext.Provider value={model.realtimeChannels}>
     <InstanceLiveContext.Provider value={model.channelLive.store}>
+    <ChannelBlockStreamContext.Provider value={model.channelLive.blockStream}>
     <WorkingCursorContext.Provider value={workingCursorContextValue}>
     <RealtimeEventsContext.Provider value={model.realtimeEventViews}>
     <PresentedChannelTailContext.Provider value={model.presentedChannelTail}>
@@ -3081,6 +3082,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     </PresentedChannelTailContext.Provider>
     </RealtimeEventsContext.Provider>
     </WorkingCursorContext.Provider>
+    </ChannelBlockStreamContext.Provider>
     </InstanceLiveContext.Provider>
     </RealtimeChannelsContext.Provider>
     </ReaderLocaleContext.Provider>

@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import { isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
+import type { BlockStreamEntry, BlockStreamNewRowRef, ChannelBlockStreamStore } from "./channel-block-stream-store";
 import type { ChannelLive } from "./channel-live";
 import type { InstanceLiveProgress, LiveBlockEditView, LiveReplyRef } from "./instance-live-state";
 import type { InstanceLiveStore } from "./instance-live-store";
@@ -9,6 +10,9 @@ import { useRealtimeChannelValue, type LiveChannelSource } from "./realtime-chan
 
 /** What the Channel on screen's Instances are writing now (instance-live-store.ts). Absent outside the workspace shell. */
 export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null);
+
+/** Unified single-writer `block_stream_v1` lattice store for the open Channel. Absent outside the workspace shell. */
+export const ChannelBlockStreamContext = createContext<ChannelBlockStreamStore | null>(null);
 
 const noSubscription = () => () => {};
 
@@ -89,5 +93,18 @@ export function useLiveBlockEdit(blockId: string | undefined): LiveBlockEditView
   const store = useContext(InstanceLiveContext);
   const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
   const snapshot = useCallback(() => (store && blockId ? store.blockEdit(blockId) : undefined), [store, blockId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Unpersisted new blocks (`block_stream_v1`) in the open Channel. Reference-stable across body deltas. */
+export function useBlockStreamNewBlocks(store: ChannelBlockStreamStore): readonly BlockStreamNewRowRef[] {
+  return useSyncExternalStore(store.subscribe, store.newBlocks, store.newBlocks);
+}
+
+/** Monotonic `(entityVersion, liveRev)` block stream state for one row (`block_stream_v1`). */
+export function useBlockStreamEntry(blockId: string | undefined): BlockStreamEntry | undefined {
+  const store = useContext(ChannelBlockStreamContext);
+  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const snapshot = useCallback(() => (store && blockId ? store.entry(blockId) : undefined), [store, blockId]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
