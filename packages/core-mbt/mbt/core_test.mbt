@@ -1484,3 +1484,79 @@ test "collaborator birthplace stop outcome zero-relic algebra" {
   // 6) Collaborator fence with surrounding prose, last line -> edit_in_place (1)
   assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, true, false), 1)
 }
+
+///|
+test "channel_about_policy: trigger delays, debounce max-wait cap, title settling, and watermark staleness" {
+  // Event delays
+  assert_eq(@core.channel_about_trigger_delay_ms(0), 6000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(1), 8000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(2), 6000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(3), 18000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(4), 25000L)
+
+  // Schedule coalescing + max-wait starvation bound
+  let first = @core.channel_about_coalesce_schedule(10000L, 18000L, false, 0L, 180000L)
+  assert_eq(first.dirty_since_ms, 10000L)
+  assert_eq(first.due_at_ms, 28000L)
+  let pushed = @core.channel_about_coalesce_schedule(50000L, 18000L, true, 10000L, 180000L)
+  assert_eq(pushed.dirty_since_ms, 10000L)
+  assert_eq(pushed.due_at_ms, 68000L)
+  let capped = @core.channel_about_coalesce_schedule(185000L, 18000L, true, 10000L, 180000L)
+  assert_eq(capped.dirty_since_ms, 10000L)
+  assert_eq(capped.due_at_ms, 190000L)
+
+  // Exhaustive title-settling matrix
+  let bools = [false, true]
+  let seqs = [0, 1, 2, 5]
+  for auto_name in bools {
+    for settled in bools {
+      for force in bools {
+        for seq in seqs {
+          let dec = @core.channel_about_name_decision(auto_name, settled, force, seq)
+          if !auto_name {
+            assert_eq(dec.generate_name, false)
+            assert_eq(dec.settle_after_write, false)
+          } else if force {
+            assert_eq(dec.generate_name, true)
+            assert_eq(dec.settle_after_write, seq >= 2)
+          } else if settled {
+            assert_eq(dec.generate_name, false)
+            assert_eq(dec.settle_after_write, false)
+          } else {
+            assert_eq(dec.generate_name, true)
+            assert_eq(dec.settle_after_write, seq >= 2)
+          }
+        }
+      }
+    }
+  }
+
+  // Watermark staleness: empty, missing summary, newer messages, in-place edits, current
+  let empty = @core.channel_about_watermark_staleness(false, false, 0, 0, false, 0, false, 0)
+  assert_eq(empty.behind, false)
+  assert_eq(empty.newer_messages, 0)
+  assert_eq(empty.edited_since, false)
+
+  let edited = @core.channel_about_watermark_staleness(true, true, 3, 3, true, 9, true, 7)
+  assert_eq(edited.behind, true)
+  assert_eq(edited.newer_messages, 0)
+  assert_eq(edited.edited_since, true)
+
+  let newer = @core.channel_about_watermark_staleness(true, true, 5, 2, true, 10, true, 10)
+  assert_eq(newer.behind, true)
+  assert_eq(newer.newer_messages, 3)
+  assert_eq(newer.edited_since, false)
+
+  let current = @core.channel_about_watermark_staleness(true, true, 5, 5, true, 10, true, 10)
+  assert_eq(current.behind, false)
+  assert_eq(current.newer_messages, 0)
+  assert_eq(current.edited_since, false)
+
+  // Monotonic superseding
+  assert_eq(@core.channel_about_write_supersedes(1, false, 0, false, 0, false, 0), true)
+  assert_eq(@core.channel_about_write_supersedes(2, true, 5, true, 3, true, 4), false)
+  assert_eq(@core.channel_about_write_supersedes(3, true, 6, true, 3, true, 5), true)
+  assert_eq(@core.channel_about_write_supersedes(3, true, 5, true, 3, true, 5), false)
+  assert_eq(@core.channel_about_write_supersedes(3, false, 0, true, 3, false, 0), false)
+  assert_eq(@core.channel_about_write_supersedes(4, false, 0, true, 3, true, 9), true)
+}

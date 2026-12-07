@@ -1,15 +1,10 @@
+import {
+  channelAboutNameDecision,
+  channelAboutTriggerDelayMs as coreChannelAboutTriggerDelayMs,
+  type ChannelAboutTriggerKind,
+} from "@xmatrix/core-mbt";
 import { routingModelOptionNamed, type HarnessParameter, type RoutingModelOption } from "@xmatrix/protocol";
 
-/** Debounce after message `#1` so quick follow-up edits settle before first AI naming. */
-export const FIRST_MESSAGE_DEBOUNCE_MS = 6_000;
-/** Short debounce after editing `#1` so truncated openers (e.g. a few stray words) re-title promptly. */
-export const FIRST_MESSAGE_EDIT_DEBOUNCE_MS = 8_000;
-/** Short trailing debounce after an Agent finishes a turn (`final` / `completed`) to coalesce parallel finishes. */
-export const FINAL_TURN_DEBOUNCE_MS = 6_000;
-/** Trailing debounce after substantive in-place edits (Notion AI Autofill pattern). */
-export const EDIT_DEBOUNCE_MS = 18_000;
-/** Trailing debounce after ordinary new messages (`#2+`) instead of waiting for multiples of 5. */
-export const NEW_MESSAGE_DEBOUNCE_MS = 25_000;
 /** Max wait cap during continuous rapid editing so active threads still refresh periodically. */
 export const ACTIVE_EDIT_MAX_WAIT_MS = 180_000;
 /** Deferral when a scheduled refresh wakes while an earlier About task is already in flight. */
@@ -17,27 +12,11 @@ export const IN_FLIGHT_DEFER_MS = 15_000;
 /** Minimum character delta for a non-`#1` edit to count as substantive without trivial formatting churn. */
 export const SUBSTANTIVE_EDIT_MIN_DELTA = 20;
 
-export type ChannelAboutTriggerEvent =
-  | { kind: "first_message" }
-  | { kind: "first_message_edit" }
-  | { kind: "final_turn" }
-  | { kind: "edit" }
-  | { kind: "new_message" };
+export type ChannelAboutTriggerEvent = { kind: ChannelAboutTriggerKind };
 
-/** Debounce delay for each semantic Channel About trigger event. */
+/** Debounce delay for each semantic Channel About trigger event (backed by formally verified MoonBit core). */
 export function channelAboutTriggerDelayMs(event: ChannelAboutTriggerEvent): number {
-  switch (event.kind) {
-    case "first_message":
-      return FIRST_MESSAGE_DEBOUNCE_MS;
-    case "first_message_edit":
-      return FIRST_MESSAGE_EDIT_DEBOUNCE_MS;
-    case "final_turn":
-      return FINAL_TURN_DEBOUNCE_MS;
-    case "edit":
-      return EDIT_DEBOUNCE_MS;
-    case "new_message":
-      return NEW_MESSAGE_DEBOUNCE_MS;
-  }
+  return coreChannelAboutTriggerDelayMs(event.kind);
 }
 
 function normalizeBody(text: string): string {
@@ -89,11 +68,12 @@ export function shouldGenerateChannelName(
   metadata: Record<string, unknown> | undefined,
   options: { forceName?: boolean; throughSequence: number },
 ): { generateName: boolean; settleAfterWrite: boolean } {
-  if (metadata?.autoName !== true) return { generateName: false, settleAfterWrite: false };
-  const settleAfterWrite = options.throughSequence >= 2;
-  if (options.forceName === true) return { generateName: true, settleAfterWrite };
-  if (metadata.autoNameSettled === true) return { generateName: false, settleAfterWrite: false };
-  return { generateName: true, settleAfterWrite };
+  return channelAboutNameDecision({
+    autoName: metadata?.autoName === true,
+    autoNameSettled: metadata?.autoNameSettled === true,
+    forceName: options.forceName === true,
+    throughSequence: options.throughSequence,
+  });
 }
 
 export interface TextTaskModelCandidate {

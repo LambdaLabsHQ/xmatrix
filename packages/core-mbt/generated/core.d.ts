@@ -184,6 +184,36 @@ export function decide_channel_switch_read(force_refresh: MoonBit.Bool,
                                            has_painted_window: MoonBit.Bool,
                                            socket_will_serve: MoonBit.Bool): MoonBit.Int;
 
+export function channel_about_write_supersedes(incoming_seq: MoonBit.Int,
+                                               incoming_has_rev: MoonBit.Bool,
+                                               incoming_rev: MoonBit.Int,
+                                               existing_has_seq: MoonBit.Bool,
+                                               existing_seq: MoonBit.Int,
+                                               existing_has_rev: MoonBit.Bool,
+                                               existing_rev: MoonBit.Int): MoonBit.Bool;
+
+export function channel_about_watermark_staleness(has_summary: MoonBit.Bool,
+                                                  has_source: MoonBit.Bool,
+                                                  current_sequence: MoonBit.Int,
+                                                  through_sequence: MoonBit.Int,
+                                                  has_current_rev: MoonBit.Bool,
+                                                  current_rev: MoonBit.Int,
+                                                  has_through_rev: MoonBit.Bool,
+                                                  through_rev: MoonBit.Int): any;
+
+export function channel_about_name_decision(auto_name: MoonBit.Bool,
+                                            auto_name_settled: MoonBit.Bool,
+                                            force_name: MoonBit.Bool,
+                                            through_sequence: MoonBit.Int): any;
+
+export function channel_about_coalesce_schedule(now_ms: MoonBit.Int64,
+                                                delay_ms: MoonBit.Int64,
+                                                has_existing_dirty: MoonBit.Bool,
+                                                existing_dirty_since_ms: MoonBit.Int64,
+                                                max_wait_ms: MoonBit.Int64): any;
+
+export function channel_about_trigger_delay_ms(event_kind: MoonBit.Int): MoonBit.Int64;
+
 export function channel_doc_patch_chunk_slice(chunk_start: MoonBit.Int,
                                               chunk_len: MoonBit.Int,
                                               patch_start: MoonBit.Int,
