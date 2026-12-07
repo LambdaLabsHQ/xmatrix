@@ -160,6 +160,7 @@ async function broadcastMessageUpdateFrames(
     attentionTargetInstanceIds?: readonly string[];
     fallbackWakeOnZeroWork?: boolean;
     contentAuthority?: { protocolVersion: 1; contentRevision: number };
+    streamSegmentId?: string;
     precomputedRouting?: LiveRouting;
   },
 ): Promise<string[]> {
@@ -176,6 +177,7 @@ async function broadcastMessageUpdateFrames(
     const woken = new Set<string>();
     const wakeAll = options?.wakeAllLiveAgents === true;
     const contentAuthority = options?.contentAuthority;
+    const streamSegmentId = options?.streamSegmentId;
     const attentionTargets = options?.attentionTargetInstanceIds;
     for (let idx = 0; idx < messages.length; idx += 1) {
       const raw = messages[idx]!;
@@ -185,6 +187,7 @@ async function broadcastMessageUpdateFrames(
         ...message,
         deliveryKind: "update",
         ...(idx === messages.length - 1 && contentAuthority ? { contentAuthority } : {}),
+        ...(idx === messages.length - 1 && streamSegmentId ? { streamSegmentId } : {}),
         ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
         ...(!wakeAll && wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
           ? { wakeSubscriberInstanceIds }
@@ -707,12 +710,16 @@ export async function channelMessageCommand(
             ? wakeTargetIds
             : [];
       const editPrecomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
+      const editStreamSegmentId = typeof input.streamSegmentId === "string" && input.streamSegmentId.trim()
+        ? input.streamSegmentId.trim().slice(0, 128)
+        : undefined;
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [editedBroadcastMessage], "Message edit", scope, wakeTargetIds,
         {
           wakeAllLiveAgents: wakeAllOnEdit,
           ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
           contentAuthority: contentAuthorityFromReceipt(receipt),
+          ...(editStreamSegmentId ? { streamSegmentId: editStreamSegmentId } : {}),
           ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
         },
       );

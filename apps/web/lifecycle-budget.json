@@ -28,7 +28,6 @@
     "components/ui/decoration-animation.tsx": 2,
     "components/ui/liquid-glass-lens.tsx": 8,
     "extension-app/hub-proxy.ts": 1,
-    "instrumentation-client.ts": 1,
     "lib/app-client-compatibility.ts": 1,
     "lib/auth-client.ts": 1,
     "lib/auth-context.tsx": 2,

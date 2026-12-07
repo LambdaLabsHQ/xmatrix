@@ -184,3 +184,100 @@ test("no-progress server response stops prefetch chaining instead of infinite-lo
     null,
   );
 });
+
+test("getOrFetch recovers once with a fresh foreground fetch when a joined warmAhead prefetch times out", async () => {
+  const prefetcher = createOlderHistoryPrefetcher({ maxDepth: 1 });
+  const cursor = { beforePosition: "0000000000000000050", beforeMessageId: "m-50" };
+  let rejectWarm;
+  let warmCalls = 0;
+  let fgCalls = 0;
+
+  const warmPromise = prefetcher.warmAhead({
+    channelId: "ch-1",
+    startCursor: cursor,
+    contentRevision: 5,
+    fetcher: () => {
+      warmCalls += 1;
+      return new Promise((_resolve, reject) => { rejectWarm = reject; });
+    },
+    signal: new AbortController().signal,
+  });
+  await Promise.resolve();
+  assert.equal(warmCalls, 1);
+
+  const scrollPromise = prefetcher.getOrFetch(
+    "ch-1",
+    cursor,
+    5,
+    async () => {
+      fgCalls += 1;
+      return { messages: [makeMsg(1), makeMsg(49)], hasMore: false, contentRevision: 5 };
+    },
+    new AbortController().signal,
+  );
+  // Joined the in-flight warm fetch first; no duplicate request yet.
+  assert.equal(fgCalls, 0);
+
+  // The background prefetch times out; foreground scroll must recover once with a fresh fetch.
+  rejectWarm(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  const [page] = await Promise.all([scrollPromise, warmPromise]);
+  assert.equal(fgCalls, 1);
+  assert.equal(page.messages[0].messageId, "m-1");
+});
+
+test("invalidateChannel aborts in-flight warmAhead prefetches", async () => {
+  const prefetcher = createOlderHistoryPrefetcher({ maxDepth: 1 });
+  const cursor = { beforePosition: "0000000000000000050", beforeMessageId: "m-50" };
+  let observedSignal;
+
+  const warmPromise = prefetcher.warmAhead({
+    channelId: "ch-1",
+    startCursor: cursor,
+    contentRevision: 2,
+    fetcher: (_cursor, signal) => {
+      observedSignal = signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    },
+    signal: new AbortController().signal,
+  });
+  await Promise.resolve();
+  assert.ok(observedSignal);
+  assert.equal(observedSignal.aborted, false);
+
+  prefetcher.invalidateChannel("ch-1");
+  assert.equal(observedSignal.aborted, true);
+  await warmPromise;
+});
+
+test("failed warmAhead and getOrFetch prefetches never emit unhandledRejection (XMATRIX-WEB-19)", () => {
+  const { spawnSync } = require("node:child_process");
+  const result = spawnSync(process.execPath, ["-e", String.raw`
+    const assert = require("node:assert/strict");
+    const { setImmediate } = require("node:timers/promises");
+    require("./typescript-require.cjs").installTypeScriptRequire();
+    const { createOlderHistoryPrefetcher } = require("./older-history-prefetch.ts");
+    const unhandled = [];
+    process.on("unhandledRejection", (error) => unhandled.push(error));
+    (async () => {
+      const prefetcher = createOlderHistoryPrefetcher({ maxDepth: 1 });
+      const cursor = { beforePosition: "0000000000000000050", beforeMessageId: "m-50" };
+      const timeout = () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      await prefetcher.warmAhead({
+        channelId: "ch-1",
+        startCursor: cursor,
+        contentRevision: 1,
+        fetcher: timeout,
+        signal: new AbortController().signal,
+      });
+      await assert.rejects(
+        prefetcher.getOrFetch("ch-1", cursor, 1, timeout, new AbortController().signal),
+        (err) => err.name === "TimeoutError",
+      );
+      await setImmediate();
+      assert.deepEqual(unhandled, [], "in-flight prefetch cleanup must not leak unhandled rejections");
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
+  `], { cwd: __dirname, encoding: "utf8", timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+});

@@ -777,7 +777,10 @@ export function live_stream_commit_plan(commit_kind: MoonBit.Int,
                                         has_settling_edit: MoonBit.Bool,
                                         has_active_edit: MoonBit.Bool,
                                         has_settling_reply: MoonBit.Bool,
-                                        has_active_reply: MoonBit.Bool): any;
+                                        has_active_reply: MoonBit.Bool,
+                                        has_stream_segment_id: MoonBit.Bool,
+                                        has_matching_settling_edit: MoonBit.Bool,
+                                        active_edit_matches_segment: MoonBit.Bool): any;
 
 export function live_stream_fenced_frame_action(segment_committed: MoonBit.Bool,
                                                 reply_committed: MoonBit.Bool,

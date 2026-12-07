@@ -800,32 +800,52 @@ export function liveStreamCommitPlan(i: {
   readonly hasActiveEdit: boolean;
   readonly hasSettlingReply: boolean;
   readonly hasActiveReply: boolean;
+  readonly hasStreamSegmentId?: boolean;
+  readonly hasMatchingSettlingEdit?: boolean;
+  readonly activeEditMatchesSegment?: boolean;
 }): {
   readonly clearWorker: boolean;
+  readonly removeMatchingSettlingEdit: boolean;
   readonly popOldestSettlingEdit: boolean;
   readonly clearActiveEdit: boolean;
   readonly clearSettlingReply: boolean;
   readonly clearActiveReply: boolean;
   readonly fenceReplyId: boolean;
+  readonly fenceStreamSegment: boolean;
 } {
   const kindCode = i.commitKind === "create" ? 1 : i.commitKind === "update" ? 2 : 0;
+  const hasStreamSegmentId = i.hasStreamSegmentId === true;
+  const hasMatchingSettlingEdit = hasStreamSegmentId && i.hasSettlingEdit && i.hasMatchingSettlingEdit === true;
+  const activeEditMatchesSegment = hasStreamSegmentId && i.hasActiveEdit && i.activeEditMatchesSegment === true;
   const raw = mbt.live_stream_commit_plan(
-    kindCode, i.hasWorker, i.hasSettlingEdit, i.hasActiveEdit, i.hasSettlingReply, i.hasActiveReply,
+    kindCode,
+    i.hasWorker,
+    i.hasSettlingEdit,
+    i.hasActiveEdit,
+    i.hasSettlingReply,
+    i.hasActiveReply,
+    hasStreamSegmentId,
+    hasMatchingSettlingEdit,
+    activeEditMatchesSegment,
   ) as {
     clear_worker: boolean;
+    remove_matching_settling_edit: boolean;
     pop_oldest_settling_edit: boolean;
     clear_active_edit: boolean;
     clear_settling_reply: boolean;
     clear_active_reply: boolean;
     fence_reply_id: boolean;
+    fence_stream_segment: boolean;
   };
   return {
     clearWorker: raw.clear_worker,
+    removeMatchingSettlingEdit: raw.remove_matching_settling_edit,
     popOldestSettlingEdit: raw.pop_oldest_settling_edit,
     clearActiveEdit: raw.clear_active_edit,
     clearSettlingReply: raw.clear_settling_reply,
     clearActiveReply: raw.clear_active_reply,
     fenceReplyId: raw.fence_reply_id,
+    fenceStreamSegment: raw.fence_stream_segment,
   };
 }
 export const liveStreamBlockBodySource = (

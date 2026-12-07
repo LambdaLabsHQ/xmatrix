@@ -191,3 +191,21 @@ test("a settling in-place edit stays visible after idle and expires automaticall
   h.advance(1);
   assert.equal(h.store.blockEdit("block-9"), undefined);
 });
+
+test("committed(id, 'update', streamSegmentId) fences late frames for that segment without wiping a newer active stream", () => {
+  const h = harness();
+  h.store.receive(frame({ seq: 1, segmentId: "seg-new", state: "writing", editMessageId: "block-7", editMode: "replace", append: "Newer stream" }));
+  h.paint();
+  assert.equal(h.store.blockEdit("block-7")?.text, "Newer stream");
+
+  // Older commit `seg-old` arrives while `seg-new` is active: `seg-new` stays live and `seg-old` is fenced.
+  h.store.committed("block-7", "update", "seg-old");
+  assert.equal(h.store.blockEdit("block-7")?.text, "Newer stream");
+
+  h.store.receive(frame({ seq: 2, segmentId: "seg-old", state: "writing", editMessageId: "block-7", editMode: "replace", append: "Stale replay" }));
+  h.paint();
+  assert.equal(h.store.blockEdit("block-7")?.text, "Newer stream");
+
+  h.store.committed("block-7", "update", "seg-new");
+  assert.equal(h.store.blockEdit("block-7"), undefined);
+});

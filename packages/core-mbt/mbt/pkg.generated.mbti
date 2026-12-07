@@ -278,7 +278,7 @@ pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
 pub fn live_stream_block_body_source(Bool, Bool, Bool, Bool) -> Int32
 
-pub fn live_stream_commit_plan(Int32, Bool, Bool, Bool, Bool, Bool) -> LiveStreamCommitPlan
+pub fn live_stream_commit_plan(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> LiveStreamCommitPlan
 
 pub fn live_stream_edit_close_handoff_source(Bool, Bool, Bool) -> Int32
 
@@ -716,11 +716,13 @@ pub struct LiveInsertCommitPlan {
 
 pub struct LiveStreamCommitPlan {
   clear_worker : Bool
+  remove_matching_settling_edit : Bool
   pop_oldest_settling_edit : Bool
   clear_active_edit : Bool
   clear_settling_reply : Bool
   clear_active_reply : Bool
   fence_reply_id : Bool
+  fence_stream_segment : Bool
 }
 
 pub struct LocalCursorLayoutX2 {
