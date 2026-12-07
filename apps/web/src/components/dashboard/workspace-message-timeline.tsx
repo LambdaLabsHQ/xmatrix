@@ -3057,7 +3057,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   />
                 )}
                 {!draftChannelMode && !loading && !hasChannels && (
-                  <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
+                  <EmptyConversation title="No flows yet" body="Start one with New flow, then mention an agent in it." />
                 )}
                 {!draftChannelMode && !loading && hasChannels && !channel && (
                   <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />

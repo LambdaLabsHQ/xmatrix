@@ -125,7 +125,7 @@ export function NewConversation({
     id: "new-conversation-drop",
     priority: 20,
     active: Boolean(space && token),
-    label: "New conversation",
+    label: "New flow",
     onCandidates: (candidates) => {
       const files = candidates.filter((candidate) => !candidate.isDirectory).map((candidate) => candidate.file);
       if (files.length > 0) uploadHandleRef.current?.(files);
@@ -216,7 +216,7 @@ export function NewConversation({
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
   const ModeIcon = mode === "closed" ? Lock : LockOpen;
-  const headingLabel = draftBody.trim() ? automaticConversationName(draftBody) : "New conversation";
+  const headingLabel = draftBody.trim() ? automaticConversationName(draftBody) : "New flow";
 
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="new-conversation">

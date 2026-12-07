@@ -65,7 +65,7 @@ async function installMobilePages(page: Page, pages: Array<ReturnType<typeof sum
 async function openMobilePages(page: Page) {
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   const dock = page.getByRole("navigation", { name: "Primary" });
-  await dock.getByRole("button", { name: "Pages" }).tap();
+  await dock.getByRole("button", { name: "Memory" }).tap();
   const list = page.getByTestId("page-list");
   await expect(list).toContainText("Lambda Labs");
   return { dock, list };
@@ -112,11 +112,11 @@ test("switching dock tabs keeps the Pages list mounted instead of reloading it",
   // A marker on the mounted node makes a rebuild observable.
   await list.evaluate((element) => element.setAttribute("data-dock-persist", "1"));
 
-  await dock.getByRole("button", { name: "Channels" }).tap();
-  await expect(dock.getByRole("button", { name: "Channels" })).toHaveAttribute("aria-current", "page");
+  await dock.getByRole("button", { name: "Flow" }).tap();
+  await expect(dock.getByRole("button", { name: "Flow" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("page-list")).toHaveAttribute("data-dock-persist", "1");
 
-  await dock.getByRole("button", { name: "Pages" }).tap();
+  await dock.getByRole("button", { name: "Memory" }).tap();
   await expect(page.getByTestId("page-list")).toHaveAttribute("data-dock-persist", "1");
   await expect(list).toBeVisible();
 });
@@ -156,8 +156,8 @@ for (const entry of ["FAB", "first page", "sub-page", "stale tree"] as const) {
     let create;
     if (entry === "first page") {
       await page.goto("/app", { waitUntil: "domcontentloaded" });
-      await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Pages" }).tap();
-      create = page.getByRole("button", { name: "Create the first page" });
+      await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
+      create = page.getByRole("button", { name: "Create the first memory" });
     } else {
       const { list } = await openMobilePages(page);
       if (entry === "sub-page") {

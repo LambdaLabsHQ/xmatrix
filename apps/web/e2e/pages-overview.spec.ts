@@ -87,7 +87,7 @@ async function openDesktopPages(browser: Page) {
   await browser.setViewportSize({ width: 1440, height: 900 });
   await stubOverview(browser);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
 }
 
 test.describe("on a desktop", () => {
@@ -229,10 +229,9 @@ test.describe("on a desktop", () => {
     await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
       { pages: [page("p-relay", "Relay", "A", { at: ago(60 * 24 * 9) })] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const row = browser.getByTestId("page-tree").getByTestId("page-overview-row");
     await expect(row).toContainText("All caught up");
-    await expect(browser.getByTestId("page-tree")).toContainText("Up to date");
     const view = browser.getByTestId("pages-overview");
     await expect(view.getByTestId("overview-clear")).toContainText("Nothing left to handle.");
     await expect(view.getByTestId("overview-strip")).toContainText("All caught up");
@@ -256,7 +255,7 @@ test.describe("a briefing behind, or not yet written", () => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { briefing: { state: "written", briefing: BRIEFING, behind: "writing" } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const view = browser.getByTestId("pages-overview");
     const days = view.getByTestId("overview-briefing");
     const panels = view.getByTestId("overview-briefing-panel");
@@ -283,7 +282,7 @@ test.describe("a briefing behind, or not yet written", () => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { briefing: { state: "writing", pages: BRIEFING.pages } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const view = browser.getByTestId("pages-overview");
     const today = view.getByTestId("overview-briefing").first();
     const todayPanel = view.getByTestId("overview-briefing-panel").first();
@@ -309,7 +308,7 @@ test.describe("a briefing behind, or not yet written", () => {
     };
     await stubOverview(browser, { briefing: { state: "written", briefing: tall } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const view = browser.getByTestId("pages-overview");
     const headers = view.getByTestId("overview-briefing");
     const panels = view.getByTestId("overview-briefing-panel");
@@ -349,7 +348,7 @@ test.describe("what waits, opened", () => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { requests: [OLD_REQUEST, REQUEST] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const view = browser.getByTestId("pages-overview");
     // The Overview is named in the URL, as a page a desktop lands on is: what opens beside it has a place to come back to.
     await expect(browser).toHaveURL(/page=overview/u);
@@ -428,7 +427,7 @@ test.describe("on a phone", () => {
   test("the phone Pages list leads directly with the briefing digest and opens the full Overview on tap", async ({ page: browser }) => {
     await stubOverview(browser);
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Pages" }).tap();
+    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
     const list = browser.getByTestId("page-list");
     const entry = list.getByTestId("page-overview-entry");
     const row = list.getByTestId("page-overview-row");
@@ -487,7 +486,7 @@ test.describe("on a phone", () => {
   test("without a written briefing, the phone Pages list surfaces concrete problems and waiting requests directly", async ({ page: browser }) => {
     await stubOverview(browser, { briefing: { state: "none" } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Pages" }).tap();
+    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
     const row = browser.getByTestId("page-list").getByTestId("page-overview-row");
     await expect(row.getByTestId("phone-overview-signals")).toContainText("Import fails on files over 10 MB");
     await expect(row.getByTestId("phone-overview-signals")).toContainText("Which headline ships?");

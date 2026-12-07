@@ -136,16 +136,17 @@ async function stubSuggestion(browser: Page) {
  * these tests are about a page, so they open one.
  */
 async function openFirstPage(browser: Page) {
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   // A phone lands on the list, and its tests open their page from there.
   if ((browser.viewportSize()?.width ?? 1280) < 768) return;
+  await expect(browser).toHaveURL(/page=overview/u);
   await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
 }
 
 async function openRelayOnPhone(browser: Page, session: Y.Doc, on: Parameters<typeof servePageSession>[2] = {}) {
   await servePageSession(browser, session, on);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await browser.getByRole("button", { name: /^Relay/u }).click();
   return browser.getByTestId("page-editor");
 }
@@ -205,7 +206,7 @@ for (const width of [1280, 393]) {
       { pageId: "p-discussion", agents: [], discussions: { open: 1, unread: 0, latest: reply } },
     ] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const tree = browser.getByTestId(width < 768 ? "page-list" : "page-tree");
     const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
     await expect(row("Current")).toContainText("Ready to ship");
@@ -542,7 +543,7 @@ test("an `@` calling a live Instance names its conversation, since Instance name
   // Someone else reading the page, or this reader elsewhere, sees the same chip, with whether the Instance is free.
   await browser.evaluate(() => window.localStorage.clear());
   await browser.reload({ waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   const read = editor.getByTestId("page-instance-chip");
   await expect(read).toHaveText(/^@grok:1# Daily costs$/u);
   await expect(read).toHaveAttribute("aria-label", "Open @grok:1 in # Daily costs");
@@ -740,7 +741,7 @@ test("an owner reviews the drafted pages, adjusts them and applies them", async 
     { method: "POST" });
 
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   const review = browser.getByTestId("page-migration-review");
   await expect(review).toContainText("claude drafted these pages");
   await expect(review).toContainText("3 pages");
@@ -780,7 +781,7 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await fixtureJson(browser, "import-start", /\/page-migration\/import$/u, { conversationId: "c-import" },
     { method: "POST" });
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await expect(browser.getByTestId("page-migration-review")).toContainText("Draft this Space's move to pages.");
   // Or it starts from one of the Space's GitHub repositories.
   const importing = browser.getByTestId("page-import");
@@ -797,7 +798,7 @@ test("an owner may start a Space's pages from a repository or a first page, and 
   await fixtureJson(browser, "first-document", /\/pages\/p-first$/u, { page: { ...page("p-first", null, "First document", "V"),
     body: "# First document\n", revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } } },
   { method: "GET" });
-  await browser.getByRole("button", { name: "Create the first page" }).click();
+  await browser.getByRole("button", { name: "Create the first memory" }).click();
   // It opens on its title, the document's first line; the first letter typed there makes it.
   await expect(browser.getByTestId("page-title")).toHaveAttribute("data-placeholder", "Untitled");
   await expect(browser.getByTestId("page-editor").locator(".page-document")).toBeFocused();
@@ -845,7 +846,7 @@ test("an owner may start a Space's pages from a repository or a first page, and 
     { spaceId: E2E_SPACE.id, state: "proposed", version: 1, drafter: null, draft: { pages: [] }, sources: [], report: null },
     { method: "GET" });
   await browser.reload({ waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await browser.getByTestId("page-migration-notice").getByRole("button", { name: "Review" }).click();
   await expect(browser.getByTestId("page-migration-review")).toBeVisible();
 });
@@ -1659,6 +1660,40 @@ test("unified PageHeader shows clickable breadcrumbs, syncs inline title rename 
   await expect(drawer).toBeVisible();
 });
 
+test("unified desktop sidebar shows Flow above Memory simultaneously and folds quiet older Flows", async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1440, height: 900 });
+  const extraFlows = Array.from({ length: 7 }, (_, i) => ({
+    ...E2E_CHANNEL,
+    id: `10000000-0000-4000-8000-00000000000${i + 1}`,
+    name: `quiet-flow-${i + 1}`,
+    updatedAt: new Date(Date.now() - (i + 2) * 3_600_000).toISOString(),
+  }));
+  const freshMemory = { ...page("p-relay", null, "Relay", "V"), headRevision: 4, readRevision: 2 };
+  await stubPages(browser, [freshMemory], [E2E_CHANNEL, ...extraFlows]);
+  await servePageSession(browser, pageDocument(BODY));
+  await browser.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+
+  // Both Flow and Memory are visible in the single sidebar without switching tabs.
+  await expect(browser.getByTestId("flow-section-header")).toHaveText("Flow");
+  await expect(browser.getByTestId("memory-section-header")).toContainText("Memory");
+  const memoryTree = browser.getByTestId("page-tree");
+  await expect(memoryTree).toContainText("Relay");
+  await expect(memoryTree.getByTestId("memory-updated-dot")).toHaveCount(1);
+
+  // Quiet older Flows (> 5) fold cleanly behind "Earlier flows" and expand on click.
+  const earlierToggle = browser.getByTestId("flow-earlier-toggle");
+  await expect(earlierToggle).toContainText("Earlier flows");
+  await expect(earlierToggle).toContainText("2");
+  await earlierToggle.click();
+  await expect(browser.locator(`[data-channel-row-id="${extraFlows[6]!.id}"]`)).toBeVisible();
+
+  // Clicking a Memory node directly from Flow opens the Memory page while keeping Flow visible above it.
+  await memoryTree.getByRole("button", { name: /^Relay/u }).click();
+  await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
+  await expect(browser.getByTestId("page-editor")).toContainText("In progress");
+  await expect(browser.getByTestId("flow-section-header")).toBeVisible();
+});
+
 test("a page with nothing new opens History on its newest version, with the conversation it came from", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1600, height: 900 });
   await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
@@ -2303,7 +2338,7 @@ test("a page's code blocks take syntax inks by their fence's language, and a tab
   new awarenessProtocol.Awareness(server).setLocalState(null);
   await servePageSession(browser, server);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await browser.getByTestId("page-tree").getByRole("button", { name: "Relay" }).click();
   const blocks = browser.locator(".ProseMirror.page-document[contenteditable] pre");
   await expect(blocks.first().locator(".hljs-keyword")).toHaveText("const");
@@ -2317,8 +2352,8 @@ test("a title typed through an IME hides \"Untitled\" while the text is composed
   await fixtureJson(browser, "migration-read", /\/api\/xmatrix\/spaces\/[^/]+\/page-migration$/u,
     { spaceId: E2E_SPACE.id, state: "none", version: 0, drafter: null, draft: { pages: [] }, sources: [], report: null });
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
-  await browser.getByRole("button", { name: "Create the first page" }).click();
+  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+  await browser.getByRole("button", { name: "Create the first memory" }).click();
   const title = browser.getByTestId("page-title");
   const editor = browser.getByTestId("page-editor").locator(".page-document");
   await expect(editor).toBeFocused();

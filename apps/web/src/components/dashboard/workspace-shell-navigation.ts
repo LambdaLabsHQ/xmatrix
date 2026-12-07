@@ -225,8 +225,8 @@ export const MORE_TAB_VIEWS: readonly AppView[] = [
 
 
 export const viewLabels: Record<AppView, string> = {
-  pages: "Pages",
-  messages: "Channels",
+  pages: "Memory",
+  messages: "Flow",
   local: "This Machine",
   machines: "Machines",
   status: "Agents",
@@ -257,6 +257,8 @@ export const viewLabels: Record<AppView, string> = {
  */
 export const LEGACY_VIEW_SEGMENTS: Record<string, AppView> = {
   direct: "messages",
+  flow: "messages",
+  memory: "pages",
   roles: "agents",
   automation: "pages",
 };
