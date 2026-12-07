@@ -1382,7 +1382,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const promotingTailHandoffRef = useRef(false);
   useEffect(() => {
     promotingTailHandoffRef.current = false;
-  }, [selectedChannelId]);
+    return () => {
+      composerDraftAtom.flush();
+    };
+  }, [selectedChannelId, composerDraftAtom]);
   const timelineLoading =
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
     (!selectedChannel && channels.length === 0 && catalogPending) ||
@@ -1631,13 +1634,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openTailDraft({ initialBody: nextBody, initialDirty: existing.trim().length > 0 });
   });
   const commitInlineDocumentBlock = useCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
-    if (!selectedChannel || !canUseSelectedChannel) return null;
+    const targetChannel =
+      (input.channelId
+        ? channelsRef.current.find((candidate) => candidate.id === input.channelId)
+        : undefined)
+      ?? selectedChannel;
+    const canUseTarget = targetChannel
+      ? (targetChannel.id === selectedChannel?.id ? canUseSelectedChannel : true)
+      : false;
+    if (!targetChannel || !canUseTarget) return null;
     const trimmed = input.body.trim();
     const attachments = input.attachments ? [...input.attachments] : [];
     if (!trimmed && attachments.length === 0) return null;
     const snapshot = await prepareNewConversationSendSnapshot({
-      channelId: selectedChannel.id,
-      spaceId: currentSpaceId,
+      channelId: targetChannel.id,
+      spaceId: targetChannel.spaceId ?? currentSpaceId,
       body: input.body,
       attachments,
       selections: input.selections,
@@ -1651,7 +1662,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
       ...(input.silentPending ? { silentPending: true } : {}),
     })) ?? null;
-  }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
+  }, [channelsRef, selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
   const uploadInlineDocumentImage = useCallback(async (
     file: File,
     options?: DocumentAttachmentUploadOptions,
@@ -2064,9 +2075,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               initialFiles={!isMainDraftChannel ? activeTailDraft?.initialFiles : undefined}
               shouldCommitOnUnmount={() => (
                 !isMainDraftChannel
-                && selectedChannelIdRef.current === channelId
+                && Boolean(channelId)
                 && !composingConversationRef.current
-                && viewRef.current === "messages"
               )}
               uploadHandleRef={tailUploadHandleRef}
               completion={liveBlockCompletionContext}
@@ -2076,7 +2086,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   setNewConversationTitleBody(nextBody);
                   return;
                 }
-                const targetId = selectedChannelIdRef.current;
+                const targetId = channelId ?? selectedChannelIdRef.current;
                 if (!targetId) return;
                 tailDraftBodyRef.current = { channelId: targetId, body: nextBody };
                 composerDraftAtom.updateChannel(
@@ -2087,7 +2097,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               }}
               onInvocationDraftChange={(nextInvocationDraft) => {
                 if (composingConversationRef.current) return;
-                const targetId = selectedChannelIdRef.current;
+                const targetId = channelId ?? selectedChannelIdRef.current;
                 if (!targetId) return;
                 composerDraftAtom.updateChannel(
                   channelKey(targetId),
@@ -2104,7 +2114,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 if (composingConversationRef.current) {
                   return await commitDraftChannelFirstBlock(body, meta);
                 }
-                const targetId = selectedChannelIdRef.current;
+                const targetId = channelId ?? selectedChannelIdRef.current;
                 if (!targetId) return null;
                 const replyTarget = composerDraftAtom.read(channelKey(targetId)).replyTarget ?? undefined;
                 const committedId = await runTailInsertCommit(
@@ -2112,6 +2122,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   () => dismissTailDraft(targetId),
                   ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
                     buildInlineBlockCommitInput(body, meta, {
+                      channelId: targetId,
                       ...(replyTarget ? { replyTarget } : {}),
                       ...(clientMessageId ? { clientMessageId } : {}),
                       ...(silentPending ? { silentPending: true } : {}),
@@ -2133,9 +2144,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     current ? { key: current.key, adoptedChannelId: createdChannel.id } : null
                   ));
                   activateCreatedConversation(createdChannel);
-                } else if (selectedChannelIdRef.current) {
-                  rememberBoundTailChannel(blockId, selectedChannelIdRef.current);
-                  clearTailDraftText(selectedChannelIdRef.current);
+                } else {
+                  const targetId = channelId ?? selectedChannelIdRef.current;
+                  if (targetId) {
+                    rememberBoundTailChannel(blockId, targetId);
+                    clearTailDraftText(targetId);
+                  }
                 }
               }}
               onEditBoundBlock={handleEditTailBoundBlock}
@@ -2159,7 +2173,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   setComposingConversation(false);
                   return;
                 }
-                const targetId = selectedChannelIdRef.current;
+                const targetId = channelId ?? selectedChannelIdRef.current;
                 if (!targetId) return;
                 if (inlinePopover && !composerDraftAtom.read(channelKey(targetId)).text.trim()) {
                   announceEmbedMinimize();

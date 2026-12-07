@@ -754,6 +754,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     seed: number;
   } | null>(() => nextPendingLiveEdit(channel?.id));
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
+    anchorChannelId: string;
     anchorBlockId: string;
     placement: DocumentInlinePlacement;
     initialBody?: string;
@@ -827,6 +828,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveEdit(null);
     const seed = (inlineSeedRef.current += 1);
     setActiveLiveInsert({
+      anchorChannelId: channel.id,
       anchorBlockId: options.anchorBlockId,
       placement: options.placement,
       ...(options.initialBody !== undefined ? { initialBody: options.initialBody } : {}),
@@ -840,7 +842,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveInsert(null);
   });
   const commitActiveInsert = useStableCallback(async (
-    insert: { placement: DocumentInlinePlacement },
+    insert: { anchorChannelId: string; placement: DocumentInlinePlacement },
     anchorId: string,
     body: string,
     meta: LiveBlockCommitMeta,
@@ -851,6 +853,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       ({ clientMessageId, silentPending }) => (
         composeContext?.commitInlineBlock?.(
           buildInlineBlockCommitInput(body, meta, {
+            channelId: insert.anchorChannelId,
             ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
             ...(clientMessageId ? { clientMessageId } : {}),
             ...(silentPending ? { silentPending: true } : {}),
@@ -2369,7 +2372,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 )}
                 onBindBlock={(blockId) => inlineInsertOwner.bindBlock(blockId)}
                 onEditBoundBlock={(blockId, body, meta) => stableOnEdit(
-                  resolveBoundTimelineItem(timeline, blockId, message.channelId ?? channel?.id, currentUserIdentityId),
+                  resolveBoundTimelineItem(timeline, blockId, activeLiveInsert.anchorChannelId, currentUserIdentityId),
                   body,
                   buildBoundEditOptions(meta),
                 )}
