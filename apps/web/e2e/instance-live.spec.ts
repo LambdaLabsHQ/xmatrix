@@ -26,6 +26,7 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
     });
 
   expect(sent.find((frame) => frame.type === "human_connect")?.device?.capabilities).toContain("instance_live_v1");
+  expect(sent.find((frame) => frame.type === "human_connect")?.device?.capabilities).toContain("block_stream_v1");
   await expect.poll(() => sent.some((frame) => frame.type === "user_watch_channel_live" && frame.channelId === E2E_CHANNEL.id),
     { message: "the open Channel has a live Instance, so its watch is asked for" }).toBe(true);
   const types = sent.map((frame) => `${frame.type}:${frame.channelId ?? ""}`);
@@ -97,22 +98,87 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   await expect(timeline.getByRole("status", { name: "Writing", exact: true })).toBeVisible();
   await expect(timeline.getByText("private scratch text")).toHaveCount(0);
 
-  // A frame for another Channel, or from an Instance this Channel does not hold, draws nothing.
-  send({ type: "instance_live", instanceId, channelId: "channel-elsewhere", seq: 1, segmentId: "x", state: "writing",
-    replyMessageId: "reply-elsewhere", append: "from another channel" });
-  send({ type: "instance_live", instanceId: "instance-unknown", channelId: E2E_CHANNEL.id, seq: 1, segmentId: "x",
-    state: "writing", replyMessageId: "reply-unknown", append: "from nobody" });
+  const agent = space.agents[0]!;
+  const agentFrom = {
+    kind: "agent",
+    label: agent.name,
+    userId: "e2e-user",
+    email: agent.email,
+    identityId: agent.id,
+    instanceId,
+    channelInstanceId: "1",
+    instanceLabel: agent.instances[0]!.label,
+  };
+  const liveRevs = new Map<string, number>();
+  const streamBlock = (blockId: string, opts: { append?: string; abandoned?: boolean }) => {
+    const prev = liveRevs.get(blockId) ?? 0;
+    const next = prev + 1;
+    liveRevs.set(blockId, next);
+    if (opts.abandoned) {
+      send({
+        type: "channel_block_state",
+        channelId: E2E_CHANNEL.id,
+        blockId,
+        entityVersion: 0,
+        liveRev: next,
+        status: "abandoned",
+      });
+      return;
+    }
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: instanceId, name: agent.instances[0]!.label },
+        blockId,
+        verb: "writing",
+        since: startedAt,
+      },
+    });
+    send({
+      type: "channel_block_state",
+      channelId: E2E_CHANNEL.id,
+      blockId,
+      entityVersion: 0,
+      liveRev: next,
+      status: "streaming",
+      ...(prev === 0
+        ? { body: opts.append ?? "", from: agentFrom }
+        : { baseLiveRev: prev, append: opts.append ?? "" }),
+    });
+  };
 
-  // A marked reply is a row from its first words, drawn as Markdown, and marked as still being written.
-  live({ segmentId: "segment-2", replyMessageId: "reply-live-1", append: "The answer is **for" });
-  live({ segmentId: "segment-2", replyMessageId: "reply-live-1", append: "ty-two**" });
+  // A frame for another Channel, or a stream frame without sender metadata, draws nothing.
+  send({
+    type: "channel_block_state",
+    channelId: "channel-elsewhere",
+    blockId: "reply-elsewhere",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "from another channel",
+    from: agentFrom,
+  });
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "reply-unknown",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "from nobody",
+  });
+
+  // A streamed block is a row from its first words, drawn as Markdown, and marked as still being written.
+  streamBlock("reply-live-1", { append: "The answer is **for" });
+  streamBlock("reply-live-1", { append: "ty-two**" });
   const row = page.locator('[data-timeline-row-id="message:reply-live-1"]');
   await expect(row).toContainText("The answer is forty-two");
   await expect(row.locator("strong")).toHaveText("forty-two");
   await expect(row.getByRole("status", { name: "Writing" })).toBeVisible();
   await expect(timeline.getByText("from another channel")).toHaveCount(0);
   await expect(timeline.getByText("from nobody")).toHaveCount(0);
-  live({ segmentId: "segment-2", replyMessageId: "reply-live-1", append: ", as it was." });
+  streamBlock("reply-live-1", { append: ", as it was." });
   await expect(row).toContainText("The answer is forty-two, as it was.");
 
   // The Instance moves on before its message lands; the row stays. Then the message takes its place:
@@ -121,21 +187,19 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   live({ segmentId: "segment-3", state: "thinking" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
   await expect(row).toContainText("The answer is forty-two, as it was.");
-  const agent = space.agents[0]!;
   send({ type: "channel_message_received", message: {
     messageId: "reply-live-1", channelId: E2E_CHANNEL.id, sequence: 41, body: "The answer is **forty-two**, as it was.",
     sentAt: new Date().toISOString(), reactions: [], annotations: [], attachments: [],
-    from: { kind: "agent", label: agent.name, userId: "e2e-user", email: agent.email, identityId: agent.id,
-      instanceId, channelInstanceId: "1", instanceLabel: agent.instances[0]!.label },
+    from: agentFrom,
   } });
   await expect(row.getByRole("status", { name: "Writing" })).toHaveCount(0);
   await expect(timeline.getByText("The answer is forty-two, as it was.")).toHaveCount(1);
   expect(await row.evaluate((element) => (element as HTMLElement & { watched?: boolean }).watched)).toBe(true);
 
-  // A reply given up disappears.
-  live({ segmentId: "segment-4", replyMessageId: "reply-live-2", append: "Half a thought" });
+  // An aborted stream disappears.
+  streamBlock("reply-live-2", { append: "Half a thought" });
   await expect(timeline.getByText("Half a thought")).toBeVisible();
-  live({ segmentId: "segment-4", replyMessageId: "reply-live-2", replyAbandoned: true });
+  streamBlock("reply-live-2", { abandoned: true });
   await expect(timeline.getByText("Half a thought")).toHaveCount(0);
 
   // Idle: the work row says nothing more.

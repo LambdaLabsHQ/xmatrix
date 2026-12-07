@@ -820,58 +820,6 @@ export function live_media_timeline_owns(phase: MoonBit.Int,
 export function live_media_editor_owns(phase: MoonBit.Int,
                                        editor_mounted: MoonBit.Bool): MoonBit.Bool;
 
-export function live_stream_block_body_source(writing: MoonBit.Bool,
-                                              has_live_edit: MoonBit.Bool,
-                                              has_remote_edit: MoonBit.Bool,
-                                              has_optimistic_crdt: MoonBit.Bool): MoonBit.Int;
-
-export function live_stream_commit_plan(commit_kind: MoonBit.Int,
-                                        has_worker: MoonBit.Bool,
-                                        has_settling_edit: MoonBit.Bool,
-                                        has_active_edit: MoonBit.Bool,
-                                        has_settling_reply: MoonBit.Bool,
-                                        has_active_reply: MoonBit.Bool,
-                                        has_stream_segment_id: MoonBit.Bool,
-                                        has_matching_settling_edit: MoonBit.Bool,
-                                        active_edit_matches_segment: MoonBit.Bool): any;
-
-export function live_stream_fenced_frame_action(segment_committed: MoonBit.Bool,
-                                                reply_committed: MoonBit.Bool,
-                                                has_held: MoonBit.Bool): MoonBit.Int;
-
-export function live_stream_edit_close_handoff_source(was_streaming_edit: MoonBit.Bool,
-                                                      closing_ws_before_commit: MoonBit.Bool,
-                                                      settling_supported: MoonBit.Bool): MoonBit.Int;
-
-export function live_stream_edit_visible_source(has_active_edit: MoonBit.Bool,
-                                                has_settling_edit: MoonBit.Bool,
-                                                committed_updated: MoonBit.Bool): MoonBit.Int;
-
-export function live_stream_should_settle_edit(reply_abandoned: MoonBit.Bool,
-                                               held_has_edit: MoonBit.Bool,
-                                               held_has_text: MoonBit.Bool,
-                                               same_edit_segment: MoonBit.Bool): MoonBit.Bool;
-
-export function live_stream_step_slice_start(total_len: MoonBit.Int,
-                                             max_steps: MoonBit.Int): MoonBit.Int;
-
-export function live_stream_is_new_stretch(has_named: MoonBit.Bool,
-                                           same_as_current: MoonBit.Bool,
-                                           same_as_ended: MoonBit.Bool): MoonBit.Bool;
-
-export function live_stream_is_clipped(has_gap: MoonBit.Bool,
-                                       same_segment: MoonBit.Bool,
-                                       prev_clipped: MoonBit.Bool): MoonBit.Bool;
-
-export function live_stream_has_seq_gap(has_held: MoonBit.Bool,
-                                        prev_seq: MoonBit.Int64,
-                                        next_seq: MoonBit.Int64): MoonBit.Bool;
-
-export function live_stream_frame_action(reply_abandoned: MoonBit.Bool,
-                                         has_held: MoonBit.Bool,
-                                         held_other_reply: MoonBit.Bool,
-                                         is_idle_no_reply: MoonBit.Bool): MoonBit.Int;
-
 export function marked_turn_end_bare_flush_admitted(turn_outcome: MoonBit.Int,
                                                     bare_non_ws_chars: MoonBit.Int,
                                                     has_paragraph_break: MoonBit.Bool): MoonBit.Bool;

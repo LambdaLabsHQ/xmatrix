@@ -602,7 +602,7 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
     "Seed block 2",
   );
 
-  const live = createLiveEmitter(send, inst, "seg-caret");
+  const live = createLiveEmitter(send, inst, "seg-caret", agent);
 
   // Helper verifies the caret is literally the last visible element in the message body and sits on the final line.
   const inspectCaretTail = async (rowLocator: ReturnType<typeof page.locator>) => rowLocator.evaluate((row) => {
@@ -862,12 +862,15 @@ function createLiveEmitter(
   send: (frame: Record<string, unknown>) => void,
   inst: { id: string; label: string },
   segmentId: string,
+  agent?: { id: string; name: string; email: string },
 ) {
   let seq = 0;
   const since = Date.now();
+  const blockLiveRev = new Map<string, number>();
   return (fields: Record<string, unknown>) => {
     const state = (fields.state as string | undefined) ?? "writing";
-    const blockId = (fields.replyMessageId as string | undefined) ?? (fields.anchorMessageId as string | undefined);
+    const replyBlockId = fields.replyMessageId as string | undefined;
+    const blockId = replyBlockId ?? (fields.anchorMessageId as string | undefined);
     send({
       type: "working_presence",
       channelId: E2E_CHANNEL.id,
@@ -878,6 +881,34 @@ function createLiveEmitter(
         since,
       },
     });
+    if (replyBlockId && typeof fields.append === "string") {
+      const prev = blockLiveRev.get(replyBlockId) ?? 0;
+      const next = prev + 1;
+      blockLiveRev.set(replyBlockId, next);
+      send({
+        type: "channel_block_state",
+        channelId: E2E_CHANNEL.id,
+        blockId: replyBlockId,
+        entityVersion: 0,
+        liveRev: next,
+        status: "streaming",
+        ...(prev === 0
+          ? {
+              body: fields.append,
+              from: {
+                kind: "agent",
+                label: agent?.name ?? inst.label,
+                userId: "e2e-user",
+                email: agent?.email ?? "",
+                identityId: agent?.id ?? inst.id,
+                instanceId: inst.id,
+                channelInstanceId: "1",
+                instanceLabel: inst.label,
+              },
+            }
+          : { baseLiveRev: prev, append: fields.append }),
+      });
+    }
     send({
       type: "instance_live",
       instanceId: inst.id,
@@ -932,7 +963,7 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   const send = await openWorkingAgentsSpace(page, space, history, "Paragraph three stays completely untouched.");
 
   // 1. Streaming multi-paragraph reply preserves settled paragraph 1 DOM node identity across tail updates.
-  const live = createLiveEmitter(send, inst, "seg-inc");
+  const live = createLiveEmitter(send, inst, "seg-inc", agent);
 
   live({ replyMessageId: "stream-inc-1", append: "Settled first paragraph.\n\nSecond paragraph starts" });
   const streamRow = page.locator('[data-timeline-row-id="message:stream-inc-1"]');
@@ -1771,22 +1802,21 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(actorCarets).toHaveCount(1);
   await expect(page.locator(`[id="message:${block1Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
 
-  const emitStreamReply = (replyMessageId: string, segmentId: string, seq: number, append: string) => {
+  const emitStreamReply = (replyMessageId: string, _segmentId: string, _seq: number, body: string) => {
     send({
       type: "working_presence",
       channelId: E2E_CHANNEL.id,
       record: { actor: { kind: "agent", id: inst.id, name: inst.label }, blockId: replyMessageId, verb: "writing", since: Date.now() },
     });
     send({
-      type: "instance_live",
+      type: "channel_block_state",
       channelId: E2E_CHANNEL.id,
-      instanceId: inst.id,
-      actorName: inst.label,
-      seq,
-      segmentId,
-      state: "writing",
-      replyMessageId,
-      append,
+      blockId: replyMessageId,
+      entityVersion: 0,
+      liveRev: 1,
+      status: "streaming",
+      body,
+      from: agentSender,
     });
   };
 
