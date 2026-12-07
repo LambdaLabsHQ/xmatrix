@@ -169,7 +169,8 @@ function boundReadingSpan(
 ): { readonly start: number; readonly end: number } | null {
   const trimmed = trimReadingSpan(body, rawStart, rawEnd);
   if (!trimmed) return null;
-  let { start, end } = trimmed;
+  let start = trimmed.start;
+  const end = trimmed.end;
   if (end - start <= READING_MAX_CLAUSE_CHARS) return trimmed;
   if (anchorStart !== undefined && anchorEnd !== undefined && anchorEnd - start > READING_MAX_CLAUSE_CHARS) {
     start = Math.max(start, anchorStart - 24);
