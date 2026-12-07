@@ -1888,7 +1888,7 @@ impl AcpRun<'_> {
                 && result.failed
             {
                 let cancelled = acp_turn_result_is_cancelled(result);
-                let has_queued_delivery = events.has_queued_channel_delivery();
+                let has_queued_delivery = events.has_queued_interactive_channel_delivery();
                 if let AcpRecoveryAction::ContinueOnce {
                     verify_side_effects,
                 } = decide_acp_turn_recovery(
@@ -2329,9 +2329,10 @@ impl ChannelControlledRuntime for AcpRun<'_> {
         if settle_now {
             self.finish_reactive_wakeup(false).await;
         } else if self.reactive_wakeup.is_none()
-            && (self.app.has_active_subagents() || self.subagent_wakeup_grace_deadline.is_some())
+            && (self.app.has_tracked_background_work()
+                || self.subagent_wakeup_grace_deadline.is_some())
         {
-            self.reconcile_between_turn_subagents();
+            self.reconcile_between_turn_background_work();
         }
     }
 }
@@ -2343,8 +2344,7 @@ impl AcpRun<'_> {
 
     #[cfg(test)]
     fn has_active_background_work(&self) -> bool {
-        !self.app.background_tasks.is_empty()
-            || self.app.has_active_subagents()
+        self.app.has_tracked_background_work()
             || self.subagent_wakeup_grace_deadline.is_some()
             || self.reactive_wakeup.is_some()
     }
@@ -2363,16 +2363,28 @@ impl AcpRun<'_> {
         if let Some(grace) = self.subagent_wakeup_grace_deadline {
             return Some(grace);
         }
-        if self.app.has_active_subagents() {
+        if self.app.has_tracked_background_work() {
             return Some(now + self.app.subagent_poll_interval);
         }
         None
     }
 
-    fn reconcile_between_turn_subagents(&mut self) {
-        let refresh = self.app.refresh_active_subagents();
-        if refresh.changed {
+    fn reconcile_between_turn_background_work(&mut self) {
+        let had_subagent_wait =
+            self.app.has_active_subagents() || self.subagent_wakeup_grace_deadline.is_some();
+        let (refresh, any_changed) = self.app.refresh_background_work();
+        if any_changed {
             self.app.publish_background_tasks();
+        }
+        if !had_subagent_wait {
+            if any_changed {
+                report_runtime_waiting(
+                    Some(self.relay),
+                    Some(self.runtime_state),
+                    self.app.background_tasks.waiting(),
+                );
+            }
+            return;
         }
         if refresh.active > 0 {
             self.subagent_wakeup_grace_deadline = None;
@@ -2701,7 +2713,7 @@ impl AcpRun<'_> {
                 &mut self.app.background_tasks,
             );
         }
-        self.app.refresh_active_subagents();
+        let _ = self.app.refresh_background_work();
         self.app.publish_background_tasks();
         if let Some(session_id) = self.app.session_id.clone() {
             self.send_background_trace(

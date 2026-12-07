@@ -485,18 +485,92 @@ export function createNodeSuiteTelemetry({
   // lane ends, so concurrent lanes never interleave their output.
   function runLaneAsync(label, laneConcurrency, files, options = {}) {
     const { lane, args, spawnOptions } = prepareLane(label, laneConcurrency, files, options);
+    const useProcessGroup = process.platform !== "win32";
+    const hardTimeoutMs = options.hardTimeoutMs
+      ?? Math.max(timeoutMs * Math.max(1, files.length) + 30_000, timeoutMs + 30_000);
+    const postExitGraceMs = options.postExitGraceMs ?? 5_000;
     return new Promise((resolve) => {
       const output = [];
-      const child = spawn(process.execPath, args, { ...spawnOptions, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, args, {
+        ...spawnOptions,
+        detached: useProcessGroup,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
       child.stdout.on("data", (chunk) => output.push(chunk));
       child.stderr.on("data", (chunk) => output.push(chunk));
       let spawnError = null;
-      child.on("error", (error) => { spawnError = error; });
-      child.on("close", (status, signal) => {
+      let settled = false;
+      let timedOut = false;
+      let exitStatus = null;
+      let exitSignal = null;
+      let hardTimer = null;
+      let killTimer = null;
+      let postExitTimer = null;
+
+      const terminateTree = (sig) => {
+        if (!child.pid) return;
+        if (useProcessGroup) {
+          try {
+            process.kill(-child.pid, sig);
+            return;
+          } catch {
+            // Process group already gone or not leader; fall back to direct child.
+          }
+        }
+        try {
+          child.kill(sig);
+        } catch {
+          // Already exited.
+        }
+      };
+
+      const finishLane = (status, signal) => {
+        if (settled) return;
+        settled = true;
+        if (hardTimer) clearTimeout(hardTimer);
+        if (killTimer) clearTimeout(killTimer);
+        if (postExitTimer) clearTimeout(postExitTimer);
         process.stdout.write(Buffer.concat(output));
         lane.exitStatus = status;
         lane.spawnError = Boolean(spawnError);
-        resolve({ status, signal, error: spawnError ?? undefined });
+        resolve({ status, signal, error: spawnError ?? undefined, ...(timedOut ? { timedOut: true } : {}) });
+      };
+
+      hardTimer = setTimeout(() => {
+        timedOut = true;
+        output.push(
+          Buffer.from(
+            `\n[test-telemetry] lane ${label} exceeded hard timeout (${hardTimeoutMs}ms); terminating process tree\n`,
+          ),
+        );
+        terminateTree("SIGTERM");
+        killTimer = setTimeout(() => {
+          terminateTree("SIGKILL");
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finishLane(124, "SIGKILL");
+        }, Math.min(2_000, postExitGraceMs));
+        killTimer.unref();
+      }, hardTimeoutMs);
+      hardTimer.unref();
+
+      child.on("error", (error) => { spawnError = error; });
+      child.on("exit", (status, signal) => {
+        exitStatus = status;
+        exitSignal = signal;
+        // If a descendant (e.g. workerd/esbuild) inherited stdout/stderr pipes
+        // after the runner exited, reap the process group after a short drain
+        // window instead of hanging `close` indefinitely.
+        postExitTimer = setTimeout(() => {
+          terminateTree("SIGKILL");
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finishLane(timedOut ? 124 : exitStatus, exitSignal);
+        }, postExitGraceMs);
+        postExitTimer.unref();
+      });
+      child.on("close", (status, signal) => {
+        finishLane(timedOut ? 124 : (status ?? exitStatus), signal ?? exitSignal);
       });
     });
   }

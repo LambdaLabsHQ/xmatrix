@@ -2,7 +2,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { agentFailureEvidence } = require("@xmatrix/protocol");
-const { turnFailureEvidenceOf, turnFailuresContinuedByLaterSpeech, turnProblem } = require("./turn-failure.ts");
+const { isUpstreamTurnProblem, turnFailureEvidenceOf, turnFailuresContinuedByLaterSpeech, turnProblem } = require("./turn-failure.ts");
 
 /* The details failed turns reported in the last two weeks, read the way the Hub records them. */
 const problem = (detail) => turnProblem(agentFailureEvidence(detail));
@@ -12,6 +12,10 @@ test("a failed turn's cause comes from the evidence the Hub recorded, not its pr
   assert.equal(problem("unexpected status 403 Forbidden: Unknown error, url: https://chatgpt.com/backend-api/codex/responses"), "provider_refused");
   assert.equal(problem("The Claude process exited before responding. exit code: 1"), "process_exited");
   assert.equal(problem("request timed out after 120s"), "unreachable");
+  assert.equal(isUpstreamTurnProblem(agentFailureEvidence("request timed out after 120s")), true);
+  assert.equal(problem("Google Antigravity ACP turn timed out after 1800s without agent events"), "turn_stalled");
+  assert.equal(problem("Google Antigravity ACP turn timed out after 2700s without agent events while waiting on a stalled background command or tool (restarting session; code=acp_background_command_stalled)"), "turn_stalled");
+  assert.equal(isUpstreamTurnProblem(agentFailureEvidence("Google Antigravity ACP turn timed out after 1800s without agent events")), false);
   assert.equal(problem("error_during_execution: [ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"), "no_status");
   assert.equal(problem("API Error: 500"), "unknown");
   // A number in prose is not an HTTP status, so the turn stays in the no-status bucket.

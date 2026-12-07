@@ -1,6 +1,6 @@
 import type { AgentFailureEvidence } from "@xmatrix/protocol";
 
-export type TurnProblem = "usage_limited" | "rate_limited" | "provider_refused" | "unreachable" | "process_exited" | "no_status" | "unknown";
+export type TurnProblem = "usage_limited" | "rate_limited" | "provider_refused" | "turn_stalled" | "unreachable" | "process_exited" | "no_status" | "unknown";
 
 const EVIDENCE_CATEGORIES = new Set(["http", "timeout", "dns", "tls", "connection", "process", "rpc", "provider"]);
 
@@ -35,6 +35,9 @@ export function turnProblem(evidence: AgentFailureEvidence): TurnProblem {
   if (evidence.usageLimit) return "usage_limited";
   if (evidence.httpStatuses.includes(429)) return "rate_limited";
   if (evidence.httpStatuses.some((status) => status === 401 || status === 403)) return "provider_refused";
+  if (evidence.codes.includes("acp_turn_stalled") || evidence.codes.includes("acp_background_command_stalled")) {
+    return "turn_stalled";
+  }
   if (["timeout", "dns", "tls", "connection"].includes(evidence.category)) return "unreachable";
   if (evidence.category === "process") return "process_exited";
   // No labelled status, code, close, or exit: the harness ended the turn and named nothing further.
