@@ -145,27 +145,6 @@ test("live update delivery and focus history frames preserve contentAuthority an
   const frame = humanChannelDeliveryFrame(delivery, "user-1");
   assert.equal(frame.type, "channel_message_updated");
   assert.deepEqual(frame.contentAuthority, { protocolVersion: 1, contentRevision: 19 });
-  assert.equal("streamSegmentId" in frame, false);
-
-  const causalCreate = parseHumanChannelLiveDelivery(deliveryInput({
-    streamSegmentId: "  seg-create-42  ",
-  }));
-  assert.equal(causalCreate?.streamSegmentId, "seg-create-42");
-  const createFrame = humanChannelDeliveryFrame(causalCreate, "user-1");
-  assert.equal(createFrame?.type, "channel_message_received");
-  assert.equal(createFrame?.streamSegmentId, "seg-create-42");
-
-  const causalUpdate = parseHumanChannelLiveDelivery(deliveryInput({
-    deliveryKind: "update",
-    entityVersion: 5,
-    editedAt,
-    body: "streamed edit",
-    streamSegmentId: "seg-edit-99",
-  }));
-  assert.equal(causalUpdate?.streamSegmentId, "seg-edit-99");
-  const updateFrame = humanChannelDeliveryFrame(causalUpdate, "user-1");
-  assert.equal(updateFrame?.type, "channel_message_updated");
-  assert.equal(updateFrame?.streamSegmentId, "seg-edit-99");
 
   const invalidDelivery = parseHumanChannelLiveDelivery(deliveryInput({
     deliveryKind: "update",

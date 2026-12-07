@@ -296,28 +296,6 @@ pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
-pub fn live_stream_block_body_source(Bool, Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_commit_plan(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> LiveStreamCommitPlan
-
-pub fn live_stream_edit_close_handoff_source(Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_edit_visible_source(Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_fenced_frame_action(Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_frame_action(Bool, Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_has_seq_gap(Bool, Int64, Int64) -> Bool
-
-pub fn live_stream_is_clipped(Bool, Bool, Bool) -> Bool
-
-pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
-
-pub fn live_stream_should_settle_edit(Bool, Bool, Bool, Bool) -> Bool
-
-pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
-
 pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
 
 pub fn local_cursor_should_show(Bool, Bool) -> Bool
@@ -748,17 +726,6 @@ pub struct LiveInsertCommitPlan {
   dismiss_editor_now : Bool
   suppress_timeline_row : Bool
   silent_pending : Bool
-}
-
-pub struct LiveStreamCommitPlan {
-  clear_worker : Bool
-  remove_matching_settling_edit : Bool
-  pop_oldest_settling_edit : Bool
-  clear_active_edit : Bool
-  clear_settling_reply : Bool
-  clear_active_reply : Bool
-  fence_reply_id : Bool
-  fence_stream_segment : Bool
 }
 
 pub struct LocalCursorLayoutX2 {

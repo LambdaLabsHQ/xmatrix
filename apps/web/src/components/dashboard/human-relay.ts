@@ -824,12 +824,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               userId, token: tokenRef.current, channelId: entry.channelId, messages: [entry],
             });
           }
-          // A reply or finalized work span drawn live is this message from now on;
-          // an in-progress work checkpoint stays live until its finalized update arrives.
+          // Hand off committed block state to the monotonic lattice store, and clear
+          // transient live work steps once a work activity finishes.
           channelLive.blockStream.committed(entry);
           const entryActivity = channelActivityOf(entry.metadata);
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
-            channelLive.store.committed(entry.messageId, "create", message.streamSegmentId);
+            channelLive.store.committedWork(entry.messageId);
           }
           if (message.notification?.attention) {
             viewerReadsOf(userId).answered(entry.channelId);
@@ -943,7 +943,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           channelLive.blockStream.committed(message.message);
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
-            channelLive.store.committed(message.message.messageId, "update", message.streamSegmentId);
+            channelLive.store.committedWork(message.message.messageId);
           }
           break;
         }
