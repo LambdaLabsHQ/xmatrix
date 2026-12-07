@@ -783,10 +783,6 @@ export const liveStreamEditVisibleSource = (
   hasActiveEdit: boolean, hasSettlingEdit: boolean, committedUpdated: boolean,
 ): (typeof LIVE_STREAM_EDIT_SOURCES)[number] =>
   LIVE_STREAM_EDIT_SOURCES[mbt.live_stream_edit_visible_source(hasActiveEdit, hasSettlingEdit, committedUpdated)] ?? "stale_old_body";
-export const liveStreamEditCloseHandoffSource = (
-  wasStreamingEdit: boolean, closingWsBeforeCommit: boolean, settlingSupported: boolean,
-): (typeof LIVE_STREAM_EDIT_SOURCES)[number] =>
-  LIVE_STREAM_EDIT_SOURCES[mbt.live_stream_edit_close_handoff_source(wasStreamingEdit, closingWsBeforeCommit, settlingSupported)] ?? "stale_old_body";
 export const liveStreamFencedFrameAction = (
   segmentCommitted: boolean, replyCommitted: boolean, hasHeld: boolean,
 ): (typeof LIVE_STREAM_FENCED_ACTIONS)[number] =>

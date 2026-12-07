@@ -7,10 +7,7 @@ const {
   liveBlockEditForMessage, liveReplies, liveReplyText, nextLiveReplyExpiry, LIVE_REPLY_SETTLE_MS, LIVE_TEXT_MAX_CHARS,
   NO_INSTANCE_LIVE,
 } = require("./instance-live-state.ts");
-const {
-  liveStreamBlockBodySource,
-  liveStreamEditCloseHandoffSource,
-} = require("@xmatrix/core-mbt");
+const { liveStreamBlockBodySource } = require("@xmatrix/core-mbt");
 
 const { liveFrame: frame } = require("./instance-live-test-frame.cjs");
 
@@ -323,11 +320,6 @@ test("committing an interim reply while still active transitions back to thinkin
 });
 
 test("in-place streamed edit settles across thinking/tool/idle frames until channel_message_updated arrives (no text disappearance)", () => {
-  // Z3 formal contrast witness: legacy protocol without settling regresses to stale_old_body;
-  // consistent protocol holds settling_edit across the WS-vs-HTTP-PATCH gap.
-  assert.equal(liveStreamEditCloseHandoffSource(true, true, false), "stale_old_body");
-  assert.equal(liveStreamEditCloseHandoffSource(true, true, true), "settling_edit");
-
   // Case 1: non-final `edit:self` closes and immediately emits `thinking` + `tool` before PATCH lands.
   const expectedEdit = {
     blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
