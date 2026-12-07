@@ -272,6 +272,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     channelPinState,
     channelReadCountsBaselineReady,
     selectedChannelId,
+    selectedChannelCreating,
     setSelectedChannelId,
     forgetDeletedChannel,
     selectedPageId,
@@ -1874,13 +1875,30 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
   // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
-  // is open (never on the cold mobile channel list, so list-only loads stay free
-  // of editor code).
+  // is open, or during desktop idle after startup settles so clicking `+` /
+  // opening a brand-new or empty channel mounts the editor in 0ms.
   useEffect(() => {
-    if (!selectedChannelId && !composingConversation) return;
-    void preloadLiveBlockEditor();
-    void preloadComposerEditor();
-  }, [composingConversation, selectedChannelId]);
+    if (selectedChannelId || composingConversation) {
+      void preloadLiveBlockEditor();
+      void preloadComposerEditor();
+      return;
+    }
+    if (isMobileViewport || !startupBackgroundReady) return;
+    const warm = () => {
+      void preloadLiveBlockEditor();
+      void preloadComposerEditor();
+    };
+    const idleApi = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (idleApi.requestIdleCallback) {
+      const id = idleApi.requestIdleCallback(warm, { timeout: 1_500 });
+      return () => { idleApi.cancelIdleCallback?.(id); };
+    }
+    const timer = window.setTimeout(warm, 400);
+    return () => window.clearTimeout(timer);
+  }, [composingConversation, isMobileViewport, selectedChannelId, startupBackgroundReady]);
   useEffect(() => {
     if (!token || !listReached) return;
     const timer = window.setTimeout(
@@ -2358,7 +2376,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager). */}
     <section
       className={cn("app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden",
-        isDraftSurface && "bg-card",
         mobileChannelDetailsOpen && "max-md:invisible max-md:[content-visibility:hidden]")}
       data-testid={isDraftSurface ? "new-conversation" : undefined}
       inert={mobileChannelDetailsOpen}
@@ -2590,6 +2607,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       canEditCollaborators={canUseSelectedChannel}
       collaboratorMachines={machines}
       webPages={ownWebPages}
+      channelCreating={selectedChannelCreating}
+      hasOlderMessages={!isDraftSurface && historyRenderAuthorized && hasOlderMessages}
     />}
   </div>
     );

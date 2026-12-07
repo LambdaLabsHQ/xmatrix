@@ -40,6 +40,10 @@ import {
 } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import { patchChannelsRegistrationQuota } from "./registration-quota-patch";
+import {
+  applyChannelOpenBundleToCaches,
+  invalidateChannelOpenBundleSidecars,
+} from "./channel-open-bundle-cache";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
 import { maybePushRecipientScopedNativeMessageNotification } from "./recipient-scoped-native-message-notification";
@@ -730,27 +734,17 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             };
           };
           const activeToken = tokenRef.current;
+          commitChannelHistory();
           if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
               timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
-            }).then(() => {
-              if (socketHistoryGeneration.get(message.channelId) !== generation) return;
-              const currentFocus = lastHumanFocusRequestRef.current;
-              const stillRequested = Boolean(
-                currentFocus &&
-                currentFocus.channelId === message.channelId &&
-                currentFocus.socket.readyState === WebSocket.OPEN,
-              );
-              if (selectedChannelIdRef.current !== message.channelId && !stillRequested) return;
-              if (historyChannelIdRef.current !== message.channelId) {
-                historyChannelIdRef.current = message.channelId;
-              }
-              commitChannelHistory();
             });
-            break;
           }
-          commitChannelHistory();
+          break;
+        }
+        case "channel_open_bundle": {
+          applyChannelOpenBundleToCaches(queryClient, userId, message);
           break;
         }
         case "channel_message_received": {
@@ -761,6 +755,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (!isValidChannelMessage(entry)) {
             break;
           }
+          invalidateChannelOpenBundleSidecars(queryClient, userId, entry.channelId);
           // An Agent's answer to a program's request is posted as `norn-answer:<ref>:…` once the request has ended,
           // so the request it answers is read again now instead of on its next poll.
           const answeredRequest = /^norn-answer:([^:]+):/u.exec(entry.messageId)?.[1];
@@ -885,6 +880,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (!isValidChannelMessage(message.message)) {
             break;
           }
+          invalidateChannelOpenBundleSidecars(queryClient, userId, message.channelId);
           const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
           const advanceContentRevisionIfContiguous = (): boolean => {
             if (nextContentRevision === undefined) return false;

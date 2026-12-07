@@ -219,7 +219,7 @@ export function NewConversation({
   const headingLabel = draftBody.trim() ? automaticConversationName(draftBody) : "New conversation";
 
   return (
-    <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card" data-testid="new-conversation">
+    <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="new-conversation">
       {!companion && (
         <DraftChannelHeaderBar
           mode={mode}
@@ -233,9 +233,9 @@ export function NewConversation({
           onOpenSearch={onOpenSearch}
         />
       )}
-      <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card">
+      <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col">
         <div
-          className="app-message-timeline min-h-0 flex-1 cursor-text overflow-y-auto bg-card"
+          className="app-message-timeline min-h-0 flex-1 cursor-text overflow-y-auto"
           onClick={handlePaperCanvasClick}
         >
           <div className={cn(!companion && TIMELINE_TOP_PADDING_CLASS_NAME, !companion && DOCUMENT_COLUMN_CLASS_NAME, companion && "pt-2")}>

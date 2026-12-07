@@ -215,7 +215,7 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
     assert.equal(compactById.get(added.sleeping.instanceId).models, undefined);
     assert.equal(compactById.get(added.sleeping.instanceId).commands, undefined);
     assert.equal(compactById.get(added.launching.instanceId).parameters, undefined);
-    const restingBatch = compactShipped.find((batch) => batch.name === "channel_agent_resting_presence_compact_v1");
+    const restingBatch = compactShipped.find((batch) => batch.name === "channel_agent_resting_presence_compact_v2");
     assert.ok(restingBatch && restingBatch.rows.every((row) =>
       !Object.hasOwn(row, "catalog_models") && !Object.hasOwn(row, "catalog_digest_models")));
 

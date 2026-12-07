@@ -508,7 +508,41 @@ export type ChannelHistoryPage = {
   messages: ChannelMessage[];
   hasMore: boolean;
   contentRevision?: number;
+  openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
 };
+
+type RawChannelHistoryResponse = {
+  messages?: ChannelMessage[];
+  hasMore?: unknown;
+  contentAuthority?: unknown;
+  historyHeadSequence?: unknown;
+};
+
+function parseChannelHistoryPayload(
+  channelId: string,
+  data: RawChannelHistoryResponse,
+  openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null,
+): ChannelHistoryPage {
+  if (typeof data.hasMore !== "boolean") {
+    throw new Error("Channel history response is missing pagination coverage");
+  }
+  const contentRevision = parseChannelContentRevision(data.contentAuthority);
+  noteChannelContentRevision(channelId, contentRevision);
+  return {
+    messages: filterHistoryForChannel(
+      channelId,
+      (data.messages || [])
+        .filter(isValidChannelMessage)
+        .map(normalizeChannelMessageAttachments),
+    ),
+    hasMore: data.hasMore,
+    contentRevision,
+    ...(typeof data.historyHeadSequence === "number" &&
+      Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
+      ? { historyHeadSequence: data.historyHeadSequence } : {}),
+    ...(openBundle ? { openBundle } : {}),
+  };
+}
 
 /** A read on a connection the OS dropped (iOS resume) must fail and retry, not hang. */
 const CHANNEL_HISTORY_FETCH_TIMEOUT_MS = 20_000;
@@ -525,9 +559,56 @@ export async function fetchChannelHistory(
     beforeMessageId?: string;
     /** Only what this kind of sender wrote. */
     senderKind?: "user" | "agent" | "app";
+    /** When true, request sidecar data alongside the initial history page on the static `/api/channels/open` URL. */
+    includeOpenBundle?: boolean;
     signal?: AbortSignal;
   }
 ): Promise<ChannelHistoryPage> {
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS)])
+    : AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS);
+  const canUseStaticOpen =
+    !options.senderKind &&
+    options.before === undefined &&
+    options.beforeSequence === undefined &&
+    options.limit >= 1 &&
+    options.limit <= 50;
+
+  if (canUseStaticOpen) {
+    const order = options.beforePosition !== undefined
+      ? "position" as const
+      : options.afterSequence === undefined
+        ? "position" as const
+        : "sequence" as const;
+    const openRes = await hubReadResponse({
+      hubPath: HUB_ROUTES.channel_open,
+      webUrl: WEB_PROXY_ROUTES.channel_open,
+      method: "POST",
+      body: {
+        channelId,
+        historyLimit: options.limit,
+        order,
+        ...(options.afterSequence !== undefined ? { afterSequence: options.afterSequence } : {}),
+        ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
+        ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
+        includeOpenBundle: options.includeOpenBundle === true,
+      },
+      token,
+      signal,
+    });
+    if (openRes.ok) {
+      const payload = (await openRes.json()) as {
+        history?: RawChannelHistoryResponse;
+        openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
+      };
+      if (payload.history && typeof payload.history.hasMore === "boolean") {
+        return parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
+      }
+    } else if (openRes.status !== 404 && openRes.status !== 405) {
+      throw await errorFromResponse(openRes);
+    }
+  }
+
   const params = new URLSearchParams({ limit: String(options.limit) });
   if (options.senderKind) params.set("senderKind", options.senderKind);
   if (options.beforePosition !== undefined) {
@@ -555,35 +636,11 @@ export async function fetchChannelHistory(
     hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,
     webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${params.toString()}`,
     token,
-    signal: options.signal
-      ? AbortSignal.any([options.signal, AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS)])
-      : AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS),
+    signal,
   });
   if (!res.ok) throw await errorFromResponse(res);
-  const data = (await res.json()) as {
-    messages?: ChannelMessage[];
-    hasMore?: unknown;
-    contentAuthority?: unknown;
-    historyHeadSequence?: unknown;
-  };
-  if (typeof data.hasMore !== "boolean") {
-    throw new Error("Channel history response is missing pagination coverage");
-  }
-  const contentRevision = parseChannelContentRevision(data.contentAuthority);
-  noteChannelContentRevision(channelId, contentRevision);
-  return {
-    messages: filterHistoryForChannel(
-      channelId,
-      (data.messages || [])
-        .filter(isValidChannelMessage)
-        .map(normalizeChannelMessageAttachments),
-    ),
-    hasMore: data.hasMore,
-    contentRevision,
-    ...(typeof data.historyHeadSequence === "number" &&
-      Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
-      ? { historyHeadSequence: data.historyHeadSequence } : {}),
-  };
+  const data = (await res.json()) as RawChannelHistoryResponse;
+  return parseChannelHistoryPayload(channelId, data);
 }
 
 /**
@@ -620,14 +677,12 @@ export async function syncChannelReadCursor(
   /** The reader has dealt with the mentions waiting on them here without replying. */
   responded = false,
 ): Promise<ChannelReadStateUpdate | undefined> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_read(channelId), {
+  const res = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_read(channelId),
+    webUrl: WEB_PROXY_ROUTES.channel_read(channelId),
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(responded ? { sequence, responded } : { sequence }),
-    cache: "no-store",
+    body: responded ? { sequence, responded } : { sequence },
+    token,
   });
 
   if (!res.ok) return undefined;

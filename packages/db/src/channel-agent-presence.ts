@@ -272,19 +272,27 @@ export async function loadChannelInstanceRecords(
   // wakes it (docs/instance-sleep.md §5). Newest first, a bounded few per
   // Channel; unlike live Instances, a Channel with more simply shows fewer.
   const restingColumnsSql = includeRestingCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false);
-  const restingSql = `SELECT * FROM (SELECT ${restingColumnsSql},${REST_COLUMNS_SQL},
-        row_number() OVER (PARTITION BY i.channel_id ORDER BY i.updated_at DESC,i.instance_id) AS rest_rank
-      ${recordFromSql("$1")}
-      WHERE i.channel_id=ANY($2::text[]) AND i.status='offline'
-        AND (i.rest_state IN ('sleeping','interrupted','wake_failed')
-          OR (i.rest_state IS NULL AND r.status IN ('starting','running') AND EXISTS (
+  const restingSql = `SELECT * FROM (SELECT *,
+        row_number() OVER (PARTITION BY channel_id ORDER BY updated_at DESC,instance_id) AS rest_rank
+      FROM (
+        SELECT ${restingColumnsSql},${REST_COLUMNS_SQL}
+        ${recordFromSql("$1")}
+        WHERE i.channel_id=ANY($2::text[]) AND i.status='offline'
+          AND i.rest_state IN ('sleeping','interrupted','wake_failed')
+        UNION ALL
+        SELECT ${restingColumnsSql},${REST_COLUMNS_SQL}
+        ${recordFromSql("$1")}
+        WHERE i.channel_id=ANY($2::text[]) AND i.status='offline'
+          AND i.rest_state IS NULL AND r.status IN ('starting','running')
+          AND EXISTS (
             SELECT 1 FROM data.agent_launches launch WHERE launch.instance_id=i.instance_id
-              AND launch.state IN ('prepared','queued','admitted','spawned'))))) resting
+              AND launch.state IN ('prepared','queued','admitted','spawned'))
+      ) resting_candidates) resting
       WHERE resting.rest_rank<=$3
       ORDER BY resting.channel_id,resting.channel_instance_id,resting.instance_id
       LIMIT 2048`;
   const restingRows = await transaction.query<InstanceRecordRow>({
-    name: includeRestingCatalogs ? "channel_agent_resting_presence_v9" : "channel_agent_resting_presence_compact_v1",
+    name: includeRestingCatalogs ? "channel_agent_resting_presence_v10" : "channel_agent_resting_presence_compact_v2",
     text: includeRestingCatalogs ? sharingCatalogs(restingSql) : restingSql,
     values: [spaceId, selected, MAX_RESTING_INSTANCES_PER_CHANNEL],
     maxRows: MAX_RESTING_AGENT_INSTANCES,
@@ -423,7 +431,17 @@ export async function readChannelInstances(
     const channelId = instanceChannelId(id);
     return channelId !== undefined && window.has(channelId);
   });
-  const exact = await loadAgentInstanceRecordsById(transaction, spaceId, [...window.keys()], known);
+  const includeAllCatalogs = options?.includeCatalogs === undefined || options?.includeCatalogs === true;
+  const loadedIds = new Set<string>();
+  if (includeAllCatalogs) {
+    for (const windowRecords of window.values()) {
+      for (const record of windowRecords) loadedIds.add(record.id);
+    }
+  }
+  const unresolvedKnown = includeAllCatalogs ? known.filter((id) => !loadedIds.has(id)) : known;
+  const exact = unresolvedKnown.length > 0
+    ? await loadAgentInstanceRecordsById(transaction, spaceId, [...window.keys()], unresolvedKnown)
+    : { records: [], missingInstanceIds: [] };
   const records = new Map<string, AgentInstanceRecord[]>();
   for (const [channelId, windowRecords] of window) {
     const byId = new Map(windowRecords.map((record) => [record.id, record]));

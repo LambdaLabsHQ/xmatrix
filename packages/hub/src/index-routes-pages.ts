@@ -23,6 +23,7 @@ import * as Y from "yjs";
 import { pageConversation, pageTreeDiscussions, workingBySection } from "./page-conversations";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
+import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
 import { requireMachineDaemonAuth } from "./index-shared";
 import { nornBlocks, nornFactBlocks } from "./norn-host";
 import { syncPageFacts } from "./norn-facts";
@@ -1076,8 +1077,30 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!Array.isArray(body.messageIds) || body.messageIds.some((id) => typeof id !== "string")) {
       throw new PageControlError("invalid_request", 400, "messageIds must list message ids");
     }
-    return repository(c.env).conversationPageEdits({ requestId: crypto.randomUUID(),
-      conversationId: c.req.param("channelId"), messageIds: body.messageIds as string[], principal: await principal(c) });
+    const channelId = c.req.param("channelId");
+    const actor = await principal(c);
+    const requestId = crypto.randomUUID();
+    const { placement, fromCache } = await postgresCachedMessageRoute(c.env, channelId, `page-edits-route:${requestId}`);
+    try {
+      return await repository(c.env).conversationPageEdits({
+        requestId,
+        conversationId: channelId,
+        spaceId: placement.spaceId,
+        messageIds: body.messageIds as string[],
+        principal: actor,
+      });
+    } catch (error) {
+      if (fromCache && error instanceof PageControlError && error.status === 404) {
+        evictCachedMessageRoute(c.env, channelId);
+        return repository(c.env).conversationPageEdits({
+          requestId: crypto.randomUUID(),
+          conversationId: channelId,
+          messageIds: body.messageIds as string[],
+          principal: actor,
+        });
+      }
+      throw error;
+    }
   }));
 
   const daemonRead = <T>(c: Context<{ Bindings: Env }>, read: (caller: PagePrincipal) => Promise<T>) =>

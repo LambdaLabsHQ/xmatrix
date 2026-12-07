@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { continuationInvocationsSelectSql } from "../dist/runtime-control.js";
 
 const url = process.env.XMATRIX_TEST_POSTGRES_URL;
 const integration = url || process.env.XMATRIX_REQUIRE_POSTGRES_TEST === "true" ? test : test.skip;
 
-const sourceUrl = new URL("../src/runtime-control.ts", import.meta.url);
-
-async function continuationQuery() {
-  const source = await readFile(sourceUrl, "utf8");
-  const marker = 'name: "runtime_continuation_invocations_v4", text: `';
-  const start = source.indexOf(marker);
-  assert.notEqual(start, -1, "continuation query v4");
-  const sqlStart = start + marker.length;
-  return { sql: source.slice(sqlStart, source.indexOf("`", sqlStart)) };
+function continuationQuery() {
+  return {
+    sql: continuationInvocationsSelectSql({
+      channelId: "$1",
+      messageIds: "$2",
+      cursorAt: "$3",
+      cursorId: "$4",
+      runId: "$5",
+      limit: "$6",
+      spaceId: "$7",
+    }),
+  };
 }
 
 integration("handoff from cursor to grok shows grok, and a reborn stays on its own registration", async () => {

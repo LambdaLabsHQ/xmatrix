@@ -170,6 +170,7 @@ interface CatalogAttentionEnvelope extends QueryResultRow {
 interface CatalogResolveEnvelope extends QueryResultRow {
   principal_authorized: boolean;
   resolved_rows: CatalogResolveRow[];
+  open_space_member_ids: string[] | null;
 }
 
 const { text: bounded } = commandFields((field) => new DatabaseContractError(`${field} is invalid`));
@@ -670,7 +671,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v20`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v21`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -732,10 +733,19 @@ export class PostgresChannelCatalogRepository {
               MAX(item.timeline_sequence) AS last_attention_sequence,
               (ARRAY_AGG(item.kind ORDER BY item.timeline_sequence DESC))[1]
                 AS last_attention_kind
-            FROM data.message_attention item
-            WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
-              AND item.subject_id=input.principal_kind||':'||input.principal_id
-              AND (${declaredWaitStandsSql("item")} OR item.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0))
+            FROM (
+              SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
+              FROM data.message_attention item
+              WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
+                AND item.subject_id=input.principal_kind||':'||input.principal_id
+                AND ${declaredWaitStandsSql("item")}
+              UNION
+              SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
+              FROM data.message_attention item
+              WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
+                AND item.subject_id=input.principal_kind||':'||input.principal_id
+                AND item.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
+            ) item
           ) attention ON TRUE
           ${WAITING_MESSAGE_JOIN}
         )
@@ -800,6 +810,7 @@ export class PostgresChannelCatalogRepository {
       const page = rows.slice(0, limit);
       const instances = await readChannelInstances(
         transaction, spaceId, page.map((row) => row.channel_id),
+        undefined, { includeCatalogs: "live-only" },
       );
       const last = page.at(-1);
       const openMemberIds = page.some((row) => row.mode === "open") && Array.isArray(envelope?.open_space_member_ids) &&
@@ -909,7 +920,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v19",
+        name: "channel_catalog_resolve_v20",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
@@ -982,17 +993,31 @@ export class PostgresChannelCatalogRepository {
                 MAX(item.timeline_sequence) AS last_attention_sequence,
                 (ARRAY_AGG(item.kind ORDER BY item.timeline_sequence DESC))[1]
                   AS last_attention_kind
-              FROM data.message_attention item
-              WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
-                AND item.subject_id=input.principal_kind||':'||input.principal_id
-                AND (${declaredWaitStandsSql("item")} OR item.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0))
+              FROM (
+                SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
+                FROM data.message_attention item
+                WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
+                  AND item.subject_id=input.principal_kind||':'||input.principal_id
+                  AND ${declaredWaitStandsSql("item")}
+                UNION
+                SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
+                FROM data.message_attention item
+                WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
+                  AND item.subject_id=input.principal_kind||':'||input.principal_id
+                  AND item.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
+              ) item
             ) attention ON TRUE
             ${WAITING_MESSAGE_JOIN}
           )
           SELECT context.authorized AS principal_authorized,
             COALESCE((SELECT jsonb_agg(to_jsonb(resolved)
               ORDER BY requested_channel_id,requested_route_token NULLS FIRST)
-              FROM resolved),'[]') AS resolved_rows
+              FROM resolved),'[]') AS resolved_rows,
+            CASE WHEN $8::boolean AND EXISTS (SELECT 1 FROM resolved WHERE mode='open') THEN ARRAY(
+              SELECT user_id FROM data.space_members
+              WHERE space_id=(SELECT space_id FROM catalog_input)
+              ORDER BY user_id LIMIT 10000
+            ) ELSE NULL END AS open_space_member_ids
           FROM principal_context context`,
         values: [spaceId, principalId, input.principal.kind,
           channelIds, routeRanges.map((range) => range.lowerChannelId),
@@ -1029,10 +1054,13 @@ export class PostgresChannelCatalogRepository {
           }
           return channel;
         }),
-        openChannelHumanMemberIdsBySpace: input.includeParticipants === false ? {}
-          : await openChannelHumanMemberIdsBySpace(
-          transaction, spaceId, [...byId.values()],
-        ),
+        openChannelHumanMemberIdsBySpace: input.includeParticipants === false
+          ? {}
+          : [...byId.values()].some((row) => row.mode === "open") &&
+            Array.isArray(envelope.open_space_member_ids) &&
+            envelope.open_space_member_ids.length > 0
+            ? { [spaceId]: envelope.open_space_member_ids.map((id) => `user:${id}`) }
+            : {},
         pathsByChannelId,
         pathsByRouteToken,
       };

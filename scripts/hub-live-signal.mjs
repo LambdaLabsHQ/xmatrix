@@ -61,6 +61,16 @@ export async function writeHubLiveSignal({ client, bucket, runId, attempt, sha, 
   return key;
 }
 
+async function readBodyText(body) {
+  if (!body) return "";
+  if (typeof body.transformToString === "function") return body.transformToString();
+  const chunks = [];
+  for await (const chunk of body) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export async function waitForHubLiveSignal({
   client,
   bucket,
@@ -77,7 +87,7 @@ export async function waitForHubLiveSignal({
   for (;;) {
     try {
       const response = await client.send(new NativeGetObjectCommand({ Bucket: bucket, Key: key }));
-      const payload = JSON.parse(await response.Body.transformToString());
+      const payload = JSON.parse(await readBodyText(response.Body));
       if (payload.runId !== String(runId) || payload.attempt !== String(attempt) || payload.deploySha !== sha) {
         throw new Error(`Hub readiness signal at ${key} does not match expected run/SHA`);
       }

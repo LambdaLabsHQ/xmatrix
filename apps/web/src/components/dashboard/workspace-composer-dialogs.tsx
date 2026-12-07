@@ -1752,7 +1752,7 @@ const ComposerVisit = memo(function ComposerVisit({
           ? "app-thread-composer w-full shrink-0 bg-transparent px-0 pb-0 pt-0"
           : documentBlockMode
             ? "app-composer app-composer-document-tail shrink-0 bg-transparent px-0 pb-2 pt-1"
-            : "app-composer shrink-0 bg-card px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            : "app-composer shrink-0 px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
       )}
     >
       {error && <p className="mb-2 text-sm font-medium text-destructive">{error}</p>}
@@ -2087,6 +2087,8 @@ export const ChannelDetails = memo(function ChannelDetails({
   canEditCollaborators = false,
   collaboratorMachines,
   webPages = [],
+  channelCreating = false,
+  hasOlderMessages = true,
 }: ChannelDetailsAgentControlsProps & {
   /**
    * The web pages this reader was on when they wrote here (the Chrome side panel's browserPage), latest first:
@@ -2122,6 +2124,8 @@ export const ChannelDetails = memo(function ChannelDetails({
   onCloseMobileOverlay?: () => void;
   canEditCollaborators?: boolean;
   collaboratorMachines?: readonly { readonly id?: string; readonly machineId?: string; readonly name?: string; readonly displayName?: string }[];
+  channelCreating?: boolean;
+  hasOlderMessages?: boolean;
 }) {
   // The catalog's copy carries no Instances; the Agents list reads the live store.
   const channel = useRealtimeChannel(catalogChannel);
@@ -2216,14 +2220,16 @@ export const ChannelDetails = memo(function ChannelDetails({
       "channel-app-connections",
       [channelSpaceId ?? null, channelId ?? null, connectorRevision ?? null],
     ),
-    queryFn: ({ signal }) => xmatrixApiRequest<{
+    staleTime: 60_000,
+    queryFn: ({ signal }) => xmatrixHubRead<{
       connections?: SerializedAppConnectorConnection[];
     }>({
-      url: WEB_PROXY_ROUTES.space_app_connections(channelSpaceId!, channelId!),
-      token,
+      hubPath: HUB_ROUTES.space_app_connections(channelSpaceId!, channelId!),
+      webUrl: WEB_PROXY_ROUTES.space_app_connections(channelSpaceId!, channelId!),
+      token: token ?? "",
       signal,
     }).then((payload) => payload.connections ?? []),
-    enabled: Boolean(token && channelId && channelSpaceId),
+    enabled: Boolean(token && channelId && channelSpaceId && !channelCreating),
   });
   const connectorConnections = connectorsQuery.data ?? [];
   const runsOnlyOverlay = Boolean(
@@ -2231,7 +2237,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   );
   const channelOutlineQuery = useQuery({
     queryKey: ["channel-outline", channelId],
-    enabled: Boolean(channelId && !runsOnlyOverlay),
+    enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && hasOlderMessages),
     staleTime: 60_000,
     retry: false,
     queryFn: ({ signal }) =>

@@ -24,7 +24,7 @@ export const ChannelTransferQueue = memo(function ChannelTransferQueue({ token, 
   const client = useQueryClient();
   const fetch = useXMatrixQueryFetch(userId);
   const query = useQuery({ queryKey: ["channel-transfers", userId, spaceId, channelId ?? ""],
-    enabled: Boolean(enabled && token && spaceId), refetchInterval: () => refetchUnlessHumanPush(15_000),
+    enabled: Boolean(enabled && token && spaceId), staleTime: 60_000, refetchInterval: () => refetchUnlessHumanPush(15_000),
     queryFn: async ({ signal }) => {
       const querySuffix = channelId ? `?channelId=${encodeURIComponent(channelId)}` : "";
       const response = await xmatrixHubRead<{ proposals: Proposal[] }>({

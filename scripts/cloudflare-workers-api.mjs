@@ -106,16 +106,40 @@ export function createCloudflareWorkersApi({
   };
 }
 
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function main(argv = process.argv.slice(2)) {
   const [command, ...rest] = argv;
-  if (command !== "list-secrets") {
-    throw new Error("Usage: cloudflare-workers-api.mjs list-secrets --worker <name>");
+  if (command === "extract-version-id") {
+    const id = extractUploadedVersionId(await readStdin());
+    if (!id) throw new Error("No Worker Version ID found in wrangler versions upload output");
+    process.stdout.write(`${id}\n`);
+    return;
   }
-  const workerName = argumentValue(rest, "--worker");
-  const api = createCloudflareWorkersApi({ workerName });
-  if (!api) throw new Error("CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and --worker are required");
-  const secrets = await api.listSecrets();
-  process.stdout.write(`${JSON.stringify(secrets)}\n`);
+  if (command === "list-secrets" || command === "deploy-version") {
+    const workerName = argumentValue(rest, "--worker");
+    const api = createCloudflareWorkersApi({ workerName });
+    if (!api) throw new Error("CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and --worker are required");
+    if (command === "list-secrets") {
+      const secrets = await api.listSecrets();
+      process.stdout.write(`${JSON.stringify(secrets)}\n`);
+      return;
+    }
+    const versionId = argumentValue(rest, "--version-id");
+    const message = argumentValue(rest, "--message") || undefined;
+    if (!versionId) throw new Error("--version-id is required for deploy-version");
+    const result = await api.createDeployment({
+      versions: [{ versionId, percentage: 100 }],
+      message,
+    });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
+  }
+  throw new Error("Usage: cloudflare-workers-api.mjs <list-secrets|deploy-version|extract-version-id> ...");
 }
 
 runCliMain(import.meta.url, main);

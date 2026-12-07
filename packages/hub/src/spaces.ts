@@ -43,6 +43,8 @@ export interface SpacesDependencies {
   wakeAffectedChannels?: (database: AuthorityDatabase, spaceId: string) => Promise<unknown>;
   /** Tells these Channels to recheck their running executions. */
   recheckChannels?: (channelIds: readonly string[]) => Promise<unknown>;
+  /** Schedules post-commit realtime invalidations off the HTTP critical path when available. */
+  scheduleBackground?: (task: Promise<unknown>) => void;
 }
 
 type Principal = SpaceControlPrincipal;
@@ -205,7 +207,9 @@ export async function createChannel(env: SpacesEnv, input: {
 }, dependencies: SpacesDependencies = {}) {
   const { repository, requestId } = spaces(env, dependencies, input.commandId);
   const created = await repository.createChannel({ requestId, ...input });
-  await publishCatalogChanges(env, dependencies, repository, requestId, [input.spaceId]);
+  const publish = publishCatalogChanges(env, dependencies, repository, requestId, [input.spaceId]);
+  if (dependencies.scheduleBackground) dependencies.scheduleBackground(publish);
+  else await publish;
   return created;
 }
 

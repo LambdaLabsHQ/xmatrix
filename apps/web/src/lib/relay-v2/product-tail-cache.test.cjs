@@ -209,3 +209,19 @@ test("contiguous live revision advancement keeps edited tails admissible on relo
   );
   clearChannelContentRevision();
 });
+
+test("build preserves olderPositionCursor when untrimmed and drops it when trimmed for budget", () => {
+  const cursor = { beforePosition: "0000000000000000003", beforeMessageId: "m3" };
+  const kept = build({
+    hasOlderMessages: true,
+    olderPositionCursor: cursor,
+  });
+  assert.deepEqual(kept.olderPositionCursor, cursor);
+
+  const trimmed = build({
+    hasOlderMessages: true,
+    olderPositionCursor: cursor,
+    messages: Array.from({ length: PRODUCT_TAIL_CACHE_CHANNEL_MESSAGE_LIMIT + 20 }, (_, i) => message(i + 1)),
+  });
+  assert.equal(trimmed.olderPositionCursor, undefined, "budget-trimmed tail must not retain pre-trim position cursor");
+});

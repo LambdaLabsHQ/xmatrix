@@ -306,12 +306,15 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   omitBindings(config, resolved.web.omitBindings, "web");
   const buildId = typeof options.buildId === "string" ? options.buildId.trim() : "";
   const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
+  const releaseVersion = typeof options.releaseVersion === "string" ? options.releaseVersion.trim() : "";
   if (buildId && !/^[0-9a-f]{40}$/u.test(buildId)) fail("web buildId must be a 40-character lowercase git SHA");
   if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
+  if (releaseVersion && !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/u.test(releaseVersion)) fail("web releaseVersion must be a valid xMatrix semver");
   const runtimeVars = {
     ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
+    ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
   };
   const vars = Object.keys(runtimeVars).length > 0 ? { ...config.vars, ...runtimeVars } : undefined;
   return {
@@ -350,9 +353,15 @@ export async function renderComponent(component, resolved, env = process.env) {
     const releaseChannel = releaseChannelForVersion(versionJson?.version);
     return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel }))}\n`;
   }
+  let releaseVersion = env.XMATRIX_RELEASE_VERSION?.trim() || "";
+  if (!releaseVersion && env.XMATRIX_DEPLOY_SHA) {
+    const versionJson = JSON.parse(await readFile(resolve(REPO_ROOT, "version.json"), "utf8"));
+    releaseVersion = typeof versionJson?.version === "string" ? versionJson.version.trim() : "";
+  }
   const webOptions = {
     buildId: env.XMATRIX_DEPLOY_SHA,
     sentryRelease: env.XMATRIX_SENTRY_RELEASE,
+    releaseVersion,
   };
   return `${JSON.stringify(renderWebConfig(parseJsonc(source), resolved, component, webOptions), null, 2)}\n`;
 }
