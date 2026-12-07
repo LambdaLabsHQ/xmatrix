@@ -2890,12 +2890,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                   openTailMediaPicker();
                 }}
                 className={cn(
-                  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground",
+                  "-mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-muted/60 hover:text-foreground",
                   !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:inline-flex",
                 )}
               >
                 <ImagePlus className="size-4" aria-hidden="true" />
-                <span>Photo / Video</span>
               </button>
             </>
           )}

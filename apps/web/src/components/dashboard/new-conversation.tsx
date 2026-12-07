@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Hash, Lock, LockOpen } from "lucide-react";
+import { Lock, LockOpen } from "lucide-react";
 import { liveInsertCommitStart, liveInsertNewConversationCancelAction } from "@xmatrix/core-mbt";
 import {
   automaticConversationName,
@@ -264,28 +264,13 @@ export function NewConversation({
             )}
             <div className={cn(companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME))}>
               <div ref={editorWrapRef} className={MESSAGE_COLUMN_CLASS_NAME}>
-                {!companion && (
-                  <div className="mb-2 flex items-center md:hidden">
-                    <button
-                      type="button"
-                      aria-label={modeLabel}
-                      disabled={locked || sending}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-                      data-testid="mobile-new-conversation-visibility"
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-muted/60 px-3 py-1 text-xs font-medium text-foreground/85 transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-                    >
-                      {mode === "closed" ? <Lock className="size-3.5" aria-hidden="true" /> : <Hash className="size-3.5" aria-hidden="true" />}
-                      <span>{mode === "closed" ? "Private" : "Open"}</span>
-                    </button>
-                  </div>
-                )}
                 {error && <p className="mb-3 text-sm font-medium text-destructive">{error}</p>}
                 <LiveBlockEditor
                   key="new-conversation"
                   draftId="new-conversation"
                   mode="insert"
                   startsConversation
+                  showAttachButton={!companion ? false : undefined}
                   ariaLabel="What should happen"
                   placeholder="Write, or @agent…"
                   autoFocus={autoFocus}

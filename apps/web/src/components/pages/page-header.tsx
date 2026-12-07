@@ -169,7 +169,7 @@ export function PageHeader(props: PageHeaderProps) {
   };
 
   const headerClassName = phone
-    ? "flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/50 px-4 py-1.5"
+    ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1"
     : cn(CHANNEL_HEADER_BAR_CLASS_NAME, "items-center");
 
   if (mode === "history") {
@@ -262,7 +262,7 @@ export function PageHeader(props: PageHeaderProps) {
               <Check className="size-4" />
             </button>
           </form>
-        ) : (
+        ) : !phone ? (
           <div className="group flex min-w-0 items-center gap-1">
             {breadcrumbs.length === 0 && (
               <FileText className="size-4 shrink-0 text-muted-foreground/75" aria-hidden="true" />
@@ -290,7 +290,7 @@ export function PageHeader(props: PageHeaderProps) {
               </button>
             )}
           </div>
-        )}
+        ) : null}
 
         <span
           className="ml-1 inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
@@ -341,11 +341,11 @@ export function PageHeader(props: PageHeaderProps) {
               variant="ghost"
               size="sm"
               title={lastEdit ?? "Version history"}
-              aria-label={`Version history${visitFresh ? ", changed since your last visit" : ""}`}
+              aria-label={`History${visitFresh ? ", changed since your last visit" : ""}`}
               onClick={onOpenHistory}
             >
               <History />
-              {" History"}
+              {!phone && " History"}
               {visitFresh && (
                 <span
                   className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
@@ -362,7 +362,7 @@ export function PageHeader(props: PageHeaderProps) {
               onClick={(event) => onToggleShare(event.currentTarget)}
             >
               <Share />
-              {" Share"}
+              {!phone && " Share"}
             </Button>
 
             <div ref={moreAnchorRef} className="relative">
