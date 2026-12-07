@@ -393,8 +393,6 @@ export type HumanServerMessage =
       message: ChannelMessage;
       /** Correlates the live frame with the sender's optimistic row. */
       clientMessageId?: string;
-      /** Causal live-output stream segment id retired by this commit, when streamed. */
-      streamSegmentId?: string;
       /** Present only when this exact Human recipient should raise a native notification. */
       notification?: import("../authority-runtime.js").ChannelMessageNotification;
     }
@@ -404,8 +402,6 @@ export type HumanServerMessage =
       message: ChannelMessage;
       /** Authoritative channel content revision after this mutation, when known. */
       contentAuthority?: { protocolVersion: number; contentRevision: number };
-      /** Causal live-output stream segment id retired by this update, when streamed. */
-      streamSegmentId?: string;
     }
   | import("../blocks.js").UnifiedBlockDiffFrame
   | {

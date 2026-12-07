@@ -285,14 +285,7 @@ test "wave4: image viewer, cache admission, activity presence, page diff algebra
 }
 
 ///|
-test "wave5: live stream state, selection range, launch intent" {
-  assert_eq(@core.live_stream_frame_action(true, true, true, false), 2)
-  assert_eq(@core.live_stream_frame_action(false, true, false, true), 3)
-  assert_eq(@core.live_stream_has_seq_gap(true, 5L, 7L), true)
-  assert_eq(@core.live_stream_is_clipped(false, true, true), true)
-  assert_eq(@core.live_stream_is_new_stretch(true, false, true), false)
-  assert_eq(@core.live_stream_step_slice_start(60, 50), 10)
-
+test "wave5: selection range, launch intent" {
   let sp = @core.selection_normalize_span(3, 12, true, 10)
   assert_eq(sp.valid, true)
   assert_eq(sp.span_start, 3)
@@ -306,96 +299,6 @@ test "wave5: live stream state, selection range, launch intent" {
   assert_eq(@core.launch_preview_intent_mode(false, 0, false, false, 0, true, 5, false, false), 2)
   assert_eq(@core.launch_preview_intent_mode(true, 1, false, false, 0, true, 5, false, false), 0)
   assert_eq(@core.launch_workspace_override_mode(true, true), 2)
-}
-
-///|
-test "live_stream_state: Z3-proved streaming-to-committed handoff consistency" {
-  // Forward race: closing WS frame (`thinking`/`tool`/`idle`) before HTTP PATCH commits
-  // settles a non-empty active edit instead of regressing to stale old body.
-  assert_eq(@core.live_stream_should_settle_edit(false, true, true, false), true)
-  assert_eq(@core.live_stream_should_settle_edit(false, true, true, true), false)
-  assert_eq(@core.live_stream_should_settle_edit(true, true, true, false), false)
-  assert_eq(@core.live_stream_should_settle_edit(false, true, false, false), false)
-
-  // Contrast witness: legacy protocol without settling regresses to 0 (stale_old_body),
-  // while settling protocol holds 2 (settling_edit) with zero visual gap.
-  assert_eq(@core.live_stream_edit_close_handoff_source(true, true, false), 0)
-  assert_eq(@core.live_stream_edit_close_handoff_source(true, true, true), 2)
-  assert_eq(@core.live_stream_edit_close_handoff_source(true, false, true), 3)
-
-  // Visible continuity across active -> settling -> committed.
-  assert_eq(@core.live_stream_edit_visible_source(true, true, false), 1)
-  assert_eq(@core.live_stream_edit_visible_source(false, true, false), 2)
-  assert_eq(@core.live_stream_edit_visible_source(false, false, true), 3)
-  assert_eq(@core.live_stream_edit_visible_source(false, false, false), 0)
-
-  // Reverse race fence: late frames for a committed segment/reply never re-open text,
-  // but still advance seq when the Instance is held.
-  assert_eq(@core.live_stream_fenced_frame_action(false, false, true), 0)
-  assert_eq(@core.live_stream_fenced_frame_action(true, false, false), 1)
-  assert_eq(@core.live_stream_fenced_frame_action(true, false, true), 2)
-  assert_eq(@core.live_stream_fenced_frame_action(false, true, true), 2)
-
-  // Create vs Update commit isolation + causal streamSegmentId & FIFO settling-edit protection.
-  let create_with_active_edit = @core.live_stream_commit_plan(
-    1, false, false, true, true, false, true, false, false,
-  )
-  assert_eq(create_with_active_edit.remove_matching_settling_edit, false)
-  assert_eq(create_with_active_edit.pop_oldest_settling_edit, false)
-  assert_eq(create_with_active_edit.clear_active_edit, false)
-  assert_eq(create_with_active_edit.clear_settling_reply, true)
-  assert_eq(create_with_active_edit.fence_reply_id, true)
-  assert_eq(create_with_active_edit.fence_stream_segment, true)
-
-  let update_with_settling_and_active = @core.live_stream_commit_plan(
-    2, false, true, true, true, false, false, false, false,
-  )
-  assert_eq(update_with_settling_and_active.remove_matching_settling_edit, false)
-  assert_eq(update_with_settling_and_active.pop_oldest_settling_edit, true)
-  assert_eq(update_with_settling_and_active.clear_active_edit, false)
-  assert_eq(update_with_settling_and_active.clear_settling_reply, false)
-  assert_eq(update_with_settling_and_active.fence_reply_id, false)
-  assert_eq(update_with_settling_and_active.fence_stream_segment, false)
-
-  let update_active_only = @core.live_stream_commit_plan(
-    2, false, false, true, false, false, false, false, false,
-  )
-  assert_eq(update_active_only.pop_oldest_settling_edit, false)
-  assert_eq(update_active_only.clear_active_edit, true)
-
-  // Causal streamSegmentId: an older segment's update NEVER clears a newer
-  // active edit or guesses FIFO, and always fences its own segment.
-  let update_mismatched_segment = @core.live_stream_commit_plan(
-    2, false, true, true, false, false, true, false, false,
-  )
-  assert_eq(update_mismatched_segment.remove_matching_settling_edit, false)
-  assert_eq(update_mismatched_segment.pop_oldest_settling_edit, false)
-  assert_eq(update_mismatched_segment.clear_active_edit, false)
-  assert_eq(update_mismatched_segment.fence_stream_segment, true)
-
-  let update_matching_settling_segment = @core.live_stream_commit_plan(
-    2, false, true, true, false, false, true, true, false,
-  )
-  assert_eq(update_matching_settling_segment.remove_matching_settling_edit, true)
-  assert_eq(update_matching_settling_segment.pop_oldest_settling_edit, false)
-  assert_eq(update_matching_settling_segment.clear_active_edit, false)
-  assert_eq(update_matching_settling_segment.fence_stream_segment, true)
-
-  let update_matching_active_segment = @core.live_stream_commit_plan(
-    2, false, false, true, false, false, true, false, true,
-  )
-  assert_eq(update_matching_active_segment.remove_matching_settling_edit, false)
-  assert_eq(update_matching_active_segment.clear_active_edit, true)
-  assert_eq(update_matching_active_segment.fence_stream_segment, true)
-
-  // Unified display precedence: live edit on a still-settling newly created block
-  // renders `2` both before and after `writing` flips true -> false.
-  assert_eq(@core.live_stream_block_body_source(true, true, false, false), 2)
-  assert_eq(@core.live_stream_block_body_source(false, true, false, false), 2)
-  assert_eq(@core.live_stream_block_body_source(true, false, false, false), 1)
-  assert_eq(@core.live_stream_block_body_source(false, true, true, false), 3)
-  assert_eq(@core.live_stream_block_body_source(false, false, false, true), 4)
-  assert_eq(@core.live_stream_block_body_source(false, false, false, false), 0)
 }
 
 ///|

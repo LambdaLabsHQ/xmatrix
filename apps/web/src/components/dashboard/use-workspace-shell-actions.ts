@@ -191,8 +191,8 @@ import {
 import { MESSAGE_SEND_FAILED_FALLBACK, type UnsentMessageAction } from "./message-unsent-notice";
 import { refreshSpaceAllowanceAfterRefusal } from "./space-allowance-notice";
 import { sameValue, shareByKey } from "../../lib/same-value";
-import { blockStreamNewMessages, liveReplyMessages } from "./live-reply-rows";
-import { useBlockStreamNewBlocks, useLiveReplies } from "./use-channel-live";
+import { blockStreamNewMessages } from "./live-reply-rows";
+import { useBlockStreamNewBlocks } from "./use-channel-live";
 import { createSenderDirectory, useRealtimeChannelValue } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationSpaceCommand } from "./registration-space-command";
@@ -490,32 +490,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !senderDirectory.knows(selectedChannelId, id)).join("\n"), [agentSenderIds, selectedChannelId, senderDirectory]),
     s.realtimeChannels);
   const previousTimelineRef = useRef<readonly TimelineItem[]>([]);
-  // The replies Agents are writing here now. These lists change only when a block opens, commits, or aborts,
+  // Unpersisted `block_stream_v1` rows change only when a block opens, commits, or aborts,
   // never on body deltas, so each streaming frame redraws only its own row.
-  const liveReplies = useLiveReplies(s.channelLive.store);
   const blockStreamNew = useBlockStreamNewBlocks(s.channelLive.blockStream);
   const timeline = useMemo(
     () => {
       void lateSenders;
       const liveChannel = s.selectedChannel ? s.realtimeChannels.get(s.selectedChannel.id) : undefined;
       const timelineChannel = senderDirectory.read(s.selectedChannel, liveChannel);
-      const unifiedNewRows = s.historyRenderAuthorized
+      const provisional = s.historyRenderAuthorized
         ? blockStreamNewMessages(blockStreamNew, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances) : [];
-      const unifiedRowIds = new Set(unifiedNewRows.map((message) => message.messageId));
-      const unifiedWritingIds = new Set(
-        blockStreamNew.filter((row) => row.writing && unifiedRowIds.has(row.blockId)).map((row) => row.blockId),
+      const provisionalRowIds = new Set(provisional.map((message) => message.messageId));
+      const writingIds = new Set(
+        blockStreamNew.filter((row) => row.writing && provisionalRowIds.has(row.blockId)).map((row) => row.blockId),
       );
-      const legacyWriting = s.historyRenderAuthorized
-        ? liveReplyMessages(liveReplies, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances)
-            .filter((message) => !unifiedRowIds.has(message.messageId))
-        : [];
-      const provisional = unifiedNewRows.length || legacyWriting.length
-        ? [...unifiedNewRows, ...legacyWriting]
-        : [];
-      const writingIds = new Set([
-        ...unifiedWritingIds,
-        ...legacyWriting.map((message) => message.messageId),
-      ]);
       const shared = shareByKey(previousTimelineRef.current, appendOutgoingTimelineItems(
         buildTimeline(
           provisional.length ? [...s.renderableHistory, ...provisional] : s.renderableHistory,
@@ -536,7 +524,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return shared;
     },
     [
-      blockStreamNew, liveReplies, s.historyRenderAuthorized,
+      blockStreamNew, s.historyRenderAuthorized,
       s.currentSpace?.members,
       s.channelReadCounts,
       s.channels,
