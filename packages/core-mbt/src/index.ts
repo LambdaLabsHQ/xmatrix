@@ -1034,8 +1034,9 @@ const BIRTHPLACE_ACTION_KINDS = [
   "stop",
   "interrupt",
   "reborn",
+  "bind_ordinal",
 ] as const;
-const BIRTHPLACE_REWRITE_MODES = ["none", "update", "remove", "restore"] as const;
+const BIRTHPLACE_REWRITE_MODES = ["none", "update", "remove", "bind"] as const;
 
 export type BirthplaceSyncOrigin = (typeof BIRTHPLACE_ORIGINS)[number];
 export type BirthplaceActionKind = (typeof BIRTHPLACE_ACTION_KINDS)[number];
@@ -1098,28 +1099,55 @@ export function collaboratorBirthplaceEditDispatch(i: {
   };
 }
 
-const BIRTHPLACE_STOP_OUTCOMES = ["keep_unchanged", "edit_in_place", "delete_block"] as const;
+const BIRTHPLACE_STOP_OUTCOMES = [
+  "keep_unchanged",
+  "edit_remove_declaration",
+  "edit_strip_empty_fence",
+] as const;
 export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
 
 /**
- * Z3-proved zero-relic stop outcome classifier for a birthplace block:
- * - pure summon / empty `collaborators` blocks with no prose, attachments, or live siblings -> `"delete_block"`
- * - `collaborators` fences with remaining lines or surrounding prose -> `"edit_in_place"`
- * - mixed prose / attachment blocks or blocks with live sibling instances -> `"keep_unchanged"`
+ * Z3-proved surgical stop outcome classifier for a birthplace block:
+ * removing a collaborator NEVER deletes the host document block — it only
+ * removes the target declaration span (or empty ` ```collaborators ` fence) in place.
  */
 export function collaboratorBirthplaceStopOutcome(i: {
+  readonly targetFound: boolean;
   readonly isCollaboratorFence: boolean;
   readonly hasRemainingDeclarations: boolean;
-  readonly hasOtherContent: boolean;
-  readonly hasLiveSiblings: boolean;
 }): BirthplaceStopOutcome {
   const code = mbt.collaborator_birthplace_stop_outcome(
+    i.targetFound,
     i.isCollaboratorFence,
     i.hasRemainingDeclarations,
-    i.hasOtherContent,
-    i.hasLiveSiblings,
   ) as number;
   return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
+}
+
+const BIRTHPLACE_TARGET_MATCHES = [
+  "none",
+  "bound_ordinal",
+  "unbound_selection",
+  "unbound_unique_agent",
+] as const;
+export type BirthplaceTargetMatch = (typeof BIRTHPLACE_TARGET_MATCHES)[number];
+
+/**
+ * Z3-proved anchor precedence inside a birthplace block:
+ * an exact bound `:N` ordinal ALWAYS wins over positional `selectionIndex`
+ * or unique unbound agent fallback.
+ */
+export function collaboratorBirthplaceTargetMatch(i: {
+  readonly hasExactOrdinal: boolean;
+  readonly hasUnboundSelection: boolean;
+  readonly hasUniqueUnboundAgent: boolean;
+}): BirthplaceTargetMatch {
+  const code = mbt.collaborator_birthplace_target_match(
+    i.hasExactOrdinal,
+    i.hasUnboundSelection,
+    i.hasUniqueUnboundAgent,
+  ) as number;
+  return BIRTHPLACE_TARGET_MATCHES[code] ?? "none";
 }
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---

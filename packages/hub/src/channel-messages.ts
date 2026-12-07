@@ -5,6 +5,7 @@ import {
   diffBirthplaceSummonDelta,
   existingInstanceMentionScanner,
   filterOperationalMentions,
+  hasBirthplaceDeclarationCandidates,
   isChannelResidentInstance,
   messagePublicationEvidence,
   parseMessageInteraction,
@@ -767,7 +768,7 @@ export async function channelMessageCommand(
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         postWakeTasks.push((async () => {
           let launchableSummons = newSummons;
-          if (summonMentions(prevBody).length > 0) {
+          if (hasBirthplaceDeclarationCandidates(prevBody)) {
             const born = await runtimeRepository(env).listBirthplaceInstances({
               requestId: `edit-birthplace-check:${editedMessageId}:${entityVersion}`.slice(0, 200),
               channelId,
