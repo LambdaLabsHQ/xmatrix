@@ -87,10 +87,10 @@ test("the train builds the Web beside its gates and only a tagged job deploys", 
   assert.equal(prebuild.with.target, "web-prebuild");
   assert.equal(prebuild.with.deploy_sha, "${{ needs.plan.outputs.deploy_sha }}");
   assert.deepEqual([prebuild.needs].flat(), ["plan"]);
-  // The gates never wait for the build; the dispatch waits for both.
+  // The gates never wait for the build; the unified authorization/dispatch waits for both.
   assert.ok(!request.jobs.gates.needs.includes("web-prebuild"));
-  assert.ok(request.jobs["authorize-and-dispatch"].needs.includes("web-prebuild"));
-  assert.doesNotMatch(request.jobs["authorize-and-dispatch"].if, /web-prebuild/u);
+  assert.ok(request.jobs.authorization.needs.includes("web-prebuild"));
+  assert.doesNotMatch(request.jobs.authorization.if, /web-prebuild/u);
   // Off a tag, only the build may run, and only as the train's prebuild.
   for (const job of ["hub", "web"]) {
     assert.match(server.jobs[job].if, /^startsWith\(github\.ref, 'refs\/tags\/xmatrix-v'\) && inputs\.target == '/u, job);
