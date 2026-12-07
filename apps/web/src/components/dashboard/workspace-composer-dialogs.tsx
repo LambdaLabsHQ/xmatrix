@@ -1749,7 +1749,7 @@ const ComposerVisit = memo(function ComposerVisit({
           ? "app-thread-composer w-full shrink-0 bg-transparent px-0 pb-0 pt-0"
           : documentBlockMode
             ? "app-composer app-composer-document-tail shrink-0 bg-transparent px-0 pb-2 pt-1"
-            : "app-composer shrink-0 bg-card px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            : "app-composer shrink-0 px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
       )}
     >
       {error && <p className="mb-2 text-sm font-medium text-destructive">{error}</p>}

@@ -2358,7 +2358,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager). */}
     <section
       className={cn("app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden",
-        isDraftSurface && "bg-card",
         mobileChannelDetailsOpen && "max-md:invisible max-md:[content-visibility:hidden]")}
       data-testid={isDraftSurface ? "new-conversation" : undefined}
       inert={mobileChannelDetailsOpen}
