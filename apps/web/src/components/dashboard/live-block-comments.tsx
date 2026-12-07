@@ -14,6 +14,79 @@ interface CommentMount {
   readonly element: HTMLDivElement;
 }
 
+interface CommentDecorationCache {
+  doc: DocNode;
+  decorations: Decoration[];
+}
+
+/**
+ * Decorations for the hosted comment slots of one document.
+ *
+ * `DecorationSet.add` / `create` null out array slots they move into child
+ * nodes. The list is cached for the same doc, so every return is a copy.
+ * Handing the cached array itself to the view throws TypeError in `byPos`
+ * on the next update (WEB-18).
+ */
+export function liveBlockCommentDecorationList(
+  doc: DocNode,
+  mounts: readonly CommentMount[],
+  cache: { current: CommentDecorationCache | null },
+): Decoration[] {
+  if (mounts.length === 0) return [];
+  if (cache.current?.doc === doc) return cache.current.decorations.slice();
+  const body = editableMarkdownOf(doc);
+  const decorations: Decoration[] = [];
+  for (const { anchor, element } of mounts) {
+    const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
+    const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
+    const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
+    let resolved = range && from < to ? doc.resolve(Math.min(from + 1, to)) : null;
+    if (range && from < to && (!resolved || !resolved.parent.isTextblock)) {
+      for (let pos = from; pos <= to; pos += 1) {
+        const candidate = doc.resolve(pos);
+        if (candidate.parent.isTextblock) {
+          resolved = candidate;
+          break;
+        }
+      }
+    }
+    const inTextblock = Boolean(resolved?.parent.isTextblock);
+    const placement = commentSlotPlacementDecision({
+      hasInlineRange: Boolean(range),
+      fromPos: from,
+      toPos: to,
+      inTextblock,
+      textblockAfter: inTextblock && resolved ? resolved.after() : doc.content.size,
+      docEnd: doc.content.size,
+    });
+    const widgetKey = anchor.stableKey ?? anchor.commentMessageId;
+    if (placement.mode === "inline_passage") {
+      decorations.push(
+        Decoration.inline(placement.highlightFrom, placement.highlightTo, {
+          style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR),
+        }),
+        Decoration.widget(placement.widgetPos, element, {
+          side: -1,
+          key: widgetKey,
+          stopEvent: () => true,
+          ignoreSelection: true,
+        }),
+      );
+    } else {
+      decorations.push(
+        Decoration.widget(placement.widgetPos, element, {
+          side: 1,
+          key: widgetKey,
+          stopEvent: () => true,
+          ignoreSelection: true,
+        }),
+      );
+    }
+  }
+  cache.current = { doc, decorations };
+  return decorations.slice();
+}
+
 export function useLiveBlockComments(
   view: EditorView | null,
   anchors: readonly ReductionAnchorReference[] | undefined,
@@ -42,59 +115,7 @@ export function useLiveBlockComments(
   }, [view, anchors]);
 
   const decorationsFor = useCallback((doc: DocNode): Decoration[] => {
-    if (mountsRef.current.length === 0) return [];
-    if (cache.current?.doc === doc) return cache.current.decorations;
-    const body = editableMarkdownOf(doc);
-    const decorations: Decoration[] = [];
-    for (const { anchor, element } of mountsRef.current) {
-      const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
-      const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
-      const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
-      let resolved = range && from < to ? doc.resolve(Math.min(from + 1, to)) : null;
-      if (range && from < to && (!resolved || !resolved.parent.isTextblock)) {
-        for (let pos = from; pos <= to; pos += 1) {
-          const candidate = doc.resolve(pos);
-          if (candidate.parent.isTextblock) {
-            resolved = candidate;
-            break;
-          }
-        }
-      }
-      const inTextblock = Boolean(resolved?.parent.isTextblock);
-      const placement = commentSlotPlacementDecision({
-        hasInlineRange: Boolean(range),
-        fromPos: from,
-        toPos: to,
-        inTextblock,
-        textblockAfter: inTextblock && resolved ? resolved.after() : doc.content.size,
-        docEnd: doc.content.size,
-      });
-      const widgetKey = anchor.stableKey ?? anchor.commentMessageId;
-      if (placement.mode === "inline_passage") {
-        decorations.push(
-          Decoration.inline(placement.highlightFrom, placement.highlightTo, {
-            style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR),
-          }),
-          Decoration.widget(placement.widgetPos, element, {
-            side: -1,
-            key: widgetKey,
-            stopEvent: () => true,
-            ignoreSelection: true,
-          }),
-        );
-      } else {
-        decorations.push(
-          Decoration.widget(placement.widgetPos, element, {
-            side: 1,
-            key: widgetKey,
-            stopEvent: () => true,
-            ignoreSelection: true,
-          }),
-        );
-      }
-    }
-    cache.current = { doc, decorations };
-    return decorations;
+    return liveBlockCommentDecorationList(doc, mountsRef.current, cache);
   }, []);
 
   return {
