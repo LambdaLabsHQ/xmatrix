@@ -33,7 +33,9 @@ import { PAGE_COLUMN_CLASS_NAME, PAGE_COLUMN_ROOMY_CLASS_NAME } from "@/componen
 import {
   projectPageOutlineEntries,
   type DocumentOutlineEntry,
+  type OutlineHeadingSample,
 } from "@/components/dashboard/document-heading-outline-model";
+import { useDocumentOutlineScrollSpy } from "@/components/dashboard/use-document-outline-scrollspy";
 import { scrollElementIntoContainerTop } from "@/components/dashboard/workspace-shell-helpers";
 import { PageDetailsDrawer } from "./page-details-drawer";
 import {
@@ -667,7 +669,36 @@ function PagesView({
     }),
     [awareness.data?.blocks, members, present, presentFace, user],
   );
+  const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
+  const measurePageOutlineHeadings = useCallback(
+    (container: HTMLElement): readonly OutlineHeadingSample[] => {
+      const root = docColumn.current;
+      if (!root) return [];
+      const containerTop = container.getBoundingClientRect().top;
+      const selector = drawn
+        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
+        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
+      const headingEls = root.querySelectorAll<HTMLElement>(selector);
+      const samples: OutlineHeadingSample[] = [];
+      for (const entry of pageOutlineEntries) {
+        if (typeof entry.headingIndexInDocument !== "number") continue;
+        const target = headingEls[entry.headingIndexInDocument];
+        if (!target) continue;
+        samples.push({ id: entry.id, topOffsetPx: target.getBoundingClientRect().top - containerTop });
+      }
+      return samples;
+    },
+    [drawn, pageOutlineEntries],
+  );
+  const { activeId: activePageOutlineId, notifyJumpToEntry: notifyPageOutlineJump } =
+    useDocumentOutlineScrollSpy({
+      entries: pageOutlineEntries,
+      getScrollContainer: getPageOutlineScrollContainer,
+      measureHeadings: measurePageOutlineHeadings,
+      resyncKey: `${pageId ?? ""}:${drawn ? "live" : "preview"}:${pageOutlineEntries.length}`,
+    });
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
+    notifyPageOutlineJump(entry.id);
     const root = docColumn.current;
     if (root && typeof entry.headingIndexInDocument === "number") {
       const selector = drawn
@@ -686,7 +717,7 @@ function PagesView({
     if (drawn && entry.blockId) {
       followBlock(entry.blockId, "start");
     }
-  }, [drawn]);
+  }, [drawn, notifyPageOutlineJump]);
   const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
     if (!entry.sectionSlug || typeof window === "undefined") return null;
     const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
@@ -1580,6 +1611,7 @@ function PagesView({
           lastEdit={lastEdit}
           conversationCount={conversations.length}
           outlineEntries={pageOutlineEntries}
+          activeOutlineId={activePageOutlineId}
           onSelectOutlineEntry={handleSelectPageOutlineEntry}
           getOutlineEntryLink={getPageOutlineEntryLink}
           collaborators={pageCollaborators}
