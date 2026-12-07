@@ -7,6 +7,7 @@ import {
 } from "@xmatrix/protocol";
 import {
   ChannelBlockSession,
+  type ChannelBlockLoadedHead,
   type ChannelBlockPersistedState,
   type ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
@@ -48,6 +49,7 @@ interface ChannelBlockTicket {
   readonly blockId: string;
   readonly principal: ChannelBlockSessionPrincipal;
   readonly canEdit: boolean;
+  readonly head?: ChannelBlockLoadedHead;
   readonly expiresAt: number;
 }
 
@@ -64,6 +66,7 @@ export function isChannelBlockSocket(socket: WebSocket): boolean {
 export class ChannelBlockDoHost {
   private readonly tickets = new Map<string, ChannelBlockTicket>();
   private identity: ChannelBlockIdentity | null = null;
+  private identityPersisted = false;
   private session: ChannelBlockSession | null = null;
   private rehydrated: Promise<void> | null = null;
 
@@ -157,6 +160,7 @@ export class ChannelBlockDoHost {
       clearPersisted: async () => {
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
+        this.identityPersisted = false;
         this.rehydrated = null;
       },
       send: (connectionId, data) => {
@@ -189,16 +193,39 @@ export class ChannelBlockDoHost {
     }
   }
 
-  private async ready(principal?: ChannelBlockSessionPrincipal): Promise<ChannelBlockSession | null> {
+  private async persistIdentityIfNeeded(channelId: string, blockId: string): Promise<void> {
+    if (
+      this.identityPersisted
+      && this.identity?.channelId === channelId
+      && this.identity?.blockId === blockId
+    ) {
+      return;
+    }
+    await this.ctx.storage.put(STORAGE_IDENTITY_KEY, {
+      channelId,
+      blockId,
+    } satisfies ChannelBlockIdentity);
+    this.identityPersisted = true;
+  }
+
+  private async ready(
+    principal?: ChannelBlockSessionPrincipal,
+    prefetchedHead?: ChannelBlockLoadedHead,
+  ): Promise<ChannelBlockSession | null> {
     let evictedStaleSockets = false;
     if (!this.rehydrated) {
       this.rehydrated = (async () => {
-        const storedId = await this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY);
-        if (storedId) this.bind(storedId.channelId, storedId.blockId);
+        const [storedId, persisted] = await Promise.all([
+          this.identity ? Promise.resolve(this.identity) : this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY),
+          this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY),
+        ]);
+        if (storedId) {
+          this.bind(storedId.channelId, storedId.blockId);
+          if (!this.identityPersisted) this.identityPersisted = true;
+        }
         const sockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
         const firstAtt = (sockets[0]?.deserializeAttachment() as ChannelBlockSocketAttachment | null) ?? null;
         if (firstAtt) this.bind(firstAtt.channelId, firstAtt.blockId);
-        const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
         const loader = firstAtt?.principal ?? principal;
         if (this.session && (persisted || (loader && sockets.length > 0))) {
           if (!persisted && sockets.length > 0) {
@@ -216,13 +243,14 @@ export class ChannelBlockDoHost {
             return;
           }
           let effectivePersisted = persisted ?? null;
-          let newerExternalHead: { readonly body: string; readonly entityVersion: number } | null = null;
+          let newerExternalHead: ChannelBlockLoadedHead | null = null;
           // If a fresh client connects while no sockets are attached and a dormant
-          // persisted snapshot still sits in DO storage, verify against Postgres so
-          // a stale snapshot never revives an older body over a newer HTTP edit.
+          // persisted snapshot still sits in DO storage, verify against Postgres (or
+          // the just-read ticket head) so a stale snapshot never revives an older body.
           if (effectivePersisted && sockets.length === 0 && loader && this.identity) {
             try {
-              const head = await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
+              const head = prefetchedHead
+                ?? await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
               const isStaleVersion = head.entityVersion > effectivePersisted.entityVersion;
               const isCleanBodyDrift =
                 !effectivePersisted.dirty
@@ -239,7 +267,7 @@ export class ChannelBlockDoHost {
               /* fall back to persisted snapshot when Postgres lookup fails transiently */
             }
           }
-          await this.session.ensureLoaded(loader, effectivePersisted);
+          await this.session.ensureLoaded(loader, effectivePersisted, prefetchedHead);
           if (newerExternalHead) {
             await this.session.applyExternalEdit({
               entityVersion: newerExternalHead.entityVersion,
@@ -266,7 +294,19 @@ export class ChannelBlockDoHost {
     if (evictedStaleSockets) return null;
     if (principal && this.session && !this.session.loaded) {
       const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
-      await this.session.ensureLoaded(principal, persisted ?? null);
+      await this.session.ensureLoaded(principal, persisted ?? null, prefetchedHead);
+    } else if (
+      prefetchedHead
+      && this.session?.loaded
+      && !this.session.hasPendingEdits
+      && this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0
+      && prefetchedHead.entityVersion > this.session.currentEntityVersion
+    ) {
+      await this.session.applyExternalEdit({
+        entityVersion: prefetchedHead.entityVersion,
+        body: prefetchedHead.body,
+        authorLabel: "external",
+      });
     }
     return this.session;
   }
@@ -321,6 +361,7 @@ export class ChannelBlockDoHost {
         blockId?: string;
         principal?: ChannelBlockSessionPrincipal;
         canEdit?: boolean;
+        head?: { body?: unknown; entityVersion?: unknown };
       }>();
       if (!body.ticket || !body.channelId || !body.blockId || !body.principal?.id) {
         return Response.json({ error: "Invalid channel block ticket request" }, { status: 400 });
@@ -333,13 +374,29 @@ export class ChannelBlockDoHost {
       if (this.tickets.size >= CHANNEL_BLOCK_MAX_CONNECTIONS) {
         return Response.json({ error: "Too many pending block co-editing connections" }, { status: 503 });
       }
+      const prefetchedHead: ChannelBlockLoadedHead | undefined =
+        body.head && typeof body.head.body === "string" && typeof body.head.entityVersion === "number"
+          ? { body: body.head.body, entityVersion: body.head.entityVersion }
+          : undefined;
       this.tickets.set(body.ticket, {
         channelId: body.channelId,
         blockId: body.blockId,
         principal: body.principal,
         canEdit: body.canEdit === true,
+        ...(prefetchedHead ? { head: prefetchedHead } : {}),
         expiresAt: now + CHANNEL_BLOCK_TICKET_TTL_MS,
       });
+      // Overlap DO hydration and storage warm-up with the browser's ticket-response + WS-upgrade RTT.
+      if (!this.session?.loaded) {
+        const prewarmTask = (async () => {
+          await this.persistIdentityIfNeeded(body.channelId!, body.blockId!);
+          await this.ready(body.principal, prefetchedHead);
+        })().catch(() => {
+          /* accept() will hydrate on demand if background prewarm fails transiently */
+        });
+        if (typeof this.ctx.waitUntil === "function") this.ctx.waitUntil(prewarmTask);
+        else void prewarmTask;
+      }
       return Response.json({ ok: true });
     }
 
@@ -741,11 +798,8 @@ export class ChannelBlockDoHost {
       return new Response("Block co-editing session is full", { status: 503 });
     }
     this.bind(ticket.channelId, ticket.blockId);
-    await this.ctx.storage.put(STORAGE_IDENTITY_KEY, {
-      channelId: ticket.channelId,
-      blockId: ticket.blockId,
-    } satisfies ChannelBlockIdentity);
-    const session = await this.ready(ticket.principal);
+    await this.persistIdentityIfNeeded(ticket.channelId, ticket.blockId);
+    const session = await this.ready(ticket.principal, ticket.head);
     if (!session) return new Response("Block session unavailable", { status: 503 });
 
     const pair = new WebSocketPair();

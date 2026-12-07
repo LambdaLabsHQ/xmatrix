@@ -8,8 +8,10 @@ import {
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   formatCollaboratorDeclaration,
+  hasBirthplaceDeclarationCandidates,
   hasIncompleteAgentDeclaration,
   HUB_ROUTES,
+  parseBoundCollaboratorDeclarations,
   parseCollaboratorDeclaration,
   landedCommandProjection,
   pendingBlockCommands,
@@ -304,66 +306,77 @@ test("rewriteBirthplaceSummonExpression mutates prose summons and inline fences 
     null,
   );
 
-  // 6) Zero-relic stop planning: mixed prose stays intact (`keep_unchanged`), pure summon blocks delete cleanly (`delete_block`),
-  //    never mutating prose or writing `` `~~...~~` `` relics.
+  // 6) Surgical stop planning: NEVER auto-deletes the host block — removes ONLY the target
+  //    declaration span in place while preserving surrounding prose, sibling declarations, and block structure.
   assert.deepEqual(
-    planBirthplaceStopMutation("先看文档 @antigravity effort:high 再总结", {
-      selectionIndex: 0,
+    planBirthplaceStopMutation("先看文档 @antigravity:2 effort:high 再总结", {
+      ordinal: 2,
       agentName: "antigravity",
     }),
-    { kind: "keep_unchanged" },
+    { kind: "edit", body: "先看文档 再总结" },
   );
   assert.deepEqual(
-    planBirthplaceStopMutation("@antigravity effort:high", {
-      selectionIndex: 0,
+    planBirthplaceStopMutation("段落一\n\n@antigravity:2 machine:srv model:gemini-3-pro\n\n段落二", {
+      ordinal: 2,
       agentName: "antigravity",
     }),
-    { kind: "delete_block" },
+    { kind: "edit", body: "段落一\n\n段落二" },
   );
   assert.deepEqual(
-    planBirthplaceStopMutation("@antigravity effort:high", {
-      selectionIndex: 0,
+    planBirthplaceStopMutation("段落一\n\n@antigravity:2 machine:srv", {
+      ordinal: 2,
       agentName: "antigravity",
-      hasAttachments: true,
     }),
-    { kind: "keep_unchanged" },
+    { kind: "edit", body: "段落一" },
   );
   assert.deepEqual(
-    planBirthplaceStopMutation("@antigravity @codex", {
-      selectionIndex: 0,
+    planBirthplaceStopMutation("@antigravity:2 effort:high", {
+      ordinal: 2,
       agentName: "antigravity",
-      hasLiveSiblings: true,
     }),
-    { kind: "keep_unchanged" },
+    { kind: "edit", body: "" },
   );
   assert.deepEqual(
-    planBirthplaceStopMutation("@antigravity @codex", {
-      selectionIndex: 1,
+    planBirthplaceStopMutation("@antigravity:2 @codex:3", {
+      ordinal: 2,
+      agentName: "antigravity",
+    }),
+    { kind: "edit", body: "@codex:3" },
+  );
+  assert.deepEqual(
+    planBirthplaceStopMutation("@antigravity:2 @codex:3", {
+      ordinal: 3,
       agentName: "codex",
-      hasLiveSiblings: false,
     }),
-    { kind: "delete_block" },
+    { kind: "edit", body: "@antigravity:2" },
+  );
+  // Missing target fails closed (`keep_unchanged`).
+  assert.deepEqual(
+    planBirthplaceStopMutation("普通正文不含声明", {
+      ordinal: 2,
+      agentName: "antigravity",
+    }),
+    { kind: "keep_unchanged" },
   );
   assert.equal(
-    rewriteBirthplaceSummonExpression("先看文档 @antigravity effort:high 再总结", {
-      selectionIndex: 0,
+    rewriteBirthplaceSummonExpression("先看文档 @antigravity:2 effort:high 再总结", {
+      ordinal: 2,
       agentName: "antigravity",
       mode: { kind: "remove" },
     }),
-    null,
+    "先看文档 再总结",
   );
   assert.equal(
-    rewriteBirthplaceSummonExpression("@antigravity effort:high", {
-      selectionIndex: 0,
+    rewriteBirthplaceSummonExpression("@antigravity:2 effort:high", {
+      ordinal: 2,
       agentName: "antigravity",
       mode: { kind: "remove" },
     }),
-    null,
+    "",
   );
 
   // 7) Inline collaborators fence updates or removes the matching ordinal line in place;
-  //    removing the last line of a standalone fence returns `delete_block` (zero `# stopped` relic),
-  //    and removing the last line of a prose-accompanied fence strips only the empty fence.
+  //    removing the last line strips the empty fence in place (even to `""`) — NEVER deletes the block.
   const fenced = [
     "团队分工：",
     "```collaborators",
@@ -412,8 +425,100 @@ test("rewriteBirthplaceSummonExpression mutates prose summons and inline fences 
       agentName: "antigravity",
       ordinal: 6,
     }),
-    { kind: "delete_block" },
+    { kind: "edit", body: "" },
   );
+
+  // 8) Binding `:N` onto unbound declarations once connected (idempotent, handles @agent / @auto / @condition).
+  const bindInput = {
+    selectionIndex: 0,
+    agentName: "antigravity",
+    ordinal: 2,
+    mode: { kind: "bind", agent: "antigravity", ordinal: 2, machine: "srv", model: "gemini-3-pro" },
+  };
+  const boundOnce = rewriteBirthplaceSummonExpression("帮我看下\n\n@antigravity machine:srv model:gemini-3-pro", bindInput);
+  assert.equal(boundOnce, "帮我看下\n\n@antigravity:2 machine:srv model:gemini-3-pro");
+  // Idempotent when `:2` is already bound:
+  assert.equal(rewriteBirthplaceSummonExpression(boundOnce, bindInput), null);
+  assert.equal(
+    rewriteBirthplaceSummonExpression("@machine:srv-box 帮我排查", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      ordinal: 5,
+      mode: { kind: "bind", agent: "antigravity", ordinal: 5, model: "gemini-3-pro" },
+    }),
+    "@antigravity:5 machine:srv-box model:gemini-3-pro 帮我排查",
+  );
+  // Handoff (`clearOrdinal: true`) strips old `:2` so successor shows Starting until `:3` binds:
+  assert.equal(
+    rewriteBirthplaceSummonExpression("正文\n\n@antigravity:2 machine:srv model:gemini-3-pro", {
+      ordinal: 2,
+      agentName: "antigravity",
+      mode: { kind: "update", agent: "codex", clearOrdinal: true, machine: "Mac", model: "gpt-5.4" },
+    }),
+    "正文\n\n@codex machine:Mac model:gpt-5.4",
+  );
+});
+
+test("parseBoundCollaboratorDeclarations and :N-anchored diff immune to sibling deletion/reordering", () => {
+  const body = [
+    "设计讨论：",
+    "`@fake:9 model:x`",
+    "@antigravity:2 machine:srv model:gemini-3-pro",
+    "@codex:3 machine:Mac model:gpt-5.4",
+    "@claude:4:handoff:@codex",
+  ].join("\n");
+  const parsed = parseBoundCollaboratorDeclarations(body);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].agent, "antigravity");
+  assert.equal(parsed[0].ordinal, 2);
+  assert.equal(parsed[0].parsed.tags.model, "gemini-3-pro");
+  assert.equal(parsed[1].agent, "codex");
+  assert.equal(parsed[1].ordinal, 3);
+  assert.equal(hasBirthplaceDeclarationCandidates(body), true);
+  assert.equal(hasBirthplaceDeclarationCandidates("普通文本"), false);
+
+  // Deleting `@antigravity:2` from a two-collaborator block stops ONLY `:2` and never touches `:3`.
+  const bornTwo = [
+    { instanceId: "ch:2", selectionIndex: 0, agent: "antigravity", ordinal: 2, machine: "srv", model: "gemini-3-pro" },
+    { instanceId: "ch:3", selectionIndex: 1, agent: "codex", ordinal: 3, machine: "Mac", model: "gpt-5.4" },
+  ];
+  const afterDeleteFirst = diffBirthplaceSummonDelta(
+    "设计讨论\n@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
+    "设计讨论\n@codex:3 machine:Mac model:gpt-5.4",
+    bornTwo,
+  );
+  assert.deepEqual(afterDeleteFirst, {
+    actions: [{ kind: "stop", target: "antigravity:2", ordinal: 2, instanceId: "ch:2" }],
+    modifiedSummonTexts: [],
+  });
+
+  // Same regression guard for legacy pre-`:N` blocks: deleting summon #0 (`@antigravity`) must NOT handoff to `@codex`.
+  const afterDeleteLegacyFirst = diffBirthplaceSummonDelta(
+    "@antigravity machine:srv\n@codex machine:Mac",
+    "@codex machine:Mac",
+    bornTwo,
+  );
+  assert.deepEqual(afterDeleteLegacyFirst, {
+    actions: [{ kind: "stop", target: "antigravity:2", ordinal: 2, instanceId: "ch:2" }],
+    modifiedSummonTexts: [],
+  });
+
+  // Editing bound `:2` attributes reconfigures `:2` without emitting modifiedSummonTexts (never double-launches).
+  const afterModelEdit = diffBirthplaceSummonDelta(
+    "@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
+    "@antigravity:2 machine:srv model:opus\n@codex:3 machine:Mac model:gpt-5.4",
+    bornTwo,
+  );
+  assert.deepEqual(afterModelEdit, {
+    actions: [{ kind: "reconfigure", target: "antigravity:2", ordinal: 2, instanceId: "ch:2", model: "opus" }],
+    modifiedSummonTexts: [],
+  });
+
+  // Bound declaration with conditions buffers in LiveBlockEditor; bare prose mention `@antigravity:2 你好` does not.
+  assert.equal(writtenBlockCommands("@antigravity:2 machine:srv model:gemini-3-pro").length, 1);
+  assert.equal(writtenBlockCommands("@antigravity:2 你好，看下这里").length, 0);
+  assert.equal(hasIncompleteAgentDeclaration("@antigravity:2 machine:srv model:"), true);
+  assert.equal(hasIncompleteAgentDeclaration("@antigravity:2 你好"), false);
 });
 
 test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace summons without double-launching", () => {
@@ -602,10 +707,10 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   for (const complete of [
     "",
     "hello world",
-    "@antigravity machine:srv-demo model:gemini-4-neon",
+    "@antigravity machine:srv-demo model:gemini-3-pro",
     "@antigravity fix this bug",
     "@antigravity review the PR",
-    "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
+    "```collaborators\n@antigravity:1 model:gemini-3-pro\n```",
   ]) {
     assert.equal(hasIncompleteAgentDeclaration(complete), false, `expected complete: ${JSON.stringify(complete)}`);
   }
@@ -621,7 +726,7 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
       "@antigravity machine:srv-demo model:opus",
-      "@antigravity machine:srv-demo model:gemini-4-neon",
+      "@antigravity machine:srv-demo model:gemini-3-pro",
     ),
     true,
   );
@@ -642,7 +747,7 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
       "```collaborators\n@antigravity:1 model:opus\n```",
-      "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
+      "```collaborators\n@antigravity:1 model:gemini-3-pro\n```",
     ),
     true,
   );
@@ -817,7 +922,8 @@ test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression
     selectionIndex: 0,
     agentName: "antigravity",
   });
-  assert.deepEqual(stopPlan, { kind: "keep_unchanged" });
+  assert.equal(stopPlan.kind, "edit");
+  assert.equal(stopPlan.body.startsWith("prefix") && stopPlan.body.endsWith("suffix"), true);
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 2000, `expected linear-time scanning, took ${elapsedMs.toFixed(1)}ms`);
 
