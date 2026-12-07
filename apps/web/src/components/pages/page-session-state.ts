@@ -1,7 +1,4 @@
 import type { PageSessionNotice } from "@/lib/pages/page-client";
-import type { PagePen, PageScrollMark, PresentPerson } from "./page-chrome";
-import type { MarginWriter, OffscreenEntry } from "./page-margin";
-import { anchorTop, type MarginConversation } from "./page-margin-model";
 
 const PAGE_SERVER_OUTDATED_NOTICE =
   "Live editing is being updated; the page will open for editing in a moment.";
@@ -106,91 +103,20 @@ const awayInViewport = (
     : at > viewport.top + viewport.height - bottomInset ? "below"
     : null;
 
-/** Projects page anchor offsets + viewport geometry into edge marks, pens, offscreen cards, and scrollbar marks. */
+/** Projects the active suggestion mark relative to the current viewport. */
 export function projectPageViewport(input: {
   active: boolean;
   drawn: boolean;
-  marginOn: boolean;
-  openInMargin: boolean;
   bottomRoom: number;
   suggestedBy: string | null;
-  people: readonly PresentPerson[];
-  marginCards: readonly MarginConversation[];
   anchorTops: ReadonlyMap<string, number>;
-  previewTops: ReadonlyMap<string, number>;
   viewport: { top: number; height: number };
   columnTop: number | null;
-  paddingTop: number;
-  scrollHeight: number;
-  conversationName: (id: string) => string | null;
 }) {
-  const {
-    active, drawn, marginOn, openInMargin, bottomRoom, suggestedBy, people, marginCards,
-    anchorTops, previewTops, viewport, columnTop, paddingTop, scrollHeight, conversationName,
-  } = input;
-  const contentTop = (anchor: string) => {
-    const top = anchorTops.get(anchor);
-    return columnTop === null || top === undefined ? null : columnTop + top;
-  };
+  const { active, drawn, bottomRoom, suggestedBy, anchorTops, viewport, columnTop } = input;
   const sugTop = anchorTops.get("suggestion");
-  const sugAt = contentTop("suggestion");
+  const sugAt = columnTop === null || sugTop === undefined ? null : columnTop + sugTop;
   const suggestionMark = suggestedBy && drawn && active && sugTop !== undefined && sugAt !== null
     ? { top: sugTop - 4, away: awayInViewport(sugAt, viewport, 0, bottomRoom) } : null;
-
-  const pens: PagePen[] = active && drawn ? people.filter((p) => p.agent).flatMap((person) => {
-    const top = anchorTops.get(person.anchor);
-    const at = contentTop(person.anchor);
-    return top === undefined || at === null ? [] : [{ person, top: top + 2, away: awayInViewport(at, viewport, 0, bottomRoom) }];
-  }) : [];
-
-  const writersInMargin = marginOn && (drawn || openInMargin);
-  const marginWriters: MarginWriter[] = writersInMargin ? pens.filter((pen) => !pen.person.idle).map(({ person }) => ({
-    key: person.key, person, anchor: person.anchor,
-    conversation: marginCards.find((card) => card.conversationId === person.conversationId) ?? null,
-    channel: person.conversationId ? conversationName(person.conversationId) : null,
-  })) : [];
-
-  const editors = active && drawn ? people.flatMap((person) => {
-    const top = anchorTops.get(person.anchor);
-    return !person.agent && person.editing && !person.idle && top !== undefined ? [{ person, top }] : [];
-  }) : [];
-
-  const marginView = marginOn && drawn && viewport.height && columnTop !== null
-    ? { top: viewport.top - columnTop + paddingTop, height: Math.max(0, viewport.height - paddingTop) } : null;
-
-  const endText = (drawn ? anchorTops : previewTops).get("end");
-  const marginEnd = endText === undefined ? null
-    : columnTop !== null && viewport.height ? Math.max(endText, viewport.height - columnTop) : endText;
-
-  const edgeOffscreen: { above: OffscreenEntry[]; below: OffscreenEntry[] } = { above: [], below: [] };
-  if (!marginOn && active && drawn && viewport.height) {
-    for (const { person } of editors) {
-      const top = contentTop(person.anchor);
-      if (top === null) continue;
-      const side = awayInViewport(top, viewport, 8, 24);
-      if (side) edgeOffscreen[side].push({ key: person.key, top, person });
-    }
-  }
-
-  const scrollMarks: PageScrollMark[] = [];
-  if (active && drawn && columnTop !== null) {
-    const liveDiscussions = marginCards.filter((card) => card.live && !card.resolved);
-    if (people.length > 0 || liveDiscussions.length > 0) {
-      const height = scrollHeight || 1;
-      for (const person of people) {
-        const at = contentTop(person.anchor);
-        if (at !== null) {
-          scrollMarks.push({ key: `person:${person.key}`, kind: "person", color: person.color,
-            title: `${person.name} · ${person.detail}`, top: at, fraction: at / height });
-        }
-      }
-      for (const item of liveDiscussions) {
-        const top = columnTop + anchorTop(anchorTops, item);
-        scrollMarks.push({ key: `conversation:${item.conversationId}`, kind: "discussion", top, fraction: top / height,
-          unread: item.unread, title: `${item.name ?? "Conversation"}${item.unread ? ` · ${item.unread} unread` : ""}` });
-      }
-    }
-  }
-
-  return { suggestionMark, edgePens: writersInMargin ? [] : pens, marginWriters, editors, marginView, marginEnd, edgeOffscreen, scrollMarks };
+  return { suggestionMark };
 }

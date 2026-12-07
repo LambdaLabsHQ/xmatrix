@@ -2674,32 +2674,6 @@ export function findMarkdownLinkSpans(text: string): MarkdownLinkSpan[] {
   return spans;
 }
 
-export interface MarginCommentVisibilityPlanResult {
-  readonly placedVisible: number;
-  readonly overflowVisible: number;
-  readonly totalVisible: number;
-}
-
-export function marginCommentVisibilityPlan(
-  totalOpenComments: number,
-  placedByLayout: number,
-): MarginCommentVisibilityPlanResult {
-  const clampCount = (v: number) => Math.min(10_000, Math.max(0, Math.trunc(v)));
-  const raw = mbt.margin_comment_visibility_plan(
-    clampCount(totalOpenComments),
-    clampCount(placedByLayout),
-  ) as {
-    placed_visible: number;
-    overflow_visible: number;
-    total_visible: number;
-  };
-  return {
-    placedVisible: raw.placed_visible,
-    overflowVisible: raw.overflow_visible,
-    totalVisible: raw.total_visible,
-  };
-}
-
 export interface SelectionToolbarCapabilitiesResult {
   readonly showToolbar: boolean;
   readonly showFormatting: boolean;

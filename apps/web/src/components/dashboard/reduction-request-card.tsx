@@ -41,7 +41,7 @@ import { WorkingCursorCaret } from "./workspace-shell-rich-message";
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 
-function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
+export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
   const resolved = alignment ?? DEFAULT_INLINE_COMMENT_ALIGNMENT;
   const cardLeft = resolved.cardLeft > 0 ? resolved.cardLeft : 0;
   return {

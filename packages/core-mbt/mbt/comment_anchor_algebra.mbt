@@ -371,49 +371,6 @@ pub fn page_comment_transition(
 }
 
 ///|
-/// Conservation plan for persisted Page in-place comments in `PageMargin` when
-/// `layoutMargin(..., end)` cannot fit every card within the page height `end`.
-pub(all) struct MarginCommentVisibilityPlan {
-  placed_visible : Int
-  overflow_visible : Int
-  total_visible : Int
-}
-
-///|
-/// Proves 100% conservation of persisted Page in-place comments in `PageMargin`:
-/// any comment clipped by `layoutMargin(..., end)` is promoted to the visible
-/// overflow stack so zero open comments can ever become `invisible`.
-#export_name("margin_comment_visibility_plan")
-pub fn margin_comment_visibility_plan(
-  total_open_comments : Int,
-  placed_by_layout : Int,
-) -> MarginCommentVisibilityPlan where {
-  proof_require: total_open_comments >= 0 && total_open_comments <= 10_000,
-  proof_require: placed_by_layout >= 0 && placed_by_layout <= 10_000,
-  proof_ensure: res => res.total_visible == total_open_comments,
-  proof_ensure: res => res.placed_visible + res.overflow_visible == total_open_comments,
-  proof_ensure: res => res.placed_visible >= 0 && res.overflow_visible >= 0,
-  proof_ensure: res => if placed_by_layout >= total_open_comments {
-    res.overflow_visible == 0 && res.placed_visible == total_open_comments
-  } else {
-    res.placed_visible == placed_by_layout &&
-    res.overflow_visible == total_open_comments - placed_by_layout
-  },
-} {
-  let clamped_placed = if placed_by_layout > total_open_comments {
-    total_open_comments
-  } else {
-    placed_by_layout
-  }
-  let overflow = total_open_comments - clamped_placed
-  {
-    placed_visible: clamped_placed,
-    overflow_visible: overflow,
-    total_visible: clamped_placed + overflow,
-  }
-}
-
-///|
 /// Unified selection toolbar capability policy shared by PageEditor and
 /// Channel LiveBlockEditor. Proved exhaustively by Z3 via `moon prove`.
 pub(all) struct SelectionToolbarCapabilities {

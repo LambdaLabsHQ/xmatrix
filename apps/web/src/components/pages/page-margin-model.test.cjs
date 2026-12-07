@@ -3,7 +3,7 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
-  MARGIN_GAP, anchorTop, layoutMargin, listedMessage, marginConversations, openBesideDraft, sectionConversationCounts, withOpenConversation,
+  listedMessage, marginConversations,
 } = require("./page-margin-model.ts");
 
 const NOW = Date.parse("2026-09-27T12:00:00.000Z");
@@ -68,7 +68,6 @@ test("open discussions, live Agents, unread messages and the last day keep a con
   const resolved = cards.find((card) => card.conversationId === "resolved");
   assert.equal(resolved.resolved, true);
   assert.equal(resolved.anchor, "block:status", "a resolved discussion falls back to its section");
-  assert.deepEqual(Object.fromEntries(sectionConversationCounts(cards)), { status: { total: 7, quiet: 3 } });
 });
 
 test("a conversation the listing leaves out is not shown, and what the client knows live wins when newer", () => {
@@ -96,86 +95,6 @@ test("a conversation the listing leaves out is not shown, and what the client kn
   const older = marginConversations({ now: NOW, links });
   assert.deepEqual(older.map((item) => item.conversationId).sort(), ["hidden", "mine"],
     "an older Hub lists no conversations, and every link still shows");
-});
-
-test("an anchor whose text is gone falls back to its section, then to the top", () => {
-  const tops = new Map([["block:status", 120], ["page", 0]]);
-  assert.equal(anchorTop(tops, { anchor: "text:gone", blockId: "status" }), 120);
-  assert.equal(anchorTop(tops, { anchor: "text:gone", blockId: "missing" }), 0);
-  assert.equal(anchorTop(new Map([["text:l", 300]]), { anchor: "text:l", blockId: "status" }), 300);
-});
-
-test("cards sit at their anchors and push down the ones after them; a focused card sits exactly at its anchor", () => {
-  const cards = [{ id: "a", top: 100, height: 80 }, { id: "b", top: 120, height: 60 }, { id: "c", top: 400, height: 40 }];
-  assert.deepEqual(Object.fromEntries(layoutMargin(cards)),
-    { a: 100, b: 180 + MARGIN_GAP, c: 400 });
-  assert.deepEqual(Object.fromEntries(layoutMargin(cards, "b")),
-    { a: 120 - MARGIN_GAP - 80, b: 120, c: 400 });
-  // Near the top, the focused card's neighbours cannot move above the page: it stays at its passage, and a card
-  // with no room above it waits until it closes, rather than the column taking the open card down the page.
-  const crowded = layoutMargin([{ id: "a", top: 0, height: 50 }, { id: "b", top: 10, height: 50 }], "b");
-  assert.deepEqual(Object.fromEntries(crowded), { b: 10 });
-  const stacked = layoutMargin([{ id: "head", top: 0, height: 120 }, { id: "a", top: 40, height: 200 },
-    { id: "b", top: 60, height: 200 }, { id: "open", top: 300, height: 400 }, { id: "c", top: 320, height: 60 }], "open");
-  assert.deepEqual(Object.fromEntries(stacked), { b: 60, open: 300, c: 700 + MARGIN_GAP });
-  // With nothing open, a column crowded at the top still moves down rather than above the page.
-  assert.deepEqual(Object.fromEntries(layoutMargin([{ id: "a", top: -20, height: 50 }, { id: "b", top: 10, height: 50 }])),
-    { a: 0, b: 50 + MARGIN_GAP });
-});
-
-test("a comment box written in the margin and an open thread both stay in view, neither over the other", () => {
-  const box = { top: 400, height: 90 };
-  // A thread whose passage is above the box keeps its place and ends over the box, scrolling inside.
-  assert.deepEqual(openBesideDraft(100, box, 2000, 192), { top: 100, room: 300 - MARGIN_GAP });
-  // With too little room above, or with its passage below, it stands under the box, down to the page's end.
-  assert.deepEqual(openBesideDraft(300, box, 2000, 192), { top: 490 + MARGIN_GAP, room: 2000 - 490 - MARGIN_GAP });
-  assert.deepEqual(openBesideDraft(900, box, 2000, 192), { top: 900, room: 1100 });
-  assert.deepEqual(openBesideDraft(420, box, 600, 192), { top: 490 + MARGIN_GAP, room: 192 });
-  assert.deepEqual(openBesideDraft(420, box, null, 192), { top: 490 + MARGIN_GAP, room: null });
-  // Laid out with the box as the focused place, the thread is where it was put and the other cards go round both.
-  const above = layoutMargin([{ id: "a", top: 90, height: 60 }, { id: "open", top: 100, height: 300 - MARGIN_GAP },
-    { id: "box", ...box }, { id: "b", top: 410, height: 60 }], "box");
-  assert.deepEqual(Object.fromEntries(above), { a: 100 - MARGIN_GAP - 60, open: 100, box: 400, b: 490 + MARGIN_GAP });
-  const below = layoutMargin([{ id: "open", top: 490 + MARGIN_GAP, height: 500 }, { id: "box", ...box }], "box");
-  assert.deepEqual(Object.fromEntries(below), { box: 400, open: 490 + MARGIN_GAP });
-});
-
-test("the margin fits the page: near its end the cards move up, and what still does not fit beside an open one waits", () => {
-  const cards = [{ id: "a", top: 100, height: 80 }, { id: "open", top: 900, height: 500 }, { id: "b", top: 950, height: 60 }];
-  // Without the end, the open card sits at its anchor and pushes the one after it far below.
-  assert.deepEqual(Object.fromEntries(layoutMargin(cards, "open")), { a: 100, open: 900, b: 1400 + MARGIN_GAP });
-  // With room, nothing changes.
-  assert.deepEqual(Object.fromEntries(layoutMargin(cards, "open", 2000)), Object.fromEntries(layoutMargin(cards, "open")));
-  // Near the end, the open card rises only to end with the page, and the card after it is left out while it is open.
-  assert.deepEqual(Object.fromEntries(layoutMargin(cards, "open", 1000)), { a: 100, open: 500 });
-  // With nothing open, the cards past the end move up, in their order, until the last ends with the page.
-  const closed = [{ id: "a", top: 100, height: 80 }, { id: "b", top: 950, height: 60 }, { id: "c", top: 960, height: 60 }];
-  assert.deepEqual(Object.fromEntries(layoutMargin(closed, null, 1000)),
-    { a: 100, b: 1000 - 60 - MARGIN_GAP - 60, c: 1000 - 60 });
-  // A page shorter than its cards keeps the first ones and leaves out the rest.
-  const short = layoutMargin(closed, null, 150);
-  assert.deepEqual(Object.fromEntries(short), { a: 0, b: 80 + MARGIN_GAP });
-});
-
-test("the conversation open in the margin shows there even once it has sunk, or before the page links it", () => {
-  const cards = marginConversations({
-    now: NOW,
-    links: [link({ conversationId: "quiet", blockId: "notes" })],
-    conversations: [conversation({ conversationId: "quiet" })],
-  });
-  assert.equal(cards[0].live, false);
-  const open = withOpenConversation(cards, "quiet");
-  assert.equal(open.length, 1);
-  assert.equal(open[0].live, true);
-  assert.equal(open[0].anchor, "block:notes");
-  assert.equal(cards[0].live, false, "the listing itself is unchanged");
-
-  const unlinked = withOpenConversation(cards, "elsewhere", "Elsewhere");
-  assert.equal(unlinked.length, 2);
-  assert.deepEqual({ ...unlinked[1], activityAt: undefined }, { conversationId: "elsewhere", name: "Elsewhere",
-    anchor: "page", blockId: "", quote: null, linkId: null, lastMessage: null, agents: [], unread: 0,
-    activityAt: undefined, live: true, resolved: false });
-  assert.deepEqual(withOpenConversation(cards, null), cards);
 });
 
 test("the listing's people and Agents are drawn by their own faces, never by their names", () => {

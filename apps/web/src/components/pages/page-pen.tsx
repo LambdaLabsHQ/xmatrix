@@ -44,7 +44,7 @@ function penStatus(person: PresentPerson): string {
  * what it is doing, and the channel its words come from when `from` is on. Without, the face alone, with a
  * short tag under it while it thinks or went quiet. While it writes, its dots run, as a chat shows typing.
  */
-export const PAGE_WRITER_DOTS_CLASS =
+const PAGE_WRITER_DOTS_CLASS =
   "page-writer-dots inline-flex gap-[2px] [&>i]:size-1 [&>i]:rounded-full [&>i]:bg-current [&>i]:animate-[page-writer-dot_1.2s_ease-in-out_infinite] [&>i:nth-child(2)]:[animation-delay:0.15s] [&>i:nth-child(3)]:[animation-delay:0.3s] motion-reduce:[&>i]:animate-none motion-reduce:[&>i]:opacity-70";
 
 export const NAMED_PAGE_PEN_CLASS =
@@ -108,18 +108,5 @@ export function CardPen({ person }: { person: PresentPerson }) {
         <PenContent person={person} named from={false} />
       </span>
     </span>
-  );
-}
-
-export function MarginPen({ person, open, onPress }: { person: PresentPerson; open: boolean; onPress: () => void }) {
-  return (
-    <div className="page-pens is-named page-margin-pen">
-      <button type="button" onClick={onPress} aria-expanded={open}
-        className={cn(NAMED_PAGE_PEN_CLASS, "page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", person.editing && "is-writing")}
-        style={{ "--page-pen-color": person.color } as CSSProperties}
-        aria-label={`${person.name} is ${person.editing ? "writing" : "here"}`} title={`${person.name} · ${person.detail}`}>
-        <PenContent person={person} named from={false} />
-      </button>
-    </div>
   );
 }
