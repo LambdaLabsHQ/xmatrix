@@ -394,7 +394,8 @@ test("concurrent human typing in Block A and external single-block edit in Block
   assert.equal(stale.applied, false);
   assert.equal(stale.reason, "stale_version");
 
-  // Same-block conflict: external edit targets Block A ("blk-status-p") while human has uncommitted edits there.
+  // Same-block overlap: external edit targets Block A ("blk-status-p") while human has uncommitted edits there.
+  // Converges cleanly without conflict markers while preserving the active human's live typing.
   const conflict = await session.applyExternalBlockEdit({
     blockId: "blk-status-p",
     entityVersion: 2,
@@ -403,9 +404,9 @@ test("concurrent human typing in Block A and external single-block edit in Block
     authorLabel: "antigravity:6",
   });
   assert.equal(conflict.applied, true);
-  assert.equal(conflict.hadConflict, true);
+  assert.equal(conflict.hadConflict, false);
   assert.ok(alice.markdown().includes("Human editing status"));
-  assert.ok(alice.markdown().includes("External status rewrite"));
+  assert.equal(alice.markdown().includes("Concurrent edit"), false);
 });
 
 test("running Norn program guard stays enforced identically under per-block Y.Doc sharding", async () => {

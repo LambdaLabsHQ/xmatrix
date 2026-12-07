@@ -494,7 +494,11 @@ export const ghWorkflowIsTerminal = (status: string, sameKey: boolean): boolean 
 // --- 14. Channel Block Yjs CRDT session flush & external-edit merge ---
 
 const FLUSH_ACTIONS = ["skip_keep_dirty", "skip_clear_dirty", "reject_empty", "commit"] as const;
-const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "sole_author_word_merge", "conflict_merge"] as const;
+const POST_COMMIT_RECONCILE_ACTIONS = ["noop", "adopt_persisted", "word_merge_prefer_live"] as const;
+const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "crdt_word_merge"] as const;
+const DISCONNECT_ACTIONS = ["keep_active", "persist_and_hibernate", "flush_persist_and_hibernate", "destroy_and_clear"] as const;
+const WRITE_ROUTES = ["direct_pg", "route_through_do", "tombstone_close_do"] as const;
+const PG_MERGE_MODES = ["direct_incoming", "same_actor_word_merge_or_incoming", "cross_actor_converge_prefer_incoming"] as const;
 const CRDT_RECONNECT_ACTIONS = ["sync", "reset_epoch"] as const;
 
 export const blockSessionCrdtReconnectAction = (
@@ -525,6 +529,16 @@ export const blockSessionPostCommitDirty = (
   persistedEqBody: boolean, reconciledEqPersisted: boolean, epochUnchanged: boolean, priorDirty: boolean,
 ): boolean => mbt.block_session_post_commit_dirty(persistedEqBody, reconciledEqPersisted, epochUnchanged, priorDirty);
 
+export const blockSessionPostCommitReconcileAction = (i: {
+  readonly persistedEqBody: boolean;
+  readonly epochUnchanged: boolean;
+  readonly latestEqBody: boolean;
+  readonly latestEqPersisted: boolean;
+}): (typeof POST_COMMIT_RECONCILE_ACTIONS)[number] =>
+  POST_COMMIT_RECONCILE_ACTIONS[mbt.block_session_post_commit_reconcile_action(
+    i.persistedEqBody, i.epochUnchanged, i.latestEqBody, i.latestEqPersisted,
+  )] ?? "noop";
+
 export const blockSessionExternalEditPlan = (i: {
   readonly sessionActive: boolean;
   readonly incomingVersion: number;
@@ -532,11 +546,36 @@ export const blockSessionExternalEditPlan = (i: {
   readonly dirty: boolean;
   readonly localEqCommitted: boolean;
   readonly localEqIncoming: boolean;
-  readonly isSameSoleEditor: boolean;
 }): (typeof EXTERNAL_EDIT_PLANS)[number] =>
   EXTERNAL_EDIT_PLANS[mbt.block_session_external_edit_plan(
-    i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming, i.isSameSoleEditor,
+    i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming,
   )] ?? "ignore_inactive";
+
+export const blockSessionDisconnectAction = (i: {
+  readonly remainingClients: number;
+  readonly dirty: boolean;
+  readonly tombstoned: boolean;
+}): (typeof DISCONNECT_ACTIONS)[number] =>
+  DISCONNECT_ACTIONS[mbt.block_session_disconnect_action(
+    nat(i.remainingClients), i.dirty, i.tombstoned,
+  )] ?? "persist_and_hibernate";
+
+export const blockSessionWriteRoute = (i: {
+  readonly hasLiveEditors: boolean;
+  readonly skipYjsSync: boolean;
+  readonly isTombstone: boolean;
+  readonly hasExpectedVersion?: boolean;
+}): (typeof WRITE_ROUTES)[number] =>
+  WRITE_ROUTES[mbt.block_session_write_route(
+    i.hasLiveEditors, i.skipYjsSync, i.isTombstone, i.hasExpectedVersion === true,
+  )] ?? "direct_pg";
+
+export const blockSessionPgMergeMode = (
+  baseEqCurrent: boolean,
+  incomingEqCurrent: boolean,
+  sameLastWriter: boolean,
+): (typeof PG_MERGE_MODES)[number] =>
+  PG_MERGE_MODES[mbt.block_session_pg_merge_mode(baseEqCurrent, incomingEqCurrent, sameLastWriter)] ?? "direct_incoming";
 
 // --- 15. Routing quota probe attribution, merge & skew ---
 
