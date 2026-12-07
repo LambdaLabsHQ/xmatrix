@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parse as parseYaml } from "yaml";
 
 import {
   buildServerBetaReceipt,
@@ -137,4 +139,17 @@ test("orchestrateServerBetaDeploy halts before Web activation and receipts if PG
   assert.equal(ran.includes("activateWeb"), false);
   assert.equal(ran.includes("receipt"), false);
   assert.equal(ran.includes("release"), false);
+});
+
+test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) and share explicit Hub secrets", () => {
+  const betaRaw = readFileSync(new URL("../.github/workflows/deploy-server-beta.yml", import.meta.url), "utf8");
+  const serverRaw = readFileSync(new URL("../.github/workflows/server-release.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(betaRaw, /toJSON\(\s*secrets\s*\)/iu);
+  assert.doesNotMatch(serverRaw, /toJSON\(\s*secrets\s*\)/iu);
+
+  const server = parseYaml(serverRaw);
+  const hubDeployEnv = server.jobs.hub.steps.find((s) => s.name === "Deploy tagged Hub to production")?.env;
+  const betaStepEnv = server.jobs["server-beta"].steps.find((s) => s.run?.includes("scripts/server-beta-deploy.mjs"))?.env;
+  assert.ok(hubDeployEnv && betaStepEnv, "both Hub deploy steps must declare explicit secret maps");
+  assert.deepEqual(Object.keys(betaStepEnv).sort(), Object.keys(hubDeployEnv).sort());
 });

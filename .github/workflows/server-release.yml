@@ -198,7 +198,7 @@ jobs:
 
       - name: Deploy tagged Hub to production
         working-directory: packages/hub
-        env:
+        env: &production_hub_secrets
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           XMATRIX_SECRET_CATALOG_KEY: ${{ secrets.XMATRIX_SECRET_CATALOG_KEY }}
@@ -975,3 +975,42 @@ jobs:
 
       - name: Verify HTTP redirects to HTTPS
         run: node scripts/https-postdeploy-smoke.mjs "$XMATRIX_APP_ORIGIN" "$XMATRIX_HUB_ORIGIN"
+
+  server-beta:
+    name: ${{ inputs.target == 'server-beta' && format('Deploy server beta ({0})', inputs.release_scope) || 'inactive-server-beta' }}
+    if: github.ref == 'refs/heads/main' && inputs.target == 'server-beta'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      XMATRIX_RUNTIME_LOCATION_HINT: ${{ vars.XMATRIX_RUNTIME_LOCATION_HINT }}
+      XMATRIX_HUB_CANARY_HOLD_SECONDS: ${{ vars.XMATRIX_HUB_CANARY_HOLD_SECONDS }}
+      NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
+      R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+      R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+      XMATRIX_RELEASE_GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+      POSTGRES_MIGRATION_DATABASE_URL: ${{ secrets.POSTGRES_MIGRATION_DATABASE_URL }}
+      POSTGRES_SHARD_1_MIGRATION_DATABASE_URL: ${{ secrets.POSTGRES_SHARD_1_MIGRATION_DATABASE_URL }}
+      XMATRIX_HYPERDRIVE_ID: ${{ secrets.XMATRIX_HYPERDRIVE_ID }}
+      XMATRIX_HYPERDRIVE_SHARD_1_ID: ${{ secrets.XMATRIX_HYPERDRIVE_SHARD_1_ID }}
+      XMATRIX_PLATFORM_ADMIN_EMAILS: ${{ secrets.XMATRIX_PLATFORM_ADMIN_EMAILS }}
+      XMATRIX_PLATFORM_ADMIN_SPACE_ID: ${{ secrets.XMATRIX_PLATFORM_ADMIN_SPACE_ID }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DSN_HUB: ${{ secrets.SENTRY_DSN_HUB }}
+      SENTRY_DSN_WEB: ${{ secrets.SENTRY_DSN_WEB }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - *clear_server_proxy
+
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "xmatrix @xmatrix/db"
+
+      - name: Verify CI ledger, claim semver beta tag, deploy, verify, and record receipt
+        env: *production_hub_secrets
+        run: node scripts/server-beta-deploy.mjs deploy --components "${{ inputs.release_scope }}"

@@ -324,13 +324,7 @@ async function fetchJsonWithRetry(url, check, { attempts = 20, delayMs = 1000, l
 async function runDeployCli(argv) {
   const scope = parseServerBetaScope(argumentValue(argv, "--components", "hub,web"));
   const env = process.env;
-  // Consume optional bulk secrets JSON in-process and scrub it immediately so
-  // no child process (pnpm, wrangler, smoke scripts) ever inherits it.
-  const productionSecrets = env.XMATRIX_PRODUCTION_SECRETS_JSON
-    ? JSON.parse(env.XMATRIX_PRODUCTION_SECRETS_JSON)
-    : {};
-  delete env.XMATRIX_PRODUCTION_SECRETS_JSON;
-  const hubSecretSource = { ...productionSecrets, ...env };
+  const hubSecretSource = env;
   const deploySha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPOSITORY_ROOT, encoding: "utf8" }).trim();
   const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: REPOSITORY_ROOT, encoding: "utf8" }).trim();
   if (dirty) throw new Error("Refusing to deploy from a dirty checkout");
