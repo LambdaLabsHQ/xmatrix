@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
 
 const PAGE = { pageId: "p-plan", parentPageId: null, title: "Bali plan", position: "V", accessMode: "open",
   headRevision: 4, agentSuggestOnly: false, canEdit: true, updatedAt: E2E_NOW };
@@ -12,29 +12,33 @@ const AGENT = { kind: "agent", identityId: "agent:channel-general:1", agentId: "
 
 test.use({ viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 
-for (const first of ["bookmark", "edit card"] as const) test(`page edits and bookmarks share revisions (${first} loads first), with a way back`, async ({ page }) => {
+async function setupPageEditCardFixtures(
+  page: Parameters<Parameters<typeof test>[2]>[0]["page"],
+  opts: { readonly deferAwareness?: boolean; readonly deferEdits?: boolean; readonly includeUserAsk?: boolean } = {},
+) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 2, historyHeadSequence: 2 }] });
-  await fixtureJson(page, "edit-history", "**/api/xmatrix/channels/channel-general/history**", { messages: [
-    { messageId: "asked", channelId: E2E_CHANNEL.id, sequence: 1, body: "Draft the plan from my mail", sentAt: E2E_NOW,
-      from: E2E_USER_SENDER },
+  const messages = [
+    ...(opts.includeUserAsk ? [{ messageId: "asked", channelId: E2E_CHANNEL.id, sequence: 1,
+      body: "Draft the plan from my mail", sentAt: E2E_NOW, from: E2E_USER_SENDER }] : []),
     { messageId: "reply", channelId: E2E_CHANNEL.id, sequence: 2, body: "Wrote the outline into the page.",
       sentAt: E2E_NOW, from: AGENT },
-  ], hasMore: false });
+  ];
+  await fixtureJson(page, "edit-history", "**/api/xmatrix/channels/channel-general/history**", { messages, hasMore: false });
   await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [PAGE] });
-  // Both surfaces read the same historical revisions. Their shared cache must retain complete documents.
   await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u,
     { links: [{ linkId: "l-plan", conversationId: E2E_CHANNEL.id, pageId: PAGE.pageId, blockId: "itinerary",
       source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW }] });
   await fixtureJson(page, "current-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u,
     { page: { ...PAGE, body: `${AFTER}\n## Notes\n\nReady.\n`,
-      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } } });
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } } },
+    { method: "GET" });
   await fixtureRule(page, { id: "awareness", pattern: /\/pages\/p-plan\/awareness(?:\?.*)?$/u,
-    responder: { kind: first === "edit card" ? "deferred" : "static", json: {
+    responder: { kind: opts.deferAwareness ? "deferred" : "static", json: {
       pageId: PAGE.pageId, headRevision: 4, blocks: [{ blockId: "itinerary", updated: {
         revision: 3, authors: [{ kind: "agent", id: "a1", label: "claude" }],
         conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW } }] } } });
   await fixtureRule(page, { id: "page-edits", pattern: "**/api/xmatrix/channels/channel-general/page-edits/query",
-    method: "POST", responder: { kind: first === "bookmark" ? "deferred" : "static", json: { edits: [
+    method: "POST", responder: { kind: opts.deferEdits ? "deferred" : "static", json: { edits: [
     { messageId: "reply", pageId: "p-plan", title: "Bali plan",
       revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }] },
   ] } } });
@@ -42,6 +46,14 @@ for (const first of ["bookmark", "edit card"] as const) test(`page edits and boo
     await fixtureJson(page, `revision-${revision}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/p-plan\\?revision=${revision}$`, "u"),
       { page: { ...PAGE, body, revisionInfo: { revision, basedOnRevision: revision - 1, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } } });
   }
+}
+
+for (const first of ["bookmark", "edit card"] as const) test(`page edits and bookmarks share revisions (${first} loads first), with a way back`, async ({ page }) => {
+  await setupPageEditCardFixtures(page, {
+    deferAwareness: first === "edit card",
+    deferEdits: first === "bookmark",
+    includeUserAsk: true,
+  });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
   const card = page.getByTestId("page-edit-card");
@@ -88,4 +100,106 @@ for (const first of ["bookmark", "edit card"] as const) test(`page edits and boo
   await back.click();
   await expect(page).toHaveURL(/channel-general/u);
   await expect(page.locator(".app-message-row", { hasText: "Wrote the outline" })).toBeVisible();
+});
+
+test("PageEditCard opens a live read/write Memory window inside Flow and Channel details lists linked Memory", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupPageEditCardFixtures(page);
+  await fixtureJson(page, "edit-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u,
+    { page: { ...PAGE, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nLeave on 4 November on GA 859.\n" } },
+    { method: "PUT" });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  // Linked Memory appears cleanly in Channel details drawer.
+  const detailsMemory = page.getByTestId("channel-details-memory");
+  await expect(detailsMemory).toBeVisible();
+  await expect(detailsMemory).toContainText("Bali plan");
+  await expect(detailsMemory).toContainText("Itinerary");
+
+  // Open the interactive Live Transclusion window directly inside the Flow card.
+  const card = page.getByTestId("page-edit-card");
+  await card.getByTestId("page-edit-live-window-toggle").click();
+  const liveWindow = card.getByTestId("memory-live-window");
+  await expect(liveWindow).toBeVisible();
+  await expect(liveWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("Memory ·Bali plan› Itinerary");
+  await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
+
+  // Live edit writes straight back to Memory truth with baseRevision + sectionId.
+  await liveWindow.getByTestId("memory-live-window-edit").click();
+  const textarea = liveWindow.getByTestId("memory-live-window-editor").locator("textarea");
+  await textarea.fill("Leave on 4 November on GA 859.");
+  await liveWindow.getByTestId("memory-live-window-save").click();
+  await expect(liveWindow.getByTestId("memory-live-window-saved")).toBeVisible();
+  await expect.poll(async () => fixtureRequestBodies(page, "edit-page")).toEqual([
+    expect.objectContaining({
+      baseRevision: 4,
+      sectionId: "itinerary",
+      body: "## Itinerary\n\nLeave on 4 November on GA 859.\n",
+      conversationIds: [E2E_CHANNEL.id],
+    }),
+  ]);
+});
+
+test("Placed external Memory blocks render live in Flow, honor read-only permissions, and unplace safely", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureJson(page, "container-blocks", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks$/u, {
+    containerId: E2E_CHANNEL.id,
+    blocks: [
+      {
+        blockId: "blk-editable",
+        containerId: E2E_CHANNEL.id,
+        containerKind: "channel",
+        homeContainerId: "p-arch",
+        homeContainerKind: "page",
+        isExternalPlacement: true,
+        entityVersion: 2,
+        body: "## Rollout Plan\n\nCanary 10% traffic.",
+        headingSlug: "rollout-plan",
+        updatedAt: E2E_NOW,
+        canEditContent: true,
+        canMoveOrUnplace: true,
+      },
+      {
+        blockId: "blk-readonly",
+        containerId: E2E_CHANNEL.id,
+        containerKind: "channel",
+        homeContainerId: "p-sec",
+        homeContainerKind: "page",
+        isExternalPlacement: true,
+        entityVersion: 1,
+        body: "## Security Policy\n\nNo direct Agent edits.",
+        headingSlug: "security-policy",
+        updatedAt: E2E_NOW,
+        canEditContent: false,
+        canMoveOrUnplace: true,
+      },
+    ],
+  }, { method: "GET" });
+  await fixtureJson(page, "patch-placed", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks\/blk-editable$/u,
+    { kind: "edit", blockId: "blk-editable", homeContainerId: "p-arch", entityVersion: 3, body: "## Rollout Plan\n\nCanary 50% traffic.", updatedAt: E2E_NOW },
+    { method: "PATCH" });
+  await fixtureJson(page, "unplace-placed", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks\/blk-editable$/u,
+    { removed: true }, { method: "DELETE" });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const container = page.getByTestId("flow-placed-memory-windows");
+  const windows = container.getByTestId("memory-live-window");
+  await expect(windows).toHaveCount(2);
+
+  // Read-only Memory window enforces home page permission.
+  const readonlyWindow = windows.nth(1);
+  await expect(readonlyWindow.getByTestId("memory-live-window-readonly")).toBeVisible();
+  await expect(readonlyWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
+
+  // Editable placed block writes through via PATCH and unplaces via DELETE without deleting Memory truth.
+  const editableWindow = windows.nth(0);
+  await editableWindow.getByTestId("memory-live-window-edit").click();
+  await editableWindow.getByTestId("memory-live-window-editor").locator("textarea").fill("## Rollout Plan\n\nCanary 50% traffic.");
+  await editableWindow.getByTestId("memory-live-window-save").click();
+  await expect.poll(async () => fixtureRequestBodies(page, "patch-placed")).toEqual([
+    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic.", expectedVersion: 2 }),
+  ]);
+
+  await editableWindow.getByTestId("memory-live-window-unplace").click();
+  await expect.poll(async () => fixtureRequests(page, "unplace-placed")).toHaveLength(1);
 });

@@ -4,11 +4,13 @@ import { useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown, FileText } from "lucide-react";
+import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi } from "@/lib/pages/page-client";
+import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
@@ -103,18 +105,20 @@ export function PageEditCards({ edits, channelId, messageId }: {
   return (
     <div className="app-page-edits mt-1.5 flex max-w-[34rem] flex-col gap-1.5">
       {edits.map((edit) => (
-        <PageEditCard key={edit.pageId} edit={edit} spaceId={scope.spaceId} token={scope.token}
+        <PageEditCard key={edit.pageId} edit={edit} channelId={channelId} spaceId={scope.spaceId} token={scope.token}
           onOpen={(blockId) => scope.onOpenPage(edit.pageId, blockId, { from: { channelId, messageId } })} />
       ))}
     </div>
   );
 }
 
-function PageEditCard({ edit, spaceId, token, onOpen }: {
-  edit: PageMessageEdit; spaceId: string; token: string; onOpen: (blockId: string | null) => void;
+function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
+  edit: PageMessageEdit; channelId: string; spaceId: string; token: string; onOpen: (blockId: string | null) => void;
 }) {
   const { user } = useAuth();
+  const depth = useMemoryTransclusionDepth();
   const [open, setOpen] = useState(false);
+  const [liveWindowOpen, setLiveWindowOpen] = useState(false);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
   const read = useQueries({
@@ -148,6 +152,13 @@ function PageEditCard({ edit, spaceId, token, onOpen }: {
     ...glimpses.filter((glimpse) => glimpse.kind === "removed")].slice(0, PREVIEW);
   const body = `page-edit-${edit.messageId}-${edit.pageId}`;
   const btnFocus = "cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:rounded-[6px]";
+  const canShowLiveWindow = memoryTransclusionRenderMode({
+    depth,
+    isSameContainer: channelId === edit.pageId,
+    canReadHome: true,
+  }) === "live_window";
+  const primaryBlockId = glimpses[0]?.blockId || null;
+  const primarySectionTitle = named[0] || null;
   return (
     <div className="app-page-edit rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3 pt-2 pb-1.5" data-testid="page-edit-card" data-open={open || undefined}>
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
@@ -179,10 +190,36 @@ function PageEditCard({ edit, spaceId, token, onOpen }: {
           {!open && glimpses.length > PREVIEW
             ? <button type="button" className={`app-page-edit-more p-0 text-muted-foreground hover:text-foreground ${btnFocus}`} onClick={() => setOpen(true)}>{glimpses.length - PREVIEW} more</button>
             : <span />}
-          <button type="button" className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`} onClick={() => onOpen(glimpses[0]?.blockId || null)}>
-            Open page <ArrowUpRight aria-hidden="true" className="size-[13px]" />
-          </button>
+          <span className="inline-flex items-center gap-3">
+            {canShowLiveWindow && (
+              <button
+                type="button"
+                data-testid="page-edit-live-window-toggle"
+                aria-expanded={liveWindowOpen}
+                className={`p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
+                onClick={() => setLiveWindowOpen((was) => !was)}
+              >
+                {liveWindowOpen ? "Hide live" : "Edit live"}
+              </button>
+            )}
+            <button type="button" className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`} onClick={() => onOpen(primaryBlockId)}>
+              Open page <ArrowUpRight aria-hidden="true" className="size-[13px]" />
+            </button>
+          </span>
         </p>
+        {liveWindowOpen && canShowLiveWindow && (
+          <MemoryLiveBlockWindow
+            spaceId={spaceId}
+            hostContainerId={channelId}
+            pageId={edit.pageId}
+            pageTitle={edit.title}
+            blockId={primaryBlockId}
+            sectionTitle={primarySectionTitle}
+            token={token}
+            onOpenPage={(_targetPageId, targetBlockId) => onOpen(targetBlockId ?? null)}
+            onClose={() => setLiveWindowOpen(false)}
+          />
+        )}
       </div>
     </div>
   );

@@ -175,6 +175,7 @@ import { channelTitle } from "@/components/dashboard/channel-links";
 import { WorkspaceSearchDialog } from "./workspace-search";
 import type { SearchFilters } from "./workspace-search-model";
 import { ConversationPageCards, useConversationPages } from "@/components/pages/conversation-page-cards";
+import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, PageDocumentSkeleton, ToolDetailSkeleton } from "./view-skeletons";
 
@@ -2480,6 +2481,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           conversationName={selectedChannel.name ?? null} onOpenPage={openPage}
           excludePageId={placement === "beside-page" ? selectedPageId : null} />
       )}
+      {!companion && !isDraftSurface && selectedChannel && token && (
+        <FlowPlacedMemoryWindows
+          spaceId={selectedChannel.spaceId}
+          channelId={selectedChannel.id}
+          token={token}
+          canWriteFlow={canUseSelectedChannel}
+          onOpenPage={openPageAt}
+        />
+      )}
       {!isDraftSurface && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
       {!isDraftSurface && showSpaceFirstTask && (
         <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
@@ -2639,6 +2649,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       updatingVisibility={updatingChannelVisibilityId === selectedChannel?.id}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
+      onOpenPage={openPageAt}
       mobileOverlayOpen={mobileChannelDetailsOpen}
       mobileOverlayMode={mobileDetailsOverlayMode}
       onCloseMobileOverlay={closeDetailsOverlay}
