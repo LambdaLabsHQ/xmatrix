@@ -5,6 +5,23 @@
 
 use std::io;
 
+#[cfg(any(unix, windows, test))]
+fn collect_descendants(
+    root_pid: u32,
+    children: &std::collections::HashMap<u32, Vec<u32>>,
+) -> std::collections::HashSet<u32> {
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::from([root_pid]);
+    while let Some(parent) = queue.pop_front() {
+        for &child in children.get(&parent).into_iter().flatten() {
+            if child != root_pid && visited.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+    visited
+}
+
 #[cfg(any(windows, test))]
 fn process_birth_within_parent_lifetime(
     parent_created: u64,
@@ -32,6 +49,17 @@ mod lineage_tests {
         assert!(related(100, Some(200), 150));
         assert!(!related(100, Some(200), 201));
         assert!(!related(100, Some(50), 125));
+    }
+
+    #[test]
+    fn collect_descendants_walks_nested_children_and_ignores_cycles() {
+        let mut children = std::collections::HashMap::new();
+        children.insert(10, vec![20, 30]);
+        children.insert(20, vec![40]);
+        children.insert(40, vec![10, 50]);
+        children.insert(99, vec![100]);
+        let descendants = super::collect_descendants(10, &children);
+        assert_eq!(descendants, std::collections::HashSet::from([20, 30, 40, 50]));
     }
 }
 
@@ -340,6 +368,15 @@ mod platform {
         })
         .ok()?;
         Some(parents)
+    }
+
+    /// Live descendant PIDs of `root_pid`, following parent-PID links across
+    /// all sessions and job boundaries.
+    pub fn live_descendant_pids(root_pid: u32) -> HashSet<u32> {
+        let Ok(children) = snapshot_process_parents() else {
+            return HashSet::new();
+        };
+        super::collect_descendants(root_pid, &children)
     }
 
     fn process_times(handle: &OwnedHandle) -> io::Result<(u64, Option<u64>)> {
@@ -873,6 +910,36 @@ mod platform {
         result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
+    /// Live non-zombie descendant PIDs of `root_pid`, following `ppid` across
+    /// session boundaries (including PTY/background shells started via `setsid()`).
+    pub fn live_descendant_pids(root_pid: u32) -> HashSet<u32> {
+        let Ok(output) = std::process::Command::new("ps")
+            .args(["-e", "-o", "pid=", "-o", "ppid=", "-o", "stat="])
+            .output()
+        else {
+            return HashSet::new();
+        };
+        if !output.status.success() {
+            return HashSet::new();
+        }
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut fields = line.split_whitespace();
+            let (Some(pid), Some(ppid)) = (
+                fields.next().and_then(|s| s.parse::<u32>().ok()),
+                fields.next().and_then(|s| s.parse::<u32>().ok()),
+            ) else {
+                continue;
+            };
+            let state = fields.next().unwrap_or_default();
+            if state.starts_with('Z') {
+                continue;
+            }
+            children.entry(ppid).or_default().push(pid);
+        }
+        super::collect_descendants(root_pid, &children)
+    }
+
     #[derive(Clone, Copy)]
     pub(super) struct ProcessRecord {
         pub(super) pid: u32,
@@ -1152,6 +1219,10 @@ mod platform {
         false
     }
 
+    pub fn live_descendant_pids(_root_pid: u32) -> std::collections::HashSet<u32> {
+        std::collections::HashSet::new()
+    }
+
     pub fn termination_target_is_gone(_err: &io::Error) -> bool {
         false
     }
@@ -1172,7 +1243,7 @@ pub fn run_job_name(wrapper_pid: u32) -> String {
 
 pub use platform::{
     ProcessTreeGuard, bind_current_process_lifetime, configure_std_process_tree,
-    configure_tokio_process_tree, current_process_in_run_job, process_alive,
+    configure_tokio_process_tree, current_process_in_run_job, live_descendant_pids, process_alive,
     terminate_process_tree, termination_target_is_gone,
 };
 #[cfg(unix)]
@@ -1766,9 +1837,10 @@ mod unix_tests {
         let _ = detached.wait();
     }
 
-    #[test]
-    fn session_guard_preserves_detached_child_session() {
-        let pid_file = temp_pid_file("unix-detached-session-isolation");
+    fn spawn_detached_session_bridge_helper(
+        prefix: &str,
+    ) -> (std::path::PathBuf, std::process::Child, u32) {
+        let pid_file = temp_pid_file(prefix);
         let mut command = Command::new(std::env::current_exe().expect("resolve test executable"));
         command
             .args([
@@ -1779,9 +1851,16 @@ mod unix_tests {
             .env("XMATRIX_TEST_DETACHED_SESSION_HELPER", "1");
         configure_fixture_command(&mut command, &pid_file);
         configure_fixture_session(&mut command);
-        let mut old_leader = command.spawn().expect("spawn old session leader");
-        let mut guard = guard_std_child(&mut old_leader).expect("bind old session leader");
+        let parent = command.spawn().expect("spawn detached-session helper");
         let detached_pid = read_descendant_pid(&pid_file);
+        (pid_file, parent, detached_pid)
+    }
+
+    #[test]
+    fn session_guard_preserves_detached_child_session() {
+        let (pid_file, mut old_leader, detached_pid) =
+            spawn_detached_session_bridge_helper("unix-detached-session-isolation");
+        let mut guard = guard_std_child(&mut old_leader).expect("bind old session leader");
         assert!(process_alive(detached_pid));
 
         let old_session = unsafe { libc::getsid(old_leader.id() as libc::pid_t) };
@@ -1800,6 +1879,29 @@ mod unix_tests {
 
         let _ = terminate_process_tree(detached_pid);
         assert_process_exits(detached_pid);
+        let _ = std::fs::remove_file(pid_file);
+    }
+
+    #[test]
+    fn live_descendant_pids_observes_detached_session_child_until_exit() {
+        let (pid_file, mut parent, detached_pid) =
+            spawn_detached_session_bridge_helper("unix-live-descendant-pids");
+
+        let descendants = super::live_descendant_pids(parent.id());
+        assert!(
+            descendants.contains(&detached_pid),
+            "expected setsid() child {detached_pid} under parent {}, saw {descendants:?}",
+            parent.id()
+        );
+
+        let _ = terminate_process_tree(detached_pid);
+        assert_process_exits(detached_pid);
+        let _ = parent.wait();
+        let after = super::live_descendant_pids(parent.id());
+        assert!(
+            !after.contains(&detached_pid),
+            "exited child {detached_pid} must disappear from live_descendant_pids"
+        );
         let _ = std::fs::remove_file(pid_file);
     }
 }
