@@ -450,7 +450,7 @@ export function clearBrowserHash() {
 
 
 
-export { appLinkMessageIdFromHash } from "./channel-links";
+export { appLinkDocumentAddressFromHash, appLinkMessageIdFromHash } from "./channel-links";
 
 
 

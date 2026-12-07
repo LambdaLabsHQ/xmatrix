@@ -89,16 +89,11 @@ async function expectHeadingAlignedNearViewportTop(container: Locator, heading: 
     .poll(async () => {
       const containerBox = await container.boundingBox();
       const headingBox = await heading.boundingBox();
-      if (!containerBox || !headingBox) return Number.POSITIVE_INFINITY;
-      return headingBox.y - containerBox.y;
+      if (!containerBox || !headingBox) return false;
+      const delta = headingBox.y - containerBox.y;
+      return delta >= 0 && delta <= 48;
     }, { timeout: 10_000 })
-    .toBeLessThanOrEqual(48);
-
-  const containerBox = await container.boundingBox();
-  const headingBox = await heading.boundingBox();
-  expect(containerBox).not.toBeNull();
-  expect(headingBox).not.toBeNull();
-  expect(headingBox!.y - containerBox!.y).toBeGreaterThanOrEqual(0);
+    .toBe(true);
 }
 
 test("Channel renders Contents directly under Summary inside the outer details drawer with an unobstructed prose column", async ({ page }) => {
@@ -394,16 +389,25 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
   const timeline = page.locator(".app-message-timeline");
   await expect(timeline.getByTestId("document-heading-outline")).toHaveCount(0);
 
+  const expectOffWindowHeadingAtTop = async () => {
+    await expect(
+      timeline.getByText("Every TOC click should land directly at the top of the viewport"),
+    ).toBeVisible({ timeout: 20_000 });
+    await expectHeadingAlignedNearViewportTop(
+      timeline,
+      timeline.getByRole("heading", { name: "随手开聊与出处" }),
+    );
+    await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
+  };
+
   // Clicking an off-window TOC heading seeks history, lands the exact heading at viewport top, and never highlights the message row
   await detailsDrawer.getByTestId("outline-heading-item").nth(1).click();
-  await expect(
-    timeline.getByText("Every TOC click should land directly at the top of the viewport"),
-  ).toBeVisible({ timeout: 20_000 });
-  await expectHeadingAlignedNearViewportTop(
-    timeline,
-    timeline.getByRole("heading", { name: "随手开聊与出处" }),
-  );
-  await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
+  await expectOffWindowHeadingAtTop();
+
+  // Opening the channel directly via canonical `#section:<slug>` resolves off-window headings without exposing `#message:` or highlighting
+  await page.goto(`/app/personal-sspaceperso/channels/channel-long-toc#section:${encodeURIComponent("随手开聊与出处")}`);
+  await expectOffWindowHeadingAtTop();
+  await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
 });
 
 test.describe("Mobile Page details overlay", () => {

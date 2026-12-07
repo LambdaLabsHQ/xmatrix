@@ -1,4 +1,9 @@
-import { crossChannelReplyRelay, type ChannelMessage, type ChannelSnapshot } from "@xmatrix/protocol";
+import {
+  crossChannelReplyRelay,
+  formatChannelDocumentHash,
+  type ChannelMessage,
+  type ChannelSnapshot,
+} from "@xmatrix/protocol";
 import { channelAppPath, channelTitle } from "./channel-links";
 
 /**
@@ -53,7 +58,9 @@ export function messageLinkOrigin(
   return {
     ...origin,
     channelName: channelTitle(channel),
-    href: origin.messageId ? `${path}#message:${encodeURIComponent(origin.messageId)}` : path,
+    href: origin.messageId
+      ? `${path}${formatChannelDocumentHash({ kind: "block", blockId: origin.messageId })}`
+      : path,
   };
 }
 
