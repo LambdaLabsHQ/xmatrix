@@ -117,7 +117,7 @@ test("segmentMessageInteraction binds @agent:N declarations strictly by ordinal 
   const launch2 = { ...base, launchId: "l-2", instanceId: "ch:2", targetHarness: "antigravity", sourceMention: "@antigravity" };
   const launch3 = { ...base, launchId: "l-3", instanceId: "ch:3", targetHarness: "antigravity", sourceMention: "@antigravity" };
   const segs = segmentMessageInteraction(
-    "分工 @antigravity:2 machine:srv model:gemini-4-neon 和 @antigravity:3 machine:Mac model:opus",
+    "分工 @antigravity:2 machine:srv model:gemini-3-pro 和 @antigravity:3 machine:Mac model:opus",
     { launches: [launch2, launch3] },
   );
   const launchSegs = segs.filter((s) => s.presentationRef === "launch.v1");

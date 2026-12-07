@@ -316,7 +316,7 @@ test("rewriteBirthplaceSummonExpression mutates prose summons and inline fences 
     { kind: "edit", body: "先看文档 再总结" },
   );
   assert.deepEqual(
-    planBirthplaceStopMutation("段落一\n\n@antigravity:2 machine:srv model:gemini-4-neon\n\n段落二", {
+    planBirthplaceStopMutation("段落一\n\n@antigravity:2 machine:srv model:gemini-3-pro\n\n段落二", {
       ordinal: 2,
       agentName: "antigravity",
     }),
@@ -433,24 +433,24 @@ test("rewriteBirthplaceSummonExpression mutates prose summons and inline fences 
     selectionIndex: 0,
     agentName: "antigravity",
     ordinal: 2,
-    mode: { kind: "bind", agent: "antigravity", ordinal: 2, machine: "srv", model: "gemini-4-neon" },
+    mode: { kind: "bind", agent: "antigravity", ordinal: 2, machine: "srv", model: "gemini-3-pro" },
   };
-  const boundOnce = rewriteBirthplaceSummonExpression("帮我看下\n\n@antigravity machine:srv model:gemini-4-neon", bindInput);
-  assert.equal(boundOnce, "帮我看下\n\n@antigravity:2 machine:srv model:gemini-4-neon");
+  const boundOnce = rewriteBirthplaceSummonExpression("帮我看下\n\n@antigravity machine:srv model:gemini-3-pro", bindInput);
+  assert.equal(boundOnce, "帮我看下\n\n@antigravity:2 machine:srv model:gemini-3-pro");
   // Idempotent when `:2` is already bound:
   assert.equal(rewriteBirthplaceSummonExpression(boundOnce, bindInput), null);
   assert.equal(
-    rewriteBirthplaceSummonExpression("@machine:srv2006562 帮我排查", {
+    rewriteBirthplaceSummonExpression("@machine:srv-box 帮我排查", {
       selectionIndex: 0,
       agentName: "antigravity",
       ordinal: 5,
-      mode: { kind: "bind", agent: "antigravity", ordinal: 5, model: "gemini-4-neon" },
+      mode: { kind: "bind", agent: "antigravity", ordinal: 5, model: "gemini-3-pro" },
     }),
-    "@antigravity:5 machine:srv2006562 model:gemini-4-neon 帮我排查",
+    "@antigravity:5 machine:srv-box model:gemini-3-pro 帮我排查",
   );
   // Handoff (`clearOrdinal: true`) strips old `:2` so successor shows Starting until `:3` binds:
   assert.equal(
-    rewriteBirthplaceSummonExpression("正文\n\n@antigravity:2 machine:srv model:gemini-4-neon", {
+    rewriteBirthplaceSummonExpression("正文\n\n@antigravity:2 machine:srv model:gemini-3-pro", {
       ordinal: 2,
       agentName: "antigravity",
       mode: { kind: "update", agent: "codex", clearOrdinal: true, machine: "Mac", model: "gpt-5.4" },
@@ -463,7 +463,7 @@ test("parseBoundCollaboratorDeclarations and :N-anchored diff immune to sibling 
   const body = [
     "设计讨论：",
     "`@fake:9 model:x`",
-    "@antigravity:2 machine:srv model:gemini-4-neon",
+    "@antigravity:2 machine:srv model:gemini-3-pro",
     "@codex:3 machine:Mac model:gpt-5.4",
     "@claude:4:handoff:@codex",
   ].join("\n");
@@ -471,7 +471,7 @@ test("parseBoundCollaboratorDeclarations and :N-anchored diff immune to sibling 
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0].agent, "antigravity");
   assert.equal(parsed[0].ordinal, 2);
-  assert.equal(parsed[0].parsed.tags.model, "gemini-4-neon");
+  assert.equal(parsed[0].parsed.tags.model, "gemini-3-pro");
   assert.equal(parsed[1].agent, "codex");
   assert.equal(parsed[1].ordinal, 3);
   assert.equal(hasBirthplaceDeclarationCandidates(body), true);
@@ -479,11 +479,11 @@ test("parseBoundCollaboratorDeclarations and :N-anchored diff immune to sibling 
 
   // Deleting `@antigravity:2` from a two-collaborator block stops ONLY `:2` and never touches `:3`.
   const bornTwo = [
-    { instanceId: "ch:2", selectionIndex: 0, agent: "antigravity", ordinal: 2, machine: "srv", model: "gemini-4-neon" },
+    { instanceId: "ch:2", selectionIndex: 0, agent: "antigravity", ordinal: 2, machine: "srv", model: "gemini-3-pro" },
     { instanceId: "ch:3", selectionIndex: 1, agent: "codex", ordinal: 3, machine: "Mac", model: "gpt-5.4" },
   ];
   const afterDeleteFirst = diffBirthplaceSummonDelta(
-    "设计讨论\n@antigravity:2 machine:srv model:gemini-4-neon\n@codex:3 machine:Mac model:gpt-5.4",
+    "设计讨论\n@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
     "设计讨论\n@codex:3 machine:Mac model:gpt-5.4",
     bornTwo,
   );
@@ -505,7 +505,7 @@ test("parseBoundCollaboratorDeclarations and :N-anchored diff immune to sibling 
 
   // Editing bound `:2` attributes reconfigures `:2` without emitting modifiedSummonTexts (never double-launches).
   const afterModelEdit = diffBirthplaceSummonDelta(
-    "@antigravity:2 machine:srv model:gemini-4-neon\n@codex:3 machine:Mac model:gpt-5.4",
+    "@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
     "@antigravity:2 machine:srv model:opus\n@codex:3 machine:Mac model:gpt-5.4",
     bornTwo,
   );
@@ -515,7 +515,7 @@ test("parseBoundCollaboratorDeclarations and :N-anchored diff immune to sibling 
   });
 
   // Bound declaration with conditions buffers in LiveBlockEditor; bare prose mention `@antigravity:2 你好` does not.
-  assert.equal(writtenBlockCommands("@antigravity:2 machine:srv model:gemini-4-neon").length, 1);
+  assert.equal(writtenBlockCommands("@antigravity:2 machine:srv model:gemini-3-pro").length, 1);
   assert.equal(writtenBlockCommands("@antigravity:2 你好，看下这里").length, 0);
   assert.equal(hasIncompleteAgentDeclaration("@antigravity:2 machine:srv model:"), true);
   assert.equal(hasIncompleteAgentDeclaration("@antigravity:2 你好"), false);
@@ -707,10 +707,10 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   for (const complete of [
     "",
     "hello world",
-    "@antigravity machine:srv-demo model:gemini-4-neon",
+    "@antigravity machine:srv-demo model:gemini-3-pro",
     "@antigravity fix this bug",
     "@antigravity review the PR",
-    "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
+    "```collaborators\n@antigravity:1 model:gemini-3-pro\n```",
   ]) {
     assert.equal(hasIncompleteAgentDeclaration(complete), false, `expected complete: ${JSON.stringify(complete)}`);
   }
@@ -726,7 +726,7 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
       "@antigravity machine:srv-demo model:opus",
-      "@antigravity machine:srv-demo model:gemini-4-neon",
+      "@antigravity machine:srv-demo model:gemini-3-pro",
     ),
     true,
   );
@@ -747,7 +747,7 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
       "```collaborators\n@antigravity:1 model:opus\n```",
-      "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
+      "```collaborators\n@antigravity:1 model:gemini-3-pro\n```",
     ),
     true,
   );

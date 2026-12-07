@@ -272,12 +272,12 @@ test("applyResolvedLaunchConditionsToBody materializes inferred launch parameter
         selectionIndex: 0,
         agent: "antigravity",
         machine: "MacBook",
-        model: "gemini-4-neon",
+        model: "gemini-3-pro",
         effort: "high",
         repo: "LambdaLabsHQ/xmatrix",
       },
     ]),
-    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-4-neon effort:high repo:LambdaLabsHQ/xmatrix",
+    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-3-pro effort:high repo:LambdaLabsHQ/xmatrix",
   );
 
   // @auto materializes to the chosen harness + inferred parameters.
@@ -494,7 +494,7 @@ test("reconcileBirthplaceBlockDeleted symmetrically stops live born instances wi
 test("reconcileBirthplaceSummonEditDelta matches bound :N declarations cleanly without sibling drift", async () => {
   const { port, calls } = createReadTrackedPort({
     facts: [
-      { agent: "antigravity", ordinal: 2, instanceId: "ch:2", machine: "srv", model: "gemini-4-neon" },
+      { agent: "antigravity", ordinal: 2, instanceId: "ch:2", machine: "srv", model: "gemini-3-pro" },
       { agent: "codex", ordinal: 3, instanceId: "ch:3", machine: "Mac", model: "gpt-5.4" },
     ],
     birthplaceByMessage: {
@@ -508,7 +508,7 @@ test("reconcileBirthplaceSummonEditDelta matches bound :N declarations cleanly w
   // Deleting `@antigravity:2` stops ONLY `:2`, never touching `:3`.
   const deleted = await reconcileBirthplaceSummonEditDelta({
     sourceMessageId: "msg-bound",
-    previousBody: "讨论正文\n\n@antigravity:2 machine:srv model:gemini-4-neon\n@codex:3 machine:Mac model:gpt-5.4",
+    previousBody: "讨论正文\n\n@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
     body: "讨论正文\n\n@codex:3 machine:Mac model:gpt-5.4",
     port,
   });

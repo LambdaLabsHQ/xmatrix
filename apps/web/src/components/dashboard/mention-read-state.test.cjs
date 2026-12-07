@@ -83,7 +83,7 @@ test("a mention of an Agent whose machine is unreachable is marked as such", () 
 });
 
 test("composerMentionSpans highlights bound :N declarations with conditions as summons while keeping plain mentions ordinary", () => {
-  const boundWithCond = composerMentionSpans("@antigravity:2 machine:srv model:gemini-4-neon", INDEX);
+  const boundWithCond = composerMentionSpans("@antigravity:2 machine:srv model:gemini-3-pro", INDEX);
   assert.equal(boundWithCond.length, 1);
   assert.equal(boundWithCond[0].kind, "summon");
   assert.equal(boundWithCond[0].start, 0);
