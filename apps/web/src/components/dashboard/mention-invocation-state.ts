@@ -177,6 +177,24 @@ export function summonView(launch: SerializedAgentLaunch, records: readonly Seri
   }), executionId: execution?.executionId };
 }
 
+/**
+ * True when the Agent Instance born from a summon is currently stopped.
+ * Live/reborn presence always wins so a reborn instance lights back up
+ * immediately without altering the historical `"Started"` startup telemetry.
+ */
+export function isLaunchInstanceStopped(
+  launch: Pick<SerializedAgentLaunch, "instanceId" | "activity">,
+  viewLabel: InvocationChip,
+  liveResidentInstanceIds?: ReadonlySet<string>,
+): boolean {
+  if (viewLabel === "Stopped") return true;
+  if (viewLabel !== "Started") return false;
+  if (launch.instanceId && liveResidentInstanceIds !== undefined) {
+    return !liveResidentInstanceIds.has(launch.instanceId);
+  }
+  return launch.activity?.runStatus === "stopped";
+}
+
 function launchExecution(launch: SerializedAgentLaunch, records: readonly SerializedAgentMessageExecution[]) {
   return records.filter(record => record.channelId === launch.channelId && record.sourceMessageId === launch.sourceMessageId &&
     record.runId === launch.runId && record.instanceId === launch.instanceId)

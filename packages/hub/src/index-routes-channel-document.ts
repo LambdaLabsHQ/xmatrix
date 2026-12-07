@@ -30,6 +30,7 @@ import {
 } from "./channel-messages";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
+import { dispatchProductMessageTombstonePostCommit, scheduleBestEffortPostCommit } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -387,6 +388,26 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
         }),
       );
       if (!res.ok) return res.response;
+      if (actor.principal.kind === "user") {
+        const deletedChunkIds = batchOps.filter((op) => op.kind === "recall").map((op) => op.chunkId);
+        if (deletedChunkIds.length > 0) {
+          const committedAt = typeof res.payload.committedAt === "string" ? res.payload.committedAt : undefined;
+          await scheduleBestEffortPostCommit(
+            c,
+            Promise.all(
+              deletedChunkIds.map((chunkId) =>
+                dispatchProductMessageTombstonePostCommit({
+                  env: c.env,
+                  channelId,
+                  messageId: chunkId,
+                  actorUserId: actor.principal.id,
+                  ...(committedAt ? { committedAt } : {}),
+                }),
+              ),
+            ),
+          );
+        }
+      }
     }
 
     if (actor.run) {
