@@ -208,24 +208,7 @@ fn private_payload(body: &Value) -> Result<Value> {
         .cloned()
         .ok_or_else(|| failure("Invalid send payload"))?;
     if body.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "body"
-                | "clientMessageId"
-                | "senderAgentId"
-                | "senderAgentName"
-                | "senderAgentInstanceId"
-                | "senderRunId"
-                | "senderExecutionKey"
-                | "attachments"
-                | "finalReplyExecutionId"
-                | "replyToMessageId"
-                | "afterMessageId"
-                | "underMessageId"
-                | "awaitsResponse"
-                | "readThroughSequence"
-                | "launch"
-        )
+        !xmatrix_cli_channel::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str())
     }) {
         return Err(failure("Journaled send contains unsupported fields"));
     }
@@ -257,11 +240,13 @@ mod tests {
     #[test]
     fn recovery_payload_excludes_transport_credentials_and_unknown_fields() {
         let body = json!({"body": "private reply", "senderExecutionKey": "SECRET", "attachments": [],
+                "streamSegmentId": "seg-42",
                 "finalReplyExecutionId": "11111111-1111-4111-8111-111111111111",
                 "replyToMessageId": "22222222-2222-4222-8222-222222222222",
                 "afterMessageId": "33333333-3333-4333-8333-333333333333"});
         let stored = private_payload(&body).unwrap();
         assert_eq!(stored["body"], "private reply");
+        assert_eq!(stored["streamSegmentId"], "seg-42");
         assert_eq!(
             stored["finalReplyExecutionId"],
             body["finalReplyExecutionId"]
