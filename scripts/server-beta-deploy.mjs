@@ -222,6 +222,18 @@ function runAsync(command, args, { cwd = REPOSITORY_ROOT, env = process.env, cap
   });
 }
 
+function downloadR2Bundle(prefix, directory) {
+  return runAsync(process.execPath, [
+    "scripts/r2-release-store.mjs", "download-latest-attempt",
+    "--bucket", "xmatrix-release-assets",
+    "--prefix", prefix,
+    "--suffix", "bundle",
+    "--attempt", "1",
+    "--directory", directory,
+    "--exclude-manifest",
+  ]);
+}
+
 function gitAuthEnv(token) {
   if (!token) throw new Error("XMATRIX_RELEASE_GITHUB_TOKEN is required to claim and tag releases");
   const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -379,15 +391,7 @@ async function runDeployCli(argv) {
       rmSync(hubHandoffDir, { recursive: true, force: true });
       rmSync(hubBundleDir, { recursive: true, force: true });
       try {
-        await runAsync(process.execPath, [
-          "scripts/r2-release-store.mjs", "download-latest-attempt",
-          "--bucket", "xmatrix-release-assets",
-          "--prefix", `handoffs/hub-content/${contentKey}`,
-          "--suffix", "bundle",
-          "--attempt", "1",
-          "--directory", hubHandoffDir,
-          "--exclude-manifest",
-        ]);
+        await downloadR2Bundle(`handoffs/hub-content/${contentKey}`, hubHandoffDir);
         await restoreHubContentHandoff(hubHandoffDir, hubBundleDir, contentKey);
         rmSync(hubHandoffDir, { recursive: true, force: true });
         console.log(`[server-beta] reusing verified prebuilt Hub bundle (${contentKey})`);
@@ -500,15 +504,7 @@ async function runDeployCli(argv) {
       rmSync(webHandoffDir, { recursive: true, force: true });
       rmSync(path.join(REPOSITORY_ROOT, "apps/web/.open-next"), { recursive: true, force: true });
       try {
-        await runAsync(process.execPath, [
-          "scripts/r2-release-store.mjs", "download-latest-attempt",
-          "--bucket", "xmatrix-release-assets",
-          "--prefix", `handoffs/web-content/beta/${contentKey}`,
-          "--suffix", "bundle",
-          "--attempt", "1",
-          "--directory", webHandoffDir,
-          "--exclude-manifest",
-        ]);
+        await downloadR2Bundle(`handoffs/web-content/beta/${contentKey}`, webHandoffDir);
         await restoreWebContentHandoff(webHandoffDir, path.join(REPOSITORY_ROOT, "apps/web"), "beta", contentKey);
         rmSync(webHandoffDir, { recursive: true, force: true });
         console.log(`[server-beta] reusing verified prebuilt beta Web bundle (${contentKey})`);
