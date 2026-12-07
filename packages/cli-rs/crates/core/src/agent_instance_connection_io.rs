@@ -801,6 +801,7 @@ fn server_message_request_id(server_msg: &AgentInstanceServerMessage) -> Option<
         AgentInstanceServerMessage::ChannelMessageDispatched { request_id, .. } => {
             request_id.clone()
         }
+        AgentInstanceServerMessage::BlockStreamResult { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }
