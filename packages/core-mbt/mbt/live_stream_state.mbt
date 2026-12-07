@@ -12,11 +12,13 @@
 ///|
 pub struct LiveStreamCommitPlan {
   clear_worker : Bool
+  remove_matching_settling_edit : Bool
   pop_oldest_settling_edit : Bool
   clear_active_edit : Bool
   clear_settling_reply : Bool
   clear_active_reply : Bool
   fence_reply_id : Bool
+  fence_stream_segment : Bool
 }
 
 ///|
@@ -265,15 +267,22 @@ pub fn live_stream_fenced_frame_action(
 ///
 /// Proved invariants (Z3):
 ///   1. Create isolation: `commit_kind == 1` NEVER clears settling or active
-///      in-place edits (`!pop_oldest_settling_edit && !clear_active_edit`).
+///      in-place edits.
 ///   2. Update isolation: `commit_kind == 2` NEVER clears settling or active
 ///      new-block replies (`!clear_settling_reply && !clear_active_reply &&
 ///      !fence_reply_id`).
-///   3. FIFO settling-edit protection: when an older edit is settling on the
-///      same block (`has_settling_edit`) while a newer edit is actively
-///      streaming (`has_active_edit`), an update commit consumes ONLY the
+///   3. Causal segment fencing: whenever `has_stream_segment_id` is true,
+///      `fence_stream_segment == true` even if no live preview frame arrived yet.
+///   4. Causal active-edit protection: when `has_stream_segment_id` is true,
+///      an update NEVER guesses FIFO (`!pop_oldest_settling_edit`) and NEVER
+///      clears an active edit whose segment does not match (`!active_edit_matches_segment => !clear_active_edit`).
+///   5. Legacy FIFO settling-edit protection: when `!has_stream_segment_id` and
+///      an older edit is settling (`has_settling_edit`) while a newer edit is
+///      actively streaming (`has_active_edit`), an update consumes ONLY the
 ///      oldest settling edit (`pop_oldest_settling_edit && !clear_active_edit`).
-///   4. Create reply fencing: a non-worker create commit ALWAYS fences the
+///   6. Mutual exclusion: at most one of `remove_matching_settling_edit`,
+///      `pop_oldest_settling_edit`, `clear_active_edit` is true.
+///   7. Create reply fencing: a non-worker create commit ALWAYS fences the
 ///      committed `replyMessageId` (`fence_reply_id == true`).
 #export_name("live_stream_commit_plan")
 pub fn live_stream_commit_plan(
@@ -283,11 +292,19 @@ pub fn live_stream_commit_plan(
   has_active_edit : Bool,
   has_settling_reply : Bool,
   has_active_reply : Bool,
+  has_stream_segment_id : Bool,
+  has_matching_settling_edit : Bool,
+  active_edit_matches_segment : Bool,
 ) -> LiveStreamCommitPlan where {
   proof_require: commit_kind >= 0 && commit_kind <= 2,
+  proof_require: !has_matching_settling_edit || (has_stream_segment_id && has_settling_edit),
+  proof_require: !active_edit_matches_segment || (has_stream_segment_id && has_active_edit),
   proof_ensure: res => res.clear_worker == has_worker,
+  proof_ensure: res => res.fence_stream_segment == has_stream_segment_id,
   proof_ensure: res => if commit_kind == 1 {
-    !res.pop_oldest_settling_edit && !res.clear_active_edit
+    !res.remove_matching_settling_edit &&
+    !res.pop_oldest_settling_edit &&
+    !res.clear_active_edit
   } else {
     true
   },
@@ -296,13 +313,35 @@ pub fn live_stream_commit_plan(
   } else {
     true
   },
-  proof_ensure: res => if !has_worker && commit_kind != 1 && has_settling_edit {
+  proof_ensure: res => if has_stream_segment_id {
+    !res.pop_oldest_settling_edit
+  } else {
+    !res.remove_matching_settling_edit
+  },
+  proof_ensure: res => if has_stream_segment_id && !active_edit_matches_segment {
+    !res.clear_active_edit
+  } else {
+    true
+  },
+  proof_ensure: res => if !has_worker &&
+    commit_kind != 1 &&
+    has_stream_segment_id &&
+    has_matching_settling_edit {
+    res.remove_matching_settling_edit && !res.clear_active_edit
+  } else {
+    true
+  },
+  proof_ensure: res => if !has_worker &&
+    commit_kind != 1 &&
+    !has_stream_segment_id &&
+    has_settling_edit {
     res.pop_oldest_settling_edit && !res.clear_active_edit
   } else {
     true
   },
   proof_ensure: res => if !has_worker &&
     commit_kind != 1 &&
+    !has_stream_segment_id &&
     !has_settling_edit &&
     has_active_edit {
     res.clear_active_edit && !res.pop_oldest_settling_edit
@@ -314,7 +353,9 @@ pub fn live_stream_commit_plan(
   } else {
     true
   },
-  proof_ensure: res => !(res.pop_oldest_settling_edit && res.clear_active_edit),
+  proof_ensure: res => !(res.remove_matching_settling_edit && res.pop_oldest_settling_edit) &&
+    !(res.remove_matching_settling_edit && res.clear_active_edit) &&
+    !(res.pop_oldest_settling_edit && res.clear_active_edit),
 } {
   let is_create = commit_kind == 1
   let is_update = commit_kind == 2
@@ -322,16 +363,27 @@ pub fn live_stream_commit_plan(
   if has_worker {
     {
       clear_worker: true,
+      remove_matching_settling_edit: false,
       pop_oldest_settling_edit: false,
       clear_active_edit: false,
       clear_settling_reply,
       clear_active_reply: false,
       fence_reply_id: false,
+      fence_stream_segment: has_stream_segment_id,
     }
   } else {
-    let pop_oldest_settling_edit = !is_create && has_settling_edit
-    let clear_active_edit = !is_create && !has_settling_edit && has_active_edit
+    let remove_matching_settling_edit = !is_create &&
+      has_stream_segment_id &&
+      has_matching_settling_edit
+    let pop_oldest_settling_edit = !is_create &&
+      !has_stream_segment_id &&
+      has_settling_edit
+    let clear_active_edit = !is_create &&
+      !remove_matching_settling_edit &&
+      !pop_oldest_settling_edit &&
+      (if has_stream_segment_id { active_edit_matches_segment } else { has_active_edit })
     let clear_active_reply = !is_update &&
+      !remove_matching_settling_edit &&
       !pop_oldest_settling_edit &&
       !clear_active_edit &&
       has_active_reply
@@ -339,11 +391,13 @@ pub fn live_stream_commit_plan(
       (is_create || has_settling_reply || clear_active_reply)
     {
       clear_worker: false,
+      remove_matching_settling_edit,
       pop_oldest_settling_edit,
       clear_active_edit,
       clear_settling_reply,
       clear_active_reply,
       fence_reply_id,
+      fence_stream_segment: has_stream_segment_id,
     }
   }
 }

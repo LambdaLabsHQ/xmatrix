@@ -1076,10 +1076,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let deferredCommitAfterIme: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let dismissed = false;
     let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
-    const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null);
-    canPublishDraftRef.current = canPublishDraft;
     const committedAttachmentIds = new Set<string>();
     let committedOnce = false;
+    // Once an insert editor begins persisting (`committedOnce`) or binds in place
+    // (`boundBlockId`), its text belongs to that server block — never re-publish
+    // mid-flight edits into the unsent draft store (which would spawn a duplicate block).
+    const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null || committedOnce);
+    canPublishDraftRef.current = canPublishDraft;
     let pendingAutoSummonSettle = false;
     let crdtAttachTimer: number | null = null;
     let crdtSyncWaitTimer: number | null = null;
@@ -1430,6 +1433,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (restorePicks) updatePicks(restorePicks);
       setCommitError(userErrorMessage(error, "That didn't work"));
       if (!view.isDestroyed) {
+        if (canPublishDraft()) propsRef.current.onBodyChange?.(currentMarkdown());
         emitDraft(true, true);
         view.focus();
       }
@@ -1659,9 +1663,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             propsRef.current.onBindBlock?.(committedId);
           } else if (resolvedAction === "dismiss") {
             dismissAndClose();
-          } else if (propsRef.current.mode === "insert" && !hasBlockId && !shouldCloseAfter) {
-            committedOnce = false;
-            syncLandedDraft();
           }
         } catch (error: unknown) {
           rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks);
@@ -3105,7 +3106,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         && (propsRef.current.shouldCommitOnUnmount?.() ?? true)
       ) {
         pendingBlurCommit = false;
-        commitIfDirty("blur", false);
+        commitIfDirty("blur", propsRef.current.mode === "insert" && boundBlockId === null);
       }
       deferredCommitAfterIme = null;
       writeLoop.stop();
