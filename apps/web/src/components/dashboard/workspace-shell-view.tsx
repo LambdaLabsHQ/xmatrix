@@ -284,6 +284,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setSettledStartupCatalogKey,
     loadingHistory,
     olderLoading,
+    olderLoadFailed,
     hasOlderMessages,
     stoppingAgentInstanceIds,
     reborningAgentInstanceIds,
@@ -2483,6 +2484,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         hasChannels={channels.length > 0 || !channelsLoaded}
         hasOlderMessages={!isDraftSurface && historyRenderAuthorized && hasOlderMessages}
         olderLoading={!isDraftSurface && olderLoading}
+        olderLoadFailed={!isDraftSurface && olderLoadFailed}
         error={isDraftSurface ? null : historyError}
         timelineScrollRef={timelineScrollRef}
         timelineJumpRef={timelineJumpRef}
