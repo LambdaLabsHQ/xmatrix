@@ -154,11 +154,14 @@ test("content-addressed Web keys ignore release version stamps and isolate chann
   );
   assert.match(webContentLedgerRef("beta", baseTree), /^refs\/web-content-ledger\/beta\/[0-9a-f]{64}$/u);
 
-  const envA = { NEXT_PUBLIC_SENTRY_DSN: "https://aaa@sentry.example/1", XMATRIX_WEB_SOURCE_MAPS: "1" };
-  const envB = { NEXT_PUBLIC_SENTRY_DSN: "https://bbb@sentry.example/2", XMATRIX_WEB_SOURCE_MAPS: "1" };
+  const envA = { NEXT_PUBLIC_SENTRY_DSN: "https://aaa@sentry.example/1", XMATRIX_WEB_SOURCE_MAPS: "1", NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: "true" };
+  const envB = { NEXT_PUBLIC_SENTRY_DSN: "https://bbb@sentry.example/2", XMATRIX_WEB_SOURCE_MAPS: "1", NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: "true" };
+  const envC = { NEXT_PUBLIC_SENTRY_DSN: "https://aaa@sentry.example/1", XMATRIX_WEB_SOURCE_MAPS: "1", NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: "" };
   const keyA = computeWebContentKey({ treeKey: baseTree, channel: "beta", env: envA });
   const keyB = computeWebContentKey({ treeKey: baseTree, channel: "beta", env: envB });
+  const keyC = computeWebContentKey({ treeKey: baseTree, channel: "beta", env: envC });
   assert.notEqual(keyA, keyB, "rotating Sentry DSN rotates the R2 content key");
+  assert.notEqual(keyA, keyC, "toggling Google auth flag rotates the R2 content key");
 
   // Editing docs/guide invalidates the Web tree key.
   write("docs/guide/index.md", "# Guide v2\n");
