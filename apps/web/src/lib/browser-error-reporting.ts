@@ -17,11 +17,50 @@ import { currentWebRelease } from "./web-release-meta";
 export { isSignedInAppRoute };
 
 type HeldFacts = ReturnType<typeof onErrorEventFacts>;
-type BrowserSentryModule = Pick<typeof SentryBrowser, "captureException" | "init">;
+type BrowserSentryIntegration = Parameters<typeof SentryBrowser.addIntegration>[0];
+type BrowserSentryClient = {
+  on?: (
+    hook: "afterSendEvent",
+    callback: (event: SentryBrowser.Event, sendResponse: { statusCode?: number }) => void,
+  ) => (() => void) | void;
+};
+type BrowserSentryModule = Pick<typeof SentryBrowser, "captureException" | "init"> & {
+  getClient?: () => BrowserSentryClient | undefined;
+  flush?: (timeout?: number) => PromiseLike<boolean>;
+};
+type DeliveryOutcome = "sent" | "policy-dropped" | "failed";
 
 export type ScreenErrorBoundaryKind = "route" | "global";
 
 const MAX_EARLY_ERRORS = 20;
+const MAX_TRACKED_DELIVERIES = 50;
+const DEFAULT_DELIVERY_TIMEOUT_MS = 5_000;
+
+function isScreenErrorBoundaryEvent(event: SentryBrowser.Event): boolean {
+  if (event.exception?.values?.some((value) => value.mechanism?.type === "react.error_boundary")) {
+    return true;
+  }
+  const operation = event.tags?.operation;
+  return operation === "screen.route_error" || operation === "screen.global_error";
+}
+
+/**
+ * Keeps Sentry's default `Dedupe` integration active for noisy global error
+ * loops while never dropping explicit React / Next.js error-boundary reports:
+ * clicking "Try again" and hitting the same crash again in the same tab must
+ * still reach Sentry so the displayed `Reference:` matches a real event.
+ */
+function bypassDedupeForScreenBoundary(integration: BrowserSentryIntegration): BrowserSentryIntegration {
+  const processEvent = integration.processEvent;
+  if (!processEvent) return integration;
+  return {
+    ...integration,
+    processEvent(event, hint, client) {
+      if (isScreenErrorBoundaryEvent(event)) return event;
+      return processEvent.call(integration, event, hint, client);
+    },
+  };
+}
 
 function sameHeldError(held: unknown, original: unknown): boolean {
   if (held === original) return true;
@@ -42,6 +81,7 @@ export interface BrowserErrorReportingDeps {
   now?: () => number;
   target?: Pick<Window, "addEventListener" | "removeEventListener"> | null;
   scheduleIdle?: (callback: () => void) => void;
+  deliveryTimeoutMs?: number;
 }
 
 /**
@@ -79,11 +119,69 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   } = { early: [], latest: null, latestRejection: null };
 
   const boundaryEventIds = new WeakMap<object, Promise<string | null>>();
+  const capturedExceptionEventIds = new WeakMap<object, string>();
+  const deliveryTimeoutMs = deps.deliveryTimeoutMs ?? DEFAULT_DELIVERY_TIMEOUT_MS;
+  const deliveryOutcomes = new Map<string, DeliveryOutcome>();
+  const deliveryWaiters = new Map<string, Set<(outcome: DeliveryOutcome) => void>>();
 
   let earlyHoldInstalled = false;
   let idleScheduled = false;
   let booted = false;
   let sentryPromise: Promise<BrowserSentryModule | null> | null = null;
+
+  const settleDelivery = (eventId: string, outcome: DeliveryOutcome) => {
+    if (!eventId || deliveryOutcomes.has(eventId)) return;
+    if (deliveryOutcomes.size >= MAX_TRACKED_DELIVERIES) {
+      const oldest = deliveryOutcomes.keys().next().value;
+      if (oldest !== undefined) deliveryOutcomes.delete(oldest);
+    }
+    deliveryOutcomes.set(eventId, outcome);
+    const waiters = deliveryWaiters.get(eventId);
+    if (waiters) {
+      deliveryWaiters.delete(eventId);
+      for (const resolve of waiters) resolve(outcome);
+    }
+  };
+
+  const awaitDelivery = (eventId: string, sentry: BrowserSentryModule): Promise<DeliveryOutcome> => {
+    const known = deliveryOutcomes.get(eventId);
+    if (known) return Promise.resolve(known);
+    return new Promise<DeliveryOutcome>((resolve) => {
+      let settled = false;
+      const finish = (outcome: DeliveryOutcome) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = deliveryWaiters.get(eventId);
+        set?.delete(finish);
+        if (set && set.size === 0) deliveryWaiters.delete(eventId);
+        resolve(outcome);
+      };
+      let set = deliveryWaiters.get(eventId);
+      if (!set) {
+        set = new Set();
+        deliveryWaiters.set(eventId, set);
+      }
+      set.add(finish);
+      const timer = setTimeout(() => {
+        settleDelivery(eventId, "failed");
+      }, deliveryTimeoutMs);
+      if (typeof sentry.flush === "function") {
+        void Promise.resolve(sentry.flush(deliveryTimeoutMs)).then(
+          async () => {
+            // `sendEnvelope(...).then(() => client.emit("afterSendEvent", ...))` settles on the
+            // microtask right after transport.flush resolves; yield before treating as dropped.
+            await Promise.resolve();
+            await Promise.resolve();
+            settleDelivery(eventId, "failed");
+          },
+          () => {
+            settleDelivery(eventId, "failed");
+          },
+        );
+      }
+    });
+  };
 
   const pushEarly = (error: unknown, facts: HeldFacts) => {
     if (onErrorBuffer.early.length >= MAX_EARLY_ERRORS) return;
@@ -138,15 +236,30 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
           dataCollection: { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false },
           tracesSampleRate: 0,
           // A report never carries breadcrumbs (clicks, console lines, URLs), so none are collected.
-          integrations: (defaults) => defaults.filter((integration) => integration.name !== "Breadcrumbs" && integration.name !== "Console"),
+          integrations: (defaults) => defaults
+            .filter((integration) => integration.name !== "Breadcrumbs" && integration.name !== "Console")
+            .map((integration) => (integration.name === "Dedupe" ? bypassDedupeForScreenBoundary(integration) : integration)),
           initialScope: { tags: { component: "web" } },
           async beforeSend(event, hint) {
-            if (!isSignedInRoute()) return null;
+            const eventId = typeof event.event_id === "string" && event.event_id ? event.event_id : null;
+            if (eventId && hint.originalException && typeof hint.originalException === "object") {
+              capturedExceptionEventIds.set(hint.originalException, eventId);
+            }
+            if (!isSignedInRoute()) {
+              if (eventId) settleDelivery(eventId, "policy-dropped");
+              return null;
+            }
             // A reload fixes a stale build, and the failure screen offers it; neither is a defect to report.
-            if (isStaleBuild(hint.originalException) || isBrowserNoticeReport(hint.originalException, event)) return null;
+            if (isStaleBuild(hint.originalException) || isBrowserNoticeReport(hint.originalException, event)) {
+              if (eventId) settleDelivery(eventId, "policy-dropped");
+              return null;
+            }
             // Decided per report, against a current answer from the Hub: a switch
             // turned off, or a move into a country that needs consent, stops it.
-            if (!await maySendNow()) return null;
+            if (!await maySendNow()) {
+              if (eventId) settleDelivery(eventId, "policy-dropped");
+              return null;
+            }
             const recent = onErrorBuffer.latest;
             if (recent && now() - recent.at < 2_000 && sameHeldError(recent.error, hint.originalException)) {
               event.extra = { ...recent.facts, ...event.extra };
@@ -166,8 +279,21 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
               event.extra = { emptyStack: frameCount === 0, stackFrames: frameCount, ...event.extra };
             }
             // The error's class, code and stack locations only: never what it said (protocol error-report-contract).
-            return clientErrorReport(event, hint.originalException);
+            const report = clientErrorReport(event, hint.originalException);
+            if (!report) {
+              if (eventId) settleDelivery(eventId, "policy-dropped");
+              return null;
+            }
+            return report;
           },
+        });
+        const client = sentry.getClient?.();
+        client?.on?.("afterSendEvent", (event, response) => {
+          const eventId = typeof event.event_id === "string" && event.event_id ? event.event_id : null;
+          if (!eventId) return;
+          const statusCode = response?.statusCode;
+          const ok = typeof statusCode === "number" && statusCode >= 200 && statusCode < 300;
+          settleDelivery(eventId, ok ? "sent" : "failed");
         });
         const target = eventTarget();
         if (target) {
@@ -251,6 +377,20 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
       if (dsn && isSignedInRoute()) {
         const sentry = await ensureBrowserSentry();
         if (sentry) {
+          // If GlobalHandlers already captured this exact Error instance, reuse its real delivery
+          // rather than calling captureException (whose already-caught check would return an unsent UUID).
+          const existingEventId = dedupeKey ? capturedExceptionEventIds.get(dedupeKey) : undefined;
+          if (existingEventId) {
+            const outcome = await awaitDelivery(existingEventId, sentry);
+            if (outcome === "sent") return existingEventId;
+            if (outcome === "policy-dropped") {
+              if (dedupeKey) boundaryEventIds.delete(dedupeKey);
+              return null;
+            }
+            return reportFallbackDefect(error);
+          }
+
+          const canVerifyDelivery = Boolean(sentry.getClient?.()?.on);
           const eventId = sentry.captureException(error, {
             mechanism: { type: "react.error_boundary", handled: true },
             captureContext: {
@@ -258,7 +398,26 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
               extra: screenFailureEventFacts(error, boundary),
             },
           });
-          if (typeof eventId === "string" && eventId.length > 0) return eventId;
+          if (typeof eventId === "string" && eventId.length > 0) {
+            if (!canVerifyDelivery) return eventId;
+            const outcome = await awaitDelivery(eventId, sentry);
+            if (outcome === "sent") return eventId;
+            if (outcome === "policy-dropped") {
+              if (dedupeKey) boundaryEventIds.delete(dedupeKey);
+              return null;
+            }
+            const concurrentEventId = dedupeKey ? capturedExceptionEventIds.get(dedupeKey) : undefined;
+            if (concurrentEventId && concurrentEventId !== eventId) {
+              const concurrentOutcome = await awaitDelivery(concurrentEventId, sentry);
+              if (concurrentOutcome === "sent") return concurrentEventId;
+              if (concurrentOutcome === "policy-dropped") {
+                if (dedupeKey) boundaryEventIds.delete(dedupeKey);
+                return null;
+              }
+            }
+            // Browser Sentry dropped or failed to deliver (e.g. adblocker, network block,
+            // or an event processor drop): fall back to same-origin `/api/client-defects`.
+          }
         }
       }
       return reportFallbackDefect(error);
