@@ -343,6 +343,43 @@ test("reconcileCrdtAttachBody never pops stale pre-edit or pre-PATCH text over n
     }),
     { action: "keep_synced" },
   );
+
+  // Overlapping local + remote rewrite converges cleanly (preferring live local typing) with zero conflict markers.
+  const overlap = reconcileCrdtAttachBody({
+    initialOpenBody: "状态：进行中",
+    preSyncBaseline: "状态：进行中",
+    preHttpCommitServerBody: "状态：进行中",
+    preSyncMd: "状态：本地修改中",
+    syncedMd: "状态：远端改写",
+    hasUserDocChange: true,
+    hasLocalHttpCommit: false,
+  });
+  assert.equal(overlap.action, "merge");
+  assert.equal(overlap.body, "状态：本地修改中");
+  assert.equal(overlap.body.includes("Concurrent edit"), false);
+  assert.equal(overlap.body.includes("removed this block"), false);
+});
+
+test("minimalDocDiffTransaction applies only the changed ProseMirror slice and returns null when docs match", () => {
+  const { minimalDocDiffTransaction } = require("./live-block-editor-helpers.ts");
+  const { markdownToPageDoc, pageDocToMarkdown, pageSchema } = require("@xmatrix/protocol/page-document");
+  const { EditorState } = require("prosemirror-state");
+
+  const docA = markdownToPageDoc("第一段不变\n\n第二段原文\n\n第三段不变");
+  const docSame = markdownToPageDoc("第一段不变\n\n第二段原文\n\n第三段不变");
+  const docB = markdownToPageDoc("第一段不变\n\n第二段已改写\n\n第三段不变");
+
+  const state = EditorState.create({ schema: pageSchema, doc: docA });
+  assert.equal(minimalDocDiffTransaction(state, docSame), null);
+
+  const tr = minimalDocDiffTransaction(state, docB);
+  assert.ok(tr);
+  const next = state.apply(tr);
+  assert.equal(pageDocToMarkdown(next.doc).trim(), "第一段不变\n\n第二段已改写\n\n第三段不变");
+  // The first and third paragraphs must stay outside the replaced step range.
+  assert.equal(tr.steps.length, 1);
+  assert.ok(tr.steps[0].from > docA.child(0).nodeSize, "must not replace untouched leading paragraph");
+  assert.ok(tr.steps[0].to < docA.content.size - docA.lastChild.nodeSize, "must not replace untouched trailing paragraph");
 });
 
 test("IME input/keydown/commit guards block uncommitted pinyin flushes across composing and post-compositionend settle", () => {

@@ -43,11 +43,15 @@ function createLoader(overrides = {}) {
   return { load };
 }
 
-function stubQueryClient(queryData) {
+function stubQueryClient(queryData, mutationState = {}) {
   return {
     useQueryClient: () => ({ invalidateQueries: () => undefined, setQueryData: () => undefined }),
     useQuery: () => ({ data: queryData, isLoading: false, isError: false, error: null, refetch: () => undefined }),
-    useMutation: () => ({ isPending: false, error: null, data: undefined, variables: undefined, mutate: () => undefined, mutateAsync: async () => undefined }),
+    useMutation: () => ({
+      isPending: false, error: null, data: undefined, variables: undefined,
+      mutate: () => undefined, mutateAsync: async () => undefined,
+      ...mutationState,
+    }),
   };
 }
 
@@ -484,4 +488,58 @@ test("NornRequestCard keeps settled routine answers compact, avoids duplicating 
   assert.doesNotMatch(html, /page:b44314ae-d6ad-4874-98dd-a86efada743a/u);
   assert.doesNotMatch(html, /### 一、主账号/u);
   assert.match(html, /查看 AI 依据/u);
+});
+
+test("NornRequestCard shows immediate interactive feedback on rich option rows while answer submission is in flight", () => {
+  const richRequest = {
+    ref: "req-feedback-1",
+    verb: "choose",
+    holder: "@Daniel",
+    holderKind: "person",
+    holderUserId: "u1",
+    text: "评论卡片采用哪种形态？",
+    header: "多行段落中划词评论卡的精确落位方式",
+    about: null,
+    context: null,
+    options: ["浮卡", "行内撑开"],
+    richOptions: [
+      { value: "浮卡", label: "精确贴在划词正下方浮卡", description: "不截断句子", recommended: true },
+      { value: "行内撑开", label: "直接在划词处行内撑开", description: "常驻不遮挡" },
+    ],
+    selectionMode: "single",
+    by: null,
+    asker: "antigravity:1",
+    otherwise: null,
+    delegatedBy: null,
+  };
+
+  // Idle open state exposes tactile pointer + hover ring classes.
+  const idleLoader = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard: IdleCard } = idleLoader.load("norn-request-card.tsx");
+  const idleHtml = renderToStaticMarkup(React.createElement(IdleCard, {
+    request: richRequest, channelId: "ch-1", token: "tok", userId: "u1",
+  }));
+  assert.match(idleHtml, /cursor-pointer/u);
+  assert.match(idleHtml, /hover:ring-1/u);
+  assert.doesNotMatch(idleHtml, /data-redex-option-pending="true"/u);
+
+  // In-flight single-select submission highlights the clicked row with spinner + 保存中…, dims siblings, and shows Saving… on the card.
+  const pendingLoader = createLoader({
+    ...commonStubs,
+    "@tanstack/react-query": stubQueryClient(null, {
+      isPending: true,
+      variables: { pendingTarget: { kind: "option", values: ["浮卡"] } },
+    }),
+  });
+  const { NornRequestCard: PendingCard } = pendingLoader.load("norn-request-card.tsx");
+  const pendingHtml = renderToStaticMarkup(React.createElement(PendingCard, {
+    request: richRequest, channelId: "ch-1", token: "tok", userId: "u1",
+  }));
+  assert.match(pendingHtml, /aria-busy="true"/u);
+  assert.match(pendingHtml, /Saving…/u);
+  assert.match(pendingHtml, /data-redex-option-pending="true"/u);
+  assert.match(pendingHtml, /data-redex-option-saving="true"/u);
+  assert.match(pendingHtml, /保存中…/u);
+  assert.match(pendingHtml, /data-icon="Loader2"/u);
+  assert.match(pendingHtml, /opacity-50/u);
 });

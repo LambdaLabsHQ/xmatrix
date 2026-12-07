@@ -1284,6 +1284,8 @@ export interface NornPassResult {
   wakeChannels?: string[];
   /** `Holds.kind` keys (`"<source>:<Type>"`) the program holds (samples or listens to) after this pass. */
   holding?: string[];
+  /** Canonical settled Reply written to the ledger when this pass answered/refused a request directly. */
+  settledReply?: Reply;
 }
 /** A host-asserted fact update applied to the program's ledger via `hold(...)`. */
 export interface NornHoldUpdate {
@@ -1497,6 +1499,7 @@ export function nornStep(act?: NornAct,
       ...(ledger.pinnedStd ? { stdSource: ledger.pinnedStd } : { legacyStd: scheme === 1 ? "v1" : scheme === 2 ? "v2" : false }),
     });
     let refusal: string | undefined, returnedTo: string | undefined, nextDue: number | null = null, taken = false;
+    let settledReply: Reply | undefined;
     // What the program says is new to the ledger in the pass that says it, so it is collected here and nowhere else.
     const said: { to: string; text: string }[] = [];
     let waits: unknown[] = [];
@@ -1523,6 +1526,7 @@ export function nornStep(act?: NornAct,
           returnedTo = (ledger.delegations ?? []).slice(told).find(entry => entry.kind === "returned")?.to;
           if (returnedTo) taken = true;
           else if (!taken) refusal = ledger.evidence.at(-1)?.reason ?? "The answer was not taken";
+          else settledReply = reply;
         }
       } else if (act && asked && "delegateTo" in act) {
         refusal = delegationRefusal(asked, act.delegateTo) ?? delegate(ledger, asked.id, asked.holder, act.delegateTo, now,
@@ -1566,6 +1570,7 @@ export function nornStep(act?: NornAct,
           if (validationError) {
             refusal = validationError.reason;
             taken = false;
+            settledReply = undefined;
           }
         }
         // The streams a plain wait is on, and those the program's loops take from while a handler works:
@@ -1709,6 +1714,7 @@ export function nornStep(act?: NornAct,
       ...(activeBranches.length ? { branches: activeBranches } : {}),
       ...(wakeSet.size ? { wakeChannels: [...wakeSet] } : {}),
       ...(latestHolding.length ? { holding: latestHolding } : {}),
+      ...(settledReply && refusal === undefined && !returnedTo ? { settledReply } : {}),
     } };
   };
 }

@@ -1,6 +1,6 @@
 import type { StoredPageBlock } from "@xmatrix/db";
 import {
-  PAGE_AGENT_INK_MS, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE, mergePagePreservingConflicts, mergePageText, mergePageWords, pageAuthorColor,
+  PAGE_AGENT_INK_MS, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
   parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
@@ -1126,10 +1126,10 @@ export class PageSession {
       const baseText = input.baseRevision === this.base.revision ? this.base.body
         : canonicalPageMarkdown(await this.ports.loadRevision(principal, input.baseRevision));
       const body = canonicalPageMarkdown(input.body);
-      // Agents that read one revision and edit neighbouring lines both get their edit cleanly;
-      // overlapping rewrites of the same words are never refused — both versions are kept as a
-      // multi-value conflict block for the next human or Agent to combine.
-      const merge = mergePagePreservingConflicts(baseText, current, body, principal.label);
+      // Agents that read one revision and edit neighbouring lines/words converge cleanly;
+      // overlapping rewrites of the exact same words converge cleanly without injecting
+      // conflict markers into the document (prior revisions remain in page history).
+      const merge = mergePageConverging(baseText, current, body, "theirs");
       const target = merge.text === body ? body : canonicalPageMarkdown(merge.text);
       let spaceCatalog: SpaceLibraryCatalog | undefined;
       const loadSpaceCatalog = async () => {
@@ -1194,7 +1194,7 @@ export class PageSession {
       const hasNorn = nornBlocks(target).length > 0 || nornLibBlocks(target).length > 0 || nornFactBlocks(target).length > 0;
       const catalog = hasNorn ? await loadSpaceCatalog() : undefined;
       return { ...result, removedSections: pageRemovedSections(current, target),
-        ...(merge.conflicts > 0 ? { mergedConflicts: merge.conflicts } : {}),
+        ...(merge.overlaps > 0 ? { mergedConflicts: merge.overlaps } : {}),
         scheduleProblems: [...pageSchedules(target).flatMap((line) => line.status === "done"
           ? [] : [{ source: line.source, problem: SCHEDULE_LINE_PROBLEM }]), ...nornProgramProblems(target, catalog)] } as PageEditResult;
     });
