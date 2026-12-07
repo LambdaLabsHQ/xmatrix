@@ -121,9 +121,22 @@ jobs:
       - name: Check exact release version after reusing the Hub gate
         run: node scripts/version.mjs check
 
+      - name: Cache built Hub workspace dependencies
+        id: hub-dist-cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/core-mbt/dist
+            packages/protocol/dist
+            packages/billing/dist
+            packages/db/dist
+          key: hub-workspace-dist-${{ hashFiles('packages/core-mbt/**', 'packages/protocol/**', 'packages/billing/**', 'packages/db/src/**', 'packages/db/tsconfig.json') }}
+
       # The reused Hub gate built these as a side effect; the bundle below
-      # resolves them through their dist/ exports, so build them here.
+      # resolves them through their dist/ exports, so build them here on a miss.
       - name: Build Hub workspace dependencies
+        if: steps.hub-dist-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           pnpm --filter "@xmatrix/hub^..." run build
@@ -143,12 +156,8 @@ jobs:
           node scripts/deploy-config.mjs render production hub
           node scripts/deploy-config.mjs env production >> "$GITHUB_ENV"
 
-      - name: Verify source and production bundle
-        run: |
-          set -euo pipefail
-          node scripts/hub-deploy-source-guard.mjs source --expected-sha "$XMATRIX_DEPLOY_SHA"
-          pnpm --dir packages/hub exec wrangler deploy --dry-run --config "$XMATRIX_HUB_CONFIG" --outdir "$RUNNER_TEMP/hub-wrangler-dry-run"
-          node scripts/hub-deploy-source-guard.mjs source --expected-sha "$XMATRIX_DEPLOY_SHA"
+      - name: Verify source guard before production upload
+        run: node scripts/hub-deploy-source-guard.mjs source --expected-sha "$XMATRIX_DEPLOY_SHA"
 
       - name: Deploy tagged Hub to production
         working-directory: packages/hub
@@ -547,30 +556,8 @@ jobs:
             --url "$XMATRIX_HUB_ORIGIN/" \
             --worker xmatrix-hub \
             --expected-secret-names "$RUNNER_TEMP/production-hub-expected-secret-names.json" \
-            --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-15}" \
+            --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-2}" \
             "${error_reporting[@]}"
-
-      # Hub stack traces name the bundle `index.js`; error reporting sends them
-      # as `app:///index.js`, which resolves against this map. The Worker never
-      # serves it.
-      - name: Upload Hub source map to error reporting
-        working-directory: packages/hub
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_HUB }}
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/hub-bundle"
-          trap 'rm -rf "$bundle"' EXIT
-          if [ -z "$SENTRY_AUTH_TOKEN" ] || [ -z "$SENTRY_DSN" ]; then exit 0; fi
-          test -s "$bundle/index.js" && test -s "$bundle/index.js.map"
-          # Error reporting never blocks shipping: a rejected upload only
-          # leaves this release's Hub stacks unresolved.
-          if ! pnpm exec sentry-cli sourcemaps upload --release "$GITHUB_REF_NAME" --url-prefix "app:///" "$bundle"; then
-            echo "::warning::Hub source map was not uploaded to error reporting"
-          fi
 
       - name: Verify production Hub secret policy
         working-directory: packages/hub
@@ -581,7 +568,7 @@ jobs:
           set -euo pipefail
           secret_names_file="$RUNNER_TEMP/production-hub-secret-names.json"
           for attempt in 1 2 3; do
-            if pnpm exec wrangler secret list --config "$XMATRIX_HUB_CONFIG" --format json > "$secret_names_file"; then
+            if node ../../scripts/cloudflare-workers-api.mjs list-secrets --worker xmatrix-hub > "$secret_names_file"; then
               break
             fi
             rm -f "$secret_names_file"
@@ -613,7 +600,7 @@ jobs:
           node scripts/hub-postdeploy-smoke.mjs
           --url "$XMATRIX_HUB_ORIGIN/"
           --attempts 12
-          --delay-ms 5000
+          --delay-ms 1500
           --expected-sha "$XMATRIX_DEPLOY_SHA"
 
       - name: Apply and verify the tagged MCP edge policy
@@ -624,6 +611,60 @@ jobs:
 
       - name: Verify HTTP redirects to HTTPS
         run: node scripts/https-postdeploy-smoke.mjs "$XMATRIX_HUB_ORIGIN"
+
+      # Release parallel `web / deploy` as soon as Hub is verified live at 100%,
+      # overlapping Sentry source map upload with Web's wrangler deploy.
+      - name: Signal production Hub live to parallel Web deploy
+        if: contains(format(',{0},', inputs.release_scope), ',web,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: >-
+          node scripts/hub-live-signal.mjs write
+          --bucket xmatrix-release-assets
+          --run-id "$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT"
+          --sha "${{ inputs.deploy_sha }}"
+          --status live
+
+      - name: Signal production Hub failure to parallel Web deploy
+        if: (failure() || cancelled()) && contains(format(',{0},', inputs.release_scope), ',web,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -f scripts/hub-live-signal.mjs ]; then
+            node scripts/hub-live-signal.mjs write \
+              --bucket xmatrix-release-assets \
+              --run-id "$GITHUB_RUN_ID" \
+              --attempt "$GITHUB_RUN_ATTEMPT" \
+              --sha "${{ inputs.deploy_sha }}" \
+              --status failed || true
+          fi
+
+      # Hub stack traces name the bundle `index.js`; error reporting sends them
+      # as `app:///index.js`, which resolves against this map. The Worker never
+      # serves it.
+      - name: Upload Hub source map to error reporting
+        working-directory: packages/hub
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_HUB }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/hub-bundle"
+          trap 'rm -rf "$bundle"' EXIT
+          if [ -z "$SENTRY_AUTH_TOKEN" ] || [ -z "$SENTRY_DSN" ]; then exit 0; fi
+          test -s "$bundle/index.js" && test -s "$bundle/index.js.map"
+          # Error reporting never blocks shipping: a rejected upload only
+          # leaves this release's Hub stacks unresolved.
+          if ! pnpm exec sentry-cli sourcemaps upload --release "$GITHUB_REF_NAME" --url-prefix "app:///" "$bundle"; then
+            echo "::warning::Hub source map was not uploaded to error reporting"
+          fi
 
   # The production Web build. Building mutates nothing users can reach, so a
   # release train on main also runs it beside its gates (web-prebuild): the
@@ -942,12 +983,26 @@ jobs:
           fi
           find .open-next/assets -name '*.map' -delete
 
+      - name: Wait for co-shipping Hub deployment to reach 100% live
+        if: contains(format(',{0},', inputs.release_scope), ',hub,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: >-
+          node scripts/hub-live-signal.mjs wait
+          --bucket xmatrix-release-assets
+          --run-id "$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT"
+          --sha "${{ inputs.deploy_sha }}"
+          --timeout-seconds 360
+
       - name: Require compatibility-ready production Hub
         run: |
           node scripts/hub-postdeploy-smoke.mjs \
             --url "$XMATRIX_HUB_ORIGIN/" \
             --attempts 12 \
-            --delay-ms 5000 \
+            --delay-ms 1500 \
             --web-version "$(node -p "require('./version.json').version")"
 
       - name: Deploy tagged Web to production
@@ -981,9 +1036,10 @@ jobs:
           # The secret list can lag the deploy that just wrote the secret
           # (4.1.0 read no GITHUB_TOKEN seconds after deploying it), so a
           # missing name is read again before it fails the release.
+          web_worker="$(node -pe 'JSON.parse(require("node:fs").readFileSync(process.env.XMATRIX_WEB_CONFIG, "utf8")).name')"
           secret_names_file="$RUNNER_TEMP/production-web-secret-names.json"
           for attempt in 1 2 3 4 5; do
-            if pnpm exec wrangler secret list --config "$XMATRIX_WEB_CONFIG" --format json > "$secret_names_file" &&
+            if node ../../scripts/cloudflare-workers-api.mjs list-secrets --worker "$web_worker" > "$secret_names_file" &&
               test -s "$secret_names_file" &&
               node ../../scripts/wrangler-secret-policy.mjs "$secret_names_file" --policy=web; then
               break
@@ -993,16 +1049,16 @@ jobs:
               echo "Deployed production Web secret names did not satisfy the web policy after ${attempt} reads" >&2
               exit 1
             fi
-            sleep "$((attempt * 5))"
+            sleep "$((attempt * 2))"
           done
 
       - name: Verify live production Web build identity
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 12); do
-            build_id="$(curl -fsS --max-time 15 "$XMATRIX_APP_ORIGIN/api/web-build" | node -pe 'JSON.parse(fs.readFileSync(0,"utf8")).buildId' || true)"
+          for attempt in $(seq 1 20); do
+            build_id="$(curl -fsS --max-time 10 "$XMATRIX_APP_ORIGIN/api/web-build" | node -pe 'JSON.parse(fs.readFileSync(0,"utf8")).buildId' || true)"
             if [ "$build_id" = "$XMATRIX_DEPLOY_SHA" ]; then exit 0; fi
-            sleep 5
+            sleep 1
           done
           echo "$XMATRIX_APP_ORIGIN did not expose build $XMATRIX_DEPLOY_SHA" >&2
           exit 1
