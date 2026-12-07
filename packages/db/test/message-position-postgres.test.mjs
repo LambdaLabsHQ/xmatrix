@@ -14,17 +14,19 @@ import {
 const seedChannel = (client, id) =>
   seedTestMessageChannel(client, { prefix: "pos", id, spaceName: "Positions", includeOtherChannel: true });
 
+const openPositionTestDatabase = (url, applicationName) => createAuthorityDatabase({
+  connectionString: url.toString(),
+  shardId: "shard-0",
+  applicationName,
+  statementTimeoutMs: 10_000,
+  transactionTimeoutMs: 15_000,
+  lockTimeoutMs: 5_000,
+});
+
 integration("message block positions: NULL tail invariant, after/under 1-level hierarchy, document order, concurrency, and 512 saturation", async () => {
   const isolated = await isolatedPostgres("message_position");
   const { client, url } = isolated;
-  const database = createAuthorityDatabase({
-    connectionString: url.toString(),
-    shardId: "shard-0",
-    applicationName: "message-position-test",
-    statementTimeoutMs: 10_000,
-    transactionTimeoutMs: 15_000,
-    lockTimeoutMs: 5_000,
-  });
+  const database = openPositionTestDatabase(url, "message-position-test");
   try {
     const repo = new PostgresMessageRepository(database);
     const ctx = await seedChannel(client, randomUUID().slice(0, 8));
@@ -152,14 +154,7 @@ integration("message block positions: NULL tail invariant, after/under 1-level h
 integration("message block moves: subtree after:, under: guard, tail invariant, concurrent moves, provenance, one-step revert, and permissions", async () => {
   const isolated = await isolatedPostgres("message_move");
   const { client, url } = isolated;
-  const database = createAuthorityDatabase({
-    connectionString: url.toString(),
-    shardId: "shard-0",
-    applicationName: "message-move-test",
-    statementTimeoutMs: 10_000,
-    transactionTimeoutMs: 15_000,
-    lockTimeoutMs: 5_000,
-  });
+  const database = openPositionTestDatabase(url, "message-move-test");
   try {
     const repo = new PostgresMessageRepository(database);
     const id = randomUUID().slice(0, 8);
@@ -427,6 +422,112 @@ integration("message block moves: subtree after:, under: guard, tail invariant, 
     )).rows[0];
     assert.equal(yRowAfterReject.position, yMovedAway.position, "rejected revert must leave Y position unchanged");
     assert.equal(yRowAfterReject.parent_message_id, null, "rejected revert must leave Y parent unchanged");
+  } finally {
+    await isolated.close();
+  }
+});
+
+integration("position history pagination: distinct prepared statements per cursor shape and direct B-tree Index Cond under generic plans", async () => {
+  const isolated = await isolatedPostgres("message_pos_plan");
+  const { client, url } = isolated;
+  const database = openPositionTestDatabase(url, "message-position-plan-test");
+  try {
+    const id = randomUUID().slice(0, 8);
+    const ctx = await seedChannel(client, id);
+    const principal = { kind: "user", id: ctx.user };
+    // Seed enough rows across the channel so PostgreSQL chooses an index seek
+    // over a sequential scan on a freshly analyzed table.
+    const total = 180;
+    const now = new Date().toISOString();
+    await client.query(
+      `INSERT INTO data.messages (
+        space_id, channel_id, message_id, timeline_sequence, position, entity_version, author_kind, author_id,
+        message_kind, content_hash, payload_kind, payload_ref, reactions_json, annotations_json,
+        attachments_json, sent_at, updated_at, created_at, search_rank_sequence
+      )
+      SELECT $1, $2, 'bulk-' || lpad(g::text, 4, '0'), g, lpad(g::text, 19, '0'), 1, 'user', $3,
+        'xmatrix.message.text', $4, 'inline', 'inline', '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+        $5::timestamptz, $5::timestamptz, $5::timestamptz, g
+      FROM generate_series(1, $6) AS g`,
+      [ctx.space, ctx.channel, ctx.user, HASH, now, total],
+    );
+    await client.query("ANALYZE data.messages");
+
+    // 1. Alternating ASC / DESC and cursor shapes on a single session must never
+    // collide on prepared statement names or return wrong ordering.
+    const session = database.openSession();
+    try {
+      const sessionRepo = new PostgresMessageRepository(session, true);
+      const tail = await sessionRepo.history({
+        requestId: "plan-tail", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 10, order: "position",
+      });
+      assert.equal(tail.messages[0].messageId, "bulk-0171");
+      assert.equal(tail.messages.at(-1).messageId, "bulk-0180");
+
+      const beforePair = await sessionRepo.history({
+        requestId: "plan-before-pair", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 10, order: "position",
+        beforePosition: tail.messages[0].position, beforeMessageId: tail.messages[0].messageId,
+      });
+      assert.equal(beforePair.messages[0].messageId, "bulk-0161");
+      assert.equal(beforePair.messages.at(-1).messageId, "bulk-0170");
+
+      const afterPair = await sessionRepo.history({
+        requestId: "plan-after-pair", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 5, order: "position",
+        afterPosition: beforePair.messages[0].position, afterMessageId: beforePair.messages[0].messageId,
+      });
+      assert.deepEqual(
+        afterPair.messages.map((m) => m.messageId),
+        ["bulk-0162", "bulk-0163", "bulk-0164", "bulk-0165", "bulk-0166"],
+      );
+
+      const beforePosOnly = await sessionRepo.history({
+        requestId: "plan-before-pos", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 5, order: "position",
+        beforePosition: beforePair.messages[0].position,
+      });
+      assert.equal(beforePosOnly.messages.at(-1).messageId, "bulk-0160");
+
+      const seqBefore = await sessionRepo.history({
+        requestId: "plan-seq-before", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 5,
+        order: "sequence", beforeSequence: 50,
+      });
+      assert.equal(seqBefore.messages.at(-1).messageId, "bulk-0049");
+
+      const seqAfter = await sessionRepo.history({
+        requestId: "plan-seq-after", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 5,
+        order: "sequence", afterSequence: 50,
+      });
+      assert.equal(seqAfter.messages[0].messageId, "bulk-0051");
+    } finally {
+      await session.close();
+    }
+
+    // 2. Verify under forced generic plan that `before_pair` binds the cursor
+    // directly into `messages_channel_position_idx` Index Cond (no generic-plan
+    // full-channel filter scan).
+    await client.query("SET plan_cache_mode = force_generic_plan");
+    try {
+      await client.query(
+        `PREPARE pos_before_pair_plan (text, text, text, text, integer) AS
+         SELECT message_id
+         FROM data.messages
+         WHERE space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
+           AND ((COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C"), message_id COLLATE "C")
+             < ($3::text COLLATE "C", $4::text COLLATE "C")
+         ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") DESC,
+           (message_id COLLATE "C") DESC
+         LIMIT $5`,
+      );
+      const explain = await client.query(
+        `EXPLAIN (FORMAT JSON) EXECUTE pos_before_pair_plan('${ctx.space}', '${ctx.channel}', '${defaultMessagePosition(50)}', 'bulk-0050', 10)`,
+      );
+      const planJson = JSON.stringify(explain.rows[0]["QUERY PLAN"]);
+      assert.match(planJson, /messages_channel_position_idx/, "must use messages_channel_position_idx");
+      assert.match(planJson, /Index Cond/, "must push cursor into B-tree Index Cond even under generic plan");
+      assert.doesNotMatch(planJson, /"Filter":/, "must not fall back to post-scan Filter on cursor");
+    } finally {
+      await client.query("DEALLOCATE ALL");
+      await client.query("RESET plan_cache_mode");
+    }
   } finally {
     await isolated.close();
   }

@@ -4701,17 +4701,16 @@ export class PostgresMessageRepository {
       updated_at, search_rank_sequence, codec_id, payload_schema_version, field_presence_base64,
       payload_bundle_base64, body_hash, sender_snapshot_digest, record_digest, record_encoded_bytes`;
     const effectivePositionSql = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+    const baseValues: unknown[] = [
+      spaceId, channelId, principal.kind, principal.id, limit, limit + 1, `${principal.kind}:${principal.id}`,
+    ];
     const buildHistoryQuery = (params: {
-      principalKindParam: string;
-      principalIdParam: string;
-      limitParam: string;
-      subjectParam: string;
       historyPageSql: string;
       shownOrderSql: string;
       outerOrderSql: string;
     }) => `WITH history_input AS (
           SELECT $1::text AS space_id,$2::text AS channel_id,
-            ${params.principalKindParam}::text AS principal_kind,${params.principalIdParam}::text AS principal_id
+            $3::text AS principal_kind,$4::text AS principal_id
         ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "history_input" })},
         history_page AS MATERIALIZED (
           ${params.historyPageSql}
@@ -4726,9 +4725,9 @@ export class PostgresMessageRepository {
             AND c.metadata_json->>'kind'='thread'
             AND c.metadata_json->>'threadRootMessageId' IN (
               SELECT shown.message_id FROM history_page shown
-              ORDER BY ${params.shownOrderSql} LIMIT ${params.limitParam})
+              ORDER BY ${params.shownOrderSql} LIMIT $5)
             AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-              principalKindSql: `${params.principalKindParam}::text`, principalIdSql: `${params.principalIdParam}::text` })}
+              principalKindSql: "$3::text", principalIdSql: "$4::text" })}
           ORDER BY c.metadata_json->>'threadRootMessageId',
             c.updated_at DESC,c.channel_id
         ), thread_summaries AS MATERIALIZED (
@@ -4755,7 +4754,7 @@ export class PostgresMessageRepository {
           SELECT COALESCE(granted.authorized, FALSE) AS history_authorized,
             CASE WHEN granted.authorized THEN COALESCE((SELECT acknowledged_sequence
               FROM data.delivery_cursors
-              WHERE space_id=$1 AND channel_id=$2 AND subject_id=${params.subjectParam} LIMIT 1), 0) END
+              WHERE space_id=$1 AND channel_id=$2 AND subject_id=$7 LIMIT 1), 0) END
               AS acknowledged_sequence,
             CASE WHEN granted.authorized THEN COALESCE((SELECT content_revision
               FROM data.channel_content_counters
@@ -4773,59 +4772,81 @@ export class PostgresMessageRepository {
         LEFT JOIN history_page page ON meta.history_authorized
         LEFT JOIN thread_summaries thread ON thread.root_message_id=page.message_id
         ORDER BY ${params.outerOrderSql}`;
-    const rows = order === "position"
-      ? await read((transaction) => transaction.query<HistoryPageRow>({
-          name: "message_history_position_page_v1",
-          text: buildHistoryQuery({
-            principalKindParam: "$8",
-            principalIdParam: "$9",
-            limitParam: "$10",
-            subjectParam: "$11",
-            historyPageSql: `SELECT ${selectColumns}
-              FROM data.messages
-              WHERE EXISTS (SELECT 1 FROM authorized_channel)
-                AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-                AND ($3::text IS NULL OR (
-                  ($4::text IS NULL AND ${effectivePositionSql} < ($3::text COLLATE "C"))
-                  OR ($4::text IS NOT NULL AND (${effectivePositionSql}, message_id COLLATE "C") < ($3::text COLLATE "C", $4::text COLLATE "C"))
-                ))
-                AND ($5::text IS NULL OR (
-                  ($6::text IS NULL AND ${effectivePositionSql} > ($5::text COLLATE "C"))
-                  OR ($6::text IS NOT NULL AND (${effectivePositionSql}, message_id COLLATE "C") > ($5::text COLLATE "C", $6::text COLLATE "C"))
-                ))
-                AND ($12::text IS NULL OR author_kind = $12)
-              ORDER BY ${effectivePositionSql} ${direction}, (message_id COLLATE "C") ${direction} LIMIT $7`,
-            shownOrderSql: `(COALESCE(shown.position, lpad(shown.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (shown.message_id COLLATE "C") ${direction}`,
-            outerOrderSql: `(COALESCE(page.position, lpad(page.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (page.message_id COLLATE "C") ${direction}`,
-          }),
-          values: [spaceId, channelId, beforePosition, beforeMessageId, afterPosition, afterMessageId,
-            limit + 1, principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`,
-            input.authorKind ?? null],
-          maxRows: limit + 1,
-        }))
-      : await read((transaction) => transaction.query<HistoryPageRow>({
-          name: "message_history_page_v5",
-          text: buildHistoryQuery({
-            principalKindParam: "$7",
-            principalIdParam: "$8",
-            limitParam: "$9",
-            subjectParam: "$10",
-            historyPageSql: `SELECT ${selectColumns}
-              FROM data.messages
-              WHERE EXISTS (SELECT 1 FROM authorized_channel)
-                AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-                AND ($3::bigint IS NULL OR timeline_sequence < $3)
-                AND ($4::bigint IS NULL OR timeline_sequence > $4)
-                AND ($5::timestamptz IS NULL OR sent_at < $5)
-                AND ($11::text IS NULL OR author_kind = $11)
-              ORDER BY timeline_sequence ${direction} LIMIT $6`,
-            shownOrderSql: `shown.timeline_sequence ${direction}`,
-            outerOrderSql: `page.timeline_sequence ${direction}`,
-          }),
-          values: [spaceId, channelId, before, after, beforeTime?.toISOString() ?? null, limit + 1,
-            principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`, input.authorKind ?? null],
-          maxRows: limit + 1,
-        }));
+    // Emit branch-free, cursor-specific prepared statements so PostgreSQL uses
+    // `messages_channel_position_idx` / `messages_channel_history_idx` as a direct
+    // B-tree Index Cond even under cached generic plans (no `IS NULL OR` filters
+    // and no ASC/DESC prepared-statement name collisions).
+    const authorSuffix = input.authorKind !== undefined ? "_author" : "";
+    const extraPredicates: string[] = [];
+    const extraValues: unknown[] = [];
+    const pushParam = (value: unknown): string => {
+      extraValues.push(value);
+      return `$${baseValues.length + extraValues.length}`;
+    };
+    let queryName: string;
+    let shownOrderSql: string;
+    let outerOrderSql: string;
+    let pageOrderSql: string;
+    if (order === "position") {
+      if (beforePosition !== null && beforeMessageId !== null) {
+        const posParam = pushParam(beforePosition);
+        const idParam = pushParam(beforeMessageId);
+        extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") < (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);
+        queryName = `message_history_position_before_pair${authorSuffix}_v2`;
+      } else if (beforePosition !== null) {
+        const posParam = pushParam(beforePosition);
+        extraPredicates.push(`AND ${effectivePositionSql} < (${posParam}::text COLLATE "C")`);
+        queryName = `message_history_position_before_pos${authorSuffix}_v2`;
+      } else if (afterPosition !== null && afterMessageId !== null) {
+        const posParam = pushParam(afterPosition);
+        const idParam = pushParam(afterMessageId);
+        extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") > (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);
+        queryName = `message_history_position_after_pair${authorSuffix}_v2`;
+      } else if (afterPosition !== null) {
+        const posParam = pushParam(afterPosition);
+        extraPredicates.push(`AND ${effectivePositionSql} > (${posParam}::text COLLATE "C")`);
+        queryName = `message_history_position_after_pos${authorSuffix}_v2`;
+      } else {
+        queryName = `message_history_position_tail${authorSuffix}_v2`;
+      }
+      pageOrderSql = `${effectivePositionSql} ${direction}, (message_id COLLATE "C") ${direction}`;
+      shownOrderSql = `(COALESCE(shown.position, lpad(shown.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (shown.message_id COLLATE "C") ${direction}`;
+      outerOrderSql = `(COALESCE(page.position, lpad(page.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (page.message_id COLLATE "C") ${direction}`;
+    } else {
+      if (before !== null) {
+        extraPredicates.push(`AND timeline_sequence < ${pushParam(before)}::bigint`);
+        queryName = `message_history_sequence_before${authorSuffix}_v6`;
+      } else if (after !== null) {
+        extraPredicates.push(`AND timeline_sequence > ${pushParam(after)}::bigint`);
+        queryName = `message_history_sequence_after${authorSuffix}_v6`;
+      } else if (beforeTime !== null) {
+        extraPredicates.push(`AND sent_at < ${pushParam(beforeTime.toISOString())}::timestamptz`);
+        queryName = `message_history_sequence_before_time${authorSuffix}_v6`;
+      } else {
+        queryName = `message_history_sequence_tail${authorSuffix}_v6`;
+      }
+      pageOrderSql = `timeline_sequence ${direction}`;
+      shownOrderSql = `shown.timeline_sequence ${direction}`;
+      outerOrderSql = `page.timeline_sequence ${direction}`;
+    }
+    if (input.authorKind !== undefined) {
+      extraPredicates.push(`AND author_kind = ${pushParam(input.authorKind)}::text`);
+    }
+    const rows = await read((transaction) => transaction.query<HistoryPageRow>({
+      name: queryName,
+      text: buildHistoryQuery({
+        historyPageSql: `SELECT ${selectColumns}
+          FROM data.messages
+          WHERE EXISTS (SELECT 1 FROM authorized_channel)
+            AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
+            ${extraPredicates.join("\n            ")}
+          ORDER BY ${pageOrderSql} LIMIT $6`,
+        shownOrderSql,
+        outerOrderSql,
+      }),
+      values: [...baseValues, ...extraValues],
+      maxRows: limit + 1,
+    }));
     const head = rows[0];
     requireAuthorizedChannel(head?.history_authorized, messageCapabilityError);
     const pageRows = rows.filter((row): row is HistoryPageRow & MessageRow => row.message_id !== null);
