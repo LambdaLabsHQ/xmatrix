@@ -500,21 +500,19 @@ async function runDeployCli(argv) {
       } finally {
         rmSync(secretsFile, { force: true });
       }
-      // Verify live secret policy, live Hub health, MCP edge policy, and HTTPS.
-      const liveSecrets = await hubApi.listSecrets();
-      const liveNames = liveSecrets.map((entry) => entry.name);
-      assertSecretPolicy(liveNames, SECRET_POLICIES["production-hub"]);
-      assertSecretPolicy(liveNames, { required: expectedSecretNames });
-      if (secrets.STRIPE_SECRET_KEY) assertSecretPolicy(liveNames, SECRET_POLICIES["production-hub-billing"]);
-      await runAsync(process.execPath, [
-        "scripts/hub-postdeploy-smoke.mjs",
-        "--url", `${hubOrigin}/`,
-        "--attempts", "12",
-        "--delay-ms", "1500",
-        "--expected-sha", deploySha,
-      ]);
+      // `deployWithCanary` already verified 100% live Hub health for `deploySha`;
+      // verify live secret policy, MCP edge policy, and HTTPS redirect in parallel.
       await Promise.all([
-        runAsync(process.execPath, ["scripts/mcp-edge-policy.mjs"], { env: { ...env, XMATRIX_HUB_ORIGIN: hubOrigin } }),
+        (async () => {
+          const liveSecrets = await hubApi.listSecrets();
+          const liveNames = liveSecrets.map((entry) => entry.name);
+          assertSecretPolicy(liveNames, SECRET_POLICIES["production-hub"]);
+          assertSecretPolicy(liveNames, { required: expectedSecretNames });
+          if (secrets.STRIPE_SECRET_KEY) assertSecretPolicy(liveNames, SECRET_POLICIES["production-hub-billing"]);
+        })(),
+        runAsync(process.execPath, ["scripts/mcp-edge-policy.mjs"], {
+          env: { ...env, XMATRIX_HUB_ORIGIN: hubOrigin, XMATRIX_APP_ORIGIN: profile.web.origin },
+        }),
         runAsync(process.execPath, ["scripts/https-postdeploy-smoke.mjs", hubOrigin]),
       ]);
       rmSync(hubBundleDir, { recursive: true, force: true });
