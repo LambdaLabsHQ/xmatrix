@@ -1350,3 +1350,26 @@ test("a sleep result names the issued Run and says whether it slept", async () =
         error.commandType === "sleep");
   }
 });
+
+test("text task issuance accepts optional lightweight model and effort and rejects unknown fields", async () => {
+  const payload = {
+    type: "machine_text_task", requestId: "about-1", presetId: "codex",
+    instruction: "Summarize", input: "Hello", model: "gpt-5.1-codex-mini", effort: "low",
+  };
+  const input = {
+    commandId: "issue:about-1", action: "issue", controlId: "about-1", commandType: "text_task",
+    ownerUserId: "user-1", ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1",
+    daemonId: "daemon-1", principal: { kind: "user", id: "user-1" }, payload,
+  };
+  const make = (capable = true) => database(query => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
+    : query.name === "machine_text_task_daemon_v1" ? capable ? [{}] : []
+    : query.name === "machine_control_issue_v1" ? [{ command_id: "about-1" }] : []);
+  const db = make();
+  await new PostgresMachineControlRepository(db).command(input);
+  assert.ok(db.calls.some(call => call.name === "machine_control_issue_v1"));
+  for (const patch of [{ extra: "disallowed" }, { model: "bad model with spaces" }, { effort: "" }]) {
+    await assert.rejects(new PostgresMachineControlRepository(make()).command({
+      ...input, payload: { ...payload, ...patch },
+    }), error => error.code === "invalid_text_task");
+  }
+});
