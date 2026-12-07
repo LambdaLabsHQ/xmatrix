@@ -163,25 +163,37 @@ test("a token rotated after Channel append retries before Automation with the sa
 });
 
 test("Sentry drain failures name their stage and safe provider status, retain retries, and reveal no private error", async () => {
-  const logs = [];
-  const capture = mock.method(console, "error", (...args) => logs.push(args));
+  const errors = [], warnings = [];
+  const captureError = mock.method(console, "error", (...args) => errors.push(args));
+  const captureWarn = mock.method(console, "warn", (...args) => warnings.push(args));
   try {
-    for (const [flag, stage, providerStatus] of [["failRefresh", "refresh", 503], ["failCredentials", "credentials"],
-      ["failVerify", "installation", 401], ["failProvider", "project", 429],
-      ["failAppend", "channel"], ["failAutomation", "automation"]]) {
+    // Provider 429/5xx are expected outages: warn only so CaptureConsole stays quiet (HUB-8Z).
+    for (const [flag, stage, providerStatus] of [["failRefresh", "refresh", 503], ["failProvider", "project", 429]]) {
       const run = drainer();
       run.state[flag] = true;
       await run.run();
-      assert.deepEqual(logs.at(-1), ["Sentry event attempt failed", { stage,
+      assert.deepEqual(warnings.at(-1), ["Sentry event attempt failed", { stage, providerStatus }]);
+      assert.equal(run.calls.finish[0].outcome, "retry");
+      run.state[flag] = false;
+      await run.run();
+      assert.equal(run.calls.finish[1].outcome, "done");
+    }
+    for (const [flag, stage, providerStatus] of [["failCredentials", "credentials"],
+      ["failVerify", "installation", 401], ["failAppend", "channel"], ["failAutomation", "automation"]]) {
+      const run = drainer();
+      run.state[flag] = true;
+      await run.run();
+      assert.deepEqual(errors.at(-1), ["Sentry event attempt failed", { stage,
         ...(providerStatus ? { providerStatus } : {}) }]);
       assert.equal(run.calls.finish[0].outcome, "retry");
       run.state[flag] = false;
       await run.run();
       assert.equal(run.calls.finish[1].outcome, "done");
     }
-    assert.equal(logs.length, 6);
-    assert.doesNotMatch(JSON.stringify(logs), /private|PRIVATE|company|space|test-project/iu);
-  } finally { capture.mock.restore(); }
+    assert.equal(warnings.length, 2);
+    assert.equal(errors.length, 4);
+    assert.doesNotMatch(JSON.stringify([...warnings, ...errors]), /private|PRIVATE|company|space|test-project/iu);
+  } finally { captureError.mock.restore(); captureWarn.mock.restore(); }
 });
 test("a typed drain failure names its class and code without its message", async () => {
   const logs = [];
