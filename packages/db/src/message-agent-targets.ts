@@ -51,13 +51,10 @@ export async function resolveMessageAgentTargets(tx: DatabaseTransaction, input:
   return utf8ByteLength(JSON.stringify(targets)) <= 900_000 ? targets : undefined;
 }
 
-/** Caller must authorize the Channel in the same transaction. */
-export async function queryMessageAgentTargets(tx: DatabaseTransaction, input: {
-  spaceId: string; channelId: string; messageIds: readonly string[]; limit: number;
-  position?: [string, string] | null; runId?: string;
-}): Promise<{ records: SerializedAgentMessageTarget[]; next: [string, string] | null }> {
-  if (input.position === null) return { records: [], next: null };
-  const rows = await tx.query<QueryResultRow>({ name: "message_agent_target_query_v5", text: `SELECT
+import type { InvocationSubqueryParams } from "./runtime-message-executions.js";
+
+export function messageAgentTargetsSelectSql(p: InvocationSubqueryParams): string {
+  return `SELECT
       source.message_id,source.agent_invocation_targets_json->>'entityVersion' AS entity_version,source.body_hash,source.sent_at,target.*,run.status AS run_status,
       COALESCE(source.invocation_input_version,source.entity_version) AS source_input_version,
       to_char(source.sent_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
@@ -65,21 +62,49 @@ export async function queryMessageAgentTargets(tx: DatabaseTransaction, input: {
       AS target(id text,"sourceMention" text,"targetName" text,"channelInstanceId" text,resolution text,
         "instanceId" text,"runId" text)
     LEFT JOIN data.runs run ON run.run_id=target."runId" AND run.channel_id=source.channel_id
-    WHERE source.space_id=$1 AND source.channel_id=$2 AND source.message_id=ANY($3::text[])
+    WHERE ${p.extraWhere ? `${p.extraWhere} AND ` : ""}source.space_id=${p.spaceId} AND source.channel_id=${p.channelId} AND source.message_id=ANY(${p.messageIds}::text[])
       AND source.container_kind='channel'
       AND source.deleted_at IS NULL AND source.recalled_at IS NULL
       AND (source.agent_invocation_targets_json->>'entityVersion')::bigint
         BETWEEN COALESCE(source.invocation_input_version,source.entity_version) AND source.entity_version
       AND source.agent_invocation_targets_json->>'bodyHash'=source.body_hash
-      AND ($4::timestamptz IS NULL OR (source.sent_at,target.id)>($4::timestamptz,$5::text))
-      AND ($7::text IS NULL OR target."runId"=$7)
-    ORDER BY source.sent_at,target.id LIMIT $6`, values: [input.spaceId,input.channelId,input.messageIds,
-      input.position?.[0] ?? null,input.position?.[1] ?? null,input.limit + 1,input.runId ?? null], maxRows: input.limit + 1 });
-  const page = rows.slice(0, input.limit), last = page.at(-1);
-  return { records: page.map(row => ({ id: row.id, channelId: input.channelId, sourceMessageId: row.message_id,
+      AND (${p.cursorAt}::timestamptz IS NULL OR (source.sent_at,target.id)>(${p.cursorAt}::timestamptz,${p.cursorId}::text))
+      AND (${p.runId}::text IS NULL OR target."runId"=${p.runId})
+    ORDER BY source.sent_at,target.id LIMIT ${p.limit}`;
+}
+
+export function serializeMessageAgentTargetRows(
+  rows: readonly QueryResultRow[],
+  channelId: string,
+  limit: number,
+): { records: SerializedAgentMessageTarget[]; next: [string, string] | null } {
+  const page = rows.slice(0, limit), last = page.at(-1);
+  return { records: page.map(row => ({ id: row.id, channelId, sourceMessageId: row.message_id,
     sourceEntityVersion: Number(row.entity_version), sourceInputVersion: Number(row.source_input_version), sourceBodyHash: row.body_hash, sourceMention: row.sourceMention,
     targetName: row.targetName, channelInstanceId: row.channelInstanceId, resolution: row.resolution,
     ...(row.instanceId ? { instanceId: row.instanceId, runId: row.runId } : {}),
     ...(row.run_status ? { runStatus: row.run_status } : {}), createdAt: new Date(row.sent_at).toISOString(),
-  })), next: rows.length > input.limit && last ? [last.cursor_at, last.id] : null };
+  })), next: rows.length > limit && last ? [last.cursor_at, last.id] : null };
+}
+
+/**
+ * @testonly
+ * Caller must authorize the Channel in the same transaction.
+ */
+export async function queryMessageAgentTargets(tx: DatabaseTransaction, input: {
+  spaceId: string; channelId: string; messageIds: readonly string[]; limit: number;
+  position?: [string, string] | null; runId?: string;
+}): Promise<{ records: SerializedAgentMessageTarget[]; next: [string, string] | null }> {
+  if (input.position === null) return { records: [], next: null };
+  const rows = await tx.query<QueryResultRow>({
+    name: "message_agent_target_query_v5",
+    text: messageAgentTargetsSelectSql({
+      spaceId: "$1", channelId: "$2", messageIds: "$3",
+      cursorAt: "$4", cursorId: "$5", limit: "$6", runId: "$7",
+    }),
+    values: [input.spaceId, input.channelId, input.messageIds,
+      input.position?.[0] ?? null, input.position?.[1] ?? null, input.limit + 1, input.runId ?? null],
+    maxRows: input.limit + 1,
+  });
+  return serializeMessageAgentTargetRows(rows, input.channelId, input.limit);
 }

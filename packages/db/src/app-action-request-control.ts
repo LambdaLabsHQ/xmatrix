@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { isXDurableAction, utf8ByteLength, X_DURABLE_ACTIONS } from "@xmatrix/protocol";
-import { requireChannelCapability } from "./channel-capability-policy.js";
+import { channelCapabilityCte, requireChannelCapability } from "./channel-capability-policy.js";
 import { AppControlError } from "./app-control.js";
 import { appCredentialValueLimit } from "./app-credential-control.js";
 import { appRequestText as text } from "./app-request-text.js";
@@ -232,13 +232,47 @@ export class PostgresAppActionRequestRepository {
   }
 
   async pending(input: { channelId: string; spaceId: string; actorUserId: string }) {
-    return this.transaction("pending", async tx => {
-      await this.requireAdmin(tx, input.spaceId, input.actorUserId, input.channelId);
-      const rows = await tx.query<QueryResultRow>({ name: "app_action_request_pending_v1", text: `SELECT *
-        FROM data.app_connector_action_requests WHERE channel_id=$1 AND space_id=$2 AND status='pending'
-          AND expires_at>now() ORDER BY created_at LIMIT 50`, values: [input.channelId, input.spaceId], maxRows: 50 });
-      return Promise.all(rows.map(async row => ({ ...view(row), preview: (await this.decrypt(row)).preview })));
-    });
+    return this.database.transaction(
+      { requestId: crypto.randomUUID(), operation: "app.action-request.pending", statement: "single_read" },
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow & {
+          channel_authorized: boolean;
+          member_role: string | null;
+          pending_rows: QueryResultRow[];
+        }>({
+          name: "app_action_request_pending_v2",
+          text: `WITH req_input AS (
+              SELECT $1::text AS space_id, $2::text AS channel_id,
+                'user'::text AS principal_kind, $3::text AS principal_id
+            ), ${channelCapabilityCte({ capability: "app_history_read", inputCte: "req_input" })},
+            admin_member AS (
+              SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$3 LIMIT 1
+            ),
+            pending AS (
+              SELECT * FROM data.app_connector_action_requests
+              WHERE EXISTS (SELECT 1 FROM authorized_channel)
+                AND EXISTS (SELECT 1 FROM admin_member WHERE role IN ('owner', 'admin'))
+                AND channel_id=$2 AND space_id=$1 AND status='pending' AND expires_at>now()
+              ORDER BY created_at LIMIT 50
+            )
+            SELECT
+              EXISTS (SELECT 1 FROM authorized_channel) AS channel_authorized,
+              (SELECT role FROM admin_member LIMIT 1) AS member_role,
+              COALESCE((SELECT jsonb_agg(to_jsonb(pending) ORDER BY created_at) FROM pending), '[]'::jsonb) AS pending_rows`,
+          values: [input.spaceId, input.channelId, input.actorUserId],
+          maxRows: 1,
+        });
+        const meta = rows[0];
+        if (!meta?.channel_authorized) {
+          throw new AppControlError("channel_not_found", 404, "Channel not found");
+        }
+        if (meta.member_role !== "owner" && meta.member_role !== "admin") {
+          throw new AppControlError("action_request_forbidden", 403, "A Space admin answers action approvals");
+        }
+        const pendingRows = Array.isArray(meta.pending_rows) ? meta.pending_rows : [];
+        return Promise.all(pendingRows.map(async (row) => ({ ...view(row), preview: (await this.decrypt(row)).preview })));
+      },
+    );
   }
 
   /** A durable executing marker precedes provider I/O. Replayed or concurrent approvals never dispatch again. */

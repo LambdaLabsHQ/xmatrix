@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { readBundledAgentLaunches } from "./channel-open-bundle-cache";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { prSlipVisibleRowCount } from "@xmatrix/core-mbt";
 import {
@@ -470,10 +471,14 @@ export function useChannelAgentLaunches(
     return (askedRef.current = { channelId, ids: shownMessageIds, revisions: shownRevisionKey });
   }, [channelId, shownMessageIds, shownRevisionKey]);
 
+  const queryClient = useQueryClient();
+  const bundledLaunches = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
   return useQuery<AgentInvocationQueryPage>({
     queryKey: ["agent-launches", channel?.id, viewerIdentity, sourceMessageIds, sourceRevisionKey],
     enabled: Boolean(token && viewerIdentity && channel?.id && shownMessageIds.length),
+    staleTime: 30_000,
     retry: false,
+    ...(bundledLaunches ? { initialData: bundledLaunches, initialDataUpdatedAt: Date.now() } : {}),
     placeholderData: (previous, previousQuery) => {
       if (!previous || !previousQuery || previousQuery.queryKey[1] !== channel?.id
         || previousQuery.queryKey[2] !== viewerIdentity || previousQuery.state.error instanceof InvocationAccessError) {
@@ -485,6 +490,10 @@ export function useChannelAgentLaunches(
       const selected = new Set(sourceMessageIds.filter((id, i) => priorVersions.get(id) === JSON.stringify(sourceRevisionKey[i])));
       return selectInvocationPlaceholderData(previous, selected);
     },
-    queryFn: ({ signal }) => readChannelInvocations(channel!.id, token!, sourceMessageIds, signal),
+    queryFn: ({ signal }) => {
+      const freshBundled = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
+      if (freshBundled) return freshBundled;
+      return readChannelInvocations(channel!.id, token!, sourceMessageIds, signal);
+    },
   });
 }

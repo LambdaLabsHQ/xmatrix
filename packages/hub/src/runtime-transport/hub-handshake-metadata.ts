@@ -1,5 +1,6 @@
 import {
   HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
+  HUB_CAPABILITY_CHANNEL_OPEN_BUNDLE_V1,
   HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1,
   inferClientReleaseChannel,
   normalizeReleaseVersion,
@@ -12,6 +13,7 @@ declare const XMATRIX_SENTRY_RELEASE: string | undefined;
 export const HUMAN_HUB_CAPABILITIES = [
   HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1,
   HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
+  HUB_CAPABILITY_CHANNEL_OPEN_BUNDLE_V1,
 ] as const;
 
 export interface HubHandshakeIdentity {

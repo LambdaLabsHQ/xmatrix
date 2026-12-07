@@ -14,10 +14,11 @@ const EMPTY_TRACES: readonly BlockEvaluationTraceRecord[] = [];
 export function useChannelEvaluationTraces(
   channelId: string | undefined,
   token: string | null | undefined,
+  enabled = true,
 ): readonly BlockEvaluationTraceRecord[] {
   const query = useQuery({
     queryKey: ["channel-evaluation-traces", channelId],
-    enabled: Boolean(channelId && token),
+    enabled: Boolean(enabled && channelId && token),
     staleTime: 60_000,
     retry: false,
     queryFn: ({ signal }) =>

@@ -145,6 +145,23 @@ export class ProductTailCacheStore {
     }
   }
 
+  /** Fast single-key read for the active route channel so cold open never waits on an 8 MB getAll(). */
+  async read(channelId: string): Promise<ProductTailCacheEntry | null> {
+    if (!channelId) return null;
+    try {
+      const tx = this.db.transaction(CHANNELS_STORE, "readonly");
+      const row = await request(tx.objectStore(CHANNELS_STORE).get(channelId)) as ProductTailCacheEntry | undefined;
+      if (!row) return null;
+      if (row.schemaVersion === PRODUCT_TAIL_CACHE_SCHEMA_VERSION && row.userId === this.userId) {
+        return row;
+      }
+      void this.delete(channelId);
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async readAll(): Promise<ProductTailCacheEntry[]> {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readonly");

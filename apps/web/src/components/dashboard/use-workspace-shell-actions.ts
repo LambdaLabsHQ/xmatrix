@@ -1411,17 +1411,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // Focus stamps the incoming history refs before send(), while the route
     // still shows the old screen. Decide whether to push before that stamp.
     const changingChannel = s.selectedChannelIdRef.current !== channelId;
-    if (s.viewRef.current === "messages") {
-      sendHumanChannelFocus({
-        channelId,
-        socket: s.relaySocketRef.current,
-        connected: s.relayPushConnectedRef.current,
-        selectedChannelIdRef: s.selectedChannelIdRef,
-        historyChannelIdRef: s.historyChannelIdRef,
-        lastHumanFocusRequestRef: s.lastHumanFocusRequestRef,
-        channelLive: s.channelLive,
-      });
-    }
+    sendHumanChannelFocus({
+      channelId,
+      socket: s.relaySocketRef.current,
+      connected: s.relayPushConnectedRef.current,
+      selectedChannelIdRef: s.selectedChannelIdRef,
+      historyChannelIdRef: s.historyChannelIdRef,
+      lastHumanFocusRequestRef: s.lastHumanFocusRequestRef,
+      channelLive: s.channelLive,
+    });
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;
 
     const nextPath = `${channelAppPath(channel, navigationSpaces)}${messageId ? `#message:${messageId}` : ""}`;
@@ -1737,6 +1735,32 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
 
     try {
+      // Fast path: when the target Space is already known, resolve ONLY the
+      // single linked Channel via POST /api/channels/resolve (and preload its
+      // history in parallel if the key is a UUID) instead of fetching every
+      // Channel across every Space via the legacy unpaged endpoint.
+      if (currentSpaceId) {
+        const isExactChannelId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(link.channelKey);
+        if (isExactChannelId) {
+          s.preloadChannelHistory(link.channelKey);
+        }
+        const resolved = await fetchChannelCatalogResolve({
+          token: s.token,
+          spaceId: currentSpaceId,
+          channelIds: isExactChannelId ? [link.channelKey] : [],
+          ...(isExactChannelId ? {} : { routeToken: link.channelKey }),
+          includeParticipants: true,
+        }).catch(() => null);
+        const resolvedChannel = resolved
+          ? resolveChannelRouteKey(resolved.channels, link.channelKey, currentSpaceId)
+          : null;
+        if (resolvedChannel) {
+          setChannels((current) => replaceChannel(current, resolvedChannel));
+          setHistoryError(null);
+          navigateToChannel(resolvedChannel.id, link.messageId);
+          return;
+        }
+      }
       const [nextChannels, nextSpaces] = await Promise.all([
         fetchChannels(s.token),
         fetchSpaces(s.token),
