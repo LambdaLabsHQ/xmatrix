@@ -326,6 +326,12 @@ pub fn marked_turn_end_bare_flush_admitted(Int32, Int32, Bool) -> Bool
 
 pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
 
+pub fn memory_organizer_action_gate(Int32, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
+
+pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn memory_transclusion_edit_authority(Bool, Bool, Bool) -> Int32
 
 pub fn memory_transclusion_render_mode(Int32, Bool, Bool) -> Int32

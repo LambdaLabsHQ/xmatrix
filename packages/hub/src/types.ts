@@ -243,5 +243,9 @@ export interface Env {
   BLOCK_PLACEMENTS_ENABLED?: string;
   /** Comma-separated Space ids allowed to use Phase 4 cross-container block placements when BLOCK_PLACEMENTS_ENABLED is unset. */
   BLOCK_PLACEMENTS_SPACE_IDS?: string;
+  /** Layer-2 async Memory Organizer global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in MEMORY_ORGANIZER_SPACE_IDS). */
+  MEMORY_ORGANIZER_ENABLED?: string;
+  /** Comma-separated Space ids allowed to run Layer-2 async Memory Organizer when MEMORY_ORGANIZER_ENABLED is unset. */
+  MEMORY_ORGANIZER_SPACE_IDS?: string;
   XMATRIX_SECRET_CATALOG_KEY?: string;
 }

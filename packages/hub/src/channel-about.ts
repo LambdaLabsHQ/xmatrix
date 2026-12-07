@@ -24,6 +24,7 @@ import {
 } from "./channel-about-policy";
 import { mangledChannelAboutText } from "./channel-about-text";
 import { channelMessageHistory } from "./channel-messages";
+import { startMemoryOrganizer } from "./memory-organizer";
 import { machineDatabase } from "./machines";
 import { boundedMessageCommandId } from "./registration-launch-dispatch";
 import { channelSpaceId, configureChannel, getChannel, getSpace, type SpacesDependencies } from "./spaces";
@@ -370,6 +371,10 @@ export async function reconcileChannelAbout(
     channelId,
     scheduleVersion: schedule.scheduleVersion,
   });
+  await startMemoryOrganizer(env, {
+    channelId,
+    spaceId: schedule.spaceId,
+  }).catch(() => undefined);
 }
 
 /**
