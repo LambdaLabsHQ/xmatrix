@@ -5,9 +5,11 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   MIN_OUTLINE_HEADINGS,
   mergeChannelOutlineEntries,
+  OUTLINE_SCROLLSPY_ACTIVATION_OFFSET_PX,
   plainOutlineHeadingText,
   projectChannelOutlineEntries,
   projectPageOutlineEntries,
+  resolveActiveOutlineEntryId,
 } = require("./document-heading-outline-model.ts");
 
 function channelRow(id, body, overrides = {}) {
@@ -129,5 +131,72 @@ test("mergeChannelOutlineEntries preserves off-window server headings and lets l
       { level: 2, text: "Updated Live Heading", messageId: "m-350", anchorId: "anchor-m-350", sequence: 350 },
       { level: 3, text: "Brand New Heading", messageId: "m-399", anchorId: "anchor-m-399", sequence: 399 },
     ],
+  );
+});
+
+test("resolveActiveOutlineEntryId stays in lockstep with top reading line and virtualized/paginated windows", () => {
+  const entries = [
+    { id: "h0", level: 2, text: "Intro", sequence: 10 },
+    { id: "h1", level: 2, text: "Plan", sequence: 20 },
+    { id: "h2", level: 3, text: "Rollback", sequence: 20 },
+    { id: "h3", level: 2, text: "Verify", sequence: 50 },
+  ];
+
+  // Heading placed at viewport top (16px <= activation line 48px) is active.
+  assert.equal(
+    resolveActiveOutlineEntryId({
+      entries,
+      mountedHeadings: [
+        { id: "h0", topOffsetPx: -420 },
+        { id: "h1", topOffsetPx: 16 },
+        { id: "h2", topOffsetPx: 380 },
+      ],
+    }),
+    "h1",
+  );
+
+  // Scrolling further down shifts highlight to the last heading at or above activation line.
+  assert.equal(
+    resolveActiveOutlineEntryId({
+      entries,
+      mountedHeadings: [
+        { id: "h1", topOffsetPx: -340 },
+        { id: "h2", topOffsetPx: OUTLINE_SCROLLSPY_ACTIVATION_OFFSET_PX },
+        { id: "h3", topOffsetPx: 520 },
+      ],
+    }),
+    "h2",
+  );
+
+  // When earlier headings unmounted above a virtualized window, fall back to the last unmounted
+  // heading preceding the top visible row without jumping past mounted headings below the line.
+  assert.equal(
+    resolveActiveOutlineEntryId({
+      entries,
+      mountedHeadings: [{ id: "h1", topOffsetPx: 220 }, { id: "h2", topOffsetPx: 600 }],
+      topVisibleRowOrder: { sequence: 20 },
+    }),
+    "h0",
+  );
+
+  // Long paginated Channel viewing recent messages (seq 385) with all headings in seq 10..50:
+  // highlights the last preceding section (h3), never jumping back to entries[0].
+  assert.equal(
+    resolveActiveOutlineEntryId({
+      entries,
+      mountedHeadings: [],
+      topVisibleRowOrder: { sequence: 385 },
+    }),
+    "h3",
+  );
+
+  // Above the very first heading in the document, highlights entries[0].
+  assert.equal(
+    resolveActiveOutlineEntryId({
+      entries,
+      mountedHeadings: [{ id: "h0", topOffsetPx: 140 }],
+      topVisibleRowOrder: { sequence: 10 },
+    }),
+    "h0",
   );
 });

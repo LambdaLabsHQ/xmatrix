@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Link2, List } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DetailBlock } from "./workspace-admin-views";
@@ -18,23 +18,47 @@ import {
  */
 export function DocumentHeadingOutline({
   entries,
+  activeId: controlledActiveId,
   onSelect,
   getEntryLink,
   className,
 }: {
   readonly entries: readonly DocumentOutlineEntry[];
+  /** Scroll-synchronized active heading id from `useDocumentOutlineScrollSpy`. */
+  readonly activeId?: string | null;
   readonly onSelect: (entry: DocumentOutlineEntry) => void;
   readonly getEntryLink?: (entry: DocumentOutlineEntry) => string | null;
   readonly className?: string;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const candidateId = controlledActiveId !== undefined ? controlledActiveId : selectedId;
+  const activeId = entries.length >= MIN_OUTLINE_HEADINGS
+    ? (candidateId && entries.some((entry) => entry.id === candidateId)
+        ? candidateId
+        : entries[0]!.id)
+    : null;
+
+  // Keep the active TOC item visible inside the scrollable TOC list without
+  // scrolling any outer document viewport.
+  useEffect(() => {
+    const list = listRef.current;
+    const item = activeId ? itemRefs.current.get(activeId) : null;
+    if (!list || !item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < listRect.top) {
+      list.scrollTop = Math.max(0, list.scrollTop - (listRect.top - itemRect.top + 8));
+    } else if (itemRect.bottom > listRect.bottom) {
+      list.scrollTop += itemRect.bottom - listRect.bottom + 8;
+    }
+  }, [activeId]);
 
   if (entries.length < MIN_OUTLINE_HEADINGS) return null;
 
-  const activeId = selectedId && entries.some((entry) => entry.id === selectedId)
-    ? selectedId
-    : entries[0]!.id;
   const minLevel = Math.min(...entries.map((entry) => entry.level));
 
   return (
@@ -47,7 +71,10 @@ export function DocumentHeadingOutline({
         data-testid="document-heading-outline"
         className={cn("select-none text-[13px]", className)}
       >
-        <ul className="flex max-h-[min(22rem,45vh)] flex-col gap-0.5 overflow-y-auto border-l border-border/50">
+        <ul
+          ref={listRef}
+          className="flex max-h-[min(22rem,45vh)] flex-col gap-0.5 overflow-y-auto border-l border-border/50"
+        >
           {entries.map((entry) => {
             const indent = Math.max(0, entry.level - minLevel);
             const isActive = entry.id === activeId;
@@ -56,8 +83,17 @@ export function DocumentHeadingOutline({
             return (
               <li key={entry.id} className="group/toc-item relative flex items-center">
                 <button
+                  ref={(node) => {
+                    if (node) {
+                      itemRefs.current.set(entry.id, node);
+                    } else {
+                      itemRefs.current.delete(entry.id);
+                    }
+                  }}
                   type="button"
                   data-testid="outline-heading-item"
+                  data-active={isActive ? "true" : undefined}
+                  aria-current={isActive ? "location" : undefined}
                   onClick={() => {
                     setSelectedId(entry.id);
                     onSelect(entry);

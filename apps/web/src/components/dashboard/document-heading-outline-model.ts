@@ -207,3 +207,66 @@ export function projectPageOutlineEntries(
   }
   return attachSectionSlugs(entries);
 }
+
+/** Reading-line offset below the scrollport top edge.
+ * Strictly greater than `TIMELINE_HEADING_TOP_OFFSET_PX` (16px) so a heading
+ * placed at the top of the viewport by a TOC click always registers as active. */
+export const OUTLINE_SCROLLSPY_ACTIVATION_OFFSET_PX = 48;
+
+export interface OutlineHeadingSample {
+  readonly id: string;
+  /** Offset in px from the scroll container's top edge (`headingRect.top - containerRect.top`). */
+  readonly topOffsetPx: number;
+}
+
+/**
+ * Resolves the active TOC heading for the current scroll viewport.
+ *
+ * 1. When any mounted heading sits at or above `activationOffsetPx`, the last
+ *    such heading in document order owns the current reading position.
+ * 2. When the active section's heading has scrolled out of a virtualized or
+ *    paginated DOM window above the viewport, falls back to the last unmounted
+ *    outline entry whose document order precedes `topVisibleRowOrder` (never
+ *    jumping past a mounted heading already sitting below the reading line).
+ * 3. Otherwise (genuinely above the first heading), highlights `entries[0]`.
+ */
+export function resolveActiveOutlineEntryId(params: {
+  readonly entries: readonly DocumentOutlineEntry[];
+  readonly mountedHeadings: readonly OutlineHeadingSample[];
+  readonly activationOffsetPx?: number;
+  readonly topVisibleRowOrder?: Pick<DocumentOutlineEntry, "position" | "sequence"> | null;
+}): string | null {
+  const { entries, mountedHeadings, topVisibleRowOrder } = params;
+  if (entries.length === 0) return null;
+  const activationOffsetPx = params.activationOffsetPx ?? OUTLINE_SCROLLSPY_ACTIVATION_OFFSET_PX;
+
+  const mountedById = new Map<string, number>();
+  for (const sample of mountedHeadings) {
+    mountedById.set(sample.id, sample.topOffsetPx);
+  }
+
+  let activeAtOrAbove: string | null = null;
+  for (const entry of entries) {
+    const topOffset = mountedById.get(entry.id);
+    if (topOffset !== undefined && topOffset <= activationOffsetPx) {
+      activeAtOrAbove = entry.id;
+    }
+  }
+  if (activeAtOrAbove !== null) return activeAtOrAbove;
+
+  if (topVisibleRowOrder) {
+    const rowKey = outlineOrderKey(topVisibleRowOrder);
+    let precedingId: string | null = null;
+    for (const entry of entries) {
+      if (mountedById.has(entry.id)) break;
+      if (outlineOrderKey(entry) <= rowKey) {
+        precedingId = entry.id;
+      } else {
+        break;
+      }
+    }
+    if (precedingId !== null) return precedingId;
+  }
+
+  return entries[0]!.id;
+}
