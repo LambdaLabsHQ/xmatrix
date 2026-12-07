@@ -45,6 +45,29 @@ test("an unchanged Markdown write preserves the live word separator", () => {
   }
 });
 
+test("a concurrent Markdown write preserves a human's pending empty paragraph", () => {
+  const doc = new Y.Doc();
+  try {
+    const fragment = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+    setPageFragmentMarkdown(fragment, "First paragraph\n\nSecond paragraph", "load");
+    // Human pressed Enter at the end and paused before typing or dictating.
+    doc.transact(() => {
+      fragment.insert(fragment.length, [new Y.XmlElement("paragraph")]);
+    }, "human");
+    assert.equal(fragment.length, 3);
+
+    const change = setPageFragmentMarkdown(fragment, "First paragraph updated\n\nSecond paragraph", "agent");
+    const liveDoc = yXmlFragmentToProseMirrorRootNode(fragment, pageSchema);
+    assert.equal(liveDoc.childCount, 3, "trailing empty paragraph must survive external edit to earlier paragraph");
+    assert.equal(liveDoc.child(0).textContent, "First paragraph updated");
+    assert.equal(liveDoc.child(1).textContent, "Second paragraph");
+    assert.equal(liveDoc.child(2).content.size, 0);
+    assert.ok(change.cursor, "agent cursor still anchors on the edited paragraph");
+  } finally {
+    doc.destroy();
+  }
+});
+
 /**
  * A person's edits, written as markdown offsets for brevity: each becomes the
  * structural update the editor would make to the page's document.

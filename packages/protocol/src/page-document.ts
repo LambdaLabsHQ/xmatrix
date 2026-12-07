@@ -314,6 +314,106 @@ export function markdownToPageDoc(markdown: string): DocNode {
   return pageSchema.nodeFromJSON({ type: "doc", content: content.length ? content : [{ type: "paragraph" }] });
 }
 
+function isEmptyParagraphNode(node: DocNode): boolean {
+  return node.type === pageSchema.nodes.paragraph && node.content.size === 0;
+}
+
+/**
+ * Markdown cannot represent empty paragraphs (`<p></p>`), so projecting edited
+ * Markdown back into a live ProseMirror/Yjs document strips blank lines a human
+ * opened with Enter while waiting to type or dictate. Preserves:
+ * 1. trailing empty paragraphs whenever both `before` and `target` have non-empty content;
+ * 2. leading/interior empty paragraphs sitting inside unchanged prefix/suffix block runs.
+ */
+export function preserveLiveEmptyParagraphs(before: DocNode, target: DocNode): DocNode {
+  let beforeHasContent = false;
+  let beforeHasEmpty = false;
+  for (let i = 0; i < before.childCount; i += 1) {
+    if (isEmptyParagraphNode(before.child(i))) beforeHasEmpty = true;
+    else beforeHasContent = true;
+  }
+  if (!beforeHasContent || !beforeHasEmpty) return target;
+
+  let targetHasContent = false;
+  for (let i = 0; i < target.childCount; i += 1) {
+    if (!isEmptyParagraphNode(target.child(i))) {
+      targetHasContent = true;
+      break;
+    }
+  }
+  if (!targetHasContent) return target;
+
+  let bEnd = before.childCount;
+  while (bEnd > 0 && isEmptyParagraphNode(before.child(bEnd - 1))) bEnd -= 1;
+  const trailingEmpty = before.childCount - bEnd;
+
+  let tEnd = target.childCount;
+  while (tEnd > 0 && isEmptyParagraphNode(target.child(tEnd - 1))) tEnd -= 1;
+  const targetTrailingEmpty = target.childCount - tEnd;
+
+  const leading: DocNode[] = [];
+  let bStart = 0;
+  let tStart = 0;
+  while (bStart < bEnd && tStart < tEnd) {
+    const bNode = before.child(bStart);
+    if (isEmptyParagraphNode(bNode)) {
+      if (isEmptyParagraphNode(target.child(tStart))) tStart += 1;
+      leading.push(bNode);
+      bStart += 1;
+      continue;
+    }
+    if (bNode.eq(target.child(tStart))) {
+      leading.push(target.child(tStart));
+      bStart += 1;
+      tStart += 1;
+    } else {
+      break;
+    }
+  }
+  while (bStart < bEnd && isEmptyParagraphNode(before.child(bStart))) {
+    if (tStart < tEnd && isEmptyParagraphNode(target.child(tStart))) tStart += 1;
+    leading.push(before.child(bStart));
+    bStart += 1;
+  }
+
+  const trailingRev: DocNode[] = [];
+  while (bEnd > bStart && tEnd > tStart) {
+    const bNode = before.child(bEnd - 1);
+    if (isEmptyParagraphNode(bNode)) {
+      if (isEmptyParagraphNode(target.child(tEnd - 1))) tEnd -= 1;
+      trailingRev.push(bNode);
+      bEnd -= 1;
+      continue;
+    }
+    if (bNode.eq(target.child(tEnd - 1))) {
+      trailingRev.push(target.child(tEnd - 1));
+      bEnd -= 1;
+      tEnd -= 1;
+    } else {
+      break;
+    }
+  }
+  while (bEnd > bStart && isEmptyParagraphNode(before.child(bEnd - 1))) {
+    if (tEnd > tStart && isEmptyParagraphNode(target.child(tEnd - 1))) tEnd -= 1;
+    trailingRev.push(before.child(bEnd - 1));
+    bEnd -= 1;
+  }
+
+  const children: DocNode[] = [...leading];
+  for (let i = tStart; i < tEnd; i += 1) {
+    children.push(target.child(i));
+  }
+  for (let i = trailingRev.length - 1; i >= 0; i -= 1) {
+    children.push(trailingRev[i]!);
+  }
+  const finalTrailingEmpty = Math.max(trailingEmpty, targetTrailingEmpty);
+  for (let i = 0; i < finalTrailingEmpty; i += 1) {
+    children.push(pageSchema.nodes.paragraph!.create());
+  }
+  const result = pageSchema.topNodeType.create(target.attrs, Fragment.fromArray(children));
+  return result.eq(target) ? target : result;
+}
+
 function inlineChildren(node: DocNode): MdNode[] {
   // Marks become nested phrasing nodes; neighbours that share an outer mark share its node.
   const out: MdNode[] = [];

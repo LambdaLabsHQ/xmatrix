@@ -17,6 +17,7 @@ import {
   markdownToPageDoc,
   pageDocToMarkdown,
   pageSchema,
+  preserveLiveEmptyParagraphs,
 } from "@xmatrix/protocol/page-document";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
@@ -112,12 +113,14 @@ function fastBodyFingerprint(body: string): string {
 export function writeShardFragment(fragment: Y.XmlFragment, body: string, origin: unknown): void {
   const doc = fragment.doc;
   if (!doc) return;
-  const target = markdownToPageDoc(body);
+  const rawTarget = markdownToPageDoc(body);
+  let target = rawTarget;
   if (fragment.length > 0) {
     const current = yXmlFragmentToProseMirrorRootNode(fragment, pageSchema);
-    if (normalizeBlockBody(pageDocToMarkdown(current)) === normalizeBlockBody(pageDocToMarkdown(target))) {
+    if (normalizeBlockBody(pageDocToMarkdown(current)) === normalizeBlockBody(pageDocToMarkdown(rawTarget))) {
       return;
     }
+    target = preserveLiveEmptyParagraphs(current, rawTarget);
   }
   const meta = { mapping: new Map(), isOMark: new Map() };
   doc.transact(() => updateYFragment(doc, fragment, target, meta), origin);

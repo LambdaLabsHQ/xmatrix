@@ -16,6 +16,7 @@ import {
 } from "./page-block-shards";
 import {
   canonicalPageMarkdown, markdownToPageDoc, pageDocBlockAt, pageDocToMarkdown, pageSchema,
+  preserveLiveEmptyParagraphs,
 } from "@xmatrix/protocol/page-document";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -303,12 +304,16 @@ export function setPageFragmentMarkdown(fragment: Y.XmlFragment, markdown: strin
   { cursor: Y.RelativePosition | null; block: string; from?: Y.RelativePosition | null } {
   const doc = fragment.doc!;
   const before = yXmlFragmentToProseMirrorRootNode(fragment, pageSchema);
-  const after = markdownToPageDoc(markdown);
-  const start = before.content.findDiffStart(after.content);
-  const end = before.content.findDiffEnd(after.content);
+  const rawAfter = markdownToPageDoc(markdown);
   // The Markdown projection excludes a reader's unfinished trailing separator.
   // An unchanged projection must leave those live editor bytes in place.
-  if (start === null || !end || (fragment.length > 0 && pageDocToMarkdown(before) === pageDocToMarkdown(after))) {
+  if (fragment.length > 0 && pageDocToMarkdown(before) === pageDocToMarkdown(rawAfter)) {
+    return { cursor: null, block: "" };
+  }
+  const after = fragment.length > 0 ? preserveLiveEmptyParagraphs(before, rawAfter) : rawAfter;
+  const start = before.content.findDiffStart(after.content);
+  const end = before.content.findDiffEnd(after.content);
+  if (start === null || !end) {
     return { cursor: null, block: "" };
   }
   const meta = { mapping: new Map(), isOMark: new Map() };
