@@ -320,18 +320,26 @@ export function formatPromotedCommentOpeningMessage(input: {
  * Coordinates initiating AI-driven resolution for a Channel inline comment:
  * transitions the root block to `status: resolving` and posts the in-thread
  * crystallization trigger addressing the chosen Agent (or `@auto`).
+ * If posting the trigger fails or returns `null`, rolls the root block back
+ * to its previous body so the thread does not remain stuck in `resolving`.
  */
 export async function initiateChannelCommentResolve<T extends CommentTimelineLike & CommentAuthorMessageLike>(input: {
   readonly thread: InlineCommentThread<T>;
   readonly instances: readonly CommentResolverCandidate[];
   readonly targetMessage?: CommentAuthorMessageLike | null;
-  readonly editRoot: (root: T, nextBody: string, notifyAgents: boolean) => Promise<void> | void;
+  readonly editRoot: (
+    root: T,
+    nextBody: string,
+    notifyAgents: boolean,
+    baseBody?: string,
+  ) => Promise<void> | void;
   readonly postReply?: (
     placement: { readonly anchorId: string; readonly placement: "under" | "after" },
     replyBody: string,
-  ) => Promise<void>;
+  ) => Promise<string | null | void>;
 }): Promise<void> {
-  const nextBody = markReductionRequestResolving(input.thread.root.body);
+  const previousBody = input.thread.root.body;
+  const nextBody = markReductionRequestResolving(previousBody);
   const replyPlacement = placementForCommentReply(input.thread);
   if (input.postReply && replyPlacement) {
     const resolverAgentName = selectCommentResolverAgent({
@@ -339,19 +347,27 @@ export async function initiateChannelCommentResolve<T extends CommentTimelineLik
       threadMessages: [input.thread.root, ...input.thread.replies],
       targetMessage: input.targetMessage,
     });
-    await input.editRoot(input.thread.root, nextBody, false);
-    await input.postReply(
-      replyPlacement,
-      formatChannelCommentResolveMessage({
-        commentMessageId: input.thread.id,
-        targetMessageId: input.thread.targetMessageId,
-        quote: input.thread.quote,
-        resolverAgentName,
-      }),
-    );
+    await input.editRoot(input.thread.root, nextBody, false, previousBody);
+    try {
+      const sentId = await input.postReply(
+        replyPlacement,
+        formatChannelCommentResolveMessage({
+          commentMessageId: input.thread.id,
+          targetMessageId: input.thread.targetMessageId,
+          quote: input.thread.quote,
+          resolverAgentName,
+        }),
+      );
+      if (sentId === null) {
+        throw new Error("Couldn't send the resolve request to the conversation.");
+      }
+    } catch (error) {
+      await Promise.resolve(input.editRoot(input.thread.root, previousBody, false, nextBody)).catch(() => undefined);
+      throw error;
+    }
     return;
   }
-  await input.editRoot(input.thread.root, nextBody, true);
+  await input.editRoot(input.thread.root, nextBody, true, previousBody);
 }
 
 /**

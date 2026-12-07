@@ -643,6 +643,66 @@ test("initiateChannelCommentResolve posts resolution trigger after the last conf
   assert.match(posted[0].body, /^@antigravity:1 发起解决/u);
 });
 
+test("initiateChannelCommentResolve rolls back root status to open with updated baseBody when postReply returns null or throws", async () => {
+  const initialBody = formatReductionRequestBlock({ targetMessageId: "m1", quote: "quote", content: "q" });
+  const root = {
+    messageId: "c1",
+    parentMessageId: "m1",
+    sequence: 5,
+    author: "Daniel",
+    body: initialBody,
+  };
+  const thread = {
+    id: "c1",
+    targetMessageId: "m1",
+    quote: "quote",
+    parsed: parseReductionRequestBlock(initialBody),
+    root,
+    replies: [],
+  };
+
+  // Case 1: postReply returns null (e.g. deliverOutgoingMessage swallowed an HTTP error).
+  const nullEdits = [];
+  await assert.rejects(
+    () =>
+      initiateChannelCommentResolve({
+        thread,
+        instances: [{ id: "inst-1", label: "antigravity:1", agentName: "antigravity", status: "idle" }],
+        editRoot: async (_root, nextBody, notifyAgents, baseBody) => {
+          nullEdits.push({ nextBody, notifyAgents, baseBody });
+        },
+        postReply: async () => null,
+      }),
+    /Couldn't send the resolve request/u,
+  );
+  assert.equal(nullEdits.length, 2);
+  assert.equal(parseReductionRequestBlock(nullEdits[0].nextBody)?.status, "resolving");
+  assert.equal(nullEdits[0].baseBody, initialBody);
+  assert.equal(nullEdits[1].nextBody, initialBody);
+  assert.equal(nullEdits[1].notifyAgents, false);
+  assert.equal(nullEdits[1].baseBody, nullEdits[0].nextBody);
+
+  // Case 2: postReply throws synchronously/asynchronously.
+  const throwEdits = [];
+  await assert.rejects(
+    () =>
+      initiateChannelCommentResolve({
+        thread,
+        instances: [],
+        editRoot: async (_root, nextBody, notifyAgents, baseBody) => {
+          throwEdits.push({ nextBody, notifyAgents, baseBody });
+        },
+        postReply: async () => {
+          throw new Error("network down");
+        },
+      }),
+    /network down/u,
+  );
+  assert.equal(throwEdits.length, 2);
+  assert.equal(throwEdits[1].nextBody, initialBody);
+  assert.equal(throwEdits[1].baseBody, throwEdits[0].nextBody);
+});
+
 test("collectInlineCommentThreads hosts optimistic pending comments and replies identically to persisted rows (zero escape)", () => {
   const target = {
     id: "message:m1",

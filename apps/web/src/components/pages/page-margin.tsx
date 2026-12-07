@@ -453,7 +453,7 @@ export function PageOffscreenCard({ side, entries, onJump }: {
  * and the other cards make room above and below it.
  */
 export function PageMargin({ conversations, comments = [], writers = [], editors = [], view = null, end = null, tops, focusedId, openId = null,
-  draft = null, renderOpen, canResolve, resolvingLinkIds, promotingCommentIds, hasAiResolver = false,
+  draft = null, renderOpen, canResolve, resolvingLinkIds, resolvingCommentIds, promotingCommentIds, hasAiResolver = false,
   onOpen, onResolve, onForceResolve, onReplyComment, onResolveComment, onForceResolveComment, onPromoteComment,
   onExpand, onClose, onFocus, onJump, onWriter, writerActions }: {
   conversations: MarginConversation[];
@@ -479,6 +479,7 @@ export function PageMargin({ conversations, comments = [], writers = [], editors
   renderOpen?: () => ReactNode;
   canResolve: boolean;
   resolvingLinkIds?: ReadonlySet<string>;
+  resolvingCommentIds?: ReadonlySet<string>;
   promotingCommentIds?: ReadonlySet<string>;
   hasAiResolver?: boolean;
   onOpen: (conversationId: string) => void;
@@ -613,6 +614,7 @@ export function PageMargin({ conversations, comments = [], writers = [], editors
         comment={comment}
         focused={focusedId === itemKey}
         canResolve={canResolve}
+        resolving={Boolean(resolvingCommentIds?.has(comment.commentId))}
         promoting={Boolean(promotingCommentIds?.has(comment.commentId))}
         hasAiResolver={hasAiResolver}
         onFocus={(focused) => onFocus(focused ? itemKey : null)}
