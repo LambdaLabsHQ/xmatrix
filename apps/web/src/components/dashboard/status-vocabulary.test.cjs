@@ -155,3 +155,22 @@ test("paper controls use flat color-block hover without shadows, blur, or vertic
       offenders.join("\n")
   );
 });
+
+test("channel content surfaces do not paint bg-card over the shared paper canvas", () => {
+  /* Product owner ruling (2026-12-07): the right details rail and the channel
+     content pane share one `--app-panel-paper` surface without a background
+     color distinction. Painting `bg-card` (`--card`, near-white) on the
+     timeline frame/scrollport or header creates a bright rectangle against
+     the warm paper header and right rail. */
+  const CHANNEL_SURFACE = /\bapp-(?:message-timeline-frame|message-timeline|panel-header)\b/;
+  const SOLID_CARD_BG = /\bbg-(?:card|white)\b/;
+  const offenders = findTsLineOffenders(
+    (line) => CHANNEL_SURFACE.test(line) && SOLID_CARD_BG.test(line)
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    "channel content containers inherit `--app-panel-paper` instead of painting bg-card/bg-white:\n" +
+      offenders.join("\n")
+  );
+});
