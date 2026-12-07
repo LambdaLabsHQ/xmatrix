@@ -41,6 +41,16 @@ function createFakeSentry({ eventId = "abcdef0123456789abcdef0123456789" } = {})
   return { state, module: sdk };
 }
 
+function createSignedInReporting(overrides = {}) {
+  return createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    isSignedInRoute: () => true,
+    maySendNow: async () => true,
+    target: createFakeEventTarget(),
+    ...overrides,
+  });
+}
+
 test("isSignedInAppRoute matches only /app and /app/*", () => {
   assert.equal(isSignedInAppRoute("/app"), true);
   assert.equal(isSignedInAppRoute("/app/space-1/channels/chan-2"), true);
@@ -199,11 +209,7 @@ test("reportScreenRenderError falls back to /api/client-defects outside /app or 
   assert.equal(sentryLoads, 0, "non-/app routes never load @sentry/browser");
   assert.deepEqual(fallbackErrors, [nonAppErr]);
 
-  const brokenSentry = createBrowserErrorReporting({
-    dsn: "https://key@o1.ingest.us.sentry.io/2",
-    isSignedInRoute: () => true,
-    maySendNow: async () => true,
-    target: createFakeEventTarget(),
+  const brokenSentry = createSignedInReporting({
     loadSentry: async () => {
       throw new Error("chunk blocked");
     },
@@ -269,4 +275,185 @@ test("init buffers early boot errors on /app before consent resolves and drains 
   assert.deepEqual(sentry.state.captured[0].hint.mechanism, { type: "onerror", handled: false });
   assert.equal(sentry.state.captured[1].error, earlyRej);
   assert.deepEqual(sentry.state.captured[1].hint.mechanism, { type: "onunhandledrejection", handled: false });
+});
+
+test("Dedupe integration bypasses explicit react.error_boundary reports while still deduping global errors", async () => {
+  const { dedupeIntegration } = require("@sentry/browser");
+  const sentry = createFakeSentry();
+  const reporting = createSignedInReporting({
+    loadSentry: async () => sentry.module,
+  });
+
+  await reporting.ensureBrowserSentry();
+  const wrapped = sentry.state.initOptions.integrations([
+    { name: "Breadcrumbs" },
+    { name: "Console" },
+    dedupeIntegration(),
+    { name: "GlobalHandlers" },
+  ]);
+  assert.deepEqual(wrapped.map((i) => i.name), ["Dedupe", "GlobalHandlers"]);
+  const dedupe = wrapped.find((i) => i.name === "Dedupe");
+
+  const makeBoundaryEvent = (id) => ({
+    event_id: id,
+    exception: {
+      values: [{
+        type: "ReferenceError",
+        value: "Cannot access 'view' before initialization",
+        mechanism: { type: "react.error_boundary", handled: true },
+        stacktrace: { frames: [{ filename: "live-block-editor.tsx", function: "isImeBusy", lineno: 1240, colno: 25 }] },
+      }],
+    },
+  });
+
+  // First and repeated identical screen crashes in the same tab (e.g. after "Try again") must both pass through.
+  assert.equal(dedupe.processEvent(makeBoundaryEvent("evt-1"), {}, {})?.event_id, "evt-1");
+  assert.equal(dedupe.processEvent(makeBoundaryEvent("evt-2"), {}, {})?.event_id, "evt-2");
+
+  // Non-boundary global errors still deduplicate consecutively.
+  const makeGlobalEvent = (id) => ({
+    event_id: id,
+    exception: {
+      values: [{
+        type: "TypeError",
+        value: "noisy loop",
+        mechanism: { type: "onerror", handled: false },
+        stacktrace: { frames: [{ filename: "app.js", function: "tick", lineno: 10, colno: 5 }] },
+      }],
+    },
+  });
+  assert.equal(dedupe.processEvent(makeGlobalEvent("g-1"), {}, {})?.event_id, "g-1");
+  assert.equal(dedupe.processEvent(makeGlobalEvent("g-2"), {}, {}), null);
+});
+
+test("reportScreenRenderError verifies delivery, falls back on transport/silent drop, and honors policy drops", async () => {
+  const createDeliverySentry = (behavior) => {
+    let seq = 0;
+    const hooks = new Map();
+    const initState = { options: null };
+    const emit = (name, ...args) => {
+      for (const fn of hooks.get(name) ?? []) fn(...args);
+    };
+    let inFlight = Promise.resolve();
+    const client = {
+      on(name, fn) {
+        if (!hooks.has(name)) hooks.set(name, new Set());
+        hooks.get(name).add(fn);
+        return () => hooks.get(name)?.delete(fn);
+      },
+    };
+    const sdk = {
+      init(options) {
+        initState.options = options;
+      },
+      getClient() {
+        return client;
+      },
+      captureException(error, hint) {
+        seq += 1;
+        const eventId = `evt0000000000000000000000000000${seq}`.slice(0, 32);
+        const mode = behavior(error, eventId, hint);
+        if (mode === "silent-drop") return eventId;
+        const event = {
+          event_id: eventId,
+          platform: "javascript",
+          level: "error",
+          tags: { component: "web", ...hint?.captureContext?.tags },
+          extra: { ...hint?.captureContext?.extra },
+          exception: {
+            values: [{
+              type: error.name,
+              value: error.message,
+              mechanism: hint?.mechanism,
+              stacktrace: { frames: [{ filename: "https://xmatrix.sh/_next/static/chunks/app.js", function: "render", lineno: 1, colno: 1 }] },
+            }],
+          },
+        };
+        inFlight = Promise.resolve(initState.options.beforeSend(event, { originalException: error })).then((processed) => {
+          if (!processed) return;
+          if (mode === "ok") emit("afterSendEvent", processed, { statusCode: 200 });
+          else if (mode === "blocked") emit("afterSendEvent", processed, {});
+          else if (mode === "rate-limited") emit("afterSendEvent", processed, { statusCode: 429 });
+        });
+        return eventId;
+      },
+      async flush() {
+        await inFlight;
+        return true;
+      },
+    };
+    return { module: sdk, initState, emit };
+  };
+
+  let maySend = true;
+  let fallbackCount = 0;
+  let mode = "ok";
+  const delivery = createDeliverySentry(() => mode);
+  const reporting = createSignedInReporting({
+    maySendNow: async () => maySend,
+    deliveryTimeoutMs: 200,
+    loadSentry: async () => delivery.module,
+    reportFallbackDefect: async () => {
+      fallbackCount += 1;
+      return `worker-fallback-${fallbackCount}`;
+    },
+  });
+
+  // 1. Confirmed 200 delivery returns Sentry eventId without calling fallback.
+  mode = "ok";
+  const refOk = await reporting.reportScreenRenderError(new ReferenceError("tdz"));
+  assert.equal(refOk, "evt00000000000000000000000000001");
+  assert.equal(fallbackCount, 0);
+
+  // 2. Transport blocked (adblocker/network error -> empty sendResponse) falls back to /api/client-defects.
+  mode = "blocked";
+  const refBlocked = await reporting.reportScreenRenderError(new ReferenceError("blocked"));
+  assert.equal(refBlocked, "worker-fallback-1");
+  assert.equal(fallbackCount, 1);
+
+  // 3. Non-2xx response (429) falls back to /api/client-defects.
+  mode = "rate-limited";
+  const ref429 = await reporting.reportScreenRenderError(new ReferenceError("rate-limited"));
+  assert.equal(ref429, "worker-fallback-2");
+  assert.equal(fallbackCount, 2);
+
+  // 4. Silent SDK drop (e.g. event processor dropped before beforeSend) falls back instead of showing a phantom id.
+  mode = "silent-drop";
+  const refDropped = await reporting.reportScreenRenderError(new ReferenceError("silent-drop"));
+  assert.equal(refDropped, "worker-fallback-3");
+  assert.equal(fallbackCount, 3);
+
+  // 5. Consent turned off during beforeSend (policy drop) returns null and never bypasses consent via fallback.
+  mode = "ok";
+  let calls = 0;
+  const policyReporting = createSignedInReporting({
+    maySendNow: async () => {
+      calls += 1;
+      return calls === 1;
+    },
+    deliveryTimeoutMs: 200,
+    loadSentry: async () => createDeliverySentry(() => "ok").module,
+    reportFallbackDefect: async () => {
+      fallbackCount += 1;
+      return "should-not-run";
+    },
+  });
+  assert.equal(await policyReporting.reportScreenRenderError(new TypeError("revoked mid-flight")), null);
+  assert.equal(fallbackCount, 3);
+
+  // 6. If GlobalHandlers already captured & delivered the exact same Error instance, reuse its real eventId.
+  const sharedErr = new TypeError("already captured by window.onerror");
+  const priorEvent = {
+    event_id: "99998888777766665555444433332222",
+    platform: "javascript",
+    level: "error",
+    exception: { values: [{ type: "TypeError", value: sharedErr.message }] },
+  };
+  const processedPrior = await delivery.initState.options.beforeSend(priorEvent, { originalException: sharedErr });
+  assert.ok(processedPrior);
+  delivery.emit("afterSendEvent", processedPrior, { statusCode: 200 });
+  mode = "silent-drop";
+  const reusedRef = await reporting.reportScreenRenderError(sharedErr);
+  assert.equal(reusedRef, "99998888777766665555444433332222");
+  assert.equal(fallbackCount, 3);
 });
