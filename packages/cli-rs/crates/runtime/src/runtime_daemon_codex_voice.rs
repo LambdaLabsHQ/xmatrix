@@ -25,7 +25,6 @@ use xmatrix_cli_core::machine_daemon_connection::{
 use crate::runtime_daemon_harness_action::registry_preset;
 use crate::runtime_daemon_harness_inventory::{harness_command, resolve_launcher};
 
-const MAX_ACTIVE_SESSIONS: usize = 2;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
@@ -130,14 +129,119 @@ impl VoiceEventBuffer {
 }
 
 struct ActiveVoiceSession {
-    started_at: Instant,
+    epoch: u64,
     control: mpsc::Sender<SessionControl>,
     events: Arc<Mutex<VoiceEventBuffer>>,
     notify: Arc<Notify>,
 }
 
-static ACTIVE_SESSIONS: LazyLock<Mutex<HashMap<String, ActiveVoiceSession>>> =
-    LazyLock::new(Default::default);
+#[derive(Default)]
+struct VoiceSessionRegistry {
+    latest_start_epoch: u64,
+    in_flight: HashMap<String, (u64, Arc<Notify>)>,
+    active: HashMap<String, ActiveVoiceSession>,
+}
+
+impl VoiceSessionRegistry {
+    /// Atomically claims the single live voice slot on this machine, cancelling
+    /// any in-flight handshake and evicting any active session so two live voice
+    /// connections can never coexist.
+    fn begin_start(
+        &mut self,
+        session_id: &str,
+    ) -> (u64, Arc<Notify>, Vec<Arc<Notify>>, Vec<ActiveVoiceSession>) {
+        self.latest_start_epoch = self.latest_start_epoch.saturating_add(1);
+        let epoch = self.latest_start_epoch;
+        let to_cancel: Vec<Arc<Notify>> = self
+            .in_flight
+            .drain()
+            .map(|(_, (_, notify))| notify)
+            .collect();
+        let to_stop: Vec<ActiveVoiceSession> = self.active.drain().map(|(_, entry)| entry).collect();
+        for entry in &to_stop {
+            {
+                let mut guard = entry.events.lock_unpoisoned();
+                if !guard.closed {
+                    guard.closed = true;
+                    guard.push(
+                        "closed",
+                        "Superseded by a newer Codex voice session".to_string(),
+                        None,
+                        None,
+                    );
+                }
+            }
+            entry.notify.notify_waiters();
+        }
+        let my_cancel = Arc::new(Notify::new());
+        self.in_flight
+            .insert(session_id.to_string(), (epoch, Arc::clone(&my_cancel)));
+        (epoch, my_cancel, to_cancel, to_stop)
+    }
+
+    fn is_start_current(&self, session_id: &str, epoch: u64) -> bool {
+        self.latest_start_epoch == epoch
+            && self
+                .in_flight
+                .get(session_id)
+                .is_some_and(|(stored, _)| *stored == epoch)
+    }
+
+    fn abort_start(&mut self, session_id: &str, epoch: u64) {
+        if self
+            .in_flight
+            .get(session_id)
+            .is_some_and(|(stored, _)| *stored == epoch)
+        {
+            self.in_flight.remove(session_id);
+        }
+    }
+
+    fn commit_start(
+        &mut self,
+        session_id: String,
+        epoch: u64,
+        entry: ActiveVoiceSession,
+    ) -> bool {
+        if !self.is_start_current(&session_id, epoch) {
+            return false;
+        }
+        self.in_flight.remove(&session_id);
+        self.active.insert(session_id, entry);
+        true
+    }
+
+    fn cancel_or_remove(
+        &mut self,
+        session_id: &str,
+    ) -> (Option<Arc<Notify>>, Option<ActiveVoiceSession>) {
+        let cancel = self.in_flight.remove(session_id).map(|(_, notify)| notify);
+        let active = self.active.remove(session_id);
+        if let Some(entry) = &active {
+            {
+                let mut guard = entry.events.lock_unpoisoned();
+                if !guard.closed {
+                    guard.closed = true;
+                    guard.push("closed", "closed".to_string(), None, None);
+                }
+            }
+            entry.notify.notify_waiters();
+        }
+        (cancel, active)
+    }
+
+    fn remove_active_if_epoch(&mut self, session_id: &str, epoch: u64) {
+        if self
+            .active
+            .get(session_id)
+            .is_some_and(|entry| entry.epoch == epoch)
+        {
+            self.active.remove(session_id);
+        }
+    }
+}
+
+static VOICE_SESSIONS: LazyLock<Mutex<VoiceSessionRegistry>> = LazyLock::new(Default::default);
 
 fn bounded_error(message: impl AsRef<str>) -> String {
     let trimmed = message.as_ref().trim();
@@ -593,32 +697,22 @@ async fn wait_for_realtime_sdp(
     }
 }
 
-async fn evict_if_full(exclude_session_id: &str) {
-    let to_stop: Vec<mpsc::Sender<SessionControl>> = {
-        let mut sessions = ACTIVE_SESSIONS.lock_unpoisoned();
-        let mut evicted = Vec::new();
-        if let Some(existing) = sessions.remove(exclude_session_id) {
-            evicted.push(existing.control);
-        }
-        while sessions.len() >= MAX_ACTIVE_SESSIONS {
-            if let Some(oldest_key) = sessions
-                .iter()
-                .min_by_key(|(_, entry)| entry.started_at)
-                .map(|(key, _)| key.clone())
-            {
-                if let Some(old) = sessions.remove(&oldest_key) {
-                    evicted.push(old.control);
-                }
-            } else {
-                break;
-            }
-        }
-        evicted
-    };
-    for control in to_stop {
+async fn cleanup_app_server_process(
+    child: &mut tokio::process::Child,
+    tree: Option<crate::process_tree::ProcessTreeGuard>,
+    directory: &std::path::Path,
+) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    drop(tree);
+    let _ = tokio::fs::remove_dir_all(directory).await;
+}
+
+async fn stop_evicted_sessions(sessions: Vec<ActiveVoiceSession>, timeout: Duration) {
+    for entry in sessions {
         let (tx, rx) = oneshot::channel();
-        if control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+        if entry.control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
+            let _ = tokio::time::timeout(timeout, rx).await;
         }
     }
 }
@@ -665,7 +759,23 @@ async fn start_session(
         Err(message) => return failed(&session_id, "start", message),
     };
 
-    evict_if_full(&session_id).await;
+    let (my_epoch, my_cancel, to_cancel, to_stop) = {
+        VOICE_SESSIONS.lock_unpoisoned().begin_start(&session_id)
+    };
+    for cancel in to_cancel {
+        cancel.notify_waiters();
+    }
+    stop_evicted_sessions(to_stop, Duration::from_secs(2)).await;
+
+    let cancelled = my_cancel.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
+    if !VOICE_SESSIONS
+        .lock_unpoisoned()
+        .is_start_current(&session_id, my_epoch)
+    {
+        return failed(&session_id, "start", "Codex voice session was superseded or stopped");
+    }
 
     let AppServerProcess {
         directory,
@@ -675,7 +785,12 @@ async fn start_session(
         mut lines,
     } = match spawn_app_server(&program, &session_id).await {
         Ok(proc) => proc,
-        Err(message) => return failed(&session_id, "start", message),
+        Err(message) => {
+            VOICE_SESSIONS
+                .lock_unpoisoned()
+                .abort_start(&session_id, my_epoch);
+            return failed(&session_id, "start", message);
+        }
     };
 
     let handshake = async {
@@ -808,39 +923,57 @@ async fn start_session(
         ))
     };
 
-    let (thread_id, sdp_answer, realtime_session_id, dual_brain) =
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(message)) => {
-                let _ = child.kill().await;
-                drop(tree);
-                let _ = tokio::fs::remove_dir_all(&directory).await;
-                return failed(&session_id, "start", message);
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                drop(tree);
-                let _ = tokio::fs::remove_dir_all(&directory).await;
-                return failed(
-                    &session_id,
-                    "start",
-                    "Timed out waiting for Codex WebRTC answer (ensure Codex CLI is up to date and signed in)",
-                );
-            }
-        };
+    let outcome = tokio::select! {
+        biased;
+        _ = &mut cancelled => Err("Codex voice session was superseded or stopped".to_string()),
+        result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake) => match result {
+            Ok(Ok(ready)) => Ok(ready),
+            Ok(Err(message)) => Err(message),
+            Err(_) => Err(
+                "Timed out waiting for Codex WebRTC answer (ensure Codex CLI is up to date and signed in)"
+                    .to_string(),
+            ),
+        }
+    };
+
+    let (thread_id, sdp_answer, realtime_session_id, dual_brain) = match outcome {
+        Ok(ready) => ready,
+        Err(message) => {
+            VOICE_SESSIONS
+                .lock_unpoisoned()
+                .abort_start(&session_id, my_epoch);
+            cleanup_app_server_process(&mut child, tree, &directory).await;
+            return failed(&session_id, "start", message);
+        }
+    };
 
     let (control_tx, mut control_rx) = mpsc::channel::<SessionControl>(32);
     let event_buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
     let event_notify = Arc::new(Notify::new());
-    ACTIVE_SESSIONS.lock_unpoisoned().insert(
+    let committed = VOICE_SESSIONS.lock_unpoisoned().commit_start(
         session_id.clone(),
+        my_epoch,
         ActiveVoiceSession {
-            started_at: Instant::now(),
+            epoch: my_epoch,
             control: control_tx,
             events: Arc::clone(&event_buf),
             notify: Arc::clone(&event_notify),
         },
     );
+    if !committed {
+        let _ = write_json_line(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "thread/realtime/stop",
+                "params": { "threadId": thread_id }
+            }),
+        )
+        .await;
+        cleanup_app_server_process(&mut child, tree, &directory).await;
+        return failed(&session_id, "start", "Codex voice session was superseded or stopped");
+    }
 
     let bg_session_id = session_id.clone();
     let bg_thread_id = thread_id.clone();
@@ -1006,7 +1139,9 @@ async fn start_session(
             }
         }
         bg_notify.notify_waiters();
-        ACTIVE_SESSIONS.lock_unpoisoned().remove(&bg_session_id);
+        VOICE_SESSIONS
+            .lock_unpoisoned()
+            .remove_active_if_epoch(&bg_session_id, my_epoch);
         let _ = child.kill().await;
         let _ = child.wait().await;
         let _ = tokio::fs::remove_dir_all(&directory).await;
@@ -1125,8 +1260,9 @@ async fn poll_events(
     after_seq: u64,
     wait_ms: Option<u64>,
 ) -> MachineCodexVoiceOutcome {
-    let target = ACTIVE_SESSIONS
+    let target = VOICE_SESSIONS
         .lock_unpoisoned()
+        .active
         .get(&session_id)
         .map(|entry| (Arc::clone(&entry.events), Arc::clone(&entry.notify)));
     let Some((events, notify)) = target else {
@@ -1173,8 +1309,9 @@ async fn send_session_control(
     build: impl FnOnce(oneshot::Sender<Result<(), String>>) -> SessionControl,
     timeout_msg: &str,
 ) -> MachineCodexVoiceOutcome {
-    let sender = ACTIVE_SESSIONS
+    let sender = VOICE_SESSIONS
         .lock_unpoisoned()
+        .active
         .get(&session_id)
         .map(|entry| entry.control.clone());
     let Some(sender) = sender else {
@@ -1241,17 +1378,14 @@ async fn submit_tool_result(
 }
 
 async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
-    let removed = ACTIVE_SESSIONS.lock_unpoisoned().remove(&session_id);
+    let (cancel, removed) = VOICE_SESSIONS
+        .lock_unpoisoned()
+        .cancel_or_remove(&session_id);
+    if let Some(cancel) = cancel {
+        cancel.notify_waiters();
+    }
     if let Some(entry) = removed {
-        {
-            let mut guard = entry.events.lock_unpoisoned();
-            guard.closed = true;
-        }
-        entry.notify.notify_waiters();
-        let (tx, rx) = oneshot::channel();
-        if entry.control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
-            let _ = tokio::time::timeout(CONTROL_TIMEOUT, rx).await;
-        }
+        stop_evicted_sessions(vec![entry], CONTROL_TIMEOUT).await;
     }
     MachineCodexVoiceOutcome {
         session_id,
@@ -1350,10 +1484,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
         let notify = Arc::new(Notify::new());
-        ACTIVE_SESSIONS.lock_unpoisoned().insert(
+        VOICE_SESSIONS.lock_unpoisoned().active.insert(
             sid.clone(),
             ActiveVoiceSession {
-                started_at: Instant::now(),
+                epoch: 99,
                 control: tx,
                 events: Arc::clone(&buf),
                 notify: Arc::clone(&notify),
@@ -1372,7 +1506,9 @@ mod tests {
 
         let started = Instant::now();
         let outcome = poll_events(sid.clone(), 0, Some(3_000)).await;
-        ACTIVE_SESSIONS.lock_unpoisoned().remove(&sid);
+        VOICE_SESSIONS
+            .lock_unpoisoned()
+            .remove_active_if_epoch(&sid, 99);
 
         assert_eq!(outcome.status, "events");
         assert_eq!(outcome.next_seq, Some(1));
@@ -1483,5 +1619,79 @@ mod tests {
                 item_id: Some("del-9".to_string()),
             })
         );
+    }
+
+    #[tokio::test]
+    async fn registry_enforces_single_live_session_and_cancels_superseded_handshakes() {
+        let mut registry = VoiceSessionRegistry::default();
+
+        // Start session 1 and verify an overlapping start 2 cancels session 1's in-flight handshake.
+        let (epoch1, cancel1, to_cancel1, to_stop1) = registry.begin_start("session-1");
+        assert!(to_cancel1.is_empty());
+        assert!(to_stop1.is_empty());
+        assert!(registry.is_start_current("session-1", epoch1));
+
+        let wait_cancel1 = cancel1.notified();
+        tokio::pin!(wait_cancel1);
+        wait_cancel1.as_mut().enable();
+
+        let (epoch2, _cancel2, to_cancel2, to_stop2) = registry.begin_start("session-2");
+        assert_eq!(to_cancel2.len(), 1);
+        assert!(to_stop2.is_empty());
+        to_cancel2[0].notify_waiters();
+        tokio::time::timeout(Duration::from_millis(100), wait_cancel1)
+            .await
+            .expect("superseded handshake must be notified immediately");
+
+        // Stale session 1 can never commit into active after session 2 took the slot.
+        let (tx1, _rx1) = mpsc::channel(1);
+        let stale_commit = registry.commit_start(
+            "session-1".to_string(),
+            epoch1,
+            ActiveVoiceSession {
+                epoch: epoch1,
+                control: tx1,
+                events: Arc::new(Mutex::new(VoiceEventBuffer::default())),
+                notify: Arc::new(Notify::new()),
+            },
+        );
+        assert!(!stale_commit);
+        assert!(registry.active.is_empty());
+
+        // Session 2 commits cleanly as the sole active session.
+        let (tx2, _rx2) = mpsc::channel(1);
+        let events2 = Arc::new(Mutex::new(VoiceEventBuffer::default()));
+        let notify2 = Arc::new(Notify::new());
+        assert!(registry.commit_start(
+            "session-2".to_string(),
+            epoch2,
+            ActiveVoiceSession {
+                epoch: epoch2,
+                control: tx2,
+                events: Arc::clone(&events2),
+                notify: Arc::clone(&notify2),
+            },
+        ));
+        assert_eq!(registry.active.len(), 1);
+
+        // Starting session 3 immediately evicts active session 2 and pushes a closed event for its poller.
+        let (epoch3, cancel3, _to_cancel3, to_stop3) = registry.begin_start("session-3");
+        assert_eq!(to_stop3.len(), 1);
+        assert!(registry.active.is_empty());
+        let (batch2, _, closed2) = events2.lock_unpoisoned().take_after(0);
+        assert!(closed2);
+        assert_eq!(batch2.last().map(|e| e.kind.as_str()), Some("closed"));
+
+        // Stopping session 3 while still in handshake cancels it so it cannot commit afterward.
+        let wait_cancel3 = cancel3.notified();
+        tokio::pin!(wait_cancel3);
+        wait_cancel3.as_mut().enable();
+        let (stopped_cancel, stopped_active) = registry.cancel_or_remove("session-3");
+        assert!(stopped_active.is_none());
+        stopped_cancel.expect("in-flight cancel handle").notify_waiters();
+        tokio::time::timeout(Duration::from_millis(100), wait_cancel3)
+            .await
+            .expect("stopped in-flight handshake must be notified immediately");
+        assert!(!registry.is_start_current("session-3", epoch3));
     }
 }
