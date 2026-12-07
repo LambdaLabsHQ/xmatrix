@@ -168,23 +168,51 @@ test("collectInlineCommentThreads hosts anchored comments with replies and hides
       formatReductionRequestBlock({ targetMessageId: "m1", quote: "第一段正文", content: "旧问题" }),
     ),
   };
-  const orphanComment = {
+  const editedQuoteComment = {
     messageId: "c3",
     parentMessageId: "m1",
     author: "Daniel",
-    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "已删除的句子", content: "找不到了" }),
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "已删除的句子", content: "原文改过但目标块仍在窗口内" }),
+  };
+  const outsideWindowComment = {
+    messageId: "c4",
+    parentMessageId: "m-outside-window",
+    author: "Daniel",
+    body: formatReductionRequestBlock({ targetMessageId: "m-outside-window", quote: "窗口外旧消息", content: "目标不在当前窗口" }),
+  };
+  const outsideWindowReply = {
+    messageId: "r4",
+    parentMessageId: "c4",
+    author: "agent",
+    body: "回复也会收进同一张卡片",
   };
 
-  const result = collectInlineCommentThreads([target, openComment, reply1, reply2, resolvingComment, resolvedComment, orphanComment]);
-  assert.equal(result.threadsByTarget.get("m1")?.length, 2);
+  const result = collectInlineCommentThreads([
+    target,
+    openComment,
+    reply1,
+    reply2,
+    resolvingComment,
+    resolvedComment,
+    editedQuoteComment,
+    outsideWindowComment,
+    outsideWindowReply,
+  ]);
+  // Target present in window -> even edited-quote comments stay hosted inline on m1 (no ugly quoted fallback card).
+  assert.equal(result.threadsByTarget.get("m1")?.length, 3);
   assert.deepEqual(result.threadsByTarget.get("m1")?.[0].replies.map((r) => r.messageId), ["r1", "r2"]);
   assert.equal(result.threadsByTarget.get("m1")?.[1].parsed.status, "resolving");
+  assert.equal(result.threadsByTarget.get("m1")?.[2].id, "c3");
   assert.equal(result.hostedMessageIds.has("c1"), true);
   assert.equal(result.hostedMessageIds.has("r1"), true);
   assert.equal(result.hostedMessageIds.has("r2"), true);
   assert.equal(result.hostedMessageIds.has("c-resolving"), true);
   assert.equal(result.hostedMessageIds.has("c2"), true);
-  assert.equal(result.hostedMessageIds.has("c3"), false);
+  assert.equal(result.hostedMessageIds.has("c3"), true);
+  // Target outside loaded window -> root stays in timeline via unified threadById card while its reply is hosted inside it.
+  assert.equal(result.hostedMessageIds.has("c4"), false);
+  assert.equal(result.hostedMessageIds.has("r4"), true);
+  assert.deepEqual(result.threadById.get("c4")?.replies.map((r) => r.messageId), ["r4"]);
 });
 
 test("selectCommentResolverAgent prefers thread participant, then target author, then idle/live/resting, else null", () => {

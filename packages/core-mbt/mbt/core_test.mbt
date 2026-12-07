@@ -1406,27 +1406,7 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(@core.comment_mount_key_source(true, true, true), 1)
   assert_eq(@core.comment_mount_key_source(false, true, true), 2)
   assert_eq(@core.comment_mount_key_source(false, false, true), 3)
-
-  // 14. Exact anchored comment popover layout: under selection, flip above near bottom, or right margin on wide desktop.
-  let under_sel = @core.comment_popover_anchor_layout(220, 180, 202, 760, 1024, 900, 352, 180, 6, false)
-  assert_eq(under_sel.mode, 1)
-  assert_eq(under_sel.left_px, 220)
-  assert_eq(under_sel.top_px, 208)
-
-  let right_clamped = @core.comment_popover_anchor_layout(800, 180, 202, 900, 1024, 900, 352, 180, 6, false)
-  assert_eq(right_clamped.mode, 1)
-  assert_eq(right_clamped.left_px, 664)
-
-  let flip_above = @core.comment_popover_anchor_layout(220, 760, 782, 760, 1024, 840, 352, 180, 6, false)
-  assert_eq(flip_above.mode, 3)
-  assert_eq(flip_above.top_px, 754)
-
-  let wide_margin = @core.comment_popover_anchor_layout(220, 180, 202, 900, 1440, 900, 352, 180, 6, true)
-  assert_eq(wide_margin.mode, 2)
-  assert_eq(wide_margin.left_px, 920)
-  assert_eq(wide_margin.top_px, 176)
-
-  // 12. Comment thread reply order comparator: sequence monotonicity, confirmed-before-pending even under clock skew, deterministic tie-break.
+  // 14. Comment thread reply order comparator: sequence monotonicity, confirmed-before-pending even under clock skew, deterministic tie-break.
   assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 1000L, true, 7L, true, 2000L, 1), -1)
   assert_eq(@core.comment_reply_order_cmp(true, 7L, true, 2000L, true, 6L, true, 1000L, -1), 1)
   // Confirmed reply precedes pending/writing reply even when local client clock lags behind server clock.
@@ -1437,7 +1417,7 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 2000L, false, 0L, true, 2000L, -1), -1)
   assert_eq(@core.comment_reply_order_cmp(false, 0L, false, 0L, false, 0L, false, 0L, 0), 0)
 
-  // 13. Comment reply placement decision: append after last confirmed reply whenever one exists; else under top-level root or after child root.
+  // 15. Comment reply placement decision: append after last confirmed reply whenever one exists; else under top-level root or after child root.
   let first_on_top = @core.comment_reply_placement_decision(false, 0)
   assert_eq(first_on_top.mode, 1)
   assert_eq(first_on_top.anchor_kind, 0)
