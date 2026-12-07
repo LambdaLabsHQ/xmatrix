@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -137,6 +140,40 @@ test("direct Cloudflare REST API skips all wrangler control-plane spawns and use
     `deploy:${uploadedId}@100`,
   ]);
   assert.equal(parts.healthCalls.length, 3);
+});
+
+test("prebuilt Hub bundle uploads directly via Cloudflare REST with zero Wrangler CLI spawns", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-prebuilt-"));
+  try {
+    const configPath = path.join(dir, "wrangler.toml");
+    const secretsPath = path.join(dir, "secrets.json");
+    writeFileSync(configPath, 'name = "xmatrix-hub"\n[vars]\nXMATRIX_SENTRY_RELEASE = "xmatrix-v4.16.1-beta.421"\n');
+    writeFileSync(secretsPath, JSON.stringify({ XMATRIX_SECRET_CATALOG_KEY: "secret" }));
+    const wranglerCalls = [];
+    const uploaded = [];
+    const parts = harness();
+    const result = await deployWithCanary({
+      ...options(parts),
+      config: configPath,
+      secretsFile: secretsPath,
+      prebuiltBundleDir: dir,
+      run: async (args) => { wranglerCalls.push(args.join(" ")); return { stdout: "" }; },
+      api: {
+        async getCurrentDeployment() { return { versions: [{ version_id: PREVIOUS, percentage: 100 }] }; },
+        async uploadVersion(payload) { uploaded.push(payload); return { id: NEXT }; },
+        async viewVersion() { return { resources: { bindings: [{ type: "secret_text", name: "XMATRIX_SECRET_CATALOG_KEY" }] } }; },
+        async createDeployment() { return { id: "dep" }; },
+      },
+      holdMs: 0,
+    });
+    assert.equal(result.versionId, NEXT);
+    assert.equal(wranglerCalls.length, 0, "zero Wrangler CLI spawns on prebuilt Hub REST upload");
+    assert.equal(uploaded.length, 1);
+    assert.equal(uploaded[0].config.vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v4.16.1-beta.421");
+    assert.deepEqual(uploaded[0].secrets, { XMATRIX_SECRET_CATALOG_KEY: "secret" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the uploaded version carries the selected secrets before any traffic", async () => {

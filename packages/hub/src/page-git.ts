@@ -11,6 +11,7 @@
  * an `index.md` listing what is in it.
  */
 
+import { trimOuterChar } from "@xmatrix/core-mbt";
 import { inflateAt } from "./page-git-inflate";
 import { conceptDocument, indexDocument, OKF_RESERVED, pageDescription, type IndexEntry } from "./page-okf";
 import { lowercaseHex } from "@xmatrix/protocol";
@@ -74,8 +75,10 @@ class ObjectStore {
 
 /** A file name from a page title: readable, stable, and safe on every platform. */
 export function pageSlug(title: string): string {
-  const slug = title.normalize("NFC").toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 80);
+  const slug = trimOuterChar(
+    title.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-"),
+    "-",
+  ).slice(0, 80);
   return slug || "page";
 }
 

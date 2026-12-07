@@ -529,10 +529,14 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-post")).length).toBe(0);
 
-  // Focusing back and pressing Enter lands the summon cleanly; draft state and ↵ hint disappear.
+  // Focusing back and pressing Enter lands the summon cleanly with launch enabled (never `launch: false`) and notifyAgents: true.
   await input.click();
   await input.press("Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "draft-post")).length).toBe(1);
+  const [postBody] = await fixtureRequestBodies(page, "draft-post");
+  expect(postBody).toMatchObject({ body: "@codex" });
+  expect((postBody as { launch?: boolean }).launch).not.toBe(false);
+  expect((postBody as { notifyAgents?: boolean }).notifyAgents).not.toBe(false);
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
   await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
 
@@ -547,10 +551,12 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-patch")).length).toBe(0);
 
-  // Focusing back and pressing Enter lands the edited summon; editing state clears.
+  // Focusing back and pressing Enter lands the edited summon with notifyAgents: true; editing state clears.
   await input.click();
   await input.press("Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "draft-patch")).length).toBe(1);
+  const [patchBody] = await fixtureRequestBodies(page, "draft-patch");
+  expect(patchBody).toMatchObject({ body: "@codex model:test-model", notifyAgents: true });
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(0);
   await expect(input.getByTestId("live-block-command-land-hint")).toHaveCount(0);
 });

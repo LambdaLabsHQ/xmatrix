@@ -23,7 +23,9 @@ export function PageDetailsDrawer({
   lastEdit,
   conversationCount,
   outlineEntries = [],
+  activeOutlineId,
   onSelectOutlineEntry,
+  getOutlineEntryLink,
   collaborators,
   onOpenConversations,
   overlayOpen = false,
@@ -35,7 +37,9 @@ export function PageDetailsDrawer({
   readonly lastEdit: string | null;
   readonly conversationCount: number;
   readonly outlineEntries?: readonly DocumentOutlineEntry[];
+  readonly activeOutlineId?: string | null;
   readonly onSelectOutlineEntry?: (entry: DocumentOutlineEntry) => void;
+  readonly getOutlineEntryLink?: (entry: DocumentOutlineEntry) => string | null;
   readonly collaborators: readonly PageCollaboratorRow[];
   readonly onOpenConversations?: () => void;
   readonly overlayOpen?: boolean;
@@ -96,7 +100,9 @@ export function PageDetailsDrawer({
         {handleSelectOutline && outlineEntries.length > 0 && (
           <DocumentHeadingOutline
             entries={outlineEntries}
+            activeId={activeOutlineId}
             onSelect={handleSelectOutline}
+            getEntryLink={getOutlineEntryLink}
           />
         )}
 

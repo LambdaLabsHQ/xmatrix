@@ -82,7 +82,7 @@ import {
 
 import { cn } from "@/lib/utils";
 
-import { errorFromResponse, xmatrixApiRequest, requireResponseOk, xmatrixRawResponse, unexpectedResponse, requireJson } from "@/lib/query/api-client";
+import { errorFromResponse, xmatrixApiRequest, requireResponseOk, xmatrixRawResponse, unexpectedResponse, requireJson, withAttemptTimeout } from "@/lib/query/api-client";
 import { hubReadResponse, xmatrixHubRead } from "@/lib/query/hub-read";
 
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
@@ -562,85 +562,85 @@ export async function fetchChannelHistory(
     /** When true, request sidecar data alongside the initial history page on the static `/api/channels/open` URL. */
     includeOpenBundle?: boolean;
     signal?: AbortSignal;
+    timeoutMs?: number;
   }
 ): Promise<ChannelHistoryPage> {
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS)])
-    : AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS);
-  const canUseStaticOpen =
-    !options.senderKind &&
-    options.before === undefined &&
-    options.beforeSequence === undefined &&
-    options.limit >= 1 &&
-    options.limit <= 50;
+  const timeoutMs = options.timeoutMs ?? CHANNEL_HISTORY_FETCH_TIMEOUT_MS;
+  return withAttemptTimeout(timeoutMs, options.signal, async (signal) => {
+    const canUseStaticOpen =
+      !options.senderKind &&
+      options.before === undefined &&
+      options.beforeSequence === undefined &&
+      options.limit >= 1 &&
+      options.limit <= 50;
 
-  if (canUseStaticOpen) {
-    const order = options.beforePosition !== undefined
-      ? "position" as const
-      : options.afterSequence === undefined
+    if (canUseStaticOpen) {
+      const order = options.beforePosition !== undefined
         ? "position" as const
-        : "sequence" as const;
-    const openRes = await hubReadResponse({
-      hubPath: HUB_ROUTES.channel_open,
-      webUrl: WEB_PROXY_ROUTES.channel_open,
-      method: "POST",
-      body: {
-        channelId,
-        historyLimit: options.limit,
-        order,
-        ...(options.afterSequence !== undefined ? { afterSequence: options.afterSequence } : {}),
-        ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
-        ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
-        includeOpenBundle: options.includeOpenBundle === true,
-      },
+        : options.afterSequence === undefined
+          ? "position" as const
+          : "sequence" as const;
+      const openRes = await hubReadResponse({
+        hubPath: HUB_ROUTES.channel_open,
+        webUrl: WEB_PROXY_ROUTES.channel_open,
+        method: "POST",
+        body: {
+          channelId,
+          historyLimit: options.limit,
+          order,
+          ...(options.afterSequence !== undefined ? { afterSequence: options.afterSequence } : {}),
+          ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
+          ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
+          includeOpenBundle: options.includeOpenBundle === true,
+        },
+        token,
+        signal,
+      });
+      if (openRes.ok) {
+        const payload = await requireJson<{
+          history?: RawChannelHistoryResponse;
+          openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
+        }>(openRes, signal);
+        if (payload.history && typeof payload.history.hasMore === "boolean") {
+          return parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
+        }
+      } else if (openRes.status !== 404 && openRes.status !== 405) {
+        throw await errorFromResponse(openRes);
+      }
+    }
+
+    const params = new URLSearchParams({ limit: String(options.limit) });
+    if (options.senderKind) params.set("senderKind", options.senderKind);
+    if (options.beforePosition !== undefined) {
+      params.set("beforePosition", options.beforePosition);
+      if (options.beforeMessageId) params.set("beforeMessageId", options.beforeMessageId);
+      params.set("order", "position");
+    } else {
+      if (options.beforeSequence !== undefined) {
+        params.set("beforeSequence", String(options.beforeSequence));
+      }
+      if (options.before) params.set("before", options.before);
+      if (options.afterSequence !== undefined) {
+        params.set("afterSequence", String(options.afterSequence));
+      }
+      if (
+        options.beforeSequence === undefined &&
+        options.afterSequence === undefined &&
+        !options.before
+      ) {
+        params.set("order", "position");
+      }
+    }
+    // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
+    const res = await hubReadResponse({
+      hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,
+      webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${params.toString()}`,
       token,
       signal,
     });
-    if (openRes.ok) {
-      const payload = (await openRes.json()) as {
-        history?: RawChannelHistoryResponse;
-        openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
-      };
-      if (payload.history && typeof payload.history.hasMore === "boolean") {
-        return parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
-      }
-    } else if (openRes.status !== 404 && openRes.status !== 405) {
-      throw await errorFromResponse(openRes);
-    }
-  }
-
-  const params = new URLSearchParams({ limit: String(options.limit) });
-  if (options.senderKind) params.set("senderKind", options.senderKind);
-  if (options.beforePosition !== undefined) {
-    params.set("beforePosition", options.beforePosition);
-    if (options.beforeMessageId) params.set("beforeMessageId", options.beforeMessageId);
-    params.set("order", "position");
-  } else {
-    if (options.beforeSequence !== undefined) {
-      params.set("beforeSequence", String(options.beforeSequence));
-    }
-    if (options.before) params.set("before", options.before);
-    if (options.afterSequence !== undefined) {
-      params.set("afterSequence", String(options.afterSequence));
-    }
-    if (
-      options.beforeSequence === undefined &&
-      options.afterSequence === undefined &&
-      !options.before
-    ) {
-      params.set("order", "position");
-    }
-  }
-  // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
-  const res = await hubReadResponse({
-    hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,
-    webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${params.toString()}`,
-    token,
-    signal,
+    const data = await requireJson<RawChannelHistoryResponse>(res, signal);
+    return parseChannelHistoryPayload(channelId, data);
   });
-  if (!res.ok) throw await errorFromResponse(res);
-  const data = (await res.json()) as RawChannelHistoryResponse;
-  return parseChannelHistoryPayload(channelId, data);
 }
 
 /**

@@ -39,7 +39,7 @@ const WEB_KEYS = new Set([
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL"]);
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -276,6 +276,8 @@ export function renderHubConfig(base, resolved, options = {}) {
   }
   if (unusedHyperdrive.size) fail(`hub.hyperdrive has unknown bindings ${[...unusedHyperdrive].join(", ")}`);
 
+  const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
+  if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("hub sentryRelease has invalid characters");
   rendered.vars = {
     ...config.vars,
     ...hub.vars,
@@ -283,6 +285,7 @@ export function renderHubConfig(base, resolved, options = {}) {
     ...(resolved.web.beta ? { APP_BETA_URL: resolved.web.beta.origin } : {}),
     HUB_URL: hub.origin,
     ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),
+    ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
   };
   return rendered;
 }
@@ -306,12 +309,15 @@ export function renderWebConfig(base, resolved, component = "web", options = {})
   omitBindings(config, resolved.web.omitBindings, "web");
   const buildId = typeof options.buildId === "string" ? options.buildId.trim() : "";
   const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
+  const releaseVersion = typeof options.releaseVersion === "string" ? options.releaseVersion.trim() : "";
   if (buildId && !/^[0-9a-f]{40}$/u.test(buildId)) fail("web buildId must be a 40-character lowercase git SHA");
   if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
+  if (releaseVersion && !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/u.test(releaseVersion)) fail("web releaseVersion must be a valid xMatrix semver");
   const runtimeVars = {
     ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
     ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
+    ...(releaseVersion ? { XMATRIX_RELEASE_VERSION: releaseVersion } : {}),
   };
   const vars = Object.keys(runtimeVars).length > 0 ? { ...config.vars, ...runtimeVars } : undefined;
   return {
@@ -347,12 +353,22 @@ export async function renderComponent(component, resolved, env = process.env) {
   if (component === "hub") {
     const { parse, stringify } = await import("smol-toml");
     const versionJson = JSON.parse(await readFile(resolve(REPO_ROOT, "version.json"), "utf8"));
-    const releaseChannel = releaseChannelForVersion(versionJson?.version);
-    return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel }))}\n`;
+    const sentryRelease = env.XMATRIX_SENTRY_RELEASE?.trim() || "";
+    const explicitChannel = env.XMATRIX_RELEASE_CHANNEL?.trim();
+    const releaseChannel = explicitChannel === "beta" || explicitChannel === "stable"
+      ? explicitChannel
+      : (sentryRelease ? releaseChannelForVersion(sentryRelease) : releaseChannelForVersion(versionJson?.version));
+    return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel, sentryRelease }))}\n`;
+  }
+  let releaseVersion = env.XMATRIX_RELEASE_VERSION?.trim() || "";
+  if (!releaseVersion && env.XMATRIX_DEPLOY_SHA) {
+    const versionJson = JSON.parse(await readFile(resolve(REPO_ROOT, "version.json"), "utf8"));
+    releaseVersion = typeof versionJson?.version === "string" ? versionJson.version.trim() : "";
   }
   const webOptions = {
     buildId: env.XMATRIX_DEPLOY_SHA,
     sentryRelease: env.XMATRIX_SENTRY_RELEASE,
+    releaseVersion,
   };
   return `${JSON.stringify(renderWebConfig(parseJsonc(source), resolved, component, webOptions), null, 2)}\n`;
 }

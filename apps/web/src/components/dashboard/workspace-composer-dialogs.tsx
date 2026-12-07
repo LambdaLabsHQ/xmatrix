@@ -195,6 +195,7 @@ import {
 } from "@/components/dashboard/channel-about-review-request";
 
 import {
+  absoluteChannelDocumentUrl,
   channelTitle,
 } from "@/components/dashboard/channel-links";
 
@@ -211,7 +212,9 @@ import { DocumentHeadingOutline } from "./document-heading-outline";
 import {
   mergeChannelOutlineEntries,
   type DocumentOutlineEntry,
+  type OutlineHeadingSample,
 } from "./document-heading-outline-model";
+import { useDocumentOutlineScrollSpy } from "./use-document-outline-scrollspy";
 import { messageAnchorId } from "./timeline-view-model";
 import { findHeadingElementInMessageRow } from "./use-message-jump";
 import { scrollElementIntoContainerTop } from "./workspace-shell-helpers";
@@ -1752,7 +1755,7 @@ const ComposerVisit = memo(function ComposerVisit({
           ? "app-thread-composer w-full shrink-0 bg-transparent px-0 pb-0 pt-0"
           : documentBlockMode
             ? "app-composer app-composer-document-tail shrink-0 bg-transparent px-0 pb-2 pt-1"
-            : "app-composer shrink-0 bg-card px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            : "app-composer shrink-0 px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
       )}
     >
       {error && <p className="mb-2 text-sm font-medium text-destructive">{error}</p>}
@@ -2065,6 +2068,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   currentUserMemberId,
   currentUserId,
   timeline,
+  timelineScrollRef,
   events,
   stoppingAgentInstanceIds,
   reborningAgentInstanceIds,
@@ -2107,6 +2111,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   connectorRevision?: string;
   currentUserMemberId: string;
   currentUserId?: string;
+  timelineScrollRef?: React.RefObject<HTMLDivElement | null>;
   /**
    * Post a command (`@github:subscribe:…`, `@agent:1 /model …`) as a message in
    * this channel. One decision is one message; a command that needs several
@@ -2259,6 +2264,65 @@ export const ChannelDetails = memo(function ChannelDetails({
     ),
     [channelOutlineQuery.data, timeline],
   );
+  const timelineRowsByAnchorId = useMemo(() => {
+    const map = new Map<string, TimelineItem>();
+    for (const row of timeline ?? []) {
+      const anchorId = messageAnchorId(row);
+      if (anchorId) map.set(anchorId, row);
+    }
+    return map;
+  }, [timeline]);
+  const getChannelOutlineScrollContainer = useCallback(
+    () =>
+      timelineScrollRef?.current
+      ?? (typeof document !== "undefined" ? document.querySelector<HTMLElement>(".app-message-timeline") : null),
+    [timelineScrollRef],
+  );
+  const measureChannelOutlineHeadings = useCallback(
+    (container: HTMLElement): readonly OutlineHeadingSample[] => {
+      const containerTop = container.getBoundingClientRect().top;
+      const samples: OutlineHeadingSample[] = [];
+      const headingsByHost = new Map<string, NodeListOf<HTMLElement> | null>();
+      for (const entry of channelOutlineEntries) {
+        if (!entry.anchorId) continue;
+        let headings = headingsByHost.get(entry.anchorId);
+        if (headings === undefined) {
+          const host = document.getElementById(entry.anchorId);
+          headings = host && container.contains(host) ? host.querySelectorAll<HTMLElement>("h1, h2, h3") : null;
+          headingsByHost.set(entry.anchorId, headings);
+        }
+        if (!headings) continue;
+        const target = typeof entry.headingIndexInMessage === "number"
+          ? headings[entry.headingIndexInMessage] ?? null
+          : null;
+        if (!target) continue;
+        samples.push({ id: entry.id, topOffsetPx: target.getBoundingClientRect().top - containerTop });
+      }
+      return samples;
+    },
+    [channelOutlineEntries],
+  );
+  const getTopVisibleChannelRowOrder = useCallback(
+    (container: HTMLElement) => {
+      const containerTop = container.getBoundingClientRect().top;
+      const mountedRows = container.querySelectorAll<HTMLElement>("[id^='message:']");
+      for (const rowEl of mountedRows) {
+        if (rowEl.getBoundingClientRect().bottom <= containerTop + 4) continue;
+        const row = timelineRowsByAnchorId.get(rowEl.id);
+        if (row) return { position: row.position, sequence: row.sequence };
+      }
+      return null;
+    },
+    [timelineRowsByAnchorId],
+  );
+  const { activeId: activeChannelOutlineId, notifyJumpToEntry: notifyChannelOutlineJump } =
+    useDocumentOutlineScrollSpy({
+      entries: runsOnlyOverlay ? [] : channelOutlineEntries,
+      getScrollContainer: getChannelOutlineScrollContainer,
+      measureHeadings: measureChannelOutlineHeadings,
+      getTopVisibleRowOrder: getTopVisibleChannelRowOrder,
+      resyncKey: `${channelId ?? ""}:${timeline?.length ?? 0}:${channelOutlineEntries.length}`,
+    });
 
   const requestAboutSummary = useCallback(async () => {
     if (!token || !channel || aboutSummaryBusy) return;
@@ -2310,6 +2374,7 @@ export const ChannelDetails = memo(function ChannelDetails({
       }
     : onJumpToMessage;
   const handleSelectChannelOutlineEntry = (entry: DocumentOutlineEntry) => {
+    notifyChannelOutlineJump(entry.id);
     closeOverlayOnPhoneOnly();
     if (entry.messageId && onJumpToMessage) {
       onJumpToMessage(entry.messageId, entry.sequence, undefined, {
@@ -2455,7 +2520,21 @@ export const ChannelDetails = memo(function ChannelDetails({
           {!runsOnlyOverlay && channelOutlineEntries.length > 0 && (
             <DocumentHeadingOutline
               entries={channelOutlineEntries}
+              activeId={activeChannelOutlineId}
               onSelect={handleSelectChannelOutlineEntry}
+              getEntryLink={(entry) =>
+                entry.sectionSlug
+                  ? absoluteChannelDocumentUrl(
+                      channel,
+                      space ? [space] : [],
+                      {
+                        kind: "section",
+                        slug: entry.sectionSlug,
+                        occurrence: entry.sectionOccurrence ?? 0,
+                      },
+                    )
+                  : null
+              }
             />
           )}
 

@@ -398,6 +398,8 @@ export function tagRecord(root, tag) {
     scope: (field("scope") ?? "").split(",").filter(Boolean),
     source: field("source"),
     channel: field("channel"),
+    workflow: field("workflow"),
+    run: field("run"),
   };
 }
 
@@ -417,8 +419,24 @@ export async function api(pathname, token, options) {
   return githubRead(`/repos/${process.env.GITHUB_REPOSITORY}${pathname}`, token, options);
 }
 
-/** "success", "failed", "active" or "none" for the latest Production Release of `tag`. */
-async function productionStateOf(tag, token) {
+/** "success", "failed", "active" or "none" for the latest production run of `tag`. */
+async function productionStateOf(tag, token, root = null) {
+  if (root && isBetaTag(tag)) {
+    try {
+      const record = tagRecord(root, tag);
+      if (record.workflow === "deploy-server-beta.yml" && /^\d+$/u.test(record.run ?? "")) {
+        const run = await api(`/actions/runs/${record.run}?_xmatrix_read=${randomUUID()}`, token);
+        const matchesCommit = run?.head_sha === record.commit || (record.source && run?.head_sha === record.source);
+        if (run?.path === ".github/workflows/deploy-server-beta.yml" && matchesCommit) {
+          if (run.status !== "completed") return "active";
+          return run.conclusion === "success" ? "success" : "failed";
+        }
+        return "none";
+      }
+    } catch {
+      // Fall through to standard production-release.yml run lookup.
+    }
+  }
   // The list can temporarily omit a run that the intent already verified.
   // Never turn that first empty response into a lost stable or a duplicate beta.
   const deadline = Date.now() + 10 * 60_000;
@@ -563,7 +581,7 @@ async function plan(root) {
   const productionStates = new Map();
   const productionState = async (tag) => {
     if (!productionStates.has(tag)) {
-      productionStates.set(tag, tagNames.includes(tag) ? await productionStateOf(tag, token) : "untagged");
+      productionStates.set(tag, tagNames.includes(tag) ? await productionStateOf(tag, token, root) : "untagged");
     }
     return productionStates.get(tag);
   };
@@ -665,7 +683,7 @@ async function intent(root, { runId, channel, components, candidate, bump }) {
   const ref = intentRef(runId, scope, { bump, candidate });
   const tagNames = lsRemote(root, ["refs/tags/*"]).map(({ ref: name }) => name.slice("refs/tags/".length));
   const stable = await checkStable(root, { candidate, bump, scope }, {
-    tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN),
+    tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
   });
   console.log(`${candidate} can ship as stable ${stable.version} (${scope.join(",")}) from ${stable.sourceSha}.`);
   output("ref", ref);

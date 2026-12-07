@@ -1,8 +1,9 @@
 "use client";
 
 import {
-  automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, isLiveChannel,
-  pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
+  automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
+  pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
+  resolveChannelSectionAddress, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel, type PageAuthor,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -32,7 +33,9 @@ import { PAGE_COLUMN_CLASS_NAME, PAGE_COLUMN_ROOMY_CLASS_NAME } from "@/componen
 import {
   projectPageOutlineEntries,
   type DocumentOutlineEntry,
+  type OutlineHeadingSample,
 } from "@/components/dashboard/document-heading-outline-model";
+import { useDocumentOutlineScrollSpy } from "@/components/dashboard/use-document-outline-scrollspy";
 import { scrollElementIntoContainerTop } from "@/components/dashboard/workspace-shell-helpers";
 import { PageDetailsDrawer } from "./page-details-drawer";
 import {
@@ -44,7 +47,7 @@ import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
 import { useRealtimeChannelsSelection } from "@/components/dashboard/realtime-channels";
-import { pagesViewPath } from "@/components/dashboard/workspace-shell-navigation";
+import { clearBrowserHash, pagesViewPath } from "@/components/dashboard/workspace-shell-navigation";
 import type {
   CursorPresence, Discussion, HeadingActions, PageCompletion, PageSectionActions, SectionNote, SuggestionControl,
 } from "./page-editor";
@@ -515,6 +518,8 @@ function PagesView({
   });
   const pageComments = useMemo(() => pageCommentsQuery.data ?? [], [pageCommentsQuery.data]);
   const [promotingCommentIds, setPromotingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [resolvingCommentIds, setResolvingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const resolvingCommentIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     setPromotingCommentIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, [pageId]);
@@ -666,7 +671,36 @@ function PagesView({
     }),
     [awareness.data?.blocks, members, present, presentFace, user],
   );
+  const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
+  const measurePageOutlineHeadings = useCallback(
+    (container: HTMLElement): readonly OutlineHeadingSample[] => {
+      const root = docColumn.current;
+      if (!root) return [];
+      const containerTop = container.getBoundingClientRect().top;
+      const selector = drawn
+        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
+        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
+      const headingEls = root.querySelectorAll<HTMLElement>(selector);
+      const samples: OutlineHeadingSample[] = [];
+      for (const entry of pageOutlineEntries) {
+        if (typeof entry.headingIndexInDocument !== "number") continue;
+        const target = headingEls[entry.headingIndexInDocument];
+        if (!target) continue;
+        samples.push({ id: entry.id, topOffsetPx: target.getBoundingClientRect().top - containerTop });
+      }
+      return samples;
+    },
+    [drawn, pageOutlineEntries],
+  );
+  const { activeId: activePageOutlineId, notifyJumpToEntry: notifyPageOutlineJump } =
+    useDocumentOutlineScrollSpy({
+      entries: pageOutlineEntries,
+      getScrollContainer: getPageOutlineScrollContainer,
+      measureHeadings: measurePageOutlineHeadings,
+      resyncKey: `${pageId ?? ""}:${drawn ? "live" : "preview"}:${pageOutlineEntries.length}`,
+    });
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
+    notifyPageOutlineJump(entry.id);
     const root = docColumn.current;
     if (root && typeof entry.headingIndexInDocument === "number") {
       const selector = drawn
@@ -685,7 +719,24 @@ function PagesView({
     if (drawn && entry.blockId) {
       followBlock(entry.blockId, "start");
     }
-  }, [drawn]);
+  }, [drawn, notifyPageOutlineJump]);
+  const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
+    if (!entry.sectionSlug || typeof window === "undefined") return null;
+    const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    return `${base}${formatChannelDocumentHash({
+      kind: "section",
+      slug: entry.sectionSlug,
+      occurrence: entry.sectionOccurrence ?? 0,
+    })}`;
+  }, []);
+  useEffect(() => {
+    if (!pageId || pageOutlineEntries.length === 0 || typeof window === "undefined") return;
+    const parsed = parseChannelDocumentHash(window.location.hash);
+    if (!parsed || parsed.kind !== "section") return;
+    const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
+    clearBrowserHash();
+    if (matched) handleSelectPageOutlineEntry(matched);
+  }, [handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
@@ -956,7 +1007,7 @@ function PagesView({
   };
 
   const resolvePageComment = async (target: PageComment) => {
-    if (!page || !spaceId) return;
+    if (!page || !spaceId || resolvingCommentIdsRef.current.has(target.commentId)) return;
     const taker = takerOf(target.blockId);
     const targetConversationId = target.promotedConversationId ?? taker?.conversationId ?? null;
     const decision = pageCommentTransition({
@@ -967,11 +1018,14 @@ function PagesView({
       alreadyPromoted: Boolean(target.promotedConversationId),
     });
     if (!decision.allowed) return;
-    if (!decision.notifiesAi || !targetConversationId) {
-      await forceResolvePageComment(target.commentId);
-      return;
-    }
+    resolvingCommentIdsRef.current.add(target.commentId);
+    setResolvingCommentIds((prev) => new Set(prev).add(target.commentId));
+    let transitionedToResolving = false;
     try {
+      if (!decision.notifiesAi || !targetConversationId) {
+        await forceResolvePageComment(target.commentId);
+        return;
+      }
       const home = conversation(targetConversationId) ?? await onResolveConversation(targetConversationId);
       if (!home) {
         await forceResolvePageComment(target.commentId);
@@ -980,6 +1034,7 @@ function PagesView({
       const { comment: resolvingComment } = await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, {
         status: decision.nextStatus,
       });
+      transitionedToResolving = true;
       updatePageCommentsCache(page.pageId, (current) =>
         current.map((item) => item.commentId === resolvingComment.commentId ? resolvingComment : item));
       const instances = isLiveChannel(home) ? channelPresenceInstances(home.presence) : [];
@@ -999,13 +1054,23 @@ function PagesView({
       const sentId = await onSend(home, message);
       if (!sentId) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
     } catch (cause) {
-      await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, { status: "open" })
-        .then(({ comment: reopened }) => {
-          updatePageCommentsCache(page.pageId, (current) =>
-            current.map((item) => item.commentId === reopened.commentId ? reopened : item));
-        })
-        .catch(() => {});
+      if (transitionedToResolving) {
+        await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, { status: "open" })
+          .then(({ comment: reopened }) => {
+            updatePageCommentsCache(page.pageId, (current) =>
+              current.map((item) => item.commentId === reopened.commentId ? reopened : item));
+          })
+          .catch(() => {});
+      }
       setNotice(userErrorMessage(cause, "That didn't work"));
+    } finally {
+      resolvingCommentIdsRef.current.delete(target.commentId);
+      setResolvingCommentIds((prev) => {
+        if (!prev.has(target.commentId)) return prev;
+        const next = new Set(prev);
+        next.delete(target.commentId);
+        return next;
+      });
     }
   };
   const resolveDiscussion = async (linkId: string) => {
@@ -1494,6 +1559,7 @@ function PagesView({
                                   comment={item}
                                   focused={focused === itemKey}
                                   canResolve={canEdit}
+                                  resolving={resolvingCommentIds.has(item.commentId)}
                                   promoting={promotingCommentIds.has(item.commentId)}
                                   hasAiResolver={liveOnPage.length > 0}
                                   onFocus={(isFocused) => setFocused(isFocused ? itemKey : null)}
@@ -1537,6 +1603,7 @@ function PagesView({
                           {...(onExpandConversation ? { onExpand: onExpandConversation } : {})}
                           onOpen={openConversation} onResolve={(linkId) => void resolveDiscussion(linkId)}
                           resolvingLinkIds={resolvingLinkIds}
+                          resolvingCommentIds={resolvingCommentIds}
                           promotingCommentIds={promotingCommentIds}
                           hasAiResolver={liveOnPage.length > 0}
                           onReplyComment={replyPageComment}
@@ -1562,7 +1629,9 @@ function PagesView({
           lastEdit={lastEdit}
           conversationCount={conversations.length}
           outlineEntries={pageOutlineEntries}
+          activeOutlineId={activePageOutlineId}
           onSelectOutlineEntry={handleSelectPageOutlineEntry}
+          getOutlineEntryLink={getPageOutlineEntryLink}
           collaborators={pageCollaborators}
           onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
           overlayOpen={showPageDetailsOverlay}

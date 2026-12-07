@@ -1,0 +1,41 @@
+name: Deploy Server Beta
+run-name: Deploy Server Beta ${{ inputs.components }} at ${{ github.sha }}
+
+# Single-VM fast path for beta server releases (`hub`, `web`, or `hub,web`) on
+# GitHub-hosted runners. Preserves every security, semver, PG-expand, canary,
+# secret-policy, compatibility, and R2 receipt invariant while eliminating the
+# 7-VM serial train hops and 10-file release commit.
+on:
+  workflow_dispatch:
+    inputs:
+      components:
+        description: Server beta components to deploy (hub,web, hub, or web)
+        required: true
+        default: hub,web
+        type: choice
+        options:
+          - hub,web
+          - hub
+          - web
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: deploy-server-beta
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/server-release.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      target: server-beta
+      deploy_sha: ${{ github.sha }}
+      request_run_id: ${{ github.run_id }}
+      release_scope: ${{ inputs.components }}
+    secrets: inherit

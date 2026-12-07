@@ -69,7 +69,7 @@ export function insertReference(trigger: PageTrigger, token: string): Command {
       const $to = state.doc.resolve(trigger.to);
       const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, "￼");
       const closing = trigger.kind === "page" ? /^\s*(\]\]|】】)/u.exec(after)?.[0].length ?? 0 : 0;
-      const spacer = /^\s/u.test(after.slice(closing)) ? "" : " ";
+      const spacer = /^[ \t]/u.test(after.slice(closing)) ? "" : " ";
       const tr = state.tr.insertText(token + spacer, trigger.from, trigger.to + closing);
       // Past the space, so the reference reads as its chip.
       tr.setSelection(TextSelection.create(tr.doc, trigger.from + token.length + 1));

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
+  buildWorkerVersionMetadata,
   createCloudflareWorkersApi,
   extractUploadedVersionId,
 } from "./cloudflare-workers-api.mjs";
@@ -85,4 +89,82 @@ test("createCloudflareWorkersApi returns null when credentials are absent and ta
     () => api.viewVersion("missing-id"),
     /code: 100146/u,
   );
+});
+
+test("buildWorkerVersionMetadata preserves existing secrets and uploadVersion posts multipart modules without sourcemaps", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-cf-upload-"));
+  try {
+    writeFileSync(path.join(dir, "index.js"), "export default { fetch() { return new Response('ok'); } };\n");
+    writeFileSync(path.join(dir, "index.js.map"), "{\"version\":3}\n");
+    writeFileSync(path.join(dir, "prompt.md"), "# Prompt\n");
+
+    const config = {
+      compatibility_date: "2024-12-01",
+      compatibility_flags: ["nodejs_compat"],
+      placement: { mode: "smart" },
+      observability: { enabled: true },
+      vars: { HUB_URL: "https://hub.example", XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.421" },
+      durable_objects: { bindings: [{ name: "RELAY", class_name: "Relay" }] },
+      r2_buckets: [{ binding: "FILES", bucket_name: "bkt" }],
+      hyperdrive: [{ binding: "DB", id: "hd-1" }],
+      analytics_engine_datasets: [{ binding: "AE", dataset: "ds" }],
+      send_email: [{ name: "MAIL" }],
+      version_metadata: { binding: "CF_VERSION_METADATA" },
+      migrations: [{ tag: "v45", new_sqlite_classes: ["Relay"] }],
+    };
+
+    const metadata = buildWorkerVersionMetadata({
+      config,
+      secrets: { XMATRIX_SECRET_CATALOG_KEY: "secret-val" },
+      tag: "a".repeat(40),
+      message: "release test",
+    });
+    assert.deepEqual(metadata.keep_bindings, ["secret_text", "secret_key"]);
+    assert.equal("observability" in metadata, false);
+    assert.equal(metadata.bindings.some((b) => b.type === "secret_text" && b.name === "XMATRIX_SECRET_CATALOG_KEY"), true);
+    assert.equal(metadata.bindings.some((b) => b.type === "plain_text" && b.name === "XMATRIX_SENTRY_RELEASE"), true);
+
+    let uploadedForm = null;
+    let liveMigration = "v45";
+    const api = createCloudflareWorkersApi({
+      accountId: "acct123",
+      apiToken: "cf-token",
+      workerName: "xmatrix-hub",
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/workers/services/xmatrix-hub") && init.method === "GET") {
+          return new Response(JSON.stringify({
+            success: true,
+            result: { default_environment: { script: { migration_tag: liveMigration } } },
+          }));
+        }
+        if (url.endsWith("/versions") && init.method === "POST") {
+          uploadedForm = init.body;
+          return new Response(JSON.stringify({ success: true, result: { id: "ver-123" } }));
+        }
+        throw new Error(`unexpected request ${init.method} ${url}`);
+      },
+    });
+
+    const uploaded = await api.uploadVersion({
+      bundleDir: dir,
+      config,
+      secrets: { XMATRIX_SECRET_CATALOG_KEY: "secret-val" },
+      tag: "a".repeat(40),
+      message: "release test",
+    });
+    assert.equal(uploaded.id, "ver-123");
+    assert.ok(uploadedForm instanceof FormData);
+    assert.equal(uploadedForm.has("metadata"), true);
+    assert.equal(uploadedForm.has("index.js"), true);
+    assert.equal(uploadedForm.has("prompt.md"), true);
+    assert.equal(uploadedForm.has("index.js.map"), false);
+
+    liveMigration = "v44";
+    await assert.rejects(
+      () => api.uploadVersion({ bundleDir: dir, config, secrets: {}, tag: "a".repeat(40) }),
+      /Durable Object migration v45 differs from live v44/u,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

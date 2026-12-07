@@ -116,6 +116,9 @@ export function block_session_pg_merge_mode(base_eq_current: MoonBit.Bool,
                                             incoming_eq_current: MoonBit.Bool,
                                             same_last_writer: MoonBit.Bool): MoonBit.Int;
 
+export function block_session_external_submit_prefer(dirty: MoonBit.Bool,
+                                                     local_eq_committed: MoonBit.Bool): MoonBit.Int;
+
 export function block_session_write_route(has_live_editors: MoonBit.Bool,
                                           skip_yjs_sync: MoonBit.Bool,
                                           is_tombstone: MoonBit.Bool,
@@ -335,6 +338,19 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              has_ordinal: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
+
+export function comment_visual_line_slot_pos(can_split_block: MoonBit.Bool,
+                                             anchor_end_pos: MoonBit.Int,
+                                             line_end_pos: MoonBit.Int,
+                                             block_end_pos: MoonBit.Int,
+                                             block_after_pos: MoonBit.Int): any;
+
+export function comment_inline_anchor_alignment(has_anchor: MoonBit.Bool,
+                                                anchor_left: MoonBit.Int,
+                                                anchor_right: MoonBit.Int,
+                                                container_width: MoonBit.Int,
+                                                card_width: MoonBit.Int,
+                                                pointer_inset: MoonBit.Int): any;
 
 export function comment_reply_placement_decision(root_has_parent: MoonBit.Bool,
                                                  confirmed_reply_count: MoonBit.Int): any;
@@ -718,6 +734,22 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
 
+export function live_insert_unmount_flush_action(dismissed: MoonBit.Bool,
+                                                 active_ime_composing: MoonBit.Bool,
+                                                 uploading: MoonBit.Bool,
+                                                 has_dirty_content: MoonBit.Bool,
+                                                 is_bound_or_edit: MoonBit.Bool,
+                                                 committing: MoonBit.Bool,
+                                                 pending_blur_commit: MoonBit.Bool,
+                                                 should_commit_on_unmount: MoonBit.Bool): MoonBit.Int;
+
+export function live_insert_post_commit_action(dismissed: MoonBit.Bool,
+                                               has_queued_commit: MoonBit.Bool,
+                                               has_unmount_snapshot: MoonBit.Bool,
+                                               doc_diverged: MoonBit.Bool,
+                                               has_unsent_attachments: MoonBit.Bool,
+                                               has_bound_or_edit_target: MoonBit.Bool): MoonBit.Int;
+
 export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
                                               has_pending_edit: MoonBit.Bool): MoonBit.Int;
 
@@ -764,6 +796,38 @@ export function live_media_timeline_owns(phase: MoonBit.Int,
 
 export function live_media_editor_owns(phase: MoonBit.Int,
                                        editor_mounted: MoonBit.Bool): MoonBit.Bool;
+
+export function live_stream_block_body_source(writing: MoonBit.Bool,
+                                              has_live_edit: MoonBit.Bool,
+                                              has_remote_edit: MoonBit.Bool,
+                                              has_optimistic_crdt: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_commit_plan(commit_kind: MoonBit.Int,
+                                        has_worker: MoonBit.Bool,
+                                        has_settling_edit: MoonBit.Bool,
+                                        has_active_edit: MoonBit.Bool,
+                                        has_settling_reply: MoonBit.Bool,
+                                        has_active_reply: MoonBit.Bool,
+                                        has_stream_segment_id: MoonBit.Bool,
+                                        has_matching_settling_edit: MoonBit.Bool,
+                                        active_edit_matches_segment: MoonBit.Bool): any;
+
+export function live_stream_fenced_frame_action(segment_committed: MoonBit.Bool,
+                                                reply_committed: MoonBit.Bool,
+                                                has_held: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_edit_close_handoff_source(was_streaming_edit: MoonBit.Bool,
+                                                      closing_ws_before_commit: MoonBit.Bool,
+                                                      settling_supported: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_edit_visible_source(has_active_edit: MoonBit.Bool,
+                                                has_settling_edit: MoonBit.Bool,
+                                                committed_updated: MoonBit.Bool): MoonBit.Int;
+
+export function live_stream_should_settle_edit(reply_abandoned: MoonBit.Bool,
+                                               held_has_edit: MoonBit.Bool,
+                                               held_has_text: MoonBit.Bool,
+                                               same_edit_segment: MoonBit.Bool): MoonBit.Bool;
 
 export function live_stream_step_slice_start(total_len: MoonBit.Int,
                                              max_steps: MoonBit.Int): MoonBit.Int;
@@ -1142,6 +1206,13 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
                                      current_epoch: MoonBit.Int64): MoonBit.Int64;
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
+
+export function trim_trailing_codes_end_index(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                              code_a: MoonBit.Int,
+                                              code_b: MoonBit.Int): MoonBit.Int;
+
+export function trim_outer_code_bounds(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                       target: MoonBit.Int): any;
 
 export function trim_js_ws_end_index(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Int;
 

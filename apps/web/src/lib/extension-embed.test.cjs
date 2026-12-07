@@ -85,6 +85,8 @@ test("the extension may only open a conversation path of this app", (t) => {
   const stop = embed.subscribeEmbedOpen((path) => opened.push(path) > 0);
   const send = (path, origin = EXTENSION) => win.dispatch({ source: win.parent, origin, data: { protocol: "xmatrix-embed/1", type: "open", path } });
   send("/app/space-1/channels/channel_2");
+  send("/app/space-1/channels/channel_2#doc:norn:r412fix:0");
+  send("/app/space-1/channels/channel_2#section:2-rollout-plan~2");
   send("/app/space-1/channels/channel_2#message:norn:r412fix:0");
   send("/app/space-1/channels/channel_2#message:norn%3Ar412fix%3A0");
   send("https://evil.example/app/a/channels/b");
@@ -95,6 +97,8 @@ test("the extension may only open a conversation path of this app", (t) => {
   stop();
   assert.deepEqual(opened, [
     "/app/space-1/channels/channel_2",
+    "/app/space-1/channels/channel_2#doc:norn:r412fix:0",
+    "/app/space-1/channels/channel_2#section:2-rollout-plan~2",
     "/app/space-1/channels/channel_2#message:norn:r412fix:0",
     "/app/space-1/channels/channel_2#message:norn%3Ar412fix%3A0",
   ]);

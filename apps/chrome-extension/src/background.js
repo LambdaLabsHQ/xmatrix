@@ -414,7 +414,7 @@ async function askDock(tab, { spaceId, channelId, messageId } = {}) {
     : "";
   await enablePanel(tab.id).catch(() => undefined);
   if (resolvedSpaceId && resolvedChannelId) {
-    const hash = cleanMessageId ? `#message:${cleanMessageId}` : "";
+    const hash = cleanMessageId ? `#doc:${cleanMessageId}` : "";
     await chrome.storage.session.set({
       [`openPath:${tab.id}`]: {
         channel: existing?.snapshot ?? null,

@@ -80,7 +80,22 @@ import {
   spaceAppPath,
 } from "@/components/dashboard/channel-links";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
-import { AGENT_PRESETS, WEB_PROXY_ROUTES, agentLaunchExecutable, canonicalRegistrationHarness, type AgentRegistrationDetails, type CollaboratorReconcileResponse } from "@xmatrix/protocol";
+import {
+  AGENT_PRESETS,
+  HUB_ROUTES,
+  WEB_PROXY_ROUTES,
+  agentLaunchExecutable,
+  canonicalRegistrationHarness,
+  formatChannelDocumentHash,
+  resolveChannelSectionAddress,
+  type AgentRegistrationDetails,
+  type ChannelDocumentFragment,
+  type ChannelOutlineResponse,
+  type CollaboratorReconcileResponse,
+} from "@xmatrix/protocol";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { projectChannelOutlineEntries } from "./document-heading-outline-model";
+import { clearBrowserHash } from "./workspace-shell-navigation";
 import type {
   AgentInvocationSelection,
   ChannelMessage,
@@ -113,6 +128,7 @@ import {
   TimelineItem,
   agentInstanceTargetAddress,
   agentPresetOrCustom,
+  appLinkDocumentAddressFromHash,
   appLinkMessageIdFromHash,
   appViewPath,
   appendChannelMessageWithAttachments,
@@ -187,9 +203,16 @@ import type { WorkspaceShellState } from "./use-workspace-shell-state";
 import { spaceMemberCanCreate } from "./space-member-permissions";
 import { questionnaireAnswerPayload, type QuestionnaireAnswer } from "./questionnaire-card";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
+import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import {
+  OLDER_HISTORY_FETCH_TIMEOUT_MS,
+  olderHistoryQueryScopeKey,
+  olderPageAdvancedCursor,
+} from "./older-history-prefetch";
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
 import {
   promoteLocationHashJump,
+  promoteLocationHashSectionJump,
   shouldHighlightMessageJump,
   type TimelineJumpTarget,
 } from "./use-message-jump";
@@ -223,7 +246,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setWorkingSpaceId,
     setLoadingWorkspace,
     setLoadingHistory,
-    setOlderLoading,
+    setOlderLoadingChannelId,
+    setOlderErrorChannelId,
+    olderHistoryPrefetcher,
     setReborningAgentInstanceIds,
     setRenamingChannelId,
     setUpdatingChannelVisibilityId,
@@ -268,9 +293,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   // One cache entry per history window, shared with the shell's own reads.
   const fetchChannelHistory = s.fetchChannelHistoryQuery;
 
-  // Timeline pagination and message-jump pagination share this loader. React
-  // state is asynchronous, so the ref keeps both paths to one keyset request.
-  const olderHistoryLoadInFlightRef = useRef(false);
+  // Timeline pagination and message-jump pagination share this loader. Scoped
+  // per channel + monotonic generation with an AbortController so switching
+  // channels immediately cancels stale older-page waits.
+  const olderHistoryInFlightChannelRef = useRef<string | null>(null);
+  const olderHistoryAbortRef = useRef<AbortController | null>(null);
+  const olderHistoryGenerationRef = useRef(0);
+  useEffect(() => {
+    olderHistoryGenerationRef.current += 1;
+    olderHistoryAbortRef.current?.abort();
+    olderHistoryAbortRef.current = null;
+    olderHistoryInFlightChannelRef.current = null;
+    setOlderLoadingChannelId(null);
+    setOlderErrorChannelId(null);
+  }, [s.selectedChannelId, setOlderErrorChannelId, setOlderLoadingChannelId]);
 
   // Stable timeline handlers so MessageTimeline memo can skip when only draft-unrelated shell state churns.
   const handleTimelineScrollPositionChange = useStableCallback((pinned: boolean, scrollTop: number) => {
@@ -340,6 +376,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     baseBody?: string;
     attachments?: readonly ChannelAttachment[];
     selections?: readonly AgentInvocationSelection[];
+    attachmentsOnly?: boolean;
   };
 
   const handleTimelineEdit = useStableCallback((
@@ -557,7 +594,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.selectedChannelIdRef.current === channelId &&
       !hash &&
       !s.pendingMessageJumpRef.current &&
-      !appLinkMessageIdFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
+      !appLinkDocumentAddressFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
       Boolean(s.timelineScrollRef.current) &&
       s.timelinePinnedToBottomRef.current;
 
@@ -595,20 +632,79 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     };
   }, [s.timelineScrollRef, s.messagesEndRef, s.timelinePinnedToBottomRef, s.timelineBottomStickUntilRef, s.selectedChannelIdRef, s.timelineBottomStickCleanupRef, s.pendingMessageJumpRef]);
 
-  /* A cold `#message:` deep link is an intent, not a landing. Promote it to a
-     real jump request once its channel is selected so it gets the same
-     paging/seek path as an in-app jump instead of silently failing whenever the
-     target sits outside the first history page. */
+  const timelineForSectionJumpRef = useRef(timeline);
+  timelineForSectionJumpRef.current = timeline;
+
+  /* A cold document deep link (`#section:…`, `#doc:…`, or legacy `#message:…`)
+     is an intent, not a landing. Promote it to a real jump request once its
+     channel is selected so it gets the same paging/seek path as an in-app jump
+     instead of silently failing whenever the target sits outside the first
+     history page. */
   useEffect(() => {
+    const channelId = s.selectedChannelId;
+    if (!channelId) return;
     const liveHash = typeof window !== "undefined" ? window.location.hash : s.browserHash;
-    const hashMessageId = promoteLocationHashJump(
-      s.selectedChannelId,
+    const promoted = promoteLocationHashJump(
+      channelId,
       liveHash,
       s.pendingMessageJumpRef.current,
     );
-    if (!hashMessageId || !s.selectedChannelId) return;
-    queueMessageJump(s.selectedChannelId, hashMessageId);
-  }, [s.browserHash, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId]);
+    if (promoted) {
+      queueMessageJump(channelId, promoted.blockId, undefined, undefined, promoted.target);
+      return;
+    }
+    const sectionTarget = promoteLocationHashSectionJump(
+      channelId,
+      liveHash,
+      s.pendingMessageJumpRef.current,
+    );
+    if (!sectionTarget) return;
+
+    const liveEntries = projectChannelOutlineEntries(timelineForSectionJumpRef.current);
+    const liveMatch = resolveChannelSectionAddress(liveEntries, sectionTarget);
+    if (liveMatch?.messageId) {
+      queueMessageJump(channelId, liveMatch.messageId, liveMatch.sequence, undefined, {
+        kind: "heading",
+        headingIndexInMessage: liveMatch.headingIndexInMessage ?? 0,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    void queryClient
+      .fetchQuery({
+        queryKey: ["channel-outline", channelId],
+        staleTime: 60_000,
+        queryFn: ({ signal }) =>
+          xmatrixHubRead<ChannelOutlineResponse>({
+            hubPath: HUB_ROUTES.channel_outline(channelId),
+            webUrl: WEB_PROXY_ROUTES.channel_outline(channelId),
+            token: s.token ?? "",
+            signal,
+          }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
+      })
+      .then((serverEntries) => {
+        if (cancelled || s.selectedChannelIdRef.current !== channelId) return;
+        const matched = resolveChannelSectionAddress(serverEntries, sectionTarget);
+        if (matched?.messageId) {
+          queueMessageJump(channelId, matched.messageId, matched.sequence, undefined, {
+            kind: "heading",
+            headingIndexInMessage: matched.headingIndexInMessage ?? 0,
+          });
+        } else {
+          clearBrowserHash();
+          setBrowserHash("");
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        clearBrowserHash();
+        setBrowserHash("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient, s.browserHash, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId, s.selectedChannelIdRef, s.token, setBrowserHash]);
 
   useLayoutEffect(() => {
     const previousTimelineLength = s.previousTimelineLengthRef.current;
@@ -624,8 +720,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // Prefer the armed in-app jump target; fall back to the live URL hash for
     // cold deep links that never went through navigateToChannel.
     const liveHash = typeof window !== "undefined" ? window.location.hash : s.browserHash;
+    const liveDocAddress = appLinkDocumentAddressFromHash(liveHash);
+    if (!pendingJumpForChannel && liveDocAddress?.kind === "section") {
+      // Wait for the `#section:` resolver effect to turn the section slug into
+      // a heading jump intent instead of scrolling to the bottom of the channel.
+      return;
+    }
     const jumpHash = pendingJumpForChannel
-      ? `#message:${pendingJumpForChannel.messageId}`
+      ? formatChannelDocumentHash(
+          pendingJumpForChannel.target.kind === "heading"
+            ? {
+                kind: "heading",
+                blockId: pendingJumpForChannel.messageId,
+                headingIndex: pendingJumpForChannel.target.headingIndexInMessage,
+              }
+            : { kind: "block", blockId: pendingJumpForChannel.messageId },
+        )
       : liveHash;
     if (
       pendingChannelScroll?.channelId === s.selectedChannelId &&
@@ -650,8 +760,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const jumpTargetMessageId =
       pendingJumpForChannel?.messageId || appLinkMessageIdFromHash(jumpHash);
+    const jumpTargetKind =
+      pendingJumpForChannel?.target
+      ?? (liveDocAddress?.kind === "heading"
+        ? { kind: "heading" as const, headingIndexInMessage: liveDocAddress.headingIndex }
+        : undefined);
     const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId, {
-      target: pendingJumpForChannel?.target,
+      target: jumpTargetKind,
       requestId: pendingJumpForChannel?.requestId,
     });
     // The timeline is still opening; it bumps the jump revision when the
@@ -677,7 +792,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // The intent is consumed right here, so the highlight must outlive it —
       // hold the target row visible long enough for the reader to find it,
       // unless this is a document-heading TOC jump.
-      if (jumpTargetMessageId && shouldHighlightMessageJump(pendingJumpForChannel)) {
+      if (
+        jumpTargetMessageId
+        && shouldHighlightMessageJump(pendingJumpForChannel)
+        && jumpTargetKind?.kind !== "heading"
+      ) {
         armMessageJumpHighlight(jumpTargetMessageId);
       }
       return;
@@ -713,7 +832,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           return;
         }
         if (s.hasOlderMessages) {
-          if (!s.olderLoading) handleTimelineLoadOlder();
+          if (!s.olderLoading && !s.olderLoadFailed) handleTimelineLoadOlder();
           return;
         }
         // Keep waiting while the first page is still arriving or an older page
@@ -799,6 +918,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     s.loadingHistory,
     s.loadingWorkspace,
     s.messageJumpRevision,
+    s.olderLoadFailed,
     s.olderLoading,
     s.selectedChannelId,
     settleTimelineBottom,
@@ -1412,12 +1532,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     runMobileScreenTransition,
   });
 
-  function navigateToChannel(channelId: string, messageId?: string, sequence?: number) {
+  function navigateToChannel(
+    channelId: string,
+    messageId?: string,
+    sequence?: number,
+    documentAddress?: ChannelDocumentFragment,
+  ) {
     const channelInState = s.realtimeChannels.get(channelId);
     const channel = channelInState || s.channelsRef.current.find((current) => current.id === channelId);
     if (!channel) return;
+    const resolvedAddress: ChannelDocumentFragment | undefined =
+      documentAddress ?? (messageId ? { kind: "block", blockId: messageId } : undefined);
+    const hasDocumentTarget = Boolean(resolvedAddress);
     setComposingConversation(false);
-    if (!messageId && pointerActivationAlreadyHandled(channelId)) return;
+    if (!hasDocumentTarget && pointerActivationAlreadyHandled(channelId)) return;
     // Focus stamps the incoming history refs before send(), while the route
     // still shows the old screen. Decide whether to push before that stamp.
     const changingChannel = s.selectedChannelIdRef.current !== channelId;
@@ -1432,7 +1560,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     });
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;
 
-    const nextPath = `${channelAppPath(channel, navigationSpaces)}${messageId ? `#message:${messageId}` : ""}`;
+    const nextHash = resolvedAddress ? formatChannelDocumentHash(resolvedAddress) : "";
+    const nextPath = `${channelAppPath(channel, navigationSpaces)}${nextHash}`;
     const commitNavigation = () => {
       const hasImmediateHistory = Boolean(
         s.mobileListFixture?.history[channelId] || s.historyBook.has(channelId)
@@ -1447,7 +1576,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.viewRef.current = "messages";
       s.selectedChannelIdRef.current = channelId;
       setWorkspaceSearchOpen(false);
-      if (!messageId && !s.isMobileViewportRef.current) {
+      if (!hasDocumentTarget && !s.isMobileViewportRef.current) {
         const existingDraft = composerDraftAtom.read(channelKey(channelId));
         if (
           existingDraft.text.length > 0 ||
@@ -1464,17 +1593,27 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // The entry keeps Next.js's router state, so the router does not follow.
       pushBrowserPath(nextPath, {});
       setBrowserPath(nextPath);
+      if (nextHash) setBrowserHash(nextHash);
     };
     if (changingChannel) {
       runMobileScreenTransition("forward", commitNavigation);
     } else {
       commitNavigation();
     }
-    if (messageId) {
+    if (resolvedAddress?.kind === "heading") {
+      queueMessageJump(channelId, resolvedAddress.blockId, sequence, undefined, {
+        kind: "heading",
+        headingIndexInMessage: resolvedAddress.headingIndex,
+      });
+    } else if (resolvedAddress?.kind === "block") {
       // Arm a distinct jump intent every time — including when the channel is
       // already open. Clearing browserHash after the first landing would
       // otherwise make a second follow-up click a no-op.
-      queueMessageJump(channelId, messageId, sequence);
+      queueMessageJump(channelId, resolvedAddress.blockId, sequence);
+    } else if (resolvedAddress?.kind === "section") {
+      // Let the section-hash resolver effect match the outline and arm a heading jump.
+      s.pendingMessageJumpRef.current = null;
+      s.pendingChannelScrollRef.current = null;
     } else {
       cancelMessageJump();
     }
@@ -1727,6 +1866,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function openInternalChannelLink(link: {
     spaceKey: string | null;
     channelKey: string;
+    documentAddress?: ChannelDocumentFragment;
     messageId?: string;
   }): Promise<void> {
     const currentSpaces = s.spacesRef.current;
@@ -1735,7 +1875,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const currentChannel = resolveChannelRouteKey(currentChannels, link.channelKey, currentSpaceId);
     if (currentChannel) {
       setHistoryError(null);
-      navigateToChannel(currentChannel.id, link.messageId);
+      navigateToChannel(currentChannel.id, link.messageId, undefined, link.documentAddress);
       return;
     }
 
@@ -1786,7 +1926,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.spacesRef.current = nextSpaces;
       setSpaces(s.spacesRef.current);
       setHistoryError(null);
-      navigateToChannel(nextChannel.id, link.messageId);
+      navigateToChannel(nextChannel.id, link.messageId, undefined, link.documentAddress);
     } catch (error) {
       setHistoryError(userErrorMessage(error, "Couldn't open this channel link"));
     }
@@ -2309,49 +2449,122 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !s.token ||
       !s.selectedChannel ||
       s.history.length === 0 ||
-      s.olderLoading ||
-      olderHistoryLoadInFlightRef.current ||
       !s.hasOlderMessages
     ) return;
 
-    const olderCursor = s.historyBook.get(s.selectedChannel.id)?.olderPositionCursor;
-    olderHistoryLoadInFlightRef.current = true;
-    setOlderLoading(true);
+    const channelId = s.selectedChannel.id;
+    const accessToken = s.token;
+    if (olderHistoryInFlightChannelRef.current === channelId) return;
+
+    const olderCursor = s.historyBook.get(channelId)?.olderPositionCursor;
+    const contentRevision = olderHistoryQueryScopeKey(
+      latestChannelContentRevision(channelId)
+        ?? (typeof s.selectedChannel.contentAuthority?.contentRevision === "number"
+          ? s.selectedChannel.contentAuthority.contentRevision
+          : undefined),
+    );
+
+    // Microsecond RAM fast path: when the lookahead buffer already staged the
+    // exact next page for this cursor + contentRevision, commit synchronously
+    // on desktop without ever flipping `olderLoading` or flashing a spinner.
+    const stagedPage = olderCursor
+      ? olderHistoryPrefetcher.takeReady(channelId, olderCursor, contentRevision)
+      : undefined;
+    if (stagedPage && (!SCROLLING_MOVES_NO_ROWS || !s.timelineScrollRef.current)) {
+      const noProgress = Boolean(
+        olderCursor && stagedPage.hasMore && !olderPageAdvancedCursor(olderCursor, stagedPage.nextCursor),
+      );
+      mergeAndRememberChannelHistory(
+        channelId,
+        [...stagedPage.messages],
+        stagedPage.hasMore,
+        true,
+        stagedPage.nextCursor,
+      );
+      setHistoryError(null);
+      setOlderErrorChannelId(noProgress ? channelId : null);
+      return;
+    }
+
+    const generation = olderHistoryGenerationRef.current + 1;
+    olderHistoryGenerationRef.current = generation;
+    olderHistoryAbortRef.current?.abort();
+    const controller = new AbortController();
+    olderHistoryAbortRef.current = controller;
+    olderHistoryInFlightChannelRef.current = channelId;
+    if (s.olderLoadFailed) setHistoryError(null);
+    setOlderErrorChannelId((current) => (current === channelId ? null : current));
+    if (!stagedPage) {
+      setOlderLoadingChannelId(channelId);
+    }
+
     try {
-      // If no authoritative contiguous `order=position` boundary exists yet
-      // (e.g. sequence-trimmed disk cache or sparse live-only window), fetch
-      // an authoritative position-ordered tail page first rather than guessing
-      // a cursor from merged/isolated rows.
-      const olderPage = olderCursor
-        ? await fetchChannelHistory(s.token, s.selectedChannel.id, {
-            limit: OLDER_HISTORY_LIMIT,
-            beforePosition: olderCursor.beforePosition,
-            ...(olderCursor.beforeMessageId ? { beforeMessageId: olderCursor.beforeMessageId } : {}),
-          })
-        : await fetchChannelHistory(s.token, s.selectedChannel.id, {
-            limit: OLDER_HISTORY_LIMIT,
-          });
-      if (s.selectedChannelIdRef.current !== s.selectedChannel.id) return;
+      const olderPage = stagedPage
+        ? stagedPage
+        : olderCursor
+          ? await olderHistoryPrefetcher.getOrFetch(
+              channelId,
+              olderCursor,
+              contentRevision,
+              (cursor, fetchSignal) => fetchChannelHistory(accessToken, channelId, {
+                limit: OLDER_HISTORY_LIMIT,
+                beforePosition: cursor.beforePosition,
+                ...(cursor.beforeMessageId ? { beforeMessageId: cursor.beforeMessageId } : {}),
+                timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
+                signal: fetchSignal,
+              }),
+              controller.signal,
+            )
+          : await fetchChannelHistory(accessToken, channelId, {
+              limit: OLDER_HISTORY_LIMIT,
+              timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS,
+              signal: controller.signal,
+            });
+      if (
+        controller.signal.aborted ||
+        olderHistoryGenerationRef.current !== generation ||
+        s.selectedChannelIdRef.current !== channelId
+      ) return;
       // On iPhone the page goes in once the reader's flick has stopped: the
       // list keeps their place with a scroll, and one mid-flick blanks the screen.
       const scrollRoot = s.timelineScrollRef.current;
       if (SCROLLING_MOVES_NO_ROWS && scrollRoot) {
-        await timelineScrollRest(scrollRoot);
-        if (s.selectedChannelIdRef.current !== s.selectedChannel.id) return;
+        await timelineScrollRest(scrollRoot, controller.signal);
+        if (
+          controller.signal.aborted ||
+          olderHistoryGenerationRef.current !== generation ||
+          s.selectedChannelIdRef.current !== channelId
+        ) return;
       }
+      const nextCursor = "nextCursor" in olderPage
+        ? olderPage.nextCursor
+        : earliestPositionCursor(olderPage.messages);
+      const noProgress = Boolean(
+        olderCursor && olderPage.hasMore && !olderPageAdvancedCursor(olderCursor, nextCursor),
+      );
       mergeAndRememberChannelHistory(
-        s.selectedChannel.id,
-        olderPage.messages,
+        channelId,
+        [...olderPage.messages],
         olderPage.hasMore,
         true,
-        earliestPositionCursor(olderPage.messages),
+        nextCursor,
       );
       setHistoryError(null);
+      setOlderErrorChannelId(noProgress ? channelId : null);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        olderHistoryGenerationRef.current !== generation ||
+        s.selectedChannelIdRef.current !== channelId
+      ) return;
       setHistoryError(userErrorMessage(err, "Couldn't load earlier messages"));
+      setOlderErrorChannelId(channelId);
     } finally {
-      olderHistoryLoadInFlightRef.current = false;
-      setOlderLoading(false);
+      if (olderHistoryGenerationRef.current === generation) {
+        olderHistoryInFlightChannelRef.current = null;
+        if (olderHistoryAbortRef.current === controller) olderHistoryAbortRef.current = null;
+        setOlderLoadingChannelId((current) => (current === channelId ? null : current));
+      }
     }
   }
 
@@ -3241,10 +3454,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // roll back cleanly if any request fails.
         const heldMessages = s.historyBook.get(channelId)?.messages;
         const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
+        const attachmentsOnly = options?.attachmentsOnly === true;
         const optimisticUpdateNeeded = Boolean(
           previousHeld
           && !previousHeld.recalledAt
-          && (previousHeld.body !== normalized.body || newAttachments.length > 0),
+          && (newAttachments.length > 0 || (!attachmentsOnly && previousHeld.body !== normalized.body)),
         );
         if (newAttachments.length > 0 && s.user?.id) {
           seedChannelAttachmentMedia(
@@ -3256,7 +3470,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         if (optimisticUpdateNeeded && previousHeld) {
           mergeAndRememberChannelHistory(channelId, [{
             ...previousHeld,
-            body: normalized.body,
+            ...(!attachmentsOnly ? { body: normalized.body } : {}),
             ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
           }], undefined, false);
         }
@@ -3274,6 +3488,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               attachments: bindings,
             });
             await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
+          }
+          if (attachmentsOnly) {
+            // Single-writer CRDT path: bind attachments without issuing a racing HTTP body PATCH.
+            if (previousHeld) {
+              return { ...previousHeld, attachments: allAttachments };
+            }
+            return {
+              messageId,
+              channelId,
+              body: message.body,
+              sentAt: message.sentAt,
+              from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
+              attachments: allAttachments,
+            } as unknown as ChannelMessage;
           }
           const invocationSelections = normalized.selections.length && spaceId
             ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, spaceId)

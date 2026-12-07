@@ -85,4 +85,15 @@ test("completing replaces the trigger, absorbs typed closing brackets and adds o
   const channelDraft = "ping #gen";
   assert.deepEqual(completeReference(channelDraft, at(channelDraft), "#general"),
     { value: "ping #general ", cursor: 14, start: 5, end: 13 });
+  const multilineDraft = "see #gen\nnext line";
+  assert.deepEqual(
+    completeReference(multilineDraft, findActiveReference(multilineDraft, 8), "channel:22222222-2222-4222-8222-222222222222"),
+    {
+      value: "see channel:22222222-2222-4222-8222-222222222222 \nnext line",
+      cursor: 49,
+      start: 4,
+      end: 48,
+    },
+    "a trailing newline never suppresses the space after a completed reference",
+  );
 });

@@ -539,3 +539,133 @@ test("OS window blur keeps inline editor open for voice dictation while in-page 
     globalThis.Element = prevElement;
   }
 });
+
+test("planReferenceBindingRewrites produces descending in-doc rewrites and shifts surviving @agent selections", () => {
+  const { planReferenceBindingRewrites } = require("./live-block-editor-helpers.ts");
+  const { selectComposerInvocation, selectComposerReference } = require("./composer-invocation-bindings.ts");
+
+  const body = "注意。#xmatrix 频道输入丢失排查 和 [[实时文档哲学]] 请 @claude 一起看";
+  const chanToken = "#xmatrix 频道输入丢失排查";
+  const pageToken = "[[实时文档哲学]]";
+  const agentToken = "@claude";
+  let draft = selectComposerReference(undefined, body, {
+    start: body.indexOf(chanToken),
+    end: body.indexOf(chanToken) + chanToken.length,
+    text: chanToken,
+    reference: "channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3",
+  });
+  draft = selectComposerReference(draft, body, {
+    start: body.indexOf(pageToken),
+    end: body.indexOf(pageToken) + pageToken.length,
+    text: pageToken,
+    reference: "page:b9323189-d819-444b-ba62-626d01a1a74d",
+  });
+  draft = selectComposerInvocation(draft, body, {
+    start: body.indexOf(agentToken),
+    end: body.indexOf(agentToken) + agentToken.length,
+    text: agentToken,
+    target: { kind: "registration", registrationId: "reg-claude", harness: "claude", machineId: "m-1" },
+  });
+
+  const planned = planReferenceBindingRewrites(body, draft);
+  assert.equal(planned.rewritesDescending.length, 2);
+  assert.ok(planned.rewritesDescending[0].start > planned.rewritesDescending[1].start);
+  assert.equal(
+    planned.canonicalMarkdown,
+    "注意。channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3 和 page:b9323189-d819-444b-ba62-626d01a1a74d 请 @claude 一起看",
+  );
+  assert.equal(planned.nextDraft?.bindings.length, 1);
+  const shifted = planned.nextDraft.bindings[0];
+  assert.equal(planned.canonicalMarkdown.slice(shifted.start, shifted.end), "@claude");
+});
+
+test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bound-block edits", () => {
+  const {
+    liveInsertPostCommitAction,
+    liveInsertUnmountFlushAction,
+  } = require("@xmatrix/core-mbt");
+  const { reconcileCrdtAttachBody } = require("./live-block-editor-helpers.ts");
+
+  // Typing during an in-flight POST/PATCH schedules follow-up auto-commit once settled.
+  assert.equal(
+    liveInsertPostCommitAction({
+      dismissed: false,
+      hasQueuedCommit: false,
+      hasUnmountSnapshot: false,
+      docDiverged: true,
+      hasUnsentAttachments: false,
+      hasBoundOrEditTarget: true,
+    }),
+    "schedule_auto_commit",
+  );
+
+  // Unmounting while a commit is in flight captures a snapshot and flushes it once the server returns a blockId.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: true,
+      pendingBlurCommit: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "capture_for_inflight",
+  );
+  assert.equal(
+    liveInsertPostCommitAction({
+      dismissed: true,
+      hasQueuedCommit: false,
+      hasUnmountSnapshot: true,
+      docDiverged: true,
+      hasUnsentAttachments: false,
+      hasBoundOrEditTarget: true,
+    }),
+    "flush_unmount_snapshot",
+  );
+
+  // Already-bound/edit blocks always flush on unmount even without pendingBlurCommit or shouldCommitOnUnmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: true,
+      committing: false,
+      pendingBlurCommit: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "commit_now",
+  );
+
+  // Active IME composition preedit never flushes prematurely on unmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: true,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: true,
+      committing: false,
+      pendingBlurCommit: true,
+      shouldCommitOnUnmount: true,
+    }),
+    "skip",
+  );
+
+  // Empty synced Y.Doc fragment never wipes a non-empty local document during CRDT attach.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "明明已经打进去字了",
+      preSyncBaseline: "明明已经打进去字了",
+      preHttpCommitServerBody: "明明已经打进去字了",
+      preSyncMd: "明明已经打进去字了",
+      syncedMd: "",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: false,
+    }),
+    { action: "restore_local", body: "明明已经打进去字了" },
+  );
+});

@@ -89,16 +89,11 @@ async function expectHeadingAlignedNearViewportTop(container: Locator, heading: 
     .poll(async () => {
       const containerBox = await container.boundingBox();
       const headingBox = await heading.boundingBox();
-      if (!containerBox || !headingBox) return Number.POSITIVE_INFINITY;
-      return headingBox.y - containerBox.y;
+      if (!containerBox || !headingBox) return false;
+      const delta = headingBox.y - containerBox.y;
+      return delta >= 0 && delta <= 48;
     }, { timeout: 10_000 })
-    .toBeLessThanOrEqual(48);
-
-  const containerBox = await container.boundingBox();
-  const headingBox = await heading.boundingBox();
-  expect(containerBox).not.toBeNull();
-  expect(headingBox).not.toBeNull();
-  expect(headingBox!.y - containerBox!.y).toBeGreaterThanOrEqual(0);
+    .toBe(true);
 }
 
 test("Channel renders Contents directly under Summary inside the outer details drawer with an unobstructed prose column", async ({ page }) => {
@@ -207,14 +202,16 @@ test("Channel renders Contents directly under Summary inside the outer details d
 
   // Clicking a heading aligns it to the top of the timeline without message-row highlighting
   const timeline = page.locator(".app-message-timeline");
-  await detailsDrawer.getByTestId("outline-heading-item").nth(1).click();
+  const outlineItems = detailsDrawer.getByTestId("outline-heading-item");
+  await outlineItems.nth(1).click();
   await expectHeadingAlignedNearViewportTop(
     timeline,
     timeline.getByRole("heading", { name: "2. Rollout Plan" }),
   );
+  await expect(outlineItems.nth(1)).toHaveAttribute("data-active", "true");
   await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
 
-  await detailsDrawer.getByTestId("outline-heading-item").nth(2).click();
+  await outlineItems.nth(2).click();
   await expect(
     timeline.getByText("Revert immediately if 5xx exceeds 0.5%"),
   ).toBeVisible();
@@ -222,7 +219,25 @@ test("Channel renders Contents directly under Summary inside the outer details d
     timeline,
     timeline.getByRole("heading", { name: "2.1 Rollback Guard" }),
   );
+  await expect(outlineItems.nth(2)).toHaveAttribute("data-active", "true");
   await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
+
+  // Scrolling up and down keeps TOC highlight synchronized with the heading at the viewport top
+  await timeline.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+    el.scrollTop = 0;
+  });
+  await expect(outlineItems.nth(0)).toHaveAttribute("data-active", "true");
+
+  await timeline.evaluate((el) => {
+    const h = [...el.querySelectorAll<HTMLElement>("h1, h2, h3")].find((node) =>
+      node.textContent?.includes("2. Rollout Plan"),
+    );
+    if (!h) return;
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+    el.scrollTop += h.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+  });
+  await expect(outlineItems.nth(1)).toHaveAttribute("data-active", "true");
 
   // Switching to a plain channel (< 2 headings) hides Contents
   await page.locator("[data-channel-row-id='channel-plain']").click();
@@ -297,11 +312,22 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   await expect(page.locator(".page-document").first().getByTestId("document-heading-outline")).toHaveCount(0);
 
   const article = page.locator(".app-page-article").first();
-  await pageDetails.getByTestId("outline-heading-item").nth(2).click();
+  const pageOutlineItems = pageDetails.getByTestId("outline-heading-item");
+  await expect(pageOutlineItems.nth(0)).toHaveAttribute("data-active", "true");
+
+  await pageOutlineItems.nth(2).click();
   await expectHeadingAlignedNearViewportTop(
     article,
     article.getByRole("heading", { name: "2. Canary Ratio" }),
   );
+  await expect(pageOutlineItems.nth(2)).toHaveAttribute("data-active", "true");
+
+  // Scrolling the page back to top updates the TOC highlight automatically
+  await article.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+    el.scrollTop = 0;
+  });
+  await expect(pageOutlineItems.nth(0)).toHaveAttribute("data-active", "true");
 
   // Toggling Page details hides and restores the outer drawer cleanly
   const detailsBtn = page.getByRole("button", { name: "Page details" });
@@ -393,17 +419,29 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
   ]);
   const timeline = page.locator(".app-message-timeline");
   await expect(timeline.getByTestId("document-heading-outline")).toHaveCount(0);
+  // Viewing recent messages past m-100 highlights the last preceding section ("文档目录"), not the first entry
+  await expect(detailsDrawer.getByTestId("outline-heading-item").nth(2)).toHaveAttribute("data-active", "true");
+
+  const expectOffWindowHeadingAtTop = async () => {
+    await expect(
+      timeline.getByText("Every TOC click should land directly at the top of the viewport"),
+    ).toBeVisible({ timeout: 20_000 });
+    await expectHeadingAlignedNearViewportTop(
+      timeline,
+      timeline.getByRole("heading", { name: "随手开聊与出处" }),
+    );
+    await expect(detailsDrawer.getByTestId("outline-heading-item").nth(1)).toHaveAttribute("data-active", "true");
+    await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
+  };
 
   // Clicking an off-window TOC heading seeks history, lands the exact heading at viewport top, and never highlights the message row
   await detailsDrawer.getByTestId("outline-heading-item").nth(1).click();
-  await expect(
-    timeline.getByText("Every TOC click should land directly at the top of the viewport"),
-  ).toBeVisible({ timeout: 20_000 });
-  await expectHeadingAlignedNearViewportTop(
-    timeline,
-    timeline.getByRole("heading", { name: "随手开聊与出处" }),
-  );
-  await expect(timeline.locator(".message-jump-highlight")).toHaveCount(0);
+  await expectOffWindowHeadingAtTop();
+
+  // Opening the channel directly via canonical `#section:<slug>` resolves off-window headings without exposing `#message:` or highlighting
+  await page.goto(`/app/personal-sspaceperso/channels/channel-long-toc#section:${encodeURIComponent("随手开聊与出处")}`);
+  await expectOffWindowHeadingAtTop();
+  await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
 });
 
 test.describe("Mobile Page details overlay", () => {

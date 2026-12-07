@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
-import { channelPresenceInstances, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
+import { channelPresenceInstances, formatChannelDocumentHash, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
@@ -16,6 +16,7 @@ import {
   type InlineCommentThread,
   type ReductionAnchorReference,
 } from "./reduction-request";
+import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import { renderInlineCommentSlotItems } from "./reduction-request-card";
 import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
@@ -77,12 +78,13 @@ export function useChannelInlineComments(options: {
     [onOpenInternalAppLink],
   );
 
-  const commitCommentPlacement = useStableCallback(async (
+  // Keep the originating compose context when a comment action resumes after an await.
+  async function commitCommentPlacement(
     placement: { readonly anchorId: string; readonly placement: "under" | "after" } | null,
     body: string,
     attachments?: readonly ChannelAttachment[],
     clientMessageId?: string,
-  ): Promise<string | null> => {
+  ): Promise<string | null> {
     if (!placement || !composeContext?.commitInlineBlock) {
       throw new UserFacingProblem("当前频道暂不支持发送评论。");
     }
@@ -99,7 +101,7 @@ export function useChannelInlineComments(options: {
       ),
     );
     return typeof committedId === "string" && committedId.trim() ? committedId.trim() : null;
-  });
+  }
 
   const commitCommentMessage = useStableCallback(async (
     anchor: TimelineItem,
@@ -180,9 +182,10 @@ export function useChannelInlineComments(options: {
       thread,
       instances: channel ? channelPresenceInstances(channel.presence) : [],
       targetMessage: messageById.get(thread.targetMessageId),
-      editRoot: (root, nextBody, notifyAgents) => onEdit(root, nextBody, { notifyAgents, baseBody: root.body }),
+      editRoot: (root, nextBody, notifyAgents, baseBody) =>
+        onEdit(root, nextBody, { notifyAgents, baseBody: baseBody ?? root.body }),
       postReply: composeContext?.commitInlineBlock
-        ? async (placement, replyBody) => { await commitCommentPlacement(placement, replyBody); }
+        ? (placement, replyBody) => commitCommentPlacement(placement, replyBody)
         : undefined,
     });
   });
@@ -191,7 +194,7 @@ export function useChannelInlineComments(options: {
     if (!channel?.id || !onPromoteCommentToChannel) return;
     const origin = typeof window !== "undefined" ? window.location.origin : "https://xmatrix.sh";
     const sourceMessageUrl = channel.spaceId
-      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}#message:${thread.targetMessageId}`
+      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}${formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId })}`
       : undefined;
     const openingBody = formatPromotedCommentOpeningMessage({
       quote: thread.quote,
@@ -205,8 +208,8 @@ export function useChannelInlineComments(options: {
     });
     const created = await onPromoteCommentToChannel({ openingBody });
     if (created?.channelId && composeContext?.commitInlineBlock) {
-      await commitCommentReply(
-        thread,
+      await commitCommentPlacement(
+        placementForCommentReply(thread),
         `已拆出至独立频道：channel:${created.channelId}`,
       ).catch(() => undefined);
     }
@@ -269,9 +272,13 @@ export function useChannelInlineComments(options: {
     return { openReductionAnchors };
   }, [activeComposerSettledByThread, activeReductionComposer, composeContext?.commitInlineBlock, inPageMargin, isJoined]);
 
-  const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
+  const renderInlineCommentSlot = useCallback((
+    commentIds: readonly string[],
+    anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+  ): ReactNode =>
     renderInlineCommentSlotItems({
       commentIds,
+      anchorAlignments,
       activeComposer: activeReductionComposer,
       getMessageById: (id) => messageById.get(id),
       threadById,

@@ -1,3 +1,4 @@
+import { trimOuterChar } from "@xmatrix/core-mbt";
 import { parseMarkdown } from "./markdown.js";
 import { pageBlocks } from "./page-markdown.js";
 import { nornFactsBlock, nornLibBlock, nornRunBlock } from "./pages.js";
@@ -103,7 +104,7 @@ export function splitPageMarkdownToBlocks(markdown: string): PageMarkdownBlock[]
   const pushRawGap = (from: number, to: number): void => {
     if (to <= from) return;
     const raw = normalized.slice(from, to);
-    const trimmed = raw.replace(/^\n+|\n+$/gu, "");
+    const trimmed = trimOuterChar(raw, "\n");
     if (!trimmed.trim()) return;
     const leadTrim = raw.length - raw.replace(/^\n+/gu, "").length;
     const start = from + leadTrim;
@@ -162,7 +163,7 @@ export function reassemblePageMarkdownFromBlocks(
   blocks: readonly Pick<PageMarkdownBlock, "body">[],
 ): string {
   const bodies = blocks
-    .map((block) => block.body.replace(/\r\n?/gu, "\n").replace(/^\n+|\n+$/gu, ""))
+    .map((block) => trimOuterChar(block.body.replace(/\r\n?/gu, "\n"), "\n"))
     .filter((body) => body.trim().length > 0);
   if (bodies.length === 0) return "";
   return `${bodies.join("\n\n")}\n`;

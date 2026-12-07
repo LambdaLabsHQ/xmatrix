@@ -35,3 +35,11 @@ export function currentWebRelease(): string {
     ""
   );
 }
+
+export function currentWebVersion(fallback = ""): string {
+  return (
+    readHeadMeta("xmatrix-release-version") ||
+    process.env.XMATRIX_RELEASE_VERSION?.trim() ||
+    fallback
+  );
+}

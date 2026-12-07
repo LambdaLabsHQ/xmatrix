@@ -34,6 +34,8 @@ pub fn block_session_disconnect_action(Int32, Bool, Bool) -> Int32
 
 pub fn block_session_external_edit_plan(Bool, Int64, Int64, Bool, Bool, Bool) -> Int32
 
+pub fn block_session_external_submit_prefer(Bool, Bool) -> Int32
+
 pub fn block_session_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn block_session_pg_merge_mode(Bool, Bool, Bool) -> Int32
@@ -102,6 +104,8 @@ pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> Co
 
 pub fn comment_composer_handoff_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentComposerHandoffDecision
 
+pub fn comment_inline_anchor_alignment(Bool, Int32, Int32, Int32, Int32, Int32) -> CommentInlineAnchorAlignment
+
 pub fn comment_inline_code_raw_span(Int32, Int32, Int32) -> InlineCodeRawSpan
 
 pub fn comment_mount_key_source(Bool, Bool, Bool) -> Int32
@@ -115,6 +119,8 @@ pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
 
 pub fn comment_timeline_hosting_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentTimelineHostingDecision
+
+pub fn comment_visual_line_slot_pos(Bool, Int32, Int32, Int32, Int32) -> CommentVisualLineSlot
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -254,6 +260,8 @@ pub fn live_insert_commit_start(Bool) -> LiveInsertCommitPlan
 
 pub fn live_insert_new_conversation_cancel_action(Bool) -> Int32
 
+pub fn live_insert_post_commit_action(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn live_insert_rendered_copies(Int32, Bool) -> Int32
 
 pub fn live_insert_scope_edit_action(Bool, Bool) -> Int32
@@ -261,6 +269,8 @@ pub fn live_insert_scope_edit_action(Bool, Bool) -> Int32
 pub fn live_insert_shows_editor(Int32) -> Bool
 
 pub fn live_insert_suppresses_timeline_row(Int32) -> Bool
+
+pub fn live_insert_unmount_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_insert_window_keydown_eligible(Bool, Bool, Bool) -> Bool
 
@@ -276,6 +286,16 @@ pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
+pub fn live_stream_block_body_source(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn live_stream_commit_plan(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> LiveStreamCommitPlan
+
+pub fn live_stream_edit_close_handoff_source(Bool, Bool, Bool) -> Int32
+
+pub fn live_stream_edit_visible_source(Bool, Bool, Bool) -> Int32
+
+pub fn live_stream_fenced_frame_action(Bool, Bool, Bool) -> Int32
+
 pub fn live_stream_frame_action(Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_stream_has_seq_gap(Bool, Int64, Int64) -> Bool
@@ -283,6 +303,8 @@ pub fn live_stream_has_seq_gap(Bool, Int64, Int64) -> Bool
 pub fn live_stream_is_clipped(Bool, Bool, Bool) -> Bool
 
 pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
+
+pub fn live_stream_should_settle_edit(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
 
@@ -498,7 +520,11 @@ pub fn trim_horizontal_ws_bounds(FixedArray[Int32]) -> SpanBounds
 
 pub fn trim_js_ws_end_index(FixedArray[Int32]) -> Int32
 
+pub fn trim_outer_code_bounds(FixedArray[Int32], Int32) -> SpanBounds
+
 pub fn trim_trailing_class_end_index(FixedArray[Int32], Int32) -> Int32
+
+pub fn trim_trailing_codes_end_index(FixedArray[Int32], Int32, Int32) -> Int32
 
 pub fn turn_retry_delay_ms(Int32) -> Int64
 
@@ -591,6 +617,12 @@ pub(all) struct CommentComposerHandoffDecision {
   enable_reply_submit : Bool
 }
 
+pub(all) struct CommentInlineAnchorAlignment {
+  card_left : Int32
+  pointer_left : Int32
+  show_pointer : Bool
+}
+
 pub(all) struct CommentMappedSpan {
   hit : Bool
   span_start : Int64
@@ -614,6 +646,11 @@ pub(all) struct CommentTimelineHostingDecision {
   filter_from_main_timeline : Bool
   render_orphan_fallback : Bool
   mutations_ready : Bool
+}
+
+pub(all) struct CommentVisualLineSlot {
+  split_inline : Bool
+  slot_pos : Int32
 }
 
 pub(all) struct CrossSpaceGrantDecision {
@@ -701,6 +738,17 @@ pub struct LiveInsertCommitPlan {
   dismiss_editor_now : Bool
   suppress_timeline_row : Bool
   silent_pending : Bool
+}
+
+pub struct LiveStreamCommitPlan {
+  clear_worker : Bool
+  remove_matching_settling_edit : Bool
+  pop_oldest_settling_edit : Bool
+  clear_active_edit : Bool
+  clear_settling_reply : Bool
+  clear_active_reply : Bool
+  fence_reply_id : Bool
+  fence_stream_segment : Bool
 }
 
 pub struct LocalCursorLayoutX2 {

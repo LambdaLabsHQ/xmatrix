@@ -119,7 +119,7 @@ export type ComposerContextFields = {
   draft: string;
   /** Authoritative landed body for live-block editors: summons already landed here never passively reopen Condition continuation. */
   landedDraft?: string;
-  onDraftChange: (value: string) => void;
+  onDraftChange: (value: string, cursor?: number) => void;
   onInvocationSelect?: (value: string, selection: AgentInvocationSelection, label?: string) => void;
   /** Keeps a picked channel or page shown by name; without it the draft holds the id token itself. */
   onReferenceSelect?: (value: string, binding: ComposerReferenceBinding) => void;
@@ -817,11 +817,17 @@ export function useComposerCompletion({
       focusAndSelect(next.value, next.cursor);
       return;
     }
-    // A composer that cannot keep the pick beside the text writes the id token itself.
+    // Editors that render `channel:<id>` / `page:<id>` as live chips (or cannot keep
+    // a display-text binding beside the wire text) write the canonical id token directly.
     const next = completeReference(draft, activeReference, reference);
-    onDraftChange(next.value);
-    setCursor(next.cursor);
-    focusAndSelect(next.value, next.cursor);
+    // Step past an existing trailing space (matching page-triggers.ts) so ProseMirror
+    // `referenceChips` draws the chip immediately instead of keeping the caret on the raw id.
+    const nextCursor = next.cursor === next.end && /^[ \t]/u.test(next.value.slice(next.end))
+      ? next.end + 1
+      : next.cursor;
+    onDraftChange(next.value, nextCursor);
+    setCursor(nextCursor);
+    focusAndSelect(next.value, nextCursor);
   }
 
   function dismissCompletion() {

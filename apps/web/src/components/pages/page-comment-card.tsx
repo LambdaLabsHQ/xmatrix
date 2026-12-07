@@ -51,6 +51,7 @@ export function PageCommentCard({
   comment,
   focused,
   canResolve,
+  resolving: resolvingPending = false,
   promoting = false,
   hasAiResolver = false,
   onFocus,
@@ -63,6 +64,7 @@ export function PageCommentCard({
   comment: PageComment;
   focused: boolean;
   canResolve: boolean;
+  resolving?: boolean;
   promoting?: boolean;
   hasAiResolver?: boolean;
   onFocus: (focused: boolean) => void;
@@ -139,12 +141,13 @@ export function PageCommentCard({
           <button
             type="button"
             data-action="resolve-page-comment"
+            disabled={resolvingPending}
             onClick={() => void onResolve(comment)}
             title={hasAiResolver || comment.promotedConversationId ? "发起解决：让 AI 总结并结晶到页面" : "标记为已解决"}
             aria-label="Resolve comment"
-            className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-80 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100"
+            className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-80 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-50"
           >
-            <Check className="size-3.5" />
+            {resolvingPending ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
           </button>
         )
       )}

@@ -797,6 +797,9 @@ export function humanChannelDeliveryFrame(
   const recipients = (Array.isArray(input.recipientUserIds) ? input.recipientUserIds : [])
     .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
   if (!message || recipients.length === 0) return undefined;
+  const streamSegmentId = typeof input.streamSegmentId === "string"
+    ? input.streamSegmentId.trim().slice(0, 128)
+    : "";
   if (input.deliveryKind === "update") {
     // A tombstone, or an edit: the message as it now reads, newer than any copy a reader holds.
     if (!isChannelMessageUpdate(message)) return undefined;
@@ -813,6 +816,7 @@ export function humanChannelDeliveryFrame(
       channelId: message.channelId,
       message,
       ...(contentAuthority ? { contentAuthority } : {}),
+      ...(streamSegmentId ? { streamSegmentId } : {}),
     };
   }
   const clientMessageId = typeof input.clientMessageId === "string"
@@ -825,6 +829,7 @@ export function humanChannelDeliveryFrame(
     type: "channel_message_received",
     message,
     ...(clientMessageId ? { clientMessageId } : {}),
+    ...(streamSegmentId ? { streamSegmentId } : {}),
     ...(notification ? { notification } : {}),
   };
 }
@@ -844,6 +849,7 @@ export type HumanChannelLiveDeliveryInput = ChannelMessageFrameInput & {
     notification: import("@xmatrix/protocol").ChannelMessageNotification;
   }>;
   clientMessageId?: string;
+  streamSegmentId?: string;
 };
 
 export type HumanChannelLiveDeliveryResult = {

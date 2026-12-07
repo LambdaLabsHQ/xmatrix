@@ -1,6 +1,7 @@
 import {
   blockSessionDisconnectAction,
   blockSessionExternalEditPlan,
+  blockSessionExternalSubmitPrefer,
   blockSessionFlushAction,
   blockSessionPostCommitDirty,
   blockSessionPostCommitReconcileAction,
@@ -716,19 +717,13 @@ export class ChannelBlockSession {
           safeLocalForCommit = normalizeBlockBody(landed);
         }
       }
-      const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
-      const isSameSoleEditor = Boolean(
-        input.authorId &&
-        this.lastEditor?.id === input.authorId &&
-        editingClients.every((client) => client.principal.id === input.authorId),
-      );
       const mergeBase = typeof input.baseBody === "string"
         ? normalizeBlockBody(input.baseBody)
         : this.committedBody;
-      const prefer: "ours" | "theirs" =
-        !this.dirty || safeLocalForCommit === this.committedBody || isSameSoleEditor
-          ? "theirs"
-          : "ours";
+      const prefer = blockSessionExternalSubmitPrefer(
+        this.dirty,
+        safeLocalForCommit === this.committedBody,
+      );
       const convergedBody =
         safeLocalForCommit === this.committedBody && mergeBase === this.committedBody
           ? normalizedIncoming

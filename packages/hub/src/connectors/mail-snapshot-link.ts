@@ -6,6 +6,7 @@
  * whether it succeeded or failed. The URL is the capability: it names nothing about the mailbox and is never
  * shown in a Channel.
  */
+import { trimTrailingChar } from "@xmatrix/core-mbt";
 import { MAIL_SNAPSHOT_KEY_PATTERN, MAIL_SNAPSHOT_KEY_PREFIX, type MailSnapshotLease } from "@xmatrix/db";
 import type { Env } from "../types";
 import { connectorMailSnapshotLeaseRepository } from "./credentials";
@@ -69,7 +70,7 @@ export function mailSnapshotLinks(
   now: () => number = Date.now,
   options: MailSnapshotLinksOptions = {},
 ): MailSnapshotLinks {
-  const origin = hubUrl.trim().replace(/\/+$/u, "");
+  const origin = trimTrailingChar(hubUrl.trim(), "/");
   if (!/^https:\/\/[^/]+$/u.test(origin)) throw new Error("HUB_URL must be the Hub's https origin to stage a mail snapshot");
   const { leases } = options;
   const commandId = options.commandId?.trim().slice(0, 200) || "gmail:snapshot";

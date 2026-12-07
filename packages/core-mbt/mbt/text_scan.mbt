@@ -1180,3 +1180,64 @@ pub fn trim_js_ws_end_index(codes : FixedArray[Int]) -> Int where {
 } {
   trim_trailing_class_end_index(codes, 0)
 }
+
+///|
+/// Single-pass O(n) leading & trailing bounds excluding a single UTF-16 code unit
+/// (replaces unanchored `/^-+|-+$/gu`, `/^\n+|\n+$/gu`, etc.).
+#export_name("trim_outer_code_bounds")
+pub fn trim_outer_code_bounds(
+  codes : FixedArray[Int],
+  target : Int,
+) -> SpanBounds where {
+  proof_ensure: res => res.span_start >= 0 &&
+    res.span_start <= res.span_end &&
+    res.span_end <= codes.length(),
+} {
+  let len = codes.length()
+  let span_start = for i = 0; i < len; i = i + 1 {
+    if codes[i] != target {
+      break i
+    }
+  } nobreak {
+    len
+  } where {
+    proof_invariant: i >= 0 && i <= len,
+    proof_yield: r => r >= 0 && r <= len,
+  }
+  let span_end = for offset = 0; offset < len - span_start; offset = offset + 1 {
+    if codes[len - 1 - offset] != target {
+      break len - offset
+    }
+  } nobreak {
+    span_start
+  } where {
+    proof_invariant: offset >= 0 && offset <= len - span_start,
+    proof_yield: r => r >= span_start && r <= len,
+  }
+  { span_start, span_end }
+}
+
+///|
+/// Single-pass O(k) trailing end index excluding up to two UTF-16 code units
+/// (replaces unanchored `/-+$/gu`, `/\/+$/u`, `/[\\/]+$/u`, etc.).
+#export_name("trim_trailing_codes_end_index")
+pub fn trim_trailing_codes_end_index(
+  codes : FixedArray[Int],
+  code_a : Int,
+  code_b : Int,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= codes.length(),
+} {
+  let len = codes.length()
+  for offset = 0; offset < len; offset = offset + 1 {
+    let c = codes[len - 1 - offset]
+    if c != code_a && c != code_b {
+      break len - offset
+    }
+  } nobreak {
+    0
+  } where {
+    proof_invariant: offset >= 0 && offset <= len,
+    proof_yield: r => r >= 0 && r <= len,
+  }
+}

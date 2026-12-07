@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUp, Loader2, Paperclip, X } from "lucide-react";
-import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
+import { commentComposerHandoffDecision, liveStreamBlockBodySource } from "@xmatrix/core-mbt";
 import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import {
@@ -24,6 +24,10 @@ import { statusInkClass } from "@/components/ui/status-tone";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import {
+  DEFAULT_INLINE_COMMENT_ALIGNMENT,
+  type InlineCommentAnchorAlignment,
+} from "./inline-comment-anchor-layout";
+import {
   commentThreadMountKey,
   formatReductionRequestBlock,
   markReductionRequestResolved,
@@ -35,7 +39,32 @@ import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
 import { WorkingCursorCaret } from "./workspace-shell-rich-message";
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
-const INLINE_PAPER_CARD_CLASS = "my-2 w-full max-w-[28rem] min-w-0 p-3";
+
+function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
+  const resolved = alignment ?? DEFAULT_INLINE_COMMENT_ALIGNMENT;
+  const cardLeft = resolved.cardLeft > 0 ? resolved.cardLeft : 0;
+  return {
+    className: resolved.showPointer
+      ? "relative mt-1.5 mb-2 w-full max-w-[28rem] min-w-0 p-3"
+      : "relative my-2 w-full max-w-[28rem] min-w-0 p-3",
+    style: cardLeft > 0
+      ? { marginLeft: `${cardLeft}px`, maxWidth: `min(28rem, calc(100% - ${cardLeft}px))` }
+      : undefined,
+    dataAttrs: {
+      "data-comment-anchor-aligned": resolved.showPointer ? "true" : "false",
+      "data-comment-card-left": String(cardLeft),
+      "data-comment-pointer-left": String(resolved.pointerLeft),
+    },
+    pointerNode: resolved.showPointer ? (
+      <span
+        aria-hidden="true"
+        data-comment-anchor-pointer="true"
+        style={{ left: `${resolved.pointerLeft}px` }}
+        className="pointer-events-none absolute -top-[5px] size-2.5 -translate-x-1/2 rotate-45 rounded-[1.5px] bg-[inherit]"
+      />
+    ) : null,
+  };
+}
 
 function isImageAttachment(attachment: Pick<ChannelAttachment, "kind" | "mimeType">): boolean {
   return attachment.kind === "image" || Boolean(attachment.mimeType?.startsWith("image/"));
@@ -199,6 +228,7 @@ function InlineCommentComposerCard({
   targetMessageId,
   quote,
   range,
+  anchorAlignment,
   onUploadImage,
   onSubmit,
   onCancel,
@@ -206,6 +236,7 @@ function InlineCommentComposerCard({
   readonly targetMessageId: string;
   readonly quote: string;
   readonly range: CommentDraftAnchor["range"];
+  readonly anchorAlignment?: InlineCommentAnchorAlignment;
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly onSubmit: (formattedBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
@@ -239,14 +270,19 @@ function InlineCommentComposerCard({
     }, "发送评论失败，请重试。");
   };
 
+  const chrome = inlineCommentCardChrome(anchorAlignment);
+
   return (
     <PaperPopover
       ref={cardRef}
       data-reduction-request-card="composer"
       data-testid="reduction-request-composer"
+      {...chrome.dataAttrs}
       onClick={(event) => event.stopPropagation()}
-      className={INLINE_PAPER_CARD_CLASS}
+      style={chrome.style}
+      className={chrome.className}
     >
+      {chrome.pointerNode}
       <div className="flex items-start gap-2">
         <span className="mt-0.5 shrink-0 text-foreground/70">
           {viewerFace
@@ -348,16 +384,25 @@ function InlineCommentEntryBody({
   readonly renderBody?: (markdown: string) => ReactNode;
 }) {
   const liveStream = useSmoothStreamState(useLiveReplyText(writing ? messageId : undefined));
-  const liveBlockEdit = useLiveBlockEdit(!writing ? messageId : undefined);
+  const liveBlockEdit = useLiveBlockEdit(messageId);
   const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
+  const liveEditBaseBody = writing ? (liveStream.text ?? body ?? "") : (body ?? "");
   const liveEditBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveEditStream.text && liveBlockEdit.mode === "append" && body
-        ? `${body}\n\n${liveEditStream.text}`
+    ? (liveBlockEdit.mode === "append" && liveEditBaseBody
+        ? (liveEditStream.text ? `${liveEditBaseBody}\n\n${liveEditStream.text}` : liveEditBaseBody)
         : liveEditStream.text)
     : undefined;
-  const effectiveBody = writing
-    ? (liveStream.text ?? body ?? "")
-    : (liveEditBody ?? body);
+  const bodySource = liveStreamBlockBodySource(
+    Boolean(writing),
+    liveEditBody !== undefined,
+    false,
+    false,
+  );
+  const effectiveBody = bodySource === "live_block_edit"
+    ? liveEditBody
+    : bodySource === "writing_reply_body"
+      ? (liveStream.text ?? body ?? "")
+      : body;
   return (
     <>
       {renderBody && effectiveBody !== undefined
@@ -384,6 +429,7 @@ export function InlineCommentThreadCard({
   status,
   entries,
   canEdit,
+  anchorAlignment,
   renderBody,
   serverActionsEnabled = true,
   replySubmitEnabled = true,
@@ -397,6 +443,7 @@ export function InlineCommentThreadCard({
   readonly commentId: string;
   readonly status: "open" | "resolving";
   readonly entries: readonly CommentThreadEntry[];
+  readonly anchorAlignment?: InlineCommentAnchorAlignment;
   readonly renderBody?: (markdown: string) => ReactNode;
   /** Gates server mutations (`resolve`, `dismiss`, `promote`) while keeping identical card chrome across pending -> persisted. */
   readonly serverActionsEnabled?: boolean;
@@ -536,14 +583,19 @@ export function InlineCommentThreadCard({
     </div>
   );
 
+  const chrome = inlineCommentCardChrome(anchorAlignment);
+
   return (
     <PaperPopover
       data-reduction-request-card={status}
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
+      {...chrome.dataAttrs}
       onClick={(event) => event.stopPropagation()}
-      className={INLINE_PAPER_CARD_CLASS}
+      style={chrome.style}
+      className={chrome.className}
     >
+      {chrome.pointerNode}
       <div className="flex items-start justify-between gap-2.5">
         {entryList}
         {actionControls}
@@ -621,6 +673,7 @@ export interface CommentSlotMessageLike {
 
 export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: CommentCardSharedProps & {
   readonly commentIds: readonly string[];
+  readonly anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>;
   readonly activeComposer: CommentDraftAnchor | null;
   readonly getMessageById: (id: string) => T | undefined;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
@@ -648,6 +701,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
           targetMessageId={options.activeComposer.targetMessageId}
           quote={options.activeComposer.quote}
           range={options.activeComposer.range}
+          anchorAlignment={options.anchorAlignments?.get("__draft__")}
           onUploadImage={options.onUploadImage}
           onCancel={options.onCancelComposer}
           onSubmit={async (formattedBody, attachments) => {
@@ -699,6 +753,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         status={thread.parsed.status === "resolving" ? "resolving" : "open"}
         entries={entries}
         canEdit={cardState.showThreadChrome}
+        anchorAlignment={options.anchorAlignments?.get(id)}
         renderBody={options.renderBody}
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}

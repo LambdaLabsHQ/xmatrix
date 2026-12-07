@@ -198,6 +198,9 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.block_session_write_route(true, true, false, false), 0)
   assert_eq(@core.block_session_write_route(true, false, false, true), 0)
   assert_eq(@core.block_session_write_route(true, false, true, false), 2)
+  assert_eq(@core.block_session_external_submit_prefer(true, false), 0)
+  assert_eq(@core.block_session_external_submit_prefer(true, true), 1)
+  assert_eq(@core.block_session_external_submit_prefer(false, false), 1)
   assert_eq(@core.block_session_pg_merge_mode(true, false, false), 0)
   assert_eq(@core.block_session_pg_merge_mode(false, false, true), 1)
   assert_eq(@core.block_session_pg_merge_mode(false, false, false), 2)
@@ -303,6 +306,96 @@ test "wave5: live stream state, selection range, launch intent" {
   assert_eq(@core.launch_preview_intent_mode(false, 0, false, false, 0, true, 5, false, false), 2)
   assert_eq(@core.launch_preview_intent_mode(true, 1, false, false, 0, true, 5, false, false), 0)
   assert_eq(@core.launch_workspace_override_mode(true, true), 2)
+}
+
+///|
+test "live_stream_state: Z3-proved streaming-to-committed handoff consistency" {
+  // Forward race: closing WS frame (`thinking`/`tool`/`idle`) before HTTP PATCH commits
+  // settles a non-empty active edit instead of regressing to stale old body.
+  assert_eq(@core.live_stream_should_settle_edit(false, true, true, false), true)
+  assert_eq(@core.live_stream_should_settle_edit(false, true, true, true), false)
+  assert_eq(@core.live_stream_should_settle_edit(true, true, true, false), false)
+  assert_eq(@core.live_stream_should_settle_edit(false, true, false, false), false)
+
+  // Contrast witness: legacy protocol without settling regresses to 0 (stale_old_body),
+  // while settling protocol holds 2 (settling_edit) with zero visual gap.
+  assert_eq(@core.live_stream_edit_close_handoff_source(true, true, false), 0)
+  assert_eq(@core.live_stream_edit_close_handoff_source(true, true, true), 2)
+  assert_eq(@core.live_stream_edit_close_handoff_source(true, false, true), 3)
+
+  // Visible continuity across active -> settling -> committed.
+  assert_eq(@core.live_stream_edit_visible_source(true, true, false), 1)
+  assert_eq(@core.live_stream_edit_visible_source(false, true, false), 2)
+  assert_eq(@core.live_stream_edit_visible_source(false, false, true), 3)
+  assert_eq(@core.live_stream_edit_visible_source(false, false, false), 0)
+
+  // Reverse race fence: late frames for a committed segment/reply never re-open text,
+  // but still advance seq when the Instance is held.
+  assert_eq(@core.live_stream_fenced_frame_action(false, false, true), 0)
+  assert_eq(@core.live_stream_fenced_frame_action(true, false, false), 1)
+  assert_eq(@core.live_stream_fenced_frame_action(true, false, true), 2)
+  assert_eq(@core.live_stream_fenced_frame_action(false, true, true), 2)
+
+  // Create vs Update commit isolation + causal streamSegmentId & FIFO settling-edit protection.
+  let create_with_active_edit = @core.live_stream_commit_plan(
+    1, false, false, true, true, false, true, false, false,
+  )
+  assert_eq(create_with_active_edit.remove_matching_settling_edit, false)
+  assert_eq(create_with_active_edit.pop_oldest_settling_edit, false)
+  assert_eq(create_with_active_edit.clear_active_edit, false)
+  assert_eq(create_with_active_edit.clear_settling_reply, true)
+  assert_eq(create_with_active_edit.fence_reply_id, true)
+  assert_eq(create_with_active_edit.fence_stream_segment, true)
+
+  let update_with_settling_and_active = @core.live_stream_commit_plan(
+    2, false, true, true, true, false, false, false, false,
+  )
+  assert_eq(update_with_settling_and_active.remove_matching_settling_edit, false)
+  assert_eq(update_with_settling_and_active.pop_oldest_settling_edit, true)
+  assert_eq(update_with_settling_and_active.clear_active_edit, false)
+  assert_eq(update_with_settling_and_active.clear_settling_reply, false)
+  assert_eq(update_with_settling_and_active.fence_reply_id, false)
+  assert_eq(update_with_settling_and_active.fence_stream_segment, false)
+
+  let update_active_only = @core.live_stream_commit_plan(
+    2, false, false, true, false, false, false, false, false,
+  )
+  assert_eq(update_active_only.pop_oldest_settling_edit, false)
+  assert_eq(update_active_only.clear_active_edit, true)
+
+  // Causal streamSegmentId: an older segment's update NEVER clears a newer
+  // active edit or guesses FIFO, and always fences its own segment.
+  let update_mismatched_segment = @core.live_stream_commit_plan(
+    2, false, true, true, false, false, true, false, false,
+  )
+  assert_eq(update_mismatched_segment.remove_matching_settling_edit, false)
+  assert_eq(update_mismatched_segment.pop_oldest_settling_edit, false)
+  assert_eq(update_mismatched_segment.clear_active_edit, false)
+  assert_eq(update_mismatched_segment.fence_stream_segment, true)
+
+  let update_matching_settling_segment = @core.live_stream_commit_plan(
+    2, false, true, true, false, false, true, true, false,
+  )
+  assert_eq(update_matching_settling_segment.remove_matching_settling_edit, true)
+  assert_eq(update_matching_settling_segment.pop_oldest_settling_edit, false)
+  assert_eq(update_matching_settling_segment.clear_active_edit, false)
+  assert_eq(update_matching_settling_segment.fence_stream_segment, true)
+
+  let update_matching_active_segment = @core.live_stream_commit_plan(
+    2, false, false, true, false, false, true, false, true,
+  )
+  assert_eq(update_matching_active_segment.remove_matching_settling_edit, false)
+  assert_eq(update_matching_active_segment.clear_active_edit, true)
+  assert_eq(update_matching_active_segment.fence_stream_segment, true)
+
+  // Unified display precedence: live edit on a still-settling newly created block
+  // renders `2` both before and after `writing` flips true -> false.
+  assert_eq(@core.live_stream_block_body_source(true, true, false, false), 2)
+  assert_eq(@core.live_stream_block_body_source(false, true, false, false), 2)
+  assert_eq(@core.live_stream_block_body_source(true, false, false, false), 1)
+  assert_eq(@core.live_stream_block_body_source(false, true, true, false), 3)
+  assert_eq(@core.live_stream_block_body_source(false, false, false, true), 4)
+  assert_eq(@core.live_stream_block_body_source(false, false, false, false), 0)
 }
 
 ///|
@@ -456,6 +549,22 @@ test "live_insert & history_window: seamless first-block promotion and genesis h
   assert_eq(@core.live_insert_scope_edit_action(false, true), 0)
   assert_eq(@core.live_insert_scope_edit_action(true, true), 1)
   assert_eq(@core.live_insert_scope_edit_action(true, false), 2)
+
+  // Post-commit continuation never strands mid-commit typing or unmount snapshots.
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, false, false, true), 0)
+  assert_eq(@core.live_insert_post_commit_action(false, true, false, true, false, true), 1)
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, true, false, true), 3)
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, false, true, true), 3)
+  assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, true), 2)
+  assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, false), 0)
+
+  // Unmount flush preserves bound/edit blocks and captures in-flight commits, while skipping active IME preedit or unbound channel-switch drafts.
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, false, false, false), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, true, false, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, true, false, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true, true), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true, false), 0)
+  assert_eq(@core.live_insert_unmount_flush_action(false, true, false, true, true, false, true, true), 0)
 
   // Sequence #1 at genesis never defaults hasOlderMessages to true.
   assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 1), false)
@@ -908,6 +1017,16 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
   assert_eq(@core.trim_trailing_class_end_index(ws_tail, 1), 3) // stops at '\n'
   let lf_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x0A] // "a \n\n"
   assert_eq(@core.trim_trailing_class_end_index(lf_tail, 2), 2) // strips trailing '\n's
+  let hyphens : FixedArray[Int] = [0x2D, 0x2D, 0x61, 0x2D, 0x62, 0x2D] // "--a-b-"
+  let hb = @core.trim_outer_code_bounds(hyphens, 0x2D)
+  assert_eq(hb.span_start, 2)
+  assert_eq(hb.span_end, 5)
+  let only_hyphens : FixedArray[Int] = [0x2D, 0x2D]
+  let oh = @core.trim_outer_code_bounds(only_hyphens, 0x2D)
+  assert_eq(oh.span_start, 2)
+  assert_eq(oh.span_end, 2)
+  let slashes : FixedArray[Int] = [0x61, 0x2F, 0x5C, 0x2F] // "a/\/"
+  assert_eq(@core.trim_trailing_codes_end_index(slashes, 0x2F, 0x5C), 1)
 }
 
 ///|
@@ -1433,6 +1552,43 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   let followup_on_top = @core.comment_reply_placement_decision(false, 2)
   assert_eq(followup_on_top.mode, 2)
   assert_eq(followup_on_top.anchor_kind, 1)
+
+  // 13. Inline comment horizontal anchor alignment & visual-line slot decision.
+  let exact_left = @core.comment_inline_anchor_alignment(true, 120, 200, 760, 448, 18)
+  assert_eq(exact_left.card_left, 120)
+  assert_eq(exact_left.pointer_left, 40)
+  assert_eq(exact_left.show_pointer, true)
+
+  // Highlight near right edge: card clamps flush right (760 - 448 = 312), pointer tracks center (717 - 312 = 405).
+  let clamped_right = @core.comment_inline_anchor_alignment(true, 680, 754, 760, 448, 18)
+  assert_eq(clamped_right.card_left, 312)
+  assert_eq(clamped_right.pointer_left, 405)
+  assert_eq(clamped_right.show_pointer, true)
+
+  // Narrow viewport (container < card): card_left = 0, pointer stays within [18, 340 - 18].
+  let narrow = @core.comment_inline_anchor_alignment(true, 260, 320, 340, 448, 18)
+  assert_eq(narrow.card_left, 0)
+  assert_eq(narrow.pointer_left, 290)
+  assert_eq(narrow.show_pointer, true)
+
+  // Unanchored fallback: card_left = 0, no pointer.
+  let unanchored = @core.comment_inline_anchor_alignment(false, 200, 260, 760, 448, 18)
+  assert_eq(unanchored.card_left, 0)
+  assert_eq(unanchored.pointer_left, 0)
+  assert_eq(unanchored.show_pointer, false)
+
+  // Visual-line slot decision: mid-paragraph line end splits inline; last line mounts after block.
+  let mid_line = @core.comment_visual_line_slot_pos(true, 79, 112, 118, 120)
+  assert_eq(mid_line.split_inline, true)
+  assert_eq(mid_line.slot_pos, 112)
+
+  let last_line = @core.comment_visual_line_slot_pos(true, 112, 118, 118, 120)
+  assert_eq(last_line.split_inline, false)
+  assert_eq(last_line.slot_pos, 120)
+
+  let non_splittable = @core.comment_visual_line_slot_pos(false, 20, 40, 100, 102)
+  assert_eq(non_splittable.split_inline, false)
+  assert_eq(non_splittable.slot_pos, 102)
 }
 
 ///|

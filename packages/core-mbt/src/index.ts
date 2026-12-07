@@ -570,6 +570,12 @@ export const blockSessionWriteRoute = (i: {
     i.hasLiveEditors, i.skipYjsSync, i.isTombstone, i.hasExpectedVersion === true,
   )] ?? "direct_pg";
 
+export const blockSessionExternalSubmitPrefer = (
+  dirty: boolean,
+  localEqCommitted: boolean,
+): "ours" | "theirs" =>
+  mbt.block_session_external_submit_prefer(dirty, localEqCommitted) === 0 ? "ours" : "theirs";
+
 export const blockSessionPgMergeMode = (
   baseEqCurrent: boolean,
   incomingEqCurrent: boolean,
@@ -751,7 +757,18 @@ export const retryResponseShouldRetry = (
 // --- 23. Instance live stream state, selection range & launch intent ---
 
 const LIVE_STREAM_ACTIONS = ["noop", "clear_held", "update_seq_only", "settle_and_clear", "apply_active"] as const;
+const LIVE_STREAM_FENCED_ACTIONS = ["process_normally", "drop_noop", "advance_seq_only"] as const;
+const LIVE_STREAM_EDIT_SOURCES = ["stale_old_body", "active_edit", "settling_edit", "committed_new_body"] as const;
+const LIVE_STREAM_BODY_SOURCES = [
+  "committed_body",
+  "writing_reply_body",
+  "live_block_edit",
+  "remote_edit_draft",
+  "optimistic_crdt_body",
+] as const;
 const READING_PHASES = ["expired", "visible", "fading"] as const;
+
+export type LiveStreamCommitKind = "any" | "create" | "update";
 
 export const liveStreamFrameAction = (
   replyAbandoned: boolean, hasHeld: boolean, heldOtherReply: boolean, isIdleNoReply: boolean,
@@ -765,6 +782,76 @@ export const liveStreamIsNewStretch = (hasNamed: boolean, sameAsCurrent: boolean
   mbt.live_stream_is_new_stretch(hasNamed, sameAsCurrent, sameAsEnded);
 export const liveStreamStepSliceStart = (totalLen: number, maxSteps: number): number =>
   mbt.live_stream_step_slice_start(nat(totalLen), Math.max(1, int(maxSteps)));
+export const liveStreamShouldSettleEdit = (
+  replyAbandoned: boolean, heldHasEdit: boolean, heldHasText: boolean, sameEditSegment: boolean,
+): boolean => mbt.live_stream_should_settle_edit(replyAbandoned, heldHasEdit, heldHasText, sameEditSegment);
+export const liveStreamEditVisibleSource = (
+  hasActiveEdit: boolean, hasSettlingEdit: boolean, committedUpdated: boolean,
+): (typeof LIVE_STREAM_EDIT_SOURCES)[number] =>
+  LIVE_STREAM_EDIT_SOURCES[mbt.live_stream_edit_visible_source(hasActiveEdit, hasSettlingEdit, committedUpdated)] ?? "stale_old_body";
+export const liveStreamFencedFrameAction = (
+  segmentCommitted: boolean, replyCommitted: boolean, hasHeld: boolean,
+): (typeof LIVE_STREAM_FENCED_ACTIONS)[number] =>
+  LIVE_STREAM_FENCED_ACTIONS[mbt.live_stream_fenced_frame_action(segmentCommitted, replyCommitted, hasHeld)] ?? "process_normally";
+export function liveStreamCommitPlan(i: {
+  readonly commitKind: LiveStreamCommitKind;
+  readonly hasWorker: boolean;
+  readonly hasSettlingEdit: boolean;
+  readonly hasActiveEdit: boolean;
+  readonly hasSettlingReply: boolean;
+  readonly hasActiveReply: boolean;
+  readonly hasStreamSegmentId?: boolean;
+  readonly hasMatchingSettlingEdit?: boolean;
+  readonly activeEditMatchesSegment?: boolean;
+}): {
+  readonly clearWorker: boolean;
+  readonly removeMatchingSettlingEdit: boolean;
+  readonly popOldestSettlingEdit: boolean;
+  readonly clearActiveEdit: boolean;
+  readonly clearSettlingReply: boolean;
+  readonly clearActiveReply: boolean;
+  readonly fenceReplyId: boolean;
+  readonly fenceStreamSegment: boolean;
+} {
+  const kindCode = i.commitKind === "create" ? 1 : i.commitKind === "update" ? 2 : 0;
+  const hasStreamSegmentId = i.hasStreamSegmentId === true;
+  const hasMatchingSettlingEdit = hasStreamSegmentId && i.hasSettlingEdit && i.hasMatchingSettlingEdit === true;
+  const activeEditMatchesSegment = hasStreamSegmentId && i.hasActiveEdit && i.activeEditMatchesSegment === true;
+  const raw = mbt.live_stream_commit_plan(
+    kindCode,
+    i.hasWorker,
+    i.hasSettlingEdit,
+    i.hasActiveEdit,
+    i.hasSettlingReply,
+    i.hasActiveReply,
+    hasStreamSegmentId,
+    hasMatchingSettlingEdit,
+    activeEditMatchesSegment,
+  ) as {
+    clear_worker: boolean;
+    remove_matching_settling_edit: boolean;
+    pop_oldest_settling_edit: boolean;
+    clear_active_edit: boolean;
+    clear_settling_reply: boolean;
+    clear_active_reply: boolean;
+    fence_reply_id: boolean;
+    fence_stream_segment: boolean;
+  };
+  return {
+    clearWorker: raw.clear_worker,
+    removeMatchingSettlingEdit: raw.remove_matching_settling_edit,
+    popOldestSettlingEdit: raw.pop_oldest_settling_edit,
+    clearActiveEdit: raw.clear_active_edit,
+    clearSettlingReply: raw.clear_settling_reply,
+    clearActiveReply: raw.clear_active_reply,
+    fenceReplyId: raw.fence_reply_id,
+    fenceStreamSegment: raw.fence_stream_segment,
+  };
+}
+export const liveStreamBlockBodySource = (
+  writing: boolean, hasLiveEdit: boolean, hasRemoteEdit: boolean, hasOptimisticCrdt: boolean,
+): (typeof LIVE_STREAM_BODY_SOURCES)[number] =>
+  LIVE_STREAM_BODY_SOURCES[mbt.live_stream_block_body_source(writing, hasLiveEdit, hasRemoteEdit, hasOptimisticCrdt)] ?? "committed_body";
 
 export function selectionNormalizeSpan(
   start: number | undefined, end: number | undefined, maxLength?: number,
@@ -836,6 +923,51 @@ export const liveInsertScopeEditAction = (
   hasPendingEdit: boolean,
 ): (typeof SCOPE_EDIT_ACTIONS)[number] =>
   SCOPE_EDIT_ACTIONS[mbt.live_insert_scope_edit_action(scopeChanged, hasPendingEdit)] ?? "clear_edit";
+
+const POST_COMMIT_ACTIONS = [
+  "idle",
+  "drain_queued_commit",
+  "flush_unmount_snapshot",
+  "schedule_auto_commit",
+] as const;
+export const liveInsertPostCommitAction = (i: {
+  readonly dismissed: boolean;
+  readonly hasQueuedCommit: boolean;
+  readonly hasUnmountSnapshot: boolean;
+  readonly docDiverged: boolean;
+  readonly hasUnsentAttachments: boolean;
+  readonly hasBoundOrEditTarget: boolean;
+}): (typeof POST_COMMIT_ACTIONS)[number] =>
+  POST_COMMIT_ACTIONS[mbt.live_insert_post_commit_action(
+    i.dismissed,
+    i.hasQueuedCommit,
+    i.hasUnmountSnapshot,
+    i.docDiverged,
+    i.hasUnsentAttachments,
+    i.hasBoundOrEditTarget,
+  )] ?? "idle";
+
+const UNMOUNT_FLUSH_ACTIONS = ["skip", "commit_now", "capture_for_inflight"] as const;
+export const liveInsertUnmountFlushAction = (i: {
+  readonly dismissed: boolean;
+  readonly activeImeComposing: boolean;
+  readonly uploading: boolean;
+  readonly hasDirtyContent: boolean;
+  readonly isBoundOrEdit: boolean;
+  readonly committing: boolean;
+  readonly pendingBlurCommit: boolean;
+  readonly shouldCommitOnUnmount: boolean;
+}): (typeof UNMOUNT_FLUSH_ACTIONS)[number] =>
+  UNMOUNT_FLUSH_ACTIONS[mbt.live_insert_unmount_flush_action(
+    i.dismissed,
+    i.activeImeComposing,
+    i.uploading,
+    i.hasDirtyContent,
+    i.isBoundOrEdit,
+    i.committing,
+    i.pendingBlurCommit,
+    i.shouldCommitOnUnmount,
+  )] ?? "skip";
 
 // --- 24b. Single-owner live media buffer algebra ---
 
@@ -1795,6 +1927,33 @@ export const trimTrailingNewlines = (text: string): string =>
   !text || text.charCodeAt(text.length - 1) !== 0x0a
     ? text
     : text.slice(0, mbt.trim_trailing_class_end_index(toUtf16Codes(text), 2));
+
+export const trimOuterChar = (text: string, ch: string): string => {
+  if (!text || !ch) return text;
+  const code = ch.charCodeAt(0);
+  if (text.charCodeAt(0) !== code && text.charCodeAt(text.length - 1) !== code) return text;
+  const bounds = mbt.trim_outer_code_bounds(toUtf16Codes(text), code) as {
+    span_start: number;
+    span_end: number;
+  };
+  return text.slice(bounds.span_start, bounds.span_end);
+};
+
+export const trimTrailingChar = (text: string, ch: string): string => {
+  if (!text || !ch) return text;
+  const code = ch.charCodeAt(0);
+  if (text.charCodeAt(text.length - 1) !== code) return text;
+  return text.slice(0, mbt.trim_trailing_codes_end_index(toUtf16Codes(text), code, code));
+};
+
+export const trimTrailingChars = (text: string, chA: string, chB: string): string => {
+  if (!text || !chA || !chB) return text;
+  const a = chA.charCodeAt(0);
+  const b = chB.charCodeAt(0);
+  const last = text.charCodeAt(text.length - 1);
+  if (last !== a && last !== b) return text;
+  return text.slice(0, mbt.trim_trailing_codes_end_index(toUtf16Codes(text), a, b));
+};
 
 // --- Quota retry state machine, startup failure policy & Norn request policy ---
 
@@ -2926,4 +3085,75 @@ export function channelAboutWatermarkStaleness(i: {
     hasThroughRev ? clampAboutNat(i.throughContentRevision) : 0,
   ) as { behind: boolean; newer_messages: number; edited_since: boolean };
   return { behind: raw.behind, newerMessages: raw.newer_messages, editedSince: raw.edited_since };
+}
+
+export interface CommentInlineAnchorAlignmentResult {
+  readonly cardLeft: number;
+  readonly pointerLeft: number;
+  readonly showPointer: boolean;
+}
+
+export function commentInlineAnchorAlignment(i: {
+  readonly hasAnchor: boolean;
+  readonly anchorLeft: number;
+  readonly anchorRight: number;
+  readonly containerWidth: number;
+  readonly cardWidth: number;
+  readonly pointerInset: number;
+}): CommentInlineAnchorAlignmentResult {
+  const clampCoord = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000, Math.max(-100_000, Math.round(v))) : 0;
+  const clampWidth = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000, Math.max(0, Math.round(v))) : 0;
+  const clampInset = (v: number) =>
+    Number.isFinite(v) ? Math.min(1_000, Math.max(0, Math.round(v))) : 0;
+  const raw = mbt.comment_inline_anchor_alignment(
+    i.hasAnchor,
+    clampCoord(i.anchorLeft),
+    clampCoord(i.anchorRight),
+    clampWidth(i.containerWidth),
+    clampWidth(i.cardWidth),
+    clampInset(i.pointerInset),
+  ) as {
+    card_left: number;
+    pointer_left: number;
+    show_pointer: boolean;
+  };
+  return {
+    cardLeft: raw.card_left,
+    pointerLeft: raw.pointer_left,
+    showPointer: raw.show_pointer,
+  };
+}
+
+export interface CommentVisualLineSlotResult {
+  readonly splitInline: boolean;
+  readonly slotPos: number;
+}
+
+export function commentVisualLineSlotPos(i: {
+  readonly canSplitBlock: boolean;
+  readonly anchorEndPos: number;
+  readonly lineEndPos: number;
+  readonly blockEndPos: number;
+  readonly blockAfterPos: number;
+}): CommentVisualLineSlotResult {
+  const clampOffset = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000_000, Math.max(0, Math.trunc(v))) : 0;
+  const blockEndPos = clampOffset(i.blockEndPos);
+  const blockAfterPos = Math.max(blockEndPos, clampOffset(i.blockAfterPos));
+  const raw = mbt.comment_visual_line_slot_pos(
+    i.canSplitBlock,
+    clampOffset(i.anchorEndPos),
+    clampOffset(i.lineEndPos),
+    blockEndPos,
+    blockAfterPos,
+  ) as {
+    split_inline: boolean;
+    slot_pos: number;
+  };
+  return {
+    splitInline: raw.split_inline,
+    slotPos: raw.slot_pos,
+  };
 }
