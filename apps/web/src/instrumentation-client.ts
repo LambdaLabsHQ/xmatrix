@@ -1,7 +1,7 @@
 import { clientErrorReport } from "@xmatrix/protocol";
 
 import { diagnosticsMaySendNow, isDiagnosticsEnabled, subscribeDiagnosticsPreference } from "./lib/diagnostics-preference";
-import { isBrowserNoticeReport, isStaleBuild, onErrorEventFacts } from "./lib/error-noise";
+import { isBrowserNoticeReport, isStaleBuild, onErrorEventFacts, rejectionEventFacts } from "./lib/error-noise";
 import { carrySignupSourceAcrossOwnLinks } from "./lib/signup-source";
 import { currentWebRelease } from "./lib/web-release-meta";
 
@@ -19,17 +19,20 @@ const isSignedInAppRoute = () => {
   return pathname === "/app" || pathname.startsWith("/app/");
 };
 
-/** Uncaught errors held before reporting loads, plus the latest onerror for GlobalHandlers enrichment (XMATRIX-WEB-17). */
+type HeldFacts = ReturnType<typeof onErrorEventFacts>;
+
+/** Uncaught errors held before reporting loads, plus latest onerror/rejection for GlobalHandlers enrichment (XMATRIX-WEB-17, XMATRIX-WEB-19). */
 const onErrorBuffer: {
-  early: { error: unknown; facts: ReturnType<typeof onErrorEventFacts> }[];
-  latest: { at: number; error: unknown; facts: ReturnType<typeof onErrorEventFacts> } | null;
-} = { early: [], latest: null };
+  early: { error: unknown; facts: HeldFacts }[];
+  latest: { at: number; error: unknown; facts: HeldFacts } | null;
+  latestRejection: { at: number; error: unknown; facts: HeldFacts } | null;
+} = { early: [], latest: null, latestRejection: null };
 
 const holdError = (event: ErrorEvent) => {
   onErrorBuffer.early.push({ error: event.error ?? event.message, facts: onErrorEventFacts(event) });
 };
 const holdRejection = (event: PromiseRejectionEvent) => {
-  onErrorBuffer.early.push({ error: event.reason, facts: onErrorEventFacts({ error: event.reason }) });
+  onErrorBuffer.early.push({ error: event.reason, facts: rejectionEventFacts(event.reason) });
 };
 
 /** Capture-phase remember so beforeSend can attach extras GlobalHandlers omits (XMATRIX-WEB-17). */
@@ -38,6 +41,15 @@ const rememberOnError = (event: ErrorEvent) => {
     at: Date.now(),
     error: event.error ?? event.message,
     facts: onErrorEventFacts(event),
+  };
+};
+
+/** Capture-phase remember for unhandledrejection (XMATRIX-WEB-19). */
+const rememberRejection = (event: PromiseRejectionEvent) => {
+  onErrorBuffer.latestRejection = {
+    at: Date.now(),
+    error: event.reason,
+    facts: rejectionEventFacts(event.reason),
   };
 };
 
@@ -75,6 +87,19 @@ async function startErrorReporting(dsn: string) {
       if (recent && Date.now() - recent.at < 2_000 && sameHeldError(recent.error, hint.originalException)) {
         event.extra = { ...recent.facts, ...event.extra };
         onErrorBuffer.latest = null;
+      } else {
+        const recentRejection = onErrorBuffer.latestRejection;
+        if (recentRejection && Date.now() - recentRejection.at < 2_000
+          && sameHeldError(recentRejection.error, hint.originalException)) {
+          event.extra = { ...recentRejection.facts, ...event.extra };
+          onErrorBuffer.latestRejection = null;
+        }
+      }
+      // Always stamp stack shape from the report itself when extras omit it (XMATRIX-WEB-19).
+      const frames = event.exception?.values?.[0]?.stacktrace?.frames;
+      const frameCount = Array.isArray(frames) ? Math.min(frames.length, 50) : 0;
+      if (event.extra?.emptyStack === undefined) {
+        event.extra = { emptyStack: frameCount === 0, stackFrames: frameCount, ...event.extra };
       }
       // The error's class, code and stack locations only: never what it said (protocol error-report-contract).
       return clientErrorReport(event, hint.originalException);
@@ -84,6 +109,7 @@ async function startErrorReporting(dsn: string) {
   removeEventListener("unhandledrejection", holdRejection);
   // Keep observing after init so GlobalHandlers reports get the same extras.
   addEventListener("error", rememberOnError, true);
+  addEventListener("unhandledrejection", rememberRejection, true);
   for (const held of onErrorBuffer.early.splice(0)) {
     // `mechanism` and `extra` are exclusive on this capture call. The location
     // is capture context, which is what a later report shows.

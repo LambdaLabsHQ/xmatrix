@@ -98,6 +98,52 @@ export function onErrorEventFacts(
   return facts;
 }
 
+/** Count `at …` lines in an Error stack without keeping any frame text. */
+function stackFrameCount(error: Error): number {
+  const stack = error.stack ?? "";
+  let count = 0;
+  for (const line of stack.split("\n")) {
+    if (/^\s*at\s/u.test(line)) count += 1;
+  }
+  return Math.min(count, 50);
+}
+
+/**
+ * Bounded facts for an unhandledrejection (XMATRIX-WEB-19). GlobalHandlers
+ * often report TimeoutError/AbortError with no frames and no script URL; these
+ * extras say whether the reason was a DOMException, how many stack frames it
+ * carried, and the cause class — still never the message text.
+ */
+export function rejectionEventFacts(reason: unknown): Record<string, string | number | boolean> {
+  const facts = onErrorEventFacts({ error: reason }, reason);
+  facts.rejection = true;
+  const isDom = typeof DOMException !== "undefined" && reason instanceof DOMException;
+  facts.domException = isDom;
+  if (reason instanceof Error) {
+    const frames = stackFrameCount(reason);
+    facts.stackFrames = frames;
+    facts.emptyStack = frames === 0;
+    const cause = reason.cause;
+    if (cause instanceof Error && ERROR_NAME.test(cause.name)) facts.causeName = cause.name;
+    else if (cause == null) facts.hasCause = false;
+    else facts.hasCause = true;
+    const first = (reason.stack ?? "").split("\n").find((line) => /^\s*at\s/u.test(line));
+    const match = first?.match(/\(([^)\s]+?)(?::\d+){1,2}\)|(?:at\s+)(\S+\.m?js(?:\?[^:\s]*)?)/u);
+    const candidate = match?.[1] ?? match?.[2];
+    if (candidate) {
+      const where = earlyScriptLocation({ filename: candidate });
+      if (where.script) {
+        facts.script = where.script;
+        if (isAppShellRouteLocation(where.script)) facts.routeFrame = true;
+      }
+    }
+  } else {
+    facts.emptyStack = true;
+    facts.stackFrames = 0;
+  }
+  return facts;
+}
+
 /** The visitor went away while the Web was still streaming the page: nothing on our side failed. */
 export function isClientDisconnect(error: unknown): boolean {
   return error instanceof Error && error.message === "failed to pipe response" &&
