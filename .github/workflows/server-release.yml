@@ -878,7 +878,7 @@ jobs:
             --directory "${{ runner.temp }}/xmatrix-web-handoff"
           node scripts/r2-release-store.mjs upload-directory \
             --bucket xmatrix-release-assets \
-            --prefix "handoffs/web-content/${{ steps.profile.outputs.channel }}/${{ steps.keys.outputs.content_key }}/attempt-1/bundle" \
+            --prefix "handoffs/web-content/${{ steps.profile.outputs.channel }}/${{ steps.keys.outputs.content_key }}/1/bundle" \
             --directory "${{ runner.temp }}/xmatrix-web-handoff" || \
             echo "::warning::Could not mirror Web bundle to content-addressed R2 prefix"
           if [ -n "$RELEASE_TOKEN" ]; then

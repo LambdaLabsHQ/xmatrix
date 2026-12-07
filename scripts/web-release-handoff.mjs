@@ -86,7 +86,6 @@ function git(args, { cwd } = {}) {
 export function computeWebTreeKey({
   rev = "HEAD",
   channel,
-  googleAuthEnabled = process.env.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED ?? "",
   cwd,
 } = {}) {
   assertChannel(channel);
@@ -113,15 +112,15 @@ export function computeWebTreeKey({
   return sha256Hex(JSON.stringify({
     schema: 1,
     channel,
-    googleAuthEnabled: String(googleAuthEnabled ?? "").trim(),
     entries,
   }));
 }
 
 /**
- * Computes the secret-bound content key used to store and verify R2 Web
- * prebuilds (`handoffs/web-content/<channel>/<contentKey>/bundle`). Rotating
- * `NEXT_PUBLIC_SENTRY_DSN` or toggling `XMATRIX_WEB_SOURCE_MAPS` automatically
+ * Computes the production-environment-bound content key used to store and
+ * verify R2 Web prebuilds (`handoffs/web-content/<channel>/<contentKey>/1/bundle`).
+ * Changing `NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED`, rotating
+ * `NEXT_PUBLIC_SENTRY_DSN`, or toggling `XMATRIX_WEB_SOURCE_MAPS` automatically
  * misses stale R2 entries and rebuilds cleanly.
  */
 export function computeWebContentKey({
@@ -135,15 +134,16 @@ export function computeWebContentKey({
   const resolvedTreeKey = treeKey ?? computeWebTreeKey({
     rev,
     channel,
-    googleAuthEnabled: env.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED ?? "",
     cwd,
   });
   assertContentKey(resolvedTreeKey);
+  const googleAuthEnabled = String(env.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED ?? "").trim();
   const sentryDsnSha256 = sha256Hex(String(env.NEXT_PUBLIC_SENTRY_DSN ?? "").trim());
   const sourceMaps = String(env.XMATRIX_WEB_SOURCE_MAPS ?? "") === "1" ? "1" : "0";
   return sha256Hex(JSON.stringify({
     schema: 1,
     treeKey: resolvedTreeKey,
+    googleAuthEnabled,
     sentryDsnSha256,
     sourceMaps,
   }));
@@ -155,8 +155,8 @@ export function webContentLedgerRef(channel, treeKey) {
   return `refs/web-content-ledger/${channel}/${treeKey}`;
 }
 
-export function lookupWebContentLedger({ channel, rev = "HEAD", googleAuthEnabled, cwd } = {}) {
-  const treeKey = computeWebTreeKey({ rev, channel, googleAuthEnabled, cwd });
+export function lookupWebContentLedger({ channel, rev = "HEAD", cwd } = {}) {
+  const treeKey = computeWebTreeKey({ rev, channel, cwd });
   const ref = webContentLedgerRef(channel, treeKey);
   const output = git(["ls-remote", "origin", ref], { cwd }).trim();
   const commit = output.split(/\s+/u)[0] || "";
