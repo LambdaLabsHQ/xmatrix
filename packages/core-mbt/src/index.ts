@@ -3169,3 +3169,52 @@ export function blockStreamDoOpPlan(i: {
   );
   return BLOCK_STREAM_DO_OP_PLANS[code] ?? "reject_not_open";
 }
+
+// --- Memory Live Transclusion invariants (Depth = 1, home authority, safe unplace) ---
+
+export type MemoryTransclusionRenderMode = "unavailable" | "chip_only" | "live_window";
+const MEMORY_TRANSCLUSION_RENDER_MODES: readonly MemoryTransclusionRenderMode[] = [
+  "unavailable",
+  "chip_only",
+  "live_window",
+];
+
+export type MemoryTransclusionEditAuthority = "read_only" | "suggest_only" | "direct_edit";
+const MEMORY_TRANSCLUSION_EDIT_AUTHORITIES: readonly MemoryTransclusionEditAuthority[] = [
+  "read_only",
+  "suggest_only",
+  "direct_edit",
+];
+
+export type MemoryTransclusionUnplaceEffect = "deny" | "remove_window_only";
+const MEMORY_TRANSCLUSION_UNPLACE_EFFECTS: readonly MemoryTransclusionUnplaceEffect[] = [
+  "deny",
+  "remove_window_only",
+];
+
+export function memoryTransclusionRenderMode(i: {
+  readonly depth: number;
+  readonly isSameContainer: boolean;
+  readonly canReadHome: boolean;
+}): MemoryTransclusionRenderMode {
+  const clampedDepth = Math.max(0, Math.min(100, Math.trunc(i.depth)));
+  const code = mbt.memory_transclusion_render_mode(clampedDepth, i.isSameContainer, i.canReadHome);
+  return MEMORY_TRANSCLUSION_RENDER_MODES[code] ?? "unavailable";
+}
+
+export function memoryTransclusionEditAuthority(i: {
+  readonly canEditHome: boolean;
+  readonly isAgent: boolean;
+  readonly agentSuggestOnly: boolean;
+}): MemoryTransclusionEditAuthority {
+  const code = mbt.memory_transclusion_edit_authority(i.canEditHome, i.isAgent, i.agentSuggestOnly);
+  return MEMORY_TRANSCLUSION_EDIT_AUTHORITIES[code] ?? "read_only";
+}
+
+export function memoryTransclusionUnplaceEffect(i: {
+  readonly isHomeContainer: boolean;
+  readonly canWriteHost: boolean;
+}): MemoryTransclusionUnplaceEffect {
+  const code = mbt.memory_transclusion_unplace_effect(i.isHomeContainer, i.canWriteHost);
+  return MEMORY_TRANSCLUSION_UNPLACE_EFFECTS[code] ?? "deny";
+}

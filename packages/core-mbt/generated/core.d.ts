@@ -857,6 +857,17 @@ export function marked_channel_body_admitted(event_kind: MoonBit.Int,
                                              is_control: MoonBit.Bool,
                                              bare_char_count: MoonBit.Int): MoonBit.Bool;
 
+export function memory_transclusion_unplace_effect(is_home_container: MoonBit.Bool,
+                                                   can_write_host: MoonBit.Bool): MoonBit.Int;
+
+export function memory_transclusion_edit_authority(can_edit_home: MoonBit.Bool,
+                                                   is_agent: MoonBit.Bool,
+                                                   agent_suggest_only: MoonBit.Bool): MoonBit.Int;
+
+export function memory_transclusion_render_mode(depth: MoonBit.Int,
+                                                is_same_container: MoonBit.Bool,
+                                                can_read_home: MoonBit.Bool): MoonBit.Int;
+
 export function position_mid_digit(a: MoonBit.Int,
                                    b: MoonBit.Int): MoonBit.Int;
 
