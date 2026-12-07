@@ -608,7 +608,6 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
       hasDirtyContent: true,
       isBoundOrEdit: false,
       committing: true,
-      pendingBlurCommit: false,
       shouldCommitOnUnmount: false,
     }),
     "capture_for_inflight",
@@ -625,7 +624,7 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
     "flush_unmount_snapshot",
   );
 
-  // Already-bound/edit blocks always flush on unmount even without pendingBlurCommit or shouldCommitOnUnmount.
+  // Already-bound/edit blocks always flush on unmount even when shouldCommitOnUnmount is false.
   assert.equal(
     liveInsertUnmountFlushAction({
       dismissed: false,
@@ -634,10 +633,37 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
       hasDirtyContent: true,
       isBoundOrEdit: true,
       committing: false,
-      pendingBlurCommit: false,
       shouldCommitOnUnmount: false,
     }),
     "commit_now",
+  );
+
+  // Channel-bound unbound inserts flush on unmount on channel switch (even without a prior blur event).
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: false,
+      shouldCommitOnUnmount: true,
+    }),
+    "commit_now",
+  );
+
+  // New-conversation drafts (no server channel yet: shouldCommitOnUnmount=false) skip network commit on unmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "skip",
   );
 
   // Active IME composition preedit never flushes prematurely on unmount.
@@ -649,7 +675,6 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
       hasDirtyContent: true,
       isBoundOrEdit: true,
       committing: false,
-      pendingBlurCommit: true,
       shouldCommitOnUnmount: true,
     }),
     "skip",

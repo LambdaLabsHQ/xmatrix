@@ -955,7 +955,6 @@ export const liveInsertUnmountFlushAction = (i: {
   readonly hasDirtyContent: boolean;
   readonly isBoundOrEdit: boolean;
   readonly committing: boolean;
-  readonly pendingBlurCommit: boolean;
   readonly shouldCommitOnUnmount: boolean;
 }): (typeof UNMOUNT_FLUSH_ACTIONS)[number] =>
   UNMOUNT_FLUSH_ACTIONS[mbt.live_insert_unmount_flush_action(
@@ -965,7 +964,6 @@ export const liveInsertUnmountFlushAction = (i: {
     i.hasDirtyContent,
     i.isBoundOrEdit,
     i.committing,
-    i.pendingBlurCommit,
     i.shouldCommitOnUnmount,
   )] ?? "skip";
 
