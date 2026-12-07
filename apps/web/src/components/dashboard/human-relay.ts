@@ -16,7 +16,7 @@ import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isLiveAgentStatus, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
@@ -211,8 +211,24 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     };
     const receiveInstanceRecords = (records: readonly InstanceRecord[], channelId?: string) => {
       const before = new Map(records.map(record => [record.channelId, realtimeChannels.get(record.channelId)]));
+      const beforeStatusById = new Map(records.map(record => [record.id, realtimeChannels.instances.get(record.id)?.status]));
       realtimeChannels.instances.receive(records, channelId);
+      const touchedPageAgentSpaces = new Set<string>();
+      for (const record of records) {
+        const prevStatus = beforeStatusById.get(record.id);
+        const nextStatus = realtimeChannels.instances.get(record.id)?.status;
+        if (prevStatus !== nextStatus && (isLiveAgentStatus(prevStatus) !== isLiveAgentStatus(nextStatus))) {
+          const spaceId = realtimeChannels.get(record.channelId)?.spaceId ?? before.get(record.channelId)?.spaceId;
+          if (spaceId) touchedPageAgentSpaces.add(spaceId);
+        }
+      }
       for (const [id, held] of before) refreshEndedWaits(held, realtimeChannels.get(id)?.presence);
+      for (const spaceId of touchedPageAgentSpaces) {
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: xmatrixQueryKeys.domain({ userId }, "page-tree-agents", [spaceId]),
+        });
+      }
     };
 
     const repairPresenceConflict = createChannelPresenceRepair(channelId => {

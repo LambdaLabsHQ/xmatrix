@@ -680,7 +680,11 @@ interface WorkingCursorStoreOptions {
  * Zero dual-track `receiveLive`, zero debounce timer state machine, zero mutable Map state.
  */
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
-  let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: new Set() };
+  let live: { channelId: string | null; ids: ReadonlySet<string>; rosterKnown: boolean } = {
+    channelId: null,
+    ids: new Set(),
+    rosterKnown: false,
+  };
   let knownNames = new Map<string, string>();
 
   function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
@@ -690,13 +694,21 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     return { ...record, actor: { ...record.actor, name: known } };
   }
 
+  function isAllowedByKnownRoster(record: WorkingPresenceRecord): boolean {
+    if (record.actor.kind !== "agent") return true;
+    const focused = stream.focusedChannelId();
+    if (!focused || live.channelId !== focused) return true;
+    if (!live.rosterKnown && live.ids.size === 0) return true;
+    return live.ids.has(record.actor.id);
+  }
+
   const stream = createChannelFrameStream<WorkingPresenceRecord>({
     parse: (frame, channelId) => {
       const parsed = parseWorkingPresenceFrame(frame, channelId);
       return parsed ? enrichActorName(parsed) : undefined;
     },
     keyOf: (record) => workingPresenceActorKey(record.actor),
-    shouldKeep: shouldKeepWorkingPresence,
+    shouldKeep: (record) => shouldKeepWorkingPresence(record) && isAllowedByKnownRoster(record),
     isAlive: isWorkingPresenceAlive,
     now: options.now,
   });
@@ -706,6 +718,9 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     receive: stream.receive,
     focus(channelId: string | null): void {
       if (channelId === stream.focusedChannelId()) return;
+      if (live.channelId !== channelId) {
+        live = { channelId: null, ids: new Set(), rosterKnown: false };
+      }
       knownNames = new Map();
       stream.focus(channelId);
     },
@@ -715,7 +730,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       names?: ReadonlyMap<string, string>,
       rosterKnown = true,
     ): void {
-      live = { channelId, ids };
+      live = { channelId, ids, rosterKnown };
       if (channelId !== stream.focusedChannelId()) return;
       if (names) {
         knownNames = new Map();
@@ -739,7 +754,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     },
     subscribe: stream.subscribe,
     clear(): void {
-      live = { channelId: null, ids: new Set() };
+      live = { channelId: null, ids: new Set(), rosterKnown: false };
       knownNames = new Map();
       stream.clear();
     },

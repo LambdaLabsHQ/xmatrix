@@ -476,31 +476,30 @@ test("Edited block wake carries interrupt/steer semantics, respects explicit att
   );
 });
 
-test("idle->idle presence_update heartbeat never clobbers a freshly delivered reading attention cursor, while busy->idle rests it cleanly", async () => {
-  const { createRelayRuntimeProductAdapter } = await import("../src/runtime-transport/relay-runtime-product-adapter.ts");
+function makeHumanSocket(userId, focusedChannelId) {
   const at = new Date().toISOString();
-
-  const sockAgent = makeAgentSocket("antigravity", "2", "inst-ag2", "idle");
-  const humanSession = {
-    user: { id: "viewer-1", email: "v@example.test", name: "Daniel" },
-    connectedAt: at,
-    lastSeenAt: at,
-    focusedChannelId: "ch-1",
-    deviceClient: "web",
-    clientVersion: "1.8.0",
-    clientProtocolVersion: 2,
-    instanceLive: true,
-    workingPresence: true,
-  };
-  const sockHuman = new AttachedSocket({
+  return new AttachedSocket({
     domain: "human",
     version: 1,
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    session: humanSession,
+    session: {
+      user: { id: userId, email: `${userId}@example.test`, name: "Daniel" },
+      connectedAt: at,
+      lastSeenAt: at,
+      focusedChannelId,
+      deviceClient: "web",
+      clientVersion: "1.8.0",
+      clientProtocolVersion: 2,
+      instanceLive: true,
+      workingPresence: true,
+    },
   });
+}
 
-  const adapter = createRelayRuntimeProductAdapter(
-    { getWebSockets: () => [sockAgent, sockHuman], acceptWebSocket() {} },
+async function makeProductAdapter(sockets) {
+  const { createRelayRuntimeProductAdapter } = await import("../src/runtime-transport/relay-runtime-product-adapter.ts");
+  return createRelayRuntimeProductAdapter(
+    { getWebSockets: () => sockets, acceptWebSocket() {} },
     {
       human: () => ({ async authenticate() { throw new Error(); }, async focusChannel() {}, async disconnected() {} }),
       agentInstance: () => ({
@@ -511,6 +510,12 @@ test("idle->idle presence_update heartbeat never clobbers a freshly delivered re
       machineDaemon: () => ({ async authenticate() { throw new Error(); }, async execute() { return {}; }, async disconnected() {} }),
     },
   );
+}
+
+test("idle->idle presence_update heartbeat never clobbers a freshly delivered reading attention cursor, while busy->idle rests it cleanly", async () => {
+  const sockAgent = makeAgentSocket("antigravity", "2", "inst-ag2", "idle");
+  const sockHuman = makeHumanSocket("viewer-1", "ch-1");
+  const adapter = await makeProductAdapter([sockAgent, sockHuman]);
   adapter.grantChannelLiveWatch({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" });
   sockHuman.sent.length = 0;
 
@@ -553,4 +558,83 @@ test("idle->idle presence_update heartbeat never clobbers a freshly delivered re
   assert.equal(idlePresence.length, 1);
   assert.equal(idlePresence[0].record.verb, "idle");
   assert.equal(idlePresence[0].record.blockId, "msg-32");
+});
+
+test("Stopping/disconnecting an Agent clears cross-container attention, rejects late HTTP attention, and evicts resting cursors on terminal offline instance_records", async () => {
+  const sockAgent = makeAgentSocket("claude", "1", "inst-cl1", "idle");
+  const sockHumanCh2 = makeHumanSocket("viewer-ch2", "ch-2");
+  const sockHumanCh1 = makeHumanSocket("viewer-ch1", "ch-1");
+  const adapter = await makeProductAdapter([sockAgent, sockHumanCh1, sockHumanCh2]);
+  adapter.grantChannelLiveWatch({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-ch1" });
+  adapter.grantChannelLiveWatch({ channelId: "ch-2", spaceId: "sp-1", userId: "viewer-ch2" });
+  sockHumanCh1.sent.length = 0;
+  sockHumanCh2.sent.length = 0;
+
+  const ch2Attention = {
+    instanceId: "inst-cl1",
+    containerKind: "channel",
+    containerId: "ch-2",
+    blockId: "msg-ch2-9",
+    verb: "reading",
+    source: "explicit_read",
+    actorName: "claude:1",
+  };
+
+  // 1) Agent's home channel is ch-1, but its attention moved to ch-2.
+  assert.equal(adapter.recordAgentAttention(ch2Attention), true);
+  assert.equal(sockHumanCh2.sent.filter((f) => f.type === "working_presence" && f.record.blockId === "msg-ch2-9").length, 1);
+  sockHumanCh2.sent.length = 0;
+
+  // 2) Disconnecting the Agent evicts its attention even from non-home channel ch-2.
+  await adapter.webSocketClose(sockAgent, 1000, "Stopped", true);
+  const ch2Evictions = sockHumanCh2.sent.filter((f) => f.type === "working_presence" && f.record.actor.id === "inst-cl1");
+  assert.equal(ch2Evictions.length, 1, "disconnecting Agent must evict cursor on non-home channel");
+  assert.equal(ch2Evictions[0].record.verb, "idle");
+  assert.equal(ch2Evictions[0].record.blockId, undefined);
+
+  // 3) Late HTTP recordAgentAttention after disconnect/stop must be rejected (zero ghost cursor resurrection).
+  sockHumanCh2.sent.length = 0;
+  assert.equal(
+    adapter.recordAgentAttention(ch2Attention),
+    false,
+    "stopped/disconnected Agent must not resurrect attention cursor via late HTTP delivery",
+  );
+  assert.equal(sockHumanCh2.sent.filter((f) => f.type === "working_presence").length, 0);
+
+  // 4) Terminal offline instance_records (e.g. stopResting / cross-owner stop) evicts a resting cursor immediately.
+  const { delivered, live } = createLiveTracker();
+  const baseNow = Date.now();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-ch1" }, baseNow);
+  live.updateAgentAttention(
+    { instanceId: "inst-resting", channelId: "ch-1", actorName: "codex:1" },
+    { blockId: "msg-rest-1", verb: "editing", source: "explicit_write" },
+    baseNow + 100,
+  );
+  live.clearAgent("inst-resting", "ch-1", baseNow + 200, { preserveRestingTrace: true });
+  assert.equal(live.activeWorkingPresence("ch-1", baseNow + 300).length, 1);
+  delivered.length = 0;
+
+  const restingAdapter = makeCallbackAdapter(live, []);
+  restingAdapter.deliverChannelAgentPresence({
+    channelId: "ch-1",
+    reason: "update",
+    records: [{
+      id: "inst-resting",
+      channelId: "ch-1",
+      channelInstanceId: "1",
+      label: "codex:1",
+      agentName: "codex",
+      status: "offline",
+      registration: { ownerUserId: "owner-1", machineId: "m-1", harness: "codex" },
+      connectedAt: SENT_AT,
+      lastSeenAt: SENT_AT,
+      revision: { version: 2, sequence: 1 },
+    }],
+    recipients: [{ userId: "viewer-ch1", digest: false, card: false, channel: false, immediate: [] }],
+  });
+  assert.deepEqual(live.activeWorkingPresence("ch-1", baseNow + 400), [], "offline instance_records must clear resting attention");
+  const eviction = delivered.flatMap((d) => d.frames).find((f) => f.type === "working_presence");
+  assert.ok(eviction, "watchers must receive unanchored idle eviction when offline record lands");
+  assert.equal(eviction.record.verb, "idle");
+  assert.equal(eviction.record.blockId, undefined);
 });

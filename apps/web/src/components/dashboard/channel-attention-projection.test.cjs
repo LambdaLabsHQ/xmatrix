@@ -465,3 +465,42 @@ test("Unanchored legacy work traces (standalone or folded) and unanchored passiv
   // Unanchored passive reading cursor does NOT yank onto the document tail block.
   assert.equal(countAgentPlacements(projected, "inst-1"), 0);
 });
+
+test("Closing the last collaborator (rosterKnown=true, onlineInstances=[]) drops active and resting Agent cursors while preserving remote Humans", () => {
+  const prose = makeRow("block-1");
+  const workingCursors = [
+    { actor: { kind: "agent", id: "inst-closed", name: "claude:1" }, blockId: "block-1", verb: "idle", since: 1_000 },
+    { actor: { kind: "agent", id: "inst-closed-2", name: "codex:2" }, blockId: "block-1", verb: "thinking", since: 1_500 },
+    { actor: { kind: "user", id: "user-other", name: "Alice" }, blockId: "block-1", verb: "reading", since: 2_000 },
+  ];
+
+  // Authoritative empty roster after closing the last Agent collaborator: ZERO Agent cursors remain.
+  const closedAll = projectChannelAttention({
+    foldedRows: [prose],
+    workingCursors,
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(closedAll, "inst-closed"), 0);
+  assert.equal(countAgentPlacements(closedAll, "inst-closed-2"), 0);
+  assert.deepEqual(
+    closedAll.effectiveWorkingCursors.map((r) => `${r.actor.kind}:${r.actor.id}`),
+    ["user:user-other"],
+  );
+
+  // Unhydrated channel before presence loads (rosterKnown=false): early authoritative cursors still show.
+  const coldLoad = projectChannelAttention({
+    foldedRows: [prose],
+    workingCursors,
+    onlineInstances: [],
+    rosterKnown: false,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(coldLoad, "inst-closed"), 1);
+  assert.equal(countAgentPlacements(coldLoad, "inst-closed-2"), 1);
+});

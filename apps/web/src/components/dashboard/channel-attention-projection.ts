@@ -284,6 +284,11 @@ export function projectChannelAttention(params: {
   readonly foldedRows: readonly TimelineItem[];
   readonly workingCursors: readonly WorkingPresenceRecord[];
   readonly onlineInstances: readonly AgentInstancePresence[];
+  /**
+   * True when the Channel's authoritative presence roster has hydrated (so an empty
+   * `onlineInstances` means zero live Agents rather than "roster not loaded yet").
+   */
+  readonly rosterKnown?: boolean;
   readonly cursorDirectory: CursorDirectoryLike;
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly viewerUserId?: string | null;
@@ -299,6 +304,7 @@ export function projectChannelAttention(params: {
     foldedRows,
     workingCursors,
     onlineInstances,
+    rosterKnown,
     cursorDirectory,
     workingCursorColors,
     viewerUserId,
@@ -320,6 +326,9 @@ export function projectChannelAttention(params: {
     index.knownNonHostIds.has(rawBlockId) || Boolean(loadedMessageIds?.has(rawBlockId));
   const onlineById = new Map<string, AgentInstancePresence>();
   for (const inst of onlineInstances) onlineById.set(inst.id, inst);
+  const rosterAuthoritative = rosterKnown ?? onlineById.size > 0;
+  const isOnlineAgent = (instanceId: string): boolean =>
+    rosterAuthoritative ? onlineById.has(instanceId) : true;
 
   const persistedWorkStartedAtByInstance = new Map<string, string>(index.persistedWorkStartedAtByInstance);
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>(index.persistedWorkByInstance);
@@ -327,7 +336,7 @@ export function projectChannelAttention(params: {
 
   for (const trace of evaluationTraces) {
     const hasActiveCursorForActor = Boolean(
-      trace.actorInstanceId && (onlineById.size === 0 || onlineById.has(trace.actorInstanceId)),
+      trace.actorInstanceId && isOnlineAgent(trace.actorInstanceId),
     );
     const activeTurn = trace.status === "running"
       ? ([...trace.turns].reverse().find((t) => t.inProgress) ?? trace.turns[trace.turns.length - 1])
@@ -370,7 +379,7 @@ export function projectChannelAttention(params: {
         if (record.actor.kind === "user") {
           return !viewerUserId || record.actor.id !== viewerUserId;
         }
-        return onlineById.size === 0 || onlineById.has(record.actor.id);
+        return isOnlineAgent(record.actor.id);
       }),
     // 2. Place each record onto at most one block (or tail slot on an empty channel).
     (records) => {
@@ -473,7 +482,7 @@ export function projectChannelAttention(params: {
     const activity = item.recalledAt ? undefined : timelineItemActivity(item);
     if (activity?.kind !== "work") return false;
     const hasActiveCursorForActor = Boolean(
-      item.senderInstanceId && (onlineById.size === 0 || onlineById.has(item.senderInstanceId)),
+      item.senderInstanceId && isOnlineAgent(item.senderInstanceId),
     );
     const mode = evalTraceSurfaceMode({
       isRunning: Boolean(activity.inProgress),
