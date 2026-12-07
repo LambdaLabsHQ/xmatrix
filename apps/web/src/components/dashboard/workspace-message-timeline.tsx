@@ -6,7 +6,6 @@ import {
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
   liveInsertScopeEditAction,
-  liveStreamBlockBodySource,
 } from "@xmatrix/core-mbt";
 import {
   memo,
@@ -216,7 +215,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelForComposer, useRealtimeChannelValue } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { resolveBlockStreamView } from "./channel-block-stream-store";
-import { useBlockStreamEntry, useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { useBlockStreamEntry } from "./use-channel-live";
 import {
   filterTimelineForAttention,
   projectChannelAttention,
@@ -3445,35 +3444,11 @@ const MessageRow = memo(function MessageRow({
   const unifiedBody = blockStreamView
     ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
     : undefined;
-  // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
-  const liveStream = useSmoothStreamState(useLiveReplyText(writing && !blockStreamView ? message.messageId : undefined));
-  const writingBody = liveStream.text;
-  const liveBlockEdit = useLiveBlockEdit(!liveEditActive && !blockStreamView ? message.messageId : undefined);
-  const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
-  const liveEditBaseBody = writing ? (writingBody ?? "") : message.body;
-  const liveEditDisplayedBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveBlockEdit.mode === "append" && liveEditBaseBody
-        ? `${liveEditBaseBody}\n\n${liveEditStream.text}`
-        : liveEditStream.text)
-    : undefined;
   const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
-  const bodySource = liveStreamBlockBodySource(
-    writing,
-    liveEditDisplayedBody !== undefined,
-    !liveEditActive && Boolean(remoteEditDraft),
-    optimisticCrdtBody !== undefined,
-  );
-  const messageBody = unifiedBody !== undefined
-    ? unifiedBody
-    : bodySource === "live_block_edit"
-      ? (liveEditDisplayedBody ?? "")
-      : bodySource === "writing_reply_body"
-        ? (writingBody ?? "")
-        : bodySource === "remote_edit_draft"
-          ? (remoteEditDraft?.draft.body ?? message.body)
-          : bodySource === "optimistic_crdt_body"
-            ? (optimisticCrdtBody ?? message.body)
-            : message.body;
+  const messageBody = unifiedBody
+    ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+    ?? optimisticCrdtBody
+    ?? message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -3762,7 +3737,7 @@ const MessageRow = memo(function MessageRow({
   const requestEdit = () => {
     if (!message.messageId) return;
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || liveEditDisplayedBody),
+      Boolean(remoteEditDraft || unifiedBody !== undefined),
       displayBody !== message.body,
     );
     onRequestLiveEdit?.(
@@ -4165,7 +4140,7 @@ const MessageRow = memo(function MessageRow({
     ) return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || liveEditDisplayedBody),
+      Boolean(remoteEditDraft || unifiedBody !== undefined),
       displayBody !== message.body,
     );
     onRequestLiveEdit?.(
@@ -4446,7 +4421,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: activeInlineCursor.liveInstanceId,
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
-        typing: (writing && liveStream.advancing) || Boolean(blockStreamView?.streaming && unifiedStream.advancing),
+        typing: Boolean(blockStreamView?.streaming && unifiedStream.advancing),
         ...(typeof activeInlineCursor.caretOffset === "number"
           ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
           : activeEditRange && activeEditRange.end < displayBody.length
@@ -4507,7 +4482,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
+  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({

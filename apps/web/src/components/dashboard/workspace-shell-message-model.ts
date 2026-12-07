@@ -341,7 +341,7 @@ export type TimelineItem = {
   /** Write-time anchor block id when positioned `after:<messageId>`. */
   afterMessageId?: string;
   /**
-   * A reply its Agent is still writing (instance-live-state.ts). The row is
+   * A block its Agent is still streaming (`channel-block-stream-store.ts`). The row is
    * the coming message's own row, by its id; its words are read live and it
    * cannot be answered, reacted to or copied until the message stands there.
    */

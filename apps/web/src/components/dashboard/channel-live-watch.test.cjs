@@ -167,20 +167,48 @@ test("a socket not open yet is not asked", () => {
   assert.deepEqual(ws.sent, []);
 });
 
-test("the shell's live output follows focus and the socket as one: watch and held text together", () => {
+test("the shell's live output follows focus and the socket as one: watch, live progress, and block streams together", () => {
   const clock = timers();
-  let flush = null;
-  const channelLive = createChannelLive({ setTimer: clock.setTimer, schedule: (run) => { flush = run; return () => { flush = null; }; }, now: () => 0 });
+  const flushes = [];
+  const channelLive = createChannelLive({
+    setTimer: clock.setTimer,
+    schedule: (run) => {
+      flushes.push(run);
+      return () => {
+        const idx = flushes.indexOf(run);
+        if (idx >= 0) flushes.splice(idx, 1);
+      };
+    },
+    now: () => 0,
+  });
   const ws = socket();
   channelLive.instances("channel-1", live("instance-1"));
   channelLive.focused(ws, "channel-1");
   assert.deepEqual(ws.sent, [watchOf("channel-1")]);
-  channelLive.store.receive({ type: "instance_live", instanceId: "instance-1", channelId: "channel-1", seq: 1,
-    segmentId: "s", state: "writing", replyMessageId: "reply-1", append: "Hi" });
-  flush();
-  assert.equal(channelLive.store.replyText("reply-1"), "Hi");
+  channelLive.store.receive({
+    type: "instance_live",
+    instanceId: "instance-1",
+    channelId: "channel-1",
+    seq: 1,
+    segmentId: "s",
+    state: "tool",
+    toolName: "Bash",
+  });
+  channelLive.blockStream.receive({
+    type: "channel_block_state",
+    channelId: "channel-1",
+    blockId: "reply-1",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "Hi",
+  });
+  while (flushes.length > 0) flushes.shift()();
+  assert.equal(channelLive.store.label("instance-1"), "Bash");
+  assert.equal(channelLive.blockStream.entry("reply-1")?.body, "Hi");
   channelLive.socketDown();
-  assert.deepEqual(channelLive.store.replies(), []);
+  assert.equal(channelLive.store.label("instance-1"), undefined);
+  assert.deepEqual(channelLive.blockStream.newBlocks(), []);
   clock.advance(CHANNEL_LIVE_WATCH_MS * 2);
   assert.equal(ws.sent.length, 1);
 });

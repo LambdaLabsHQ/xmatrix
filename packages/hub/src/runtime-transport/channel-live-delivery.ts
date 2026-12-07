@@ -161,9 +161,6 @@ export function parseHumanChannelLiveDelivery(value: unknown): HumanChannelLiveD
     ...(typeof input.clientMessageId === "string" && input.clientMessageId.trim()
       ? { clientMessageId: input.clientMessageId.trim().slice(0, 200) }
       : {}),
-    ...(typeof input.streamSegmentId === "string" && input.streamSegmentId.trim()
-      ? { streamSegmentId: input.streamSegmentId.trim().slice(0, 128) }
-      : {}),
   };
 }
 
