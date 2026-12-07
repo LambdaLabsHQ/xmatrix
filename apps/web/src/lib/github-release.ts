@@ -196,7 +196,7 @@ export function getLatestReleaseManifest(release: GitHubRelease, origin: string,
   const releaseVersion = releaseVersionFromTag(release.tag_name);
   return {
     version: releaseVersion,
-    trainVersion: XMATRIX_VERSION,
+    trainVersion: getRuntimeEnv("XMATRIX_RELEASE_VERSION")?.trim() || XMATRIX_VERSION,
     releaseVersion,
     tag_name: release.tag_name,
     publishedAt: release.publishedAt,
