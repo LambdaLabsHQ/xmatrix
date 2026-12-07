@@ -4,8 +4,13 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   applyInstanceLive, commitLiveReply, expireLiveReplies, instanceLiveLabel, isInstanceLiveFrame, keepLiveInstances,
-  liveReplies, liveReplyText, nextLiveReplyExpiry, LIVE_REPLY_SETTLE_MS, LIVE_TEXT_MAX_CHARS, NO_INSTANCE_LIVE,
+  liveBlockEditForMessage, liveReplies, liveReplyText, nextLiveReplyExpiry, LIVE_REPLY_SETTLE_MS, LIVE_TEXT_MAX_CHARS,
+  NO_INSTANCE_LIVE,
 } = require("./instance-live-state.ts");
+const {
+  liveStreamBlockBodySource,
+  liveStreamEditCloseHandoffSource,
+} = require("@xmatrix/core-mbt");
 
 const { liveFrame: frame } = require("./instance-live-test-frame.cjs");
 
@@ -315,4 +320,133 @@ test("committing an interim reply while still active transitions back to thinkin
   // Once the turn actually ends, idle clears it cleanly.
   const ended = applyInstanceLive(committed, frame({ seq: 2, state: "idle" }), 2_000);
   assert.equal(ended.instances.size, 0);
+});
+
+test("in-place streamed edit settles across thinking/tool/idle frames until channel_message_updated arrives (no text disappearance)", () => {
+  // Z3 formal contrast witness: legacy protocol without settling regresses to stale_old_body;
+  // consistent protocol holds settling_edit across the WS-vs-HTTP-PATCH gap.
+  assert.equal(liveStreamEditCloseHandoffSource(true, true, false), "stale_old_body");
+  assert.equal(liveStreamEditCloseHandoffSource(true, true, true), "settling_edit");
+
+  // Case 1: non-final `edit:self` closes and immediately emits `thinking` + `tool` before PATCH lands.
+  const expectedEdit = {
+    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Phase 2: verified root cause.",
+  };
+  let state = after([
+    { seq: 1, segmentId: "seg-edit-1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "Phase 2: " },
+    { seq: 2, segmentId: "seg-edit-1", state: "writing", editMessageId: "block-1", editMode: "replace", append: "verified root cause." },
+  ], NO_INSTANCE_LIVE, 1_000);
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), expectedEdit);
+
+  state = applyInstanceLive(state, frame({ seq: 3, segmentId: "seg-work-2", state: "thinking" }), 1_080);
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), expectedEdit);
+
+  state = applyInstanceLive(state, frame({ seq: 4, segmentId: "seg-work-2", state: "tool", toolName: "Bash" }), 1_160);
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), expectedEdit);
+
+  // Settled edit survives an Instance leaving presence while its PATCH is already in flight.
+  const afterLeave = keepLiveInstances(state, new Set());
+  assert.deepEqual(liveBlockEditForMessage(afterLeave, "block-1"), expectedEdit);
+
+  // Authoritative `channel_message_updated` lands and hands off cleanly.
+  const committed = commitLiveReply(state, "block-1", "update", 1_500);
+  assert.equal(liveBlockEditForMessage(committed, "block-1"), undefined);
+
+  // Case 2: final `edit:self final` emits `idle` before PATCH lands.
+  let finalState = after([
+    { seq: 10, segmentId: "seg-final", state: "writing", editMessageId: "block-2", editMode: "append", append: "All checks green." },
+    { seq: 11, segmentId: "seg-idle", state: "idle" },
+  ], NO_INSTANCE_LIVE, 2_000);
+  assert.equal(finalState.instances.size, 0);
+  assert.deepEqual(liveBlockEditForMessage(finalState, "block-2"), {
+    blockId: "block-2", instanceId: "instance-1", mode: "append", text: "All checks green.",
+  });
+  const expiry = nextLiveReplyExpiry(finalState);
+  assert.equal(expiry, 2_001 + LIVE_REPLY_SETTLE_MS);
+  assert.equal(liveBlockEditForMessage(expireLiveReplies(finalState, expiry - 1), "block-2")?.text, "All checks green.");
+  assert.equal(liveBlockEditForMessage(expireLiveReplies(finalState, expiry), "block-2"), undefined);
+});
+
+test("reverse race: late frames for an already-committed edit segment or reply are fenced without overwriting text or causing seq gaps", () => {
+  // Active edit commits before a late tail frame of the SAME segment arrives (e.g. 100ms cross-cell batch).
+  let state = after([
+    { seq: 1, segmentId: "seg-edit", state: "writing", editMessageId: "block-1", editMode: "replace", append: "Full new " },
+  ], NO_INSTANCE_LIVE, 1_000);
+  state = commitLiveReply(state, "block-1", "update", 1_050);
+  assert.equal(liveBlockEditForMessage(state, "block-1"), undefined);
+
+  // Late tail frame of `seg-edit` arrives at seq 2: MUST be fenced (never overwrite committed body with just "tail.")
+  // AND MUST advance held.seq to 2 so seq 3 on a brand new segment is NOT falsely marked clipped.
+  state = applyInstanceLive(state, frame({
+    seq: 2, segmentId: "seg-edit", state: "writing", editMessageId: "block-1", editMode: "replace", append: "tail.",
+  }), 1_100);
+  assert.equal(liveBlockEditForMessage(state, "block-1"), undefined);
+  assert.equal(state.instances.get("instance-1").seq, 2);
+
+  // A genuinely new edit segment (`seg-edit-2`) on the SAME block is NOT blocked and NOT clipped.
+  state = applyInstanceLive(state, frame({
+    seq: 3, segmentId: "seg-edit-2", state: "writing", editMessageId: "block-1", editMode: "replace", append: "Second edit.",
+  }), 1_200);
+  assert.deepEqual(liveBlockEditForMessage(state, "block-1"), {
+    blockId: "block-1", instanceId: "instance-1", mode: "replace", text: "Second edit.",
+  });
+  assert.equal(state.instances.get("instance-1").clipped, undefined);
+
+  // Committed new reply id also fences late reply frames.
+  let replyState = commitLiveReply(NO_INSTANCE_LIVE, "reply-fast", "create", 2_000);
+  replyState = applyInstanceLive(replyState, frame({
+    seq: 1, segmentId: "seg-late-reply", state: "writing", replyMessageId: "reply-fast", append: "late suffix",
+  }), 2_050);
+  assert.deepEqual(liveReplies(replyState), []);
+});
+
+test("create vs update commit isolation protects rapid edit:self on a still-settling newly created block", () => {
+  // Block 1 (`M1`) streams and closes; Block 2 immediately opens `edit:self` targeting `M1` before POST M1 lands.
+  let state = after([
+    { seq: 1, segmentId: "seg-create", state: "writing", replyMessageId: "M1", append: "v1 progress" },
+    { seq: 2, segmentId: "seg-edit", state: "writing", editMessageId: "M1", editMode: "replace", append: "v2 full answer" },
+  ], NO_INSTANCE_LIVE, 1_000);
+  assert.equal(liveReplyText(state, "M1"), "v1 progress");
+  assert.equal(liveBlockEditForMessage(state, "M1")?.text, "v2 full answer");
+  assert.equal(liveStreamBlockBodySource(true, true, false, false), "live_block_edit");
+  assert.equal(liveStreamBlockBodySource(false, true, false, false), "live_block_edit");
+
+  // `channel_message_received(M1)` (`create`) lands first: clears settling reply M1, MUST keep active edit M1!
+  state = commitLiveReply(state, "M1", "create", 1_200);
+  assert.deepEqual(liveReplies(state), []);
+  assert.deepEqual(liveBlockEditForMessage(state, "M1"), {
+    blockId: "M1", instanceId: "instance-1", mode: "replace", text: "v2 full answer",
+  });
+
+  // `channel_message_updated(M1)` (`update`) lands next: clears edit M1 cleanly.
+  state = commitLiveReply(state, "M1", "update", 1_600);
+  assert.equal(liveBlockEditForMessage(state, "M1"), undefined);
+});
+
+test("chained rapid edits onto the same block settle and commit in FIFO order without wiping the newer active edit", () => {
+  let state = after([
+    { seq: 1, segmentId: "seg-e1", state: "writing", editMessageId: "B", editMode: "replace", append: "edit one" },
+    { seq: 2, segmentId: "seg-e2", state: "writing", editMessageId: "B", editMode: "replace", append: "edit two" },
+  ], NO_INSTANCE_LIVE, 1_000);
+  // Active edit two takes visual precedence while edit one settles in FIFO queue.
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "edit two");
+
+  // First `channel_message_updated(B)` (for edit one) pops ONLY `seg-e1`, keeping active `seg-e2` untouched!
+  state = commitLiveReply(state, "B", "update", 1_200);
+  assert.equal(liveBlockEditForMessage(state, "B")?.text, "edit two");
+
+  // Second `channel_message_updated(B)` (for edit two) clears active `seg-e2`.
+  state = commitLiveReply(state, "B", "update", 1_500);
+  assert.equal(liveBlockEditForMessage(state, "B"), undefined);
+});
+
+test("abandoned streamed edit retracts its settling preview without disturbing a newer active stream", () => {
+  let state = after([
+    { seq: 1, segmentId: "seg-bad-edit", state: "writing", editMessageId: "B", editMode: "replace", append: "refused text" },
+    { seq: 2, segmentId: "seg-next-reply", state: "writing", replyMessageId: "R2", append: "recovery" },
+    { seq: 3, segmentId: "seg-bad-edit", state: "writing", editMessageId: "B", replyAbandoned: true },
+    { seq: 4, segmentId: "seg-next-reply", state: "writing", replyMessageId: "R2", append: " reply" },
+  ], NO_INSTANCE_LIVE, 1_000);
+  assert.equal(liveBlockEditForMessage(state, "B"), undefined);
+  assert.equal(liveReplyText(state, "R2"), "recovery reply");
 });
