@@ -15,16 +15,18 @@ const {
   READING_SELECTION_FADE_MS,
   applyCollaborativeSelectionsToHast,
   collaborativeSelectionBackground,
-  extractCoEditInsertedRanges,
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
-  isPendingHumanCoEdit,
-  isSameHumanEditor,
   normalizeSelectionRange,
-  resolveCoEditBaselineBody,
   resolveReadingSelectionPhase,
   sliceHastTextNode,
 } = require("./collaborative-selection.ts");
+const {
+  extractCoEditInsertedRanges,
+  isPendingHumanCoEdit,
+  isSameHumanEditor,
+  resolveCoEditBaselineBody,
+} = require("./coedit-inline-trace.ts");
 const {
   collaborativeSelectionsForBlock,
   createWorkingCursorStore,

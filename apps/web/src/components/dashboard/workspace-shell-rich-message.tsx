@@ -34,6 +34,7 @@ import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
   INLINE_COMMENT_SLOT_TAG,
   applyCollaborativeSelectionsToHast,
+  collectVisibleHastText,
   normalizeSelectionRange,
   sliceHastTextNode,
   type CollaborativeSelectionRange,
@@ -132,21 +133,6 @@ function CollaborativeCursorSlot() {
 
 type HastNode = SelectionHastNode;
 
-const CURSOR_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
-
-function collectRenderedText(node: HastNode, out: string[] = []): string {
-  if (!Array.isArray(node.children)) return "";
-  if (node.type === "element" && node.tagName && CURSOR_SKIP_TAGS.has(node.tagName)) return "";
-  for (const child of node.children) {
-    if (child.type === "text" && typeof child.value === "string") {
-      out.push(child.value);
-    } else {
-      collectRenderedText(child, out);
-    }
-  }
-  return out.join("");
-}
-
 function collectActiveSelections(
   cursor: RichMessageCollaborativeCursor | undefined,
   extraSelections: readonly CollaborativeSelectionRange[] | undefined,
@@ -217,7 +203,7 @@ function rehypeCollaborativeCursor(
 
       let insertedMidBlock = false;
       if (targetRange) {
-        const renderedText = collectRenderedText(tree);
+        const renderedText = collectVisibleHastText(tree);
         const totalRendered = renderedText.length;
         const mapped = options?.rawSource
           ? mapRawRangeToRendered(options.rawSource, renderedText, targetRange.start, targetRange.end)
@@ -230,7 +216,6 @@ function rehypeCollaborativeCursor(
           let offset = 0;
           const visit = (node: HastNode) => {
             if (insertedMidBlock || !Array.isArray(node.children)) return;
-            if (node.type === "element" && node.tagName && CURSOR_SKIP_TAGS.has(node.tagName)) return;
             const nextChildren: HastNode[] = [];
             for (const child of node.children) {
               if (!insertedMidBlock && child.type === "text" && typeof child.value === "string") {

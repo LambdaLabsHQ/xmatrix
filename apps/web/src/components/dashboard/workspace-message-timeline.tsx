@@ -248,11 +248,10 @@ import {
   collaborativeSelectionsForBlock,
   type OffscreenActivityItem,
 } from "./working-cursor-state";
+import { extractCoEditInsertedRanges, isPendingHumanCoEdit } from "./coedit-inline-trace";
 import {
-  extractCoEditInsertedRanges,
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
-  isPendingHumanCoEdit,
   REDUCTION_ANCHOR_COLOR,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";

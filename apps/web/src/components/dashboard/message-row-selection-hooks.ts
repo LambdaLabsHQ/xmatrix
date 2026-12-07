@@ -5,12 +5,14 @@ import { HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { setBounded } from "../../lib/bounded-collection";
 import {
-  READING_SELECTION_DURATION_MS,
-  READING_SELECTION_FADE_MS,
   resolveCoEditBaselineBody,
-  resolveReadingSelectionPhase,
   type ChannelBlockRevisionsPayload,
   type CoEditActorIdentity,
+} from "./coedit-inline-trace";
+import {
+  READING_SELECTION_DURATION_MS,
+  READING_SELECTION_FADE_MS,
+  resolveReadingSelectionPhase,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
 

@@ -5,16 +5,15 @@ import {
   readingSelectionPhase,
   selectionNormalizeSpan,
 } from "@xmatrix/core-mbt";
-import type { BlockRevisionKind } from "@xmatrix/protocol";
 
 /**
- * Pure helpers for rendering Google Docs-style remote collaborator text selections
- * on Channel prose blocks and Pages documents:
- * - Highlights ONLY when `selectionStart < selectionEnd` (active range selection).
- * - Uses a ~22% translucent tint of the collaborator's cursor color so foreground
- *   text remains 100% opaque and crisp.
- * - Normal typing / appending (`selectionStart === selectionEnd` or omitted) produces
- *   zero highlight nodes.
+ * HAST collaborative selection, reading-focus span selection, and in-flow
+ * comment slot injection for Channel prose blocks:
+ * - Highlights ONLY when `selectionStart < selectionEnd`.
+ * - Zero tag-skipping blacklists: inline `<code>`, fenced `<pre>`, and prose
+ *   all stay visible to selection & comment anchoring.
+ * - Uses Z3-proved `@xmatrix/core-mbt` primitives for AST run mapping, inline
+ *   code backtick stripping, and exact leaf-block comment slot ownership.
  */
 
 export const COLLABORATIVE_SELECTION_ALPHA = 0.22;
@@ -47,11 +46,6 @@ export interface CollaborativeSelectionRange {
   readonly actorId?: string;
   readonly actorKind?: "agent" | "user";
   readonly label?: string;
-  /**
-   * - `"reading"`: gentler 15% tint, `data-reading-selection="true"`, and smooth fade-out.
-   * - `"coedit"`: subtle 12% author tint + underline for unreduced cross-author human insertions.
-   * - `"anchor"`: warm gold highlight marking a passage with an open inline comment.
-   */
   readonly kind?: "selection" | "reading" | "coedit" | "anchor";
   /** For `"anchor"` ranges: comment message ID (or `"__draft__"`) attached to this span. */
   readonly commentId?: string;
@@ -59,258 +53,6 @@ export interface CollaborativeSelectionRange {
   readonly active?: boolean;
   /** True during the fade-out tail of a transient reading selection. */
   readonly fading?: boolean;
-}
-
-export interface CoEditActorIdentity {
-  readonly kind?: string;
-  readonly userId?: string;
-  readonly identityId?: string;
-  readonly instanceId?: string;
-  readonly label?: string;
-  readonly agentName?: string;
-}
-
-export interface CoEditBlockAuthorInfo {
-  readonly senderKind?: "agent" | "app" | "user" | "system";
-  readonly senderId?: string;
-  readonly senderInstanceId?: string;
-  readonly author?: string;
-  readonly editedAt?: string;
-  readonly editedBy?: CoEditActorIdentity;
-}
-
-function normalizeUserActorId(raw: string | undefined): string {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return "";
-  return trimmed.startsWith("user:") ? trimmed.slice("user:".length).trim() : trimmed;
-}
-
-function normalizeActorLabel(raw: string | undefined): string {
-  return (raw ?? "").trim().toLowerCase();
-}
-
-/**
- * True when two `editedBy` descriptors identify the same human collaborator.
- * Used to keep a single pre-edit baseline across consecutive Yjs/save flushes
- * while a human is inserting an inline question or critique into someone else's block.
- */
-export function isSameHumanEditor(
-  a: CoEditActorIdentity | undefined,
-  b: CoEditActorIdentity | undefined,
-): boolean {
-  if (!a || !b || a.kind !== "user" || b.kind !== "user") return false;
-  const idA = normalizeUserActorId(a.userId || a.identityId);
-  const idB = normalizeUserActorId(b.userId || b.identityId);
-  if (idA && idB) return idA === idB;
-  const labelA = normalizeActorLabel(a.label);
-  const labelB = normalizeActorLabel(b.label);
-  return Boolean(labelA && labelB && labelA === labelB);
-}
-
-/**
- * True when a block's latest edit was made by a human (`editedBy.kind === "user"`)
- * who is NOT the original creator of the block (e.g. a human inserting an inline
- * question into an Agent's block or another human's block).
- *
- * Self-edits and Agent crystallization edits return `false` so settled prose stays
- * pure black with zero stray highlighting.
- */
-export function isPendingHumanCoEdit(block: CoEditBlockAuthorInfo): boolean {
-  if (!block.editedAt || !block.editedBy) return false;
-  if (block.editedBy.kind !== "user") return false;
-  if (block.senderKind === "agent") return true;
-  if (block.senderKind !== "user") return false;
-  const senderUserId = normalizeUserActorId(block.senderId);
-  const editorUserId = normalizeUserActorId(block.editedBy.userId || block.editedBy.identityId);
-  if (senderUserId && editorUserId) return senderUserId !== editorUserId;
-  const senderLabel = normalizeActorLabel(block.author);
-  const editorLabel = normalizeActorLabel(block.editedBy.label);
-  if (senderLabel && editorLabel) return senderLabel !== editorLabel;
-  return false;
-}
-
-interface TextSpan {
-  readonly start: number;
-  readonly end: number;
-}
-
-interface IndexedLine {
-  readonly text: string;
-  readonly trimmed: string;
-  readonly start: number;
-  readonly end: number;
-}
-
-function trimNonWhitespaceSpan(source: string, start: number, end: number): TextSpan | null {
-  let s = Math.max(0, start);
-  let e = Math.min(source.length, end);
-  while (s < e && /\s/u.test(source[s]!)) s += 1;
-  while (e > s && /\s/u.test(source[e - 1]!)) e -= 1;
-  return s < e ? { start: s, end: e } : null;
-}
-
-function splitIndexedLines(text: string, baseOffset: number): IndexedLine[] {
-  const lines: IndexedLine[] = [];
-  let cursor = 0;
-  while (cursor <= text.length) {
-    const nl = text.indexOf("\n", cursor);
-    const end = nl < 0 ? text.length : nl;
-    const lineText = text.slice(cursor, end);
-    lines.push({
-      text: lineText,
-      trimmed: lineText.trim(),
-      start: baseOffset + cursor,
-      end: baseOffset + end,
-    });
-    if (nl < 0) break;
-    cursor = nl + 1;
-  }
-  return lines;
-}
-
-/**
- * Computes UTF-16 surrogate-pair-safe common prefix and suffix lengths between
- * `before` and `after` in O(n) time.
- */
-export function commonAffixLengths(
-  before: string,
-  after: string,
-): { readonly prefix: number; readonly suffix: number } {
-  const minLen = Math.min(before.length, after.length);
-  let prefix = 0;
-  while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-  if (prefix > 0 && prefix < after.length) {
-    const code = after.charCodeAt(prefix);
-    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
-  }
-
-  let suffix = 0;
-  const maxSuffix = minLen - prefix;
-  while (
-    suffix < maxSuffix &&
-    before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
-  ) {
-    suffix += 1;
-  }
-  if (suffix > 0 && after.length - suffix < after.length) {
-    const code = after.charCodeAt(after.length - suffix);
-    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
-  }
-  return { prefix, suffix };
-}
-
-function inlineInsertedSpan(prevLine: string, currLine: IndexedLine, fullBody: string): TextSpan | null {
-  const { prefix, suffix } = commonAffixLengths(prevLine, currLine.text);
-  const endInLine = currLine.text.length - suffix;
-  if (endInLine <= prefix) return null;
-  return trimNonWhitespaceSpan(fullBody, currLine.start + prefix, currLine.start + endInLine);
-}
-
-/**
- * Extracts exact raw Markdown `[start, end)` spans newly inserted or modified in
- * `currentBody` relative to `previousBody`, ignoring pure deletions and whitespace-only
- * Markdown canonicalization (such as blank lines added around lists by ProseMirror).
- */
-export function extractCoEditInsertedRanges(
-  previousBody: string | undefined,
-  currentBody: string,
-): TextSpan[] {
-  if (!previousBody || !currentBody || previousBody === currentBody) return [];
-  if (previousBody.trim().length === 0) return [];
-
-  const { prefix, suffix } = commonAffixLengths(previousBody, currentBody);
-
-  const currMidEnd = currentBody.length - suffix;
-  const prevMidEnd = previousBody.length - suffix;
-  if (currMidEnd <= prefix) return [];
-
-  const prevMid = previousBody.slice(prefix, prevMidEnd);
-  const currMid = currentBody.slice(prefix, currMidEnd);
-
-  // Fast path: clean single-point insertion (no removed text in the middle).
-  if (prevMid.length === 0) {
-    const single = trimNonWhitespaceSpan(currentBody, prefix, currMidEnd);
-    return single ? [single] : [];
-  }
-
-  const prevLines = splitIndexedLines(prevMid, prefix);
-  const currLines = splitIndexedLines(currMid, prefix);
-
-  // Guard quadratic LCS on unusually large full-block rewrites.
-  if (prevLines.length * currLines.length > 160_000) {
-    const fallback = trimNonWhitespaceSpan(currentBody, prefix, currMidEnd);
-    return fallback ? [fallback] : [];
-  }
-
-  const prevNonEmpty = prevLines.filter((line) => line.trimmed.length > 0);
-  const currNonEmpty = currLines.filter((line) => line.trimmed.length > 0);
-  if (currNonEmpty.length === 0) return [];
-
-  const n = prevNonEmpty.length;
-  const m = currNonEmpty.length;
-  const dp: Uint16Array[] = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    const row = dp[i]!;
-    const nextRow = dp[i + 1]!;
-    const prevKey = prevNonEmpty[i]!.trimmed;
-    for (let j = m - 1; j >= 0; j -= 1) {
-      if (prevKey === currNonEmpty[j]!.trimmed) {
-        row[j] = nextRow[j + 1]! + 1;
-      } else {
-        row[j] = nextRow[j]! >= row[j + 1]! ? nextRow[j]! : row[j + 1]!;
-      }
-    }
-  }
-
-  const anchors: Array<{ readonly prevIdx: number; readonly currIdx: number }> = [];
-  let pi = 0;
-  let cj = 0;
-  while (pi < n && cj < m) {
-    if (prevNonEmpty[pi]!.trimmed === currNonEmpty[cj]!.trimmed) {
-      anchors.push({ prevIdx: pi, currIdx: cj });
-      pi += 1;
-      cj += 1;
-    } else if (dp[pi + 1]![cj]! >= dp[pi]![cj + 1]!) {
-      pi += 1;
-    } else {
-      cj += 1;
-    }
-  }
-  anchors.push({ prevIdx: n, currIdx: m });
-
-  const spans: TextSpan[] = [];
-  let prevCursor = 0;
-  let currCursor = 0;
-  for (const anchor of anchors) {
-    const prevGap = prevNonEmpty.slice(prevCursor, anchor.prevIdx);
-    const currGap = currNonEmpty.slice(currCursor, anchor.currIdx);
-    prevCursor = anchor.prevIdx + 1;
-    currCursor = anchor.currIdx + 1;
-    if (currGap.length === 0) continue;
-
-    if (prevGap.length === 0) {
-      for (const line of currGap) {
-        const span = trimNonWhitespaceSpan(currentBody, line.start, line.end);
-        if (span) spans.push(span);
-      }
-      continue;
-    }
-
-    const pairedCount = Math.min(prevGap.length, currGap.length);
-    for (let k = 0; k < pairedCount; k += 1) {
-      const span = inlineInsertedSpan(prevGap[k]!.text, currGap[k]!, currentBody);
-      if (span) spans.push(span);
-    }
-    for (let k = pairedCount; k < currGap.length; k += 1) {
-      const line = currGap[k]!;
-      const span = trimNonWhitespaceSpan(currentBody, line.start, line.end);
-      if (span) spans.push(span);
-    }
-  }
-
-  return spans;
 }
 
 export interface NormalizedSelectionOffsets {
@@ -334,8 +76,7 @@ export interface SelectionHastNode {
 
 /**
  * Slices a HAST text node while preserving `position.start/end.offset` when the node maps
- * 1:1 to raw Markdown offsets, keeping downstream `@mention` chip verification intact
- * across mid-block caret splits and reading/selection wrappers.
+ * 1:1 to raw Markdown offsets, keeping downstream `@mention` chip verification intact.
  */
 export function sliceHastTextNode<T extends SelectionHastNode>(
   node: T,
@@ -359,14 +100,7 @@ export function sliceHastTextNode<T extends SelectionHastNode>(
   return { type: "text", value } as T;
 }
 
-// No tag-skipping blacklist: inline `<code>`, fenced `<pre>`, and all rich
-// text runs stay visible to collaborative selection & comment anchoring so
-// selections anywhere highlight and bind to their exact owning block.
-
-/**
- * Converts a collaborator's solid cursor color into a ~22% translucent selection
- * background fill while leaving foreground text opacity untouched.
- */
+/** Converts a collaborator's solid cursor color into a translucent selection fill. */
 export function collaborativeSelectionBackground(color: string, alpha = COLLABORATIVE_SELECTION_ALPHA): string {
   const trimmed = color.trim();
   const hex = trimmed.startsWith("#") ? trimmed.slice(1) : "";
@@ -392,11 +126,6 @@ export function commentAnchorStyle(color: string, active = false): string {
   return `background-color: ${background}; border-bottom: 1px solid ${underline}; border-radius: 2px;`;
 }
 
-/**
- * Normalizes a `[start, end)` selection range. Strictly returns `null` unless
- * `start < end` after clamping, ensuring collapsed carets and normal typing emit
- * zero text highlights.
- */
 export function normalizeSelectionRange(
   start: number | undefined,
   end: number | undefined,
@@ -405,10 +134,6 @@ export function normalizeSelectionRange(
   return selectionNormalizeSpan(start, end, maxLength);
 }
 
-/**
- * Resolves the lifecycle phase of a transient reading selection (`visible` -> `fading` -> `expired`)
- * over its `~6s` dwell window. Under reduced motion, skips the fade tail and clears cleanly at expiry.
- */
 export function resolveReadingSelectionPhase(
   elapsedMs: number,
   options?: {
@@ -425,106 +150,43 @@ export function resolveReadingSelectionPhase(
   );
 }
 
-const READING_MIN_CLAUSE_CHARS = 18;
 const READING_MAX_CLAUSE_CHARS = 72;
-const READING_SOFT_BREAK_PATTERN = /[。！？.!?;；\n]/u;
-const READING_CLAUSE_BREAK_PATTERN = /[，,：:、—–-]/u;
 
-function trimReadingSpan(text: string, rawStart: number, rawEnd: number): { readonly start: number; readonly end: number } | null {
+function trimReadingSpan(body: string, rawStart: number, rawEnd: number): { readonly start: number; readonly end: number } | null {
   let start = Math.max(0, rawStart);
-  let end = Math.min(text.length, rawEnd);
-  while (start < end && /[\s*`_~#>]/u.test(text[start]!)) start += 1;
-  while (end > start && /[\s*`_~]/u.test(text[end - 1]!)) end -= 1;
+  let end = Math.min(body.length, rawEnd);
+  while (start < end && /[\s*`_~#>]/u.test(body[start]!)) start += 1;
+  while (end > start && /[\s*`_~]/u.test(body[end - 1]!)) end -= 1;
   return start < end ? { start, end } : null;
 }
 
-function findNonCodeProseSpan(body: string): { readonly start: number; readonly end: number } | null {
-  let offset = 0;
-  let inFence = false;
-  for (const line of body.split("\n")) {
-    const lineStart = offset;
-    const lineEnd = lineStart + line.length;
-    offset = lineEnd + 1;
-    const trimmed = line.trim();
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || !trimmed || /^\|?[-:\s|]+\|?$/u.test(trimmed)) continue;
-    const prefixMatch = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/u.exec(line);
-    const contentStart = lineStart + (prefixMatch ? prefixMatch[0].length : 0);
-    const span = trimReadingSpan(body, contentStart, lineEnd);
-    if (span) return span;
-  }
-  return null;
-}
-
-function clampReadingClause(
+function boundReadingSpan(
   body: string,
-  clauseStart: number,
-  clauseEnd: number,
+  rawStart: number,
+  rawEnd: number,
   anchorStart?: number,
   anchorEnd?: number,
 ): { readonly start: number; readonly end: number } | null {
-  const trimmed = trimReadingSpan(body, clauseStart, clauseEnd);
+  const trimmed = trimReadingSpan(body, rawStart, rawEnd);
   if (!trimmed) return null;
-  let { start, end } = trimmed;
-
-  if (end - start <= READING_MAX_CLAUSE_CHARS) {
-    // Even within 72 chars, stop at the first complete sentence boundary past 18 chars.
-    for (let i = start + READING_MIN_CLAUSE_CHARS; i < end; i += 1) {
-      if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
-        const candidateEnd = i + 1;
-        if (anchorEnd === undefined || candidateEnd >= anchorEnd) {
-          end = candidateEnd;
-          break;
-        }
-      }
-    }
-    return trimReadingSpan(body, start, end);
-  }
-
-  // If anchored on a mention later in the line, center a crisp <=72 char window around it.
+  let start = trimmed.start;
+  const end = trimmed.end;
+  if (end - start <= READING_MAX_CLAUSE_CHARS) return trimmed;
   if (anchorStart !== undefined && anchorEnd !== undefined && anchorEnd - start > READING_MAX_CLAUSE_CHARS) {
     start = Math.max(start, anchorStart - 24);
-    while (start > trimmed.start && start < anchorStart && !/[\s，,。！？.!?;；]/u.test(body[start - 1]!)) {
-      start += 1;
-    }
   }
-
   const limit = Math.min(end, start + READING_MAX_CLAUSE_CHARS);
-  let cut = limit;
-  // Prefer a sentence or clause punctuation break between [start + 20, limit].
-  let bestPunct = -1;
-  for (let i = start + READING_MIN_CLAUSE_CHARS; i < limit; i += 1) {
-    const ch = body[i]!;
-    if (READING_SOFT_BREAK_PATTERN.test(ch)) {
-      if (anchorEnd === undefined || i + 1 >= anchorEnd) {
-        bestPunct = i + 1;
-        break;
-      }
-    } else if (READING_CLAUSE_BREAK_PATTERN.test(ch) && (anchorEnd === undefined || i >= anchorEnd)) {
-      bestPunct = i;
-    }
-  }
-  if (bestPunct > start) {
-    cut = bestPunct;
-  } else if (cut < end && /[A-Za-z0-9]/u.test(body[cut - 1]!) && /[A-Za-z0-9]/u.test(body[cut]!)) {
-    // Avoid slicing an ASCII word mid-token.
-    const prevSpace = body.lastIndexOf(" ", cut);
-    if (prevSpace >= start + READING_MIN_CLAUSE_CHARS && (anchorEnd === undefined || prevSpace >= anchorEnd)) {
-      cut = prevSpace;
-    }
-  }
+  const breakIdx = body.slice(start + 18, limit).search(/[。！？.!?;；]/u);
+  const cut = breakIdx >= 0 && (anchorEnd === undefined || start + 18 + breakIdx + 1 >= anchorEnd)
+    ? start + 18 + breakIdx + 1
+    : limit;
   return trimReadingSpan(body, start, cut);
 }
 
 /**
- * Extracts a restrained, human-like reading focus clause (~18–72 chars) from a block's
- * Markdown body for transient Agent `verb: "reading"` highlighting:
- * 1. Uses explicit `selectionStart < selectionEnd` when provided by the protocol.
- * 2. Otherwise prioritizes the sentence/clause containing `@actorName` (or base `@name`).
- * 3. Otherwise highlights the opening natural sentence/phrase (never plastering the whole block).
+ * Selects a restrained reading focus span (`<= 72` chars) for transient Agent
+ * `verb: "reading"` highlighting: explicit protocol range -> `@actor` mention
+ * line -> first non-fence prose line.
  */
 export function extractReadingFocusRange(
   body: string,
@@ -542,44 +204,37 @@ export function extractReadingFocusRange(
   const cleanActor = options?.actorName?.trim().replace(/^@+/, "");
   if (cleanActor) {
     const baseName = cleanActor.split(":")[0];
-    const needles = baseName && baseName !== cleanActor
-      ? [`@${cleanActor}`, `@${baseName}`]
-      : [`@${cleanActor}`];
+    const needles = baseName && baseName !== cleanActor ? [`@${cleanActor}`, `@${baseName}`] : [`@${cleanActor}`];
     const lowerBody = body.toLowerCase();
     for (const needle of needles) {
       const idx = lowerBody.indexOf(needle.toLowerCase());
       if (idx < 0) continue;
-      const mentionEnd = idx + needle.length;
-      let lineStart = body.lastIndexOf("\n", idx) + 1;
-      let lineEnd = body.indexOf("\n", mentionEnd);
-      if (lineEnd < 0) lineEnd = body.length;
-      // Narrow to the sentence containing the mention inside that line.
-      for (let i = idx - 1; i >= lineStart; i -= 1) {
-        if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
-          lineStart = i + 1;
-          break;
-        }
-      }
-      for (let i = mentionEnd; i < lineEnd; i += 1) {
-        if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
-          lineEnd = i + 1;
-          break;
-        }
-      }
-      const mentionSpan = clampReadingClause(body, lineStart, lineEnd, idx, mentionEnd);
-      if (mentionSpan) return mentionSpan;
+      const lineStart = body.lastIndexOf("\n", idx) + 1;
+      const nextNl = body.indexOf("\n", idx + needle.length);
+      const span = boundReadingSpan(body, lineStart, nextNl < 0 ? body.length : nextNl, idx, idx + needle.length);
+      if (span) return span;
     }
   }
 
-  const prose = findNonCodeProseSpan(body);
-  if (!prose) return null;
-  return clampReadingClause(body, prose.start, prose.end);
+  let offset = 0;
+  let inFence = false;
+  for (const line of body.split("\n")) {
+    const lineStart = offset;
+    const lineEnd = lineStart + line.length;
+    offset = lineEnd + 1;
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed || /^\|?[-:\s|]+\|?$/u.test(trimmed)) continue;
+    const prefixMatch = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/u.exec(line);
+    const span = boundReadingSpan(body, lineStart + (prefixMatch ? prefixMatch[0].length : 0), lineEnd);
+    if (span) return span;
+  }
+  return null;
 }
 
-/**
- * Extracts valid optional `selectionStart` / `selectionEnd` offsets from a live WS
- * presence or block-draft payload. Returns `undefined` for collapsed or absent ranges.
- */
 export function extractWorkingPresenceSelection(raw: unknown): NormalizedSelectionOffsets | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const candidate = raw as { selectionStart?: unknown; selectionEnd?: unknown };
@@ -587,17 +242,17 @@ export function extractWorkingPresenceSelection(raw: unknown): NormalizedSelecti
     return undefined;
   }
   const normalized = normalizeSelectionRange(candidate.selectionStart, candidate.selectionEnd);
-  if (!normalized) return undefined;
-  return { selectionStart: normalized.start, selectionEnd: normalized.end };
+  return normalized ? { selectionStart: normalized.start, selectionEnd: normalized.end } : undefined;
 }
 
-function collectVisibleText(node: SelectionHastNode, out: string[] = []): string {
+/** Collects all text across a HAST subtree with zero tag-skipping blacklists. */
+export function collectVisibleHastText(node: SelectionHastNode, out: string[] = []): string {
   if (!Array.isArray(node.children)) return "";
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
       out.push(child.value);
     } else {
-      collectVisibleText(child, out);
+      collectVisibleHastText(child, out);
     }
   }
   return out.join("");
@@ -630,25 +285,19 @@ function collectVisibleRuns(
     const elStart = node.position?.start?.offset;
     const elEnd = node.position?.end?.offset;
     if (typeof elStart === "number" && typeof elEnd === "number" && elEnd > elStart) {
-      const delimiterLen = countLeadingBackticks(rawSource, elStart, elEnd);
-      const inner = commentInlineCodeRawSpan(elStart, elEnd, delimiterLen);
+      const inner = commentInlineCodeRawSpan(elStart, elEnd, countLeadingBackticks(rawSource, elStart, elEnd));
       if (inner.valid) nextInherited = { start: inner.innerStart, end: inner.innerEnd };
     }
   }
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
-      const len = child.value.length;
       const renderedStart = cursor.offset;
-      const renderedEnd = renderedStart + len;
+      const renderedEnd = renderedStart + child.value.length;
       cursor.offset = renderedEnd;
       const rawStart = child.position?.start?.offset ?? nextInherited?.start;
       const rawEnd = child.position?.end?.offset ?? nextInherited?.end;
       const hasRaw = typeof rawStart === "number" && typeof rawEnd === "number" && rawEnd >= rawStart;
-      runs.push({
-        renderedStart,
-        renderedEnd,
-        ...(hasRaw ? { rawStart, rawEnd } : {}),
-      });
+      runs.push({ renderedStart, renderedEnd, ...(hasRaw ? { rawStart, rawEnd } : {}) });
     } else {
       collectVisibleRuns(child, runs, cursor, rawSource, nextInherited);
     }
@@ -676,14 +325,13 @@ function mapRawRangeFromAstRuns(
     mappedStart = Math.min(mappedStart, mapped.start);
     mappedEnd = Math.max(mappedEnd, mapped.end);
   }
-  if (!Number.isFinite(mappedStart) || mappedEnd <= mappedStart) return null;
-  return { start: mappedStart, end: mappedEnd };
+  return Number.isFinite(mappedStart) && mappedEnd > mappedStart ? { start: mappedStart, end: mappedEnd } : null;
 }
 
 /**
- * Wraps every rendered text slice covered by one or more non-empty remote
- * collaborator selections in a translucent cursor-colored `<span>` while keeping
- * foreground text 100% opaque and leaving unselected or empty ranges untouched.
+ * Wraps every rendered text slice covered by one or more non-empty collaborator
+ * selections or comment anchors in a translucent `<span>` and injects in-flow
+ * `<xmatrix-comment-slot>` nodes directly beneath their exact owning blocks.
  */
 export function applyCollaborativeSelectionsToHast(
   tree: SelectionHastNode,
@@ -712,7 +360,7 @@ export function applyCollaborativeSelectionsToHast(
       });
     }
   }
-  const renderedText = collectVisibleText(tree);
+  const renderedText = collectVisibleHastText(tree);
   const totalRendered = renderedText.length;
   if (totalRendered === 0) {
     if (expectedAnchors.length > 0) {
@@ -738,11 +386,7 @@ export function applyCollaborativeSelectionsToHast(
       : validRaw);
     const clamped = normalizeSelectionRange(mapped.start, mapped.end, totalRendered);
     if (!clamped) continue;
-    mappedRanges.push({
-      ...selection,
-      start: clamped.start,
-      end: clamped.end,
-    });
+    mappedRanges.push({ ...selection, start: clamped.start, end: clamped.end });
   }
   if (mappedRanges.length === 0) {
     if (expectedAnchors.length > 0) {
@@ -790,7 +434,6 @@ export function applyCollaborativeSelectionsToHast(
             nextChildren.push(sliceHastTextNode(child, text, localFrom, localTo));
             continue;
           }
-          // Layer translucent spans cleanly when multiple collaborators overlap; top-most wins metadata.
           let wrapped: SelectionHastNode = sliceHastTextNode(child, text, localFrom, localTo);
           for (const range of covering) {
             const isReading = range.kind === "reading";
@@ -876,9 +519,7 @@ function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
   return {
     type: "element",
     tagName: INLINE_COMMENT_SLOT_TAG,
-    properties: {
-      dataCommentIds: ids.join(","),
-    },
+    properties: { dataCommentIds: ids.join(",") },
     children: [],
   };
 }
@@ -894,11 +535,9 @@ function nodeRawBounds(node: SelectionHastNode): { readonly hasPos: boolean; rea
 
 /**
  * Injects `<xmatrix-comment-slot>` in-flow directly after the exact paragraph,
- * heading, table, code block, or list item containing each comment passage so
- * comments occupy real document space right where the user selected.
+ * heading, table, code block, or list item containing each comment passage.
  * Uses Z3-proved `commentBlockSlotDecision` (highlighted spans first, then exact
- * AST block position overlap for `<pre>` / reference chips) so comments never
- * spuriously fall to the bottom of the message.
+ * AST block position overlap) so comments never spuriously fall to message bottom.
  */
 function insertInlineCommentSlots(
   root: SelectionHastNode,
@@ -926,7 +565,6 @@ function insertInlineCommentSlots(
       emitted.add(anchor.id);
       fresh.push(anchor.id);
     }
-    // Also claim any highlighted comment id not present in expectedAnchors (defensive).
     for (const id of highlightedIds) {
       if (emitted.has(id)) continue;
       emitted.add(id);
@@ -939,7 +577,6 @@ function insertInlineCommentSlots(
     if (!Array.isArray(node.children) || node.children.length === 0) return;
 
     if (node.type === "element" && node.tagName === "li") {
-      // First walk child blocks (e.g. loose-list <p> or nested <ul>/<ol>).
       const nextChildren: SelectionHastNode[] = [];
       let insertedOwnSlot = false;
       const ownIds = new Set<string>();
@@ -995,86 +632,4 @@ function insertInlineCommentSlots(
   if (missing.length > 0 && Array.isArray(root.children)) {
     root.children = [...root.children, makeCommentSlotNode(missing)];
   }
-}
-
-export interface ChannelBlockRevisionAuthor {
-  kind: "user" | "agent" | "system";
-  id: string;
-  label?: string;
-}
-
-export interface ChannelBlockRevisionEntry {
-  revision: number;
-  kind: BlockRevisionKind;
-  basedOnRevision: number | null;
-  authors: readonly ChannelBlockRevisionAuthor[];
-  body: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ChannelBlockRevisionsPayload {
-  blockId: string;
-  channelId: string;
-  currentVersion: number;
-  recalledAt: string | null;
-  revisions: readonly ChannelBlockRevisionEntry[];
-}
-
-function walkRevisionBaseline(
-  sorted: readonly ChannelBlockRevisionEntry[],
-  latest: ChannelBlockRevisionEntry,
-  shouldStepPast: (prev: ChannelBlockRevisionEntry) => boolean,
-): ChannelBlockRevisionEntry | undefined {
-  const byRevision = new Map(sorted.map((entry) => [entry.revision, entry]));
-  let baseline: ChannelBlockRevisionEntry | undefined;
-  let cursor: ChannelBlockRevisionEntry | undefined = latest;
-  const visited = new Set<number>();
-
-  while (cursor && !visited.has(cursor.revision)) {
-    visited.add(cursor.revision);
-    const prev: ChannelBlockRevisionEntry | undefined = cursor.basedOnRevision !== null
-      ? byRevision.get(cursor.basedOnRevision)
-      : sorted.find((entry) => entry.revision < cursor!.revision);
-    if (!prev || prev.body === null) break;
-    baseline = prev;
-    if (!shouldStepPast(prev)) break;
-    cursor = prev;
-  }
-  return baseline;
-}
-
-function revisionAuthoredByHuman(
-  entry: ChannelBlockRevisionEntry,
-  editor: CoEditActorIdentity,
-): boolean {
-  if (entry.kind !== "edit" || entry.authors.length === 0) return false;
-  return entry.authors.every((author) =>
-    isSameHumanEditor(
-      { kind: author.kind, userId: author.id, identityId: author.id, label: author.label },
-      editor,
-    ),
-  );
-}
-
-/**
- * Resolves the pre-streak baseline body before consecutive edits by `editedBy`
- * from `/revisions`, used to restore unreduced cross-author inline co-edit traces
- * after a page reload.
- */
-export function resolveCoEditBaselineBody(
-  payload: Pick<ChannelBlockRevisionsPayload, "revisions"> | null | undefined,
-  currentBody: string,
-  editedBy: CoEditActorIdentity | undefined,
-): string | null {
-  if (!editedBy || editedBy.kind !== "user") return null;
-  if (!payload || !Array.isArray(payload.revisions) || payload.revisions.length === 0) return null;
-  const sorted = [...payload.revisions].sort((a, b) => b.revision - a.revision);
-  const latest = sorted[0];
-  if (!latest || !revisionAuthoredByHuman(latest, editedBy)) return null;
-
-  const baseline = walkRevisionBaseline(sorted, latest, (prev) => revisionAuthoredByHuman(prev, editedBy));
-
-  if (!baseline || baseline.body === null || baseline.body === currentBody) return null;
-  return baseline.body;
 }
