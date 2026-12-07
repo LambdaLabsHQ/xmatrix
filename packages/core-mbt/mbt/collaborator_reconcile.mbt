@@ -80,18 +80,19 @@ pub fn connector_edit_should_replay(
 //
 // Action kinds:
 //   0 = noop
-//   1 = spawn
+//   1 = spawn (pre-connect — `:N` has not materialized yet)
 //   2 = reconfigure (model / effort / goal)
 //   3 = handoff (agent / machine / repo / pwd)
-//   4 = stop
+//   4 = stop (remove collaborator declaration in place)
 //   5 = interrupt (transient turn signal — never mutates document)
-//   6 = reborn (restore struck-through birthplace expression)
+//   6 = reborn (evaluator restart of existing live/failed-wake slot — never mutates document)
+//   7 = bind_ordinal (instance connected/live — materialize `:N` onto unbound declaration)
 //
 // Birthplace rewrite modes:
 //   0 = none
 //   1 = update
 //   2 = remove
-//   3 = restore
+//   3 = bind
 
 ///|
 pub(all) struct BirthplaceSyncPlan {
@@ -116,14 +117,15 @@ pub fn collaborator_birthplace_sync_plan(
   // Theorem BP-3 (Fail-Closed): failed actions or instances without a birthplace never mutate the document.
   proof_ensure: out => action_succeeded || out.rewrite_mode == 0,
   proof_ensure: out => has_birthplace || out.rewrite_mode == 0,
-  // Theorem BP-4 (Purity of Transient & Spawn Actions): interrupt (5) and spawn (1) never rewrite an existing birthplace.
-  proof_ensure: out => action_kind != 5 || out.rewrite_mode == 0,
+  // Theorem BP-4 (Purity of Operational & Pre-Connect Actions): spawn (1), interrupt (5), and reborn (6) never mutate document spec.
   proof_ensure: out => action_kind != 1 || out.rewrite_mode == 0,
+  proof_ensure: out => action_kind != 5 || out.rewrite_mode == 0,
+  proof_ensure: out => action_kind != 6 || out.rewrite_mode == 0,
   // Theorem BP-5 (Exact Birthplace Projection Completeness):
   proof_ensure: out => !(origin == 0 && action_succeeded && has_birthplace && action_kind == 2) || out.rewrite_mode == 1,
   proof_ensure: out => !(origin == 0 && action_succeeded && has_birthplace && action_kind == 3) || out.rewrite_mode == 1,
   proof_ensure: out => !(origin == 0 && action_succeeded && has_birthplace && action_kind == 4) || out.rewrite_mode == 2,
-  proof_ensure: out => !(origin == 0 && action_succeeded && has_birthplace && action_kind == 6) || out.rewrite_mode == 3,
+  proof_ensure: out => !(origin == 0 && action_succeeded && has_birthplace && action_kind == 7) || out.rewrite_mode == 3,
 } {
   let rewrite_mode = if origin != 0 || !action_succeeded || !has_birthplace {
     0
@@ -131,7 +133,7 @@ pub fn collaborator_birthplace_sync_plan(
     1
   } else if action_kind == 4 {
     2
-  } else if action_kind == 6 {
+  } else if action_kind == 7 {
     3
   } else {
     0
@@ -196,45 +198,72 @@ pub fn collaborator_birthplace_edit_dispatch(
   }
 }
 
-// --- Zero-Relic Birthplace Stop Outcome Algebra ---
+// --- Surgical Birthplace Stop Outcome Algebra (Never Auto-Delete Block) ---
 //
-// Outcome codes when stopping an Agent Instance anchored at a birthplace block:
-//   0 = keep_unchanged (mixed prose / attachments / live sibling summons — never mutate prose or write `~~` relics)
-//   1 = edit_in_place  (inline ```collaborators fence with remaining lines or surrounding prose)
-//   2 = delete_block   (pure summon block or standalone empty ```collaborators block with no prose, attachments, or live siblings)
+// Outcome codes when removing a collaborator declaration from its birthplace block:
+//   0 = keep_unchanged          (target declaration not found in block — fail closed)
+//   1 = edit_remove_declaration (surgically remove only the target declaration span or fence line in place)
+//   2 = edit_strip_empty_fence  (remove the last declaration line AND its now-empty ```collaborators fence wrapper in place)
+//
+// Invariant: removing a collaborator NEVER auto-deletes the host document block.
 
 ///|
 #export_name("collaborator_birthplace_stop_outcome")
 pub fn collaborator_birthplace_stop_outcome(
+  target_found : Bool,
   is_collaborator_fence : Bool,
   has_remaining_declarations : Bool,
-  has_other_content : Bool,
-  has_live_siblings : Bool,
 ) -> Int where {
   proof_ensure: result => result >= 0 && result <= 2,
-  // Theorem ZR-1 (Prose, Attachment & Sibling Preservation): non-fence blocks with prose/attachments or live siblings are never mutated.
-  proof_ensure: result => is_collaborator_fence || !has_other_content || result == 0,
-  proof_ensure: result => is_collaborator_fence || !has_live_siblings || result == 0,
-  // Theorem ZR-2 (Zero Empty-Block Relic): stopping the last live summon or declaration in a contentless block deletes the block cleanly.
-  proof_ensure: result => has_other_content || has_live_siblings || is_collaborator_fence || result == 2,
-  proof_ensure: result => has_other_content || has_live_siblings || has_remaining_declarations || result == 2,
-  // Theorem ZR-3 (Collaborator Fence Precision): a fence with remaining lines or surrounding prose is edited in place, never deleted whole.
-  proof_ensure: result => !is_collaborator_fence || !has_remaining_declarations || result == 1,
-  proof_ensure: result => !is_collaborator_fence || !has_other_content || result == 1,
-  // Theorem ZR-4 (No Orphan Delete While Siblings Live): a block with live sibling instances is never deleted.
-  proof_ensure: result => !has_live_siblings || result != 2,
+  // Theorem SR-1 (Fail-Closed): missing target never mutates the block.
+  proof_ensure: result => target_found || result == 0,
+  // Theorem SR-2 (Surgical Inline Span Removal): found inline declaration always removes only its span in place.
+  proof_ensure: result => !target_found || is_collaborator_fence || result == 1,
+  // Theorem SR-3 (Fence Line Removal vs Empty Fence Strip):
+  proof_ensure: result => !target_found || !is_collaborator_fence || !has_remaining_declarations || result == 1,
+  proof_ensure: result => !target_found || !is_collaborator_fence || has_remaining_declarations || result == 2,
 } {
-  if is_collaborator_fence {
-    if has_remaining_declarations || has_other_content {
-      1
-    } else if has_live_siblings {
-      0
-    } else {
-      2
-    }
-  } else if has_other_content || has_live_siblings {
+  if !target_found {
     0
-  } else {
+  } else if is_collaborator_fence && !has_remaining_declarations {
     2
+  } else {
+    1
+  }
+}
+
+// --- Birthplace Target Anchor Precedence (`:N` Exact Ordinal Over Positional Index) ---
+//
+// Match codes inside a birthplace block:
+//   0 = none
+//   1 = bound_ordinal         (exact `@agent:N` match — immune to prose/sibling position drift)
+//   2 = unbound_selection     (pre-bind / legacy fallback at recorded `selection_index`)
+//   3 = unbound_unique_agent  (pre-bind / legacy fallback by unique unbound agent match)
+
+///|
+#export_name("collaborator_birthplace_target_match")
+pub fn collaborator_birthplace_target_match(
+  has_exact_ordinal : Bool,
+  has_unbound_selection : Bool,
+  has_unique_unbound_agent : Bool,
+) -> Int where {
+  proof_ensure: result => result >= 0 && result <= 3,
+  // Theorem BM-1 (Exact Ordinal Precedence): `:N` always wins over positional selectionIndex or agent-name fallback.
+  proof_ensure: result => !has_exact_ordinal || result == 1,
+  // Theorem BM-2 (Selection Index Fallback): without `:N`, matching unbound selectionIndex wins over name fallback.
+  proof_ensure: result => has_exact_ordinal || !has_unbound_selection || result == 2,
+  // Theorem BM-3 (Unique Agent Fallback): without `:N` or selectionIndex, unique unbound agent matches.
+  proof_ensure: result => has_exact_ordinal || has_unbound_selection || !has_unique_unbound_agent || result == 3,
+  // Theorem BM-4 (Fail-Closed): without any unambiguous match, return none (0).
+  proof_ensure: result => has_exact_ordinal || has_unbound_selection || has_unique_unbound_agent || result == 0,
+} {
+  if has_exact_ordinal {
+    1
+  } else if has_unbound_selection {
+    2
+  } else if has_unique_unbound_agent {
+    3
+  } else {
+    0
   }
 }

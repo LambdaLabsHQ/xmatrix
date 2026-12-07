@@ -176,7 +176,6 @@ import {
 } from "./mention-read-chip";
 import {
   buildMentionReadIndex,
-  liveResidentMentionInstanceIds,
   machineOfflineMentionSubjects,
   withInvocationMentionTargets,
   type MentionReadIndex,
@@ -1749,17 +1748,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     return (mentionIndexRef.current = held && sameValue(held, next) ? held : next);
   }, [channel, localContext, space, launchedMentions]);
   const machineOfflineRef = useRef<ReadonlySet<string> | null>(null);
-  const liveResidentRef = useRef<ReadonlySet<string> | undefined>(undefined);
   const channelPresence = channel?.presence;
   const machineOfflineSubjectIds = useMemo(() => {
     const next = machineOfflineMentionSubjects({ presence: channelPresence });
     const held = machineOfflineRef.current;
     return (machineOfflineRef.current = held && sameValue(held, next) ? held : next);
-  }, [channelPresence]);
-  const liveResidentInstanceIds = useMemo(() => {
-    const next = liveResidentMentionInstanceIds({ presence: channelPresence });
-    const held = liveResidentRef.current;
-    return (liveResidentRef.current = held !== undefined && next !== undefined && sameValue(held, next) ? held : next);
   }, [channelPresence]);
   const memberReadSequences = channel?.memberReadSequences;
   const mentionReadScope = useMemo<MentionReadChannelScope>(() => ({
@@ -1767,8 +1760,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ...(memberReadSequences ? { memberReadSequences } : {}),
     ...(currentUserIdentityId ? { currentUserIdentityId } : {}),
     machineOfflineSubjectIds,
-    ...(liveResidentInstanceIds !== undefined ? { liveResidentInstanceIds } : {}),
-  }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds, liveResidentInstanceIds]);
+  }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds]);
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;
@@ -4756,14 +4748,12 @@ const MessageRow = memo(function MessageRow({
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
                     ),
                     onCommitted: (committedBody, entityVersion) => {
-                      if (committedBody.trim()) {
-                        setCrdtCommittedBody({
-                          body: committedBody,
-                          entityVersion,
-                          baseEditedAt: message.editedAt,
-                          setAt: Date.now(),
-                        });
-                      }
+                      setCrdtCommittedBody({
+                        body: committedBody,
+                        entityVersion,
+                        baseEditedAt: message.editedAt,
+                        setAt: Date.now(),
+                      });
                     },
                   }
                 : undefined}
@@ -4845,6 +4835,7 @@ const MessageRow = memo(function MessageRow({
             className={cn(
               "relative",
               canCoEditBlock && "[@media(hover:hover)]:cursor-text",
+              canCoEditBlock && !displayBody.trim() && underWords.length === 0 && !hasCardBody && "min-h-[1.75em]",
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
