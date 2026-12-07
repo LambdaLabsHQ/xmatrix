@@ -56,7 +56,7 @@ const CLAUDE_SOURCE: &str = "claude_code";
 pub(crate) struct ReplyRef {
     pub(crate) message_id: String,
     pub(crate) reply_to: Option<String>,
-    segment_id: String,
+    pub(crate) segment_id: String,
 }
 
 /// Single-decision placement computed once when a `⟦say …⟧` block opens and
@@ -105,6 +105,8 @@ pub(crate) struct ClosedReply {
     pub(crate) body: String,
     /// Whether live streaming frames were eligible for this draft.
     pub(crate) streamed: bool,
+    /// Target block id when live streaming frames streamed an in-place edit.
+    pub(crate) streamed_edit: Option<String>,
 }
 
 impl ClosedReply {
@@ -361,6 +363,7 @@ impl Reporter {
             control,
             body,
             streamed: false,
+            streamed_edit: None,
         }
     }
 
@@ -660,6 +663,12 @@ impl Reporter {
         self.outbox.push_back(frame);
     }
 
+    /// An in-place streamed edit will not commit after all: watchers retract its settling preview.
+    pub(crate) fn abandon_edit(&mut self, block_id: &str, segment_id: &str) {
+        let frame = self.abandoned_edit_frame(block_id, segment_id);
+        self.outbox.push_back(frame);
+    }
+
     /// Whether a frame is or may become due without anything new reported.
     pub(crate) fn active(&self) -> bool {
         self.state != LiveOutputState::Idle
@@ -953,6 +962,13 @@ impl Reporter {
                             }
                             self.end_reply_segment();
                         } else if draft.streamed_edit {
+                            if self.synced
+                                && self.shown
+                                && let DraftPlacement::Edit { ref block_id, .. } = draft.placement
+                            {
+                                let segment_id = self.segment_id.clone();
+                                self.abandon_edit(block_id, &segment_id);
+                            }
                             self.end_reply_segment();
                         }
                         ends.push(ReplyEnd::Unclosed);
@@ -976,6 +992,14 @@ impl Reporter {
             DraftPlacement::After(id) => (Some(id.clone()), None),
             DraftPlacement::Under(id) => (None, Some(id.clone())),
             DraftPlacement::Edit { .. } | DraftPlacement::Append => (None, None),
+        };
+        let streamed_edit_block_id = if is_streamed_edit {
+            match &draft.placement {
+                DraftPlacement::Edit { block_id, .. } => Some(block_id.clone()),
+                _ => None,
+            }
+        } else {
+            None
         };
         if is_streamed {
             if self.synced {
@@ -1017,6 +1041,13 @@ impl Reporter {
                     self.outbox.push_back(frame);
                     rest = &rest[next.len()..];
                 }
+                if body.is_empty()
+                    && self.shown
+                    && let Some(block_id) = streamed_edit_block_id.as_deref()
+                {
+                    let segment_id = self.segment_id.clone();
+                    self.abandon_edit(block_id, &segment_id);
+                }
             }
             self.end_reply_segment();
             if !draft.attrs.final_reply && !body.is_empty() {
@@ -1055,6 +1086,7 @@ impl Reporter {
             control: draft.attrs.control,
             body: body.to_string(),
             streamed: is_streamed,
+            streamed_edit: streamed_edit_block_id,
         })
     }
 
@@ -1188,6 +1220,14 @@ impl Reporter {
             reply_abandoned: Some(true),
             ..self.frame(Some(reply), None)
         }
+    }
+
+    fn abandoned_edit_frame(&self, block_id: &str, segment_id: &str) -> LiveOutputFrame {
+        let mut frame = self.frame_with_placement(None, None, None);
+        frame.segment_id = segment_id.to_string();
+        frame.edit_message_id = Some(block_id.to_string());
+        frame.reply_abandoned = Some(true);
+        frame
     }
 }
 
@@ -1748,6 +1788,18 @@ pub(crate) fn reply_abandoned(
     reply: &ReplyRef,
 ) {
     report(relay, channel_id, |reporter| reporter.abandon(reply));
+}
+
+/// The streamed in-place edit onto `block_id` was refused: watchers retract its settling preview.
+pub(crate) fn edit_abandoned(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    channel_id: &str,
+    block_id: &str,
+    segment_id: &str,
+) {
+    report(relay, channel_id, |reporter| {
+        reporter.abandon_edit(block_id, segment_id)
+    });
 }
 
 /// A trace this runtime publishes for a turn in `channel_id`: every backend
@@ -2316,10 +2368,19 @@ mod tests {
         reporter.text("⟦say edit:m-99⟧unclosed edit");
         frames(&mut reporter);
         assert_eq!(reporter.turn_ended(), [ReplyEnd::Unclosed]);
+        let abandoned_frames = frames(&mut reporter);
         assert!(
-            frames(&mut reporter)
+            abandoned_frames
                 .iter()
-                .all(|frame| frame.reply_abandoned.is_none())
+                .all(|frame| frame.reply_message_id.is_none()),
+            "abandoned in-place edit must never name a reply row: {abandoned_frames:?}"
+        );
+        assert!(
+            abandoned_frames.iter().any(|frame| {
+                frame.reply_abandoned == Some(true)
+                    && frame.edit_message_id.as_deref() == Some("m-99")
+            }),
+            "unclosed in-place edit must emit reply_abandoned with edit_message_id=m-99 so watchers retract its preview: {abandoned_frames:?}"
         );
     }
 
@@ -3475,5 +3536,43 @@ mod tests {
             }),
             "interrupted streamed draft must emit reply_abandoned when message id switches"
         );
+    }
+
+    #[test]
+    fn unclosed_streamed_edit_emits_edit_abandoned_with_matching_segment() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        assert!(
+            reporter
+                .text("⟦doc edit:block-42⟧Half-written replacement")
+                .is_empty()
+        );
+        let shown = reporter.next_frame(true).expect("streamed edit frame");
+        assert_eq!(shown.edit_message_id.as_deref(), Some("block-42"));
+        let edit_segment = shown.segment_id.clone();
+
+        // Turn ends before `⟦/doc⟧`: must emit `reply_abandoned` targeting `block-42` + `edit_segment`
+        // so Web retracts its settling preview immediately.
+        let ends = reporter.turn_ended();
+        assert_eq!(ends, vec![ReplyEnd::Unclosed]);
+        let after = frames(&mut reporter);
+        assert!(
+            after.iter().any(|frame| {
+                frame.reply_abandoned == Some(true)
+                    && frame.edit_message_id.as_deref() == Some("block-42")
+                    && frame.segment_id == edit_segment
+            }),
+            "unclosed streamed edit must emit reply_abandoned with edit_message_id and segment_id"
+        );
+    }
+
+    #[test]
+    fn closed_streamed_edit_records_target_block_id_for_refusal_abandonment() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let ends = reporter.text("⟦doc edit:block-77 final⟧Updated text⟦/doc⟧");
+        let reply = closed(ends);
+        assert_eq!(reply.streamed_edit.as_deref(), Some("block-77"));
+        assert!(!reply.streamed);
     }
 }

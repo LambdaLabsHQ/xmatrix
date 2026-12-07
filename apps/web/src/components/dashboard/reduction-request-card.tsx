@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUp, Loader2, Paperclip, X } from "lucide-react";
-import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
+import { commentComposerHandoffDecision, liveStreamBlockBodySource } from "@xmatrix/core-mbt";
 import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import {
@@ -348,16 +348,25 @@ function InlineCommentEntryBody({
   readonly renderBody?: (markdown: string) => ReactNode;
 }) {
   const liveStream = useSmoothStreamState(useLiveReplyText(writing ? messageId : undefined));
-  const liveBlockEdit = useLiveBlockEdit(!writing ? messageId : undefined);
+  const liveBlockEdit = useLiveBlockEdit(messageId);
   const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
+  const liveEditBaseBody = writing ? (liveStream.text ?? body ?? "") : (body ?? "");
   const liveEditBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveEditStream.text && liveBlockEdit.mode === "append" && body
-        ? `${body}\n\n${liveEditStream.text}`
+    ? (liveBlockEdit.mode === "append" && liveEditBaseBody
+        ? (liveEditStream.text ? `${liveEditBaseBody}\n\n${liveEditStream.text}` : liveEditBaseBody)
         : liveEditStream.text)
     : undefined;
-  const effectiveBody = writing
-    ? (liveStream.text ?? body ?? "")
-    : (liveEditBody ?? body);
+  const bodySource = liveStreamBlockBodySource(
+    Boolean(writing),
+    liveEditBody !== undefined,
+    false,
+    false,
+  );
+  const effectiveBody = bodySource === "live_block_edit"
+    ? liveEditBody
+    : bodySource === "writing_reply_body"
+      ? (liveStream.text ?? body ?? "")
+      : body;
   return (
     <>
       {renderBody && effectiveBody !== undefined

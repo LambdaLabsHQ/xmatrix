@@ -6,6 +6,7 @@ import {
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
   liveInsertScopeEditAction,
+  liveStreamBlockBodySource,
 } from "@xmatrix/core-mbt";
 import {
   memo,
@@ -3420,19 +3421,30 @@ const MessageRow = memo(function MessageRow({
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
   const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
   const writingBody = liveStream.text;
-  const liveBlockEdit = useLiveBlockEdit(!writing && !liveEditActive ? message.messageId : undefined);
+  const liveBlockEdit = useLiveBlockEdit(!liveEditActive ? message.messageId : undefined);
   const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
+  const liveEditBaseBody = writing ? (writingBody ?? "") : message.body;
   const liveEditDisplayedBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveBlockEdit.mode === "append" && message.body
-        ? `${message.body}\n\n${liveEditStream.text}`
+    ? (liveBlockEdit.mode === "append" && liveEditBaseBody
+        ? `${liveEditBaseBody}\n\n${liveEditStream.text}`
         : liveEditStream.text)
     : undefined;
   const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
-  const messageBody = writing
-    ? writingBody ?? ""
-    : (!liveEditActive && remoteEditDraft
-        ? remoteEditDraft.draft.body
-        : (liveEditDisplayedBody ?? optimisticCrdtBody ?? message.body));
+  const bodySource = liveStreamBlockBodySource(
+    writing,
+    liveEditDisplayedBody !== undefined,
+    !liveEditActive && Boolean(remoteEditDraft),
+    optimisticCrdtBody !== undefined,
+  );
+  const messageBody = bodySource === "live_block_edit"
+    ? (liveEditDisplayedBody ?? "")
+    : bodySource === "writing_reply_body"
+      ? (writingBody ?? "")
+      : bodySource === "remote_edit_draft"
+        ? (remoteEditDraft?.draft.body ?? message.body)
+        : bodySource === "optimistic_crdt_body"
+          ? (optimisticCrdtBody ?? message.body)
+          : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)

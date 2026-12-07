@@ -1,3 +1,4 @@
+import type { LiveStreamCommitKind } from "@xmatrix/core-mbt";
 import { shareByKey } from "../../lib/same-value";
 import {
   applyInstanceLive, commitLiveReply, expireLiveReplies, instanceLiveLabel, instanceLiveProgress, isInstanceLiveFrame,
@@ -121,9 +122,10 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
         commit(keepLiveInstances(state, liveIds()));
       }
     },
-    /** A Channel message arrived: if it is a reply being drawn live, it stands in its place from now on. */
-    committed(messageId: string): void {
-      commit(commitLiveReply(state, messageId));
+    /** A Channel message arrived (`create`) or was edited (`update`): flush buffered frames first, then settle and fence. */
+    committed(messageId: string, kind: LiveStreamCommitKind = "any"): void {
+      if (pending.length > 0) flush();
+      commit(commitLiveReply(state, messageId, kind, now()));
     },
     /** The socket closed or its reader left: nothing held outlives it. */
     clear(): void {
