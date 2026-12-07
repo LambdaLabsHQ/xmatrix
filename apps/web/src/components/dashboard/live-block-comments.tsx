@@ -11,7 +11,7 @@ import { findAnchorQuoteRange, type ReductionAnchorReference } from "./reduction
 
 interface CommentMount {
   readonly anchor: ReductionAnchorReference;
-  readonly element: HTMLElement;
+  readonly element: HTMLDivElement;
 }
 
 interface CommentDecorationCache {
@@ -20,7 +20,7 @@ interface CommentDecorationCache {
 }
 
 /**
- * Decorations for the hosted comment anchors & inline avatar pins of one document.
+ * Decorations for the always-visible embedded comment slots of one document.
  *
  * `DecorationSet.add` / `create` null out array slots they move into child
  * nodes. The list is cached for the same doc, so every return is a copy.
@@ -67,20 +67,16 @@ export function liveBlockCommentDecorationList(
           class: "app-collaborative-selection app-reduction-anchor",
           "data-reduction-anchor": "true",
           "data-comment-id": anchor.commentMessageId,
-          style: `${commentAnchorStyle(REDUCTION_ANCHOR_COLOR, isDraft)} cursor: pointer;`,
+          style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR, isDraft),
+        }),
+        Decoration.widget(placement.widgetPos, element, {
+          side: -1,
+          key: widgetKey,
+          stopEvent: () => true,
+          ignoreSelection: true,
         }),
       );
-      if (!isDraft) {
-        decorations.push(
-          Decoration.widget(placement.highlightTo, element, {
-            side: 1,
-            key: widgetKey,
-            stopEvent: () => true,
-            ignoreSelection: true,
-          }),
-        );
-      }
-    } else if (!isDraft) {
+    } else {
       decorations.push(
         Decoration.widget(placement.widgetPos, element, {
           side: 1,
@@ -98,7 +94,7 @@ export function liveBlockCommentDecorationList(
 export function useLiveBlockComments(
   view: EditorView | null,
   anchors: readonly ReductionAnchorReference[] | undefined,
-  renderPinSlot: ((ids: readonly string[]) => ReactNode) | undefined,
+  renderSlot: ((ids: readonly string[]) => ReactNode) | undefined,
 ) {
   const [mounts, setMounts] = useState<readonly CommentMount[]>([]);
   const mountsRef = useRef<readonly CommentMount[]>([]);
@@ -111,9 +107,9 @@ export function useLiveBlockComments(
     );
     const next = (anchors ?? []).map((anchor) => {
       const mountKey = anchor.stableKey ?? anchor.commentMessageId;
-      const element = oldMounts.get(mountKey) ?? view.dom.ownerDocument.createElement("span");
+      const element = oldMounts.get(mountKey) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
-      element.className = "ml-1 inline-flex items-center align-middle";
+      element.className = "block w-full";
       return { anchor, element };
     });
     if (next.length === 0 && mountsRef.current.length === 0) return;
@@ -130,13 +126,11 @@ export function useLiveBlockComments(
 
   return {
     decorationsFor,
-    portals: renderPinSlot && mounts
-      .filter(({ anchor }) => anchor.commentMessageId !== "__draft__")
-      .map(({ anchor, element }) =>
-        createPortal(
-          renderPinSlot([anchor.commentMessageId]),
-          element,
-          anchor.stableKey ?? anchor.commentMessageId,
-        )),
+    portals: renderSlot && mounts.map(({ anchor, element }) =>
+      createPortal(
+        renderSlot([anchor.commentMessageId]),
+        element,
+        anchor.stableKey ?? anchor.commentMessageId,
+      )),
   };
 }

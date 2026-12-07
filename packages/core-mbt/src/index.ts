@@ -2802,54 +2802,6 @@ export function commentMountKeySource(i: {
   );
   return COMMENT_MOUNT_KEY_SOURCES[code] ?? "none";
 }
-
-export interface CommentPopoverAnchorLayoutResult {
-  readonly mode: "under_selection" | "right_margin" | "above_selection";
-  readonly leftPx: number;
-  readonly topPx: number;
-}
-
-const COMMENT_POPOVER_ANCHOR_MODES = ["under_selection", "under_selection", "right_margin", "above_selection"] as const;
-
-export function commentPopoverAnchorLayout(i: {
-  readonly anchorLeft: number;
-  readonly anchorTop: number;
-  readonly anchorBottom: number;
-  readonly hostRight: number;
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly cardWidth: number;
-  readonly cardHeight: number;
-  readonly gapPx: number;
-  readonly preferRightMargin: boolean;
-}): CommentPopoverAnchorLayoutResult {
-  const clampCoord = (v: number) =>
-    Number.isFinite(v) ? Math.min(100_000, Math.max(-100_000, Math.round(v))) : 0;
-  const top = clampCoord(i.anchorTop);
-  const bottom = Math.max(top, clampCoord(i.anchorBottom));
-  const raw = mbt.comment_popover_anchor_layout(
-    clampCoord(i.anchorLeft),
-    top,
-    bottom,
-    Math.min(100_000, Math.max(0, Math.round(i.hostRight))),
-    Math.min(100_000, Math.max(200, Math.round(i.viewportWidth))),
-    Math.min(100_000, Math.max(200, Math.round(i.viewportHeight))),
-    Math.min(1000, Math.max(120, Math.round(i.cardWidth))),
-    Math.min(1000, Math.max(40, Math.round(i.cardHeight))),
-    Math.min(64, Math.max(0, Math.round(i.gapPx))),
-    i.preferRightMargin,
-  ) as {
-    mode: number;
-    left_px: number;
-    top_px: number;
-  };
-  return {
-    mode: COMMENT_POPOVER_ANCHOR_MODES[raw.mode] ?? "under_selection",
-    leftPx: raw.left_px,
-    topPx: raw.top_px,
-  };
-}
-
 export function commentReplyOrderCmp(i: {
   readonly aHasSeq: boolean;
   readonly aSeq: number;

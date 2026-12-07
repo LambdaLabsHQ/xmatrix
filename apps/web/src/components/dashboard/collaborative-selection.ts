@@ -23,14 +23,12 @@ export const READING_SELECTION_ALPHA = 0.15;
 export const COEDIT_TRACE_ALPHA = 0.12;
 /** Crisp author-colored underline alpha for unreduced cross-author human co-edit insertions. */
 export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
-/** Custom HAST element tag injected after non-highlightable leaf blocks (e.g. `<pre>`). */
+/** Custom HAST element tag injected directly beneath a highlighted block for always-visible in-flow comments. */
 export const INLINE_COMMENT_SLOT_TAG = "xmatrix-comment-slot";
-/** Custom inline HAST element tag injected directly at the end of a highlighted comment span. */
-export const INLINE_COMMENT_PIN_TAG = "xmatrix-comment-pin";
 
 /** Warm gold paper tint for text passages with an open inline comment. */
 export const REDUCTION_ANCHOR_ALPHA = 0.13;
-/** Slightly richer warm gold tint while the passage's comment popover is open. */
+/** Slightly richer warm gold tint while composing a comment on the passage. */
 export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.23;
 /** Crisp warm gold underline alpha for open inline comment anchor passages. */
 export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.64;
@@ -390,10 +388,9 @@ export function applyCollaborativeSelectionsToHast(
     if (!clamped) continue;
     mappedRanges.push({ ...selection, start: clamped.start, end: clamped.end });
   }
-  const settledAnchors = expectedAnchors.filter((anchor) => anchor.id !== "__draft__");
   if (mappedRanges.length === 0) {
-    if (settledAnchors.length > 0) {
-      insertInlineCommentSlots(tree, settledAnchors);
+    if (expectedAnchors.length > 0) {
+      insertInlineCommentSlots(tree, expectedAnchors);
       return true;
     }
     return false;
@@ -452,7 +449,7 @@ export function applyCollaborativeSelectionsToHast(
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
                 : isAnchor
-                  ? `${commentAnchorStyle(range.color, range.active)} cursor: pointer;`
+                  ? commentAnchorStyle(range.color, range.active)
                   : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
@@ -474,7 +471,7 @@ export function applyCollaborativeSelectionsToHast(
                 ...(range.actorKind ? { dataSelectionActorKind: range.actorKind } : {}),
                 ...(range.label ? { dataSelectionLabel: range.label } : {}),
                 ...(isCoEdit && range.label ? { title: `Edited by ${range.label}` } : {}),
-                ...(isAnchor ? { title: range.label ? `${range.label} 的评论` : "查看评论" } : {}),
+                ...(isAnchor && range.label ? { title: `${range.label} 的评论` } : {}),
                 style,
               },
               children: [wrapped],
@@ -493,12 +490,8 @@ export function applyCollaborativeSelectionsToHast(
   };
 
   visit(tree);
-  if (settledAnchors.length > 0) {
-    const pinnedIds = injectInlineCommentPins(tree, settledAnchors);
-    const unpinnedAnchors = settledAnchors.filter((anchor) => !pinnedIds.has(anchor.id));
-    if (unpinnedAnchors.length > 0) {
-      insertInlineCommentSlots(tree, unpinnedAnchors);
-    }
+  if (expectedAnchors.length > 0) {
+    insertInlineCommentSlots(tree, expectedAnchors);
   }
   return highlighted || expectedAnchors.length > 0;
 }
@@ -507,75 +500,6 @@ interface ExpectedCommentAnchor {
   readonly id: string;
   readonly rawStart: number;
   readonly rawEnd: number;
-}
-
-function makeCommentPinNode(ids: readonly string[]): SelectionHastNode {
-  return {
-    type: "element",
-    tagName: INLINE_COMMENT_PIN_TAG,
-    properties: { dataCommentIds: ids.join(",") },
-    children: [],
-  };
-}
-
-/**
- * Injects an inline `<xmatrix-comment-pin>` badge immediately after the last
- * highlighted `<span data-comment-id="...">` for each settled comment so the
- * prose stays unbroken and clicking the highlight or avatar pin opens the
- * anchored popover right beneath the exact selected words.
- */
-function injectInlineCommentPins(
-  root: SelectionHastNode,
-  settledAnchors: readonly ExpectedCommentAnchor[],
-): Set<string> {
-  const allowed = new Set(settledAnchors.map((anchor) => anchor.id));
-  const lastOwner = new Map<string, { parent: SelectionHastNode; target: SelectionHastNode }>();
-
-  const locate = (node: SelectionHastNode) => {
-    // MarkdownPre draws `<pre>` via Shiki `dangerouslySetInnerHTML`, so inline
-    // pins inside `<pre>` would not render; let `insertInlineCommentSlots`
-    // place the compact pin immediately after `<pre>` instead.
-    if (node.type === "element" && node.tagName === "pre") return;
-    if (!Array.isArray(node.children)) return;
-    for (const child of node.children) {
-      if (child.type === "element") {
-        const id = child.properties?.dataCommentId;
-        if (typeof id === "string" && allowed.has(id)) {
-          lastOwner.set(id, { parent: node, target: child });
-        }
-      }
-      locate(child);
-    }
-  };
-  locate(root);
-
-  const idsAfterTarget = new Map<SelectionHastNode, string[]>();
-  const parentByTarget = new Map<SelectionHastNode, SelectionHastNode>();
-  const pinned = new Set<string>();
-  for (const anchor of settledAnchors) {
-    const found = lastOwner.get(anchor.id);
-    if (!found) continue;
-    pinned.add(anchor.id);
-    const list = idsAfterTarget.get(found.target) ?? [];
-    list.push(anchor.id);
-    idsAfterTarget.set(found.target, list);
-    parentByTarget.set(found.target, found.parent);
-  }
-
-  const touchedParents = new Set(parentByTarget.values());
-  for (const parent of touchedParents) {
-    if (!Array.isArray(parent.children)) continue;
-    const nextChildren: SelectionHastNode[] = [];
-    for (const child of parent.children) {
-      nextChildren.push(child);
-      const pinIds = idsAfterTarget.get(child);
-      if (pinIds && pinIds.length > 0) {
-        nextChildren.push(makeCommentPinNode(pinIds));
-      }
-    }
-    parent.children = nextChildren;
-  }
-  return pinned;
 }
 
 const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
