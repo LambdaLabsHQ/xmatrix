@@ -148,6 +148,9 @@ export type CrdtAttachReconcileResult =
 export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAttachReconcileResult {
   const preSyncTrimmed = input.preSyncMd.trim();
   const syncedTrimmed = input.syncedMd.trim();
+  if (syncedTrimmed.length === 0 && preSyncTrimmed.length > 0) {
+    return { action: "restore_local", body: input.preSyncMd };
+  }
   const hasLocalEdits =
     input.hasLocalHttpCommit
     || (

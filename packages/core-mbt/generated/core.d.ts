@@ -704,6 +704,22 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
 
+export function live_insert_unmount_flush_action(dismissed: MoonBit.Bool,
+                                                 active_ime_composing: MoonBit.Bool,
+                                                 uploading: MoonBit.Bool,
+                                                 has_dirty_content: MoonBit.Bool,
+                                                 is_bound_or_edit: MoonBit.Bool,
+                                                 committing: MoonBit.Bool,
+                                                 pending_blur_commit: MoonBit.Bool,
+                                                 should_commit_on_unmount: MoonBit.Bool): MoonBit.Int;
+
+export function live_insert_post_commit_action(dismissed: MoonBit.Bool,
+                                               has_queued_commit: MoonBit.Bool,
+                                               has_unmount_snapshot: MoonBit.Bool,
+                                               doc_diverged: MoonBit.Bool,
+                                               has_unsent_attachments: MoonBit.Bool,
+                                               has_bound_or_edit_target: MoonBit.Bool): MoonBit.Int;
+
 export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
                                               has_pending_edit: MoonBit.Bool): MoonBit.Int;
 

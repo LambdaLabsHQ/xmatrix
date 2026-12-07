@@ -123,6 +123,82 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
     .toEqual([expect.objectContaining({ body: "first part while saving and after" })]);
 });
 
+test("text typed during first pause commit auto-commits and survives channel switch without reverting to first few chars", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  const created = { ...E2E_CHANNEL, name: "明明已经" };
+  await fixtureConversationCreate(page, created);
+  const firstMessage = {
+    messageId: "m-mid-commit",
+    channelId: "echoed",
+    sequence: 1,
+    entityVersion: 1,
+    from: E2E_USER_SENDER,
+    body: "明明已经",
+    sentAt: "2026-07-01T00:00:00.000Z",
+  };
+  await fixtureJson(
+    page,
+    "conversation-first-message",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: firstMessage },
+    { method: "POST", delayMs: 500, echoChannelId: true },
+  );
+  await fixtureJson(
+    page,
+    "conversation-created-history",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/history`, "u"),
+    { messages: [firstMessage], hasMore: false },
+    { echoChannelId: true },
+  );
+  await fixtureJson(
+    page,
+    "conversation-first-message-edit",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/m-mid-commit$`, "u"),
+    {
+      message: {
+        ...firstMessage,
+        entityVersion: 2,
+        body: "明明已经打进去字了，不能只剩前面几个字",
+        editedAt: "2026-07-01T00:00:05.000Z",
+      },
+    },
+    { method: "PATCH", echoChannelId: true },
+  );
+  await fixtureJson(
+    page,
+    "channel-general-history",
+    "**/api/xmatrix/channels/channel-general/history**",
+    { messages: channelHistoryFixture(1, "general"), hasMore: false },
+  );
+
+  const composer = await startNewConversation(page);
+  const draftEditor = composer.getByLabel("What should happen");
+  await expect(draftEditor).toBeFocused();
+
+  await page.keyboard.type("明明已经");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
+    .toEqual([expect.objectContaining({ body: "明明已经" })]);
+
+  // Type the rest while POST /messages is still in flight, then STOP typing completely (no post-bind keystrokes).
+  await page.keyboard.type("打进去字了，不能只剩前面几个字");
+
+  // Even with zero further keystrokes after bind_in_place, the follow-up PATCH must commit the full text.
+  const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-mid-commit"]');
+  await expect(liveEdit).toBeVisible({ timeout: 5_000 });
+  await expect(liveEdit).toContainText("明明已经打进去字了，不能只剩前面几个字");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
+    .toEqual([expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字" })]);
+
+  // Type a second edit and immediately switch to another channel without waiting for the 450ms pause timer:
+  // unmount cleanup must flush the bound block to the created channel instead of discarding the new text.
+  await page.keyboard.type("，切换频道也要保留");
+  await page.locator(".app-sidebar").getByText("general", { exact: false }).first().click();
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字，切换频道也要保留" }),
+    ]));
+});
+
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const created = { ...E2E_CHANNEL, name: "fix the flaky login test" };

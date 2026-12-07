@@ -515,6 +515,22 @@ test "live_insert & history_window: seamless first-block promotion and genesis h
   assert_eq(@core.live_insert_scope_edit_action(true, true), 1)
   assert_eq(@core.live_insert_scope_edit_action(true, false), 2)
 
+  // Post-commit continuation never strands mid-commit typing or unmount snapshots.
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, false, false, true), 0)
+  assert_eq(@core.live_insert_post_commit_action(false, true, false, true, false, true), 1)
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, true, false, true), 3)
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, false, true, true), 3)
+  assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, true), 2)
+  assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, false), 0)
+
+  // Unmount flush preserves bound/edit blocks and captures in-flight commits, while skipping active IME preedit or unbound channel-switch drafts.
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, false, false, false), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, true, false, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, true, false, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true, true), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true, false), 0)
+  assert_eq(@core.live_insert_unmount_flush_action(false, true, false, true, true, false, true, true), 0)
+
   // Sequence #1 at genesis never defaults hasOlderMessages to true.
   assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 1), false)
   assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 5), true)

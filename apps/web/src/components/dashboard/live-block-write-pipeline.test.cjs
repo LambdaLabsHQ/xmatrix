@@ -192,3 +192,32 @@ test("createLiveBlockWriteLoop aborts debounce and settle timers cleanly on stop
   assert.equal(fired, 0);
   assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
 });
+
+test("createLiveBlockWriteLoop fires onSettled when stop() aborts during an in-flight commit", async () => {
+  let resolveInFlight;
+  let idleCount = 0;
+  let settledCount = 0;
+  const loop = createLiveBlockWriteLoop({
+    execute: () => new Promise((resolve) => {
+      resolveInFlight = resolve;
+    }),
+    onIdle: () => {
+      idleCount += 1;
+    },
+    onSettled: () => {
+      settledCount += 1;
+    },
+  });
+
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), true);
+  assert.equal(loop.isInFlight(), true);
+  assert.equal(loop.hasQueued(), false);
+
+  loop.stop();
+  resolveInFlight();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(loop.isInFlight(), false);
+  assert.equal(idleCount, 0);
+  assert.equal(settledCount, 1);
+});
