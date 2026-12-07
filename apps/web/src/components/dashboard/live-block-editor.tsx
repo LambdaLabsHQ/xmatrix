@@ -14,7 +14,6 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
-  diffBlockCommands,
   hasIncompleteAgentDeclaration,
   isAutoSummonCandidateBody,
   landedCommandProjection,
@@ -152,6 +151,11 @@ import {
   liveBlockCommandState,
   type LiveBlockCommandState,
 } from "./live-block-command-state";
+import {
+  createLiveBlockWriteLoop,
+  planLiveBlockCommit,
+  type LiveBlockCommitRequest,
+} from "./live-block-write-pipeline";
 import { useMentionReadIndex } from "./mention-read-chip";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
@@ -1077,16 +1081,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let imeKeyGraceTimer: number | null = null;
     let deferredCommitAfterIme: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let dismissed = false;
-    let committing = false;
-    let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
-    let queuedShortcutBody: string | null = null;
     let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
     const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null);
     canPublishDraftRef.current = canPublishDraft;
     const committedAttachmentIds = new Set<string>();
     let committedOnce = false;
-    let autoCommitTimer: number | null = null;
-    let autoSummonSettleTimer: number | null = null;
     let pendingAutoSummonSettle = false;
     let crdtAttachTimer: number | null = null;
     let crdtSyncWaitTimer: number | null = null;
@@ -1119,11 +1118,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     setCommitError(null);
 
     const clearEditTimers = () => {
-      for (const timer of [autoCommitTimer, autoSummonSettleTimer, crdtAttachTimer, broadcastTimer]) {
+      writeLoop.cancelTimers();
+      for (const timer of [crdtAttachTimer, broadcastTimer]) {
         if (timer !== null) window.clearTimeout(timer);
       }
-      autoCommitTimer = null;
-      autoSummonSettleTimer = null;
       crdtAttachTimer = null;
       broadcastTimer = null;
     };
@@ -1277,16 +1275,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const scheduleAutoSummonSettle = () => {
-      if (autoSummonSettleTimer !== null) {
-        window.clearTimeout(autoSummonSettleTimer);
-        autoSummonSettleTimer = null;
-      }
       if (!pendingAutoSummonSettle || dismissed || !isZeroAgentChannel()) return;
-      autoSummonSettleTimer = window.setTimeout(() => {
-        autoSummonSettleTimer = null;
+      writeLoop.scheduleSettle(LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, () => {
         if (!pendingAutoSummonSettle || !canAutoCommitNow(true)) return;
         commitIfDirty("pause", false, true);
-      }, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS);
+      });
     };
 
     const buildAttachmentPlaceMap = (
@@ -1373,238 +1366,136 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const dismissAndClose = () => {
       dismissed = true;
+      writeLoop.stop();
       clearTimers();
       emitDraft(false, true);
       releaseBoundOwnership();
       propsRef.current.onCancel();
     };
 
-    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean, settleAutoSummon = false): boolean => {
-      if (dismissed || uploadingCountRef.current > 0) return false;
-      // Never flush uncommitted IME pinyin/pre-edit text to PostgreSQL or wake Agents.
-      // Auto-commit pause/keepup ticks are simply skipped (re-scheduled after compositionend);
-      // explicit blur/shortcut/navigate commits defer until ProseMirror finishes settling.
-      if (isImeBusy()) {
-        if (reason !== "pause" && reason !== "keepup") {
-          deferredCommitAfterIme = {
-            reason,
-            closeAfter: closeAfter || Boolean(deferredCommitAfterIme?.closeAfter),
-          };
-        }
-        return false;
-      }
-      if (committing) {
-        queuedCommit = {
-          reason,
-          closeAfter: closeAfter || Boolean(queuedCommit?.closeAfter),
-        };
-        if (reason === "shortcut") {
-          queuedShortcutBody = currentMarkdown().trim();
-          if (propsRef.current.completion?.enabled) {
-            completionRef.current.dismissCompletion();
+    const recordCommittedAttachments = (
+      boundAttachments: readonly ChannelAttachment[],
+      placeById: ReadonlyMap<string, number> | null,
+      clearEditorBuffer: boolean,
+    ) => {
+      const committedIds = new Set(boundAttachments.map((item) => item.id));
+      for (const id of committedIds) committedAttachmentIds.add(id);
+      if (placeById && boundAttachments.length > 0) {
+        for (const item of boundAttachments) {
+          const place = placeById.get(item.id);
+          if (place !== undefined) {
+            committedAttachmentsByPlaceRef.current.set(place, item);
           }
         }
-        return false;
+        rewriteInlineAttachmentRefsInDoc(placeById);
+        landBaseline(normalizeAttachmentRefs(baselineMarkdown, boundAttachments));
       }
+      if (clearEditorBuffer && boundAttachments.length > 0) {
+        const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
+        attachedFilesRef.current = nextAttached;
+        setAttachedFiles(nextAttached);
+      }
+    };
+
+    const canonicalizeReferenceBindingsInDoc = (): string => {
+      const currentMd = currentMarkdown();
+      const planned = planReferenceBindingRewrites(currentMd, picksRef.current);
+      if (planned.rewritesDescending.length === 0) return currentMd;
+      const tr = view.state.tr;
+      for (const rewrite of planned.rewritesDescending) {
+        const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.start, currentMd);
+        const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.end, currentMd);
+        tr.insertText(rewrite.reference, pmFrom, pmTo);
+      }
+      tr.setMeta("liveBlockSync", true);
+      view.dispatch(tr);
+      updatePicks(planned.nextDraft);
+      return currentMarkdown();
+    };
+
+    const clearCommittedAgentPicks = () => {
+      const current = picksRef.current;
+      if (!current?.bindings.some(isAgentBinding)) return;
+      const remaining = current.bindings.filter((binding) => !isAgentBinding(binding));
+      updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
+    };
+
+    const rollbackFailedCommit = (
+      error: unknown,
+      prevBaseline: string,
+      prevDirty: boolean,
+      restoreAttachments?: readonly ChannelAttachment[],
+      restorePicks?: ComposerInvocationDraft,
+    ) => {
+      if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
+      writeLoop.clearQueued();
+      landBaseline(prevBaseline);
+      hasUserDocChange = prevDirty || true;
+      dismissed = false;
+      if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
+      if (restorePicks) updatePicks(restorePicks);
+      setCommitError(userErrorMessage(error, "That didn't work"));
+      if (!view.isDestroyed) {
+        emitDraft(true, true);
+        view.focus();
+      }
+    };
+
+    const executeCommitRequest = (request: LiveBlockCommitRequest): boolean | Promise<void> => {
+      const { reason, closeAfter, settleAutoSummon = false } = request;
+      if (dismissed || uploadingCountRef.current > 0 || view.isDestroyed) return false;
       const isBoundInsert = propsRef.current.mode === "insert" && boundBlockId !== null;
-      if (propsRef.current.mode === "insert" && !isBoundInsert && committedOnce) {
-        if (closeAfter) {
-          dismissAndClose();
-        }
-        return false;
-      }
-      if (autoCommitTimer !== null) {
-        window.clearTimeout(autoCommitTimer);
-        autoCommitTimer = null;
-      }
-      if (autoSummonSettleTimer !== null) {
-        window.clearTimeout(autoSummonSettleTimer);
-        autoSummonSettleTimer = null;
-      }
       const rawMd = currentMarkdown();
       const allAttachments = attachedFilesRef.current;
       const attachments = isBoundInsert
         ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
         : allAttachments;
-      const hasContent = rawMd.trim().length > 0 || allAttachments.length > 0;
-      const explicitCommit = closeAfter || reason === "blur" || reason === "shortcut" || reason === "navigate";
-      const settleFlush = (settleAutoSummon || explicitCommit)
-        && pendingAutoSummonSettle
-        && (propsRef.current.mode === "edit" || isBoundInsert)
-        && isZeroAgentChannel()
-        && isAutoSummonCandidateBody(rawMd);
-      const allowUnchangedShortcut = reason === "shortcut"
-        && (propsRef.current.allowUnchangedShortcutCommit ?? (propsRef.current.mode === "insert" && !isBoundInsert));
-      const hasPendingShortcutCommands = reason === "shortcut"
-        && diffBlockCommands(landedMarkdown(), rawMd).hasDraftCommandChanges;
-      const changed = (hasUserDocChange && rawMd.trim() !== baselineMarkdown.trim())
-        || (Boolean(propsRef.current.initialDirty) && hasUserDocChange)
-        || allowUnchangedShortcut
-        || hasPendingShortcutCommands
-        || settleFlush
-        || attachments.length > 0;
+      const zeroAgentChannel = isZeroAgentChannel();
 
-      if (!hasContent || !changed) {
-        // Never wipe or unmount a non-empty unbound insert draft merely because
-        // focus moved away without editing it (e.g. clicking an existing block above).
-        // Once bound to a persisted server block, blur releases cleanly back to the timeline.
-        if (closeAfter && !(propsRef.current.mode === "insert" && !isBoundInsert && hasContent && reason === "blur")) {
-          dismissAndClose();
-        }
+      const decision = planLiveBlockCommit({
+        mode: propsRef.current.mode,
+        isBoundInsert,
+        committedOnce,
+        reason,
+        closeAfter,
+        settleAutoSummon,
+        rawMd,
+        baselineMarkdown,
+        landedMarkdown: landedMarkdown(),
+        hasUserDocChange,
+        initialDirty: Boolean(propsRef.current.initialDirty),
+        allowUnchangedShortcutCommit: propsRef.current.allowUnchangedShortcutCommit,
+        totalAttachmentCount: allAttachments.length,
+        pendingAttachmentCount: attachments.length,
+        pendingAutoSummonSettle,
+        isZeroAgentChannel: zeroAgentChannel,
+        isAutoSummonCandidate: isAutoSummonCandidateBody(rawMd),
+      });
+
+      if (decision.kind === "reject_incomplete") {
+        setCommitError(decision.errorMessage);
         return false;
       }
-      // Single authoritative flush policy shared with Hub (`resolveBlockFlushPlan`):
-      // only explicit `"shortcut"` (`↵` / `⌘↵`) lands declarative commands; every
-      // other reason (`pause`, `keepup`, `blur`, `navigate`) holds draft commands
-      // in place and suppresses zero-agent auto-summon when commands are held.
-      const bareTriggerHold = reason !== "shortcut"
-        && liveBlockPauseLanding("edit", landedMarkdown(), rawMd) === null;
-      const plan = bareTriggerHold
-        ? { action: "hold" as const, diff: diffBlockCommands(landedMarkdown(), rawMd) }
-        : resolveBlockFlushPlan(reason, landedMarkdown(), rawMd);
-      if (plan.action === "reject_incomplete") {
-        setCommitError("Finish the command before it lands (↵), or press Esc to cancel.");
+      if (decision.kind === "noop" || decision.kind === "hold") {
+        if (decision.shouldDismiss) dismissAndClose();
         return false;
       }
-      if (plan.action === "hold") {
-        // Keep any block holding unlanded draft commands open on blur so clicking outside
-        // never discards the user's in-progress declarative edit (only explicit navigate/Esc closes).
-        if (closeAfter && reason !== "blur" && (propsRef.current.mode === "edit" || isBoundInsert)) {
-          dismissAndClose();
-        }
-        return false;
-      }
-      const holdsCommands = plan.holdsCommands;
-      if (holdsCommands) {
-        // Never strip and send an unbound insert draft on blur/navigate while a
-        // declarative command is still in draft — preserve the draft until `↵`/`⌘↵`.
-        if (propsRef.current.mode === "insert" && !isBoundInsert && (closeAfter || reason === "blur" || reason === "navigate")) {
-          return false;
-        }
-        if (attachments.length === 0 && plan.body.trim() === baselineMarkdown.trim()) {
-          if (closeAfter && reason !== "blur" && (propsRef.current.mode === "edit" || isBoundInsert)) {
-            dismissAndClose();
-          }
-          return false;
-        }
-      }
-      const shouldCloseAfter = closeAfter && !(holdsCommands && reason === "blur");
-      const md = plan.body;
-      // `↵` on a command line (or a non-closing blur flush) lands in place and keeps editing.
-      const landsInPlace = (reason === "shortcut" || reason === "blur") && !shouldCloseAfter;
+
+      const {
+        body: md,
+        holdsCommands,
+        shouldCloseAfter,
+        landsInPlace,
+        suppressAutoSummon,
+        deferAutoSummon,
+        notifyAgents,
+        hasPendingShortcutCommands,
+        settleFlush,
+      } = decision;
+      pendingAutoSummonSettle = decision.nextPendingAutoSummonSettle;
       if (reason === "shortcut" && propsRef.current.completion?.enabled) {
         completionRef.current.dismissCompletion();
       }
-      // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
-      // trigger Hub auto-summon once the user pauses cleanly (1.5s) or commits explicitly.
-      // When holding draft commands on a non-shortcut flush (`!plan.allowAutoSummon`),
-      // NEVER trigger auto-summon or arm `pendingAutoSummonSettle`. Explicit `shortcut`
-      // commits (`Enter` / `⌘↵`) land summons intentionally and must never force `launch: false`.
-      const suppressAutoSummon = reason !== "shortcut" && isZeroAgentChannel() && !plan.allowAutoSummon;
-      const deferAutoSummon = !suppressAutoSummon && !explicitCommit && !settleAutoSummon
-        && isZeroAgentChannel() && isAutoSummonCandidateBody(md);
-      if (deferAutoSummon) {
-        pendingAutoSummonSettle = true;
-      } else if (suppressAutoSummon || settleAutoSummon || explicitCommit || !isZeroAgentChannel()) {
-        pendingAutoSummonSettle = false;
-      }
-      const notifyAgents = !plan.diff.hasIncomplete && !suppressAutoSummon && !deferAutoSummon && !holdsCommands;
-
-      const drainQueuedCommit = (): boolean => {
-        if (!queuedCommit || dismissed || view.isDestroyed) {
-          queuedCommit = null;
-          queuedShortcutBody = null;
-          return false;
-        }
-        const next = queuedCommit;
-        queuedCommit = null;
-        queuedShortcutBody = null;
-        return commitIfDirty(next.reason, next.closeAfter);
-      };
-
-      const finishCommitCycle = () => {
-        committing = false;
-        if (!drainQueuedCommit() && !dismissed && !view.isDestroyed) {
-          const hasRemainingAttachments = boundBlockId !== null
-            ? attachedFilesRef.current.some((item) => !committedAttachmentIds.has(item.id))
-            : attachedFilesRef.current.length > 0;
-          if (currentMarkdown().trim() !== baselineMarkdown.trim() || hasRemainingAttachments) {
-            hasUserDocChange = true;
-            scheduleAutoCommit();
-          }
-        }
-        if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-          scheduleCrdtAttach();
-        }
-      };
-
-      const recordCommittedAttachments = (
-        boundAttachments: readonly ChannelAttachment[],
-        placeById: ReadonlyMap<string, number> | null,
-        clearEditorBuffer: boolean,
-      ) => {
-        const committedIds = new Set(boundAttachments.map((item) => item.id));
-        for (const id of committedIds) committedAttachmentIds.add(id);
-        if (placeById && boundAttachments.length > 0) {
-          for (const item of boundAttachments) {
-            const place = placeById.get(item.id);
-            if (place !== undefined) {
-              committedAttachmentsByPlaceRef.current.set(place, item);
-            }
-          }
-          rewriteInlineAttachmentRefsInDoc(placeById);
-          landBaseline(normalizeAttachmentRefs(baselineMarkdown, boundAttachments));
-        }
-        if (clearEditorBuffer && boundAttachments.length > 0) {
-          const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
-          attachedFilesRef.current = nextAttached;
-          setAttachedFiles(nextAttached);
-        }
-      };
-
-      const canonicalizeReferenceBindingsInDoc = (): string => {
-        const currentMd = currentMarkdown();
-        const planned = planReferenceBindingRewrites(currentMd, picksRef.current);
-        if (planned.rewritesDescending.length === 0) return currentMd;
-        const tr = view.state.tr;
-        for (const rewrite of planned.rewritesDescending) {
-          const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.start, currentMd);
-          const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.end, currentMd);
-          tr.insertText(rewrite.reference, pmFrom, pmTo);
-        }
-        tr.setMeta("liveBlockSync", true);
-        view.dispatch(tr);
-        updatePicks(planned.nextDraft);
-        return currentMarkdown();
-      };
-
-      const clearCommittedAgentPicks = () => {
-        const current = picksRef.current;
-        if (!current?.bindings.some(isAgentBinding)) return;
-        const remaining = current.bindings.filter((binding) => !isAgentBinding(binding));
-        updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
-      };
-
-      const rollbackFailedCommit = (
-        error: unknown,
-        prevBaseline: string,
-        prevDirty: boolean,
-        restoreAttachments?: readonly ChannelAttachment[],
-        restorePicks?: ComposerInvocationDraft,
-      ) => {
-        if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
-        queuedShortcutBody = null;
-        landBaseline(prevBaseline);
-        hasUserDocChange = prevDirty || true;
-        dismissed = false;
-        if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
-        if (restorePicks) updatePicks(restorePicks);
-        setCommitError(userErrorMessage(error, "That didn't work"));
-        if (!view.isDestroyed) {
-          emitDraft(true, true);
-          view.focus();
-        }
-      };
 
       // Single-writer per-block Y.Doc CRDT flush path: once CRDT is active, ALL edits
       // (prose, #channel/[[page]] references, attachments, and @agent selections) flow
@@ -1615,9 +1506,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const canAttachViaCrdt = attachments.length === 0 || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
       if (isCrdtActive() && canAttachViaCrdt && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
         if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush && attachments.length === 0) {
-          if (shouldCloseAfter) {
-            dismissAndClose();
-          }
+          if (shouldCloseAfter) dismissAndClose();
           return false;
         }
         const flushReason = reason === "keepup" ? "pause" : reason;
@@ -1632,13 +1521,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (shouldCloseAfter) {
             flushedBeforeDestroy = true;
             dismissed = true;
+            writeLoop.stop();
             clearTimers();
             emitDraft(false, true);
             return propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true });
           }
-          if (deferAutoSummon) {
-            scheduleAutoSummonSettle();
-          }
+          if (deferAutoSummon) scheduleAutoSummonSettle();
           return undefined;
         };
         if (attachments.length === 0 && !hasExplicitSelections) {
@@ -1661,36 +1549,36 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const selectedTargets = meta.selections ?? [];
           landBaseline(flushMd);
           hasUserDocChange = holdsCommands;
-          committing = true;
           setCommitError(null);
-          void (async () => {
-            if (attachments.length > 0) {
-              await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
-              recordCommittedAttachments(
-                attachments,
-                attachmentPlaceMap,
-                liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
-              );
-            }
-            const invocationSelections = hasExplicitSelections && selectionSpaceId && selectedTargets.length > 0
-              ? await invocationSelectionsEnvelope(wireBody, selectedTargets, selectionSpaceId)
-              : undefined;
-            if (!dismissed && isCrdtActive()) {
-              const sent = crdtSession!.flush({
-                notifyAgents,
-                reason: flushReason,
-                ...(invocationSelections !== undefined ? { invocationSelections } : {}),
-              });
-              if (sent) {
-                await finalizeCrdtFlush(wireBody, meta);
-                return;
+          return (async () => {
+            try {
+              if (attachments.length > 0) {
+                await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
+                recordCommittedAttachments(
+                  attachments,
+                  attachmentPlaceMap,
+                  liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+                );
               }
+              const invocationSelections = hasExplicitSelections && selectionSpaceId && selectedTargets.length > 0
+                ? await invocationSelectionsEnvelope(wireBody, selectedTargets, selectionSpaceId)
+                : undefined;
+              if (!dismissed && isCrdtActive()) {
+                const sent = crdtSession!.flush({
+                  notifyAgents,
+                  reason: flushReason,
+                  ...(invocationSelections !== undefined ? { invocationSelections } : {}),
+                });
+                if (sent) {
+                  await finalizeCrdtFlush(wireBody, meta);
+                  return;
+                }
+              }
+              throw new Error("Live editing connection dropped before saving");
+            } catch (error: unknown) {
+              rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks);
             }
-            throw new Error("Live editing connection dropped before saving");
-          })()
-            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks))
-            .finally(finishCommitCycle);
-          return true;
+          })();
         }
       }
 
@@ -1704,7 +1592,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
       landBaseline(md);
       hasUserDocChange = holdsCommands;
-      committing = true;
       setCommitError(null);
       if (shouldCloseAfter) {
         dismissed = true;
@@ -1739,8 +1626,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         releaseBoundOwnership();
         propsRef.current.onCancel();
       }
-      void commitPromise
-        .then((committedId) => {
+      return (async () => {
+        try {
+          const committedId = await commitPromise;
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, attachments);
           recordCommittedAttachments(
@@ -1758,7 +1646,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (!holdsCommands) clearCommittedAgentPicks();
           if (activeBoundId) return;
           const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
-          const queuedCloseClean = Boolean(queuedCommit?.closeAfter) && currentMarkdown().trim() === builtBody.trim();
+          const queuedCloseClean = writeLoop.hasQueuedClose() && currentMarkdown().trim() === builtBody.trim();
           const resolvedAction = liveInsertCommitResolvedAction({
             isInsert: propsRef.current.mode === "insert",
             closeAfter: shouldCloseAfter,
@@ -1768,10 +1656,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             hasBindHandler: Boolean(propsRef.current.onEditBoundBlock),
           });
           if (resolvedAction === "bind_in_place" && hasBlockId) {
-            // Single-mount in-place binding: bind the server blockId onto THIS
-            // exact mounted editor with 0 DOM unmounts, 0 EditorView recreations,
-            // and 0 IME interruptions. Follow-up dirty text is re-scheduled in
-            // `finishCommitCycle()` once `committing` flips back to false.
             boundBlockId = committedId;
             syncLandedDraft();
             if (!view.isDestroyed) {
@@ -1780,25 +1664,66 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             }
             propsRef.current.onBindBlock?.(committedId);
           } else if (resolvedAction === "dismiss") {
-            queuedCommit = null;
-            queuedShortcutBody = null;
             dismissAndClose();
           } else if (propsRef.current.mode === "insert" && !hasBlockId && !shouldCloseAfter) {
-            // A non-closing insert commit that did not bind a block must not lock
-            // out later shortcut/Enter commits via stale `committedOnce`.
             committedOnce = false;
             syncLandedDraft();
           }
-        })
-        .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
-        .finally(finishCommitCycle);
-      return true;
+        } catch (error: unknown) {
+          rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks);
+        }
+      })();
+    };
+
+    const writeLoop = createLiveBlockWriteLoop({
+      execute: executeCommitRequest,
+      onQueuedShortcut: () => {
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissCompletion();
+        }
+      },
+      onIdle: () => {
+        if (!dismissed && !view.isDestroyed) {
+          const hasRemainingAttachments = boundBlockId !== null
+            ? attachedFilesRef.current.some((item) => !committedAttachmentIds.has(item.id))
+            : attachedFilesRef.current.length > 0;
+          if (currentMarkdown().trim() !== baselineMarkdown.trim() || hasRemainingAttachments) {
+            hasUserDocChange = true;
+            scheduleAutoCommit();
+          }
+        }
+        if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+          scheduleCrdtAttach();
+        }
+      },
+    });
+
+    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean, settleAutoSummon = false): boolean => {
+      if (dismissed || uploadingCountRef.current > 0) return false;
+      // Never flush uncommitted IME pinyin/pre-edit text to PostgreSQL or wake Agents.
+      // Auto-commit pause/keepup ticks are simply skipped (re-scheduled after compositionend);
+      // explicit blur/shortcut/navigate commits defer until ProseMirror finishes settling.
+      if (isImeBusy()) {
+        if (reason !== "pause" && reason !== "keepup") {
+          deferredCommitAfterIme = {
+            reason,
+            closeAfter: closeAfter || Boolean(deferredCommitAfterIme?.closeAfter),
+          };
+        }
+        return false;
+      }
+      return writeLoop.submit({
+        reason,
+        closeAfter,
+        ...(settleAutoSummon ? { settleAutoSummon: true } : {}),
+        ...(reason === "shortcut" ? { shortcutBody: currentMarkdown().trim() } : {}),
+      });
     };
 
     const canAutoCommitNow = (forAutoSummonSettle = false): boolean => {
       if (
         dismissed
-        || committing
+        || writeLoop.isInFlight()
         || isImeBusy()
         || imeKeyGraceTimer !== null
         || isAnyCompletionOpen()
@@ -1820,26 +1745,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const scheduleAutoCommit = () => {
-      if (autoCommitTimer !== null) {
-        window.clearTimeout(autoCommitTimer);
-        autoCommitTimer = null;
-      }
-      if (autoSummonSettleTimer !== null) {
-        window.clearTimeout(autoSummonSettleTimer);
-        autoSummonSettleTimer = null;
-      }
+      writeLoop.cancelTimers();
       if (!canAutoCommitNow()) return;
       const unsentCount = boundBlockId !== null
         ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id)).length
         : attachedFilesRef.current.length;
       if (!hasUserDocChange && unsentCount === 0) return;
       const delay = propsRef.current.autoCommitMs ?? LIVE_BLOCK_AUTOCOMMIT_MS;
-      autoCommitTimer = window.setTimeout(() => {
-        autoCommitTimer = null;
+      writeLoop.scheduleDebounce(delay, () => {
         if (!canAutoCommitNow()) return;
         const closeAfter = propsRef.current.mode === "insert" && !propsRef.current.onEditBoundBlock;
         commitIfDirty("pause", closeAfter);
-      }, delay);
+      });
     };
     resumeAutoCommitRef.current = scheduleAutoCommit;
 
@@ -2226,7 +2143,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // If an earlier Enter already queued a shortcut landing for this exact body
       // while a prior HTTP commit was in flight, let the next Enter split the line
       // instead of swallowing keystrokes until the network finishes.
-      if (committing && queuedShortcutBody !== null && queuedShortcutBody === text.trim()) {
+      if (writeLoop.isInFlight() && writeLoop.queuedShortcutBody() === text.trim()) {
         return false;
       }
       const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
@@ -2239,7 +2156,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       // Hold Enter only while an incomplete command displays its error or an
       // in-flight commit queued this landing; never swallow Enter when nothing landed.
-      return hasIncompleteAgentDeclaration(text) || committing;
+      return hasIncompleteAgentDeclaration(text) || writeLoop.isInFlight();
     };
 
     const handleSplitEnter = (): boolean => {
@@ -2616,7 +2533,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         : editableMarkdownOf(view.state.doc);
       const decision = decideCrdtAttach({
         composing: isImeBusy(),
-        committing,
+        committing: writeLoop.isInFlight(),
         lastUserInputAt,
         now: Date.now(),
         quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
@@ -2694,10 +2611,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           } else {
             // Bare `Process` / keyCode 229 before `compositionstart` (or Windows IME toggle):
             // pause pending auto-commit & promotion briefly without permanently latching `composing`.
-            if (autoCommitTimer !== null) {
-              window.clearTimeout(autoCommitTimer);
-              autoCommitTimer = null;
-            }
+            writeLoop.cancelTimers();
             if (crdtAttachTimer !== null) {
               window.clearTimeout(crdtAttachTimer);
               crdtAttachTimer = null;
@@ -3194,7 +3108,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         commitIfDirty("blur", false);
       }
       deferredCommitAfterIme = null;
-      queuedCommit = null;
+      writeLoop.stop();
       clearTimers();
       crdtUnsubscribe?.();
       crdtUnsubscribe = null;
