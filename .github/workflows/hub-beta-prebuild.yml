@@ -50,20 +50,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+          ref: ${{ github.sha }}
 
-      - name: Restore full checkout after stale sparse state
+      - name: Ensure complete Hub checkout tree
         shell: bash
         run: |
           set -euo pipefail
-          timeout 30s git sparse-checkout disable || true
-          git config --worktree --unset-all core.sparseCheckout || true
-          git config --worktree --unset-all core.sparseCheckoutCone || true
-          git config --local --unset-all core.sparseCheckout || true
-          git config --local --unset-all core.sparseCheckoutCone || true
-          git read-tree -mu HEAD
+          if [ -f .git/info/sparse-checkout ]; then
+            timeout 30s git sparse-checkout disable || true
+            git read-tree -mu HEAD
+          fi
 
       - uses: ./.github/actions/clear-linux-proxy
 
@@ -80,7 +78,6 @@ jobs:
       - name: Check whether content-addressed Hub bundle already exists in R2
         id: existing
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
           R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
@@ -109,17 +106,17 @@ jobs:
         with:
           pnpm-filter: "xmatrix @xmatrix/hub..."
 
-      - name: Cache built Hub workspace dependencies
+      - name: Restore or save Hub workspace dist cache
         id: hub-dist-cache
         if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache@v6
         with:
-          path: |
-            packages/core-mbt/dist
-            packages/protocol/dist
-            packages/billing/dist
-            packages/db/dist
           key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
+          path: |
+            packages/billing/dist
+            packages/core-mbt/dist
+            packages/db/dist
+            packages/protocol/dist
 
       - name: Build Hub workspace dependencies
         if: steps.existing.outputs.hit != 'true' && steps.hub-dist-cache.outputs.cache-hit != 'true'
