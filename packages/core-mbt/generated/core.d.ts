@@ -329,10 +329,13 @@ export function compat_compare_core(a_maj: MoonBit.Int64,
                                     b_min: MoonBit.Int64,
                                     b_pat: MoonBit.Int64): MoonBit.Int;
 
-export function collaborator_birthplace_stop_outcome(is_collaborator_fence: MoonBit.Bool,
-                                                     has_remaining_declarations: MoonBit.Bool,
-                                                     has_other_content: MoonBit.Bool,
-                                                     has_live_siblings: MoonBit.Bool): MoonBit.Int;
+export function collaborator_birthplace_target_match(has_exact_ordinal: MoonBit.Bool,
+                                                     has_unbound_selection: MoonBit.Bool,
+                                                     has_unique_unbound_agent: MoonBit.Bool): MoonBit.Int;
+
+export function collaborator_birthplace_stop_outcome(target_found: MoonBit.Bool,
+                                                     is_collaborator_fence: MoonBit.Bool,
+                                                     has_remaining_declarations: MoonBit.Bool): MoonBit.Int;
 
 export function collaborator_birthplace_edit_dispatch(is_human_author: MoonBit.Bool,
                                                       is_live_born_instance: MoonBit.Bool,

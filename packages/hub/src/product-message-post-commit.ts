@@ -32,7 +32,7 @@ import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, mes
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
-import { extractCollaboratorDeclarationBlocks, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
+import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
@@ -645,7 +645,7 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
-  if (summonMentions(input.previousBody).length > 0) {
+  if (hasBirthplaceDeclarationCandidates(input.previousBody)) {
     tasks.push(
       reconcileBirthplaceSummonEditDelta({
         sourceMessageId: input.messageId,

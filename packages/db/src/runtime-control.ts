@@ -2126,7 +2126,7 @@ export class PostgresRuntimeRepository {
               launch.spawn_payload_json->>'agentName' AS agent_name
             FROM data.agent_launches launch
             WHERE launch.channel_id = $1
-              AND launch.trigger_id = $2
+              AND (launch.trigger_id = $2 OR launch.initial_source_json->>'sourceMessageId' = $2)
           ),
           dedup AS (
             SELECT DISTINCT ON (instance_id)

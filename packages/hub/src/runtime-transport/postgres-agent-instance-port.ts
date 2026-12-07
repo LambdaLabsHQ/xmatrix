@@ -6,6 +6,7 @@ import {
 } from "../channel-block-session-sync";
 import { containsRawSayMarker } from "../raw-say-marker";
 import {
+  bindBirthplaceInstanceOnConnect,
   createChannelCollaboratorReconcilePort,
   reconcileChannelCollaboratorAction,
 } from "../channel-collaborators-reconcile";
@@ -211,6 +212,14 @@ export interface PostgresAgentInstancePortDependencies {
   observeAgentLaunchStage?(stage: string, outcome: "ok" | "error", durationMs: number): void;
   /** Tell the Channel's people its summon chips changed (publishChannelInvocationsChanged). */
   invocationsChanged?(channelId: string): Promise<void>;
+  /** Materialize `:N` onto the connected Instance's birthplace declaration (`bindBirthplaceInstanceOnConnect`). */
+  bindBirthplaceInstance?(input: {
+    readonly channelId: string;
+    readonly instanceId: string;
+    readonly ordinal: number;
+    readonly actorUserId: string;
+    readonly agentName?: string;
+  }): Promise<unknown>;
   /** Where each connection's last written Instance record is kept for its live reports. */
   instanceRecords?: InstanceRecordCache;
   /** Offer to retry a turn refused for a quota narrower than the account (offerUsageLimitRecovery). */
@@ -353,6 +362,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         env: input.env, stage, outcome, durationMs,
       }),
       invocationsChanged: (channelId) => publishChannelInvocationsChanged(input.env, channelId),
+      bindBirthplaceInstance: (bound) => bindBirthplaceInstanceOnConnect({ env: input.env, ...bound }),
       ...(input.instanceRecords ? { instanceRecords: input.instanceRecords } : {}),
       blockStream: {
         open: (req) => openLiveChannelBlockStream(input.env, req),
@@ -752,10 +762,28 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         if (connectionVersion < 1) throw new Error("Agent connection version is invalid");
         if (this.dependencies.atomicInstanceConnect) this.dependencies.observeAgentLaunchStage?.(
           "instance_connect", "ok", performance.now() - connectStarted);
-        // Connected is the summon's next step: its chip reads it now.
+        // Connected is the summon's next step: its chip reads it now, and its
+        // birthplace declaration binds `:N` in place (idempotent on reconnects).
         const connectedChannelId = typeof value.channelId === "string" ? value.channelId : undefined;
         const pushed = connectedChannelId ? this.dependencies.invocationsChanged?.(connectedChannelId) : undefined;
         if (pushed) this.dependencies.runInBackground?.(pushed);
+        const rawChannelOrd = value.channelInstanceId === undefined || value.channelInstanceId === null
+          ? ""
+          : String(value.channelInstanceId).trim();
+        const boundOrdinal = /^[1-9]\d{0,8}$/u.test(rawChannelOrd) ? Number(rawChannelOrd) : undefined;
+        if (connectedChannelId && boundOrdinal !== undefined && this.dependencies.bindBirthplaceInstance) {
+          const agentName = typeof metadata.agentName === "string" && metadata.agentName.trim()
+            ? metadata.agentName.trim()
+            : undefined;
+          const bindTask = this.dependencies.bindBirthplaceInstance({
+            channelId: connectedChannelId,
+            instanceId: value.instanceId.trim(),
+            ordinal: boundOrdinal,
+            actorUserId: principal.ownerUserId,
+            ...(agentName ? { agentName } : {}),
+          }).catch(() => null);
+          this.dependencies.runInBackground?.(bindTask);
+        }
       } catch (error) {
         if (this.dependencies.atomicInstanceConnect) this.dependencies.observeAgentLaunchStage?.(
           "instance_connect", "error", performance.now() - connectStarted);
