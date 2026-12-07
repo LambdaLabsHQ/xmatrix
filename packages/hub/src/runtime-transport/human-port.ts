@@ -121,6 +121,7 @@ export interface HumanSocketBackend {
   focusChannel(
     session: Readonly<HumanRuntimeSession>,
     message: Message<"user_focus_channel">,
+    sendExtra?: (message: HumanServerMessage) => void,
   ): Promise<AuthorityOutput>;
   disconnected(
     session: Readonly<HumanRuntimeSession>,
@@ -576,7 +577,7 @@ export class HumanRuntimeTransport {
           replayedLocally,
         );
       }
-      const output = await this.backend.focusChannel(session, message);
+      const output = await this.backend.focusChannel(session, message, sendIfCurrent);
       if (!sameFocus) {
         session.focusedChannelId = nextFocusedChannelId;
         this.dirtyAttachments.add(ws);

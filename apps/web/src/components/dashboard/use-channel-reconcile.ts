@@ -93,9 +93,23 @@ export function useChannelReconcile(ctx: ChannelReconcileContext) {
     }
   }, [tokenRef, realtimeChannels]);
 
+  const lastReconciledAtRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
-    void reconcileInstances(selectedChannelId ?? undefined);
-    return listenForForegroundRefresh(() => { void reconcileInstances(selectedChannelId ?? undefined); });
+    const channelId = selectedChannelId ?? undefined;
+    if (channelId) {
+      const now = Date.now();
+      const last = lastReconciledAtRef.current.get(channelId) ?? 0;
+      if (now - last >= 30_000) {
+        lastReconciledAtRef.current.set(channelId, now);
+        void reconcileInstances(channelId);
+      }
+    } else {
+      void reconcileInstances(undefined);
+    }
+    return listenForForegroundRefresh(() => {
+      if (channelId) lastReconciledAtRef.current.set(channelId, Date.now());
+      void reconcileInstances(channelId);
+    });
   }, [selectedChannelId, reconcileInstances]);
   return {
     noteReadStateAnswered, clearChannels, reconcileInstances, viewerReadsOf,

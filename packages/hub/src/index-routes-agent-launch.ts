@@ -9,6 +9,7 @@ import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
 import { actorUserId, requireAuth, requireHumanAuth, jsonErrors } from "./index-shared";
 import { claimFirstMessageLaunch, dispatchRegistrationLaunchAnyway, messageAskAction, showFirstMessageLaunch } from "./registration-launch-dispatch";
 import { runtimePlacement, runtimeRepository } from "./runtime";
+import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
 import { summonFirstMessageHarness } from "./product-message-post-commit";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
@@ -71,11 +72,28 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
           Number(body.pageSize) < 1 || Number(body.pageSize) > 100))) {
       return c.json({ error: "Invalid invocation pagination" }, 400);
     }
-    return c.json(await runtimeRepository(c.env).queryAgentLaunches({ requestId: crypto.randomUUID(),
-      channelId, sourceMessageIds: body.sourceMessageIds as string[],
+    const requestId = crypto.randomUUID();
+    const { placement, fromCache } = await postgresCachedMessageRoute(c.env, channelId, `agent-launches-route:${requestId}`);
+    const queryInput = {
+      requestId,
+      channelId,
+      sourceMessageIds: body.sourceMessageIds as string[],
       ...(body.cursor === undefined ? {} : { cursor: body.cursor as string | null }),
       ...(body.pageSize === undefined ? {} : { pageSize: Number(body.pageSize) }),
-      actorUserId: actorUserId(authUser) }), 200, NO_STORE);
+      actorUserId: actorUserId(authUser),
+    };
+    try {
+      return c.json(await runtimeRepository(c.env).queryAgentLaunches({
+        ...queryInput,
+        resolvedPlacement: placement,
+      }), 200, NO_STORE);
+    } catch (error) {
+      if (fromCache && (error as { status?: unknown })?.status !== 403) {
+        evictCachedMessageRoute(c.env, channelId);
+        return c.json(await runtimeRepository(c.env).queryAgentLaunches(queryInput), 200, NO_STORE);
+      }
+      throw error;
+    }
   }));
 
   /* "Start": the author starts one summon its send did not launch. The

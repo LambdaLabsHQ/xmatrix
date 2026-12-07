@@ -7,6 +7,7 @@ import {
   type HumanRuntimeSession,
 } from "./human-port";
 import { channelHistoryAs } from "./runtime-messages";
+import { finishChannelOpenBundle, startChannelOpenParallelReads } from "../channel-open-bundle";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
 import { admitRequest } from "../request-rate-limit";
 import {
@@ -21,6 +22,13 @@ export interface PostgresHumanPortDependencies {
   admitConnect?(userId: string): Promise<boolean>;
   /** A Channel's history as the signed-in Human reads it. */
   readHistory(input: Parameters<typeof channelHistoryAs>[1]): Promise<Record<string, unknown>>;
+  /** Optional hook to read Channel open sidecar data alongside focusChannel. */
+  readOpenBundle?(input: {
+    channelId: string;
+    actorUserId: string;
+    includeOutline?: boolean;
+    historyPromise: Promise<ChannelMessage[] | null>;
+  }): Promise<import("@xmatrix/protocol/connections/human").ChannelOpenBundle | null>;
   /** Optional Hub version/channel identity returned on `human_connected`. */
   hubIdentity?: HubHandshakeIdentity;
 }
@@ -32,6 +40,21 @@ export class PostgresHumanPort implements HumanSocketBackend {
       authenticate: (token) => verifyAuthToken(token, input.env),
       admitConnect: (userId) => admitRequest(input.env, "human_connect", userId),
       readHistory: (read) => channelHistoryAs(input.env, read),
+      readOpenBundle: async ({ channelId, actorUserId, includeOutline, historyPromise }) => {
+        const parallelReads = startChannelOpenParallelReads(input.env, {
+          channelId,
+          actorUserId,
+          includeOutline,
+        });
+        const historyMessages = await historyPromise;
+        if (historyMessages === null) return null;
+        return finishChannelOpenBundle(input.env, {
+          channelId,
+          actorUserId,
+          historyMessages,
+          parallelReads,
+        });
+      },
       hubIdentity: resolveHubHandshakeIdentity(input.env),
     });
   }
@@ -68,7 +91,15 @@ export class PostgresHumanPort implements HumanSocketBackend {
 
   async focusChannel(
     session: Readonly<HumanRuntimeSession>,
-    message: { channelId: string | null; historyLimit?: number; order?: "sequence" | "position"; requestId?: string },
+    message: {
+      channelId: string | null;
+      historyLimit?: number;
+      order?: "sequence" | "position";
+      includeOpenBundle?: boolean;
+      includeOutline?: boolean;
+      requestId?: string;
+    },
+    sendExtra?: (frame: HumanServerMessage) => void,
   ): Promise<HumanServerMessage | undefined> {
     if (message.channelId === null || message.historyLimit === undefined) return undefined;
     if (!Number.isSafeInteger(message.historyLimit) ||
@@ -78,14 +109,43 @@ export class PostgresHumanPort implements HumanSocketBackend {
     if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
       throw new Error("order must be sequence or position");
     }
-    const rawResult = await this.dependencies.readHistory({
-      channelId: message.channelId,
-      limit: message.historyLimit,
-      ...(message.order ? { order: message.order } : {}),
-      principal: { kind: "user", id: session.user.id },
-    });
+    let resolveHistoryMessages: ((messages: ChannelMessage[] | null) => void) | undefined;
+    const shouldBundle = message.includeOpenBundle === true && Boolean(sendExtra) && Boolean(this.dependencies.readOpenBundle);
+    const historyPromise = shouldBundle
+      ? new Promise<ChannelMessage[] | null>((resolve) => { resolveHistoryMessages = resolve; })
+      : null;
+    if (shouldBundle && historyPromise && sendExtra && this.dependencies.readOpenBundle) {
+      void this.dependencies.readOpenBundle({
+        channelId: message.channelId,
+        actorUserId: session.user.id,
+        includeOutline: message.includeOutline === true,
+        historyPromise,
+      }).then((bundle) => {
+        if (!bundle) return;
+        sendExtra({
+          type: "channel_open_bundle",
+          ...(message.requestId ? { requestId: message.requestId } : {}),
+          ...bundle,
+        });
+      }).catch(() => {
+        // Sidecar bundle is strictly an acceleration; individual HTTP fallbacks remain authoritative.
+      });
+    }
+    let rawResult: Record<string, unknown>;
+    try {
+      rawResult = await this.dependencies.readHistory({
+        channelId: message.channelId,
+        limit: message.historyLimit,
+        ...(message.order ? { order: message.order } : {}),
+        principal: { kind: "user", id: session.user.id },
+      });
+    } catch (error) {
+      resolveHistoryMessages?.(null);
+      throw error;
+    }
     const result = rawResult;
     const messages = exactHotChannelHistory(result.messages, message.channelId);
+    resolveHistoryMessages?.(messages);
     if (typeof result.hasMore !== "boolean") {
       throw new Error("PostgreSQL returned invalid channel history coverage");
     }

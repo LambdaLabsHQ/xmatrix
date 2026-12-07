@@ -1090,7 +1090,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
-  const evaluationTraces = useChannelEvaluationTraces(channel?.id, token);
+  const evaluationTraces = useChannelEvaluationTraces(channel?.id, token, !draftChannelMode);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {

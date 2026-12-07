@@ -1,4 +1,5 @@
 import { channelBlockSessionId } from "./page-session-id";
+import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
 
 /**
@@ -14,7 +15,9 @@ export function channelBlockSessionStub(
 ): DurableObjectStub | null {
   const namespace = env.RELAY_PAGE_SESSION;
   if (!namespace) return null;
-  return namespace.get(namespace.idFromName(channelBlockSessionId(channelId, blockId)));
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const id = namespace.idFromName(channelBlockSessionId(channelId, blockId));
+  return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
 }
 
 async function postChannelBlockInternal(

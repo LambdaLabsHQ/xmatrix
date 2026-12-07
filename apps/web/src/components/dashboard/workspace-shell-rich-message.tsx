@@ -389,9 +389,9 @@ interface CachedStableBlock {
   readonly nornRunBlockCount: number;
 }
 
-const STABLE_BLOCK_CACHE_LIMIT = 256;
+const STABLE_BLOCK_CACHE_LIMIT = 1024;
 const stableBlockCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
-const STATIC_MESSAGE_CACHE_LIMIT = 256;
+const STATIC_MESSAGE_CACHE_LIMIT = 1024;
 const staticMessageCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
 
 function getComponentsMarkdownCache(

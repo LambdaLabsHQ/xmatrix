@@ -75,12 +75,14 @@ export type PostgresMessageDependencies = {
   database?: AuthorityDatabase;
   recoveryDatabase?: AuthorityDatabase;
   requestScoped?: boolean;
+  isolateCacheKey?: string;
   placement?: PostgresMessagePlacement;
 };
 export interface PostgresRequestScope {
   database: AuthorityDatabaseSession;
   recoveryDatabase: AuthorityDatabase;
   requestScoped: true;
+  isolateCacheKey?: string;
   close(): Promise<void>;
 }
 type PostgresMessageQueryInput = { channelId: string; principal: AuthorityPrincipal };
@@ -290,10 +292,14 @@ export function openPostgresMessageRequestScope(
 ): PostgresRequestScope {
   const recoveryDatabase = dependencies.database ?? database(env);
   const requestDatabase = recoveryDatabase.openSession();
+  const isolateCacheKey = !dependencies.database
+    ? env.RELAY_POSTGRES?.connectionString?.trim() || undefined
+    : undefined;
   return {
     database: requestDatabase,
     recoveryDatabase,
     requestScoped: true,
+    ...(isolateCacheKey ? { isolateCacheKey } : {}),
     close: () => requestDatabase.close(),
   };
 }
@@ -892,8 +898,23 @@ type CachedChannelSpacePlacement = {
   placement: SpacePlacement;
 };
 const channelSpaceHintsByDatabase = new WeakMap<object, SettledCache<string, CachedChannelSpacePlacement>>();
+const channelSpaceHintsByDirectory = new Map<string, SettledCache<string, CachedChannelSpacePlacement>>();
 
-function channelSpaceHints(db: object): SettledCache<string, CachedChannelSpacePlacement> {
+function channelSpaceHints(
+  env: Env,
+  dependencies: PostgresMessageDependencies,
+  db: object,
+): SettledCache<string, CachedChannelSpacePlacement> {
+  const connectionKey = dependencies.isolateCacheKey
+    ?? (!dependencies.database ? env.RELAY_POSTGRES?.connectionString?.trim() : undefined);
+  if (connectionKey) {
+    let cache = channelSpaceHintsByDirectory.get(connectionKey);
+    if (!cache) {
+      cache = new SettledCache(CHANNEL_SPACE_HINT_MAX_ENTRIES);
+      channelSpaceHintsByDirectory.set(connectionKey, cache);
+    }
+    return cache;
+  }
   let cache = channelSpaceHintsByDatabase.get(db);
   if (!cache) {
     cache = new SettledCache(CHANNEL_SPACE_HINT_MAX_ENTRIES);
@@ -908,6 +929,7 @@ async function runChannelReadWithCachedRoute<T>(
   operationPrefix: string,
   dependencies: PostgresMessageDependencies,
   run: (ctx: {
+    authorityDatabase: AuthorityDatabase;
     repository: PostgresMessageRepository;
     requestId: string;
     channelId: string;
@@ -922,7 +944,7 @@ async function runChannelReadWithCachedRoute<T>(
   const repository = new PostgresMessageRepository(
     authorityDatabase, dependencies.requestScoped === true,
   );
-  const hints = channelSpaceHints(authorityDatabase);
+  const hints = channelSpaceHints(env, dependencies, authorityDatabase);
   const freshHint = hints.get(channelId);
   const resolveRoute = async (): Promise<CachedChannelSpacePlacement> => {
     const resolved = await new PostgresSpaceControlRepository(
@@ -936,7 +958,7 @@ async function runChannelReadWithCachedRoute<T>(
     return resolved;
   };
   const execute = (route: CachedChannelSpacePlacement) =>
-    run({ repository, requestId, channelId, actor, route });
+    run({ authorityDatabase, repository, requestId, channelId, actor, route });
   if (!freshHint) return { channelId, value: await execute(await resolveRoute()) };
   try {
     return { channelId, value: await execute(freshHint) };
@@ -2249,10 +2271,26 @@ export async function postgresListChannelEvaluationTraces(
   },
   dependencies: PostgresMessageDependencies = {},
 ): Promise<BlockEvaluationTraceRecord[]> {
-  const requestId = `eval-trace-list:${crypto.randomUUID()}`.slice(0, 200);
-  return withEvaluationTraceContext(env, { ...input, requestId }, dependencies, ({ repo, ...base }) =>
-    repo.list({ ...base, limit: input.limit }),
+  const { value } = await runChannelReadWithCachedRoute(
+    env,
+    input,
+    "eval-trace-list",
+    dependencies,
+    ({ authorityDatabase, requestId, channelId, actor, route }) =>
+      new PostgresBlockEvaluationTraceRepository(authorityDatabase).list({
+        requestId,
+        spaceId: route.spaceId,
+        channelId,
+        principal: actor,
+        placement: {
+          spaceId: route.spaceId,
+          shardId: route.placement.shardId,
+          placementEpoch: route.placement.placementEpoch,
+        },
+        limit: input.limit,
+      }),
   );
+  return value;
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { CLIENT_COMPATIBILITY_HEADERS } from "@xmatrix/protocol";
+import { CHANNEL_CREATE_KEY_HEADER, CLIENT_COMPATIBILITY_HEADERS } from "@xmatrix/protocol";
 import { RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER } from "@xmatrix/protocol/relay-v2/message-attachment";
 import { appOrigins } from "./deployment-origins";
 import { appendVary } from "./index-shared";
@@ -22,6 +22,8 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
   { method: "GET", path: /^\/api\/spaces$/u },
   { method: "GET", path: /^\/api\/channels\/page$/u },
   { method: "POST", path: /^\/api\/channels\/resolve$/u },
+  { method: "POST", path: /^\/api\/channels\/open$/u },
+  { method: "POST", path: /^\/api\/channels$/u },
   { method: "GET", path: /^\/api\/shared-memory$/u },
   { method: "GET", path: /^\/api\/machine-daemons$/u },
   { method: "GET", path: /^\/api\/workspaces$/u },
@@ -31,23 +33,30 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/agent-registrations$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/launch-targets$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/billing$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-requests$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/app-connections$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-requests(?:\/[^/]+)?$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-programs\/[^/]+$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-transfers$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/cross-space-read-grants\/pending$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/connector-action-requests$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/evaluation-traces$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/agent-launches\/query$/u },
+  { method: "POST", path: /^\/api\/channels\/[^/]+\/read$/u },
   // Pages, timeline history, faces & live tickets.
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/recent-changes$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u },
-  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read)$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read|comments|programs)$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/revisions\/[0-9]+\/moment$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/page-links(?:\/agents)?$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/faces$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/history$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/outline$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/revisions$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/connector-result$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/connector-results\/query$/u },
+  { method: "POST", path: /^\/api\/channels\/[^/]+\/messages$/u },
+  { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media$/u },
   // The edge must see the person's own connection to tell the regime of where they are.
   { method: "GET", path: /^\/api\/me\/diagnostics$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/page-edits\/query$/u },
@@ -63,8 +72,8 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
 /** A browser may keep the answer to a preflight this long; Chrome keeps it two hours at most. */
 const PREFLIGHT_MAX_AGE_SECONDS = 7200;
 
-const ALLOWED_HEADERS = ["authorization", "content-type", RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
-  ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", ");
+const ALLOWED_HEADERS = ["authorization", "content-type", "x-request-id", CHANNEL_CREATE_KEY_HEADER,
+  RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER, ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", ");
 
 /** The app's origin and the route's method when `request` is one of its direct requests or their preflight. */
 function directRequest(request: Request, env: Env): { origin: string; method: string } | null {
