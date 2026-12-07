@@ -75,6 +75,7 @@ const ABOUT_NOT_STARTED: Record<Extract<ChannelAboutStart, { started: false }>["
   empty: "This conversation has nothing to summarize yet",
   no_machine: "No Agent's Machine in this Space can write the About now",
   in_flight: "The About of this conversation is already being written",
+  current: "The About of this conversation is already up to date",
 };
 
 
@@ -86,7 +87,7 @@ export function registerIndexRoutesAuthSpaceManagement(app: Hono<{ Bindings: Env
     if (!spaceId || !channelId) return c.json({ error: "Channel About requires valid Space and Channel ids" }, 400);
     // Whoever reads the conversation may have its About written again.
     await getChannel(c.env, { channelId, spaceId, principal: { kind: "user", id: authUser.id } });
-    const result = await startChannelAbout(c.env, { channelId, spaceId });
+    const result = await startChannelAbout(c.env, { channelId, spaceId, forceName: true });
     if (!result.started) return c.json({ error: ABOUT_NOT_STARTED[result.reason], code: "channel_about_not_started" }, 409);
     return c.json({ accepted: true });
   }));

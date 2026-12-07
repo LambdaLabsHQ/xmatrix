@@ -1,6 +1,26 @@
-import { ControlError, PostgresMachineControlRepository } from "@xmatrix/db";
+import {
+  clearChannelAboutSchedule,
+  ControlError,
+  deferChannelAboutSchedule,
+  PostgresMachineControlRepository,
+  readChannelAboutSchedule,
+  type AuthorityDatabase,
+} from "@xmatrix/db";
 import { spaceLanguage, type SpaceLanguage } from "./space-language";
-import { automaticConversationName, postgresJsonText, splitDiscussionHead, utf8ByteLength, withoutDiscussionHeads, type TextTaskResult } from "@xmatrix/protocol";
+import {
+  automaticConversationName,
+  channelSummarySource,
+  postgresJsonText,
+  splitDiscussionHead,
+  utf8ByteLength,
+  withoutDiscussionHeads,
+  type ChannelSummarySource,
+  type TextTaskResult,
+} from "@xmatrix/protocol";
+import {
+  IN_FLIGHT_DEFER_MS,
+  shouldGenerateChannelName,
+} from "./channel-about-policy";
 import { mangledChannelAboutText } from "./channel-about-text";
 import { channelMessageHistory } from "./channel-messages";
 import { machineDatabase } from "./machines";
@@ -25,20 +45,42 @@ const INPUT_MAX_BYTES = 64 * 1024;
 const MESSAGE_MAX_CHARACTERS = 2_000;
 const HISTORY_LIMIT = 100;
 
-const REQUEST = /^channel-about:(.{1,100}):(\d{1,12}):(\d{1,12}):(name|summary):[0-9a-f-]{36}(:retry)?$/u;
+const REQUEST =
+  /^channel-about:(.{1,100}):(\d{1,12}):(\d{1,12})(?::r(\d{1,12}))?:(name-settle|name|summary):[0-9a-f-]{36}(:retry)?$/u;
 
-/** The task's id names the reading it answers, so its answer needs no other record. */
-export function channelAboutRequest(requestId: string):
-  { channelId: string; readRevision: number; throughSequence: number; named: boolean; retried?: true } | null {
-  const match = REQUEST.exec(requestId);
-  return match ? { channelId: match[1]!, readRevision: Number(match[2]), throughSequence: Number(match[3]),
-    named: match[4] === "name", ...(match[5] ? { retried: true as const } : {}) } : null;
+export interface ParsedChannelAboutRequest {
+  channelId: string;
+  readRevision: number;
+  throughSequence: number;
+  throughContentRevision?: number;
+  named: boolean;
+  settleName?: true;
+  retried?: true;
 }
 
-function instruction(language: SpaceLanguage, name: boolean): string {
+/** The task's id names the reading it answers, so its answer needs no other record. */
+export function channelAboutRequest(requestId: string): ParsedChannelAboutRequest | null {
+  const match = REQUEST.exec(requestId);
+  if (!match) return null;
+  const mode = match[5]!;
+  return {
+    channelId: match[1]!,
+    readRevision: Number(match[2]),
+    throughSequence: Number(match[3]),
+    ...(match[4] !== undefined ? { throughContentRevision: Number(match[4]) } : {}),
+    named: mode === "name" || mode === "name-settle",
+    ...(mode === "name-settle" ? { settleName: true as const } : {}),
+    ...(match[6] ? { retried: true as const } : {}),
+  };
+}
+
+function instruction(language: SpaceLanguage, name: boolean, hasDelta: boolean): string {
   return [
     `You keep one conversation's About current: its summary${name ? ", and its name" : ""}.`,
     "The text is the conversation: its name and current summary, then its newest messages, oldest first. The messages are what counts; the current summary may be out of date.",
+    ...(hasDelta
+      ? ["Messages tagged [new] or [edited] changed since the current summary was written; prioritize them so the summary reflects the latest conclusions, edits, and open work."]
+      : []),
     `Say what the conversation is about now in at most ${SUMMARY_MAX_CHARACTERS} characters: its purpose, the goal in progress and what matters in its scope. Not its history and not a list of its messages.`,
     "A message marked as answered in its thread has been picked up there; never describe it as unclaimed or unanswered.",
     ...(name ? [
@@ -53,14 +95,40 @@ function instruction(language: SpaceLanguage, name: boolean): string {
 }
 
 type HistoryMessage = {
-  sequence?: unknown; sentAt?: unknown; body?: unknown;
+  sequence?: unknown; sentAt?: unknown; editedAt?: unknown; body?: unknown;
   from?: { label?: unknown; kind?: unknown };
   threadSummary?: { replyCount?: unknown };
 };
 
 const SENDER_KINDS: Record<string, string> = { user: "person", agent: "Agent", app: "app", system: "xMatrix" };
 
-function messageText(message: HistoryMessage): string | null {
+function messageChangeTag(
+  message: HistoryMessage,
+  summarySource: Pick<ChannelSummarySource, "throughSequence" | "generatedAt"> | undefined,
+): " [new]" | " [edited]" | "" {
+  if (!summarySource) return "";
+  const sequence = Number(message.sequence);
+  if (
+    summarySource.throughSequence !== undefined &&
+    Number.isSafeInteger(sequence) &&
+    sequence > summarySource.throughSequence
+  ) {
+    return " [new]";
+  }
+  if (typeof message.editedAt === "string" && typeof summarySource.generatedAt === "string") {
+    const editedMs = Date.parse(message.editedAt);
+    const generatedMs = Date.parse(summarySource.generatedAt);
+    if (Number.isFinite(editedMs) && Number.isFinite(generatedMs) && editedMs >= generatedMs) {
+      return " [edited]";
+    }
+  }
+  return "";
+}
+
+function messageText(
+  message: HistoryMessage,
+  summarySource?: Pick<ChannelSummarySource, "throughSequence" | "generatedAt">,
+): { text: string; changed: boolean } | null {
   const body = typeof message.body === "string" ? postgresJsonText(message.body).trim() : "";
   if (!body) return null;
   const characters = [...body];
@@ -74,28 +142,44 @@ function messageText(message: HistoryMessage): string | null {
   const replies = Number(message.threadSummary?.replyCount);
   const thread = Number.isSafeInteger(replies) && replies > 0
     ? ` · answered in its thread (${replies} ${replies === 1 ? "reply" : "replies"})` : "";
-  return `${sequence > 0 ? `#${sequence} ` : ""}${who} (${kind})${sent}${thread}\n${text}`;
+  const tag = messageChangeTag(message, summarySource);
+  return {
+    text: `${sequence > 0 ? `#${sequence} ` : ""}${who} (${kind})${sent}${thread}${tag}\n${text}`,
+    changed: tag !== "",
+  };
 }
 
 /**
  * What the task reads: the conversation's name and current summary, then as many of its newest
- * messages as fit, oldest first. `throughSequence` is the newest message it carries.
+ * messages as fit, oldest first. `throughSequence` is the newest message it carries. When
+ * `summarySource` is provided, messages added or edited since that summary are tagged `[new]`
+ * or `[edited]` so the model focuses on what changed.
  */
-export function channelAboutInput(channel: { name: string; summary?: string }, messages: readonly HistoryMessage[]):
-  { text: string; throughSequence: number } | null {
+export function channelAboutInput(
+  channel: { name: string; summary?: string },
+  messages: readonly HistoryMessage[],
+  summarySource?: Pick<ChannelSummarySource, "throughSequence" | "generatedAt">,
+): { text: string; throughSequence: number; hasDelta?: boolean } | null {
   const head = `Name: ${postgresJsonText(channel.name)}\nSummary: ${postgresJsonText(channel.summary ?? "").trim() || "(none)"}\n`;
   let bytes = utf8ByteLength(head);
   const carried: string[] = [];
   let throughSequence = 0;
+  let hasDelta = false;
   for (const message of [...messages].reverse()) {
-    const text = messageText(message);
-    if (!text) continue;
-    bytes += utf8ByteLength(text) + 2;
+    const formatted = messageText(message, summarySource);
+    if (!formatted) continue;
+    bytes += utf8ByteLength(formatted.text) + 2;
     if (bytes > INPUT_MAX_BYTES) break;
-    carried.unshift(text);
+    carried.unshift(formatted.text);
+    if (formatted.changed) hasDelta = true;
     throughSequence = Math.max(throughSequence, Number(message.sequence) || 0);
   }
-  return carried.length && throughSequence > 0 ? { text: `${head}\n${carried.join("\n\n")}\n`, throughSequence } : null;
+  if (!carried.length || throughSequence <= 0) return null;
+  return {
+    text: `${head}\n${carried.join("\n\n")}\n`,
+    throughSequence,
+    ...(hasDelta ? { hasDelta: true } : {}),
+  };
 }
 
 function line(value: unknown, max: number): string {
@@ -119,23 +203,31 @@ export function channelAboutAnswer(text: string, named: boolean): { summary: str
 }
 
 export type ChannelAboutStart = { started: true; requestId: string }
-  | { started: false; reason: "named" | "empty" | "no_machine" | "in_flight" };
+  | { started: false; reason: "named" | "empty" | "no_machine" | "in_flight" | "current" };
 
 /**
- * Whether a conversation's About missed an earlier trigger and is now behind
- * `sequence`: either it is still auto-named with no summary yet (e.g. `#1`
- * failed), or at least five messages arrived since its last recorded About
- * reading (e.g. when app/GitHub messages landed on multiples of 5).
+ * Whether a conversation's About is behind its content watermark `(sequence, contentRevision)`:
+ * either it has no summary yet, newer messages arrived since its last recorded About reading,
+ * or its content revision advanced via in-place edits since that reading.
  */
-export function channelAboutBehind(metadata: Record<string, unknown> | undefined, sequence: number): boolean {
-  if (!Number.isInteger(sequence) || sequence < 2) return false;
+export function channelAboutBehind(
+  metadata: Record<string, unknown> | undefined,
+  sequence: number,
+  contentRevision?: number,
+): boolean {
+  if (!Number.isInteger(sequence) || sequence < 1) return false;
   const summary = typeof metadata?.summary === "string" ? metadata.summary.trim() : "";
-  const source = metadata?.summarySource && typeof metadata.summarySource === "object"
-    ? metadata.summarySource as Record<string, unknown> : undefined;
-  const through = Number(source?.throughSequence ?? 0);
-  const lastThrough = Number.isSafeInteger(through) && through > 0 ? through : 0;
-  if (metadata?.autoName === true && !summary && lastThrough === 0) return true;
-  return sequence - lastThrough >= 5;
+  const source = channelSummarySource(metadata);
+  if (!summary || !source) return true;
+  if (sequence > (source.throughSequence ?? 0)) return true;
+  if (
+    contentRevision !== undefined &&
+    Number.isSafeInteger(contentRevision) &&
+    contentRevision > (source.throughContentRevision ?? 0)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function unreadable(error: unknown): boolean {
@@ -164,13 +256,23 @@ export async function nameDiscussionByFirstMessage(env: Env, input: {
   }
 }
 
+function historyContentRevision(history: Record<string, unknown>, fallback = 0): number {
+  const authority = history.contentAuthority;
+  if (authority && typeof authority === "object" && !Array.isArray(authority)) {
+    const rev = Number((authority as { contentRevision?: unknown }).contentRevision);
+    if (Number.isSafeInteger(rev) && rev >= 0) return rev;
+  }
+  return Number.isSafeInteger(fallback) && fallback >= 0 ? fallback : 0;
+}
+
 /**
  * Starts the About of a conversation on the first of the Space's Machines that can take a text
  * task and whose owner may read the conversation. `unnamedOnly`: only while nobody has named it.
  * With no such Machine nothing starts, and the About stays as it is until the next reading.
  */
 export async function startChannelAbout(env: Env, input: {
-  channelId: string; spaceId?: string; unnamedOnly?: boolean; retry?: boolean;
+  channelId: string; spaceId?: string; unnamedOnly?: boolean; forceName?: boolean;
+  skipIfCurrent?: boolean; contentRevision?: number; retry?: boolean;
   exclude?: ReadonlySet<string>; dedupeInFlight?: boolean;
 }): Promise<ChannelAboutStart> {
   const spaceId = input.spaceId ?? await channelSpaceId(env, input.channelId);
@@ -181,62 +283,91 @@ export async function startChannelAbout(env: Env, input: {
     const owner = { kind: "user" as const, id: machine.ownerUserId };
     let channel: Record<string, unknown>;
     let messages: HistoryMessage[];
+    let throughContentRevision = input.contentRevision ?? 0;
     try {
       channel = (await getChannel(env, { channelId: input.channelId, spaceId, principal: owner })).channel as Record<string, unknown>;
       const history = await channelMessageHistory(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner });
       messages = Array.isArray(history.messages) ? history.messages as HistoryMessage[] : [];
+      throughContentRevision = historyContentRevision(history, throughContentRevision);
     } catch (error) {
       if (unreadable(error)) continue;
       throw error;
     }
     const metadata = (channel.metadata ?? {}) as Record<string, unknown>;
-    const named = metadata.autoName === true;
-    if (input.unnamedOnly && !named) return { started: false, reason: "named" };
+    const existingSummary = typeof metadata.summary === "string" ? metadata.summary.trim() : "";
+    const existingSource = channelSummarySource(metadata);
+    const reading = channelAboutInput(
+      { name: String(channel.name ?? ""), ...(existingSummary ? { summary: existingSummary } : {}) },
+      messages,
+      existingSource,
+    );
+    if (!reading) return { started: false, reason: "empty" };
+    const { generateName, settleAfterWrite } = shouldGenerateChannelName(metadata, {
+      forceName: input.forceName,
+      throughSequence: reading.throughSequence,
+    });
+    if (input.unnamedOnly && metadata.autoName !== true) return { started: false, reason: "named" };
+    if (
+      input.skipIfCurrent &&
+      !generateName &&
+      !channelAboutBehind(metadata, reading.throughSequence, throughContentRevision)
+    ) {
+      return { started: false, reason: "current" };
+    }
     if (input.dedupeInFlight && await new PostgresMachineControlRepository(machineDatabase(env)).hasInFlightTextTask({
       requestId: crypto.randomUUID(), ownerUserId: machine.ownerUserId, machineId: machine.machineId,
       commandIdPrefix: `channel-about:${input.channelId}:`,
     })) {
       return { started: false, reason: "in_flight" };
     }
-    const reading = channelAboutInput({ name: String(channel.name ?? ""),
-      ...(typeof metadata.summary === "string" ? { summary: metadata.summary } : {}) }, messages);
-    if (!reading) return { started: false, reason: "empty" };
     const space = await getSpace(env, { spaceId, principal: owner }) as { metadata?: unknown } | undefined;
     const revision = Number(metadata.metadataRevision ?? 0);
-    const requestId = `channel-about:${input.channelId}:${revision}:${reading.throughSequence}:${named ? "name" : "summary"}:${crypto.randomUUID()}${input.retry ? ":retry" : ""}`;
-    await issueTextTask(env, machine, { requestId, instruction: instruction(spaceLanguage(space?.metadata), named),
-      input: reading.text });
+    const mode = generateName ? (settleAfterWrite ? "name-settle" : "name") : "summary";
+    const requestId = `channel-about:${input.channelId}:${revision}:${reading.throughSequence}:r${throughContentRevision}:${mode}:${crypto.randomUUID()}${input.retry ? ":retry" : ""}`;
+    await issueTextTask(env, machine, {
+      requestId,
+      instruction: instruction(spaceLanguage(space?.metadata), generateName, Boolean(reading.hasDelta)),
+      input: reading.text,
+    });
     return { started: true, requestId };
   }
   return { started: false, reason: "no_machine" };
 }
 
 /**
- * Catch-up trigger for normal messages not landing on `#1` or a multiple of 5:
- * checks the channel's current About metadata and starts a deduplicated About
- * task only when the channel is still unnamed without a summary or is at least
- * five messages behind its last About reading.
+ * Coordinator step for `RelayPostgresAgentLaunchChannel`: when a Channel's
+ * debounced `about_due_at` has arrived, starts a deduplicated About task and
+ * atomically clears (or defers when in flight) the schedule entry.
  */
-export async function startChannelAboutIfBehind(env: Env, input: {
-  channelId: string; actorUserId: string; sequence: number;
-}): Promise<ChannelAboutStart | { started: false; reason: "current" }> {
-  if (!Number.isInteger(input.sequence) || input.sequence < 2) return { started: false, reason: "current" };
-  let channel: Record<string, unknown>;
-  try {
-    channel = (await getChannel(env, { channelId: input.channelId,
-      principal: { kind: "user", id: input.actorUserId }, purpose: "channel-about-check" })).channel as Record<string, unknown>;
-  } catch (error) {
-    if (unreadable(error)) return { started: false, reason: "empty" };
-    throw error;
-  }
-  const metadata = (channel.metadata ?? {}) as Record<string, unknown>;
-  if (!channelAboutBehind(metadata, input.sequence)) return { started: false, reason: "current" };
-  const spaceId = typeof channel.spaceId === "string" ? channel.spaceId : undefined;
-  return startChannelAbout(env, {
-    channelId: input.channelId,
-    ...(spaceId ? { spaceId } : {}),
-    unnamedOnly: input.sequence < 5,
+export async function reconcileChannelAbout(
+  env: Env,
+  database: AuthorityDatabase,
+  channelId: string,
+): Promise<void> {
+  const schedule = await readChannelAboutSchedule(database, channelId);
+  if (!schedule) return;
+  const nowMs = Date.now();
+  if (schedule.aboutDueAt > nowMs) return;
+  const result = await startChannelAbout(env, {
+    channelId,
+    spaceId: schedule.spaceId,
     dedupeInFlight: true,
+    skipIfCurrent: true,
+    contentRevision: schedule.contentRevision,
+  });
+  if (!result.started && result.reason === "in_flight") {
+    await deferChannelAboutSchedule(database, {
+      spaceId: schedule.spaceId,
+      channelId,
+      scheduleVersion: schedule.scheduleVersion,
+      nextDueAt: new Date(nowMs + IN_FLIGHT_DEFER_MS).toISOString(),
+    });
+    return;
+  }
+  await clearChannelAboutSchedule(database, {
+    spaceId: schedule.spaceId,
+    channelId,
+    scheduleVersion: schedule.scheduleVersion,
   });
 }
 
@@ -256,7 +387,10 @@ export async function channelAboutAnswered(env: Env, task: {
   if (!about) {
     if (!request.retried && task.machineId) {
       await startChannelAbout(env, {
-        channelId: request.channelId, unnamedOnly: request.named && request.throughSequence === 1, retry: true,
+        channelId: request.channelId,
+        unnamedOnly: request.named && request.throughSequence === 1,
+        forceName: request.named,
+        retry: true,
         exclude: new Set([textTaskTargetKey(task.ownerUserId, task.machineId, task.result.presetId)]),
       });
     }
@@ -267,8 +401,16 @@ export async function channelAboutAnswered(env: Env, task: {
       commandId: task.requestId, actorUserId: task.ownerUserId, at: new Date().toISOString(),
       channelId: request.channelId, summary: about.summary,
       ...(about.name ? { name: about.name, automaticName: true } : {}),
-      summaryAuthor: { taskId: task.requestId, agentName: task.result.presetId,
-        readRevision: request.readRevision, throughSequence: request.throughSequence },
+      ...(request.settleName ? { settleAutomaticName: true } : {}),
+      summaryAuthor: {
+        taskId: task.requestId,
+        agentName: task.result.presetId,
+        readRevision: request.readRevision,
+        throughSequence: request.throughSequence,
+        ...(request.throughContentRevision !== undefined
+          ? { throughContentRevision: request.throughContentRevision }
+          : {}),
+      },
     }, dependencies);
   } catch (error) {
     if (error instanceof ControlError && error.status === 409) return;
