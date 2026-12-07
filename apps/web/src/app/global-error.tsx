@@ -9,7 +9,7 @@ export default function GlobalError(props: { error: Error & { digest?: string };
   return (
     <html lang="en">
       <body className="site-canvas antialiased">
-        <AppFailureScreen {...props} />
+        <AppFailureScreen {...props} boundary="global" />
       </body>
     </html>
   );
