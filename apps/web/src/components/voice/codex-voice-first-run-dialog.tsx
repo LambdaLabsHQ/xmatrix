@@ -57,10 +57,12 @@ export function CodexVoiceFirstRunDialog({
   const defaultVoice = catalogQuery.data?.defaultVoice;
   const initialVoice = resolveInitialVoiceSelection({ voices, defaultVoice });
   const [selectedVoice, setSelectedVoice] = useState<string | null>(initialVoice);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!open) {
       setSelectedVoice(null);
+      setSubmitting(false);
       return;
     }
     if (selectedVoice === null && initialVoice !== null) {
@@ -137,8 +139,12 @@ export function CodexVoiceFirstRunDialog({
         <DialogButton
           tone="primary"
           icon={Mic}
-          disabled={catalogQuery.isPending}
-          onClick={() => onConfirm(voices && voices.length > 0 ? activeVoice : null)}
+          disabled={catalogQuery.isPending || submitting}
+          onClick={() => {
+            if (submitting) return;
+            setSubmitting(true);
+            onConfirm(voices && voices.length > 0 ? activeVoice : null);
+          }}
         >
           Start voice
         </DialogButton>
