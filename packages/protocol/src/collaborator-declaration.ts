@@ -1976,7 +1976,8 @@ export function resolveBlockFlushPlan(
       action: "commit",
       body: currentMarkdown,
       holdsCommands: false,
-      allowAutoSummon: !diff.hasDraftCommandChanges,
+      // Explicit `Enter` / `⌘↵` lands commands intentionally — never suppress launch or notify.
+      allowAutoSummon: true,
       diff,
     };
   }
