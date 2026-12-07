@@ -99,10 +99,12 @@ const releasePolicyPaths = [
 const hubDeployPolicyPaths = [
   ".github/workflows/server-release.yml",
   "version.json",
+  "scripts/cloudflare-workers-api.mjs",
   "scripts/hub-deploy-source-guard.mjs",
   "scripts/hub-deploy-source-guard.test.mjs",
   "scripts/hub-postdeploy-smoke.mjs",
-  "scripts/hub-postdeploy-smoke.test.mjs"];
+  "scripts/hub-postdeploy-smoke.test.mjs",
+  "scripts/server-beta-deploy.mjs"];
 
 const rustToolchainPaths = [
   "scripts/ci-cargo-fetch.mjs",
