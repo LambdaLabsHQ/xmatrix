@@ -974,30 +974,42 @@ test("Instance quota persistence uses its Run binding and leaves no per-Instance
   assert.equal(write.values[4], "owner");
 });
 
+/** Shared presentation write fixture for HUB-FD / HUB-FP recovery cases. */
+function presentationWriteInput(requestId) {
+  return {
+    requestId, actorUserId: "owner", spaceId: "space-1", instanceId: "instance-1",
+    at: new Date().toISOString(), presentation: { model: "m", usage: { totalTokens: 7 } },
+  };
+}
+
+/** Placement + presentation write, with optional write/binding hooks for recovery cases. */
+function presentationWriteDatabase({ onWrite, onBinding } = {}) {
+  return database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      if (onWrite) return onWrite();
+      return [{ instance_id: "instance-1", run_id: "bound-run" }];
+    }
+    if (query.name === "runtime_instance_quota_binding_v1") {
+      if (onBinding) return onBinding();
+      return [{ owner_user_id: "owner", machine_id: "bound-machine", harness: "claude" }];
+    }
+    return [];
+  });
+}
+
 // HUB-FD: recordInstancePresentation hit 55P03 lock timeout on runtime_instance_presentation_v6
 // with no lock-timeout replay; its database-only write must replay once on 55P03 (and bound at 2
 // attempts), never replay non-55P03 answered errors, and run its quota-binding read as single_read.
 test("recordInstancePresentation replays once on 55P03 lock timeout and uses single_read for quota binding (HUB-FD)", async () => {
-  const input = {
-    requestId: "pres-retry",
-    actorUserId: "owner",
-    spaceId: "space-1",
-    instanceId: "instance-1",
-    at: new Date().toISOString(),
-    presentation: { model: "m", usage: { totalTokens: 7 } },
-  };
+  const input = presentationWriteInput("pres-retry");
   let attempts = 0;
-  const recovering = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_instance_presentation_v6") {
+  const recovering = presentationWriteDatabase({
+    onWrite: () => {
       attempts += 1;
       if (attempts === 1) throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
       return [{ instance_id: "instance-1", run_id: "bound-run" }];
-    }
-    if (query.name === "runtime_instance_quota_binding_v1") {
-      return [{ owner_user_id: "owner", machine_id: "bound-machine", harness: "claude" }];
-    }
-    return [];
+    },
   });
   const ok = await new PostgresRuntimeRepository(recovering).recordInstancePresentation(input);
   assert.equal(ok.recorded, true);
@@ -1006,28 +1018,55 @@ test("recordInstancePresentation replays once on 55P03 lock timeout and uses sin
   assert.equal(quotaContext?.statement, "single_read");
 
   let exhaustedAttempts = 0;
-  const exhausted = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_instance_presentation_v6") {
+  const exhausted = presentationWriteDatabase({
+    onWrite: () => {
       exhaustedAttempts += 1;
       throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
-    }
-    return [];
+    },
   });
   await assert.rejects(() => new PostgresRuntimeRepository(exhausted).recordInstancePresentation(input),
     error => error.code === "55P03");
   assert.equal(exhaustedAttempts, 2, "55P03 replay is bounded to one retry");
 
   let rejectedAttempts = 0;
-  const answered = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_instance_presentation_v6") {
+  const answered = presentationWriteDatabase({
+    onWrite: () => {
       rejectedAttempts += 1;
       throw Object.assign(new Error("check violation"), { code: "23514" });
-    }
-    return [];
+    },
   });
   await assert.rejects(() => new PostgresRuntimeRepository(answered).recordInstancePresentation(input),
     error => error.code === "23514");
   assert.equal(rejectedAttempts, 1, "answered non-55P03 errors are never replayed");
+});
+
+// HUB-FP / HUB-CE: presentation write already committed; a lost wire or answered
+// 53300 on the lock-free quota-binding single_read must still answer recorded,
+// without a registration — never undo the write. SQL defects still surface.
+test("recordInstancePresentation keeps a committed write when quota-binding meets an outage (HUB-FP)", async () => {
+  const input = presentationWriteInput("pres-quota-outage");
+  const terminated = presentationWriteDatabase({
+    onBinding: () => { throw new Error("Connection terminated unexpectedly"); },
+  });
+  const soft = await new PostgresRuntimeRepository(terminated).recordInstancePresentation(input);
+  assert.equal(soft.recorded, true);
+  assert.equal(soft.registration, undefined);
+  assert.ok(terminated.calls.some(entry => entry.name === "runtime_instance_presentation_v6"));
+  assert.ok(terminated.calls.some(entry => entry.context?.operation === "runtime.instance.quota-binding"));
+
+  const capacity = presentationWriteDatabase({
+    onBinding: () => {
+      throw Object.assign(new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"),
+        { code: "53300" });
+    },
+  });
+  const softCapacity = await new PostgresRuntimeRepository(capacity).recordInstancePresentation(input);
+  assert.equal(softCapacity.recorded, true);
+  assert.equal(softCapacity.registration, undefined);
+
+  const defect = presentationWriteDatabase({
+    onBinding: () => { throw Object.assign(new Error("check violation"), { code: "23514" }); },
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(defect).recordInstancePresentation(input),
+    error => error.code === "23514");
 });

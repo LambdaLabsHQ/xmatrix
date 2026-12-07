@@ -43,7 +43,22 @@ import {
    NaturalKeyError, reserveNaturalKey } from "./natural-keys.js";
 import { commandFields } from "./command-fields.js";
 import { ControlError } from "./control-error.js";
+import { lostBeforeCommit } from "./client.js";
+import { DatabaseCircuitOpenError } from "./connectivity-breaker.js";
 import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
+
+/**
+ * HUB-FP / HUB-CE: after the presentation write has committed, a follow-up
+ * quota-binding read may still meet a lost wire, answered capacity refusal, or
+ * open breaker. Those must not undo the write's answer; the next presence
+ * retries quota. Contract and SQL defects still surface.
+ */
+function presentationQuotaFollowUpOutage(error: unknown): boolean {
+  if (lostBeforeCommit(error) || error instanceof DatabaseCircuitOpenError) return true;
+  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code.toUpperCase() : "";
+  return code === "53300" || code === "57P03" || code === "DATABASE_CIRCUIT_OPEN";
+}
 
 /** Runtime catalogs an Instance report keeps from the row when it omits them, each with its observation stamp. */
 const RETAINED_INSTANCE_CATALOGS: readonly (readonly [string, string?])[] = [
@@ -851,12 +866,19 @@ export class PostgresRuntimeRepository {
     }), { lockTimeout: true });
     const { rows, record } = written;
     // Lock-free: this read must not wait on the Instance row the write just released.
-    const binding = rows[0] && input.presentation?.usage ? await this.database.transaction({
-      requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, tx => tx.query<QueryResultRow>({ name: "runtime_instance_quota_binding_v1", text: `SELECT
-        b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b
-        WHERE b.run_id=$1 AND b.space_id=$2`, values: [rows[0].run_id, spaceId], maxRows: 1 })) : [];
+    let binding: readonly QueryResultRow[] = [];
+    if (rows[0] && input.presentation?.usage) {
+      try {
+        binding = await this.database.transaction({
+          requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
+          placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+        }, tx => tx.query<QueryResultRow>({ name: "runtime_instance_quota_binding_v1", text: `SELECT
+            b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b
+            WHERE b.run_id=$1 AND b.space_id=$2`, values: [rows[0].run_id, spaceId], maxRows: 1 }));
+      } catch (error) {
+        if (!presentationQuotaFollowUpOutage(error)) throw error;
+      }
+    }
     const key = binding[0];
     return { instanceId, recorded: rows.length > 0, ...(key ? { registration: {
       ownerUserId: String(key.owner_user_id), machineId: String(key.machine_id), harness: String(key.harness),
