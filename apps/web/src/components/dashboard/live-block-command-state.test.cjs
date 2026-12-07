@@ -21,7 +21,7 @@ function caretAtEndOfLine(doc, lineIndex) {
 }
 
 test("only commands that have not landed take the editing look; prose never does", () => {
-  assert.deepEqual(liveBlockCommandState("", "just prose"), { inline: [], fences: [] });
+  assert.deepEqual(liveBlockCommandState("", "just prose"), { inline: [], fences: [], hasDeletedCommand: false });
   const landed = "@antigravity model:opus fix the bug";
   assert.equal(liveBlockCommandState(landed, landed).inline.length, 0);
   assert.equal(liveBlockCommandState(landed, `${landed} today`).inline.length, 0);
@@ -59,4 +59,37 @@ test("a norn block that has not landed is drawn editing; a landed one is not", (
   const landedDoc = markdownToPageDoc(landed);
   const landedText = editableMarkdownOf(landedDoc);
   assert.equal(commandFenceDecorations(landedDoc, landedText, liveBlockCommandState(landed, landedText).fences).length, 0);
+
+  // Caret inside a pending norn/collaborators fence shows the ⌘↵ land hint.
+  const state = liveBlockCommandState(landed, text);
+  const codeNode = doc.firstChild;
+  const fenceHint = landHintDecoration(
+    {
+      lineStart: 1,
+      lineEnd: 1 + codeNode.content.size,
+      inCode: true,
+      codeLanguage: codeNode.attrs.language,
+      codeText: codeNode.textContent,
+    },
+    state,
+    (offset) => proseMirrorPosOfMarkdownOffset(doc, offset, text),
+    text,
+  );
+  assert.ok(fenceHint);
+});
+
+test("deleting a landed command enters draft deletion state with ↵ hint and Enter confirmation", () => {
+  const landed = "修一下 bug @antigravity";
+  const deleted = "修一下 bug";
+  const doc = markdownToPageDoc(deleted);
+  const text = editableMarkdownOf(doc);
+  const posOf = (offset) => proseMirrorPosOfMarkdownOffset(doc, offset, text);
+  const state = liveBlockCommandState(landed, text);
+  assert.equal(state.inline.length, 0);
+  assert.equal(state.hasDeletedCommand, true);
+  const line = caretAtEndOfLine(doc, 0);
+  assert.equal(caretLineHoldsEditingCommand(line, state.inline, posOf, state.hasDeletedCommand), true);
+  const hint = landHintDecoration(line, state, posOf, text);
+  assert.ok(hint);
+  assert.equal(hint.from, line.lineEnd);
 });

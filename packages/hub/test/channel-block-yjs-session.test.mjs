@@ -1058,18 +1058,24 @@ test("ChannelBlockSession defers idle auto-flush while editing an agent collabor
     assert.equal(h.session.shouldDeferIdleFlush(), true);
     assert.equal(h.session.hasIncompleteDeclaration(), false);
 
-    // Explicit flush commits atomically with notifyAgents: true.
+    // Non-explicit blur flush holds unlanded declarative commands in draft (only explicit `shortcut` lands them).
     await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+    assert.equal(h.commits.length, 0);
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+
+    // Explicit shortcut flush (`Enter` / `⌘↵`) commits atomically with notifyAgents: true.
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "shortcut" }));
     assert.equal(h.commits.length, 1);
     assert.equal(h.commits[0].body, "@antigravity machine:srv-demo model:gemini-4-neon");
     assert.equal(h.commits[0].notifyAgents, true);
     assert.equal(h.session.shouldDeferIdleFlush(), false);
 
-    // Editing into an incomplete declaration and disconnecting (abandoned tab) persists safely with notifyAgents: false.
+    // Editing into an incomplete declaration alongside prose and disconnecting persists ONLY the prose while holding the unlanded command.
     const abandonedFrame = daniel.mutate((_doc, frag) => {
       const text = frag.get(0).get(0);
       const cur = text.toString();
       text.delete(cur.indexOf("gemini-4-neon"), "gemini-4-neon".length);
+      text.insert(text.length, " 补充说明");
     });
     await h.session.receive(daniel.id, abandonedFrame);
     assert.equal(h.session.hasIncompleteDeclaration(), true);
@@ -1078,11 +1084,11 @@ test("ChannelBlockSession defers idle auto-flush while editing an agent collabor
     daniel.destroy();
   }
   assert.equal(h.commits.length, 2);
-  assert.equal(h.commits[1].body, "@antigravity machine:srv-demo model:");
+  assert.equal(h.commits[1].body, "@antigravity machine:srv-demo model:gemini-4-neon 补充说明");
   assert.equal(h.commits[1].notifyAgents, false);
 });
 
-test("ChannelBlockSession holdCommands flush preserves unlanded live edits even when commitBlock returns a normalized persistedBody", async () => {
+test("ChannelBlockSession non-shortcut flush preserves unlanded live edits even when commitBlock returns a normalized persistedBody", async () => {
   const h = createHarness({
     initialBody: "@antigravity machine:srv-demo model:opus old text",
     initialVersion: 2,
@@ -1102,7 +1108,7 @@ test("ChannelBlockSession holdCommands flush preserves unlanded live edits even 
       node.insert(0, next);
     });
     await h.session.receive(peer.id, update);
-    await h.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    await h.session.flush({ notifyAgents: true, reason: "pause" });
     assert.match(h.session.currentMarkdown(), /model:sonnet/);
     assert.match(h.session.currentMarkdown(), /\+ new prose/);
     assert.match(h.session.currentMarkdown(), /\(server note\)/);
@@ -1174,7 +1180,7 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
     );
 
     // Explicit flush while unresolved UUID is present must also skip instead of writing raw UUID to Postgres.
-    const skippedFlush = await h.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    const skippedFlush = await h.session.flush({ notifyAgents: true, reason: "pause" });
     assert.equal(skippedFlush, null);
     assert.equal(h.commits.length, 0);
 
@@ -1202,7 +1208,7 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
 
     // 3) Now that the UUID was reconciled to `attachment:1`, the trailing prose flushes cleanly.
     assert.equal(h.session.shouldDeferIdleFlush(), false);
-    await h.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    await h.session.flush({ notifyAgents: true, reason: "pause" });
     assert.equal(h.commits.length, 1);
     assert.equal(h.commits[0].body, expectedMerged);
   } finally {
@@ -1239,7 +1245,7 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
     });
     await h3.session.receive(docsPeer.id, codeUpdate);
     assert.equal(h3.session.shouldDeferIdleFlush(), false);
-    await h3.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    await h3.session.flush({ notifyAgents: true, reason: "pause" });
     assert.equal(h3.commits.length, 1);
     assert.equal(h3.commits[0].body, withCodeExample);
   } finally {
