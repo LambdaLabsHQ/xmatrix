@@ -818,7 +818,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 /* `.app-tool-surface` is deliberately absent: it is the wooden board the tool
    pages' glass cards sit on, so blanking its fill here would undo the grain
    restored above. Main/timeline stay plain, because reading is calm. */
-.xmatrix-app :is(.app-main, .app-message-timeline, .app-topbar, .app-panel-header) {
+.xmatrix-app :is(.app-main, .app-message-timeline-frame, .app-message-timeline, .app-topbar, .app-panel-header) {
   background-color: transparent !important;
   border-color: transparent !important;
   -webkit-backdrop-filter: none !important;
