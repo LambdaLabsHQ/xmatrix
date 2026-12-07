@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: fix explicit Enter summon in new zero-Agent Channels sending `launch: false`
+
+Fixes a regression from PR #2818 where pressing `Enter` (`reason === "shortcut"`) to land an explicit `@agent` summon in a brand-new zero-Agent Channel failed with `Agent mentions require an Instance number ... No @<agent> Instance is in this Channel`: `resolveBlockFlushPlan("shortcut", ...)` (`packages/protocol/src/collaborator-declaration.ts`) now always returns `allowAutoSummon: true` (since explicit shortcut landing must never suppress launch or agent notification), and `LiveBlockEditor` (`apps/web/src/components/dashboard/live-block-editor.tsx`) scopes `suppressAutoSummon` strictly to `reason !== "shortcut"` so `launch: false` and `notifyAgents: false` are never injected onto explicit `Enter` summons while non-shortcut flushes holding draft commands continue to suppress implicit auto-summon. Protocol and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: assert production `message.edit` live-routing round trips in CI
 
 Connection Budget failures on `message.edit` (12.1) were already fixed by collapsing finalize writes in PR #2813, but the CI round-trip gate still exercised the path without `includeLiveRouting: true`. Production always reads `message_live_routing_v1` inside the edit transaction (`postgres-message-authority.ts`), so the budget test now enables live routing and pins the ordinary path at 9 named SQL / 11 round trips (one trip of budget remaining). DB tests only. Recovery is reverting this change.

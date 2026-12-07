@@ -742,10 +742,18 @@ test("resolveBlockFlushPlan makes non-shortcut command landing unrepresentable a
   }
 
   // Only explicit shortcut lands commands, and rejects incomplete commands.
+  // Explicit shortcut commits must NEVER suppress launch/notify (allowAutoSummon === true).
+  const shortcutNewSummon = resolveBlockFlushPlan("shortcut", "", "@antigravity");
+  assert.equal(shortcutNewSummon.action, "commit");
+  assert.equal(shortcutNewSummon.body, "@antigravity");
+  assert.equal(shortcutNewSummon.holdsCommands, false);
+  assert.equal(shortcutNewSummon.allowAutoSummon, true);
+
   const shortcutEdit = resolveBlockFlushPlan("shortcut", landed, edited);
   assert.equal(shortcutEdit.action, "commit");
   assert.equal(shortcutEdit.body, edited);
   assert.equal(shortcutEdit.holdsCommands, false);
+  assert.equal(shortcutEdit.allowAutoSummon, true);
 
   const shortcutDelete = resolveBlockFlushPlan("shortcut", landed, "修 bug");
   assert.equal(shortcutDelete.action, "commit");
