@@ -37,3 +37,42 @@ test("cached comment decorations can be applied twice on the same doc (WEB-18)",
   const drawn = DecorationSet.create(doc, liveBlockCommentDecorationList(doc, mounts, cache)).find();
   assert.equal(drawn.length, 2);
 });
+
+test("liveBlockCommentDecorationList mounts mid-paragraph widgets at the exact visual line end", () => {
+  const bodyText = "正在排查前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长阻塞的根因。";
+  const doc = markdownToPageDoc(bodyText);
+  const body = editableMarkdownOf(doc);
+  const start = body.indexOf("前端状态机");
+  const end = start + "前端状态机".length;
+  const lineEndMarkdownOffset = body.indexOf("阻塞的根因");
+  assert.ok(start >= 0 && lineEndMarkdownOffset > end);
+
+  const mounts = [{
+    anchor: {
+      commentMessageId: "c-visual",
+      quote: "前端状态机",
+      range: { start, end },
+    },
+    element: { nodeType: 1 },
+  }];
+
+  // Without visual-line break -> mounts after the paragraph (doc.content.size).
+  const unsplit = DecorationSet.create(
+    doc,
+    liveBlockCommentDecorationList(doc, mounts, { current: null }),
+  ).find();
+  const unsplitWidget = unsplit.find((d) => d.from === d.to);
+  assert.ok(unsplitWidget);
+  assert.equal(unsplitWidget.from, doc.content.size);
+
+  // With measured mid-paragraph visual-line break -> mounts inside <p> right at lineEndPos.
+  const lineEndPmPos = 1 + lineEndMarkdownOffset;
+  const split = DecorationSet.create(
+    doc,
+    liveBlockCommentDecorationList(doc, mounts, { current: null }, new Map([["c-visual", lineEndPmPos]])),
+  ).find();
+  const splitWidget = split.find((d) => d.from === d.to);
+  assert.ok(splitWidget);
+  assert.equal(splitWidget.from, lineEndPmPos);
+  assert.ok(splitWidget.from < doc.content.size - 1);
+});

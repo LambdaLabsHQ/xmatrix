@@ -92,6 +92,8 @@ pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> Co
 
 pub fn comment_composer_handoff_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentComposerHandoffDecision
 
+pub fn comment_inline_anchor_alignment(Bool, Int32, Int32, Int32, Int32, Int32) -> CommentInlineAnchorAlignment
+
 pub fn comment_inline_code_raw_span(Int32, Int32, Int32) -> InlineCodeRawSpan
 
 pub fn comment_mount_key_source(Bool, Bool, Bool) -> Int32
@@ -105,6 +107,8 @@ pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
 
 pub fn comment_timeline_hosting_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentTimelineHostingDecision
+
+pub fn comment_visual_line_slot_pos(Bool, Int32, Int32, Int32, Int32) -> CommentVisualLineSlot
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -581,6 +585,12 @@ pub(all) struct CommentComposerHandoffDecision {
   enable_reply_submit : Bool
 }
 
+pub(all) struct CommentInlineAnchorAlignment {
+  card_left : Int32
+  pointer_left : Int32
+  show_pointer : Bool
+}
+
 pub(all) struct CommentMappedSpan {
   hit : Bool
   span_start : Int64
@@ -604,6 +614,11 @@ pub(all) struct CommentTimelineHostingDecision {
   filter_from_main_timeline : Bool
   render_orphan_fallback : Bool
   mutations_ready : Bool
+}
+
+pub(all) struct CommentVisualLineSlot {
+  split_inline : Bool
+  slot_pos : Int32
 }
 
 pub(all) struct CrossSpaceGrantDecision {
