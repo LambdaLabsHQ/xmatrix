@@ -42,6 +42,13 @@ test("resolveHubHandshakeIdentity derives canonical version and releaseChannel c
     { hubVersion: "4.16.1-beta.344", hubReleaseChannel: "beta" },
   );
   assert.deepEqual(
+    resolveHubHandshakeIdentity(
+      { XMATRIX_RELEASE_CHANNEL: "beta", XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.421" },
+      "xmatrix-v4.16.1-beta.344",
+    ),
+    { hubVersion: "4.16.1-beta.421", hubReleaseChannel: "beta" },
+  );
+  assert.deepEqual(
     resolveHubHandshakeIdentity({ XMATRIX_RELEASE_CHANNEL: "stable" }, "xmatrix-v4.16.1"),
     { hubVersion: "4.16.1", hubReleaseChannel: "stable" },
   );

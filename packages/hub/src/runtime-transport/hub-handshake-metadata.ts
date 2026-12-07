@@ -28,10 +28,10 @@ export interface HubHandshakeIdentity {
  * secrets or per-user state.
  */
 export function resolveHubHandshakeIdentity(
-  env?: Pick<Env, "XMATRIX_RELEASE_CHANNEL">,
+  env?: Pick<Env, "XMATRIX_RELEASE_CHANNEL" | "XMATRIX_SENTRY_RELEASE">,
   compiledRelease: unknown = typeof XMATRIX_SENTRY_RELEASE === "string" ? XMATRIX_SENTRY_RELEASE : undefined,
 ): HubHandshakeIdentity {
-  const hubVersion = normalizeReleaseVersion(compiledRelease);
+  const hubVersion = normalizeReleaseVersion(env?.XMATRIX_SENTRY_RELEASE ?? compiledRelease);
   const hubReleaseChannel =
     inferClientReleaseChannel(hubVersion, env?.XMATRIX_RELEASE_CHANNEL) ?? "dev";
   return {

@@ -1,0 +1,205 @@
+name: Hub Beta Prebuild
+run-name: Hub Beta Prebuild at ${{ github.sha }}
+
+# Prebuilds the content-addressed production Hub Worker bundle (`index.js`) on
+# `main` merges so server releases hit R2 `handoffs/hub-content/<contentKey>/1/bundle`
+# and upload directly via Cloudflare Workers v4 REST without running Wrangler
+# bundling during the release window. Per-release `XMATRIX_SENTRY_RELEASE` is
+# injected into Worker `vars` at deploy time (`scripts/deploy-config.mjs`).
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - package.json
+      - packages/hub/**
+      - packages/protocol/**
+      - packages/core-mbt/**
+      - packages/billing/**
+      - packages/billing-official/**
+      - packages/db/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+      - patches/**
+      - deploy/profiles/production.json
+      - scripts/deploy-config.mjs
+      - scripts/hub-release-handoff.mjs
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: hub-beta-prebuild
+  cancel-in-progress: true
+
+jobs:
+  prebuild-hub:
+    name: Prebuild content-addressed Hub Worker
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-us-release"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    env:
+      XMATRIX_RUNTIME_LOCATION_HINT: ${{ vars.XMATRIX_RUNTIME_LOCATION_HINT }}
+      XMATRIX_DEPLOY_SHA: ${{ github.sha }}
+      SENTRY_DSN_HUB: ${{ secrets.SENTRY_DSN_HUB }}
+      XMATRIX_HUB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && secrets.SENTRY_DSN_HUB != '' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Restore full checkout after stale sparse state
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 30s git sparse-checkout disable || true
+          git config --worktree --unset-all core.sparseCheckout || true
+          git config --worktree --unset-all core.sparseCheckoutCone || true
+          git config --local --unset-all core.sparseCheckout || true
+          git config --local --unset-all core.sparseCheckoutCone || true
+          git read-tree -mu HEAD
+
+      - uses: ./.github/actions/clear-linux-proxy
+
+      - name: Compute content-addressed Hub build keys
+        id: keys
+        run: |
+          set -euo pipefail
+          tree_key="$(node scripts/hub-release-handoff.mjs tree-key HEAD)"
+          content_key="$(node scripts/hub-release-handoff.mjs content-key HEAD)"
+          echo "tree_key=$tree_key" >> "$GITHUB_OUTPUT"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+          echo "Hub tree_key=$tree_key content_key=$content_key"
+
+      - name: Check whether content-addressed Hub bundle already exists in R2
+        id: existing
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/xmatrix-hub-content-check"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/hub-content/${{ steps.keys.outputs.content_key }}" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/hub-release-handoff.mjs verify-content "$directory" "${{ steps.keys.outputs.content_key }}"; then
+            rm -rf "$directory"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Verified Hub content bundle already present in R2 for ${{ steps.keys.outputs.content_key }}"
+          else
+            rm -rf "$directory"
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: ./.github/actions/setup-pnpm-node
+        if: steps.existing.outputs.hit != 'true'
+        with:
+          pnpm-filter: "xmatrix @xmatrix/hub..."
+
+      - name: Cache built Hub workspace dependencies
+        id: hub-dist-cache
+        if: steps.existing.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/core-mbt/dist
+            packages/protocol/dist
+            packages/billing/dist
+            packages/db/dist
+          key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
+
+      - name: Build Hub workspace dependencies
+        if: steps.existing.outputs.hit != 'true' && steps.hub-dist-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          pnpm --filter "@xmatrix/hub^..." run build
+          test -f packages/protocol/dist/index.js
+
+      - name: Render production Hub config and bundle Worker
+        if: steps.existing.outputs.hit != 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          XMATRIX_HYPERDRIVE_ID: ${{ secrets.XMATRIX_HYPERDRIVE_ID }}
+          XMATRIX_HYPERDRIVE_SHARD_1_ID: ${{ secrets.XMATRIX_HYPERDRIVE_SHARD_1_ID }}
+          XMATRIX_PLATFORM_ADMIN_EMAILS: ${{ secrets.XMATRIX_PLATFORM_ADMIN_EMAILS }}
+          XMATRIX_PLATFORM_ADMIN_SPACE_ID: ${{ secrets.XMATRIX_PLATFORM_ADMIN_SPACE_ID }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
+        run: |
+          set -euo pipefail
+          node scripts/deploy-config.mjs render production hub
+          node scripts/deploy-config.mjs env production >> "$GITHUB_ENV"
+          config_path="$(node scripts/deploy-config.mjs env production | sed -n 's/^XMATRIX_HUB_CONFIG=//p')"
+          bundle="$RUNNER_TEMP/hub-bundle"
+          rm -rf "$bundle"
+          defines=()
+          if [ -n "$SENTRY_DSN" ]; then
+            if ! [[ "$SENTRY_DSN" =~ ^https://[a-f0-9]+@[a-z0-9.-]+/[0-9]+$ ]]; then
+              echo "Invalid production Sentry DSN" >&2
+              exit 1
+            fi
+            defines=(--define "XMATRIX_SENTRY_DSN:\"$SENTRY_DSN\"")
+          fi
+          (
+            cd packages/hub
+            pnpm exec wrangler deploy --dry-run --outdir "$bundle" --config "$config_path" "${defines[@]}"
+          )
+          test -s "$bundle/index.js"
+
+      - name: Inject Debug IDs and upload Hub source maps to error reporting
+        if: steps.existing.outputs.hit != 'true'
+        working-directory: packages/hub
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_HUB }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/hub-bundle"
+          if [ -z "$SENTRY_AUTH_TOKEN" ] || [ -z "$SENTRY_DSN" ]; then
+            find "$bundle" -name '*.map' -delete
+            exit 0
+          fi
+          test -s "$bundle/index.js" && test -s "$bundle/index.js.map"
+          release_name="xmatrix-hub-content-${{ steps.keys.outputs.content_key }}"
+          pnpm exec sentry-cli sourcemaps inject "$bundle"
+          if ! pnpm exec sentry-cli sourcemaps upload --release "${release_name:0:40}" --url-prefix "app:///" "$bundle"; then
+            echo "::warning::Hub source maps were not uploaded to error reporting"
+          fi
+          find "$bundle" -name '*.map' -delete
+
+      - name: Package and upload content-addressed Hub handoff to R2
+        if: steps.existing.outputs.hit != 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+          XMATRIX_RELEASE_TAG: hub-content
+          XMATRIX_RELEASE_COMPONENT: hub-content
+          XMATRIX_RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/xmatrix-hub-content-handoff"
+          bundle="$RUNNER_TEMP/hub-bundle"
+          trap 'rm -rf "$directory" "$bundle"' EXIT
+          rm -rf "$directory"
+          node scripts/hub-release-handoff.mjs create-content \
+            "$directory" "$bundle" "$XMATRIX_DEPLOY_SHA" "${{ steps.keys.outputs.content_key }}"
+          node scripts/r2-release-store.mjs upload-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "handoffs/hub-content/${{ steps.keys.outputs.content_key }}/1/bundle" \
+            --directory "$directory"
