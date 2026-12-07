@@ -719,7 +719,7 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
     if (query.name === "message_mutation_candidate_read_v1" || query.name === "message_mutation_candidate_lock_v1") {
       return storedRow ? [storedRow] : [];
     }
-    if (query.name === "message_mutation_content_revision_v2") {
+    if (query.name === "message_mutation_content_revision_v2" || query.name === "message_mutation_finalize_v1") {
       contentRevisionBumps += 1;
       return [{ content_revision: contentRevisionBumps }];
     }

@@ -953,28 +953,74 @@ async function finalizeMutation(
     bumpContentRevision?: boolean;
   },
 ): Promise<number | undefined> {
-  await recordMessageMutationAndOutbox(transaction, input);
-  const contentRevision = input.bumpContentRevision === false
-    ? undefined
-    : await bumpChannelContentRevision(transaction, {
-        name: "message_mutation_content_revision_v2",
-        spaceId: input.spaceId,
-        channelId: input.channelId,
-        delta: 1,
-        now: input.now,
-      });
-  const storedResult = contentRevision !== undefined ? { ...input.result, contentRevision } : input.result;
-  await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
-    spaceId: input.spaceId,
-    commandId: input.commandId,
-    commandKind: input.commandKind,
-    requestDigest: input.requestDigest,
-    result: storedResult,
-    commitSequence: null,
-    at: input.now,
-    ttlMs: IDEMPOTENCY_TTL_MS,
+  // Normalize any retained pre-fix create outbox row before inserting the new
+  // entityVersion outbox row so unique (space_id, aggregate_id, aggregate_sequence)
+  // sees the updated row first.
+  await normalizeMessageCreateEvent(transaction, input);
+  const outboxId = `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`;
+  const mutationJson = JSON.stringify(input.mutation);
+  const resultJson = JSON.stringify(input.result);
+  const expiresAt = new Date(Date.parse(input.now) + IDEMPOTENCY_TTL_MS).toISOString();
+  const values = [
+    input.spaceId, input.channelId, input.messageId, input.entityVersion,
+    input.mutationKind, mutationJson, input.principal.kind, input.principal.id,
+    input.now, outboxId, resultJson, input.commandId, input.commandKind,
+    input.requestDigest, expiresAt,
+  ];
+  if (input.bumpContentRevision === false) {
+    await transaction.query({
+      name: "message_mutation_finalize_no_bump_v1",
+      text: `WITH ledger AS (
+          INSERT INTO data.message_mutations
+            (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+             actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+        ), outbox AS (
+          INSERT INTO data.outbox
+            (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+             payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+          VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
+        )
+        INSERT INTO data.idempotency_keys
+          (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
+        VALUES ($1,$12,$13,$14,$11::jsonb,NULL,$9,$15)`,
+      values,
+      maxRows: 0,
+    });
+    return undefined;
+  }
+  const rows = await transaction.query<{ content_revision: string | number }>({
+    name: "message_mutation_finalize_v1",
+    text: `WITH ledger AS (
+        INSERT INTO data.message_mutations
+          (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+           actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+      ), outbox AS (
+        INSERT INTO data.outbox
+          (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+           payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+        VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
+      ), rev AS (
+        INSERT INTO data.channel_content_counters
+          (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,1,$9)
+        ON CONFLICT (space_id, channel_id) DO UPDATE SET
+          content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
+          updated_at = EXCLUDED.updated_at
+        RETURNING content_revision
+      ), replay AS (
+        INSERT INTO data.idempotency_keys
+          (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
+        SELECT $1,$12,$13,$14,
+          $11::jsonb || jsonb_build_object('contentRevision', rev.content_revision),
+          NULL,$9,$15
+        FROM rev
+      )
+      SELECT content_revision FROM rev`,
+    values,
+    maxRows: 1,
   });
-  return contentRevision;
+  const rawRevision = rows[0]?.content_revision;
+  const parsedRevision = rawRevision === undefined || rawRevision === null ? Number.NaN : Number(rawRevision);
+  return Number.isSafeInteger(parsedRevision) && parsedRevision >= 0 ? parsedRevision : undefined;
 }
 
 /** The empty-body hash every delete tombstone records. */
