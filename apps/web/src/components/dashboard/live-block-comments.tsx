@@ -11,7 +11,7 @@ import { findAnchorQuoteRange, type ReductionAnchorReference } from "./reduction
 
 interface CommentMount {
   readonly anchor: ReductionAnchorReference;
-  readonly element: HTMLDivElement;
+  readonly element: HTMLElement;
 }
 
 interface CommentDecorationCache {
@@ -20,7 +20,7 @@ interface CommentDecorationCache {
 }
 
 /**
- * Decorations for the hosted comment slots of one document.
+ * Decorations for the hosted comment anchors & inline avatar pins of one document.
  *
  * `DecorationSet.add` / `create` null out array slots they move into child
  * nodes. The list is cached for the same doc, so every return is a copy.
@@ -37,6 +37,7 @@ export function liveBlockCommentDecorationList(
   const body = editableMarkdownOf(doc);
   const decorations: Decoration[] = [];
   for (const { anchor, element } of mounts) {
+    const isDraft = anchor.commentMessageId === "__draft__";
     const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
     const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
     const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
@@ -62,16 +63,23 @@ export function liveBlockCommentDecorationList(
     if (placement.mode === "inline_passage") {
       decorations.push(
         Decoration.inline(placement.highlightFrom, placement.highlightTo, {
-          style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR),
-        }),
-        Decoration.widget(placement.widgetPos, element, {
-          side: -1,
-          key: anchor.commentMessageId,
-          stopEvent: () => true,
-          ignoreSelection: true,
+          class: "app-collaborative-selection app-reduction-anchor",
+          "data-reduction-anchor": "true",
+          "data-comment-id": anchor.commentMessageId,
+          style: `${commentAnchorStyle(REDUCTION_ANCHOR_COLOR, isDraft)} cursor: pointer;`,
         }),
       );
-    } else {
+      if (!isDraft) {
+        decorations.push(
+          Decoration.widget(placement.highlightTo, element, {
+            side: 1,
+            key: anchor.commentMessageId,
+            stopEvent: () => true,
+            ignoreSelection: true,
+          }),
+        );
+      }
+    } else if (!isDraft) {
       decorations.push(
         Decoration.widget(placement.widgetPos, element, {
           side: 1,
@@ -89,18 +97,19 @@ export function liveBlockCommentDecorationList(
 export function useLiveBlockComments(
   view: EditorView | null,
   anchors: readonly ReductionAnchorReference[] | undefined,
-  renderSlot: ((ids: readonly string[]) => ReactNode) | undefined,
+  renderPinSlot: ((ids: readonly string[]) => ReactNode) | undefined,
 ) {
   const [mounts, setMounts] = useState<readonly CommentMount[]>([]);
   const mountsRef = useRef<readonly CommentMount[]>([]);
-  const cache = useRef<{ doc: DocNode; decorations: Decoration[] } | null>(null);
+  const cache = useRef<CommentDecorationCache | null>(null);
 
   useLayoutEffect(() => {
     if (!view || view.isDestroyed) return;
     const oldMounts = new Map(mountsRef.current.map((mount) => [mount.anchor.commentMessageId, mount.element]));
     const next = (anchors ?? []).map((anchor) => {
-      const element = oldMounts.get(anchor.commentMessageId) ?? view.dom.ownerDocument.createElement("div");
+      const element = oldMounts.get(anchor.commentMessageId) ?? view.dom.ownerDocument.createElement("span");
       element.dataset.inlineCommentSlot = "true";
+      element.className = "ml-1 inline-flex items-center align-middle";
       return { anchor, element };
     });
     if (next.length === 0 && mountsRef.current.length === 0) return;
@@ -110,13 +119,16 @@ export function useLiveBlockComments(
     setMounts(next);
   }, [view, anchors]);
 
-  const decorationsFor = useCallback((doc: DocNode): Decoration[] => {
-    return liveBlockCommentDecorationList(doc, mountsRef.current, cache);
-  }, []);
+  const decorationsFor = useCallback(
+    (doc: DocNode): Decoration[] => liveBlockCommentDecorationList(doc, mountsRef.current, cache),
+    [],
+  );
 
   return {
     decorationsFor,
-    portals: renderSlot && mounts.map(({ anchor, element }) =>
-      createPortal(renderSlot([anchor.commentMessageId]), element, anchor.commentMessageId)),
+    portals: renderPinSlot && mounts
+      .filter(({ anchor }) => anchor.commentMessageId !== "__draft__")
+      .map(({ anchor, element }) =>
+        createPortal(renderPinSlot([anchor.commentMessageId]), element, anchor.commentMessageId)),
   };
 }

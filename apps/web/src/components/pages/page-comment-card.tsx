@@ -9,6 +9,7 @@ import {
   CommentAuthorMeta,
   CommentBubbleIcon,
   CommentPromoteButton,
+  commentAuthorFace,
 } from "@/components/ui/comment-thread-primitives";
 
 export function PageResolvingBadge({
@@ -116,6 +117,7 @@ export function PageCommentCard({
           <div className="mt-0.5">
             <CommentAuthorMeta
               author={comment.authorLabel}
+              face={commentAuthorFace(comment)}
               timestamp={comment.createdAt}
               authorClassName="text-[12.5px]"
             />
@@ -153,6 +155,7 @@ export function PageCommentCard({
             <div key={reply.id} data-testid="page-comment-reply" className="text-[12.5px] leading-[1.4]">
               <CommentAuthorMeta
                 author={reply.authorLabel}
+                face={commentAuthorFace(reply)}
                 timestamp={reply.createdAt}
                 authorClassName="text-[12.5px]"
               />
