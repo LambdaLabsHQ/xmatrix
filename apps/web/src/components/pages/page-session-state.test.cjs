@@ -64,36 +64,25 @@ test("Law 4: initialPageSession starts isolated per page visit", () => {
   assert.equal(isPageSessionDrawn({ ...pending, editorReady: true }), true);
 });
 
-test("Law 5: projectPageViewport partitions pens between margin and edge and classifies offscreen marks", () => {
-  const agent = {
-    key: "a1", name: "Claude", color: "#000", agent: true, blockId: "b1",
-    face: { kind: "agent", name: "Claude" }, idle: false, anchor: "a1",
-    editing: true, conversationId: "c1", detail: "writing", undoable: false,
-  };
-  const human = {
-    key: "h1", name: "Ada", color: "#111", agent: false, blockId: "b2",
-    face: { kind: "user", id: "u1", name: "Ada" }, idle: false, anchor: "h1",
-    editing: true, conversationId: null, detail: "editing", undoable: false,
-  };
+test("Law 5: projectPageViewport classifies active suggestion mark relative to viewport", () => {
   const base = {
-    active: true, drawn: true, openInMargin: false, bottomRoom: 44, suggestedBy: "Claude",
-    people: [agent, human], marginCards: [],
-    anchorTops: new Map([["suggestion", 20], ["a1", 200], ["h1", 600], ["end", 700]]),
-    previewTops: new Map(), viewport: { top: 100, height: 400 }, columnTop: 0, paddingTop: 16,
-    scrollHeight: 1000, conversationName: () => "Design",
+    active: true,
+    drawn: true,
+    bottomRoom: 44,
+    suggestedBy: "Claude",
+    viewport: { top: 100, height: 400 },
+    columnTop: 0,
   };
 
-  const narrow = projectPageViewport({ ...base, marginOn: false });
-  assert.deepEqual(narrow.suggestionMark, { top: 16, away: "above" });
-  assert.equal(narrow.edgePens.length, 1);
-  assert.equal(narrow.edgePens[0].away, null);
-  assert.equal(narrow.marginWriters.length, 0);
-  assert.equal(narrow.edgeOffscreen.below.length, 1);
-  assert.equal(narrow.scrollMarks.length, 2);
+  const above = projectPageViewport({ ...base, anchorTops: new Map([["suggestion", 20]]) });
+  assert.deepEqual(above.suggestionMark, { top: 16, away: "above" });
 
-  const wide = projectPageViewport({ ...base, marginOn: true });
-  assert.equal(wide.edgePens.length, 0);
-  assert.equal(wide.marginWriters.length, 1);
-  assert.equal(wide.marginWriters[0].channel, "Design");
-  assert.equal(wide.edgeOffscreen.below.length, 0);
+  const visible = projectPageViewport({ ...base, anchorTops: new Map([["suggestion", 240]]) });
+  assert.deepEqual(visible.suggestionMark, { top: 236, away: null });
+
+  const below = projectPageViewport({ ...base, anchorTops: new Map([["suggestion", 500]]) });
+  assert.deepEqual(below.suggestionMark, { top: 496, away: "below" });
+
+  const inactive = projectPageViewport({ ...base, active: false, anchorTops: new Map([["suggestion", 240]]) });
+  assert.equal(inactive.suggestionMark, null);
 });

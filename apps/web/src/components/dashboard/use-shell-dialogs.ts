@@ -27,8 +27,10 @@ export function useShellDialogs(isMobileViewport: boolean) {
       setWorkspaceSearchOpen(true);
     };
 
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    // Capture on `document` so PageFind's `window` capture listener always owns Cmd/Ctrl+F first,
+    // regardless of mount order, while Space search still preempts inputs and editors.
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
   }, []);
 
   const openWorkspaceSearch = useCallback(() => {

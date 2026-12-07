@@ -324,8 +324,6 @@ pub fn local_cursor_should_show(Bool, Bool) -> Bool
 
 pub fn local_cursor_use_custom_caret(Bool, Bool, Bool, Bool) -> Bool
 
-pub fn margin_comment_visibility_plan(Int32, Int32) -> MarginCommentVisibilityPlan
-
 pub fn markdown_next_bracket_target(FixedArray[Int32], Int32, Bool, Bool) -> MarkdownBracketSpan
 
 pub fn markdown_parse_fence_line(FixedArray[Int32]) -> FenceLineParse
@@ -769,12 +767,6 @@ pub struct LocalCursorLayoutX2 {
   pill_left_x2 : Int32
   pill_top_x2 : Int32
   placement : Int32
-}
-
-pub(all) struct MarginCommentVisibilityPlan {
-  placed_visible : Int32
-  overflow_visible : Int32
-  total_visible : Int32
 }
 
 pub struct MarkdownBracketSpan {

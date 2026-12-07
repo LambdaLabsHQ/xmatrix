@@ -37,10 +37,8 @@ import { markdownShortcuts, syntaxPlugin, typoraKeymap } from "./page-editor-syn
 import { codeHighlight } from "./page-code-highlight";
 import { pageTriggers } from "./page-triggers";
 import { tableCells } from "./page-table-cells-plugin";
-import { mountHeadingMenu, type HeadingMenu } from "./page-heading-menu";
 import { scrollElementIntoContainerTop } from "@/components/dashboard/workspace-shell-helpers";
 import { NEW_PAGE_TITLE } from "./page-creation";
-import { mountSectionAgents, type SectionAgent } from "./page-section-agents";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
 
 /**
@@ -517,34 +515,9 @@ function presence(awareness: Awareness, onBlockChange?: (blockId: string) => voi
   });
 }
 
-/**
- * What the page shows beside a section's heading (§3.2): who is on it and its conversations. As in Google Docs the
- * text itself carries nothing else; who changed it and when is in History.
- */
-export interface SectionNote {
-  /** Agents live in a conversation linked to the section, whether or not they have the page open. */
-  working?: SectionAgent[];
-  /** Conversations about the section, the quiet ones too (§4.4). */
-  conversations?: { total: number; quiet: number };
-}
-
-/** What a heading offers when it is hovered or holds the cursor (§3.2). */
-export interface HeadingActions {
-  canEdit: boolean;
-  /** Lists the section's conversations, the quiet ones too. */
-  showConversations?: (blockId: string) => void;
-  /** On a phone the tools open from one "⋯" as a menu of named actions. */
-  phone?: boolean;
-  /** Asks an Agent to write the section with this person, named in the menu ("Write with claude"). */
-  write?: { label: string; run: (blockId: string) => void };
-}
-
-export const sectionsKey = new PluginKey<{ notes: Map<string, SectionNote>; decorations: DecorationSet }>("page-sections");
-
 // Lucide's icons, drawn here because widgets are plain DOM.
 const ICONS = {
   talk: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
 } as const;
 
 function icon(name: keyof typeof ICONS, size = 14): string {
@@ -566,153 +539,18 @@ function control(className: string, label: string, run: () => void, content: str
   return button;
 }
 
-/** Takes down the React stack in a heading's widget when the editor drops the widget. */
-const unmountAgents = new WeakMap<Element, () => void>();
-
-const unmountMenus = new WeakMap<Element, () => void>();
-
-/** A phone's heading tools: one "⋯" that opens them as a menu of named actions. */
-function phoneHeadingTools(tools: HTMLElement, blockId: string, title: string,
-  write: NonNullable<HeadingActions["write"]>): HTMLElement {
-  tools.classList.add("is-phone");
-  const menu: HeadingMenu = { write: { label: write.label, run: () => write.run(blockId) } };
-  const holder = document.createElement("span");
-  const close = () => {
-    unmountMenus.get(holder)?.();
-    unmountMenus.delete(holder);
-    more.setAttribute("aria-expanded", "false");
-  };
-  const more = control("page-heading-more", `Actions for ${title}`, () => {
-    if (unmountMenus.has(holder)) return close();
-    unmountMenus.set(holder, mountHeadingMenu(holder, more, title, menu, close));
-    more.setAttribute("aria-expanded", "true");
-  }, icon("more", 18));
-  more.setAttribute("aria-expanded", "false");
-  more.setAttribute("aria-haspopup", "menu");
-  tools.append(more, holder);
-  return tools;
-}
-
-function sectionDecorations(doc: DocNode, notes: Map<string, SectionNote>,
-  openConversation: (conversationId: string) => void, actions: () => HeadingActions): DecorationSet {
-  const blocks = pageDocBlocks(doc);
-  const decorations: Decoration[] = [];
-  blocks.forEach((block) => {
-    const heading = doc.nodeAt(block.pos)!;
-    const end = block.pos + heading.nodeSize - 1;
-    const note = notes.get(block.id) ?? {};
-    const working = note.working ?? [];
-    const total = note.conversations?.total ?? 0;
-    decorations.push(Decoration.widget(end, () => {
-      const holder = document.createElement("span");
-      holder.className = "page-section-present";
-      holder.contentEditable = "false";
-      if (working.length > 0) {
-        const agents = document.createElement("span");
-        agents.className = "page-section-agents";
-        // Opening a conversation from here leaves the editor's selection where it was.
-        agents.addEventListener("mousedown", (event) => event.preventDefault());
-        unmountAgents.set(agents, mountSectionAgents(agents, working, openConversation));
-        holder.append(agents);
-      }
-      if (total) {
-        holder.append(control("page-section-talk", `${total} ${total === 1 ? "conversation" : "conversations"} about this section`,
-          () => actions().showConversations?.(block.id), icon("talk", 12), String(total)));
-      }
-      return holder;
-    }, { side: 1, ignoreSelection: true, key: `present:${block.id}:${JSON.stringify([working, total])}`,
-      destroy: (node) => {
-        const agents = (node as HTMLElement).querySelector(".page-section-agents");
-        if (agents) unmountAgents.get(agents)?.();
-      } }));
-    decorations.push(Decoration.widget(end, () => {
-      const current = actions();
-      const tools = document.createElement("span");
-      tools.className = "page-heading-tools";
-      tools.contentEditable = "false";
-      if (current.phone && current.canEdit && current.write) {
-        return phoneHeadingTools(tools, block.id, block.title, current.write);
-      }
-      return tools;
-    }, { side: 2, ignoreSelection: true,
-      key: `tools:${block.id}:${String(actions().canEdit)}:${String(actions().phone)}:${actions().write?.label ?? ""}`,
-      destroy: (node) => {
-        for (const holder of (node as HTMLElement).querySelectorAll(":scope > span")) unmountMenus.get(holder)?.();
-      } }));
-  });
-  return DecorationSet.create(doc, decorations);
-}
-
-function sectionOverlay(openConversation: (conversationId: string) => void, actions: () => HeadingActions): Plugin {
-  return new Plugin({
-    key: sectionsKey,
-    state: {
-      init: (_config, state) => ({ notes: new Map<string, SectionNote>(), decorations: DecorationSet.create(state.doc, []) }),
-      apply(tr, value, _old, state) {
-        const notes = (tr.getMeta(sectionsKey) as Map<string, SectionNote> | undefined) ?? value.notes;
-        if (notes === value.notes && !tr.docChanged) return value;
-        return { notes, decorations: sectionDecorations(state.doc, notes, openConversation, actions) };
-      },
-    },
-    props: { decorations: (state) => sectionsKey.getState(state)?.decorations },
-  });
-}
-
-/** Marks the heading of the section the cursor is in, so its tools show without hovering (on a phone too). */
-const currentHeadingKey = new PluginKey<{ blockId: string | null; decorations: DecorationSet | null }>("page-current-heading");
-
-function buildCurrentHeadingState(state: EditorState): { blockId: string | null; decorations: DecorationSet | null } {
-  const blockId = pageDocBlockAt(state.doc, state.selection.head);
-  const block = blockId ? pageDocBlocks(state.doc).find((entry) => entry.id === blockId) : undefined;
-  if (!block) return { blockId: null, decorations: null };
-  const heading = state.doc.nodeAt(block.pos);
-  return {
-    blockId,
-    decorations: heading
-      ? DecorationSet.create(state.doc, [Decoration.node(block.pos, block.pos + heading.nodeSize,
-          { class: "page-heading-current" })])
-      : null,
-  };
-}
-
-function currentHeading(): Plugin {
-  return new Plugin({
-    key: currentHeadingKey,
-    state: {
-      init: (_config, state) => buildCurrentHeadingState(state),
-      apply: (tr, value, _prev, state) => {
-        if (!tr.docChanged && !tr.selectionSet) return value;
-        if (!tr.docChanged) {
-          const nextBlockId = pageDocBlockAt(state.doc, state.selection.head);
-          if (nextBlockId === value.blockId) return value;
-        }
-        return buildCurrentHeadingState(state);
-      },
-    },
-    props: {
-      decorations: (state) => currentHeadingKey.getState(state)?.decorations ?? null,
-    },
-  });
-}
-
 /**
  * Discussions anchored in the text (§4.3): the passage is highlighted, and
- * a bubble beside it opens the conversation where the margin does not show
- * it. Anchors are Yjs relative positions, so they follow edits; one whose
- * text is gone is not drawn. While the card of a conversation about a whole
- * section is read, that section's text is marked the same way; so is the
- * section a discussion's card stands beside once its passage is gone.
+ * a bubble beside it opens the conversation. Anchors are Yjs relative positions,
+ * so they follow edits; one whose text is gone is not drawn.
  */
 export interface Discussion { linkId: string; conversationId: string; name: string; from: unknown; to: unknown }
 
-/** The passage a comment is being written about, before it is sent; its Yjs relative positions. */
-export interface DiscussionDraft { from: unknown; to: unknown }
-
-/** The card being read in the margin: its conversation, and the section it is about or was started in. */
+/** The conversation whose section is focused when its passage is gone. */
 export interface ReadCard { conversationId: string; blockId: string }
 
 export const discussionsKey = new PluginKey<{ discussions: Discussion[]; focused: string | null;
-  read: ReadCard | null; draft: DiscussionDraft | null; decorations: DecorationSet }>("page-discussions");
+  read: ReadCard | null; decorations: DecorationSet }>("page-discussions");
 
 function yMapping(state: EditorState): Map<unknown, unknown> | null {
   const sync = ySyncPluginKey.getState(state) as { binding?: { mapping: Map<unknown, unknown> } } | undefined;
@@ -733,11 +571,9 @@ export function anchorPosition(state: EditorState, fragment: Y.XmlFragment, posi
 }
 
 function discussionDecorations(state: EditorState, fragment: Y.XmlFragment, discussions: Discussion[],
-  focused: string | null, read: ReadCard | null, draft: DiscussionDraft | null,
+  focused: string | null, read: ReadCard | null,
   openConversation: (conversationId: string) => void): DecorationSet {
   const decorations: Decoration[] = [];
-  // The read card's passage is marked where it is in the text. A passage rewritten away leaves its card where it
-  // was, so the section there is marked instead; a card about a whole section marks that section.
   let section = read?.blockId ?? "";
   let passage = false;
   for (const discussion of read ? discussions.filter((entry) => entry.conversationId === read.conversationId) : []) {
@@ -753,13 +589,6 @@ function discussionDecorations(state: EditorState, fragment: Y.XmlFragment, disc
     if (at >= 0) {
       decorations.push(Decoration.inline(blocks[at]!.pos, blocks[at + 1]?.pos ?? state.doc.content.size,
         { class: "page-section-focus" }));
-    }
-  }
-  if (draft) {
-    const from = anchorPosition(state, fragment, draft.from);
-    const to = anchorPosition(state, fragment, draft.to);
-    if (from !== null && to !== null && to > from) {
-      decorations.push(Decoration.inline(from, to, { class: "page-discussion page-discussion-focus" }));
     }
   }
   for (const discussion of discussions) {
@@ -787,26 +616,23 @@ function discussionOverlay(fragment: Y.XmlFragment, openConversation: (conversat
     key: discussionsKey,
     state: {
       init: (_config, state) => ({ discussions: [] as Discussion[], focused: null as string | null,
-        read: null as ReadCard | null, draft: null as DiscussionDraft | null,
-        decorations: DecorationSet.create(state.doc, []) }),
+        read: null as ReadCard | null, decorations: DecorationSet.create(state.doc, []) }),
       apply(tr, value, _old, state) {
         const meta = tr.getMeta(discussionsKey) as { discussions?: Discussion[]; focused?: string | null;
-          read?: ReadCard | null; draft?: DiscussionDraft | null } | undefined;
+          read?: ReadCard | null } | undefined;
         const discussions = meta?.discussions ?? value.discussions;
         const focused = meta && "focused" in meta ? meta.focused ?? null : value.focused;
         const read = meta && "read" in meta ? meta.read ?? null : value.read;
-        const draft = meta && "draft" in meta ? meta.draft ?? null : value.draft;
         if (discussions === value.discussions && focused === value.focused && read === value.read
-          && draft === value.draft && !tr.docChanged) {
+          && !tr.docChanged) {
           return value;
         }
-        return { discussions, focused, read, draft,
-          decorations: discussionDecorations(state, fragment, discussions, focused, read, draft, openConversation) };
+        return { discussions, focused, read,
+          decorations: discussionDecorations(state, fragment, discussions, focused, read, openConversation) };
       },
     },
     props: {
       decorations: (state) => discussionsKey.getState(state)?.decorations,
-      // Clicking a highlighted passage brings its conversation forward in the margin; the caret goes there as usual.
       handleClick: (_view, _pos, event) => {
         const passage = (event.target as HTMLElement | null)?.closest<HTMLElement>(".page-discussion");
         if (passage?.dataset.conversation) focusConversation(passage.dataset.conversation);
@@ -1221,9 +1047,8 @@ export function editorPlugins(input: {
   onProgramsPresent: (present: boolean) => void;
   /** Answers an open Norn request card rendered inline under a `norn run` block. */
   onAnswerOpenCard?: AnswerPageProgramCard;
-  /** Brings a discussion's card forward in the margin. */
+  /** Brings a discussion's highlight forward. */
   focusConversation: (conversationId: string) => void;
-  headingActions: () => HeadingActions;
   cursorPresence: () => CursorPresence;
   cursorAppearance?: () => CursorAppearanceResolver | undefined;
   /** Reads a GitHub file the page embeds; without it an embed only links to GitHub. */
@@ -1235,6 +1060,7 @@ export function editorPlugins(input: {
   /** The files this writer pasted, drawn from their own copy while they upload. */
   localMedia: Map<string, LocalMedia>;
   onMediaFailure: (message: string) => void;
+  extraPlugins?: readonly Plugin[];
 }): Plugin[] {
   const presenceOf = (clientId: number) => {
     const state = input.awareness.getStates().get(clientId);
@@ -1278,9 +1104,8 @@ export function editorPlugins(input: {
     tableHorizontalScrollPlugin(),
     placeholder(input.placeholder),
     presence(input.awareness, input.onBlockChange),
-    sectionOverlay(input.openConversation, input.headingActions),
-    currentHeading(),
     discussionOverlay(input.fragment, input.openConversation, input.focusConversation),
+    ...(input.extraPlugins ?? []),
     remoteChanges(input.fragment, input.awareness),
     programChips(input.openConversation, input.onProgramsPresent, input.onAnswerOpenCard),
     referenceChips(input.references),

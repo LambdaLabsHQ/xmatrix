@@ -3,7 +3,7 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { carryPageDocKnown, markdownToPageDoc, pageBlameFirst, pageBlameStep } = require("@xmatrix/protocol/page-document");
-const { blameDoc, blameOf, pageWriters } = require("./page-blame-model.ts");
+const { blameDoc, blameOf } = require("./page-blame-model.ts");
 
 const daniel = { kind: "user", id: "u1", label: "Daniel" };
 const claude = { kind: "agent", id: "c:1", label: "claude", ownerUserId: "u1" };
@@ -61,22 +61,6 @@ test("text typed since the newest revision reads as being written", () => {
   assert.deepEqual(summary.writers.map((writer) => writer.author.label), ["Daniel"]);
 });
 
-test("the page's authors are whoever has words in it now, most words first, with where their words are", () => {
-  const base = blameDoc(blame);
-  const now = markdownToPageDoc(two);
-  const writers = pageWriters(base, carryPageDocKnown(base.doc, base.known, now), now);
-  assert.deepEqual(writers.map((writer) => writer.author.label), ["Daniel", "claude"]);
-  const claudes = writers[1].ranges.map(({ from, to }) => now.textBetween(from, to));
-  assert.ok(claudes.some((text) => text.includes("set a passkey in the app")), claudes.join("|"));
-});
-
-test("someone whose words were all taken out is no longer an author", () => {
-  const base = blameDoc(blame);
-  const now = markdownToPageDoc(one);
-  const writers = pageWriters(base, carryPageDocKnown(base.doc, base.known, now), now);
-  assert.deepEqual(writers.map((writer) => writer.author.label), ["Daniel"]);
-});
-
 /** The page after a third revision `author` wrote: "sign out everywhere". */
 function writtenAgainBy(author) {
   const three = two.replace("keep sessions 30 days", "keep sessions 30 days; sign out everywhere");
@@ -89,9 +73,8 @@ function writtenAgainBy(author) {
   return { base, now, carried: carryPageDocKnown(base.doc, base.known, now) };
 }
 
-test("an Agent's Runs are one author, in the byline and beside a paragraph", () => {
+test("an Agent's Runs are one author beside a paragraph", () => {
   const { base, now, carried } = writtenAgainBy({ ...claude, id: "c:2" });
-  assert.deepEqual(pageWriters(base, carried, now).map((writer) => writer.author.label), ["Daniel", "claude"]);
   const { from } = rangeOf(now, "No setup");
   const { to } = rangeOf(now, "everywhere");
   assert.deepEqual(blameOf(base, carried, now, from, to).writers.map((writer) => [writer.author.label, writer.revision]),
@@ -100,5 +83,7 @@ test("an Agent's Runs are one author, in the byline and beside a paragraph", () 
 
 test("another person's Agent of the same name is an author of its own", () => {
   const { base, now, carried } = writtenAgainBy({ ...claude, id: "c:2", ownerUserId: "u2" });
-  assert.equal(pageWriters(base, carried, now).length, 3);
+  const { from } = rangeOf(now, "No setup");
+  const { to } = rangeOf(now, "everywhere");
+  assert.equal(blameOf(base, carried, now, from, to).writers.length, 3);
 });

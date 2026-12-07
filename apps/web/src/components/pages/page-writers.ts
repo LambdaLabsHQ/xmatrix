@@ -2,9 +2,12 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useAgentRegistrationCatalog } from "@/components/dashboard/agent-capability-select";
-import type { WriteAgent } from "./page-write-with";
 import { useAuth } from "@/lib/auth-context";
 import { userSpaceLocalState } from "@/lib/user-space-local-state";
+
+export interface WriteAgent {
+  harness: string;
+}
 
 const writer = userSpaceLocalState<string>("page-writer", (value) => typeof value === "string" ? value : undefined);
 
