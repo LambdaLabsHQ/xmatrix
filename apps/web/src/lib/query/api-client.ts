@@ -281,3 +281,32 @@ export async function requireResponseOk(response: Response, ignoredStatus?: numb
   if (response.ok || response.status === ignoredStatus) return;
   throw await errorFromResponse(response);
 }
+
+/**
+ * Runs one bounded request attempt under its own deadline separate from the
+ * caller's cancellation signal. When the attempt's own deadline fires while the
+ * caller has not cancelled, reclassifies the timeout as a retryable 504
+ * `XMatrixApiError` so Query's bounded retries recover from dead keep-alives or
+ * brief stalls instead of failing on the first try (docs/architecture/client-resilience.md).
+ */
+export async function withAttemptTimeout<T>(
+  timeoutMs: number,
+  callerSignal: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
+  try {
+    return await run(signal);
+  } catch (error) {
+    if (deadline.aborted && !callerSignal?.aborted) {
+      throw new XMatrixApiError({
+        message: "Request did not answer in time",
+        status: 504,
+        code: "request_timeout",
+        retryable: true,
+      });
+    }
+    throw error;
+  }
+}
