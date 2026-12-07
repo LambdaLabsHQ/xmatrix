@@ -82,6 +82,7 @@ export function useChannelPendingCrossSpaceReads(userId: string, channelId: stri
   const query = useQuery({
     queryKey: ["channel-pending-cross-space-reads", userId, channelId],
     enabled: Boolean(enabled && token && channelId && userId),
+    staleTime: 60_000,
     retry: false,
     refetchInterval: () => refetchUnlessHumanPush(10_000),
     refetchOnWindowFocus: true,

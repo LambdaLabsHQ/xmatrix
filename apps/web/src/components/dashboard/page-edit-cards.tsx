@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { readBundledPageEdits } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown, FileText } from "lucide-react";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
@@ -25,16 +26,23 @@ const PREVIEW = 2;
 export function useMessagePageEdits(channelId: string | null, token: string | null,
   messageIds: readonly string[]): ReadonlyMap<string, readonly PageMessageEdit[]> {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
   const query = useQuery<{ edits?: PageMessageEdit[] }>({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-message-edits",
       [channelId ?? "", ...messageIds]),
     enabled: Boolean(channelId && token && messageIds.length),
     retry: false,
     staleTime: 60_000,
+    ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : {}),
     placeholderData: (previous) => heldPageMessageEdits(previous, messageIds),
-    queryFn: ({ signal }) => xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
-      hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
-      body: { messageIds }, token: token!, signal }),
+    queryFn: ({ signal }) => {
+      const freshBundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds);
+      if (freshBundled) return freshBundled;
+      return xmatrixHubRead<{ edits?: PageMessageEdit[] }>({ method: "POST",
+        hubPath: HUB_ROUTES.channel_page_edits(channelId!), webUrl: WEB_PROXY_ROUTES.channel_page_edits(channelId!),
+        body: { messageIds }, token: token!, signal });
+    },
   });
   return useMemo(() => {
     if (!query.data?.edits?.length) return NO_EDITS;

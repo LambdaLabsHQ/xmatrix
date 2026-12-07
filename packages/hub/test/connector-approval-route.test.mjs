@@ -44,6 +44,10 @@ function fixture({ denied = false, providerId = "gmail", actionId = "send", held
         const bytes = new Uint8Array(await request.arrayBuffer()); return bytes.length <= max ? bytes : undefined;
       } },
     "./spaces": { getChannel: async () => ({ channel: { spaceId: "space" } }) },
+    "./postgres-message-authority": {
+      postgresCachedMessageRoute: async () => ({ placement: { spaceId: "space" }, fromCache: false }),
+      evictCachedMessageRoute: () => {},
+    },
     "./connectors/credentials": { connectorActionRequestRepository: () => repository },
     "./connectors/registry": { connectorProvider: () => ({ id: "gmail" }) },
     "./connectors/action-catalog": { connectorActionCatalog: () => new Map([["send", { executor: {} }]]) },

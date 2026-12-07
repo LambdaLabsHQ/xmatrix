@@ -94,7 +94,37 @@ export interface HumanFocusChannelMessage {
   historyLimit?: number;
   /** Read order for the initial history window: `"sequence"` (default) or `"position"`. */
   order?: "sequence" | "position";
+  /** When true, Hub streams a `channel_open_bundle` frame with traces/launches/page-edits/approvals right after `channel_history`. */
+  includeOpenBundle?: boolean;
+  /** Optional: include channel document outline entries inside `channel_open_bundle`. */
+  includeOutline?: boolean;
 }
+
+/** Sidecar datasets bundled for a newly focused/opened Channel to avoid per-Channel HTTP & CORS fanout. */
+export interface ChannelOpenBundle {
+  channelId: string;
+  spaceId: string;
+  evaluationTraces?: import("../block-evaluation-trace.js").BlockEvaluationTraceRecord[];
+  pendingCrossSpaceReads?: unknown[];
+  connectorActionRequests?: unknown[];
+  agentLaunches?: {
+    sourceMessageIds: string[];
+    page: import("../agent-launch.js").AgentInvocationQueryPage;
+  };
+  pageEdits?: {
+    messageIds: string[];
+    spaceId: string;
+    edits: unknown[];
+  };
+  outline?: {
+    entries: unknown[];
+  };
+}
+
+export type HumanChannelOpenBundleMessage = {
+  type: "channel_open_bundle";
+  requestId?: string;
+} & ChannelOpenBundle;
 
 /**
  * The web client's heartbeat. The Hub answers this exact frame with
@@ -383,7 +413,8 @@ export type HumanServerMessage =
       contentAuthority?: { protocolVersion: number; contentRevision: number };
       /** Channel head timeline sequence when this page was read, when known. */
       historyHeadSequence?: number;
-    };
+    }
+  | HumanChannelOpenBundleMessage;
 
 /** Strictly decode Authority-authored trace access invalidations on the Human socket. */
 export function parseHumanTraceAccessServerMessage(

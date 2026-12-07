@@ -31,11 +31,12 @@ import {
   channelWithLiveHumanPresence,
   committedChannelWithLiveHumanPresence,
 } from "./channel-response-human-presence";
+import { openChannelBootstrap } from "./channel-open-bundle";
 import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
 import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
-import { requireAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
+import { requireAuth, requireHumanAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
 import { spaceInviteAuthorityScope } from "./space-invite-token";
 import {
   acknowledgeChannelMessage,
@@ -455,6 +456,14 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       commandId, channelId, spaceId, name, mode, metadata,
       principal: { kind: "user", id: actingUserId },
       ...(run?.instanceId && mode === "closed" ? { creatorAgentInstanceId: run.instanceId } : {}),
+    }, {
+      scheduleBackground: (task) => {
+        try {
+          c.executionCtx.waitUntil(task);
+        } catch {
+          void task;
+        }
+      },
     });
     if (created.channel && typeof created.channel === "object") {
       const committedId = (created.channel as { id?: unknown }).id;
@@ -475,6 +484,41 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     }, 502);
   }));
   registerChannelMetadataRoutes(app);
+  app.post("/api/channels/open", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    const channelId = typeof body?.channelId === "string" ? body.channelId.trim() : "";
+    if (!channelId || channelId.length > 180) {
+      return c.json({ error: "channelId is required" }, 400);
+    }
+    const historyLimit = body?.historyLimit === undefined ? undefined : Number(body.historyLimit);
+    if (historyLimit !== undefined && (!Number.isSafeInteger(historyLimit) || historyLimit < 1 || historyLimit > 50)) {
+      return c.json({ error: "historyLimit must be between 1 and 50" }, 400);
+    }
+    const order = body?.order === undefined ? undefined
+      : body.order === "sequence" || body.order === "position" ? body.order : null;
+    if (order === null) return c.json({ error: "order must be sequence or position" }, 400);
+    const afterSequence = body?.afterSequence === undefined ? undefined : Number(body.afterSequence);
+    if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) {
+      return c.json({ error: "afterSequence must be a non-negative integer" }, 400);
+    }
+    const beforePosition = typeof body?.beforePosition === "string" && body.beforePosition.trim()
+      ? body.beforePosition.trim() : undefined;
+    const beforeMessageId = typeof body?.beforeMessageId === "string" && body.beforeMessageId.trim()
+      ? body.beforeMessageId.trim() : undefined;
+    const result = await openChannelBootstrap(c.env, {
+      channelId,
+      actorUserId: authUser.id,
+      ...(historyLimit !== undefined ? { historyLimit } : {}),
+      ...(order !== undefined ? { order } : {}),
+      ...(afterSequence !== undefined ? { afterSequence } : {}),
+      ...(beforePosition ? { beforePosition } : {}),
+      ...(beforeMessageId ? { beforeMessageId } : {}),
+      includeOpenBundle: body?.includeOpenBundle !== false,
+      includeOutline: body?.includeOutline === true,
+    });
+    return c.json(result, 200, { "cache-control": "private, no-store" });
+  }));
   app.patch("/api/channels/:channelId", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");

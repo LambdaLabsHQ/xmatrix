@@ -111,10 +111,15 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       setLoadingHistory(false);
       return;
     }
-    if (!selectedChannelKnown || selectedChannelCreating) {
-      // Never purge durable disk entries while a route channel is still resolving.
+    if (selectedChannelCreating) {
       historyBook.delete(selectedChannelId);
       tailContiguity.forget(selectedChannelId);
+      setHistoryError(null);
+      setLoadingHistory(false);
+      return;
+    }
+    if (!selectedChannelKnown) {
+      // Keep any preloaded/broadcast history warm while the route channel finishes resolving.
       setHistoryError(null);
       setLoadingHistory(false);
       return;

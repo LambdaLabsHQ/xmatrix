@@ -41,8 +41,9 @@ export function directHubRequest(token: string): { origin: string; headers: Reco
  * refuses (the Web carries the admitted one). Either way the Hub authorizes the same bearer on the same route.
  */
 export async function hubReadResponse(input: { hubPath: string; webUrl: string; token: string;
-  signal?: AbortSignal; method?: "GET" | "POST" | "PATCH"; body?: unknown }): Promise<Response> {
+  signal?: AbortSignal; method?: "GET" | "POST" | "PATCH"; body?: unknown; headers?: Record<string, string> }): Promise<Response> {
   const json: Record<string, string> = input.body === undefined ? {} : { "content-type": "application/json" };
+  const extra = input.headers ?? {};
   const init = { method: input.method ?? "GET", signal: input.signal,
     ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }) };
   const direct = directHubRequest(input.token);
@@ -50,7 +51,7 @@ export async function hubReadResponse(input: { hubPath: string; webUrl: string; 
     try {
       const response = await xmatrixRawResponse(`${direct.origin}${input.hubPath}`, {
         ...init,
-        headers: { Authorization: `Bearer ${input.token}`, ...json, ...direct.headers },
+        headers: { ...extra, Authorization: `Bearer ${input.token}`, ...json, ...direct.headers },
         credentials: "omit",
         // A mode that skips the HTTP cache makes Chrome skip its preflight cache too and ask again before every
         // request, a second trip to the Hub. The Hub marks every direct answer no-store, so none is kept.
@@ -63,7 +64,7 @@ export async function hubReadResponse(input: { hubPath: string; webUrl: string; 
   }
   return xmatrixRawResponse(input.webUrl, {
     ...init,
-    headers: { ...json, ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}) },
+    headers: { ...extra, ...json, ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}) },
   });
 }
 

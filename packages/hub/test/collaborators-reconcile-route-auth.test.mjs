@@ -187,6 +187,14 @@ function createAgentLaunchFixture({ denyChannels = new Set(["channel-other-space
             },
           }),
         };
+      case "./postgres-message-authority":
+        return {
+          postgresCachedMessageRoute: async (_env, channelId) => ({
+            placement: { spaceId: "space-1", channelId },
+            fromCache: false,
+          }),
+          evictCachedMessageRoute: noop,
+        };
       case "./postgres-agent-launch-publish":
         return {
           dispatchPreparedAgentLaunches: async (input) => {

@@ -32,7 +32,7 @@ function queryKey(userId: string, channelId?: string) { return ["connector-actio
 export function useConnectorActionApprovals(userId: string, channelId: string | undefined,
   token: string | null | undefined, enabled: boolean): ActionApproval[] {
   const query = useQuery({
-    queryKey: queryKey(userId, channelId), enabled: Boolean(enabled && token && channelId && userId), retry: false,
+    queryKey: queryKey(userId, channelId), enabled: Boolean(enabled && token && channelId && userId), staleTime: 60_000, retry: false,
     refetchInterval: () => refetchUnlessHumanPush(10_000),
     refetchOnWindowFocus: true,
     queryFn: ({ signal }) => xmatrixHubRead<{ requests: ActionApproval[] }>({
