@@ -330,3 +330,88 @@ test("a settled routine card with a long AI report never overflows a phone viewp
   expect(bounds.chipRight).toBeLessThanOrEqual(bounds.cardRight + 1);
   expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth + 1);
 });
+
+test("live agent thinking cursor renders below an open Norn card on mobile without squeezing or shifting card layout", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const richMessage = card(
+    request({
+      ref: "rlayout99",
+      verb: "choose",
+      holder: "@E2E Tester",
+      holderKind: "person",
+      holderUserId: "e2e-user",
+      asker: "antigravity:2",
+      header: "NomadCafe beta↔正式站用户互通",
+      text: "你最想先解决哪一类摩擦？若是「不想在 beta 再注册」选 B；若是「TestFlight 要用真豆子/推送」选 C；若只是随手体验先不动选 A。",
+      about: null,
+      by: null,
+      options: ["B", "C", "D"],
+      richOptions: [
+        { value: "B", label: "B 账号互通", description: "无需在 beta 重新注册", recommended: true },
+        { value: "C", label: "C 生产数据", description: "TestFlight 使用真实豆子与推送" },
+        { value: "D", label: "D 全打通", description: "共享会话与库（高风险）" },
+      ],
+    }),
+    { messageId: "norn:rlayout99:0" },
+  );
+  const socket = await routeHumanSocket(page, () => {});
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
+    messages: [richMessage],
+    hasMore: false,
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+
+  const askCard = page.locator('[data-ask-card="open"]');
+  const heading = askCard.getByRole("heading");
+  const firstOption = askCard.getByRole("radio", { name: /B 账号互通/u });
+  await expect(askCard).toBeVisible({ timeout: 20_000 });
+  await expect(firstOption).toBeVisible();
+
+  const measureLayout = async () => {
+    const [cardBox, headingBox, optionBox] = await Promise.all([
+      askCard.boundingBox(),
+      heading.boundingBox(),
+      firstOption.boundingBox(),
+    ]);
+    expect(cardBox).not.toBeNull();
+    expect(headingBox).not.toBeNull();
+    expect(optionBox).not.toBeNull();
+    return { cardBox: cardBox!, headingBox: headingBox!, optionBox: optionBox! };
+  };
+
+  const beforeThinking = await measureLayout();
+  // The heading must span almost the full inner card width (not squeezed to half width).
+  expect(beforeThinking.headingBox.width).toBeGreaterThan(beforeThinking.cardBox.width - 40);
+
+  // Agent enters active `thinking` presence anchored to this open Norn card.
+  socket.send({
+    type: "working_presence",
+    channelId: CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: "inst-antigravity-2", name: "antigravity:2" },
+      blockId: richMessage.messageId,
+      verb: "thinking",
+      since: Date.now(),
+    },
+  });
+
+  const cursorFlag = page.locator(`[id="message:${richMessage.messageId}"] [data-working-cursor-flag="true"]`).first();
+  await expect(cursorFlag).toBeVisible({ timeout: 10_000 });
+  await expect(cursorFlag).toContainText("antigravity:2");
+
+  const duringThinking = await measureLayout();
+  const cursorBox = await cursorFlag.boundingBox();
+  expect(cursorBox).not.toBeNull();
+
+  // Cursor pill sits below the card rather than inside its header/headline strip.
+  expect(cursorBox!.y).toBeGreaterThanOrEqual(duringThinking.cardBox.y + duringThinking.cardBox.height - 1);
+
+  // Card box, heading wrap/width, and option button coordinates must be completely unaffected.
+  expect(Math.abs(duringThinking.cardBox.width - beforeThinking.cardBox.width)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(duringThinking.cardBox.height - beforeThinking.cardBox.height)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(duringThinking.headingBox.width - beforeThinking.headingBox.width)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(duringThinking.headingBox.height - beforeThinking.headingBox.height)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(duringThinking.optionBox.y - beforeThinking.optionBox.y)).toBeLessThanOrEqual(0.5);
+  await page.screenshot({ path: test.info().outputPath("norn-request-thinking-mobile.png") });
+});
