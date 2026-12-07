@@ -83,6 +83,7 @@ import {
   CircleHelp,
   Hash,
   History as HistoryIcon,
+  ImagePlus,
   MessagesSquare,
   SquareArrowOutUpRight,
   Lock,
@@ -104,6 +105,8 @@ import {
   Users,
 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 
 import {
@@ -563,6 +566,10 @@ export function TopWorkspaceBar({
   onClosePage,
   composing = false,
   onCloseComposing,
+  draftMode = "open",
+  draftModeDisabled = false,
+  onToggleDraftMode,
+  onAttachDraftFiles,
   channel,
   hasConversationHead = false,
   spaces,
@@ -601,6 +608,10 @@ export function TopWorkspaceBar({
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
+  draftMode?: "open" | "closed";
+  draftModeDisabled?: boolean;
+  onToggleDraftMode?: () => void;
+  onAttachDraftFiles?: (files: readonly File[]) => void;
   channel: ChannelSnapshot | null;
   hasConversationHead?: boolean;
   spaces: SerializedSpace[];
@@ -619,6 +630,38 @@ export function TopWorkspaceBar({
 }) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [mobileToast, setMobileToast] = useState<string | null>(null);
+  const mobileToastTimerRef = useRef<number | null>(null);
+  const draftAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const [draftAttachOwnerId] = useState(() => `mobile-draft-attach:${crypto.randomUUID()}`);
+  const showMobileToast = (text: string) => {
+    setMobileToast(text);
+    if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
+    mobileToastTimerRef.current = window.setTimeout(() => {
+      mobileToastTimerRef.current = null;
+      setMobileToast(null);
+    }, 1600);
+  };
+  useEffect(() => () => {
+    if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
+  }, []);
+  const openDraftMediaPicker = () => {
+    if (!onAttachDraftFiles) return;
+    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
+      openNativeAttachmentPanel({
+        multiple: true,
+        origin: { ownerId: draftAttachOwnerId, draftRevision: 0, scope: "new-conversation" },
+        deliver: (files) => {
+          if (files && files.length > 0) onAttachDraftFiles(Array.from(files));
+        },
+      });
+      return;
+    }
+    draftAttachInputRef.current?.click();
+  };
+  const draftModeLabel = draftMode === "closed"
+    ? "Closed: only people you add can see it"
+    : "Open: everyone in the Space can see it";
   const { conversationOverPage, pageOpen, composingOpen, conversationOpen, showBack } = mobileBackState(view, {
     channel: Boolean(channel), page: Boolean(page), composing, conversationOverPage: Boolean(onClosePageConversation),
   });
@@ -838,6 +881,61 @@ export function TopWorkspaceBar({
             containerTitle={page.title}
           />
         )}
+        {composingOpen && !companion && onAttachDraftFiles && (
+          <>
+            <input
+              ref={draftAttachInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              data-testid="mobile-new-conversation-file-input"
+              onChange={(event) => {
+                const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
+                event.currentTarget.value = "";
+                if (picked.length > 0) onAttachDraftFiles(picked);
+              }}
+            />
+            <button
+              type="button"
+              title="Attach photo, video, or file"
+              aria-label="Attach photo or video"
+              data-testid="mobile-new-conversation-attach"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openDraftMediaPicker();
+              }}
+              className="app-mobile-draft-attach-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            >
+              <ImagePlus className="size-4" aria-hidden="true" />
+            </button>
+          </>
+        )}
+        {composingOpen && !companion && onToggleDraftMode && (
+          <button
+            type="button"
+            title={draftModeLabel}
+            aria-label={draftModeLabel}
+            aria-pressed={draftMode === "closed"}
+            disabled={draftModeDisabled}
+            data-testid="mobile-new-conversation-visibility"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              const nextClosed = draftMode !== "closed";
+              onToggleDraftMode();
+              showMobileToast(nextClosed ? "Private · only people you add" : "Open · everyone in Space");
+            }}
+            className={cn(
+              "app-mobile-draft-visibility-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-card/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-45 md:hidden",
+              draftMode === "closed" ? "text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {draftMode === "closed" ? <Lock className="size-4" aria-hidden="true" /> : <Hash className="size-4" aria-hidden="true" />}
+          </button>
+        )}
         {conversationOpen && channel && onShareChannel && !companion && (
           <button
             type="button"
@@ -850,6 +948,7 @@ export function TopWorkspaceBar({
                 try {
                   await onShareChannel();
                   setShareCopied(true);
+                  showMobileToast("Link copied");
                   window.setTimeout(() => setShareCopied(false), 1600);
                 } catch {
                   /* clipboard unavailable; leave the control idle */
@@ -872,7 +971,7 @@ export function TopWorkspaceBar({
               event.stopPropagation();
               onOpenChannelCollaborators();
             }}
-            className="app-mobile-collaborators-button relative z-10 inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            className="app-mobile-collaborators-button pointer-events-auto relative z-10 inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1.5 text-muted-foreground shadow-none touch-manipulation hover:bg-card/10 hover:text-foreground md:hidden"
           >
             {mobileCollaborators.faces.length > 0 ? (
               <>
@@ -923,13 +1022,13 @@ export function TopWorkspaceBar({
           </button>
         )}
       </div>
-      {shareCopied && typeof document !== "undefined" &&
+      {mobileToast && typeof document !== "undefined" &&
         createPortal(
           <div
             aria-live="polite"
             className="xmatrix-app pointer-events-none fixed bottom-5 left-1/2 z-[var(--z-toast)] -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-2 text-sm font-medium text-popover-foreground shadow-xl md:hidden"
           >
-            Link copied
+            {mobileToast}
           </div>,
           document.body
         )}

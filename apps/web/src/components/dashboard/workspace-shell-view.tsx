@@ -96,7 +96,7 @@ import { ConnectionStatus } from "./connection-status";
 import { DiagnosticsConsentPrompt } from "./diagnostics-consent-prompt";
 import { markStartup, reportStartupTiming, STARTUP_REPORT_SETTLE_MS } from "@/lib/startup-timing";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
-import { Hash, Loader2, Lock, Maximize2, X } from "lucide-react";
+import { Loader2, Maximize2, X } from "lucide-react";
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
 import {
   decideSpaceJoinRequest,
@@ -2032,9 +2032,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const initialDraft = !isMainDraftChannel && channelId
       ? composerDraftAtom.read(channelKey(channelId))
       : { text: newConversationDraft, invocationDraft: undefined };
-    const draftModeLabel = newConversationMode === "closed"
-      ? "Closed: only people you add can see it"
-      : "Open: everyone in the Space can see it";
     return (
       <div className="pb-3">
         <div
@@ -2045,22 +2042,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
-            {isMainDraftChannel && !companion && (
-              <div className="mb-2 flex items-center md:hidden">
-                <button
-                  type="button"
-                  aria-label={draftModeLabel}
-                  disabled={newConversationLocked}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
-                  data-testid="mobile-new-conversation-visibility"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-muted/60 px-3 py-1 text-xs font-medium text-foreground/85 transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-                >
-                  {newConversationMode === "closed" ? <Lock className="size-3.5" aria-hidden="true" /> : <Hash className="size-3.5" aria-hidden="true" />}
-                  <span>{newConversationMode === "closed" ? "Private" : "Open"}</span>
-                </button>
-              </div>
-            )}
             {isMainDraftChannel && newConversationError && (
               <p className="mb-3 text-sm font-medium text-destructive">{newConversationError}</p>
             )}
@@ -2069,6 +2050,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               draftId={tailDraftKey}
               mode="insert"
               startsConversation={isMainDraftChannel}
+              showAttachButton={isMainDraftChannel && !companion ? false : undefined}
               ariaLabel={isMainDraftChannel ? "What should happen" : "Write in document"}
               placeholder="Write, or @agent…"
               autoFocus={
@@ -2229,8 +2211,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     liveBlockCompletionContext,
     newConversationDraft,
     newConversationError,
-    newConversationLocked,
-    newConversationMode,
     releaseTailInsertClientId,
     rememberBoundTailChannel,
     runTailInsertCommit,
@@ -2917,6 +2897,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onClosePageConversation={phonePageConversation ? closePageConversation : undefined}
               composing={composingConversation}
               onCloseComposing={() => setComposingConversation(false)}
+              draftMode={newConversationMode}
+              draftModeDisabled={newConversationLocked}
+              onToggleDraftMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
+              onAttachDraftFiles={currentSpace && token
+                ? (files) => {
+                    if (files.length > 0) tailUploadHandleRef.current?.(files);
+                  }
+                : undefined}
               channel={composingConversation ? null : selectedChannel}
               hasConversationHead={hasMobileConversationHead}
               spaces={spaces}
