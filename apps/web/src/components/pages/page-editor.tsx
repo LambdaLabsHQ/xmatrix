@@ -695,7 +695,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const activeBlockRef = useRef<{ blockStart: number; text: string; start: number; end: number } | null>(null);
   const [blockDraftText, setBlockDraftText] = useState("");
   const pageFieldRef = useRef<ComposerField | null>(null);
-  const applyPageBlockDraft = useCallback((nextText: string) => {
+  const applyPageBlockDraft = useCallback((nextText: string, nextCursor?: number) => {
     const current = view.current;
     const snap = activeBlockRef.current;
     if (!current || current.isDestroyed || !snap) return;
@@ -705,15 +705,19 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     const from = latest.blockStart + patch.start;
     const to = latest.blockStart + patch.oldEnd;
     const tr = current.state.tr.insertText(patch.insert, from, to);
+    if (nextCursor !== undefined) {
+      const targetPos = Math.max(latest.blockStart, Math.min(latest.blockStart + nextCursor, tr.doc.content.size));
+      tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+    }
     current.dispatch(tr);
     current.focus();
   }, []);
   const pageComposerContext = actions?.commentComposer;
   const pageComposerCompletion = useComposerCompletion({
     draft: blockDraftText,
-    onDraftChange: (next) => {
+    onDraftChange: (next, nextCursor) => {
       setBlockDraftText(next);
-      applyPageBlockDraft(next);
+      applyPageBlockDraft(next, nextCursor);
     },
     onInvocationSelect: (next, selected) => {
       setBlockDraftText(next);
@@ -732,10 +736,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         mentionText: selected.text,
         selection: selected,
       });
-    },
-    onReferenceSelect: (next) => {
-      setBlockDraftText(next);
-      applyPageBlockDraft(next);
     },
     channel: null,
     space: pageComposerContext?.space ?? null,
