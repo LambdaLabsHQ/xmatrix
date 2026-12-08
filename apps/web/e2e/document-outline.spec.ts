@@ -298,7 +298,6 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   await setupGuidePageFixtures(page);
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Memory", exact: true }).first().click();
   await page.getByTestId("page-tree").locator(".app-page-row-title", { hasText: "Release Guide" }).click();
   await expect(page.locator(".page-document").first()).toBeVisible({ timeout: 20_000 });
 

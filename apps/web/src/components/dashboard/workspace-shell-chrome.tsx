@@ -178,7 +178,13 @@ export const WorkspaceRail = memo(function WorkspaceRail({
   /** The desktop app's update bead, above the bottom actions. */
   updateControl?: React.ReactNode;
 }) {
-  const conversations = activeView === "messages";
+  const inWorkspace = activeView === "messages" || activeView === "pages";
+  const lastWorkspaceViewRef = useRef<"messages" | "pages">(activeView === "pages" ? "pages" : "messages");
+  useEffect(() => {
+    if (activeView === "messages" || activeView === "pages") {
+      lastWorkspaceViewRef.current = activeView;
+    }
+  }, [activeView]);
   return (
     <aside
       className="app-rail relative hidden w-16 shrink-0 flex-col items-center bg-sidebar py-3 text-foreground md:flex"
@@ -202,12 +208,12 @@ export const WorkspaceRail = memo(function WorkspaceRail({
       </button>
       <BetaTag className="mt-2" />
       <div className="mt-5 flex flex-1 flex-col items-center gap-2">
-        <RailButton active={activeView === "pages"} icon={BookOpen} label="Memory" onClick={() => onChangeView("pages")} />
+        {/* Desktop unifies Flow and Memory inside one sidebar, so the wood rail exposes one Workspace destination. */}
         <RailButton
-          active={conversations}
-          icon={MessagesSquare}
-          label="Flow"
-          onClick={() => onChangeView("messages")}
+          active={inWorkspace}
+          icon={FileText}
+          label="Workspace"
+          onClick={() => onChangeView(inWorkspace ? activeView : lastWorkspaceViewRef.current)}
         />
         {/* One destination for the Space's machines and the agents on them; its pulse runs while one works. */}
         <RailButton active={isFleetView(activeView)} icon={statusLive ? StatusPulseIconLive : StatusPulseIcon} label="Agents"
