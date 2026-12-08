@@ -15,7 +15,11 @@ import {
 import { CountPill } from "./count-pill";
 import { ListCreate, type CreateAction } from "./list-create";
 import { ListSectionHeading, RECENT_SECTION, type ListSectionMark } from "./list-section-heading";
-import { partitionFlowSidebarChannels } from "./flow-sidebar-model";
+import {
+  channelHasActiveWorkingAgent,
+  DEFAULT_DESKTOP_FLOW_MAX_VISIBLE,
+  partitionFlowSidebarChannels,
+} from "./flow-sidebar-model";
 import { markAllDoneAction, NEEDS_YOU_SECTION_LABEL, useMarkAllDoneArmed } from "./needs-you-mark-all";
 
 import {
@@ -170,7 +174,6 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { cn } from "@/lib/utils";
 
 import {
-  isLiveChannel,
   type ObservabilityEvent,
   type ChannelSnapshot,
   type LiveChannel,
@@ -194,13 +197,14 @@ function partitionChannelsForFlowList(input: {
   readonly readCountsBaselineReady: boolean;
   readonly expanded: boolean;
   readonly maxRecentQuiet?: number;
+  readonly maxVisible?: number;
 }) {
   const unreadByChannelId = new Map<string, number>();
   const activeAgentChannelIds = new Set<string>();
   for (const channel of input.channels) {
     const unread = channelUnreadCount(channel, input.readCounts, input.readCountsBaselineReady);
     if (unread > 0) unreadByChannelId.set(channel.id, unread);
-    if (isLiveChannel(channel) && channelOnlineAgentAvatarItems(channel).length > 0) {
+    if (channelHasActiveWorkingAgent(channel)) {
       activeAgentChannelIds.add(channel.id);
     }
   }
@@ -212,6 +216,7 @@ function partitionChannelsForFlowList(input: {
     activeAgentChannelIds,
     expanded: input.expanded,
     ...(input.maxRecentQuiet !== undefined ? { maxRecentQuiet: input.maxRecentQuiet } : {}),
+    ...(input.maxVisible !== undefined ? { maxVisible: input.maxVisible } : {}),
   });
 }
 
@@ -335,7 +340,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
 
   const flowPartition = useMemo(() => {
     if (!memorySection) {
-      return { visibleChannels, foldedCount: 0 };
+      return { visibleChannels, foldedCount: 0, foldedAttentionCount: 0, foldedUnreadCount: 0 };
     }
     return partitionChannelsForFlowList({
       channels: visibleChannels,
@@ -344,6 +349,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       readCounts,
       readCountsBaselineReady,
       expanded: earlierFlowsOpen,
+      maxVisible: DEFAULT_DESKTOP_FLOW_MAX_VISIBLE,
     });
   }, [
     channelPinLookup.pinnedChannelIds,
@@ -454,6 +460,121 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     };
   }, [channelContextMenu]);
 
+  const flowListContent = (
+    <>
+      {showChannelSkeleton && (
+        <ChannelListSkeleton />
+      )}
+      {!rootCatalogPage.loading && (rootCatalogPage.error || error) && (
+        <div className="mx-2 rounded-md bg-destructive/10 px-2 py-2 text-xs text-destructive">
+          <p>{rootCatalogPage.error || error}</p>
+          {rootCatalogPage.error && (
+            <button type="button" onClick={() => void catalogPaging.load(
+              CONVERSATION_QUERY, { force: true },
+            )}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      {paintedChannels.confirmed && !rootCatalogPage.error && visibleChannels.length === 0 && (
+        <div className="px-4 py-2 text-sm text-sidebar-foreground/60">No active flows</div>
+      )}
+      {intakeChannels.length > 0 && (
+        <div data-testid="intake-list">
+          <ListSectionHeading label="Intake" count={intakeChannels.length} mark={{ icon: Inbox, tone: "attention" }} />
+          {intakeChannels.map((channel) => (
+            <ChannelNavItem
+              key={channel.id}
+              channel={channel}
+              events={channelEvents.get(channel.id) ?? NO_EVENTS}
+              active={view === "messages" && channel.id === selectedChannelId}
+              unreadCount={channelUnreadCount(channel, readCounts, readCountsBaselineReady)}
+              readCount={readCounts[channel.id]}
+              readCountsBaselineReady={readCountsBaselineReady}
+              hasUnreadMention={false}
+              isPinnedRoot={false}
+              onSelect={selectIntakeRow}
+              onTogglePinned={togglePinnedRow}
+              onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
+              onOpenContextMenu={openChannelContextMenu}
+            />
+          ))}
+        </div>
+      )}
+      {/* Active Flows ordered by activity; settled older Flows fold quietly above Memory. */}
+      <VirtualChannelSections
+        scrollRoot={listScrollRoot}
+        scrollToChannelRef={scrollToConversationRef}
+        channels={displayedChannels}
+        pinnedChannelIds={channelPinLookup.pinnedChannelIds}
+        onMarkDone={onMarkDone}
+        row={(channel) => {
+          const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
+          const hasUnreadMention = channelHasUnreadMention(
+            channel, channelEvents.get(channel.id) ?? NO_EVENTS, mentionClearedAt, unreadCount,
+          );
+          return (
+            <ChannelNavItem
+              channel={channel}
+              events={channelEvents.get(channel.id) ?? NO_EVENTS}
+              active={view === "messages" && channel.id === selectedChannelId}
+              unreadCount={unreadCount}
+              readCount={readCounts[channel.id]}
+              readCountsBaselineReady={readCountsBaselineReady}
+              hasUnreadMention={hasUnreadMention}
+              isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
+              onSelect={selectConversationRow}
+              onTogglePinned={togglePinnedRow}
+              onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
+              onOpenContextMenu={openChannelContextMenu}
+            />
+          );
+        }}
+      />
+      {flowPartition.foldedCount > 0 && (
+        <button
+          type="button"
+          data-testid="flow-earlier-toggle"
+          onClick={() => setEarlierFlowsOpen(true)}
+          className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+        >
+          <span>Earlier flows</span>
+          <span className="flex items-center gap-1.5 tabular-nums">
+            {flowPartition.foldedAttentionCount > 0 ? (
+              <span
+                className="size-1.5 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+                title={`${flowPartition.foldedAttentionCount} waiting`}
+              />
+            ) : flowPartition.foldedUnreadCount > 0 ? (
+              <span
+                className="size-1.5 rounded-full bg-primary/75"
+                title={`${flowPartition.foldedUnreadCount} unread`}
+              />
+            ) : null}
+            <span>{flowPartition.foldedCount}</span>
+          </span>
+        </button>
+      )}
+      {earlierFlowsOpen && memorySection && visibleChannels.length > DEFAULT_DESKTOP_FLOW_MAX_VISIBLE && (
+        <button
+          type="button"
+          data-testid="flow-earlier-collapse"
+          onClick={() => setEarlierFlowsOpen(false)}
+          className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+        >
+          <span>Hide earlier flows</span>
+        </button>
+      )}
+      {rootCatalogPage.nextCursor && (flowPartition.foldedCount === 0 || earlierFlowsOpen) && (
+        <ChannelCatalogPageSentinel
+          loading={rootCatalogPage.loading}
+          onVisible={() => void catalogPaging.load(CONVERSATION_QUERY, { append: true })}
+        />
+      )}
+    </>
+  );
+
   return (
     <>
       <SidebarSpaceHeader
@@ -467,118 +588,40 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         onManageSpaces={onManageSpaces}
       />
       <ListCreate action={create} />
-      {/* The material sheet rides the scrolling content so rows and texture
-          move together. */}
-      <div
-        ref={setListScrollRoot}
-        className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto text-[15px]"
-      >
-        <div className="app-material-scroll-content min-h-full py-2 md:pt-0">
-          {memorySection && (
-            <div className="px-4 pt-1 pb-0.5" data-testid="flow-section-header">
+      {memorySection ? (
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden text-[15px]"
+          data-testid="unified-flow-memory-sidebar"
+        >
+          {/* Bounded Flow pane: fits naturally when quiet, clamps at 46% height with its own
+              scroll when busy or expanded so Memory is never pushed off-screen. */}
+          <div className="flex min-h-0 max-h-[46%] shrink flex-col" data-testid="flow-sidebar-pane">
+            <div className="shrink-0 px-4 pt-1 pb-0.5" data-testid="flow-section-header">
               <span className="text-[11px] font-black uppercase tracking-[0.06em] text-muted-foreground">Flow</span>
             </div>
-          )}
-          {showChannelSkeleton && (
-            <ChannelListSkeleton />
-          )}
-          {!rootCatalogPage.loading && (rootCatalogPage.error || error) && (
-            <div className="mx-2 rounded-md bg-destructive/10 px-2 py-2 text-xs text-destructive">
-              <p>{rootCatalogPage.error || error}</p>
-              {rootCatalogPage.error && (
-                <button type="button" onClick={() => void catalogPaging.load(
-                  CONVERSATION_QUERY, { force: true },
-                )}>
-                  Retry
-                </button>
-              )}
-            </div>
-          )}
-          {paintedChannels.confirmed && !rootCatalogPage.error && visibleChannels.length === 0 && (
-            <div className="px-4 py-2 text-sm text-sidebar-foreground/60">No active flows</div>
-          )}
-          {intakeChannels.length > 0 && (
-            <div data-testid="intake-list">
-              <ListSectionHeading label="Intake" count={intakeChannels.length} mark={{ icon: Inbox, tone: "attention" }} />
-              {intakeChannels.map((channel) => (
-                <ChannelNavItem
-                  key={channel.id}
-                  channel={channel}
-                  events={channelEvents.get(channel.id) ?? NO_EVENTS}
-                  active={view === "messages" && channel.id === selectedChannelId}
-                  unreadCount={channelUnreadCount(channel, readCounts, readCountsBaselineReady)}
-                  readCount={readCounts[channel.id]}
-                  readCountsBaselineReady={readCountsBaselineReady}
-                  hasUnreadMention={false}
-                  isPinnedRoot={false}
-                  onSelect={selectIntakeRow}
-                  onTogglePinned={togglePinnedRow}
-                  onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
-                  onOpenContextMenu={openChannelContextMenu}
-                />
-              ))}
-            </div>
-          )}
-          {/* Active Flows ordered by activity; settled older Flows fold quietly above Memory. */}
-          <VirtualChannelSections
-            scrollRoot={listScrollRoot}
-            scrollToChannelRef={scrollToConversationRef}
-            channels={displayedChannels}
-            pinnedChannelIds={channelPinLookup.pinnedChannelIds}
-            onMarkDone={onMarkDone}
-            row={(channel) => {
-              const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-              const hasUnreadMention = channelHasUnreadMention(
-                channel, channelEvents.get(channel.id) ?? NO_EVENTS, mentionClearedAt, unreadCount,
-              );
-              return (
-                <ChannelNavItem
-                  channel={channel}
-                  events={channelEvents.get(channel.id) ?? NO_EVENTS}
-                  active={view === "messages" && channel.id === selectedChannelId}
-                  unreadCount={unreadCount}
-                  readCount={readCounts[channel.id]}
-                  readCountsBaselineReady={readCountsBaselineReady}
-                  hasUnreadMention={hasUnreadMention}
-                  isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
-                  onSelect={selectConversationRow}
-                  onTogglePinned={togglePinnedRow}
-                  onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
-                  onOpenContextMenu={openChannelContextMenu}
-                />
-              );
-            }}
-          />
-          {flowPartition.foldedCount > 0 && (
-            <button
-              type="button"
-              data-testid="flow-earlier-toggle"
-              onClick={() => setEarlierFlowsOpen(true)}
-              className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+            <div
+              ref={setListScrollRoot}
+              className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 overflow-y-auto"
             >
-              <span>Earlier flows</span>
-              <span className="tabular-nums">{flowPartition.foldedCount}</span>
-            </button>
-          )}
-          {earlierFlowsOpen && memorySection && visibleChannels.length > 5 && (
-            <button
-              type="button"
-              data-testid="flow-earlier-collapse"
-              onClick={() => setEarlierFlowsOpen(false)}
-              className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-            >
-              <span>Hide earlier flows</span>
-            </button>
-          )}
-          {rootCatalogPage.nextCursor && (flowPartition.foldedCount === 0 || earlierFlowsOpen) && (
-            <ChannelCatalogPageSentinel
-              loading={rootCatalogPage.loading}
-              onVisible={() => void catalogPaging.load(CONVERSATION_QUERY, { append: true })}
-            />
-          )}
+              <div className="app-material-scroll-content pb-2 md:pt-0">
+                {flowListContent}
+              </div>
+            </div>
+          </div>
           {memorySection}
         </div>
-      </div>
+      ) : (
+        /* The material sheet rides the scrolling content so rows and texture
+            move together. */
+        <div
+          ref={setListScrollRoot}
+          className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto text-[15px]"
+        >
+          <div className="app-material-scroll-content min-h-full py-2 md:pt-0">
+            {flowListContent}
+          </div>
+        </div>
+      )}
       {channelContextMenu && createPortal(
         <div
           className="fixed z-[var(--z-popover)] w-56 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-xl"

@@ -1694,6 +1694,51 @@ test("unified desktop sidebar shows Flow above Memory simultaneously and folds q
   await expect(browser.getByTestId("flow-section-header")).toBeVisible();
 });
 
+test("busy desktop Flow list stays bounded and never pushes Memory below the fold even when expanded", async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1440, height: 900 });
+  const busyFlows = Array.from({ length: 24 }, (_, i) => ({
+    ...E2E_CHANNEL,
+    id: `20000000-0000-4000-8000-0000000000${String(i + 1).padStart(2, "0")}`,
+    name: `busy-flow-${i + 1}`,
+    messageCount: 12,
+    updatedAt: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
+    attention: i < 8 ? { waitingOnUser: true, unreadAttentionCount: 1 } : null,
+  }));
+  const freshMemory = { ...page("p-relay", null, "Relay", "V"), headRevision: 4, readRevision: 2 };
+  await stubPages(browser, [freshMemory], [E2E_CHANNEL, ...busyFlows]);
+  await servePageSession(browser, pageDocument(BODY));
+  await browser.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+
+  const flowPane = browser.getByTestId("flow-sidebar-pane");
+  const memoryHeader = browser.getByTestId("memory-section-header");
+  const memoryRow = browser.getByTestId("page-tree").getByRole("button", { name: /^Relay/u });
+
+  // Collapsed state caps visible Flows to 6 even with 8 waiting + 24 unread Flows.
+  await expect(browser.getByTestId("flow-earlier-toggle")).toContainText("19");
+  await expect(memoryHeader).toBeVisible();
+  await expect(memoryRow).toBeVisible();
+
+  const collapsedHeaderBox = await memoryHeader.boundingBox();
+  const collapsedRowBox = await memoryRow.boundingBox();
+  expect(collapsedHeaderBox).not.toBeNull();
+  expect(collapsedRowBox).not.toBeNull();
+  expect(collapsedHeaderBox!.y).toBeLessThan(520);
+  expect(collapsedRowBox!.y + collapsedRowBox!.height).toBeLessThanOrEqual(900);
+
+  // Expanding all 25 Flows scrolls inside the bounded Flow pane without pushing Memory off-screen.
+  await browser.getByTestId("flow-earlier-toggle").click();
+  await expect(browser.getByTestId("flow-earlier-collapse")).toBeVisible();
+  const expandedFlowBox = await flowPane.boundingBox();
+  const expandedHeaderBox = await memoryHeader.boundingBox();
+  const expandedRowBox = await memoryRow.boundingBox();
+  expect(expandedFlowBox).not.toBeNull();
+  expect(expandedHeaderBox).not.toBeNull();
+  expect(expandedRowBox).not.toBeNull();
+  expect(expandedFlowBox!.height).toBeLessThanOrEqual(450);
+  expect(expandedHeaderBox!.y).toBeLessThan(540);
+  expect(expandedRowBox!.y + expandedRowBox!.height).toBeLessThanOrEqual(900);
+});
+
 test("a page with nothing new opens History on its newest version, with the conversation it came from", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1600, height: 900 });
   await stubPages(browser, [page("p-relay", null, "Relay", "V")]);

@@ -2,7 +2,11 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { partitionFlowSidebarChannels } = require("./flow-sidebar-model.ts");
+const {
+  channelHasActiveWorkingAgent,
+  DEFAULT_DESKTOP_FLOW_MAX_VISIBLE,
+  partitionFlowSidebarChannels,
+} = require("./flow-sidebar-model.ts");
 
 function makeChannel(id, overrides = {}) {
   return {
@@ -74,4 +78,118 @@ test("never folds when quiet Flows are within the active limit", () => {
   });
   assert.deepEqual(result.visibleChannels.map((c) => c.id), ["a", "b", "c"]);
   assert.equal(result.foldedCount, 0);
+});
+
+test("enforces maxVisible hard cap on desktop even when many Flows are unread, pinned, or waiting", () => {
+  const channels = [
+    makeChannel("needs-1", { attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+    makeChannel("needs-2", { attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+    makeChannel("working-1"),
+    makeChannel("pinned-1"),
+    makeChannel("unread-1"),
+    makeChannel("unread-2"),
+    makeChannel("unread-3"),
+    makeChannel("quiet-1"),
+    makeChannel("selected-deep"),
+    makeChannel("needs-folded", { attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+  ];
+
+  const collapsed = partitionFlowSidebarChannels({
+    channels,
+    pinnedChannelIds: new Set(["pinned-1"]),
+    selectedChannelId: "selected-deep",
+    unreadByChannelId: new Map([
+      ["unread-1", 3],
+      ["unread-2", 1],
+      ["unread-3", 5],
+    ]),
+    activeAgentChannelIds: new Set(["working-1"]),
+    expanded: false,
+    maxVisible: DEFAULT_DESKTOP_FLOW_MAX_VISIBLE,
+  });
+
+  assert.equal(collapsed.visibleChannels.length, DEFAULT_DESKTOP_FLOW_MAX_VISIBLE);
+  assert.deepEqual(
+    collapsed.visibleChannels.map((c) => c.id),
+    [
+      "needs-1",
+      "needs-2",
+      "working-1",
+      "pinned-1",
+      "selected-deep",
+      "needs-folded",
+    ],
+  );
+  assert.equal(collapsed.foldedCount, 4);
+  assert.equal(collapsed.foldedAttentionCount, 0);
+  assert.equal(collapsed.foldedUnreadCount, 3);
+});
+
+test("channelHasActiveWorkingAgent ignores idle and sleeping resident agents", () => {
+  const liveChannelWith = (instance) => ({
+    ...makeChannel("ch-1"),
+    messages: [],
+    presence: {
+      members: new Map(),
+      instances: new Map([[instance.id, instance]]),
+    },
+  });
+
+  assert.equal(
+    channelHasActiveWorkingAgent(liveChannelWith({
+      id: "inst-idle",
+      agentName: "antigravity",
+      status: "idle",
+      connectedAt: "2026-12-07T00:00:00.000Z",
+    })),
+    false,
+  );
+  assert.equal(
+    channelHasActiveWorkingAgent(liveChannelWith({
+      id: "inst-sleep",
+      agentName: "antigravity",
+      status: "offline",
+      rest: "sleeping",
+      connectedAt: "2026-12-07T00:00:00.000Z",
+    })),
+    false,
+  );
+  assert.equal(
+    channelHasActiveWorkingAgent(liveChannelWith({
+      id: "inst-online-quiet",
+      agentName: "antigravity",
+      status: "online",
+      connectedAt: "2026-12-07T00:00:00.000Z",
+    })),
+    false,
+  );
+  assert.equal(
+    channelHasActiveWorkingAgent(liveChannelWith({
+      id: "inst-busy",
+      agentName: "antigravity",
+      status: "busy",
+      connectedAt: "2026-12-07T00:00:00.000Z",
+    })),
+    true,
+  );
+  assert.equal(
+    channelHasActiveWorkingAgent(liveChannelWith({
+      id: "inst-running",
+      agentName: "antigravity",
+      status: "online",
+      runtimeState: { status: "running" },
+      connectedAt: "2026-12-07T00:00:00.000Z",
+    })),
+    true,
+  );
+  assert.equal(
+    channelHasActiveWorkingAgent(liveChannelWith({
+      id: "inst-waking",
+      agentName: "antigravity",
+      status: "offline",
+      rest: "waking",
+      connectedAt: "2026-12-07T00:00:00.000Z",
+    })),
+    true,
+  );
 });
