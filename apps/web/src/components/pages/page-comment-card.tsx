@@ -186,7 +186,7 @@ export function PageCommentCard({
             disabled={submittingReply}
             aria-label="Reply to comment"
             placeholder="写下回复…"
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground caret-current placeholder:text-muted-foreground focus:outline-none"
             onChange={(event) => setReplyDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
