@@ -8,13 +8,15 @@ import { splitPageMarkdownToBlocks, reassemblePageMarkdownFromBlocks } from "@xm
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   PAGE_DOCUMENT_FRAGMENT,
+  PAGE_MESSAGE_NOTICE,
   PAGE_MESSAGE_SYNC,
+  PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
   PageSession,
   PageSessionProgramGuardError,
   pageFragmentMarkdown,
   setPageFragmentMarkdown,
 } from "../src/page-session.ts";
-import { PageBlockShardStore } from "../src/page-block-shards.ts";
+import { PageBlockShardStore, concatByteChunks, splitBytesIntoChunks } from "../src/page-block-shards.ts";
 
 const INITIAL_BLOCKS = [
   {
@@ -82,6 +84,7 @@ function createShardedHarness({
   storageMode = "blocks",
   shardsEnabled = true,
   monolithicUpdateLimitBytes,
+  enableDocChunks = false,
   runningPrograms,
 } = {}) {
   let currentStorageMode = storageMode;
@@ -90,11 +93,13 @@ function createShardedHarness({
   let currentBody = canonicalPageMarkdown(reassemblePageMarkdownFromBlocks(currentBlocks));
   let flagOn = shardsEnabled;
 
-  // Simulated DO storage: "state" + "block:<id>"
+  // Simulated DO storage: "state" + "block:<id>" + "docChunk:<idx>"
   let storedState = null;
   const storedShards = new Map();
+  const storedDocChunks = new Map();
   const persistEvents = [];
   const clients = new Map();
+  const closedConnections = [];
 
   function makePorts() {
     return {
@@ -157,7 +162,26 @@ function createShardedHarness({
         }
         return out;
       },
-      persist: async (state, shardDelta) => {
+      ...(enableDocChunks
+        ? {
+            loadDocChunks: async (count) => {
+              const out = [];
+              for (let i = 0; i < count; i++) {
+                const chunk = storedDocChunks.get(i);
+                if (!chunk) return null;
+                out.push(chunk);
+              }
+              return out;
+            },
+          }
+        : {}),
+      persist: async (state, shardDelta, docChunks) => {
+        if (docChunks && docChunks.length > 0) {
+          storedDocChunks.clear();
+          docChunks.forEach((chunk, index) => storedDocChunks.set(index, chunk));
+        } else if (enableDocChunks) {
+          storedDocChunks.clear();
+        }
         storedState = state;
         if (shardDelta) {
           for (const dirty of shardDelta.dirtyShards) {
@@ -170,6 +194,7 @@ function createShardedHarness({
         persistEvents.push({
           shardMode: state.shardMode ?? null,
           updateBytes: state.update.byteLength,
+          docChunkCount: state.docChunkCount ?? 0,
           dirtyIds: shardDelta ? shardDelta.dirtyShards.map((s) => s.blockId) : [],
           removedIds: shardDelta ? [...shardDelta.removedBlockIds] : [],
           order: shardDelta ? [...shardDelta.manifest.order] : [],
@@ -178,6 +203,9 @@ function createShardedHarness({
       send: (id, data) => clients.get(id)?.deliver(data),
       broadcast: (data, except) => {
         for (const [id, client] of clients) if (id !== except) client.deliver(data);
+      },
+      closeConnection: (id, code, reason) => {
+        closedConnections.push({ id, code, reason });
       },
       ...(runningPrograms ? { runningPrograms } : {}),
     };
@@ -196,13 +224,18 @@ function createShardedHarness({
     return encoding.toUint8Array(encoder);
   }
 
-  function connectClient(session, id, principal) {
-    const doc = new Y.Doc();
+  function connectClient(session, id, principal, { doc = new Y.Doc(), resumed = false, sendSyncStep1 = true } = {}) {
     cleanups.push(() => doc.destroy());
     const fragment = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+    const notices = [];
     const deliver = (bytes) => {
       const dec = decoding.createDecoder(bytes);
-      if (decoding.readVarUint(dec) !== PAGE_MESSAGE_SYNC) return;
+      const kind = decoding.readVarUint(dec);
+      if (kind === PAGE_MESSAGE_NOTICE) {
+        notices.push(JSON.parse(decoding.readVarString(dec)));
+        return;
+      }
+      if (kind !== PAGE_MESSAGE_SYNC) return;
       const response = encodeYjsFrame((enc) => syncProtocol.readSyncMessage(dec, enc, doc, "server"));
       if (response.byteLength > 1) session.receive(id, response);
     };
@@ -213,13 +246,16 @@ function createShardedHarness({
     });
     const peer = {
       doc,
+      notices,
       markdown: () => pageFragmentMarkdown(fragment),
       replaceMarkdown: (next) => setPageFragmentMarkdown(fragment, next, "client"),
       deliver,
     };
     clients.set(id, peer);
-    session.connect({ id, principal, canEdit: true });
-    session.receive(id, encodeYjsFrame((enc) => syncProtocol.writeSyncStep1(enc, doc)));
+    session.connect({ id, principal, canEdit: true }, { resumed });
+    if (sendSyncStep1) {
+      session.receive(id, encodeYjsFrame((enc) => syncProtocol.writeSyncStep1(enc, doc)));
+    }
     return peer;
   }
 
@@ -233,9 +269,12 @@ function createShardedHarness({
   return {
     newSession,
     connectClient,
+    encodeYjsFrame,
     openEditor,
     getStoredState: () => storedState,
     storedShards,
+    storedDocChunks,
+    closedConnections,
     persistEvents,
     setFlagOn: (value) => { flagOn = value; },
     getCurrentBlocks: () => currentBlocks,
@@ -461,4 +500,198 @@ test("PageBlockShardStore restores cleanly and rejects incomplete persisted shar
   store.destroy();
   restored.destroy();
   partial.destroy();
+});
+
+test("chunked Y.Doc persistence preserves CRDT lineage across hibernation so resumed and reconnecting tabs never duplicate", async () => {
+  const h = createShardedHarness({ monolithicUpdateLimitBytes: 1, enableDocChunks: true });
+  const { session: session1, client: alice } = await h.openEditor("alice");
+
+  const agentBody = INITIAL_BODY.replace("In progress", "Agent audit complete");
+  await session1.submitEdit(
+    { kind: "agent", id: "agent-1", label: "agent:1", ownerUserId: "alice" },
+    { baseRevision: 1, body: agentBody, conversationIds: ["conv-1"] },
+  );
+
+  const stateBeforeSleep = h.getStoredState();
+  assert.equal(stateBeforeSleep.shardMode, "blocks");
+  assert.equal(stateBeforeSleep.update.byteLength, 0, "oversized monolithic update stays out of state");
+  assert.ok(stateBeforeSleep.docChunkCount >= 1, "oversized Y.Doc must be persisted in chunks");
+  assert.equal(h.storedDocChunks.size, stateBeforeSleep.docChunkCount);
+
+  // Clone Alice's pre-hibernation Y.Doc as a surviving tab, and make an offline edit on a second copy.
+  const resumedDoc = new Y.Doc();
+  Y.applyUpdate(resumedDoc, Y.encodeStateAsUpdate(alice.doc));
+  const reconnectingDoc = new Y.Doc();
+  Y.applyUpdate(reconnectingDoc, Y.encodeStateAsUpdate(alice.doc));
+  setPageFragmentMarkdown(
+    reconnectingDoc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT),
+    agentBody.replace("Initial notes", "Alice offline note"),
+    "offline",
+  );
+
+  // Simulate DO hibernation and wake from chunked storage.
+  session1.destroy();
+  const session2 = h.newSession();
+  await session2.ensureLoaded(human("alice"), stateBeforeSleep);
+  assert.equal(session2.rebuiltFromMarkdown, false, "chunked restore keeps original CRDT lineage");
+  assert.equal(session2.docEpoch, session1.docEpoch);
+
+  // Surviving hibernated socket resumes without triggering any reset or duplication.
+  const resumedPeer = h.connectClient(session2, "c-alice-resumed", human("alice"), {
+    doc: resumedDoc,
+    resumed: true,
+    sendSyncStep1: false,
+  });
+  assert.equal(h.closedConnections.length, 0);
+  assert.equal(session2.markdown(), agentBody);
+  assert.equal(resumedPeer.markdown(), agentBody);
+
+  // Reconnecting tab with an offline edit merges cleanly with zero full-page duplication.
+  const reconnectedPeer = h.connectClient(session2, "c-alice-reconnect", human("alice"), {
+    doc: reconnectingDoc,
+    resumed: false,
+    sendSyncStep1: true,
+  });
+  assert.equal(h.closedConnections.length, 0);
+  const expectedMerged = agentBody.replace("Initial notes", "Alice offline note");
+  assert.equal(session2.markdown(), expectedMerged);
+  assert.equal(reconnectedPeer.markdown(), expectedMerged);
+  assert.equal(session2.markdown().split("# Project").length - 1, 1, "page heading must appear exactly once");
+});
+
+test("legacy state with empty update rebuilds once with new epoch and fails closed against foreign-lineage replicas", async () => {
+  const h = createShardedHarness({ monolithicUpdateLimitBytes: 1, enableDocChunks: true });
+  const { session: session1, client: alice } = await h.openEditor("alice");
+
+  const staleDoc = new Y.Doc();
+  cleanups.push(() => staleDoc.destroy());
+  Y.applyUpdate(staleDoc, Y.encodeStateAsUpdate(alice.doc));
+
+  // Simulate a pre-fix persisted state that dropped update and has no docChunkCount.
+  const legacyState = {
+    ...h.getStoredState(),
+    update: new Uint8Array(0),
+    docChunkCount: undefined,
+    docEpoch: undefined,
+  };
+  h.storedDocChunks.clear();
+
+  session1.destroy();
+  const session2 = h.newSession();
+  await session2.ensureLoaded(human("alice"), legacyState);
+
+  assert.equal(session2.rebuiltFromMarkdown, true, "markdown fallback must flag lineage rebuild");
+  assert.ok(session2.docEpoch.length > 0);
+  assert.notEqual(session2.docEpoch, session1.docEpoch);
+  assert.ok(h.getStoredState().docChunkCount >= 1, "rebuilt doc is immediately persisted in chunks");
+
+  // 1) A surviving hibernated socket is closed with 4009 instead of receiving SyncStep1.
+  const hibernatedPeer = h.connectClient(session2, "c-hibernated", human("alice"), {
+    doc: new Y.Doc(),
+    resumed: true,
+    sendSyncStep1: false,
+  });
+  assert.ok(hibernatedPeer.notices.some((n) => n.type === "session-reset"));
+  assert.ok(
+    h.closedConnections.some(
+      (c) => c.id === "c-hibernated" && c.code === PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+    ),
+  );
+  assert.equal(session2.markdown(), INITIAL_BODY);
+
+  // 2) An old unrefreshed tab reconnecting with its stale Y.Doc via SyncStep1 is rejected before SyncStep2.
+  const staleReconnect = h.connectClient(session2, "c-stale-s1", human("alice"), {
+    doc: staleDoc,
+    resumed: false,
+    sendSyncStep1: true,
+  });
+  assert.ok(staleReconnect.notices.some((n) => n.type === "session-reset"));
+  assert.ok(
+    h.closedConnections.some(
+      (c) => c.id === "c-stale-s1" && c.code === PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+    ),
+  );
+  assert.equal(session2.markdown(), INITIAL_BODY);
+  assert.equal(session2.markdown().split("# Project").length - 1, 1);
+
+  // 3) An old tab sending a raw foreign SyncStep2 before SyncStep1 is also blocked before Y.applyUpdate.
+  const staleDirectNotices = [];
+  const directPeer = {
+    doc: staleDoc,
+    notices: staleDirectNotices,
+    deliver: (bytes) => {
+      const dec = decoding.createDecoder(bytes);
+      if (decoding.readVarUint(dec) === PAGE_MESSAGE_NOTICE) {
+        staleDirectNotices.push(JSON.parse(decoding.readVarString(dec)));
+      }
+    },
+  };
+  h.connectClient(session2, "c-stale-s2", human("alice"), {
+    doc: new Y.Doc(),
+    resumed: false,
+    sendSyncStep1: false,
+  });
+  // Send a foreign-lineage SyncStep2 carrying the entire staleDoc.
+  const foreignStep2 = h.encodeYjsFrame((enc) => {
+    syncProtocol.writeSyncStep2(enc, staleDoc);
+  });
+  session2.receive("c-stale-s2", foreignStep2);
+  assert.ok(
+    h.closedConnections.some(
+      (c) => c.id === "c-stale-s2" && c.code === PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+    ),
+  );
+  assert.equal(session2.markdown(), INITIAL_BODY, "foreign SyncStep2 must never duplicate page text");
+  assert.equal(directPeer.notices.length, 0);
+
+  // 4) A freshly mounted client syncs cleanly with the new epoch and zero duplication.
+  const freshPeer = h.connectClient(session2, "c-fresh", human("alice"));
+  assert.equal(freshPeer.markdown(), INITIAL_BODY);
+  assert.ok(freshPeer.notices.some((n) => n.type === "session" && n.docEpoch === session2.docEpoch));
+});
+
+test("splitBytesIntoChunks and concatByteChunks round-trip exact payloads across chunk boundaries", () => {
+  const payload = new Uint8Array(150_000);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;
+  const chunks = splitBytesIntoChunks(payload, 64 * 1024);
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].byteLength, 64 * 1024);
+  assert.equal(chunks[1].byteLength, 64 * 1024);
+  assert.equal(chunks[2].byteLength, 150_000 - 128 * 1024);
+  assert.deepEqual(concatByteChunks(chunks), payload);
+});
+
+test("same-lineage client on an initially empty page still syncs offline edits cleanly after server receives content", async () => {
+  const emptyBlocks = [
+    {
+      blockId: "blk-empty",
+      position: "V",
+      localSequence: 1,
+      headingSlug: null,
+      entityVersion: 1,
+      blockKind: "prose",
+      contentHash: "h-empty",
+      body: "",
+    },
+  ];
+  const h = createShardedHarness({ blocks: emptyBlocks, storageMode: "legacy", shardsEnabled: false });
+  const { session, client: alice } = await h.openEditor("alice");
+
+  // Alice snapshots her synced Y.Doc (which already carries the server's docEpoch metadata) and goes offline.
+  const offlineDoc = new Y.Doc();
+  Y.applyUpdate(offlineDoc, Y.encodeStateAsUpdate(alice.doc));
+  session.disconnect("c-alice");
+
+  // Meanwhile an Agent writes content into the formerly empty page.
+  await session.submitEdit(
+    { kind: "agent", id: "agent-1", label: "agent:1", ownerUserId: "alice" },
+    { baseRevision: 1, body: "Server content\n", conversationIds: ["conv-1"] },
+  );
+
+  // Alice writes offline and reconnects; her state vector shares server's metadata clientID, so she is accepted.
+  setPageFragmentMarkdown(offlineDoc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT), "Alice offline line\n", "offline");
+  const reconnected = h.connectClient(session, "c-alice-2", human("alice"), { doc: offlineDoc });
+  assert.equal(h.closedConnections.length, 0, "same-lineage empty-page client must not be false-positive rejected");
+  assert.ok(reconnected.markdown().includes("Server content"));
+  assert.ok(reconnected.markdown().includes("Alice offline line"));
 });
