@@ -2,15 +2,12 @@
 
 import { useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, ChevronDown, ChevronUp, Mic, MicOff, PhoneOff, Radio, Send } from "lucide-react";
+import { AlertCircle, ChevronDown, ChevronUp, MessageSquare, Mic, MicOff, PhoneOff, Radio, Send } from "lucide-react";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
-import type { VoiceTranscriptEntry } from "./codex-voice-client";
 import { formatVoiceWatchSummary, type VoiceUiState } from "./codex-voice-protocol";
 import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
-import type { PendingVoiceSend } from "./space-voice-directives";
-import type { SpaceVoiceWatchSummary } from "./space-voice-watcher";
 
 const FULL_METER_BARS = [
   { height: "h-1.5", threshold: 4 },
@@ -147,6 +144,22 @@ export function CodexVoiceUnavailablePopover({
   );
 }
 
+import type { CodexVoiceContextValue } from "./codex-voice-provider";
+
+type VoiceStatusFields = Pick<
+  CodexVoiceContextValue,
+  | "uiState"
+  | "detail"
+  | "lastAction"
+  | "surfaceLabel"
+  | "microphoneLevel"
+  | "transcripts"
+  | "activeWatches"
+  | "voiceChannel"
+  | "pendingSend"
+  | "sendingPending"
+>;
+
 export function CodexVoiceStatusPopover({
   popoverRef,
   pos,
@@ -157,6 +170,7 @@ export function CodexVoiceStatusPopover({
   microphoneLevel,
   transcripts,
   activeWatches,
+  voiceChannel,
   pendingSend,
   sendingPending,
   showInlineControls,
@@ -164,25 +178,18 @@ export function CodexVoiceStatusPopover({
   onStop,
   onRetry,
   onClearWatches,
+  onOpenVoiceChannel,
   onConfirmPendingSend,
   onCancelPendingSend,
-}: {
+}: VoiceStatusFields & {
   popoverRef: RefObject<HTMLDivElement | null>;
   pos: { top: number; left: number; width: number };
-  uiState: VoiceUiState;
-  detail: string | null;
-  lastAction: string | null;
-  surfaceLabel: string | null;
-  microphoneLevel: number | null;
-  transcripts: readonly VoiceTranscriptEntry[];
-  activeWatches: readonly SpaceVoiceWatchSummary[];
-  pendingSend: PendingVoiceSend | null;
-  sendingPending: boolean;
   showInlineControls: boolean;
   onToggleMute: () => void;
   onStop: () => void;
   onRetry: () => void;
   onClearWatches: () => void;
+  onOpenVoiceChannel: () => void;
   onConfirmPendingSend: () => void;
   onCancelPendingSend: () => void;
 }) {
@@ -230,6 +237,29 @@ export function CodexVoiceStatusPopover({
             )}
           </div>
         </div>
+
+        {voiceChannel && (
+          <div
+            data-testid="codex-voice-channel-link"
+            className="flex items-center gap-2 rounded-lg bg-foreground/[0.045] px-2.5 py-2 text-[11.5px]"
+          >
+            <MessageSquare
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <p className="min-w-0 flex-1 truncate text-muted-foreground">
+              <span className="font-semibold text-foreground">Voice channel · </span>
+              #{voiceChannel.name}
+            </p>
+            <button
+              type="button"
+              onClick={onOpenVoiceChannel}
+              className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground"
+            >
+              Open
+            </button>
+          </div>
+        )}
 
         {activeWatches.length > 0 && (
           <div

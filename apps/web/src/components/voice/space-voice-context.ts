@@ -1,4 +1,4 @@
-import type { ChannelMessage, CodexVoiceInitialItem } from "@xmatrix/protocol";
+import { isChannelActivity, type ChannelMessage, type CodexVoiceInitialItem } from "@xmatrix/protocol";
 
 /**
  * Pure Space-level context builder, live diff engine, and target resolver for
@@ -13,6 +13,7 @@ export interface VoiceSpacePageSummary {
   parentPageId?: string | null;
   title: string;
   position?: string;
+  accessMode?: "open" | "restricted";
 }
 
 export interface VoiceSpaceChannelSummary {
@@ -20,6 +21,7 @@ export interface VoiceSpaceChannelSummary {
   name: string;
   topic?: string | null;
   summary?: string | null;
+  mode?: "open" | "closed";
 }
 
 export interface VoiceChannelMessageEntry {
@@ -27,15 +29,19 @@ export interface VoiceChannelMessageEntry {
   sequence?: number;
   author: string;
   authorUserId?: string;
+  agentName?: string;
+  instanceId?: string;
   kind?: string;
   body: string;
   editedAt?: string | null;
+  isActivity?: boolean;
+  isNornCard?: boolean;
 }
 
 export type VoiceActiveSurface =
-  | { kind: "channel"; id: string; title: string }
-  | { kind: "page"; id: string; title: string }
-  | { kind: "space"; id: string; title: string };
+  | { kind: "channel"; id: string; title: string; isRestricted?: boolean }
+  | { kind: "page"; id: string; title: string; isRestricted?: boolean }
+  | { kind: "space"; id: string; title: string; isRestricted?: boolean };
 
 /** Codex Realtime v3 caps initialItems at 128 items / 8,192 estimated tokens. */
 export const SPACE_VOICE_INITIAL_TOKEN_BUDGET = 6_200;
@@ -83,9 +89,13 @@ export function normalizeChannelMessagesForVoice(
       ...(typeof msg.sequence === "number" ? { sequence: msg.sequence } : {}),
       author,
       ...(authorUserId ? { authorUserId } : {}),
+      ...(msg.from?.agentName ? { agentName: msg.from.agentName } : {}),
+      ...(msg.from?.instanceId ? { instanceId: msg.from.instanceId } : {}),
       kind: msg.from?.kind,
       body,
       editedAt: msg.editedAt ?? null,
+      ...(isChannelActivity(msg.metadata) ? { isActivity: true } : {}),
+      ...(msg.messageId.startsWith("norn:") ? { isNornCard: true } : {}),
     });
   }
   return entries;
