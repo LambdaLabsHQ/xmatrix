@@ -690,24 +690,34 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
+  private trySendDataChannelContext(
+    channel: "commentary" | "speakable",
+    chunks: readonly string[],
+  ): boolean {
+    if (!this.sawDataChannelServerEvent || !this.dc || this.dc.readyState !== "open") {
+      return false;
+    }
+    try {
+      for (const chunk of chunks) {
+        this.dc.send(JSON.stringify({
+          type: "session.context.append",
+          channel,
+          content: [{ type: "input_text", text: chunk }],
+        }));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {
     if (this.closed) return;
     const chunks = chunkVoiceContextUtf8(text, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
 
-    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
-      try {
-        for (const chunk of chunks) {
-          this.dc.send(JSON.stringify({
-            type: "session.context.append",
-            channel: "commentary",
-            content: [{ type: "input_text", text: chunk }],
-          }));
-        }
-        return;
-      } catch {
-        // Fall through to daemon sideband append below.
-      }
+    if (this.trySendDataChannelContext("commentary", chunks)) {
+      return;
     }
     try {
       await runCodexVoiceAction(this.spaceId, this.token, {
@@ -734,19 +744,8 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
 
-    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
-      try {
-        for (const chunk of chunks) {
-          this.dc.send(JSON.stringify({
-            type: "session.context.append",
-            channel: "speakable",
-            content: [{ type: "input_text", text: chunk }],
-          }));
-        }
-        return;
-      } catch {
-        // Fall through to daemon sideband append_speech below.
-      }
+    if (this.trySendDataChannelContext("speakable", chunks)) {
+      return;
     }
     try {
       const outcome = await runCodexVoiceAction(this.spaceId, this.token, {

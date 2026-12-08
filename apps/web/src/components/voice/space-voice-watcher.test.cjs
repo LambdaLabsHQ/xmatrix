@@ -66,6 +66,19 @@ function createHarness(overrides = {}) {
   };
 }
 
+function emitMessage(watcher, overrides) {
+  watcher.handleLiveEvent({
+    kind: "channel_message",
+    change: "created",
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    channelName: "general",
+    isOwnMessage: false,
+    at: Date.now(),
+    ...overrides,
+  });
+}
+
 test("event-driven global watch covers all channels in Space, isolates other Spaces, ignores self, and coalesces rapid edits", async () => {
   const { watcher, announcements } = createHarness();
   try {
@@ -78,27 +91,19 @@ test("event-driven global watch covers all channels in Space, isolates other Spa
     assert.equal(watch.intervalSeconds, null);
 
     // Other Space message must be dropped (cross-Space isolation).
-    watcher.handleLiveEvent({
-      kind: "channel_message",
-      change: "created",
+    emitMessage(watcher, {
       spaceId: "sp-other",
       channelId: "ch-foreign",
       channelName: "secret",
       message: { id: "m-foreign", author: "Eve", body: "Should never leak" },
-      isOwnMessage: false,
-      at: Date.now(),
     });
 
     // Own message must be ignored by default.
-    watcher.handleLiveEvent({
-      kind: "channel_message",
-      change: "created",
-      spaceId: "sp-1",
+    emitMessage(watcher, {
       channelId: "ch-2",
       channelName: "release",
       message: { id: "m-own", author: "Me", authorUserId: "user-me", body: "Testing myself" },
       isOwnMessage: true,
-      at: Date.now(),
     });
 
     watcher.flushPendingUpdates();
@@ -106,25 +111,16 @@ test("event-driven global watch covers all channels in Space, isolates other Spa
     assert.equal(announcements.length, 0);
 
     // Rapid living-block edits to the same messageId in another channel coalesce into ONE announcement.
-    watcher.handleLiveEvent({
-      kind: "channel_message",
-      change: "created",
-      spaceId: "sp-1",
+    emitMessage(watcher, {
       channelId: "ch-2",
       channelName: "release",
       message: { id: "m-11", sequence: 2, author: "codex", body: "Running CI..." },
-      isOwnMessage: false,
-      at: Date.now(),
     });
-    watcher.handleLiveEvent({
-      kind: "channel_message",
+    emitMessage(watcher, {
       change: "edited",
-      spaceId: "sp-1",
       channelId: "ch-2",
       channelName: "release",
       message: { id: "m-11", sequence: 2, author: "codex", body: "CI passed and beta.510 is live!" },
-      isOwnMessage: false,
-      at: Date.now(),
     });
 
     watcher.flushPendingUpdates();
@@ -229,15 +225,8 @@ test("hybrid mode delivers instantaneously via event and does not double-announc
     });
 
     // Non-matching keyword stays silent even on live event.
-    watcher.handleLiveEvent({
-      kind: "channel_message",
-      change: "created",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      channelName: "general",
+    emitMessage(watcher, {
       message: { id: "m-2", sequence: 2, author: "Alice", body: "Lunch time" },
-      isOwnMessage: false,
-      at: Date.now(),
     });
     watcher.flushPendingUpdates();
     await new Promise((r) => setTimeout(r, 10));
@@ -246,16 +235,7 @@ test("hybrid mode delivers instantaneously via event and does not double-announc
     // Matching live event announces immediately.
     const blockerMsg = { id: "m-3", sequence: 3, author: "Alice", body: "部署报错：迁移超时" };
     channelMessages.get("ch-1").push(blockerMsg);
-    watcher.handleLiveEvent({
-      kind: "channel_message",
-      change: "created",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      channelName: "general",
-      message: blockerMsg,
-      isOwnMessage: false,
-      at: Date.now(),
-    });
+    emitMessage(watcher, { message: blockerMsg });
     watcher.flushPendingUpdates();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(announcements.length, 1);
