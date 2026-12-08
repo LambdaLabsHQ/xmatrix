@@ -1091,9 +1091,10 @@ export function MobileChannelSummaryPlaque({
                 type="button"
                 title={section ? `${page.title} › ${section.title}` : page.title}
                 onClick={() => onOpenPage(pageId)}
-                className="app-mobile-channel-page-chip flex h-7 max-w-[13rem] shrink-0 items-center gap-1.5 text-[13px] font-semibold active:opacity-60"
+                className="app-mobile-channel-page-chip flex min-h-[32px] max-w-[15rem] shrink-0 items-center gap-1.5 text-[13px] font-semibold active:opacity-60"
               >
-                <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+                <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="shrink-0 text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Memory ·</span>
                 <span className="truncate">{page.title}</span>
               </button>
             ))}

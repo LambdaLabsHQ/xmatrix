@@ -14,6 +14,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { blockPlacementsApi, type PlacedMemoryBlock } from "@/lib/pages/block-placements-client";
 import { PageDocumentStatic } from "@/components/pages/page-document-static";
+import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
@@ -270,7 +271,7 @@ export function MemoryLiveBlockWindow({
         className,
       )}
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-xs">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-xs">
         <button
           type="button"
           data-testid="memory-live-window-breadcrumb"
@@ -301,7 +302,7 @@ export function MemoryLiveBlockWindow({
               type="button"
               data-testid="memory-live-window-edit"
               onClick={startEditing}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium text-foreground/85 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-foreground/85 transition-colors hover:bg-foreground/[0.06] hover:text-foreground md:min-h-0 md:py-0.5"
             >
               <Pencil className="size-3" aria-hidden="true" />
               Edit live
@@ -324,7 +325,7 @@ export function MemoryLiveBlockWindow({
               aria-label="Remove window from this flow"
               disabled={unplaceMutation.isPending}
               onClick={() => unplaceMutation.mutate()}
-              className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-40"
+              className={actionClass({ variant: "quiet", size: "icon-sm" }, "text-muted-foreground disabled:opacity-40")}
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -336,7 +337,7 @@ export function MemoryLiveBlockWindow({
               title="Close live window"
               aria-label="Close live window"
               onClick={onClose}
-              className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              className={actionClass({ variant: "quiet", size: "icon-sm" }, "text-muted-foreground")}
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -444,7 +445,7 @@ export function FlowPlacedMemoryWindows({
   return (
     <div
       data-testid="flow-placed-memory-windows"
-      className="mx-auto flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2 px-4 pt-2 pb-1"
+      className="mx-auto flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2 px-[var(--mobile-content-inset,1rem)] pt-2 pb-1 md:px-4"
     >
       {externalMemoryBlocks.map((block) => (
         <MemoryLiveBlockWindow

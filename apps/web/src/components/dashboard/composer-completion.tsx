@@ -985,7 +985,7 @@ export function useComposerCompletion({
             <div
               ref={mentionListRef}
               role="listbox"
-              aria-label={activeReference.kind === "channel" ? "Channels" : "Pages"}
+              aria-label={activeReference.kind === "channel" ? "Flow" : "Memory"}
               data-testid="composer-reference-suggestions"
               className={listFrameClass}
               onTouchStart={stopTouchPropagation}
@@ -993,10 +993,10 @@ export function useComposerCompletion({
             >
               <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">
                 {activeReference.kind === "channel"
-                  ? "Channels"
+                  ? "Flow"
                   : activeReference.section !== null
                     ? "Sections"
-                    : "Pages · # for a section"}
+                    : "Memory · # for a section"}
               </div>
               {referenceItems.map((candidate, index) => (
                 <CompletionOptionButton
