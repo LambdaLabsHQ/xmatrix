@@ -94,6 +94,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  FileText,
   PlugZap,
   Plus,
   Settings,
