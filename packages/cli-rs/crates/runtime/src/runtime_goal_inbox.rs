@@ -334,6 +334,149 @@ fn unix_millis_now() -> u64 {
         .unwrap_or_default()
 }
 
+use crate::GoalCommand;
+use crate::runtime_agent_goal_status::goal_status_represents_absence;
+
+/// Whether a self-queued `LocalCommand` goal mutation should be dispatched to
+/// the harness or dropped as redundant / self-echoing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalGoalDispatchDecision {
+    /// Forward the queued goal command to the harness.
+    Dispatch,
+    /// The target goal state already holds (e.g. clearing when no active or
+    /// paused goal exists, or setting the exact already-active objective).
+    SkipAlreadySatisfied,
+    /// The current or immediately preceding turn was already executing this
+    /// exact goal command, so the queued record is a self-echo from
+    /// `⟦doc goal clear⟧` / `⟦doc goal set⟧` emitted while answering it.
+    SkipSelfEcho,
+}
+
+impl LocalGoalDispatchDecision {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Dispatch => "dispatch",
+            Self::SkipAlreadySatisfied => "goal state already satisfied",
+            Self::SkipSelfEcho => "self-echo of active/previous goal command",
+        }
+    }
+}
+
+/// Whether `goal` represents a live or paused goal that `/goal clear` actually
+/// needs to cancel. Terminal states (`complete`, `completed`, `cleared`,
+/// `cancelled`, `canceled`, `failed`, `none`) and `None` are already cleared.
+pub(crate) fn goal_is_clearable(goal: Option<&protocol::AgentGoalStatus>) -> bool {
+    let Some(goal) = goal else {
+        return false;
+    };
+    if goal_status_represents_absence(goal) {
+        return false;
+    }
+    if goal.active == Some(true) {
+        return true;
+    }
+    let status = goal
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if status.is_some_and(|s| s.eq_ignore_ascii_case("paused")) {
+        return true;
+    }
+    if goal.active == Some(false) {
+        return false;
+    }
+    let is_terminal_status = status.is_some_and(|s| {
+        s.eq_ignore_ascii_case("complete")
+            || s.eq_ignore_ascii_case("completed")
+            || s.eq_ignore_ascii_case("cleared")
+            || s.eq_ignore_ascii_case("cancelled")
+            || s.eq_ignore_ascii_case("canceled")
+            || s.eq_ignore_ascii_case("failed")
+            || s.eq_ignore_ascii_case("none")
+    });
+    !is_terminal_status
+        && goal
+            .objective
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|obj| !obj.is_empty())
+}
+
+fn goal_is_active_with_objective(
+    goal: Option<&protocol::AgentGoalStatus>,
+    objective: &str,
+) -> bool {
+    let wanted = objective.trim();
+    !wanted.is_empty()
+        && goal.is_some_and(|g| {
+            g.active == Some(true) && g.objective.as_deref().map(str::trim) == Some(wanted)
+        })
+}
+
+/// Single authoritative policy for deciding whether a self-queued
+/// `LocalCommand` (`/goal ...` from the goal inbox) should run.
+///
+/// Prevents infinite self-triggering loops where an agent answers a `/goal clear`
+/// (or `/goal <objective>`) turn by emitting `⟦doc goal clear⟧` (or
+/// `⟦doc goal set⟧`), which writes to the goal inbox and otherwise spawns an
+/// endless chain of identical turns every few seconds.
+pub(crate) fn decide_local_goal_command(
+    command: &GoalCommand,
+    current_goal: Option<&protocol::AgentGoalStatus>,
+    in_flight_or_last_goal_command: Option<&GoalCommand>,
+) -> LocalGoalDispatchDecision {
+    match command {
+        GoalCommand::Clear => {
+            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Clear)) {
+                return LocalGoalDispatchDecision::SkipSelfEcho;
+            }
+            if !goal_is_clearable(current_goal) {
+                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
+            }
+            LocalGoalDispatchDecision::Dispatch
+        }
+        GoalCommand::Set { objective } | GoalCommand::Replace { objective } => {
+            let wanted = objective.trim();
+            if matches!(
+                in_flight_or_last_goal_command,
+                Some(GoalCommand::Set { objective: prev } | GoalCommand::Replace { objective: prev })
+                    if prev.trim() == wanted
+            ) {
+                return LocalGoalDispatchDecision::SkipSelfEcho;
+            }
+            if goal_is_active_with_objective(current_goal, wanted) {
+                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
+            }
+            LocalGoalDispatchDecision::Dispatch
+        }
+        GoalCommand::Pause => {
+            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Pause)) {
+                return LocalGoalDispatchDecision::SkipSelfEcho;
+            }
+            if current_goal.is_none_or(|g| g.active != Some(true)) {
+                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
+            }
+            LocalGoalDispatchDecision::Dispatch
+        }
+        GoalCommand::Resume => {
+            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Resume)) {
+                return LocalGoalDispatchDecision::SkipSelfEcho;
+            }
+            if current_goal.is_some_and(|g| g.active == Some(true)) {
+                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
+            }
+            LocalGoalDispatchDecision::Dispatch
+        }
+        GoalCommand::Get => {
+            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Get)) {
+                return LocalGoalDispatchDecision::SkipSelfEcho;
+            }
+            LocalGoalDispatchDecision::Dispatch
+        }
+    }
+}
+
 /// The inbox this nested command must write to, or an error naming why this
 /// process is not part of a managed agent run.
 fn require_goal_inbox() -> Result<PathBuf> {
@@ -345,6 +488,21 @@ fn require_goal_inbox() -> Result<PathBuf> {
                 .to_string(),
         )
     })
+}
+
+/// Inbox used by marked `⟦doc goal set|clear⟧` controls executing inside the
+/// wrapper process itself, preferring the wrapper's bound inbox before env.
+fn require_marked_goal_inbox() -> Result<PathBuf> {
+    bound_goal_inbox_path()
+        .or_else(goal_inbox_path_from_env)
+        .ok_or_else(|| {
+            CliError::Launch(
+                "`xmatrix goal` only works inside a live agent run started by an xMatrix wrapper \
+                 (no goal inbox is bound to this shell). A goal belongs to one running instance, \
+                 so there is nothing to set from an ordinary terminal."
+                    .to_string(),
+            )
+        })
 }
 
 /// `xmatrix goal set|clear|status`.
@@ -364,14 +522,14 @@ pub(crate) fn enqueue_marked_goal_set(condition: &str) -> std::result::Result<St
             condition.chars().count()
         ));
     }
-    let path = require_goal_inbox().map_err(|err| err.to_string())?;
+    let path = require_marked_goal_inbox().map_err(|err| err.to_string())?;
     append_goal_command(&path, &GoalInboxRecord::set(condition, unix_millis_now()))
         .map_err(|err| err.to_string())?;
     Ok(format!("queued goal: {condition}"))
 }
 
 pub(crate) fn enqueue_marked_goal_clear() -> std::result::Result<String, String> {
-    let path = require_goal_inbox().map_err(|err| err.to_string())?;
+    let path = require_marked_goal_inbox().map_err(|err| err.to_string())?;
     append_goal_command(&path, &GoalInboxRecord::clear(unix_millis_now()))
         .map_err(|err| err.to_string())?;
     Ok("queued goal clear".into())
@@ -574,5 +732,98 @@ mod tests {
         };
         assert_eq!(body, "/goal tests pass");
         handle.abort();
+    }
+
+    fn goal_status(
+        active: Option<bool>,
+        objective: Option<&str>,
+        status: Option<&str>,
+    ) -> protocol::AgentGoalStatus {
+        protocol::AgentGoalStatus {
+            active,
+            objective: objective.map(str::to_string),
+            status: status.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn decide_local_goal_command_blocks_clear_when_absent_or_terminal() {
+        assert_eq!(
+            decide_local_goal_command(&GoalCommand::Clear, None, None),
+            LocalGoalDispatchDecision::SkipAlreadySatisfied
+        );
+        let cleared = goal_status(Some(false), None, Some("cleared"));
+        assert_eq!(
+            decide_local_goal_command(&GoalCommand::Clear, Some(&cleared), None),
+            LocalGoalDispatchDecision::SkipAlreadySatisfied
+        );
+        let completed = goal_status(Some(false), Some("ship PR #513"), Some("complete"));
+        assert_eq!(
+            decide_local_goal_command(&GoalCommand::Clear, Some(&completed), None),
+            LocalGoalDispatchDecision::SkipAlreadySatisfied
+        );
+        let failed = goal_status(Some(false), Some("ship PR #513"), Some("failed"));
+        assert_eq!(
+            decide_local_goal_command(&GoalCommand::Clear, Some(&failed), None),
+            LocalGoalDispatchDecision::SkipAlreadySatisfied
+        );
+    }
+
+    #[test]
+    fn decide_local_goal_command_allows_clear_when_active_or_paused_and_blocks_self_echo() {
+        let active = goal_status(Some(true), Some("ship PR #513"), Some("active"));
+        assert_eq!(
+            decide_local_goal_command(&GoalCommand::Clear, Some(&active), None),
+            LocalGoalDispatchDecision::Dispatch
+        );
+        let paused = goal_status(Some(false), Some("ship PR #513"), Some("paused"));
+        assert_eq!(
+            decide_local_goal_command(&GoalCommand::Clear, Some(&paused), None),
+            LocalGoalDispatchDecision::Dispatch
+        );
+        // Self-echo during or right after a `/goal clear` turn is suppressed even if
+        // `current_goal` has not settled yet.
+        assert_eq!(
+            decide_local_goal_command(
+                &GoalCommand::Clear,
+                Some(&active),
+                Some(&GoalCommand::Clear)
+            ),
+            LocalGoalDispatchDecision::SkipSelfEcho
+        );
+    }
+
+    #[test]
+    fn decide_local_goal_command_deduplicates_set_and_allows_real_changes() {
+        let active = goal_status(Some(true), Some("keep CI green"), Some("active"));
+        let paused = goal_status(Some(false), Some("keep CI green"), Some("paused"));
+        let same_set = GoalCommand::Set {
+            objective: "  keep CI green  ".to_string(),
+        };
+        let different_set = GoalCommand::Set {
+            objective: "verify beta deploy".to_string(),
+        };
+
+        assert_eq!(
+            decide_local_goal_command(&same_set, None, None),
+            LocalGoalDispatchDecision::Dispatch
+        );
+        assert_eq!(
+            decide_local_goal_command(&same_set, Some(&paused), None),
+            LocalGoalDispatchDecision::Dispatch
+        );
+        assert_eq!(
+            decide_local_goal_command(&same_set, Some(&active), None),
+            LocalGoalDispatchDecision::SkipAlreadySatisfied
+        );
+        assert_eq!(
+            decide_local_goal_command(&same_set, None, Some(&same_set)),
+            LocalGoalDispatchDecision::SkipSelfEcho
+        );
+        assert_eq!(
+            decide_local_goal_command(&different_set, Some(&active), Some(&same_set)),
+            LocalGoalDispatchDecision::Dispatch
+        );
     }
 }
