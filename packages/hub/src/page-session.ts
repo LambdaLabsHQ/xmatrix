@@ -4,6 +4,7 @@ import {
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
   parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
+  utf8ByteLength,
 } from "@xmatrix/protocol";
 import {
   DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES,
@@ -900,7 +901,9 @@ export class PageSession {
       this.settledVersion = snapshotVersion;
       return null;
     }
-    if (snapshot.length > MAX_BODY_BYTES) {
+    // Authority validates UTF-8 bytes (pageBody); string.length under-counts CJK and lets
+    // oversized bodies reach commit, where PageControlError was then reported to Sentry (HUB-FW).
+    if (utf8ByteLength(snapshot) > MAX_BODY_BYTES) {
       this.ports.broadcast(encodeNotice({ type: "error", code: "page_body_too_large" }));
       return null;
     }
@@ -934,6 +937,10 @@ export class PageSession {
       const head = this.canonical(await this.ports.loadHead(author));
       const merged = mergePageText(this.base.body, snapshot, head.body);
       committedBody = merged.ok ? canonicalPageMarkdown(merged.text) : snapshot;
+      if (utf8ByteLength(committedBody) > MAX_BODY_BYTES) {
+        this.ports.broadcast(encodeNotice({ type: "error", code: "page_body_too_large" }));
+        return null;
+      }
       this.setHead(head);
       result = await this.ports.commit(author, input(head, committedBody));
       this.adopt(snapshot, committedBody, "server");

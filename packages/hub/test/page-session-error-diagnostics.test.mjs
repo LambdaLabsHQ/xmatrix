@@ -194,3 +194,39 @@ test("RelayPageSession background commit, programs, facts, and co-writer wake fa
     "page.session.commit",
   ]);
 });
+
+// XMATRIX-HUB-FW: answered page-size refusals keep edits pending and must not open a Hub issue.
+test("RelayPageSession.commitPending skips Sentry for answered page_body_too_large refusals", async (t) => {
+  const RelayPageSession = loadRelayPageSession();
+  const envelopes = captureErrorReports(t);
+  const origError = console.error;
+  const origWarn = console.warn;
+  console.error = () => {};
+  console.warn = () => {};
+  try {
+    const object = Object.create(RelayPageSession.prototype);
+    Object.assign(object, {
+      spaceId: "space-1",
+      pageId: "page-1",
+      env: {},
+      programsSyncing: Promise.resolve(),
+      factsSyncing: Promise.resolve(),
+      session: {
+        async commit() {
+          throw new db.PageControlError("page_body_too_large", 413, "A page is at most 256 KiB of markdown");
+        },
+      },
+      ctx: {
+        getWebSockets: () => [],
+        storage: { get: async () => undefined, put: async () => {}, delete: async () => {} },
+      },
+    });
+    await object.commitPending();
+    await sendErrorReports();
+  } finally {
+    console.error = origError;
+    console.warn = origWarn;
+  }
+
+  assert.equal(exceptionEvents(envelopes).length, 0, "answered 413 must not report page.session.commit");
+});

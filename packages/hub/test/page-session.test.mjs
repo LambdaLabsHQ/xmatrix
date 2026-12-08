@@ -1137,6 +1137,20 @@ test("pages written by hand and Agent edits in any markdown style merge as the s
   assert.equal(h.session.markdown(), "# Project\n\n- zero\n- one\n- two and a half\n");
 });
 
+// XMATRIX-HUB-FW: session pre-check must use UTF-8 bytes like pageBody, not string.length.
+test("commit refuses when UTF-8 bytes exceed the page limit even if string.length is under it", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+  // 90_000 CJK chars → 90_000 code units (< 256 KiB) but 270_000 UTF-8 bytes (> 256 KiB).
+  const oversized = "页".repeat(90_000);
+  assert.ok(oversized.length < 256 * 1024, "fixture must stay under the string-length check");
+  assert.ok(Buffer.byteLength(oversized, "utf8") > 256 * 1024, "fixture must exceed UTF-8 byte limit");
+  ann.text.delete(0, ann.text.length);
+  ann.text.insert(0, oversized);
+  assert.equal(await h.session.commit(), null);
+  assert.equal(h.commits.length, 0, "authority must not see an oversized body");
+  assert.ok(h.notices.some((n) => n.type === "error" && n.code === "page_body_too_large"));
+});
 
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
 const summarySessionRequire = createRequire(new URL("../src/page-session-do.ts", import.meta.url));
