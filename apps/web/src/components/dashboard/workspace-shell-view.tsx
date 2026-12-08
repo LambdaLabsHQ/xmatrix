@@ -2471,13 +2471,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           excludePageId={placement === "beside-page" ? selectedPageId : null} />
       )}
       {!companion && !isDraftSurface && selectedChannel && token && (
-        <FlowPlacedMemoryWindows
-          spaceId={selectedChannel.spaceId}
-          channelId={selectedChannel.id}
-          token={token}
-          canWriteFlow={canUseSelectedChannel}
-          onOpenPage={openPageAt}
-        />
+        <DocumentComposeContext.Provider value={documentComposeContext}>
+          <FlowPlacedMemoryWindows
+            spaceId={selectedChannel.spaceId}
+            channelId={selectedChannel.id}
+            token={token}
+            canWriteFlow={canUseSelectedChannel}
+            onOpenPage={openPageAt}
+          />
+        </DocumentComposeContext.Provider>
       )}
       {!isDraftSurface && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
       {!isDraftSurface && showSpaceFirstTask && (
