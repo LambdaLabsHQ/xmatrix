@@ -82,12 +82,12 @@ async function stubOverview(browser: Page, options: { overview?: unknown; reques
     options.briefing ?? { state: "written", briefing: BRIEFING }, { method: "POST" });
 }
 
-/** A desktop's Pages area with things to handle: it lands on the Overview. */
+/** A desktop's Overview entry sits hoisted at the top of the unified sidebar. */
 async function openDesktopPages(browser: Page) {
   await browser.setViewportSize({ width: 1440, height: 900 });
   await stubOverview(browser);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+  await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
 }
 
 test.describe("on a desktop", () => {
@@ -237,7 +237,7 @@ test.describe("on a desktop", () => {
     await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
       { pages: [page("p-relay", "Relay", "A", { at: ago(60 * 24 * 9) })] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
     const row = browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row");
     await expect(row).toContainText("All caught up");
     const view = browser.getByTestId("pages-overview");
@@ -263,7 +263,7 @@ test.describe("a briefing behind, or not yet written", () => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { briefing: { state: "written", briefing: BRIEFING, behind: "writing" } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
     const view = browser.getByTestId("pages-overview");
     const days = view.getByTestId("overview-briefing");
     const panels = view.getByTestId("overview-briefing-panel");
@@ -290,7 +290,7 @@ test.describe("a briefing behind, or not yet written", () => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { briefing: { state: "writing", pages: BRIEFING.pages } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
     const view = browser.getByTestId("pages-overview");
     const today = view.getByTestId("overview-briefing").first();
     const todayPanel = view.getByTestId("overview-briefing-panel").first();
@@ -316,7 +316,7 @@ test.describe("a briefing behind, or not yet written", () => {
     };
     await stubOverview(browser, { briefing: { state: "written", briefing: tall } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
     const view = browser.getByTestId("pages-overview");
     const headers = view.getByTestId("overview-briefing");
     const panels = view.getByTestId("overview-briefing-panel");
@@ -356,7 +356,7 @@ test.describe("what waits, opened", () => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { requests: [OLD_REQUEST, REQUEST] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
     const view = browser.getByTestId("pages-overview");
     // The Overview is named in the URL, as a page a desktop lands on is: what opens beside it has a place to come back to.
     await expect(browser).toHaveURL(/page=overview/u);
