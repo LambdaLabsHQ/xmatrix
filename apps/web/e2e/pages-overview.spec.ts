@@ -96,16 +96,24 @@ test.describe("on a desktop", () => {
   test("the Pages area lands on the Overview, where what waits is answered and a problem checked off", async ({ page: browser }) => {
     await openDesktopPages(browser);
 
-    // Its row leads the list, where Recent changes stood: taller than a page's row, not a card, saying what it holds.
+    // Its compact single-line row leads the unified sidebar above Flow and Memory, flat and full-width.
+    const sidebar = browser.getByTestId("unified-flow-memory-sidebar");
     const tree = browser.getByTestId("page-tree");
-    const row = tree.getByTestId("page-overview-row");
+    const row = sidebar.getByTestId("page-overview-row");
+    const flowHeader = sidebar.getByTestId("flow-section-header");
     await expect(row).toContainText("Overview");
     await expect(row.locator(".app-page-row-title-line"), "no bare number: each count says what it counts").toHaveText("Overview");
-    await expect(row, "what changed leads: it is what the Overview is for").toContainText("2 changed · 2 need you · 1 problem");
+    await expect(row, "what changed leads: it is what the Overview is for").toContainText("2 changed");
+    await expect(row).toContainText("2 need you");
+    await expect(row).toContainText("1 problem");
     await expect(tree).not.toContainText("Recent changes");
-    const [rowBox, pageBox] = await Promise.all([row.boundingBox(), tree.locator(".app-page-row").first().boundingBox()]);
-    expect(rowBox!.height).toBeGreaterThanOrEqual(84);
-    expect(rowBox!.height).toBeGreaterThan(pageBox!.height + 20);
+    const [rowBox, flowBox, pageBox] = await Promise.all([
+      row.boundingBox(),
+      flowHeader.boundingBox(),
+      tree.locator(".app-page-row").first().boundingBox(),
+    ]);
+    expect(rowBox!.y + rowBox!.height).toBeLessThanOrEqual(flowBox!.y);
+    expect(rowBox!.height).toBeGreaterThanOrEqual(36);
     expect(rowBox!.width, "it runs the list's width like any row").toBeCloseTo(pageBox!.width, 0);
     await expect(row).toHaveCSS("border-radius", "0px");
 
@@ -230,7 +238,7 @@ test.describe("on a desktop", () => {
       { pages: [page("p-relay", "Relay", "A", { at: ago(60 * 24 * 9) })] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
-    const row = browser.getByTestId("page-tree").getByTestId("page-overview-row");
+    const row = browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row");
     await expect(row).toContainText("All caught up");
     const view = browser.getByTestId("pages-overview");
     await expect(view.getByTestId("overview-clear")).toContainText("Nothing left to handle.");

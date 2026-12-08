@@ -166,7 +166,7 @@ import { startConversation } from "./start-conversation";
 import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
-import { PageTreePanel, usePageTree } from "@/components/pages/page-tree-panel";
+import { pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
 import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "@/components/pages/page-overview-model";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
@@ -601,6 +601,30 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     conversationId: selectedChannel?.id ?? "",
     token: selectedChannel ? token ?? null : null,
   });
+  const linkedMemoryPageIds = useMemo(
+    () => (!isMobileViewport && view === "messages" && selectedChannel && !composingConversation && mobileConversationPages.length > 0
+      ? new Set(mobileConversationPages.map((p) => p.pageId))
+      : undefined),
+    [composingConversation, isMobileViewport, mobileConversationPages, selectedChannel, view],
+  );
+  const selectedPageLinksQuery = useQuery({
+    ...pageLinksQuery(user?.id ?? null, currentSpaceId ?? "", selectedPageId ?? "", token ?? ""),
+    enabled: Boolean(
+      !isMobileViewport
+      && view === "pages"
+      && user?.id
+      && currentSpaceId
+      && token
+      && selectedPageId
+      && selectedPageId !== OVERVIEW_PAGE_ID
+      && selectedPageId !== NEW_PAGE_ID,
+    ),
+  });
+  const linkedFlowChannelIds = useMemo(() => {
+    const links = selectedPageLinksQuery.data?.links;
+    if (!links || links.length === 0) return undefined;
+    return new Set(links.map((link) => link.conversationId));
+  }, [selectedPageLinksQuery.data]);
   const hasMobileConversationHead = Boolean(selectedChannel?.summary?.trim() || mobileConversationPages.length);
   const [firstTaskBusy, setFirstTaskBusy] = useState(false);
   const [firstTaskError, setFirstTaskError] = useState<string | null>(null);
@@ -2840,7 +2864,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {!isMobileViewport && !companion && (
           <>
             <aside
-              className={cn("app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground",
+              className={cn("app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground md:shadow-[inset_4px_0_10px_-6px_oklch(0.24_0.05_58/0.18)]",
                 !SPLIT_TOOL_VIEWS.includes(view) && "md:flex")}
             >
               <ChannelSidebar
@@ -2869,10 +2893,24 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 onSelect={selectSidebarChannel}
                 onDisplayedChannelsChange={warmChannels}
                 create={flowSidebarCreate}
+                onOpenSearch={openWorkspaceSearch}
+                linkedChannelIds={linkedFlowChannelIds}
+                overviewSection={
+                  !isMobileViewport && (view === "messages" || view === "pages") ? (
+                    <UnifiedOverviewEntry
+                      spaceId={currentSpaceId}
+                      token={token ?? ""}
+                      channels={spaceChannels}
+                      selected={view === "pages" && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null)}
+                      onOpen={() => openPage(OVERVIEW_PAGE_ID)}
+                    />
+                  ) : null
+                }
                 memorySection={
                   !isMobileViewport && (view === "messages" || view === "pages") ? (
                     <PageTreePanel
                       embedded
+                      hideOverview
                       active={view === "pages"}
                       spaceId={currentSpaceId}
                       token={token ?? ""}
@@ -2880,6 +2918,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                       onSelectPage={openPage}
                       channels={spaceChannels}
                       creation={pageCreation}
+                      linkedPageIds={linkedMemoryPageIds}
                     />
                   ) : null
                 }

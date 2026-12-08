@@ -166,7 +166,7 @@ test("the desktop column unifies Flow above Memory with no legacy Channels accor
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const list = page.locator('.app-sidebar .app-sidebar-pane-body');
   await expect(list.locator("[data-channel-row-id]").first()).toBeVisible();
-  await expect(page.locator(".app-sidebar").getByTestId("flow-section-header")).toHaveText("Flow");
+  await expect(page.locator(".app-sidebar").getByTestId("flow-section-header")).toContainText("Flow");
   await expect(page.locator(".app-sidebar").getByTestId("memory-section-header")).toContainText("Memory");
   await expect(page.locator(".app-sidebar button[aria-expanded]").filter({ hasText: "Channels" })).toHaveCount(0);
 });
@@ -311,7 +311,7 @@ test("a message for a conversation the list has not paged in brings its row with
   await expect.poll(visibleChannelRowIds(page)).toEqual([shown.id, far.id, E2E_CHANNEL.id]);
 });
 
-test("pinned conversations sit under their own Pinned heading", async ({ page }) => {
+test("pinned conversations sit above unpinned conversations in unified Flow", async ({ page }) => {
   const pinned = { ...E2E_CHANNEL, id: "channel-pinned", name: "launch-plan" };
   const other = { ...E2E_CHANNEL, id: "channel-other", name: "random" };
   await openWorkspaceWithStubs(page, {
@@ -321,12 +321,12 @@ test("pinned conversations sit under their own Pinned heading", async ({ page })
   });
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect(sidebar.locator(`[data-channel-row-id="${pinned.id}"]`)).toBeVisible();
-  const order = await sidebar.locator(".app-list-section-heading, [data-channel-row-id]").evaluateAll((nodes) =>
-    nodes.map((node) => (node as HTMLElement).dataset.channelRowId ?? node.textContent?.trim()));
-  expect(order).toEqual(["Pinned", pinned.id, "Recent", other.id]);
+  const order = await sidebar.locator("[data-channel-row-id]").evaluateAll((nodes) =>
+    nodes.map((node) => (node as HTMLElement).dataset.channelRowId));
+  expect(order).toEqual([pinned.id, other.id]);
 });
 
-test("a conversation waiting on the reader sits under Needs you, above their pins", async ({ page }) => {
+test("a conversation waiting on the reader sits above pins with Needs you status", async ({ page }) => {
   const pinned = { ...E2E_CHANNEL, id: "channel-pinned", name: "launch-plan" };
   const other = { ...E2E_CHANNEL, id: "channel-other", name: "random" };
   // Pinned too: a conversation is listed once, where it waits on the reader.
@@ -349,23 +349,16 @@ test("a conversation waiting on the reader sits under Needs you, above their pin
   });
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect(sidebar.locator(`[data-channel-row-id="${waiting.id}"]`)).toBeVisible();
-  const order = await sidebar.locator(".app-list-section-heading, [data-channel-row-id]").evaluateAll((nodes) =>
-    nodes.map((node) => (node as HTMLElement).dataset.channelRowId ?? node.textContent?.trim()));
-  expect(order).toEqual(["Needs you1Mark all done", waiting.id, "Pinned", pinned.id, "Recent", other.id]);
-  await expect(sidebar.locator(`[data-channel-row-id="${waiting.id}"] .app-channel-row-preview`))
-    .toHaveText("claude:3: which one ships?");
-  // Each section's name is a paper label in its own ink, flat on the list.
-  const labels = await sidebar.locator(".app-list-section-label").evaluateAll((nodes) => nodes.map((node) => {
-    const style = getComputedStyle(node);
-    return { tone: (node as HTMLElement).dataset.tone, ink: style.color, shadow: style.boxShadow, backdrop: style.backdropFilter };
-  }));
-  expect(labels.map((label) => label.tone)).toEqual(["attention", "primary", "plain"]);
-  expect(new Set(labels.map((label) => label.ink)).size).toBe(3);
-  for (const label of labels) expect([label.shadow, label.backdrop]).toEqual(["none", "none"]);
+  const order = await sidebar.locator("[data-channel-row-id]").evaluateAll((nodes) =>
+    nodes.map((node) => (node as HTMLElement).dataset.channelRowId));
+  expect(order).toEqual([waiting.id, pinned.id, other.id]);
+  const row = sidebar.locator(`[data-channel-row-id="${waiting.id}"]`);
+  await expect(row).toHaveAttribute("data-waiting", "true");
+  await expect(row.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect(row.locator(".app-channel-row-preview")).toContainText(/待处理 1 项|claude:3: which one ships\?/u);
 
   // Done says the reader has dealt with it: the Hub clears what waited, and the row leaves Needs you.
   await fixtureJson(page, "channel-done", "**/api/xmatrix/channels/channel-waiting/read", { ok: true, readSequence: 5 });
-  const row = sidebar.locator(`[data-channel-row-id="${waiting.id}"]`);
   await row.hover();
   await row.getByRole("button", { name: "Done with #design" }).click();
   await expect.poll(() => fixtureRequestBodies(page, "channel-done")).toEqual([{ sequence: 5, responded: true }]);
@@ -457,7 +450,11 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       const list = device === "desktop"
         ? page.locator(".app-workspace-panel > .app-sidebar")
         : page.locator(".app-mobile-chat-list");
-      await expect(list.getByText("Needs you2")).toBeVisible();
+      if (device === "desktop") {
+        await expect(list.locator('[data-waiting="true"]')).toHaveCount(2);
+      } else {
+        await expect(list.getByText("Needs you2")).toBeVisible();
+      }
 
       await list.getByRole("button", { name: "Mark all done" }).click();
       const confirm = list.getByRole("button", { name: "Mark 2 done?" });

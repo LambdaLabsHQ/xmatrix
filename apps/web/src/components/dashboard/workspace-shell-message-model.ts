@@ -361,6 +361,10 @@ export type ChannelNavItemProps = {
   /** This Channel's events only (`channelEventViews`), so other Channels' events do not re-render the row. */
   events: readonly ObservabilityEvent[];
   active: boolean;
+  /** Compact unified desktop Flow + Memory sidebar presentation (3-step Swiss indent, no `#` hash, brass dot for waiting). */
+  unifiedDesktop?: boolean;
+  /** True when the currently open Memory document links to this Flow (ink cue only, never a competing row fill). */
+  linkedPeer?: boolean;
   unreadCount?: number;
   /* The reader's cursor for this Channel, and whether cursors are loaded. A
      message reaches the row's own Channel before the list hears of it; with

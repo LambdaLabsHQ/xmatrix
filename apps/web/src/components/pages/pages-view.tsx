@@ -46,7 +46,7 @@ import {
   buildPageCollaborators,
   extractPageSummaryExcerpt,
 } from "./page-details-model";
-import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
+import { ChannelDetailsSkeleton, PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
 import { useRealtimeChannelsSelection } from "@/components/dashboard/realtime-channels";
@@ -1431,6 +1431,9 @@ function PagesView({
             {history.replay ? <div className="sticky top-0"><PageRewindColumn history={history} /></div> : historyRail}
           </div>
         </aside>
+      )}
+      {!page && !pending && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
+        <ChannelDetailsSkeleton />
       )}
       {showPageDetailsDrawer && page && (
         <PageDetailsDrawer
