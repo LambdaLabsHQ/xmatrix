@@ -359,18 +359,23 @@ function resolveMonotonicWordConflict(
 }
 
 /**
- * Three-way merge by line, and by word inside the lines both sides changed, so changes to
- * different words of one paragraph, or to neighbouring lines, combine (`mergePageText` keeps whole
- * lines apart). Monotonic continuations (where one side strictly extends the other from `base`)
- * converge cleanly without conflicts. Where both diverged on the same words, `prefer` names the
- * side that stays, and what the other side only added at an edge of those words stays beside it,
- * as two people typing at one place both keep their words; without `prefer` such a merge fails.
+ * Maximum combined word tokens across `(ours, base, theirs)` in a single
+ * line-conflict hunk before falling back to region-level resolution.
+ * Prevents quadratic word-level `diff3Merge` on huge multi-section rewrites
+ * (especially CJK, where each character is one token) from exhausting
+ * Durable Object CPU budgets.
  */
-export function mergePageWords(base: string, ours: string, theirs: string, prefer: "ours" | "theirs"): { ok: true; text: string };
-export function mergePageWords(base: string, ours: string, theirs: string): PageMergeResult;
-export function mergePageWords(base: string, ours: string, theirs: string, prefer?: "ours" | "theirs"): PageMergeResult {
-  if (ours === theirs || theirs === base) return { ok: true, text: ours };
-  if (ours === base) return { ok: true, text: theirs };
+const MAX_WORD_MERGE_TOKENS = 4_000;
+const MAX_WORD_MERGE_CHARS = MAX_WORD_MERGE_TOKENS * 6;
+
+function mergePageWordsCore(
+  base: string,
+  ours: string,
+  theirs: string,
+  prefer?: "ours" | "theirs",
+): { text: string; conflicts: number } {
+  if (ours === theirs || theirs === base) return { text: ours, conflicts: 0 };
+  if (ours === base) return { text: theirs, conflicts: 0 };
   let conflicts = 0;
   let text = "";
   for (const region of diff3Merge(lines(ours), lines(base), lines(theirs), { excludeFalseConflicts: true })) {
@@ -379,8 +384,23 @@ export function mergePageWords(base: string, ours: string, theirs: string, prefe
       continue;
     }
     const { a, o, b } = region.conflict!;
-    for (const words of diff3Merge(mergeWords(a.join("")), mergeWords(o.join("")), mergeWords(b.join("")),
-      { excludeFalseConflicts: true })) {
+    const aText = a.join("");
+    const oText = o.join("");
+    const bText = b.join("");
+    if (aText.length + oText.length + bText.length > MAX_WORD_MERGE_CHARS) {
+      conflicts++;
+      if (prefer) text += prefer === "ours" ? aText : bText;
+      continue;
+    }
+    const aWords = mergeWords(aText);
+    const oWords = mergeWords(oText);
+    const bWords = mergeWords(bText);
+    if (aWords.length + oWords.length + bWords.length > MAX_WORD_MERGE_TOKENS) {
+      conflicts++;
+      if (prefer) text += prefer === "ours" ? aText : bText;
+      continue;
+    }
+    for (const words of diff3Merge(aWords, oWords, bWords, { excludeFalseConflicts: true })) {
       if (words.ok) {
         text += words.ok.join("");
         continue;
@@ -391,17 +411,31 @@ export function mergePageWords(base: string, ours: string, theirs: string, prefe
         text += monotonic;
         continue;
       }
-      if (!prefer) {
-        conflicts++;
-        continue;
-      }
+      conflicts++;
+      if (!prefer) continue;
       const [kept, added] = prefer === "ours" ? [mine, other] : [other, mine];
       if (kept.length > 0 && startsWithWords(added, was)) text += [...kept, ...added.slice(was.length)].join("");
       else if (kept.length > 0 && endsWithWords(added, was)) text += [...added.slice(0, added.length - was.length), ...kept].join("");
       else text += kept.join("");
     }
   }
-  return conflicts ? { ok: false, conflicts } : { ok: true, text };
+  return { text, conflicts };
+}
+
+/**
+ * Three-way merge by line, and by word inside the lines both sides changed, so changes to
+ * different words of one paragraph, or to neighbouring lines, combine (`mergePageText` keeps whole
+ * lines apart). Monotonic continuations (where one side strictly extends the other from `base`)
+ * converge cleanly without conflicts. Where both diverged on the same words, `prefer` names the
+ * side that stays, and what the other side only added at an edge of those words stays beside it,
+ * as two people typing at one place both keep their words; without `prefer` such a merge fails.
+ */
+export function mergePageWords(base: string, ours: string, theirs: string, prefer: "ours" | "theirs"): { ok: true; text: string };
+export function mergePageWords(base: string, ours: string, theirs: string): PageMergeResult;
+export function mergePageWords(base: string, ours: string, theirs: string, prefer?: "ours" | "theirs"): PageMergeResult {
+  const { text, conflicts } = mergePageWordsCore(base, ours, theirs, prefer);
+  if (!prefer && conflicts > 0) return { ok: false, conflicts };
+  return { ok: true, text };
 }
 
 function hasBalancedFences(text: string): boolean {
@@ -433,14 +467,12 @@ export function mergePageConverging(
 ): PageConvergingMergeResult {
   const lineMerge = mergePageText(base, ours, theirs);
   if (lineMerge.ok) return { text: lineMerge.text, overlaps: 0 };
-  const wordMerge = mergePageWords(base, ours, theirs);
-  if (wordMerge.ok) return { text: wordMerge.text, overlaps: 0 };
-  const converged = mergePageWords(base, ours, theirs, prefer);
-  let text = converged.text;
+  const merged = mergePageWordsCore(base, ours, theirs, prefer);
+  let text = merged.text;
   if (hasBalancedFences(ours) && hasBalancedFences(theirs) && !hasBalancedFences(text)) {
     text = prefer === "ours" ? ours : theirs;
   }
-  return { text, overlaps: wordMerge.conflicts };
+  return { text, overlaps: merged.conflicts };
 }
 
 /** A revision's change as lines kept, removed and added, for showing it as a diff. */
