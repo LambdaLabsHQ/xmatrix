@@ -174,7 +174,7 @@ import { searchWorkspacePages } from "./workspace-message-search";
 import { channelTitle } from "@/components/dashboard/channel-links";
 import { WorkspaceSearchDialog } from "./workspace-search";
 import type { SearchFilters } from "./workspace-search-model";
-import { ConversationPageCards, useConversationPages } from "@/components/pages/conversation-page-cards";
+import { useConversationPages } from "@/components/pages/conversation-page-cards";
 import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, PageDocumentSkeleton, ToolDetailSkeleton } from "./view-skeletons";
@@ -396,8 +396,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   } = model;
   // Keep main-thread channel switching under 1 frame (< 10 ms): paint the
   // header + MessageTimeline synchronously, and defer the heavy secondary
-  // surfaces (ChannelDetails rail and ConversationPageCards) by 1 React
-  // deferred commit so React yields to the browser paint first.
+  // ChannelDetails rail by 1 React deferred commit so React yields to the
+  // browser paint first.
   const deferredDetailsChannel = useDeferredValue(selectedChannel);
   const deferredDetailsTimeline = useDeferredValue(timeline);
   const deferredDetailsRenderableHistory = useDeferredValue(renderableHistory);
@@ -594,18 +594,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
      wood carries only liquid glass and this screen has none. */
   const showSpaceFirstTask =
     !showSpaceAgentSetup && spaceFirstTask.kind !== "hidden" && !selectedChannel;
-  // The phone's bar and plaque render one head from the same data. Do not
-  // discover its presence by inspecting the whole app's descendant DOM.
-  const mobileConversationPages = useConversationPages({
+  const linkedConversationPages = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
-    token: selectedChannel ? token ?? null : null,
+    token: !isMobileViewport && view === "messages" && selectedChannel && !composingConversation
+      ? (token ?? null)
+      : null,
   });
   const linkedMemoryPageIds = useMemo(
-    () => (!isMobileViewport && view === "messages" && selectedChannel && !composingConversation && mobileConversationPages.length > 0
-      ? new Set(mobileConversationPages.map((p) => p.pageId))
+    () => (linkedConversationPages.length > 0
+      ? new Set(linkedConversationPages.map((p) => p.pageId))
       : undefined),
-    [composingConversation, isMobileViewport, mobileConversationPages, selectedChannel, view],
+    [linkedConversationPages],
   );
   const selectedPageLinksQuery = useQuery({
     ...pageLinksQuery(user?.id ?? null, currentSpaceId ?? "", selectedPageId ?? "", token ?? ""),
@@ -625,7 +625,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (!links || links.length === 0) return undefined;
     return new Set(links.map((link) => link.conversationId));
   }, [selectedPageLinksQuery.data]);
-  const hasMobileConversationHead = Boolean(selectedChannel?.summary?.trim() || mobileConversationPages.length);
+  const hasMobileConversationHead = Boolean(selectedChannel?.summary?.trim());
   const [firstTaskBusy, setFirstTaskBusy] = useState(false);
   const [firstTaskError, setFirstTaskError] = useState<string | null>(null);
   const [firstTaskWorkspace, setFirstTaskWorkspace] = useState<ChosenWorkspace | null>(null);
@@ -1989,11 +1989,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       <MobileChannelSummaryPlaque
         summary={selectedChannelSummary}
         onOpen={openMobileDetailsOverlay}
-        pages={mobileConversationPages}
-        onOpenPage={openPage}
       />
     ) : undefined),
-    [companion, hasSelectedChannel, mobileConversationPages, openMobileDetailsOverlay, openPage, selectedChannelSummary],
+    [companion, hasSelectedChannel, openMobileDetailsOverlay, selectedChannelSummary],
   );
   const boundTailChannelByBlockIdRef = useRef<Map<string, string>>(new Map());
   const rememberBoundTailChannel = useCallback((blockId: string, channelId: string) => {
@@ -2488,11 +2486,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             </>
           ) : undefined}
         />
-      )}
-      {!companion && !isDraftSurface && deferredDetailsChannel && token && (
-        <ConversationPageCards spaceId={deferredDetailsChannel.spaceId} conversationId={deferredDetailsChannel.id} token={token}
-          conversationName={deferredDetailsChannel.name ?? null} onOpenPage={openPage}
-          excludePageId={placement === "beside-page" ? selectedPageId : null} />
       )}
       {!companion && !isDraftSurface && selectedChannel && token && (
         <DocumentComposeContext.Provider value={documentComposeContext}>
