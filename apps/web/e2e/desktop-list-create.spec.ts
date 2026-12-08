@@ -6,31 +6,8 @@ import { startedMarkdown } from "./page-document-fixture";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, installPageTreeStubs, openWorkspaceWithStubs }
   from "./workspace-fixtures";
 
-/* A desktop list leads with its +: its first row, full width and square like
-   the rows, set apart by its tone. Its label sits centred in a quieter ink
-   than the rows' names, Ctrl/⌘+N at the row's end on the label's baseline.
-   Nothing floats over what is open. */
-
-/** Where a text box's baseline sits: an empty inline-block's bottom rests on it. */
-const baseline = (element: Element) => {
-  const probe = document.createElement("span");
-  probe.style.display = "inline-block";
-  element.append(probe);
-  const y = probe.getBoundingClientRect().bottom;
-  probe.remove();
-  return y;
-};
-
-/** The label is centred in the row; the shortcut ends at the row's inset, on the label's baseline. */
-async function expectCentredWithShortcut(create: ReturnType<Page["locator"]>) {
-  const label = create.locator(".app-list-row-title");
-  const hint = create.locator(".app-list-create-shortcut");
-  await expect(hint).toHaveText(/^(⌘N|Ctrl\+N)$/u);
-  const [box, labelBox, hintBox] = await Promise.all([create.boundingBox(), label.boundingBox(), hint.boundingBox()]);
-  expect(labelBox!.x + labelBox!.width / 2).toBeCloseTo(box!.x + box!.width / 2, 0);
-  expect(box!.x + box!.width - (hintBox!.x + hintBox!.width)).toBeCloseTo(20, 0);
-  expect(await hint.evaluate(baseline)).toBeCloseTo(await label.evaluate(baseline), 0);
-}
+/* In the unified desktop sidebar, New flow lives compactly in the Space header
+   and New memory lives inline inside the Memory band. Nothing floats over what is open. */
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -38,7 +15,7 @@ const stubPageCreate = (page: Page) => fixtureJson(page, "page-create", /\/api\/
   { page: { pageId: "p-new", parentPageId: null, title: "Untitled", position: "Z", accessMode: "open", headRevision: 1,
     agentSuggestOnly: false, canEdit: true, updatedAt: "2026-09-27T12:00:00.000Z" } }, { method: "POST" });
 
-test("the unified Flow + Memory sidebar leads with New flow, lit while the draft is open", async ({ page }) => {
+test("the unified Flow + Memory sidebar exposes compact New flow in the Space header, lit while the draft is open", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
   const create = page.locator(".app-sidebar .app-list-create");
@@ -49,35 +26,25 @@ test("the unified Flow + Memory sidebar leads with New flow, lit while the draft
   await expect(page.locator(".app-mobile-create-fab")).toBeHidden();
   await expect(page.locator(".app-main .app-list-create")).toHaveCount(0);
 
-  // Unified sidebar shows Flow header above rows and Memory tree directly below.
-  await expect(page.getByTestId("flow-section-header")).toHaveText("Flow");
-  await expect(page.getByTestId("memory-section-header")).toContainText("Memory");
-  const heading = page.locator(".app-sidebar .app-list-section-heading").first();
+  // Unified sidebar shows full-bleed Flow band above flat Flow rows and Memory band below.
+  const flowHeader = page.getByTestId("flow-section-header");
+  const memoryHeader = page.getByTestId("memory-section-header");
+  await expect(flowHeader).toContainText("Flow");
+  await expect(memoryHeader).toContainText("Memory");
   const row = page.locator(".app-sidebar .app-channel-row").first();
-  const [createBox, headingBox, rowBox] = await Promise.all([create.boundingBox(), heading.boundingBox(),
-    row.boundingBox()]);
-  expect(createBox && headingBox && rowBox).toBeTruthy();
-  expect(headingBox!.y).toBeGreaterThanOrEqual(createBox!.y + createBox!.height);
-  expect(rowBox!.y - (headingBox!.y + headingBox!.height)).toBeCloseTo(0, 0);
+  const [createBox, flowHeaderBox, rowBox] = await Promise.all([
+    create.boundingBox(),
+    flowHeader.boundingBox(),
+    row.boundingBox(),
+  ]);
+  expect(createBox && flowHeaderBox && rowBox).toBeTruthy();
+  expect(flowHeaderBox!.y).toBeGreaterThanOrEqual(createBox!.y + createBox!.height);
+  expect(rowBox!.y).toBeGreaterThanOrEqual(flowHeaderBox!.y + flowHeaderBox!.height);
   const paint = await create.evaluate((button) => {
     const style = getComputedStyle(button);
-    return { backdrop: style.backdropFilter, image: style.backgroundImage, radius: style.borderTopLeftRadius };
+    return { backdrop: style.backdropFilter, image: style.backgroundImage };
   });
-  expect(paint).toEqual({ backdrop: "none", image: "none", radius: "0px" });
-  // As wide and as tall as a conversation row, centred, in the names' size but lighter.
-  expect(createBox!.width).toBeCloseTo(rowBox!.width, 0);
-  expect(createBox!.height).toBeCloseTo(rowBox!.height, 0);
-  await expectCentredWithShortcut(create);
-  const label = create.locator(".app-list-row-title");
-  const name = row.locator(".app-channel-row-name");
-  const type = (element: Element) => {
-    const style = getComputedStyle(element);
-    return { size: style.fontSize, weight: Number(style.fontWeight), color: style.color };
-  };
-  const [labelType, nameType] = await Promise.all([label.evaluate(type), name.evaluate(type)]);
-  expect(labelType.size).toBe(nameType.size);
-  expect(labelType.weight).toBeLessThan(nameType.weight);
-  expect(labelType.color).not.toBe(nameType.color);
+  expect(paint).toEqual({ backdrop: "none", image: "none" });
 
   await create.click();
   await expect(page.getByTestId("new-conversation")).toBeVisible();

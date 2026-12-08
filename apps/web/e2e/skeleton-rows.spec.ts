@@ -22,11 +22,13 @@ const HELD_STARTUP_SESSION_RULE = "held-startup-session";
 
 type Box = { left: number; top: number; width: number; height: number };
 
-async function listRowBoxes(row: Locator, skeleton: boolean, titleSelector: string, metaSelector: string) {
+async function listRowBoxes(row: Locator, skeleton: boolean, titleSelector: string, metaSelector?: string) {
   return {
     row: await box(row),
     title: skeleton ? await lineOf(row.locator(`${titleSelector} .app-skeleton-bar`)) : await box(row.locator(titleSelector)),
-    meta: skeleton ? await lineOf(row.locator(`${metaSelector} .app-skeleton-bar`)) : await box(row.locator(metaSelector)),
+    meta: metaSelector
+      ? (skeleton ? await lineOf(row.locator(`${metaSelector} .app-skeleton-bar`)) : await box(row.locator(metaSelector)))
+      : null,
   };
 }
 
@@ -49,7 +51,7 @@ async function expectListSkeletonLanded(options: {
   list: Locator;
   rowSelector: string;
   titleSelector: string;
-  metaSelector: string;
+  metaSelector?: string;
   hashSelector?: string;
   firstLabel: string;
   /** The section heading the rows stand under, where the list has more than one. */
@@ -83,7 +85,7 @@ async function expectListSkeletonLanded(options: {
     expectSameBox(skeleton[at].row, row.row);
     if (skeleton[at].hash && row.hash) expectSameBox(skeleton[at].hash, row.hash);
     expectSameTextOrigin(skeleton[at].title, row.title);
-    expectSameTextOrigin(skeleton[at].meta, row.meta);
+    if (skeleton[at].meta && row.meta) expectSameTextOrigin(skeleton[at].meta, row.meta);
   }
 }
 
@@ -214,7 +216,8 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         rowSelector: ".app-channel-chat-row",
         titleSelector: ".app-channel-row-name",
         metaSelector: ".app-channel-row-preview",
-        hashSelector: ".app-channel-row-hash",
+        hashSelector: device === "mobile" ? ".app-channel-row-hash" : undefined,
+        hasHeading: device === "mobile",
         firstLabel: "skeleton-0",
         release: () => releaseFixture(page, HELD_CATALOG_RULE),
       });
@@ -371,23 +374,28 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         docSkeletonBox = await box(docSkeleton);
       }
 
-      // The Overview's entry leads the list: the skeleton holds its taller row, so the pages under it do not move.
+      // On phones the Overview leads the page list skeleton; on desktop it sits above Flow while
+      // Memory renders compact single-line rows below its section band.
       const pagesSkeleton = page.getByRole("status", { name: "Loading memory" }).locator("visible=true");
       await expect(pagesSkeleton).toBeVisible();
       await waitForSettledAnimations(pagesSkeleton);
-      const overviewSkeletonBox = await box(pagesSkeleton.locator(".app-page-overview-row"));
+      const overviewSkeletonBox = device === "mobile"
+        ? await box(pagesSkeleton.locator(".app-page-overview-row"))
+        : null;
       await expectListSkeletonLanded({
         page,
         list: pagesSkeleton,
         rowSelector: ".app-page-row",
         titleSelector: ".app-page-row-title",
-        metaSelector: ".app-list-row-meta",
+        ...(device === "mobile" ? { metaSelector: ".app-list-row-meta" } : {}),
         firstLabel: "Architecture",
         heading: "Memory",
         hasHeading: device === "mobile",
         release: () => releaseFixture(page, HELD_PAGE_TREE_RULE),
       });
-      expectSameBox(overviewSkeletonBox, await box(page.locator(".app-page-overview-row:visible")));
+      if (overviewSkeletonBox) {
+        expectSameBox(overviewSkeletonBox, await box(page.locator(".app-page-overview-row:visible")));
+      }
 
       if (docSkeletonBox) {
         await releaseFixture(page, HELD_PAGE_DOC_RULE);

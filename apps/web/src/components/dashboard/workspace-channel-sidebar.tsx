@@ -13,7 +13,7 @@ import {
   MobileTabDock,
 } from "./workspace-shell-chrome";
 import { CountPill } from "./count-pill";
-import { ListCreate, type CreateAction } from "./list-create";
+import { ListCreate, newShortcutLabel, type CreateAction } from "./list-create";
 import { ListSectionHeading, RECENT_SECTION, type ListSectionMark } from "./list-section-heading";
 import {
   channelHasActiveWorkingAgent,
@@ -32,6 +32,7 @@ import {
   CHANNEL_ROW_TITLE_CLASS_NAME,
   CHANNEL_ROW_TITLE_LINE_CLASS_NAME,
   PAGE_COLUMN_CLASS_NAME,
+  UNIFIED_FLOW_ROW_CLASS_NAME,
 } from "./row-frames";
 import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
 
@@ -131,6 +132,7 @@ import { createPortal } from "react-dom";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 
 import {
+  ArrowUpRight,
   Bell,
   Bug,
   Building,
@@ -144,8 +146,11 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Plus,
   RotateCw,
+  Search,
   Settings2,
+  Waves,
   } from "lucide-react";
 
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
@@ -249,8 +254,14 @@ export type ChannelSidebarProps = {
   fallbackChannels?: readonly ChannelSnapshot[];
   /** The list's +, first under the Space: a new flow. */
   create?: CreateAction | null;
+  /** Compact Space-level Overview entry hoisted above Flow in the unified desktop sidebar. */
+  overviewSection?: ReactNode;
   /** Unified desktop Memory tree rendered directly below Flow in the same sidebar. */
   memorySection?: ReactNode;
+  /** Opens workspace search from the compact desktop Space header. */
+  onOpenSearch?: () => void;
+  /** Flow channel IDs linked to the currently open Memory page (subtle `↗` cue, never a competing row fill). */
+  linkedChannelIds?: ReadonlySet<string>;
   /** Called when the visible Flow list changes (including expanding "Earlier Flows" or loading older pages) so those Channels can be batch-warmed in 1 RTT. */
   onDisplayedChannelsChange?: (channels: readonly ChannelSnapshot[]) => void;
 };
@@ -280,10 +291,14 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   catalogPaging,
   fallbackChannels = NO_CHANNELS,
   create = null,
+  overviewSection = null,
   memorySection = null,
+  onOpenSearch,
+  linkedChannelIds,
   onDisplayedChannelsChange,
 }: ChannelSidebarProps) {
   const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
+  const [unifiedMarkAllArmed, setUnifiedMarkAllArmed] = useMarkAllDoneArmed();
   useEffect(() => {
     setEarlierFlowsOpen(false);
   }, [currentSpaceId]);
@@ -469,10 +484,62 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     };
   }, [channelContextMenu]);
 
+  const unifiedDesktop = Boolean(memorySection);
+  const { orderedUnifiedFlows, waitingUnifiedFlows } = useMemo(() => {
+    if (!unifiedDesktop) return { orderedUnifiedFlows: displayedChannels, waitingUnifiedFlows: [] as ChannelSnapshot[] };
+    const needsYou: ChannelSnapshot[] = [];
+    const pinned: ChannelSnapshot[] = [];
+    const rest: ChannelSnapshot[] = [];
+    for (const channel of displayedChannels) {
+      if (channelWaitsOnReader(channel)) needsYou.push(channel);
+      else if (channelPinLookup.pinnedChannelIds.has(channel.id)) pinned.push(channel);
+      else rest.push(channel);
+    }
+    return {
+      orderedUnifiedFlows: [...needsYou, ...pinned, ...rest],
+      waitingUnifiedFlows: needsYou,
+    };
+  }, [channelPinLookup.pinnedChannelIds, displayedChannels, unifiedDesktop]);
+  const unifiedMarkAllDone = unifiedDesktop
+    ? markAllDoneAction(
+      { label: NEEDS_YOU_SECTION_LABEL, channels: waitingUnifiedFlows },
+      onMarkDone,
+      unifiedMarkAllArmed,
+      setUnifiedMarkAllArmed,
+    )
+    : undefined;
+
+  const renderChannelRow = (channel: ChannelSnapshot) => {
+    const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
+    const hasUnreadMention = channelHasUnreadMention(
+      channel, channelEvents.get(channel.id) ?? NO_EVENTS, mentionClearedAt, unreadCount,
+    );
+    const isActive = view === "messages" && channel.id === selectedChannelId;
+    return (
+      <ChannelNavItem
+        key={channel.id}
+        channel={channel}
+        events={channelEvents.get(channel.id) ?? NO_EVENTS}
+        active={isActive}
+        unifiedDesktop={unifiedDesktop}
+        linkedPeer={unifiedDesktop && !isActive && Boolean(linkedChannelIds?.has(channel.id))}
+        unreadCount={unreadCount}
+        readCount={readCounts[channel.id]}
+        readCountsBaselineReady={readCountsBaselineReady}
+        hasUnreadMention={hasUnreadMention}
+        isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
+        onSelect={selectConversationRow}
+        onTogglePinned={togglePinnedRow}
+        onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
+        onOpenContextMenu={openChannelContextMenu}
+      />
+    );
+  };
+
   const flowListContent = (
     <>
       {showChannelSkeleton && (
-        <ChannelListSkeleton />
+        <ChannelListSkeleton unifiedDesktop={unifiedDesktop} rows={unifiedDesktop ? 4 : undefined} />
       )}
       {!rootCatalogPage.loading && (rootCatalogPage.error || error) && (
         <div className="mx-2 rounded-md bg-destructive/10 px-2 py-2 text-xs text-destructive">
@@ -487,7 +554,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         </div>
       )}
       {paintedChannels.confirmed && !rootCatalogPage.error && visibleChannels.length === 0 && (
-        <div className="px-4 py-2 text-sm text-sidebar-foreground/60">No active flows</div>
+        <div className="px-[38px] py-2 text-sm text-sidebar-foreground/60">No active flows</div>
       )}
       {intakeChannels.length > 0 && (
         <div data-testid="intake-list">
@@ -498,6 +565,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               channel={channel}
               events={channelEvents.get(channel.id) ?? NO_EVENTS}
               active={view === "messages" && channel.id === selectedChannelId}
+              unifiedDesktop={unifiedDesktop}
               unreadCount={channelUnreadCount(channel, readCounts, readCountsBaselineReady)}
               readCount={readCounts[channel.id]}
               readCountsBaselineReady={readCountsBaselineReady}
@@ -511,69 +579,29 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           ))}
         </div>
       )}
-      {/* Active Flows ordered by activity; settled older Flows fold quietly above Memory. */}
-      <VirtualChannelSections
-        scrollRoot={listScrollRoot}
-        scrollToChannelRef={scrollToConversationRef}
-        channels={displayedChannels}
-        pinnedChannelIds={channelPinLookup.pinnedChannelIds}
-        onMarkDone={onMarkDone}
-        row={(channel) => {
-          const unreadCount = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-          const hasUnreadMention = channelHasUnreadMention(
-            channel, channelEvents.get(channel.id) ?? NO_EVENTS, mentionClearedAt, unreadCount,
-          );
-          return (
-            <ChannelNavItem
-              channel={channel}
-              events={channelEvents.get(channel.id) ?? NO_EVENTS}
-              active={view === "messages" && channel.id === selectedChannelId}
-              unreadCount={unreadCount}
-              readCount={readCounts[channel.id]}
-              readCountsBaselineReady={readCountsBaselineReady}
-              hasUnreadMention={hasUnreadMention}
-              isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
-              onSelect={selectConversationRow}
-              onTogglePinned={togglePinnedRow}
-              onMarkDone={channelWaitsOnReader(channel) ? markDoneRow : undefined}
-              onOpenContextMenu={openChannelContextMenu}
-            />
-          );
-        }}
-      />
-      {flowPartition.foldedCount > 0 && (
-        <button
-          type="button"
-          data-testid="flow-earlier-toggle"
-          onClick={() => setEarlierFlowsOpen(true)}
-          className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-        >
-          <span>Earlier flows</span>
-          <span className="flex items-center gap-1.5 tabular-nums">
-            {flowPartition.foldedAttentionCount > 0 ? (
-              <span
-                className="size-1.5 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
-                title={`${flowPartition.foldedAttentionCount} waiting`}
-              />
-            ) : flowPartition.foldedUnreadCount > 0 ? (
-              <span
-                className="size-1.5 rounded-full bg-primary/75"
-                title={`${flowPartition.foldedUnreadCount} unread`}
-              />
-            ) : null}
-            <span>{flowPartition.foldedCount}</span>
-          </span>
-        </button>
-      )}
-      {earlierFlowsOpen && memorySection && visibleChannels.length > DEFAULT_FLOW_RECENT_VISIBLE && (
-        <button
-          type="button"
-          data-testid="flow-earlier-collapse"
-          onClick={() => setEarlierFlowsOpen(false)}
-          className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-        >
-          <span>Hide earlier flows</span>
-        </button>
+      {/* Unified desktop renders Flow as one flat urgency-ordered list under its full-bleed band
+          (no nested Needs you / Recent pill headers); standalone keeps sectioned virtualization. */}
+      {unifiedDesktop ? (
+        orderedUnifiedFlows.length > 15 && listScrollRoot ? (
+          <Virtuoso
+            customScrollParent={listScrollRoot}
+            data={orderedUnifiedFlows}
+            computeItemKey={(_index, channel) => channel.id}
+            increaseViewportBy={CONVERSATION_LIST_PRELOAD_PX}
+            itemContent={(_index, channel) => renderChannelRow(channel)}
+          />
+        ) : (
+          orderedUnifiedFlows.map(renderChannelRow)
+        )
+      ) : (
+        <VirtualChannelSections
+          scrollRoot={listScrollRoot}
+          scrollToChannelRef={scrollToConversationRef}
+          channels={displayedChannels}
+          pinnedChannelIds={channelPinLookup.pinnedChannelIds}
+          onMarkDone={onMarkDone}
+          row={renderChannelRow}
+        />
       )}
       {rootCatalogPage.nextCursor && (flowPartition.foldedCount === 0 || earlierFlowsOpen) && (
         <ChannelCatalogPageSentinel
@@ -583,6 +611,41 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       )}
     </>
   );
+
+  const createShortcut = create?.shortcut ? newShortcutLabel() : null;
+  const headerTrailing = unifiedDesktop ? (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {onOpenSearch && (
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          aria-label="Search"
+          title="Search"
+          className="flex size-7 items-center justify-center rounded-md border-0! bg-transparent! text-[var(--app-panel-ink-muted,var(--muted-foreground))] shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-[var(--app-panel-paper)]! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+        >
+          <Search className="size-[14.5px]" aria-hidden="true" />
+        </button>
+      )}
+      {create && (
+        <button
+          type="button"
+          onClick={create.onCreate}
+          disabled={create.disabled}
+          aria-label={create.label}
+          title={createShortcut ? `${create.label} (${createShortcut})` : create.label}
+          className={cn(
+            "app-list-create inline-flex h-7 items-center gap-1 rounded-md border-0! bg-transparent! px-2 [font-family:var(--font-heading-family)] text-[12.4px] font-semibold text-[var(--app-panel-ink-muted,var(--muted-foreground))] shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-[var(--app-panel-paper)]! hover:text-[var(--app-panel-ink,var(--foreground))]! disabled:pointer-events-none disabled:opacity-40",
+            create.active && "app-list-create-active bg-[var(--app-panel-paper)]! text-[var(--app-panel-ink,var(--foreground))]!",
+          )}
+        >
+          <Plus className="size-[13.5px]" aria-hidden="true" />
+          <span>New</span>
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  const flowPaneBounded = orderedUnifiedFlows.length > 6;
 
   return (
     <>
@@ -595,24 +658,78 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         onSelectSpace={onSelectSpace}
         onRenameSpace={onRenameSpace}
         onManageSpaces={onManageSpaces}
+        trailing={headerTrailing}
       />
-      <ListCreate action={create} />
-      {memorySection ? (
+      {!unifiedDesktop && <ListCreate action={create} />}
+      {unifiedDesktop ? (
         <div
-          className="flex min-h-0 flex-1 flex-col overflow-hidden text-[15px]"
+          className="app-unified-sidebar-body flex min-h-0 flex-1 flex-col overflow-hidden text-[15px]"
           data-testid="unified-flow-memory-sidebar"
         >
-          {/* Bounded Flow pane: fits naturally when quiet, clamps at 46% height with its own
-              scroll when busy or expanded so Memory is never pushed off-screen. */}
-          <div className="flex min-h-0 max-h-[46%] shrink flex-col" data-testid="flow-sidebar-pane">
-            <div className="shrink-0 px-4 pt-1 pb-0.5" data-testid="flow-section-header">
-              <span className="text-[11px] font-black uppercase tracking-[0.06em] text-muted-foreground">Flow</span>
+          {overviewSection}
+          <div
+            className={cn(
+              "app-unified-flow-pane flex min-h-0 shrink-0 flex-col",
+              flowPaneBounded && "max-h-[48%] shrink",
+            )}
+            data-testid="flow-sidebar-pane"
+          >
+            <div
+              className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-none bg-[oklch(0.48_0.115_65/0.095)] px-[18px] text-[oklch(0.37_0.10_62)]"
+              data-testid="flow-section-header"
+            >
+              <Waves className="size-[14.5px] shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-hidden="true" />
+              <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Flow</span>
+              {orderedUnifiedFlows.length > 0 && (
+                <span className="ml-0.5 [font-family:var(--font-heading-family)] text-[11.5px] font-[640] tabular-nums opacity-72">{orderedUnifiedFlows.length}</span>
+              )}
+              {(unifiedMarkAllDone || flowPartition.foldedCount > 0 || (earlierFlowsOpen && visibleChannels.length > DEFAULT_FLOW_RECENT_VISIBLE)) && (
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  {unifiedMarkAllDone && (
+                    <button
+                      type="button"
+                      onClick={unifiedMarkAllDone.onClick}
+                      className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+                    >
+                      {unifiedMarkAllDone.label}
+                    </button>
+                  )}
+                  {flowPartition.foldedCount > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="flow-earlier-toggle"
+                      onClick={() => setEarlierFlowsOpen(true)}
+                      className="inline-flex items-center gap-1 border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! tabular-nums [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+                    >
+                      {flowPartition.foldedAttentionCount > 0 && (
+                        <span
+                          className="size-1.5 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+                          title={`${flowPartition.foldedAttentionCount} waiting`}
+                        />
+                      )}
+                      <span>All {visibleChannels.length} ›</span>
+                    </button>
+                  ) : earlierFlowsOpen && visibleChannels.length > DEFAULT_FLOW_RECENT_VISIBLE ? (
+                    <button
+                      type="button"
+                      data-testid="flow-earlier-collapse"
+                      onClick={() => setEarlierFlowsOpen(false)}
+                      className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+                    >
+                      Hide earlier
+                    </button>
+                  ) : null}
+                </div>
+              )}
             </div>
             <div
               ref={setListScrollRoot}
-              className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 overflow-y-auto"
+              className={cn(
+                "app-material-scroll-viewport app-sidebar-pane-body min-h-0",
+                flowPaneBounded ? "overflow-y-auto" : "overflow-visible",
+              )}
             >
-              <div className="app-material-scroll-content pb-2 md:pt-0">
+              <div className="app-material-scroll-content pt-1 pb-0.5 md:pt-1">
                 {flowListContent}
               </div>
             </div>
@@ -704,6 +821,7 @@ export function SidebarSpaceHeader({
   onSelectSpace,
   onRenameSpace,
   onManageSpaces,
+  trailing = null,
 }: {
   spaces: SerializedSpace[];
   currentSpaceId: string | null;
@@ -713,6 +831,7 @@ export function SidebarSpaceHeader({
   onSelectSpace: (spaceId: string) => void;
   onRenameSpace: (spaceId: string, name: string) => void;
   onManageSpaces: () => void;
+  trailing?: ReactNode;
 }) {
   const currentSpace = spaces.find((space) => space.id === currentSpaceId) || null;
   // Cold start knows which Space it is in before the Space record arrives. The
@@ -807,7 +926,7 @@ export function SidebarSpaceHeader({
         type="button"
         role="option"
         aria-selected={selected}
-        className="app-space-switcher-option group/space-opt flex min-h-[44px] w-full min-w-0 items-center gap-3 rounded-[14px] bg-transparent! px-[10px] py-0 text-left transition-colors duration-120 hover:bg-[var(--app-glass-fill-active)]! hover:shadow-none! hover:backdrop-blur-none! focus-visible:bg-[var(--app-glass-fill-active)]! focus-visible:shadow-none! focus-visible:backdrop-blur-none!"
+        className="app-space-switcher-option group/space-opt flex min-h-[44px] w-full min-w-0 items-center gap-3 rounded-[14px] bg-transparent! px-[10px] py-0 text-left transition-colors duration-120 hover:bg-[var(--app-glass-fill-active)]! hover:[box-shadow:none]! hover:backdrop-blur-none! focus-visible:bg-[var(--app-glass-fill-active)]! focus-visible:[box-shadow:none]! focus-visible:backdrop-blur-none!"
         title={`${space.name} · ${detail}${windowHint}`}
         onClick={(event: ReactMouseEvent<HTMLElement>) => {
           if (openSpaceInOwnWindow && (event.metaKey || event.ctrlKey)) {
@@ -850,7 +969,13 @@ export function SidebarSpaceHeader({
   }
 
   return (
-    <div ref={menuRef} className="app-sidebar-space-header relative z-[30] shrink-0 px-3 pt-3! pb-4! md:flex md:min-h-[var(--app-band)] md:items-start md:pt-1! md:pb-0! [&_.app-space-avatar]:rounded-[7px]">
+    <div
+      ref={menuRef}
+      className={cn(
+        "app-sidebar-space-header relative z-[30] shrink-0 px-3 pt-3! pb-4! md:flex md:min-h-[var(--app-band)] md:items-start md:pt-1! md:pb-0! [&_.app-space-avatar]:rounded-[7px]",
+        trailing && "md:items-center md:gap-1 md:pt-0! md:pr-[12px]! md:pl-[10px]!",
+      )}
+    >
       {editingName && currentSpace ? (
         <form
           className="app-space-switcher-edit-form flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-sidebar-foreground"
@@ -892,7 +1017,8 @@ export function SidebarSpaceHeader({
            panel's actions inside it, floating over the list. The anchor keeps
            the row's height in the flow; the panel floats in a plain frame
            because glass forces its own position to relative. */
-        <div className="app-space-switcher-anchor relative h-[58px] md:h-[44px] md:min-w-0 md:flex-auto">
+        <>
+        <div className={cn("app-space-switcher-anchor relative h-[58px] md:h-[44px] md:min-w-0 md:flex-auto", trailing && "md:h-[38px]")}>
         <div className="app-space-switcher-float absolute inset-x-0 top-0 z-[30]">
         <div className={cn(
           "app-space-switcher-shell relative transition-[background-color,box-shadow,backdrop-filter] duration-160 ease motion-reduce:animate-none! motion-reduce:transition-none!",
@@ -905,7 +1031,11 @@ export function SidebarSpaceHeader({
             aria-expanded={open}
             aria-busy={currentSpacePending || undefined}
             aria-label={currentSpacePending ? "Loading workspace" : undefined}
-            className="app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[44px]! w-full min-w-0 items-center gap-3 rounded-[26px]! border-transparent! bg-transparent! px-3! py-2! md:py-1! text-left text-sidebar-foreground! shadow-none! backdrop-blur-none! transition-colors hover:bg-foreground/[0.045]!"
+            className={cn(
+              "app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[44px]! w-full min-w-0 items-center gap-3 rounded-[26px]! border-transparent! bg-transparent! px-3! py-2! md:py-1! text-left text-sidebar-foreground! [box-shadow:none]! backdrop-blur-none! transition-colors hover:bg-foreground/[0.045]!",
+              trailing && "md:min-h-[38px]! md:gap-1.5! md:rounded-[10px]! md:px-2!",
+              trailing && !open && "md:w-auto! md:max-w-full!",
+            )}
             onClick={() => setOpen((current) => !current)}
           >
             {!currentSpace && !currentSpacePending && (
@@ -916,11 +1046,11 @@ export function SidebarSpaceHeader({
             {currentSpacePending ? (
               <span aria-hidden className="app-space-switcher-name-pending my-[0.15em]! block! h-[20px]! w-[8.5rem]! max-w-[70%]! rounded-[6px]! border-0! bg-[color-mix(in_oklch,var(--sidebar-foreground)_16%,transparent)]! bg-none! shadow-none! filter-none! backdrop-blur-none! animate-[app-space-switcher-name-pending-pulse_1.4s_ease-in-out_infinite] motion-reduce:animate-none" />
             ) : (
-              <span className="app-space-switcher-name min-w-0 truncate text-[20px]! leading-[1.05]! font-black text-sidebar-foreground!">
+              <span className={cn("app-space-switcher-name min-w-0 truncate text-[20px]! leading-[1.05]! font-black text-sidebar-foreground!", trailing && "md:text-[17.5px]! md:font-[780]! md:tracking-[-0.02em]")}>
                 {currentSpace?.name || "xMatrix"}
               </span>
             )}
-            <ChevronDown className={cn("app-space-switcher-chevron ml-auto size-4 shrink-0 text-[var(--app-panel-ink-muted)] transition-[color,transform] duration-200 ease group-hover/trigger:text-[var(--app-panel-ink)] group-focus-visible/trigger:text-[var(--app-panel-ink)]", open && "rotate-180")} />
+            <ChevronDown className={cn("app-space-switcher-chevron size-4 shrink-0 text-[var(--app-panel-ink-muted)] transition-[color,transform] duration-200 ease group-hover/trigger:text-[var(--app-panel-ink)] group-focus-visible/trigger:text-[var(--app-panel-ink)]", trailing ? "ml-0.5 size-3.5" : "ml-auto", open && "rotate-180")} />
           </button>
           <div
             className="grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
@@ -957,6 +1087,8 @@ export function SidebarSpaceHeader({
         </div>
         </div>
         </div>
+        {trailing}
+        </>
       )}
       {error && (
         <div className="mt-1 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
@@ -1929,6 +2061,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   channel: catalogChannel,
   events,
   active,
+  unifiedDesktop = false,
+  linkedPeer = false,
   unreadCount: listedUnreadCount = 0,
   readCount,
   readCountsBaselineReady,
@@ -1945,6 +2079,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   const { onRowPointerDown, onRowClick } = usePointerFirstSelect(() => onSelect(channel));
   const focusedHumanMembers = channelFocusedHumanMembers(channel);
   const agentAvatarItems = channelOnlineAgentAvatarItems(channel);
+  const waitsOnReader = channelWaitsOnReader(channel);
+  const agentWorking = channelHasActiveWorkingAgent(channel);
   const pinActionLabel = isPinnedRoot
     ? `Unpin #${channelTitle(channel)}`
     : `Pin #${channelTitle(channel)}`;
@@ -1956,12 +2092,16 @@ export const ChannelNavItem = memo(function ChannelNavItem({
       fill={active}
       data-channel-row-id={channel.id}
       data-unread-mention={hasUnreadMention ? "true" : undefined}
+      data-linked-peer={unifiedDesktop && linkedPeer ? "true" : undefined}
+      data-waiting={unifiedDesktop && waitsOnReader ? "true" : undefined}
       className={cn(
         SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME,
         CHANNEL_CHAT_ROW_CLASS_NAME,
+        unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME,
+        unifiedDesktop && active && "[--app-row-title-weight:670]",
         active && "app-channel-row-active text-sidebar-accent-foreground",
       )}
-      style={{ paddingLeft: `${channelRowIndentPx(0)}px` }}
+      style={unifiedDesktop ? undefined : { paddingLeft: `${channelRowIndentPx(0)}px` }}
       onClick={onRowClick}
       onPointerDown={(event) => {
         if ((event.target as HTMLElement).closest("[data-channel-row-action='true']")) return;
@@ -1972,7 +2112,13 @@ export const ChannelNavItem = memo(function ChannelNavItem({
       {/* A chat row: who said what last reads under the title, the way a
           conversation list does, so the list answers "where is something
           happening" without opening each channel. */}
-      <span className={CHANNEL_ROW_TITLE_LINE_CLASS_NAME}>
+      <span className={cn(CHANNEL_ROW_TITLE_LINE_CLASS_NAME, unifiedDesktop && "relative")}>
+        {unifiedDesktop && waitsOnReader && (
+          <span
+            className="pointer-events-none absolute top-1/2 -left-[15.5px] size-[5.5px] -translate-y-1/2 rounded-full bg-[oklch(0.53_0.135_65)] shadow-[0_0_0_2.5px_oklch(0.54_0.13_66/0.14)]"
+            aria-hidden="true"
+          />
+        )}
         <button
           type="button"
           onClick={(event) => {
@@ -1981,10 +2127,36 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           }}
           className={cn(CHANNEL_ROW_TITLE_CLASS_NAME, "text-left")}
         >
-          <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>
-          <span className={CHANNEL_ROW_NAME_CLASS_NAME}>{channelTitle(channel)}</span>
+          {!unifiedDesktop && <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>}
+          <span className={cn(CHANNEL_ROW_NAME_CLASS_NAME, unifiedDesktop && linkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!")}>{channelTitle(channel)}</span>
         </button>
-        <span className={CHANNEL_ROW_TIME_CLASS_NAME}>{mobileChatTimeLabel(channelActivityAt(channel))}</span>
+        {unifiedDesktop && linkedPeer && (
+          <ArrowUpRight className="size-3 shrink-0 self-center text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open memory" />
+        )}
+        {unifiedDesktop ? (
+          <span
+            className={cn(
+              "shrink-0 self-center [font-family:var(--font-heading-family)] text-[11.3px]! leading-[16px]! font-[560]! whitespace-nowrap tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!",
+              waitsOnReader && "font-[660]! text-[var(--m-ink-attention,oklch(0.44_0.12_64))]!",
+            )}
+          >
+            {waitsOnReader ? (
+              "Needs you"
+            ) : (
+              <>
+                {agentWorking && (
+                  <span
+                    className="mr-1 inline-block size-[5px] rounded-full bg-[var(--app-panel-ink-muted,var(--muted-foreground))] align-middle opacity-72"
+                    aria-hidden="true"
+                  />
+                )}
+                {mobileChatTimeLabel(channelActivityAt(channel))}
+              </>
+            )}
+          </span>
+        ) : (
+          <span className={CHANNEL_ROW_TIME_CLASS_NAME}>{mobileChatTimeLabel(channelActivityAt(channel))}</span>
+        )}
       </span>
       <ChannelRowSecondLine
         channel={channel}
@@ -2007,7 +2179,12 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             event.stopPropagation();
             onMarkDone(channel);
           }}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100"
+          className={cn(
+            "flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+            unifiedDesktop
+              ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
+              : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
+          )}
         >
           <CheckCheck className="size-3.5" />
         </button>}<button
@@ -2023,7 +2200,9 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             "group/pin-toggle relative flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
             isPinnedRoot
               ? "text-sidebar-accent-foreground"
-              : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100"
+              : unifiedDesktop
+                ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
+                : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
           )}
         >
           <Pin

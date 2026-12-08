@@ -208,14 +208,21 @@ for (const width of [1280, 393]) {
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
     const tree = browser.getByTestId(width < 768 ? "page-list" : "page-tree");
-    const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
-    await expect(row("Current")).toContainText("Ready to ship");
-    await expect(row("Current").locator("strong")).toHaveText("Ready");
-    await expect(row("Outdated")).toContainText("Edited");
-    await expect(row("Missing")).toContainText("Edited");
-    await expect(row("Reading")).toContainText("codex:1 reading");
-    await expect(row("Editing")).toContainText("codex:1 editing · Status");
-    await expect(row("Discussion")).toContainText("Ada: Check the release");
+    if (width < 768) {
+      const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
+      await expect(row("Current")).toContainText("Ready to ship");
+      await expect(row("Current").locator("strong")).toHaveText("Ready");
+      await expect(row("Outdated")).toContainText("Edited");
+      await expect(row("Missing")).toContainText("Edited");
+      await expect(row("Reading")).toContainText("codex:1 reading");
+      await expect(row("Editing")).toContainText("codex:1 editing · Status");
+      await expect(row("Discussion")).toContainText("Ada: Check the release");
+    } else {
+      for (const title of ["Current", "Outdated", "Missing", "Reading", "Editing", "Discussion"]) {
+        await expect(tree.getByRole("button", { name: new RegExp(`^${title}`, "u") })).toBeVisible();
+      }
+      await expect(tree).not.toContainText("Ready to ship");
+    }
     await expect(tree).not.toContainText("Obsolete");
     await expect(tree).not.toContainText("Hidden by");
   });
@@ -273,14 +280,14 @@ test("a page is co-edited live and shows an Agent working on a section", async (
   await expect(tree).toContainText("Company");
   await expect(tree).toContainText("Relay");
   // A page's row counts its open discussions, in the count chip while one has replies not yet read;
-  // its second line says what is happening there, and ends with the faces of the Agents on the page.
+  // in the compact desktop Memory outline, live editing shows as a quiet brass dot instead of avatar/preview rows.
   const counts = tree.getByTestId("page-tree-discussions");
   await expect(counts.filter({ has: browser.locator(".app-count-pill") }))
     .toHaveAccessibleName("2 open discussions, 1 with unread replies");
   await expect(counts.filter({ hasNot: browser.locator(".app-count-pill") })).toHaveAccessibleName("1 open discussion");
-  await expect(tree.getByTestId("page-tree-agents").locator(".identity-avatar-face")).not.toHaveCount(0);
-  await expect(tree.getByRole("button", { name: /^Relay .*claude:2 editing · Status/u })).toBeVisible();
-  await expect(tree.getByRole("button", { name: /^Company .*Ada: Ship it Friday\?/u })).toBeVisible();
+  await expect(tree.getByTestId("memory-updated-dot")).toHaveCount(1);
+  await expect(tree.getByRole("button", { name: /^Relay/u })).toBeVisible();
+  await expect(tree.getByRole("button", { name: /^Company/u })).toBeVisible();
   // The first page is open; count the sessions of the page we switch to.
   await expect.poll(() => connections).toBeGreaterThan(0);
   connections = 0;
@@ -1674,16 +1681,15 @@ test("unified desktop sidebar shows Flow above Memory simultaneously and folds q
   await browser.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
 
   // Both Flow and Memory are visible in the single sidebar without switching tabs.
-  await expect(browser.getByTestId("flow-section-header")).toHaveText("Flow");
+  await expect(browser.getByTestId("flow-section-header")).toContainText("Flow");
   await expect(browser.getByTestId("memory-section-header")).toContainText("Memory");
   const memoryTree = browser.getByTestId("page-tree");
   await expect(memoryTree).toContainText("Relay");
   await expect(memoryTree.getByTestId("memory-updated-dot")).toHaveCount(1);
 
-  // Quiet older Flows (> 5) fold cleanly behind "Earlier flows" and expand on click.
+  // Quiet older Flows (> 5) fold cleanly behind "All N ›" in the Flow band and expand on click.
   const earlierToggle = browser.getByTestId("flow-earlier-toggle");
-  await expect(earlierToggle).toContainText("Earlier flows");
-  await expect(earlierToggle).toContainText("2");
+  await expect(earlierToggle).toContainText("All 8");
   await earlierToggle.click();
   await expect(browser.locator(`[data-channel-row-id="${extraFlows[6]!.id}"]`)).toBeVisible();
 
@@ -1714,8 +1720,8 @@ test("busy desktop Flow list stays bounded and never pushes Memory below the fol
   const memoryRow = browser.getByTestId("page-tree").getByRole("button", { name: /^Relay/u });
 
   // Collapsed state keeps newest Needs you (3) + newest Recent Flows (5) + selected (1) = 9,
-  // folding the remaining 16 behind Earlier flows while keeping the newest Flows at the top.
-  await expect(browser.getByTestId("flow-earlier-toggle")).toContainText("16");
+  // folding the remaining 16 behind "All 25 ›" while keeping the newest Flows at the top.
+  await expect(browser.getByTestId("flow-earlier-toggle")).toContainText("All 25");
   await expect(browser.locator(`[data-channel-row-id="${busyFlows[8]!.id}"]`)).toBeVisible();
   await expect(memoryHeader).toBeVisible();
   await expect(memoryRow).toBeVisible();
@@ -1724,7 +1730,7 @@ test("busy desktop Flow list stays bounded and never pushes Memory below the fol
   const collapsedRowBox = await memoryRow.boundingBox();
   expect(collapsedHeaderBox).not.toBeNull();
   expect(collapsedRowBox).not.toBeNull();
-  expect(collapsedHeaderBox!.y).toBeLessThan(520);
+  expect(collapsedHeaderBox!.y).toBeLessThan(560);
   expect(collapsedRowBox!.y + collapsedRowBox!.height).toBeLessThanOrEqual(900);
 
   // Expanding all 25 Flows scrolls inside the bounded Flow pane without pushing Memory off-screen.
@@ -1736,8 +1742,8 @@ test("busy desktop Flow list stays bounded and never pushes Memory below the fol
   expect(expandedFlowBox).not.toBeNull();
   expect(expandedHeaderBox).not.toBeNull();
   expect(expandedRowBox).not.toBeNull();
-  expect(expandedFlowBox!.height).toBeLessThanOrEqual(450);
-  expect(expandedHeaderBox!.y).toBeLessThan(540);
+  expect(expandedFlowBox!.height).toBeLessThanOrEqual(460);
+  expect(expandedHeaderBox!.y).toBeLessThan(580);
   expect(expandedRowBox!.y + expandedRowBox!.height).toBeLessThanOrEqual(900);
 });
 
