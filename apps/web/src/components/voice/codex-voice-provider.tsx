@@ -12,10 +12,13 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
+  AgentRegistrationSummary,
   ChannelMessage,
+  ChannelSnapshot,
   CodexVoiceAvailability,
   CodexVoicePreference,
 } from "@xmatrix/protocol";
+import { createConversation } from "@/components/dashboard/start-conversation";
 import { useAuth, useAuthToken } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import {
@@ -28,6 +31,7 @@ import {
   fetchCodexVoicePreference,
   fetchCodexVoiceStatus,
   fetchVoiceChannelHistory,
+  patchVoiceChannelMessage,
   sendVoiceMessageToChannel,
   type VoiceSessionTransport,
   type VoiceTranscriptEntry,
@@ -61,12 +65,11 @@ import {
   type PendingVoiceSend,
   type SpaceVoiceDirectiveEnv,
 } from "./space-voice-directives";
-import {
-  buildSpaceBrainInstructions,
-  executeSpaceVoiceToolCall,
-  SPACE_VOICE_DYNAMIC_TOOLS,
-} from "./space-voice-tools";
 import { subscribeSpaceLiveEvents } from "./space-live-events";
+import {
+  VoiceSessionChannelBridge,
+  type VoiceSessionChannelInfo,
+} from "./voice-session-channel";
 import {
   SpaceVoiceWatcher,
   type SpaceVoiceWatchSummary,
@@ -99,6 +102,7 @@ export interface CodexVoiceContextValue {
   microphoneLevel: number | null;
   transcripts: readonly VoiceTranscriptEntry[];
   activeWatches: readonly SpaceVoiceWatchSummary[];
+  voiceChannel: VoiceSessionChannelInfo | null;
   pendingSend: PendingVoiceSend | null;
   sendingPending: boolean;
   refreshAvailability: () => Promise<CodexVoiceAvailability | null>;
@@ -106,6 +110,7 @@ export interface CodexVoiceContextValue {
   stopVoice: () => Promise<void>;
   toggleMute: () => void;
   clearWatches: () => void;
+  openVoiceChannel: () => void;
   confirmPendingSend: () => Promise<void>;
   cancelPendingSend: () => void;
 }
@@ -140,9 +145,11 @@ export function CodexVoiceProvider({
   activeChannelId,
   pages,
   channels,
+  agentRegistrations = [],
   activeChannelMessages,
   onOpenPage,
   onOpenChannel,
+  onChannelCreated,
   children,
 }: {
   spaceId: string;
@@ -151,9 +158,11 @@ export function CodexVoiceProvider({
   activeChannelId: string | null;
   pages: readonly VoiceSpacePageSummary[];
   channels: readonly VoiceSpaceChannelSummary[];
+  agentRegistrations?: readonly AgentRegistrationSummary[];
   activeChannelMessages: readonly ChannelMessage[];
   onOpenPage: (pageId: string) => void;
   onOpenChannel: (channelId: string) => void;
+  onChannelCreated?: (channel: ChannelSnapshot) => void;
   children: ReactNode;
 }) {
   const token = useAuthToken();
@@ -171,6 +180,7 @@ export function CodexVoiceProvider({
   const [pendingSend, setPendingSend] = useState<PendingVoiceSend | null>(null);
   const [sendingPending, setSendingPending] = useState(false);
   const [activeWatches, setActiveWatches] = useState<SpaceVoiceWatchSummary[]>([]);
+  const [voiceChannel, setVoiceChannel] = useState<VoiceSessionChannelInfo | null>(null);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
 
   const slotRef = useRef<VoiceSessionSlot<VoiceSessionTransport> | null>(null);
@@ -195,7 +205,7 @@ export function CodexVoiceProvider({
   const lastViewportActionAtRef = useRef<number>(0);
   const fetchedPagesRef = useRef<VoiceSpacePageSummary[]>([]);
   const watcherRef = useRef<SpaceVoiceWatcher | null>(null);
-  const recentActivityRef = useRef<string[]>([]);
+  const voiceChannelBridgeRef = useRef<VoiceSessionChannelBridge | null>(null);
 
   const normalizedMessages = useMemo(
     () => normalizeChannelMessagesForVoice(activeChannelMessages),
@@ -206,25 +216,33 @@ export function CodexVoiceProvider({
     spaceId,
     spaceName,
     token,
+    userId: user?.id ?? null,
+    memberName: user?.name || user?.email || "Human",
     activeSurface,
     activeChannelId,
     pages,
     channels,
+    agentRegistrations,
     normalizedMessages,
     onOpenPage,
     onOpenChannel,
+    onChannelCreated,
   });
   liveRef.current = {
     spaceId,
     spaceName,
     token,
+    userId: user?.id ?? null,
+    memberName: user?.name || user?.email || "Human",
     activeSurface,
     activeChannelId,
     pages: pages.length > 0 ? pages : fetchedPagesRef.current,
     channels,
+    agentRegistrations,
     normalizedMessages,
     onOpenPage,
     onOpenChannel,
+    onChannelCreated,
   };
 
   const refreshAvailability = useCallback(async (signal?: AbortSignal) => {
@@ -256,7 +274,8 @@ export function CodexVoiceProvider({
     viewportRef.current = null;
     watcherRef.current?.dispose();
     watcherRef.current = null;
-    recentActivityRef.current = [];
+    voiceChannelBridgeRef.current?.dispose();
+    voiceChannelBridgeRef.current = null;
     focusedBlockIdRef.current = undefined;
     lastViewportDigestRef.current = "";
     lastSurfaceKeyRef.current = "";
@@ -267,6 +286,7 @@ export function CodexVoiceProvider({
     setPendingSend(null);
     setSendingPending(false);
     setActiveWatches([]);
+    setVoiceChannel(null);
   }, []);
 
   const stopVoice = useCallback(async (options?: { notifyRemote?: boolean; keepalive?: boolean }) => {
@@ -293,6 +313,8 @@ export function CodexVoiceProvider({
       viewportRef.current = null;
       watcherRef.current?.dispose();
       watcherRef.current = null;
+      voiceChannelBridgeRef.current?.dispose();
+      voiceChannelBridgeRef.current = null;
       void slot?.stop();
     };
   }, []);
@@ -361,11 +383,24 @@ export function CodexVoiceProvider({
       onStageSend: setPendingSend,
       onOpenPage: current.onOpenPage,
       onOpenChannel: current.onOpenChannel,
+      onOpenVoiceChannel: () => {
+        const ch = voiceChannelBridgeRef.current?.getChannel();
+        if (!ch) return { ok: false, label: "No Voice channel created yet" };
+        current.onOpenChannel(ch.id);
+        return { ok: true, label: `Opened Voice channel #${ch.name}` };
+      },
+      onDelegateToAgent: async (task) => {
+        const bridge = voiceChannelBridgeRef.current;
+        if (!bridge) {
+          return { dispatched: false, summary: "Voice channel bridge is not active." };
+        }
+        const res = await bridge.delegateTask(task, liveRef.current.activeSurface);
+        return { dispatched: res.dispatched, summary: res.summary };
+      },
       onPagesLoaded: (loaded) => {
         fetchedPagesRef.current = loaded;
       },
       watcher: watcherRef.current,
-      getRecentActivity: () => recentActivityRef.current,
     };
   }, []);
 
@@ -617,6 +652,7 @@ export function CodexVoiceProvider({
 
     const unsubscribe = subscribeSpaceLiveEvents((event) => {
       if (!slot.isCurrentSession(activeSession)) return;
+      voiceChannelBridgeRef.current?.handleLiveEvent(event);
       watcher.handleLiveEvent(event);
 
       const belongsToSpace =
@@ -631,7 +667,6 @@ export function CodexVoiceProvider({
           liveRef.current.channels.find((c) => c.id === event.channelId)?.name || event.channelName;
         const snippet = event.message.body.replace(/\s+/gu, " ").trim().slice(0, 120);
         const line = `- #${chName} [${event.message.author} ${event.change === "edited" ? "edited" : "posted"}]: ${snippet}`;
-        recentActivityRef.current = [...recentActivityRef.current.slice(-29), line];
         // Active channel already syncs verbatim diffs above; keep other channels silently synced here.
         if (
           !event.isOwnMessage &&
@@ -642,9 +677,6 @@ export function CodexVoiceProvider({
             silentDigestTimer = setTimeout(flushSilentDigest, 8_000);
           }
         }
-      } else if (event.kind === "channel_created") {
-        const line = `- New channel created: #${event.channelName}`;
-        recentActivityRef.current = [...recentActivityRef.current.slice(-29), line];
       }
     });
 
@@ -655,6 +687,15 @@ export function CodexVoiceProvider({
       watcher.dispose();
     };
   }, [isLive, spaceId, user?.id]);
+
+  // Keep the Voice channel badge synced when xMatrix auto-names the channel.
+  useEffect(() => {
+    if (!voiceChannel) return;
+    const latest = channels.find((c) => c.id === voiceChannel.id);
+    if (latest && latest.name && latest.name !== voiceChannel.name) {
+      voiceChannelBridgeRef.current?.syncChannelName(latest.name);
+    }
+  }, [channels, voiceChannel]);
 
   const launchVoiceSessionWithTicket = useCallback(
     async (
@@ -739,10 +780,6 @@ export function CodexVoiceProvider({
         ? captureViewportSnapshot(vpKind, current.activeSurface.id, current.activeSurface.title)
         : null;
       const instructions = buildVoiceSystemInstructions(snapshot, { spaceName: current.spaceName });
-      const brainInstructions = buildSpaceBrainInstructions({
-        spaceName: current.spaceName,
-        activeSurface: current.activeSurface,
-      });
       const initialItems = buildSpaceVoiceInitialItems({
         spaceName: current.spaceName,
         activeSurface: current.activeSurface,
@@ -801,6 +838,9 @@ export function CodexVoiceProvider({
           onTranscript(entry) {
             if (!slot.isCurrentSession(session)) return;
             appendTranscript(entry);
+            if (entry.role === "user") {
+              void voiceChannelBridgeRef.current?.recordTranscript("user", entry.text);
+            }
             if (entry.role === "user" && Date.now() - lastViewportActionAtRef.current > 1_500) {
               const spokenCommand = parseUserViewportCommand(entry.text);
               if (spokenCommand) {
@@ -823,46 +863,54 @@ export function CodexVoiceProvider({
           },
           onAssistantText(text) {
             if (!slot.isCurrentSession(session)) return;
-            if (Date.now() - lastViewportActionAtRef.current > 1_500) {
-              const directives = parseVoiceDirectives(text);
-              if (directives.length > 0) {
-                void runDirectives(directives).then((res) => {
-                  if (res.replyParts.length > 0 && slot.isCurrentSession(session)) {
-                    void session.appendContext("developer", res.replyParts.join("\n\n"));
-                  }
-                });
-              }
+            const directives = parseVoiceDirectives(text);
+            const hasNonViewportAction = directives.some(
+              (d) =>
+                d.kind !== "scroll" &&
+                d.kind !== "focus" &&
+                d.kind !== "back" &&
+                d.kind !== "pending",
+            );
+            if (
+              directives.length > 0 &&
+              (hasNonViewportAction || Date.now() - lastViewportActionAtRef.current > 1_500)
+            ) {
+              void runDirectives(directives).then((res) => {
+                if (res.replyParts.length > 0 && slot.isCurrentSession(session)) {
+                  void session.appendContext("developer", res.replyParts.join("\n\n"));
+                }
+              });
             }
             const clean = stripVoiceDirectives(text);
             if (clean) {
               appendTranscript({ id: crypto.randomUUID(), role: "assistant", text: clean, at: Date.now() });
+              void voiceChannelBridgeRef.current?.recordTranscript("assistant", clean);
             }
-          },
-          onToolCall(callId, tool, argumentsJson) {
-            if (!slot.isCurrentSession(session)) return;
-            const env = buildDirectiveEnv();
-            if (!env) {
-              void session.sendToolResult(callId, false, "Voice session is no longer authenticated.");
-              return;
-            }
-            void executeSpaceVoiceToolCall(tool, argumentsJson, env).then(({ success, text }) => {
-              if (!slot.isCurrentSession(session)) return;
-              void session.sendToolResult(callId, success, text);
-            });
-          },
-          onReasoning() {
-            if (!slot.isCurrentSession(session)) return;
-            setLastAction("Thinking across Space…");
           },
           onDelegation(itemId, text) {
             if (!slot.isCurrentSession(session)) return;
             const directives = parseDelegatedVoiceDirectives(text);
+            if (directives.length === 0) {
+              const bridge = voiceChannelBridgeRef.current;
+              if (bridge) {
+                void bridge.delegateTask(text, liveRef.current.activeSurface).then((res) => {
+                  if (!slot.isCurrentSession(session)) return;
+                  session.sendDelegationResult(
+                    itemId,
+                    res.summary || "Handed off to the backing Space Agent.",
+                  );
+                });
+                return;
+              }
+            }
             const hasSpaceAction = directives.some(
               (d) =>
                 d.kind === "open_page" ||
                 d.kind === "read_page" ||
                 d.kind === "open_channel" ||
                 d.kind === "read_channel" ||
+                d.kind === "open_voice_channel" ||
+                d.kind === "agent" ||
                 d.kind === "list_space" ||
                 d.kind === "watch" ||
                 d.kind === "unwatch" ||
@@ -897,14 +945,88 @@ export function CodexVoiceProvider({
           },
         },
       });
+      const channelBridge = new VoiceSessionChannelBridge({
+        spaceId: current.spaceId,
+        spaceName: current.spaceName,
+        memberName: current.memberName,
+        userId: current.userId,
+        voiceMachineId: machine.machineId,
+        voiceMachineName: machine.machineName,
+        getRegistrations: () => liveRef.current.agentRegistrations,
+        getActiveSurface: () => liveRef.current.activeSurface,
+        createChannel: async ({ spaceId: targetSpaceId, memberName, body, requestKey }) => {
+          const activeToken = liveRef.current.token;
+          if (!activeToken) throw new Error("Voice session is no longer authenticated.");
+          const created = await createConversation({
+            spaceId: targetSpaceId,
+            memberName,
+            mode: "open",
+            body,
+            metadata: { source: "codex_voice" },
+            token: activeToken,
+            requestKey,
+          });
+          liveRef.current.onChannelCreated?.(created);
+          return { id: created.id, name: created.name || "Voice" };
+        },
+        postMessage: async ({ channelId, body, launch }) => {
+          const activeToken = liveRef.current.token;
+          if (!activeToken) throw new Error("Voice session is no longer authenticated.");
+          return sendVoiceMessageToChannel({ channelId, body, token: activeToken, launch });
+        },
+        patchMessage: async ({ channelId, messageId, body }) => {
+          const activeToken = liveRef.current.token;
+          if (!activeToken) return;
+          await patchVoiceChannelMessage({ channelId, messageId, body, token: activeToken });
+        },
+        fetchHistory: async (channelId, limit, signal) => {
+          const activeToken = liveRef.current.token;
+          if (!activeToken) return [];
+          return fetchVoiceChannelHistory(channelId, activeToken, limit, signal);
+        },
+        onChannelReady: (ch) => {
+          if (slot.isCurrentSession(session)) {
+            setVoiceChannel(ch);
+          }
+        },
+        onStatusLabel: (label) => {
+          if (slot.isCurrentSession(session)) {
+            setLastAction(label);
+          }
+        },
+        onAgentReply: (reply) => {
+          if (!slot.isCurrentSession(session)) return;
+          const contextText = `[Voice Agent Result from ${reply.agentLabel} in #${reply.channelName}]\n${reply.rawBody.slice(0, 3_600)}`;
+          const speechPrompt = `[Voice Agent Result] The backing xMatrix Agent (${reply.agentLabel}) finished in #${reply.channelName}. Report the outcome concisely and naturally in the user's language:\n${reply.spokenText}`;
+          void session.appendContext("developer", contextText).then(() => {
+            if (slot.isCurrentSession(session)) {
+              void session.speakProactively(speechPrompt);
+            }
+          });
+        },
+        onAgentQuestion: (question) => {
+          if (!slot.isCurrentSession(session)) return;
+          const contextText = `[Voice Agent Question in #${question.channelName}]\n${question.rawBody.slice(0, 2_000)}`;
+          const speechPrompt = `[Voice Agent Question] The backing xMatrix Agent needs user input in #${question.channelName}. Briefly tell the user in their language and let them know they can open the Voice channel to answer:\n${question.spokenText}`;
+          void session.appendContext("developer", contextText).then(() => {
+            if (slot.isCurrentSession(session)) {
+              void session.speakProactively(speechPrompt);
+            }
+          });
+        },
+      });
+      voiceChannelBridgeRef.current?.dispose();
+      voiceChannelBridgeRef.current = channelBridge;
       if (!slot.attachSession(ticket.epoch, session)) {
+        channelBridge.dispose();
+        if (voiceChannelBridgeRef.current === channelBridge) {
+          voiceChannelBridgeRef.current = null;
+        }
         await session.stop();
         return;
       }
       await session.start({
         instructions,
-        brainInstructions,
-        dynamicTools: SPACE_VOICE_DYNAMIC_TOOLS,
         ...(initialItems.length > 0 ? { initialItems } : {}),
         ...(selectedVoice ? { voice: selectedVoice } : {}),
       });
@@ -912,7 +1034,7 @@ export function CodexVoiceProvider({
         await session.stop();
       }
     },
-    [appendTranscript, buildDirectiveEnv, resetSessionSurfaceState, runDirectives],
+    [appendTranscript, resetSessionSurfaceState, runDirectives],
   );
 
   const startVoice = useCallback(async () => {
@@ -1048,6 +1170,12 @@ export function CodexVoiceProvider({
     }
   }, []);
 
+  const openVoiceChannel = useCallback(() => {
+    const ch = voiceChannelBridgeRef.current?.getChannel();
+    if (!ch) return;
+    liveRef.current.onOpenChannel(ch.id);
+  }, []);
+
   const surfaceLabel =
     activeSurface.kind === "page"
       ? `Page · ${activeSurface.title}`
@@ -1066,6 +1194,7 @@ export function CodexVoiceProvider({
       microphoneLevel,
       transcripts,
       activeWatches,
+      voiceChannel,
       pendingSend,
       sendingPending,
       refreshAvailability,
@@ -1073,6 +1202,7 @@ export function CodexVoiceProvider({
       stopVoice,
       toggleMute,
       clearWatches,
+      openVoiceChannel,
       confirmPendingSend,
       cancelPendingSend,
     }),
@@ -1085,6 +1215,7 @@ export function CodexVoiceProvider({
       detail,
       lastAction,
       microphoneLevel,
+      openVoiceChannel,
       pendingSend,
       refreshAvailability,
       sendingPending,
@@ -1095,6 +1226,7 @@ export function CodexVoiceProvider({
       toggleMute,
       transcripts,
       uiState,
+      voiceChannel,
     ],
   );
 

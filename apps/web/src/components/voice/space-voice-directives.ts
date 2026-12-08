@@ -36,9 +36,10 @@ export interface SpaceVoiceDirectiveEnv {
   onStageSend: (draft: PendingVoiceSend) => void;
   onOpenPage: (pageId: string) => void;
   onOpenChannel: (channelId: string) => void;
+  onOpenVoiceChannel?: () => { ok: boolean; label: string };
+  onDelegateToAgent?: (task: string) => Promise<{ dispatched: boolean; summary: string }>;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
   watcher?: SpaceVoiceWatcher | null;
-  getRecentActivity?: () => readonly string[];
 }
 
 export interface SpaceVoiceDirectiveResult {
@@ -270,6 +271,32 @@ export async function executeSpaceVoiceDirectives(
         `Started live watch "${watch.label}" (${watch.id}, mode: ${watch.mode}). Will stay completely silent until genuine updates arrive.`,
       );
       executed = true;
+      continue;
+    }
+
+    if (directive.kind === "open_voice_channel") {
+      const outcome = env.onOpenVoiceChannel?.();
+      if (outcome) {
+        env.onStatusLabel(outcome.label);
+        replyParts.push(outcome.label);
+        if (outcome.ok) {
+          executed = true;
+          viewportMoved = true;
+        }
+      } else {
+        replyParts.push("No Voice channel has been created yet in this call.");
+      }
+      continue;
+    }
+
+    if (directive.kind === "agent") {
+      if (!env.onDelegateToAgent) {
+        replyParts.push("Backing Space Agent delegation is unavailable in this voice session.");
+        continue;
+      }
+      const res = await env.onDelegateToAgent(directive.task);
+      if (res.summary) replyParts.push(res.summary);
+      if (res.dispatched) executed = true;
       continue;
     }
 

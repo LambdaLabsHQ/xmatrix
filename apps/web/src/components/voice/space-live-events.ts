@@ -1,6 +1,7 @@
 import {
   channelActivityOf,
   isAgentInstruction,
+  isChannelActivity,
   isNornAskProgramMessage,
   type ChannelMessage,
 } from "@xmatrix/protocol";
@@ -38,6 +39,16 @@ export type SpaceLiveEvent =
       resource: string;
       revision: number;
       channelId?: string;
+      at: number;
+    }
+  | {
+      kind: "agent_instance_state";
+      spaceId?: string;
+      channelId: string;
+      instanceId: string;
+      channelInstanceId?: string;
+      agentName?: string;
+      status: string;
       at: number;
     };
 
@@ -107,9 +118,13 @@ export function buildVoiceChannelMessageEvent(input: {
       id: input.entry.messageId,
       ...(typeof input.entry.sequence === "number" ? { sequence: input.entry.sequence } : {}),
       author,
+      ...(input.entry.from?.agentName ? { agentName: input.entry.from.agentName } : {}),
+      ...(input.entry.from?.instanceId ? { instanceId: input.entry.from.instanceId } : {}),
       kind: input.entry.from?.kind,
       body: (input.entry.body ?? "").trim(),
       editedAt: input.entry.editedAt ?? null,
+      ...(isChannelActivity(input.entry.metadata) ? { isActivity: true } : {}),
+      ...(input.entry.messageId.startsWith("norn:") ? { isNornCard: true } : {}),
     },
     isOwnMessage: input.isOwnMessage,
     at: input.at ?? Date.now(),

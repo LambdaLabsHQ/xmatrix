@@ -2809,9 +2809,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       activeChannelId={selectedChannel?.id ?? null}
       pages={voicePages}
       channels={voiceChannels}
+      agentRegistrations={registrationCatalog.data?.registrations ?? []}
       activeChannelMessages={renderableHistory}
       onOpenPage={openPage}
       onOpenChannel={selectSearchChannel}
+      onChannelCreated={(created) => setChannels((current) => replaceChannel(current, created))}
     >
       {/* One live root subscription per loaded Space. Renders nothing. */}
       {channelCatalogPaging.roots}

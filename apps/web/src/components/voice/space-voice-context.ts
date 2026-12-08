@@ -1,4 +1,4 @@
-import type { ChannelMessage, CodexVoiceInitialItem } from "@xmatrix/protocol";
+import { isChannelActivity, type ChannelMessage, type CodexVoiceInitialItem } from "@xmatrix/protocol";
 
 /**
  * Pure Space-level context builder, live diff engine, and target resolver for
@@ -27,9 +27,13 @@ export interface VoiceChannelMessageEntry {
   sequence?: number;
   author: string;
   authorUserId?: string;
+  agentName?: string;
+  instanceId?: string;
   kind?: string;
   body: string;
   editedAt?: string | null;
+  isActivity?: boolean;
+  isNornCard?: boolean;
 }
 
 export type VoiceActiveSurface =
@@ -83,9 +87,13 @@ export function normalizeChannelMessagesForVoice(
       ...(typeof msg.sequence === "number" ? { sequence: msg.sequence } : {}),
       author,
       ...(authorUserId ? { authorUserId } : {}),
+      ...(msg.from?.agentName ? { agentName: msg.from.agentName } : {}),
+      ...(msg.from?.instanceId ? { instanceId: msg.from.instanceId } : {}),
       kind: msg.from?.kind,
       body,
       editedAt: msg.editedAt ?? null,
+      ...(isChannelActivity(msg.metadata) ? { isActivity: true } : {}),
+      ...(msg.messageId.startsWith("norn:") ? { isNornCard: true } : {}),
     });
   }
   return entries;

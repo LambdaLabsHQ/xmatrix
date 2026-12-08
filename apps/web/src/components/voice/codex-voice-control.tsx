@@ -162,6 +162,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         microphoneLevel={voice.microphoneLevel}
         transcripts={voice.transcripts}
         activeWatches={voice.activeWatches}
+        voiceChannel={voice.voiceChannel}
         pendingSend={voice.pendingSend}
         sendingPending={voice.sendingPending}
         showInlineControls={variant !== "header"}
@@ -172,6 +173,10 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         }}
         onRetry={handleStart}
         onClearWatches={voice.clearWatches}
+        onOpenVoiceChannel={() => {
+          setPopoverMode("closed");
+          voice.openVoiceChannel();
+        }}
         onConfirmPendingSend={() => void voice.confirmPendingSend()}
         onCancelPendingSend={voice.cancelPendingSend}
       />

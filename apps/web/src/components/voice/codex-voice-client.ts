@@ -196,16 +196,36 @@ export async function sendVoiceMessageToChannel(input: {
   body: string;
   token: string;
   underMessageId?: string;
-}): Promise<void> {
-  const payload: Record<string, unknown> = { body: input.body, launch: true };
+  launch?: boolean;
+}): Promise<{ messageId?: string }> {
+  const payload: Record<string, unknown> = {
+    body: input.body,
+    launch: input.launch ?? true,
+  };
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
   }
-  await xmatrixApiRequest({
+  const response = await xmatrixApiRequest<{ message?: { messageId?: string }; messageId?: string }>({
     url: `/api/xmatrix/channels/${encodeURIComponent(input.channelId)}/messages`,
     method: "POST",
     token: input.token,
     body: payload,
+  });
+  const messageId = response?.message?.messageId ?? response?.messageId;
+  return messageId ? { messageId } : {};
+}
+
+export async function patchVoiceChannelMessage(input: {
+  channelId: string;
+  messageId: string;
+  body: string;
+  token: string;
+}): Promise<void> {
+  await xmatrixApiRequest({
+    url: `/api/xmatrix/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(input.messageId)}`,
+    method: "PATCH",
+    token: input.token,
+    body: { body: input.body },
   });
 }
 
