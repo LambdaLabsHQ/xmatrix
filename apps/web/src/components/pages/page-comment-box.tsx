@@ -81,7 +81,7 @@ export function PageCommentBox({ text, alignment, onText, onSend, onClose }: {
           value={text}
           aria-label="Comment"
           placeholder="写下评论…（Enter 发送，Shift+Enter 换行）"
-          className="min-h-9 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none"
+          className="min-h-9 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-5 text-foreground caret-current placeholder:text-muted-foreground focus:outline-none"
           onChange={(event) => onText(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
