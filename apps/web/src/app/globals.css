@@ -3909,6 +3909,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-page-overview-row
   padding: 15px var(--app-list-row-end) 16px calc(12px + 24px) !important;
 }
 
+/* In the unified desktop sidebar, Space title and Flow/Memory band icons sit at
+   18px; align the full-height Overview entry to the same left edge. */
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-page-overview-row.app-unified-overview-row.app-list-row {
+  padding-left: 18px !important;
+}
+
 @media (max-width: 767px) {
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-mobile-chat-pane .app-page-overview-row.app-list-row {
     padding-left: var(--app-list-row-start) !important;

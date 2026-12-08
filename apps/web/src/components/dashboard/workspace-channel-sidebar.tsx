@@ -670,7 +670,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           <div
             className={cn(
               "app-unified-flow-pane flex min-h-0 shrink-0 flex-col",
-              flowPaneBounded && "max-h-[48%] shrink",
+              flowPaneBounded && "max-h-[45%] shrink",
             )}
             data-testid="flow-sidebar-pane"
           >
