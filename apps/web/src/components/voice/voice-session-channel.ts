@@ -15,16 +15,19 @@ import type {
  * Keeps voice completely decoupled from bespoke per-action Space tools:
  * - Lazily creates one regular `open` Channel on the first spoken turn or task
  *   delegation (no clutter on accidental mic clicks).
+ * - Enforces a strict fail-closed P0#2 audience boundary (`canWriteToOpenChannel`):
+ *   if the voice session has loaded any restricted Page or closed Channel context,
+ *   no open Channel is created and no title, transcript, or model-generated task
+ *   body is written to an open Channel.
  * - Persists spoken dialogue into one living transcript block via `launch: false`
- *   and silent `PATCH` (no `notifyAgents`) strictly when no restricted Page or
- *   closed Channel context is in scope (P0#2 privacy boundary).
- * - Routes any Space read/write/action request verbatim into the Voice Channel
- *   to a real xMatrix Agent Run: first task launches with the resolved `@agent`
- *   summon (`start`), and follow-up tasks send plain messages (`steer`) so an
- *   active turn merges the follow-up instead of getting interrupted by `@instance`.
- * - Speaks ONLY authoritative finalized replies (`execution.finalReply.messageId`
- *   or post-idle non-progress messages) and Norn confirmation cards, NEVER
- *   speaking intermediate progress blocks while the Agent is still `busy`.
+ *   and silent `PATCH` (no `notifyAgents`) so chitchat never wakes the Agent.
+ * - Routes natural-language Space tasks verbatim into the Voice Channel to a
+ *   real xMatrix Agent Run: first task launches with `@agent` (`start`), and
+ *   follow-up tasks send plain messages (`steer`) so active runs merge instead
+ *   of getting interrupted by `@instance`.
+ * - Speaks ONLY the authoritative finalized reply named by the Hub invocation
+ *   receipt (`execution.finalReply.messageId`) plus Norn question/confirm cards,
+ *   never mistaking intermediate progress edits for final replies even on `idle`.
  */
 
 export interface VoiceSessionChannelInfo {
@@ -64,11 +67,12 @@ export interface VoiceSessionChannelBridgeConfig {
   getRegistrations?: () => readonly AgentRegistrationSummary[];
   getActiveSurface: () => VoiceActiveSurface;
   /**
-   * P0#2 privacy gate: returns false whenever the voice session has loaded
-   * restricted Page or closed Channel context, preventing spoken transcripts
-   * derived from restricted material from being written into an open Channel.
+   * P0#2 audience boundary: returns false whenever the voice session holds or
+   * has touched restricted Page or closed Channel context, blocking ALL writes
+   * (channel creation/title, transcripts, and model-generated task bodies) to
+   * an open Voice Channel.
    */
-  canRecordPublicTranscript?: () => boolean;
+  canWriteToOpenChannel?: () => boolean;
   createChannel: (input: {
     spaceId: string;
     memberName: string;
@@ -92,10 +96,10 @@ export interface VoiceSessionChannelBridgeConfig {
   ) => Promise<VoiceChannelMessageEntry[]>;
   /**
    * Authoritative execution receipt lookup (`execution.finalReply.messageId`)
-   * from the Channel's invocation records so Voice speaks only the true final
-   * reply block for the dispatched task.
+   * from the Channel's invocation records so Voice speaks strictly the true
+   * final reply for the dispatched task.
    */
-  fetchFinalReplyMessageId?: (
+  fetchFinalReplyMessageId: (
     channelId: string,
     sourceMessageId: string,
     signal?: AbortSignal,
@@ -104,15 +108,11 @@ export interface VoiceSessionChannelBridgeConfig {
   onStatusLabel?: (label: string) => void;
   onAgentReply: (payload: VoiceAgentReplyPayload) => void;
   onAgentQuestion: (payload: VoiceAgentQuestionPayload) => void;
-  idleFlushMs?: number;
-  replySettleMs?: number;
   pollIntervalMs?: number;
   maxBusyPollMs?: number;
 }
 
-const DEFAULT_IDLE_FLUSH_MS = 250;
-const DEFAULT_REPLY_SETTLE_MS = 4_500;
-const DEFAULT_POLL_INTERVAL_MS = 6_000;
+const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_MAX_BUSY_POLL_MS = 180_000;
 const MAX_TRANSCRIPT_BLOCK_CHARS = 12_000;
 const DUPLICATE_TASK_WINDOW_MS = 2_500;
@@ -239,18 +239,6 @@ export function formatVoiceChannelTaskBody(input: {
   return lines.join("\n");
 }
 
-/** Heuristic for detecting an intermediate Agent progress block that is still being edited. */
-export function looksLikeInProgressAgentBlock(body: string): boolean {
-  const firstLine = body
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!firstLine) return false;
-  return /^(?:#{1,4}\s*)?\*{0,2}\s*(?:进度|进展|处理中|正在|Progress|Working|Status|In progress)\s*[：:]/iu.test(
-    firstLine,
-  );
-}
-
 /** Strips noisy markdown/code syntax so proactive voice playback sounds natural and concise. */
 export function formatAgentReplyForSpeech(rawBody: string, maxChars = 1_100): string {
   const withoutFences = rawBody.replace(/```[\s\S]*?```/gu, " [code omitted] ");
@@ -273,8 +261,6 @@ function summarizeProgressLine(body: string): string {
 
 export class VoiceSessionChannelBridge {
   private readonly config: VoiceSessionChannelBridgeConfig;
-  private readonly idleFlushMs: number;
-  private readonly replySettleMs: number;
   private readonly pollIntervalMs: number;
   private readonly maxBusyPollMs: number;
 
@@ -286,7 +272,6 @@ export class VoiceSessionChannelBridge {
   private writeChain: Promise<void> = Promise.resolve();
 
   private agentLaunched = false;
-  private agentInstanceBusy = false;
   private awaitingReply = false;
   private busySinceAt = 0;
   private lastDispatchedTaskMessageId: string | null = null;
@@ -296,22 +281,15 @@ export class VoiceSessionChannelBridge {
   private readonly ownMessageIds = new Set<string>();
   private readonly announcedSnapshots = new Map<string, string>();
   private readonly observedAgentMessages = new Map<string, { author: string; body: string }>();
-  private pendingCandidate: {
-    messageId: string;
-    author: string;
-    body: string;
-  } | null = null;
-  private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollInFlight = false;
   private receiptCheckInFlight = false;
+  private receiptCheckQueued = false;
   private readonly abortController = new AbortController();
   private disposed = false;
 
   constructor(config: VoiceSessionChannelBridgeConfig) {
     this.config = config;
-    this.idleFlushMs = config.idleFlushMs ?? DEFAULT_IDLE_FLUSH_MS;
-    this.replySettleMs = config.replySettleMs ?? DEFAULT_REPLY_SETTLE_MS;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxBusyPollMs = config.maxBusyPollMs ?? DEFAULT_MAX_BUSY_POLL_MS;
     this.createRequestKey =
@@ -331,8 +309,8 @@ export class VoiceSessionChannelBridge {
     this.config.onChannelReady?.({ ...this.channel });
   }
 
-  private isPublicTranscriptAllowed(): boolean {
-    return this.config.canRecordPublicTranscript ? this.config.canRecordPublicTranscript() : true;
+  private isOpenChannelWriteAllowed(): boolean {
+    return this.config.canWriteToOpenChannel ? this.config.canWriteToOpenChannel() : true;
   }
 
   private enqueueWrite<T>(op: () => Promise<T>): Promise<T> {
@@ -345,7 +323,7 @@ export class VoiceSessionChannelBridge {
   }
 
   private async ensureChannelLocked(seedText: string): Promise<VoiceSessionChannelInfo | null> {
-    if (this.disposed) return null;
+    if (this.disposed || !this.isOpenChannelWriteAllowed()) return null;
     if (this.channel) return this.channel;
     if (!this.ensureChannelPromise) {
       const seed = seedText.replace(/\s+/gu, " ").trim().slice(0, 140) || "Voice session";
@@ -371,6 +349,7 @@ export class VoiceSessionChannelBridge {
   }
 
   private async flushTranscriptLocked(seedText: string): Promise<VoiceSessionChannelInfo | null> {
+    if (!this.isOpenChannelWriteAllowed()) return null;
     const channel = await this.ensureChannelLocked(seedText);
     if (!channel || this.disposed) return null;
     const body = formatVoiceTranscriptBlock(this.transcriptTurns);
@@ -398,16 +377,15 @@ export class VoiceSessionChannelBridge {
    * Lazily records a spoken user or assistant turn into the Voice Channel's
    * living transcript block. Uses `launch: false` for the initial block and
    * silent `PATCH`es afterward so pure chitchat never wakes the backing Agent.
-   * Skips writing to the open Voice Channel whenever restricted/closed context
-   * is active (P0#2 privacy boundary).
+   * Refuses fail-closed whenever restricted/closed context is active (P0#2).
    */
   recordTranscript(role: "user" | "assistant", rawText: string): Promise<void> {
     const text = rawText.replace(/\s+/gu, " ").trim();
-    if (!text || this.disposed || !this.isPublicTranscriptAllowed()) {
+    if (!text || this.disposed || !this.isOpenChannelWriteAllowed()) {
       return Promise.resolve();
     }
     return this.enqueueWrite(async () => {
-      if (this.disposed || !this.isPublicTranscriptAllowed()) return;
+      if (this.disposed || !this.isOpenChannelWriteAllowed()) return;
       this.transcriptTurns.push({ role, text });
       try {
         await this.flushTranscriptLocked(text);
@@ -419,9 +397,9 @@ export class VoiceSessionChannelBridge {
 
   /**
    * Delegates a natural-language task directly to the real xMatrix Agent Run
-   * in this session's open Voice Channel. The first delegation includes the
-   * resolved `@agent` summon (`start`); subsequent delegations send plain
-   * follow-up messages so active runs merge/steer instead of interrupting.
+   * in this session's open Voice Channel. Refuses fail-closed when restricted
+   * Page or closed Channel context is in scope so model-generated text and
+   * channel titles can never leak restricted facts into an open Flow (P0#2).
    */
   delegateTask(
     rawTask: string,
@@ -431,6 +409,17 @@ export class VoiceSessionChannelBridge {
     if (!task || this.disposed) {
       return Promise.resolve({ dispatched: false, channel: this.getChannel(), summary: "" });
     }
+    const surface = activeSurface ?? this.config.getActiveSurface();
+    if (!this.isOpenChannelWriteAllowed() || surface.isRestricted) {
+      this.config.onStatusLabel?.("Open-channel write paused (restricted context)");
+      return Promise.resolve({
+        dispatched: false,
+        channel: this.getChannel(),
+        summary:
+          "Blocked posting to an open Voice channel because restricted Page or private Channel context is active in this call. Start a fresh voice call on an open view or perform the edit inside the restricted surface.",
+      });
+    }
+
     const now = Date.now();
     const dedupeKey = task.toLowerCase();
     if (dedupeKey === this.lastTaskKey && now - this.lastTaskAt < DUPLICATE_TASK_WINDOW_MS) {
@@ -447,11 +436,19 @@ export class VoiceSessionChannelBridge {
       if (this.disposed) {
         return { dispatched: false, channel: this.getChannel(), summary: "" };
       }
+      if (!this.isOpenChannelWriteAllowed() || surface.isRestricted) {
+        this.config.onStatusLabel?.("Open-channel write paused (restricted context)");
+        return {
+          dispatched: false,
+          channel: this.getChannel(),
+          summary:
+            "Blocked posting to an open Voice channel because restricted Page or private Channel context is active in this call.",
+        };
+      }
       try {
         // Establish the living transcript block with `launch: false` BEFORE
-        // launching any Agent (when public transcripts are allowed) so future
-        // transcript patches never wake the Agent.
-        if (!this.transcriptMessageId && this.isPublicTranscriptAllowed()) {
+        // launching any Agent so future transcript patches never wake the Agent.
+        if (!this.transcriptMessageId) {
           if (this.transcriptTurns.length === 0) {
             this.transcriptTurns.push({ role: "user", text: task });
           }
@@ -485,7 +482,7 @@ export class VoiceSessionChannelBridge {
         const body = formatVoiceChannelTaskBody({
           summon,
           spaceName: this.config.spaceName,
-          activeSurface: activeSurface ?? this.config.getActiveSurface(),
+          activeSurface: surface,
           task,
         });
 
@@ -501,7 +498,6 @@ export class VoiceSessionChannelBridge {
         this.agentLaunched = true;
         this.awaitingReply = true;
         this.busySinceAt = Date.now();
-        this.clearPendingCandidate();
         this.startSafetyPoll();
         this.config.onStatusLabel?.(`Thinking: Voice Agent working in #${channel.name}…`);
 
@@ -534,15 +530,9 @@ export class VoiceSessionChannelBridge {
     if (event.kind === "agent_instance_state") {
       if (event.channelId !== this.channel.id) return;
       const isBusy = event.status === "busy" || event.status === "starting";
-      this.agentInstanceBusy = isBusy;
-      if (isBusy) {
-        // Cancel any pending fallback flush while the Agent is actively running.
-        if (this.settleTimer) {
-          clearTimeout(this.settleTimer);
-          this.settleTimer = null;
-        }
-      } else {
-        void this.handleAgentBecameIdle();
+      if (!isBusy) {
+        // Never guess finality from `idle` alone; re-check the authoritative invocation receipt.
+        void this.checkAuthoritativeFinalReply();
       }
       return;
     }
@@ -555,23 +545,12 @@ export class VoiceSessionChannelBridge {
     this.observeChannelMessage(event.message, event.isOwnMessage);
   }
 
-  private async handleAgentBecameIdle(): Promise<void> {
-    if (this.disposed || !this.channel) return;
-    const resolvedByReceipt = await this.checkAuthoritativeFinalReply();
-    if (resolvedByReceipt || this.disposed || this.agentInstanceBusy) return;
-    if (this.pendingCandidate && !looksLikeInProgressAgentBlock(this.pendingCandidate.body)) {
-      this.scheduleFlush(this.idleFlushMs);
-    }
-  }
-
   private async checkAuthoritativeFinalReply(): Promise<boolean> {
-    if (
-      this.disposed ||
-      !this.channel ||
-      !this.lastDispatchedTaskMessageId ||
-      !this.config.fetchFinalReplyMessageId ||
-      this.receiptCheckInFlight
-    ) {
+    if (this.disposed || !this.channel || !this.lastDispatchedTaskMessageId) {
+      return false;
+    }
+    if (this.receiptCheckInFlight) {
+      this.receiptCheckQueued = true;
       return false;
     }
     this.receiptCheckInFlight = true;
@@ -603,6 +582,12 @@ export class VoiceSessionChannelBridge {
       return false;
     } finally {
       this.receiptCheckInFlight = false;
+      if (this.receiptCheckQueued && !this.disposed && this.awaitingReply) {
+        this.receiptCheckQueued = false;
+        void this.checkAuthoritativeFinalReply();
+      } else {
+        this.receiptCheckQueued = false;
+      }
     }
   }
 
@@ -617,11 +602,10 @@ export class VoiceSessionChannelBridge {
     const body = message.body.trim();
     if (!body) return;
 
-    // Norn ask / confirm / choose cards posted by the backing Agent need immediate voice attention.
+    // Norn ask / confirm / choose cards posted by the backing Agent keep an independent immediate speech path.
     if (message.isNornCard || message.id.startsWith("norn:")) {
       if (this.announcedSnapshots.get(message.id) === body) return;
       this.announcedSnapshots.set(message.id, body);
-      this.clearPendingCandidate();
       this.awaitingReply = false;
       this.stopSafetyPoll();
       this.config.onStatusLabel?.(`Needs your input in #${this.channel.name}`);
@@ -644,73 +628,18 @@ export class VoiceSessionChannelBridge {
       author: message.author || "Agent",
       body,
     });
-
     if (this.announcedSnapshots.get(message.id) === body) return;
 
-    const looksInProgress = looksLikeInProgressAgentBlock(body);
-    this.pendingCandidate = {
-      messageId: message.id,
-      author: message.author || "Agent",
-      body,
-    };
-
-    // Never arm a fallback speech timer while the Agent is actively busy or
-    // writing an explicit progress block; only update the quiet status pill.
-    if (this.agentInstanceBusy || looksInProgress) {
-      if (this.settleTimer) {
-        clearTimeout(this.settleTimer);
-        this.settleTimer = null;
-      }
+    if (this.awaitingReply) {
       this.config.onStatusLabel?.(summarizeProgressLine(body));
-      return;
+      void this.checkAuthoritativeFinalReply();
     }
-
-    // When authoritative invocation receipts are available, check them first;
-    // otherwise settle cleanly after replySettleMs.
-    if (this.config.fetchFinalReplyMessageId && this.lastDispatchedTaskMessageId) {
-      void this.checkAuthoritativeFinalReply().then((resolved) => {
-        if (!resolved && !this.disposed && !this.agentInstanceBusy && this.pendingCandidate) {
-          this.scheduleFlush(this.replySettleMs);
-        }
-      });
-      return;
-    }
-
-    this.scheduleFlush(this.replySettleMs);
-  }
-
-  private scheduleFlush(delayMs: number): void {
-    if (this.agentInstanceBusy) return;
-    if (this.settleTimer) clearTimeout(this.settleTimer);
-    this.settleTimer = setTimeout(() => {
-      this.settleTimer = null;
-      this.flushPendingCandidate();
-    }, delayMs);
-  }
-
-  private clearPendingCandidate(): void {
-    if (this.settleTimer) {
-      clearTimeout(this.settleTimer);
-      this.settleTimer = null;
-    }
-    this.pendingCandidate = null;
-  }
-
-  private flushPendingCandidate(): void {
-    if (this.disposed || !this.channel || !this.pendingCandidate || this.agentInstanceBusy) {
-      return;
-    }
-    const candidate = this.pendingCandidate;
-    if (looksLikeInProgressAgentBlock(candidate.body)) return;
-    this.pendingCandidate = null;
-    this.announceAgentReply(candidate.messageId, candidate.author, candidate.body);
   }
 
   private announceAgentReply(messageId: string, author: string, body: string): void {
     if (this.disposed || !this.channel) return;
     if (this.announcedSnapshots.get(messageId) === body) return;
     this.announcedSnapshots.set(messageId, body);
-    this.clearPendingCandidate();
     this.awaitingReply = false;
     this.stopSafetyPoll();
     this.config.onStatusLabel?.(`Replied in #${this.channel.name}`);
@@ -778,7 +707,6 @@ export class VoiceSessionChannelBridge {
     if (this.disposed) return;
     this.disposed = true;
     this.abortController.abort();
-    this.clearPendingCandidate();
     this.stopSafetyPoll();
   }
 }

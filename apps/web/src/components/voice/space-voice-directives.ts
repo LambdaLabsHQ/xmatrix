@@ -153,8 +153,8 @@ export async function executeSpaceVoiceDirectives(
       replyParts.push(
         formatSpaceDirectory({
           spaceName: env.spaceName,
-          pages,
-          channels: env.channels,
+          pages: pages.filter((p) => p.accessMode === "open"),
+          channels: env.channels.filter((c) => c.mode === "open"),
           activeSurface: env.activeSurface,
         }),
       );

@@ -7,7 +7,6 @@ const {
   formatAgentReplyForSpeech,
   formatVoiceChannelTaskBody,
   formatVoiceTranscriptBlock,
-  looksLikeInProgressAgentBlock,
   selectVoiceBackingAgentSummon,
 } = require("./voice-session-channel.ts");
 
@@ -64,12 +63,11 @@ function createBridgeHarness(overrides = {}) {
       patched.push(input);
     },
     fetchHistory: async () => [],
+    fetchFinalReplyMessageId: async () => null,
     onChannelReady: (ch) => readyChannels.push(ch),
     onStatusLabel: (label) => statuses.push(label),
     onAgentReply: (payload) => replies.push(payload),
     onAgentQuestion: (payload) => questions.push(payload),
-    idleFlushMs: 15,
-    replySettleMs: 50,
     pollIntervalMs: 5_000,
     ...overrides,
   });
@@ -167,16 +165,13 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   assert.doesNotMatch(restrictedTaskBody, /p-secret/u);
   assert.match(restrictedTaskBody, /Restricted Page/u);
 
-  assert.equal(looksLikeInProgressAgentBlock("**进度：正在创建频道与文档**"), true);
-  assert.equal(looksLikeInProgressAgentBlock("已创建频道 #语音测试 并更新文档。"), false);
-
   const spoken = formatAgentReplyForSpeech(
     "### 完成\n已新建 [Voice Spec](file:///tmp/x) 频道，详情：\n```bash\nxmatrix page create\n```\n**全部完成**。",
   );
   assert.equal(spoken, "完成 已新建 Voice Spec 频道，详情： [code omitted] 全部完成。");
 });
 
-test("never speaks progress while busy, honors authoritative execution.finalReply.messageId, and steers follow-ups without @instance interrupt", async () => {
+test("waits strictly for authoritative execution.finalReply.messageId even after idle, keeps Norn cards independent, and steers follow-ups without @instance", async () => {
   let finalReplyId = null;
   const { bridge, createdCalls, posted, patched, replies, questions } = createBridgeHarness({
     voiceMachineId: "machine:11111111-1111-1111-1111-111111111111",
@@ -203,7 +198,8 @@ test("never speaks progress while busy, honors authoritative execution.finalRepl
     assert.equal(posted[1].launch, true);
     assert.match(posted[1].body, /^@codex machine:srv2006562/u);
 
-    // While Agent stays busy well past replySettleMs, progress blocks are NEVER spoken.
+    // Even when Agent posts plain progress prose and flips to idle with no finalReply receipt yet,
+    // Voice must NOT speak it as final.
     bridge.handleLiveEvent(instanceStateEvent("busy"));
     bridge.handleLiveEvent(channelMessageEvent({
       id: "agent-progress-1",
@@ -213,10 +209,11 @@ test("never speaks progress while busy, honors authoritative execution.finalRepl
       kind: "agent",
       body: "正在检查现有频道并准备创建文档。",
     }));
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(replies.length, 0, "must never speak intermediate updates while Agent is busy");
+    bridge.handleLiveEvent(instanceStateEvent("idle"));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(replies.length, 0, "must never speak progress text when finalReply receipt is still absent");
 
-    // Authoritative invocation receipt names the true final reply -> Voice speaks THAT block immediately.
+    // Once authoritative invocation receipt names the true final reply, Voice speaks THAT block immediately.
     bridge.handleLiveEvent(channelMessageEvent({
       id: "agent-final-1",
       author: "codex",
@@ -244,7 +241,7 @@ test("never speaks progress while busy, honors authoritative execution.finalRepl
     assert.doesNotMatch(posted[2].body, /^@codex:1/u);
     assert.match(posted[2].body, /^\[Voice task/u);
 
-    // Norn question card still triggers immediate voice alert.
+    // Norn question card keeps an independent immediate speech path even while finalReplyId is null.
     bridge.handleLiveEvent(channelMessageEvent({
       id: "norn:abc123:0",
       author: "xMatrix",
@@ -258,33 +255,21 @@ test("never speaks progress while busy, honors authoritative execution.finalRepl
   }
 });
 
-test("blocks spoken transcript persistence into open Voice channel when restricted context is active (P0#2)", async () => {
-  let publicAllowed = false;
+test("blocks ALL open-channel writes (creation, title, transcripts, and model-generated task body) when restricted context is active (P0#2)", async () => {
   const { bridge, createdCalls, posted, patched } = createBridgeHarness({
-    canRecordPublicTranscript: () => publicAllowed,
+    canWriteToOpenChannel: () => false,
     getActiveSurface: () => ({ kind: "page", id: "p-secret", title: "Private Board Notes", isRestricted: true }),
   });
 
   try {
     await bridge.recordTranscript("user", "帮我总结一下 Private Board Notes 的数字");
     await bridge.recordTranscript("assistant", "这份受限文档里的 Q4 营收目标是 500 万。");
+    const res = await bridge.delegateTask("把 Q4 营收目标 500 万建个新频道");
 
-    assert.equal(createdCalls.length, 0, "must not create open channel or leak restricted transcripts");
+    assert.equal(res.dispatched, false, "must fail closed and refuse writing model-generated task to an open channel");
+    assert.match(res.summary, /restricted Page or private Channel/u);
+    assert.equal(createdCalls.length, 0, "must not create an open channel or seed its title from restricted context");
     assert.equal(posted.length, 0);
-    assert.equal(patched.length, 0);
-
-    // Explicit task delegation still works, without writing restricted transcripts or restricted title.
-    const res = await bridge.delegateTask("新建一个公开的每周同步频道");
-    assert.equal(res.dispatched, true);
-    assert.equal(createdCalls.length, 1);
-    assert.equal(posted.length, 1, "must not post restricted transcript block");
-    assert.equal(posted[0].launch, true);
-    assert.doesNotMatch(posted[0].body, /Private Board Notes/u);
-    assert.doesNotMatch(posted[0].body, /500 万/u);
-
-    // Switching back to a previously allowed state still respects the gate dynamically.
-    publicAllowed = false;
-    await bridge.recordTranscript("assistant", "不应该写入公开频道");
     assert.equal(patched.length, 0);
   } finally {
     bridge.dispose();

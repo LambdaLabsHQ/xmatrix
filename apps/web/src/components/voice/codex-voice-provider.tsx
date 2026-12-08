@@ -685,9 +685,14 @@ export function CodexVoiceProvider({
           !event.isOwnMessage &&
           !(liveRef.current.activeSurface.kind === "channel" && liveRef.current.activeSurface.id === event.channelId)
         ) {
-          pendingSilentDigest.set(event.channelId, line);
-          if (!silentDigestTimer) {
-            silentDigestTimer = setTimeout(flushSilentDigest, 8_000);
+          // P0#2 audience boundary: only stream silent cross-channel awareness from known open channels
+          // so closed/private channel snippets never enter an open-channel Voice session.
+          const channelMeta = liveRef.current.channels.find((c) => c.id === event.channelId);
+          if (channelMeta && channelMeta.mode === "open") {
+            pendingSilentDigest.set(event.channelId, line);
+            if (!silentDigestTimer) {
+              silentDigestTimer = setTimeout(flushSilentDigest, 8_000);
+            }
           }
         }
       }
@@ -797,11 +802,13 @@ export function CodexVoiceProvider({
         ? captureViewportSnapshot(vpKind, current.activeSurface.id, current.activeSurface.title)
         : null;
       const instructions = buildVoiceSystemInstructions(snapshot, { spaceName: current.spaceName });
+      const openPagesForDirectory = loadedPages.filter((p) => p.accessMode === "open");
+      const openChannelsForDirectory = current.channels.filter((c) => c.mode === "open");
       const initialItems = buildSpaceVoiceInitialItems({
         spaceName: current.spaceName,
         activeSurface: current.activeSurface,
-        pages: loadedPages,
-        channels: current.channels,
+        pages: openPagesForDirectory,
+        channels: openChannelsForDirectory,
         channelMessages: startupChannelMessages,
         pageMarkdown: startupPageMarkdown,
       });
@@ -975,7 +982,7 @@ export function CodexVoiceProvider({
         voiceMachineName: machine.machineName,
         getRegistrations: () => liveRef.current.agentRegistrations,
         getActiveSurface: () => liveRef.current.activeSurface,
-        canRecordPublicTranscript: () =>
+        canWriteToOpenChannel: () =>
           !restrictedContextTouchedRef.current && !liveRef.current.activeSurface.isRestricted,
         createChannel: async ({ spaceId: targetSpaceId, memberName, body, requestKey }) => {
           const activeToken = liveRef.current.token;
