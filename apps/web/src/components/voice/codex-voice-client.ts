@@ -65,6 +65,7 @@ export interface VoiceSessionTransport {
     voice?: string;
   }): Promise<void>;
   appendContext(role: CodexVoiceRole, text: string): Promise<void>;
+  speakProactively(text: string): Promise<void>;
   sendDelegationResult(delegationItemId: string, text: string): void;
   sendToolResult(callId: string, success: boolean, text: string): Promise<void>;
   setMuted(nextMuted: boolean): void;
@@ -689,24 +690,34 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
+  private trySendDataChannelContext(
+    channel: "commentary" | "speakable",
+    chunks: readonly string[],
+  ): boolean {
+    if (!this.sawDataChannelServerEvent || !this.dc || this.dc.readyState !== "open") {
+      return false;
+    }
+    try {
+      for (const chunk of chunks) {
+        this.dc.send(JSON.stringify({
+          type: "session.context.append",
+          channel,
+          content: [{ type: "input_text", text: chunk }],
+        }));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {
     if (this.closed) return;
     const chunks = chunkVoiceContextUtf8(text, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
 
-    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
-      try {
-        for (const chunk of chunks) {
-          this.dc.send(JSON.stringify({
-            type: "session.context.append",
-            channel: "commentary",
-            content: [{ type: "input_text", text: chunk }],
-          }));
-        }
-        return;
-      } catch {
-        // Fall through to daemon sideband append below.
-      }
+    if (this.trySendDataChannelContext("commentary", chunks)) {
+      return;
     }
     try {
       await runCodexVoiceAction(this.spaceId, this.token, {
@@ -718,6 +729,40 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       });
     } catch {
       // Best-effort context push; never tear down an active voice call.
+    }
+  }
+
+  /**
+   * Triggers proactive spoken delivery in Codex Realtime v3 (`append_speech` /
+   * `channel: "speakable"`). Used only when a watched Space event or silent
+   * poll detects genuine new information.
+   */
+  async speakProactively(text: string): Promise<void> {
+    if (this.closed) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
+    if (chunks.length === 0) return;
+
+    if (this.trySendDataChannelContext("speakable", chunks)) {
+      return;
+    }
+    try {
+      const outcome = await runCodexVoiceAction(this.spaceId, this.token, {
+        sessionId: this.sessionId,
+        machineId: this.machineId,
+        action: "append_speech",
+        text: trimmed.slice(0, 7_500),
+      });
+      if (outcome.status === "failed") {
+        const msg = (outcome.error ?? "").toLowerCase();
+        // Smooth compatibility fallback when an older daemon has not yet been updated for `append_speech`.
+        if (msg.includes("unsupported") || msg.includes("unknown") || msg.includes("invalid codex voice action")) {
+          await this.appendContext("user", trimmed);
+        }
+      }
+    } catch {
+      // Best-effort proactive delivery; never tear down an active voice call.
     }
   }
 

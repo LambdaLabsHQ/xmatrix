@@ -71,6 +71,10 @@ import {
   noteChannelContentRevision,
   parseChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
+import {
+  buildVoiceChannelMessageEvent,
+  publishSpaceLiveEvent,
+} from "@/components/voice/space-live-events";
 
 /* How long a report of an Instance its Channel does not hold yet waits for
    the Channel the Hub sends right behind it before the Channel is read again. */
@@ -459,6 +463,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               ...(message.channelId ? { channelId: message.channelId } : {}),
             },
           }));
+          publishSpaceLiveEvent({
+            kind: "resource_changed",
+            spaceId: message.spaceId,
+            resource: message.resource,
+            revision: message.revision,
+            ...(message.channelId ? { channelId: message.channelId } : {}),
+            at: Date.now(),
+          });
           break;
         case "observable_event":
           // Trace history is read directly from the exact Agent host only
@@ -630,6 +642,15 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         case "channel_created":
           setChannels((current) => replaceChannel(current, message.channel));
           announceCatalogChange({ kind: "structure", spaceId: message.channel.spaceId });
+          if (message.channel.spaceId) {
+            publishSpaceLiveEvent({
+              kind: "channel_created",
+              spaceId: message.channel.spaceId,
+              channelId: message.channel.id,
+              channelName: message.channel.name || message.channel.id,
+              at: Date.now(),
+            });
+          }
           break;
         case "app_connector_result_channels": {
           setChannels((current) =>
@@ -895,6 +916,18 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               spaceId: realtimeChannels.get(entry.channelId)?.spaceId,
               at: entry.sentAt,
             });
+          if (!alreadyCached) {
+            const channelMeta = realtimeChannels.get(entry.channelId) ??
+              channelsRef.current.find((channel) => channel.id === entry.channelId);
+            const liveEvent = buildVoiceChannelMessageEvent({
+              change: "created",
+              spaceId: channelMeta?.spaceId,
+              channelName: channelMeta?.name,
+              entry,
+              isOwnMessage: isOwnChannelMessage(entry, userId),
+            });
+            if (liveEvent) publishSpaceLiveEvent(liveEvent);
+          }
           break;
         }
         case "channel_message_updated": {
@@ -950,6 +983,18 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               message.message.messageId,
               message.message.from.kind === "agent" ? message.message.from.instanceId : undefined,
             );
+          }
+          {
+            const channelMeta = realtimeChannels.get(message.channelId) ??
+              channelsRef.current.find((channel) => channel.id === message.channelId);
+            const liveEvent = buildVoiceChannelMessageEvent({
+              change: "edited",
+              spaceId: channelMeta?.spaceId,
+              channelName: channelMeta?.name,
+              entry: message.message,
+              isOwnMessage: isOwnChannelMessage(message.message, userId),
+            });
+            if (liveEvent) publishSpaceLiveEvent(liveEvent);
           }
           break;
         }
