@@ -83,7 +83,7 @@ export type PageCoWriteReply =
 
 /** A marker longer than this is text that happens to hold the opening bracket. */
 const HEADER_MAX = 1_000;
-const HEADER = /^\s*(after|replace|note|pass|end)(?:\s+([\s\S]*?))?\s*$/u;
+const HEADER_PREFIX = /^(after|replace|note|pass|end)(?:\s|$)/u;
 const QUOTES: ReadonlyArray<readonly [string, string]> = [['"', '"'], ["“", "”"], ["'", "'"],
   ["‘", "’"], ["「", "」"], ["『", "』"], ["`", "`"]];
 
@@ -96,10 +96,11 @@ function unquote(text: string): string {
 }
 
 function header(text: string): { action: PageCoWriteAction | "pass" | "end"; quote: string } | null {
-  const match = HEADER.exec(text);
+  const trimmed = text.trim();
+  const match = HEADER_PREFIX.exec(trimmed);
   if (!match) return null;
   const action = match[1] as PageCoWriteAction | "pass" | "end";
-  const quote = unquote(match[2] ?? "");
+  const quote = unquote(trimmed.slice(match[1]!.length));
   if ((action === "after" || action === "replace" || action === "note") && !quote) return null;
   return { action, quote };
 }

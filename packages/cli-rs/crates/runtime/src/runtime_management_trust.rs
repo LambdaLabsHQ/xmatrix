@@ -1867,6 +1867,15 @@ pub(crate) fn spawn_daemon_handoff_request_watch(
             );
             let mut update_command = tokio::process::Command::new(&request.executable);
             crate::process_tree::hide_tokio_console_window(&mut update_command);
+            // A wrapper claimed from the standby pool holds its Run identity
+            // only in `run_env::bound()`, while its OS environment still names
+            // the discarded standby slot. Forward the bound Run environment and
+            // drop the standby marker so `update-self` sees the live Run.
+            if let Some(bound) = xmatrix_cli_core::run_env::bound() {
+                update_command
+                    .env_remove(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV)
+                    .envs(bound);
+            }
             let failure = match update_command
                 .arg("update-self")
                 .stdin(Stdio::null())
@@ -1913,6 +1922,167 @@ struct DaemonRunHandoffCandidate {
     pending: Option<DaemonHandoffRequest>,
 }
 
+/// Minimum resting duration before the daemon reconciles a reported
+/// `backgroundTasks > 0` on an idle Antigravity run against on-disk state.
+/// Gives a turn that just finished ample time to flush task logs or subagent
+/// files before checking whether the count is a stale ghost.
+const STALE_ANTIGRAVITY_BACKGROUND_GRACE_MILLIS: u64 = 60 * 1000;
+
+fn marker_execution_activity(marker: &DaemonRunStatusMarker) -> (bool, Option<u64>) {
+    let executions = marker.task_execution.iter().flat_map(|snapshot| {
+        snapshot
+            .execution
+            .iter()
+            .chain(snapshot.recent_executions.iter())
+    });
+    let mut execution_in_flight = false;
+    let mut last_execution_millis: Option<u64> = None;
+    for execution in executions {
+        if execution.finished_at_millis.is_none()
+            && matches!(execution.state.as_str(), "accepted" | "running")
+        {
+            execution_in_flight = true;
+        }
+        let at = execution
+            .updated_at_millis
+            .max(execution.finished_at_millis.unwrap_or_default());
+        last_execution_millis = Some(last_execution_millis.unwrap_or_default().max(at));
+    }
+    (execution_in_flight, last_execution_millis)
+}
+
+fn is_antigravity_run_marker(
+    agent_preset_id: Option<&str>,
+    marker: &DaemonRunStatusMarker,
+) -> bool {
+    if agent_preset_id
+        .map(str::trim)
+        .is_some_and(|preset| preset.eq_ignore_ascii_case("antigravity"))
+    {
+        return true;
+    }
+    marker
+        .wrapper_args
+        .as_deref()
+        .and_then(|args| args.first())
+        .and_then(|arg| {
+            let trimmed = arg.trim();
+            Path::new(trimmed)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .or(Some(trimmed))
+        })
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("antigravity")
+        })
+}
+
+fn should_clear_stale_antigravity_background_tasks(
+    pid: u32,
+    agent_preset_id: Option<&str>,
+    marker: &DaemonRunStatusMarker,
+    brain_dir: Option<&Path>,
+    session_id: Option<&str>,
+    now_millis: u64,
+) -> bool {
+    if marker.pid != pid
+        || !is_antigravity_run_marker(agent_preset_id, marker)
+        || marker.background_tasks.is_none_or(|count| count == 0)
+        || !runtime_daemon_idle_sleep::is_resting_phase(&marker.phase)
+    {
+        return false;
+    }
+    let (execution_in_flight, last_execution_millis) = marker_execution_activity(marker);
+    if execution_in_flight {
+        return false;
+    }
+    let last_activity = last_execution_millis
+        .into_iter()
+        .chain(marker.wrapper_ready_at_millis)
+        .max()
+        .unwrap_or(0);
+    let idle_millis = now_millis.saturating_sub(last_activity);
+    if idle_millis < STALE_ANTIGRAVITY_BACKGROUND_GRACE_MILLIS {
+        return false;
+    }
+    if let (Some(brain_dir), Some(session_id)) = (
+        brain_dir,
+        session_id.map(str::trim).filter(|id| !id.is_empty()),
+    ) {
+        let subagents =
+            crate::runtime_waiting::read_antigravity_subagent_state(brain_dir, session_id);
+        if subagents.active_count > 0 {
+            return false;
+        }
+        if crate::runtime_waiting::read_antigravity_running_task_count(brain_dir, session_id) > 0 {
+            return false;
+        }
+        if crate::runtime_waiting::read_antigravity_disk_activity(brain_dir, session_id)
+            .has_recent_undelivered_wakeup
+        {
+            return false;
+        }
+        return true;
+    }
+    let stale_after_millis =
+        u64::try_from(crate::runtime_waiting::ANTIGRAVITY_TASK_STALE_AFTER.as_millis())
+            .unwrap_or(u64::MAX);
+    idle_millis >= stale_after_millis
+}
+
+/// Clears provably stale `backgroundTasks > 0` left in an idle Antigravity
+/// wrapper's status marker (for example by pre-#2858 wrappers that leaked
+/// promoted ACP tool entries). Clearing on disk without touching
+/// `updated_at_millis` unblocks both daemon live-update handoff (including old
+/// wrappers' own watch loop) and Hub idle-sleep verification.
+fn reconcile_stale_antigravity_background_tasks(
+    key: &str,
+    pid: u32,
+    status_path: &Path,
+    agent_preset_id: Option<&str>,
+    resume_session_key: Option<&str>,
+    now_millis: u64,
+) -> bool {
+    let Some(marker) = read_daemon_run_status_marker(Some(status_path)) else {
+        return false;
+    };
+    if marker.pid != pid || marker.background_tasks.is_none_or(|count| count == 0) {
+        return false;
+    }
+    let brain_dir = crate::runtime_waiting::antigravity_brain_dir();
+    let session_id = load_acp_resume_session_id("acp-resume-antigravity", resume_session_key);
+    if !should_clear_stale_antigravity_background_tasks(
+        pid,
+        agent_preset_id,
+        &marker,
+        brain_dir.as_deref(),
+        session_id.as_deref(),
+        now_millis,
+    ) {
+        return false;
+    }
+    let mut cleared_previous = None;
+    let updated = update_daemon_run_status_marker(status_path, |current| {
+        let (in_flight, _) = marker_execution_activity(current);
+        if current.pid == pid
+            && runtime_daemon_idle_sleep::is_resting_phase(&current.phase)
+            && !in_flight
+            && let Some(previous) = current.background_tasks.filter(|count| *count > 0)
+        {
+            current.background_tasks = Some(0);
+            cleared_previous = Some(previous);
+        }
+    });
+    if updated && let Some(previous) = cleared_previous {
+        append_daemon_registry_audit(&format!(
+            "stale_background_tasks_cleared key={key} pid={pid} previous={previous}"
+        ));
+        true
+    } else {
+        false
+    }
+}
+
 /// The run the daemon should ask to move next, if any: one whose own wrapper
 /// reports an older version and no turn in flight, not asked recently, and
 /// only while no other request is still being carried out.
@@ -1931,7 +2101,7 @@ fn next_daemon_run_handoff<'a>(
     if in_progress {
         return None;
     }
-    candidates.iter().find(|candidate| {
+    let is_eligible_base = |candidate: &DaemonRunHandoffCandidate| -> bool {
         let Some(marker) = candidate
             .marker
             .as_ref()
@@ -1939,17 +2109,31 @@ fn next_daemon_run_handoff<'a>(
         else {
             return false;
         };
-        candidate.pending.is_none()
-            && marker
-                .wrapper_version
-                .as_deref()
-                .is_some_and(|wrapper| wrapper != version)
+        marker
+            .wrapper_version
+            .as_deref()
+            .is_some_and(|wrapper| wrapper != version)
             && IDLE_RUN_PHASES.contains(&marker.phase.as_str())
             && marker.background_tasks.is_none_or(|count| count == 0)
             && last_requested
                 .get(&candidate.key)
                 .is_none_or(|at| now_millis.saturating_sub(*at) >= DAEMON_RUN_HANDOFF_RETRY_MILLIS)
-    })
+    };
+    // Prefer runs with no pending handoff file first; fall back to runs whose
+    // leftover request is from an older daemon version or older than the retry
+    // window so an unconsumed `.handoff.json` never locks a run permanently.
+    candidates
+        .iter()
+        .find(|candidate| candidate.pending.is_none() && is_eligible_base(candidate))
+        .or_else(|| {
+            candidates.iter().find(|candidate| {
+                candidate.pending.as_ref().is_some_and(|request| {
+                    request.version != version
+                        || now_millis.saturating_sub(request.requested_at_millis)
+                            >= DAEMON_RUN_HANDOFF_RETRY_MILLIS
+                }) && is_eligible_base(candidate)
+            })
+        })
 }
 
 /// The daemon owns CLI updates. It installs a release and restarts itself;
@@ -1977,17 +2161,32 @@ fn spawn_daemon_run_handoff_task(run_registry: DaemonRunRegistry) -> tokio::task
                     .iter()
                     .filter(|(_, managed)| !managed.stop_in_progress)
                     .filter_map(|(key, managed)| {
-                        Some((key.clone(), managed.pid, managed.status_file_path.clone()?))
+                        Some((
+                            key.clone(),
+                            managed.pid,
+                            managed.status_file_path.clone()?,
+                            managed.agent_preset_id.clone(),
+                            managed.resume_session_key.clone(),
+                        ))
                     })
                     .collect::<Vec<_>>()
             };
             last_requested.retain(|key, _| runs.iter().any(|(run, ..)| run == key));
+            let now = unix_millis_now();
             let mut plans = Vec::with_capacity(runs.len());
             let mut request_paths = Vec::with_capacity(runs.len());
-            for (key, pid, status_path) in runs {
+            for (key, pid, status_path, agent_preset_id, resume_session_key) in runs {
                 let Some(request_path) = daemon_handoff_request_path(&status_path) else {
                     continue;
                 };
+                reconcile_stale_antigravity_background_tasks(
+                    &key,
+                    pid,
+                    &status_path,
+                    agent_preset_id.as_deref(),
+                    resume_session_key.as_deref(),
+                    now,
+                );
                 plans.push(DaemonRunHandoffCandidate {
                     key,
                     pid,
@@ -1996,7 +2195,6 @@ fn spawn_daemon_run_handoff_task(run_registry: DaemonRunRegistry) -> tokio::task
                 });
                 request_paths.push(request_path);
             }
-            let now = unix_millis_now();
             let Some(index) = next_daemon_run_handoff(&plans, &last_requested, version, now)
                 .and_then(|next| plans.iter().position(|plan| std::ptr::eq(plan, next)))
             else {
@@ -2724,7 +2922,6 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
             relay,
             command_results,
             request_broker,
-            auth_broker,
             handoff_p2p,
             ..
         } = runtime.clone();
@@ -2840,7 +3037,6 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                             request,
                             result,
                             export_source,
-                            auth_broker.as_ref(),
                             &handoff_p2p,
                             &machine_id,
                         )

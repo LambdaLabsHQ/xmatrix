@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { RegistrationAccessError } from "@xmatrix/db";
-import { handoffBranch, launchHandoffSuccessor } from "../src/handoff-successor.ts";
+import { launchHandoffSuccessor } from "../src/handoff-successor.ts";
 
 /**
- * Every handoff: the source's daemon stops it (pushing a repository checkout
- * whole to a handoff branch), then a successor starts through ordinary launch
- * routing on any machine but the source's own registration.
+ * Every handoff: the source's daemon stops it (packaging any repository
+ * checkout locally for P2P E2EE transfer without pushing WIP to GitHub), then
+ * a successor starts through ordinary launch routing on any machine but the
+ * source's own registration.
  */
-
-const commit = "a".repeat(40);
 
 function fixture({ targets, stop, dispatch, precheck, harness, site = { repository: "acme/app" } } = {}) {
   const calls = [];
@@ -36,8 +35,7 @@ function fixture({ targets, stop, dispatch, precheck, harness, site = { reposito
         ]; },
         async issueHandoffStop(...args) {
           calls.push(["stop", ...args]);
-          return stop ? stop(...args) : { stopped: true, ...(args[4] ? { handoffExport: { branch: args[4].branch,
-            state: "pushed", commit, base: "b".repeat(40), dirty: true } } : {}) };
+          return stop ? stop(...args) : { stopped: true };
         },
       };
     },
@@ -45,10 +43,8 @@ function fixture({ targets, stop, dispatch, precheck, harness, site = { reposito
   return { calls, input, dependencies };
 }
 
-test("the source stops and pushes its checkout, then a successor of the named harness starts from that branch", async () => {
+test("the source stops for P2P handoff without pushing a GitHub branch, then a successor of the named harness starts", async () => {
   const f = fixture({ harness: "claude" });
-  const branch = await handoffBranch(f.input.sourceRunId);
-  assert.match(branch, /^xmatrix\/handoff\/[0-9a-f]{16}$/u);
   const result = await launchHandoffSuccessor({}, f.input, f.dependencies);
   assert.deepEqual(f.calls.map(call => call[0]), ["precheck", "intervention", "list", "stop", "dispatch"]);
   const stop = f.calls.find(call => call[0] === "stop");
@@ -56,8 +52,8 @@ test("the source stops and pushes its checkout, then a successor of the named ha
   assert.equal(stop[2], "handoff-stop:run-1");
   assert.deepEqual(f.calls.find(call => call[0] === "list")[2], { instanceId: "instance-1", runId: "run-1" });
   assert.match(stop[3], /@claude:3 handed off/);
-  assert.deepEqual(stop[5], { branch, channelId: "channel" });
-  assert.ok(stop[6] <= 20_000, "a Worker's background work cannot wait minutes for the push");
+  assert.equal(stop[5], true);
+  assert.ok(stop[6] <= 20_000, "a Worker's background work cannot wait minutes for stop confirmation");
   const dispatch = f.calls.find(call => call[0] === "dispatch")[1];
   assert.equal(dispatch.commandId, "handoff-elsewhere:n1");
   assert.equal(dispatch.actorUserId, "owner");
@@ -66,13 +62,12 @@ test("the source stops and pushes its checkout, then a successor of the named ha
   assert.equal(dispatch.excludeSourceInstanceId, "instance-1");
   assert.equal(dispatch.presentationMessageId, "message-1");
   assert.deepEqual(dispatch.runMetadata, { handoffSourceInstanceId: "instance-1" });
-  assert.match(dispatch.body, new RegExp(`git fetch origin ${branch.replaceAll("/", "\\/")}`, "u"));
-  assert.match(dispatch.body, /was asked to push its whole checkout/);
-  assert.match(dispatch.body, /uncommitted work of/);
+  assert.match(dispatch.body, /xmatrix repo checkout acme\/app/);
+  assert.doesNotMatch(dispatch.body, /xmatrix\/handoff\//);
+  assert.doesNotMatch(dispatch.body, /git fetch origin/);
   assert.match(dispatch.body, /finish the review/);
   assert.match(dispatch.body, /explicit reply to Channel channel/);
   assert.deepEqual(result, { agentName: "claude" });
-  assert.equal(await handoffBranch(f.input.sourceRunId), branch, "a replay names the same branch");
 });
 
 test("a second handoff of the same source repeats its exact stop, so another harness can take over", async () => {
@@ -106,18 +101,11 @@ test("an unconfirmed stop refuses the successor until the exact source has exite
   assert.equal(f.calls.some(call => call[0] === "dispatch"), false);
 });
 
-test("unsaved work still gets a successor, told the work stayed behind", async () => {
-  for (const [stop, targets] of [
-    [async () => ({ stopped: true })],
-    [async (...args) => ({ stopped: true, handoffExport: { branch: args[4].branch, state: "failed", dirty: false,
-      error: "remote: Permission denied" } })],
-    [async () => ({ stopped: true, handoffExport: { branch: "main", state: "pushed", commit, dirty: true } })],
-  ]) {
-    const f = fixture({ stop, targets });
-    const result = await launchHandoffSuccessor({}, f.input, f.dependencies);
-    assert.equal(result.agentName, "claude");
-    assert.match(f.calls.find(call => call[0] === "dispatch")[1].body, /its directory remains on its machine/);
-  }
+test("unsaved work still gets a successor, told the work stayed behind if no P2P package arrived", async () => {
+  const f = fixture({ stop: async () => ({ stopped: true }) });
+  const result = await launchHandoffSuccessor({}, f.input, f.dependencies);
+  assert.equal(result.agentName, "claude");
+  assert.match(f.calls.find(call => call[0] === "dispatch")[1].body, /its directory remains on its machine/);
 });
 
 test("a lost wake replays the same launch after the source stops, without another successor", async () => {
@@ -153,18 +141,16 @@ test("a failed source lookup or stop does not silently start a successor", async
   }
 });
 
-test("pending, successful and failed exports keep the same launch request", async () => {
+test("stops with or without conversation or P2P package keep the same launch request", async () => {
   let staged;
-  // The conversation rides beside the request: the launch's identity leaves it out.
-  const dispatch = async ({ handoffContext: _context, ...request }) => {
+  // The conversation and P2P package ride beside the request: the launch's identity leaves them out.
+  const dispatch = async ({ handoffContext: _context, handoffPackage: _pkg, ...request }) => {
     if (staged) assert.deepEqual(request, staged);
     else staged = structuredClone(request);
     return { agentName: "codex" };
   };
   for (const stop of [
     undefined,
-    async (...args) => ({ stopped: true, handoffExport: { branch: args[4].branch, state: "failed", dirty: false,
-      error: "push failed" } }),
     async () => ({ stopped: true, handoffContext: { format: "xmatrix.handoff-context.v1", entries: [], omittedEntries: 0 } }),
   ]) {
     const f = fixture({ dispatch, stop });
@@ -172,14 +158,14 @@ test("pending, successful and failed exports keep the same launch request", asyn
   }
 });
 
-test("a directory without a repository stops without an export and routing places the successor by its location", async () => {
+test("a directory without a repository stops without preserveInstanceForReborn and routing places the successor by its location", async () => {
   for (const [site, tags, wording] of [
     [{ directory: "/srv/notes" }, { pwd: "/srv/notes", harness: "claude" }, /You run in the same directory/],
     [{}, { harness: "claude" }, /fresh directory, possibly on another machine/],
   ]) {
     const f = fixture({ site, harness: "claude" });
     await launchHandoffSuccessor({}, f.input, f.dependencies);
-    assert.equal(f.calls.find(call => call[0] === "stop")[5], undefined, "only a repository checkout is pushed");
+    assert.equal(f.calls.find(call => call[0] === "stop")[5], false);
     const dispatch = f.calls.find(call => call[0] === "dispatch")[1];
     assert.deepEqual(dispatch.tags, tags);
     assert.equal(dispatch.excludeSourceInstanceId, "instance-1");

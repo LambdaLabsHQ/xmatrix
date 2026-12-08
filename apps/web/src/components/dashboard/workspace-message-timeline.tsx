@@ -35,6 +35,7 @@ import {
   faceKey,
   harnessSignedOutNoticeOf,
   isLiveAgentStatus,
+  launchRejectionNoticeOf,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -163,6 +164,7 @@ import { EventCard } from "./event-card";
 import { Face } from "./face";
 import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
+import { LaunchRejectionNotice } from "./launch-rejection-notice";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
 import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
@@ -209,6 +211,8 @@ import { MessageUnsentNotice } from "./message-unsent-notice";
 import { NornRequestCard, nornRequestMetadata, type NornCardLiveCursor } from "./norn-request-card";
 import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
+import { MessageMemoryEmbeds } from "./message-memory-embeds";
+import { selectLatestMessageMemoryEmbeds, type InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
@@ -252,7 +256,6 @@ import {
   isOpaqueWorkingActorId,
   resolveWorkingCursorColor,
   collaborativeSelectionsForBlock,
-  type OffscreenActivityItem,
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges, isPendingHumanCoEdit } from "./coedit-inline-trace";
 import {
@@ -306,7 +309,8 @@ import { SettingsCard } from "./settings-card";
 import { BranchBadge, tagClass } from "./status-tag";
 import { SupportHandoffCard, SupportHandoffOffer } from "./support-handoff-card";
 import { threadChipState } from "./thread-chip-state";
-import { TIMELINE_ROW_ID_ATTRIBUTE, useHumanAboveViewTarget } from "./timeline-human-above";
+/** Marks a timeline row with its row id, so what is on screen can be read back. */
+const TIMELINE_ROW_ID_ATTRIBUTE = "data-timeline-row-id";
 import {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
@@ -617,6 +621,21 @@ export const MessageTimeline = memo(function MessageTimeline({
   const pageEditsByMessage = useMessagePageEdits(
     channel?.id ?? null, token, visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids ?? NO_IDS : NO_IDS,
   );
+  const inlineMemoryEmbedsByMessage = useMemo(() => {
+    if (inPageMargin || !channel?.id) return new Map<string, readonly InlineMemoryEmbedTarget[]>();
+    return selectLatestMessageMemoryEmbeds(
+      timeline.map((item) => {
+        const key = item.messageId || item.id;
+        const edits = pageEditsByMessage.get(key);
+        return {
+          id: key,
+          body: item.body,
+          recalled: Boolean(item.recalledAt),
+          editedPageIds: edits?.map((edit) => edit.pageId),
+        };
+      }),
+    );
+  }, [channel?.id, inPageMargin, pageEditsByMessage, timeline]);
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
   const timelineById = useMemo(
@@ -1900,14 +1919,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     rows,
     currentUserIdentityId,
   });
-  const humanAboveTarget = useHumanAboveViewTarget({
-    scrollRoot: timelineScrollRoot,
-    rows,
-    hidden: inPageMargin || !channel || opening || settling,
-    channelId: channel?.id,
-    token,
-    hasOlderMessages,
-  });
   const resolveOffscreenActor = useCallback(
     (actor: { kind: "agent" | "user"; id: string; name?: string }): { name: string; face: FaceOf } => {
       const key = `${actor.kind}:${actor.id}`;
@@ -1924,8 +1935,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     },
     [cursorDirectory],
   );
-  const aboveOffscreenItems = useMemo(() => {
-    const items = buildOffscreenActivityItems({
+  const aboveOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
       records: cursorPartition.above,
       recentUpdates: recentOffscreenUpdates,
       direction: "above",
@@ -1934,47 +1945,17 @@ export const MessageTimeline = memo(function MessageTimeline({
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
       resolveActor: resolveOffscreenActor,
-    });
-    if (!humanAboveTarget) return items;
-    const humanActorId = (humanAboveTarget.senderId ?? humanAboveTarget.author).replace(/^user:/, "");
-    const humanActorKey = `user:${humanActorId}`;
-    if (items.some((item) => item.actorKey === humanActorKey || item.blockId === humanAboveTarget.messageId)) {
-      return items;
-    }
-    const color = resolveWorkingCursorColor(
-      { kind: "user", id: humanActorId, name: humanAboveTarget.author },
+    }),
+    [
+      cursorPartition.above,
+      cursorPartition.anchorXByActor,
+      persistedWorkStartedAtByInstance,
+      recentOffscreenUpdates,
+      viewerUserId,
       workingCursorColors,
-    );
-    const humanItem: OffscreenActivityItem = {
-      actorKey: humanActorKey,
-      actorKind: "user",
-      actorId: humanActorId,
-      name: humanAboveTarget.author,
-      face: humanAboveTarget.face,
-      action: "",
-      blockId: humanAboveTarget.messageId,
-      sequence: humanAboveTarget.sequence,
-      testId: "timeline-human-above",
-      ariaLabel: `Back to ${humanAboveTarget.author}'s last message`,
-      color,
-      waitingOnViewer: false,
-      active: false,
-      anchorX: 0,
-      since: 0,
-    };
-    const waitingItems = items.filter((item) => item.waitingOnViewer);
-    const otherItems = items.filter((item) => !item.waitingOnViewer);
-    return [...waitingItems, humanItem, ...otherItems];
-  }, [
-    cursorPartition.above,
-    cursorPartition.anchorXByActor,
-    humanAboveTarget,
-    persistedWorkStartedAtByInstance,
-    recentOffscreenUpdates,
-    viewerUserId,
-    workingCursorColors,
-    resolveOffscreenActor,
-  ]);
+      resolveOffscreenActor,
+    ],
+  );
   const belowOffscreenItems = useMemo(
     () => buildOffscreenActivityItems({
       records: cursorPartition.below,
@@ -2242,6 +2223,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           channel={rowChannel}
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
           pageEdits={pageEditsByMessage.get(messageKey)}
+          memoryEmbeds={inlineMemoryEmbedsByMessage.get(messageKey)}
           agentStops={stopsByMessage.get(messageKey) ?? NO_STOPS}
           stopReceiptsLoaded={isStopCommand(message) ? agentLaunchQuery.data !== undefined || agentLaunchQuery.isError : true}
           invocationRejections={invocationRejectionsByMessage.get(messageKey) ?? NO_REJECTIONS}
@@ -3222,6 +3204,7 @@ const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
   pageEdits,
+  memoryEmbeds,
   agentStops = NO_STOPS,
   stopReceiptsLoaded = false,
   invocationRejections,
@@ -3295,6 +3278,7 @@ const MessageRow = memo(function MessageRow({
   message: TimelineItem;
   agentLaunches: readonly SerializedAgentLaunch[];
   pageEdits?: readonly PageMessageEdit[];
+  memoryEmbeds?: readonly InlineMemoryEmbedTarget[];
   agentStops?: readonly SerializedAgentStop[];
   stopReceiptsLoaded?: boolean;
   invocationRejections?: readonly SerializedAgentInvocationRejection[];
@@ -3528,6 +3512,8 @@ const MessageRow = memo(function MessageRow({
   const offlineNotice = signedOutNotice ? null : machineOfflineNoticeOf(hubMetadata);
   const turnFailure = signedOutNotice ? null : turnFailureEvidenceOf(message.metadata);
   const quotaRetryId = quotaRetryOfferId(message.metadata);
+  const launchRejection = signedOutNotice || offlineNotice || turnFailure || quotaRetryId
+    ? null : launchRejectionNoticeOf(hubMetadata, displayBody);
   const crossSpaceRead = crossSpaceReadMetadata(hubMetadata);
   const supportHandoff = supportHandoffCardOf(hubMetadata);
   useSupportAccessNoteRefresh(hubMetadata, message.body);
@@ -4031,6 +4017,13 @@ const MessageRow = memo(function MessageRow({
         spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
         onResend={offlineNotice.summon && onResendRefusedSummon && ownsRefusedSummon?.(offlineNotice.summon.sourceMessageId)
           ? () => onResendRefusedSummon(offlineNotice.summon!.sourceMessageId, offlineNotice.summon!.sourceMention) : undefined} />
+    );
+  } else if (launchRejection) {
+    baseCardBody = (
+      <LaunchRejectionNotice code={launchRejection.code} hubBody={launchRejection.hubBody}
+        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+        onResend={launchRejection.summon && onResendRefusedSummon && ownsRefusedSummon?.(launchRejection.summon.sourceMessageId)
+          ? () => onResendRefusedSummon(launchRejection.summon!.sourceMessageId, launchRejection.summon!.sourceMention) : undefined} />
     );
   } else if (turnFailure) {
     supportOfferInCard = true;
@@ -4639,7 +4632,8 @@ const MessageRow = memo(function MessageRow({
           )}
           {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
           {message.senderKind === "app" && !message.reservedSystemAgent && <span className={tagClass("app-sender-kind-badge")}>App</span>}
-          {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest && (
+          {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest
+            && !signedOutNotice && !offlineNotice && !launchRejection && !turnFailure && !quotaRetryId && (
             <span className={provenanceBadgeClass(message.provenance, message.body)} title={provenanceTitle(message.provenance, message.body)}>
               {provenanceLabel(message.provenance, message.body)}
             </span>
@@ -4881,6 +4875,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {memoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={memoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
         {!recalled && proofSummary && !foldsDiscussionHead && (
           <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
         )}

@@ -1838,25 +1838,7 @@ fn daemon_run_idle_view(
             .is_some_and(|key| !key.trim().is_empty()),
         stop_in_progress: managed.stop_in_progress,
         marker: marker.map(|marker| {
-            let executions = marker.task_execution.iter().flat_map(|snapshot| {
-                snapshot
-                    .execution
-                    .iter()
-                    .chain(snapshot.recent_executions.iter())
-            });
-            let mut execution_in_flight = false;
-            let mut last_execution_millis: Option<u64> = None;
-            for execution in executions {
-                if execution.finished_at_millis.is_none()
-                    && matches!(execution.state.as_str(), "accepted" | "running")
-                {
-                    execution_in_flight = true;
-                }
-                let at = execution
-                    .updated_at_millis
-                    .max(execution.finished_at_millis.unwrap_or_default());
-                last_execution_millis = Some(last_execution_millis.unwrap_or_default().max(at));
-            }
+            let (execution_in_flight, last_execution_millis) = marker_execution_activity(&marker);
             runtime_daemon_idle_sleep::RunIdleMarker {
                 phase: marker.phase.clone(),
                 completed: marker.completed,
@@ -1937,7 +1919,19 @@ pub(crate) async fn sleep_daemon_child_on_hub_word(
                     && managed.execution_key.as_deref() == Some(execution_key)
                     && managed.instance_id.as_deref() == Some(instance_id)
             })
-            .map(|(key, managed)| daemon_run_idle_view(key, managed))
+            .map(|(key, managed)| {
+                if let Some(status_path) = managed.status_file_path.as_deref() {
+                    reconcile_stale_antigravity_background_tasks(
+                        key,
+                        managed.pid,
+                        status_path,
+                        managed.agent_preset_id.as_deref(),
+                        managed.resume_session_key.as_deref(),
+                        unix_millis_now(),
+                    );
+                }
+                daemon_run_idle_view(key, managed)
+            })
     };
     let Some(view) = view else {
         return Err("not_running");
@@ -2169,7 +2163,6 @@ struct DaemonStopRequest {
     pid: Option<u32>,
     reason: Option<String>,
     worktree_disposition: Option<MachineWorktreeDisposition>,
-    handoff_export: Option<MachineHandoffExport>,
     handoff_context: Option<MachineHandoffContextRequest>,
     relay_lease: Option<MachineDaemonCommandLease>,
 }
@@ -2190,7 +2183,6 @@ impl DaemonStopRequest {
             reason,
             preserve_instance_for_reborn: _,
             worktree_disposition,
-            handoff_export,
             handoff_context,
             relay_lease,
         } = command
@@ -2210,14 +2202,13 @@ impl DaemonStopRequest {
             pid,
             reason,
             worktree_disposition,
-            handoff_export,
             handoff_context,
             relay_lease,
         })
     }
 
     async fn export_source(&self, registry: &DaemonRunRegistry) -> Option<HandoffExportSource> {
-        self.handoff_export.as_ref()?;
+        self.handoff_context.as_ref()?;
         handoff_export_source(
             registry,
             self.run_id.as_deref(),
@@ -2226,13 +2217,8 @@ impl DaemonStopRequest {
         .await
     }
 
-    async fn retained_export_source(&self) -> Option<HandoffExportSource> {
-        let pools_root = repo_pool::default_repo_pools_root().ok()?;
-        self.retained_export_source_at(&pools_root).await
-    }
-
     async fn retained_export_source_at(&self, pools_root: &Path) -> Option<HandoffExportSource> {
-        self.handoff_export.as_ref()?;
+        self.handoff_context.as_ref()?;
         retained_handoff_export_source_at(
             pools_root,
             RetainedRunAuthority {
@@ -2269,7 +2255,6 @@ impl DaemonStopRequest {
     fn into_report(
         self,
         result: error::Result<DaemonStopOutcome>,
-        handoff_export: Option<MachineHandoffExportResult>,
         handoff_context: Option<MachineHandoffContext>,
         handoff_package: Option<MachineHandoffPackageOffer>,
     ) -> MachineDaemonReport {
@@ -2292,7 +2277,6 @@ impl DaemonStopRequest {
             pid: stopped_pid,
             cleanup_reason,
             error,
-            handoff_export,
             handoff_context,
             handoff_package,
             relay_lease: self.relay_lease,
@@ -2576,8 +2560,6 @@ async fn stop_daemon_child(
 struct HandoffExportSource {
     cwd: PathBuf,
     repository: Option<String>,
-    run_id: String,
-    execution_key: String,
     label: String,
     retained: Option<repo_pool::RetainedHandoffSource>,
 }
@@ -2620,8 +2602,6 @@ async fn retained_handoff_export_source_at(
     Ok(HandoffExportSource {
         cwd: retained.cwd.clone(),
         repository: github_repository_of_pool_identity(identity.as_str()),
-        run_id: exact.run_id,
-        execution_key: exact.execution_key,
         label: exact.instance_id,
         retained: Some(retained),
     })
@@ -2642,8 +2622,6 @@ async fn handoff_export_source(
         repository: managed.repo_pool_binding.as_ref().and_then(|binding| {
             github_repository_of_pool_identity(&binding.canonical_repo_identity)
         }),
-        run_id: managed.run_id.clone()?,
-        execution_key: managed.execution_key.clone()?,
         label: managed
             .agent_name
             .clone()
@@ -2651,80 +2629,6 @@ async fn handoff_export_source(
             .unwrap_or_else(|| "an xMatrix Run".to_string()),
         retained: None,
     })
-}
-
-fn handoff_export_failure(branch: &str, error: impl Into<String>) -> MachineHandoffExportResult {
-    MachineHandoffExportResult {
-        branch: branch.to_string(),
-        state: "failed".to_string(),
-        commit: None,
-        base: None,
-        dirty: false,
-        error: Some(error.into()),
-    }
-}
-
-/// After the Run's process tree is gone (so nothing writes its checkout any
-/// more) and before its stop is reported (so the Hub still holds the Run as
-/// live), push everything the checkout holds to the handoff branch. The push
-/// speaks for the Channel's Space through a grant that lives only as long as
-/// this export.
-async fn export_handoff_after_stop(
-    source: Option<HandoffExportSource>,
-    export: &MachineHandoffExport,
-    auth_broker: Option<&DaemonAuthBroker>,
-) -> MachineHandoffExportResult {
-    let branch = export.branch.as_str();
-    if !run_worktree::valid_handoff_branch(branch) {
-        return handoff_export_failure(branch, "handoff branch is outside xmatrix/handoff/");
-    }
-    let Some(source) = source else {
-        return handoff_export_failure(branch, "this Run's checkout is not known to its daemon");
-    };
-    let Some(repository) = source.repository.clone() else {
-        return handoff_export_failure(branch, "this Run's checkout is not a GitHub repository");
-    };
-    let Some(broker) = auth_broker else {
-        return handoff_export_failure(branch, "the daemon has no credential broker");
-    };
-    let Some(capability) = issue_git_credential_grant(
-        &broker.git_credentials,
-        DaemonGitCredentialGrantState {
-            channel_id: export.channel_id.clone(),
-            run_id: source.run_id.clone(),
-            execution_key: source.execution_key.clone(),
-            repository,
-        },
-    ) else {
-        return handoff_export_failure(branch, "the daemon could not issue a Git credential");
-    };
-    let outcome = git_credential::with_scoped_capability(Some(capability.clone()), async {
-        let work = match source
-            .retained
-            .as_ref()
-            .and_then(|retained| retained.captured.clone())
-        {
-            Some(work) => work,
-            None => run_worktree::capture_handoff_work(&source.cwd, &source.label).await?,
-        };
-        run_worktree::push_handoff_work(&source.cwd, &work.commit, branch).await?;
-        Ok::<_, String>(work)
-    })
-    .await;
-    if let Ok(mut grants) = broker.git_credentials.lock() {
-        grants.remove(&capability);
-    }
-    match outcome {
-        Ok(work) => MachineHandoffExportResult {
-            branch: branch.to_string(),
-            state: "pushed".to_string(),
-            commit: Some(work.commit),
-            base: Some(work.base),
-            dirty: work.dirty,
-            error: None,
-        },
-        Err(error) => handoff_export_failure(branch, error.chars().take(600).collect::<String>()),
-    }
 }
 
 async fn pack_checkout_workspace(
@@ -2973,13 +2877,12 @@ async fn handoff_package_for_stop_at(
 }
 
 /// Build the final `MachineStopResult` after a stop completes: exports merged
-/// conversation context, packages all checkouts locally for P2P E2EE transfer,
-/// and suppresses legacy GitHub WIP branch pushes whenever P2P succeeds.
+/// conversation context and packages all checkouts locally for P2P E2EE
+/// transfer without pushing uncommitted WIP to GitHub.
 async fn finalize_daemon_stop_report(
     request: DaemonStopRequest,
     result: error::Result<DaemonStopOutcome>,
     export_source: Option<HandoffExportSource>,
-    auth_broker: Option<&DaemonAuthBroker>,
     handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
     own_machine_id: &str,
 ) -> MachineDaemonReport {
@@ -2996,11 +2899,8 @@ async fn finalize_daemon_stop_report(
     // Pack without holding a retained PoolGuard across the full-pool scan:
     // `export_source` here only comes from a live Run (`retained: None`), and
     // `handoff_package_for_stop` acquires and drops each pool guard one at a
-    // time. Only if P2P packaging did not produce a package and legacy GitHub
-    // handoff export is requested do we acquire `retained_export_source` below.
-    let handoff_package = if result.is_ok()
-        && (request.handoff_context.is_some() || request.handoff_export.is_some())
-    {
+    // time.
+    let handoff_package = if result.is_ok() && request.handoff_context.is_some() {
         handoff_package_for_stop(
             &request,
             export_source.as_ref(),
@@ -3012,39 +2912,7 @@ async fn finalize_daemon_stop_report(
     } else {
         None
     };
-    // Privacy: when P2P E2EE packaging succeeded, never push uncommitted WIP onto GitHub.
-    let handoff_export = if handoff_package.is_some() {
-        None
-    } else {
-        let export_source = if export_source.is_none() && result.is_ok() {
-            request.retained_export_source().await
-        } else {
-            export_source
-        };
-        handoff_export_for_stop(
-            request.handoff_export.as_ref(),
-            &result,
-            export_source,
-            auth_broker,
-        )
-        .await
-    };
-    request.into_report(result, handoff_export, handoff_context, handoff_package)
-}
-
-/// The export a stop reports: none unless one was asked for, and a failure
-/// when the stop itself failed (the checkout may still have a writer).
-async fn handoff_export_for_stop<T, E>(
-    requested: Option<&MachineHandoffExport>,
-    stop: &Result<T, E>,
-    source: Option<HandoffExportSource>,
-    auth_broker: Option<&DaemonAuthBroker>,
-) -> Option<MachineHandoffExportResult> {
-    let export = requested?;
-    Some(match stop {
-        Ok(_) => export_handoff_after_stop(source, export, auth_broker).await,
-        Err(_) => handoff_export_failure(&export.branch, "the Run could not be stopped"),
-    })
+    request.into_report(result, handoff_context, handoff_package)
 }
 
 fn daemon_run_key(kind: &str, value: &str) -> String {
@@ -3654,20 +3522,8 @@ mod handoff_export_tests {
         git::output(cwd, args)
     }
 
-    fn broker() -> DaemonAuthBroker {
-        DaemonAuthBroker {
-            url: "http://127.0.0.1:0".to_string(),
-            session_reload_capability: "reload".to_string(),
-            capabilities: Arc::new(Mutex::new(HashMap::new())),
-            git_credentials: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    fn export() -> MachineHandoffExport {
-        MachineHandoffExport {
-            branch: "xmatrix/handoff/0123456789abcdef".to_string(),
-            channel_id: "channel-1".to_string(),
-        }
+    fn handoff_context_req() -> MachineHandoffContextRequest {
+        MachineHandoffContextRequest { max_chars: 60_000 }
     }
 
     /// A stopped Run's checkout with uncommitted work, cloned from a bare remote.
@@ -3679,20 +3535,8 @@ mod handoff_export_tests {
         (root, remote, checkout)
     }
 
-    fn source(cwd: PathBuf, repository: Option<&str>) -> HandoffExportSource {
-        HandoffExportSource {
-            cwd,
-            repository: repository.map(str::to_string),
-            run_id: "run-1".to_string(),
-            execution_key: "exec-1".to_string(),
-            label: "@claude:3".to_string(),
-            retained: None,
-        }
-    }
-
     struct RetainedSlotFixture {
         _root: TempDir,
-        remote: PathBuf,
         base: PathBuf,
         pools: PathBuf,
         identity: repo_pool::CanonicalRepoIdentity,
@@ -3732,7 +3576,6 @@ mod handoff_export_tests {
         );
         RetainedSlotFixture {
             _root: root,
-            remote,
             base,
             pools,
             identity,
@@ -3743,7 +3586,7 @@ mod handoff_export_tests {
     }
 
     #[tokio::test]
-    async fn sleeping_checkout_exports_after_its_child_registry_row_is_gone() {
+    async fn sleeping_checkout_packages_p2p_after_its_child_registry_row_is_gone() {
         let request = repo_pool::LeaseRequest {
             session_key: "session-1".into(),
             instance_id: "instance-1".into(),
@@ -3776,112 +3619,8 @@ mod handoff_export_tests {
         )
         .await
         .unwrap();
-        let broker = broker();
-        let result = export_handoff_after_stop(Some(source), &export(), Some(&broker)).await;
-        assert_eq!(result.state, "pushed", "{result:?}");
-        assert_eq!(
-            git(
-                &fixture.remote,
-                &["show", &format!("{}:draft.txt", result.commit.unwrap())]
-            ),
-            "sleeping work"
-        );
-        assert!(broker.git_credentials.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_stop_pushes_the_checkout_under_a_grant_that_ends_with_the_export() {
-        if !git::available() {
-            return;
-        }
-        let (_root, remote, checkout) = stopped_checkout();
-        let broker = broker();
-        let stopped: Result<(), ()> = Ok(());
-        let result = handoff_export_for_stop(
-            Some(&export()),
-            &stopped,
-            Some(source(checkout.clone(), Some("acme/app"))),
-            Some(&broker),
-        )
-        .await
-        .expect("an export was asked for");
-        assert_eq!(result.state, "pushed", "{result:?}");
-        assert!(result.dirty);
-        let commit = result.commit.clone().unwrap();
-        assert_eq!(
-            git(
-                &remote,
-                &["rev-parse", "refs/heads/xmatrix/handoff/0123456789abcdef"]
-            ),
-            commit
-        );
-        assert_eq!(
-            git(&remote, &["show", &format!("{commit}:wip.txt")]),
-            "half done"
-        );
-        assert_eq!(
-            result.base.as_deref(),
-            Some(git(&checkout, &["rev-parse", "HEAD"]).as_str())
-        );
-        // The checkout is untouched and the grant is gone.
-        assert_eq!(git(&checkout, &["status", "--porcelain"]), "?? wip.txt");
-        assert!(broker.git_credentials.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_export_that_cannot_run_says_why_and_a_stop_without_one_reports_none() {
-        let checkout = std::env::temp_dir();
-        let broker = broker();
-        let stopped: Result<(), ()> = Ok(());
-        let failed: Result<(), ()> = Err(());
-        for (stop, source, broker, reason) in [
-            (
-                &failed,
-                Some(source(checkout.clone(), Some("acme/app"))),
-                Some(&broker),
-                "could not be stopped",
-            ),
-            (&stopped, None, Some(&broker), "not known to its daemon"),
-            (
-                &stopped,
-                Some(source(checkout.clone(), None)),
-                Some(&broker),
-                "not a GitHub repository",
-            ),
-            (
-                &stopped,
-                Some(source(checkout.clone(), Some("acme/app"))),
-                None,
-                "no credential broker",
-            ),
-        ] {
-            let result = handoff_export_for_stop(Some(&export()), stop, source, broker)
-                .await
-                .unwrap();
-            assert_eq!(result.state, "failed");
-            assert!(
-                result.error.as_deref().unwrap_or_default().contains(reason),
-                "{result:?}"
-            );
-        }
-        let foreign = MachineHandoffExport {
-            branch: "main".to_string(),
-            channel_id: "channel-1".to_string(),
-        };
-        let result = handoff_export_for_stop(
-            Some(&foreign),
-            &stopped,
-            Some(source(checkout.clone(), Some("acme/app"))),
-            Some(&broker),
-        )
-        .await
-        .unwrap();
-        assert!(result.error.unwrap().contains("outside xmatrix/handoff/"));
-        assert!(broker.git_credentials.lock().unwrap().is_empty());
-        assert_eq!(
-            handoff_export_for_stop(None, &stopped, None, Some(&broker)).await,
-            None
-        );
+        assert_eq!(source.cwd, fixture.lease.worktree_path);
+        assert_eq!(source.repository.as_deref(), Some("acme/app"));
     }
 
     #[tokio::test]
@@ -3909,8 +3648,7 @@ mod handoff_export_tests {
             pid: None,
             reason: Some("Handoff requested".into()),
             worktree_disposition: Some(MachineWorktreeDisposition::Retain),
-            handoff_export: Some(export()),
-            handoff_context: None,
+            handoff_context: Some(handoff_context_req()),
             relay_lease: None,
         };
         let handoff_p2p = runtime_handoff_p2p::HandoffTransferServer::new();

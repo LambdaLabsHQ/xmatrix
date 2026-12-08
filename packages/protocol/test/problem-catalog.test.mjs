@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HANDOFF_REFUSALS, REBORN_REFUSALS, STARTUP_FAILURES, startupFailureWords, LAUNCH_REJECTION_CAUSES_ZH, lifecycleRefusalCode, lifecycleRefusalRow,
-  lifecycleRefusalWords, launchRejectionCause, failureReasonCopy, launchFailureCopy, parseStoredFailureReason,
+  lifecycleRefusalWords, launchRejectionCause, launchRejectionWords, failureReasonCopy, launchFailureCopy, parseStoredFailureReason,
   rebornFailureCopy, routingFailureCopy, WAKE_EXTRA_CAUSES, PERMANENT_WAKE_REFUSAL_CODES, REBORN_FAILURE_CAUSES_ZH, ROUTING_FAILURE_CAUSES,
 } from "../dist/problem-catalog.js";
 import { REBORN_FAILURE_REASONS } from "../dist/agent-continuation.js";
@@ -43,6 +43,21 @@ test("every launch rejection code the Hub can record has Chinese words, and no s
   assert.equal(launchRejectionCause("registration_quota_exhausted", "zh"), LAUNCH_REJECTION_CAUSES_ZH.registration_quota_exhausted);
   assert.equal(launchRejectionCause("registration_quota_exhausted", "en"),
     PREPARATION_REJECTION_MESSAGES.registration_quota_exhausted.replace(/ No launch was allocated\.$/u, ""));
+});
+
+test("opaque launch rejections have full bilingual problem-card rows; others synthesize steps", () => {
+  const changed = launchRejectionWords("registration_launch_changed", "zh");
+  assert.equal(changed.title, "这次召唤的配置和正在启动的那次不一致");
+  assert.match(changed.explanation, /没有再启动/);
+  assert.ok(changed.steps.length >= 2);
+  assert.doesNotMatch(JSON.stringify(changed), /registration_launch_changed/);
+  const en = launchRejectionWords("registration_launch_changed", "en");
+  assert.match(en.title, /setup changed/i);
+  assert.doesNotMatch(JSON.stringify(en), /\{[a-z]+\}/);
+  const generic = launchRejectionWords("registration_not_found", "zh");
+  assert.equal(generic.title, LAUNCH_REJECTION_CAUSES_ZH.registration_not_found.replace(/\.\s*$/u, ""));
+  assert.equal(generic.explanation, "所以没有启动 Agent。");
+  assert.ok(generic.steps.length >= 1);
 });
 
 test("lifecycle refusal words fill placeholders in both locales", () => {
