@@ -96,6 +96,20 @@ impl ToolWaits {
         self.open.keys().any(|id| !except.contains(id))
     }
 
+    /// Whether a call other than those in `except` is still open and younger
+    /// than `max_age`. Prevents a hung synchronous tool or missed terminal
+    /// `tool_call_update` from extending a silent turn for the full 4h cap.
+    pub(crate) fn has_fresh_open_except(
+        &self,
+        except: &HashSet<String>,
+        now: Instant,
+        max_age: Duration,
+    ) -> bool {
+        self.open.iter().any(|(id, tool)| {
+            !except.contains(id) && now.saturating_duration_since(tool.opened) < max_age
+        })
+    }
+
     /// Drain still-open calls ordered oldest-first (used when a turn ends with
     /// background tasks still in progress).
     pub(crate) fn drain_open(&mut self) -> Vec<(String, ToolWait, u64)> {
@@ -399,11 +413,7 @@ impl AcpBackgroundTasks {
         if self.running.len() == before {
             return false;
         }
-        self.since_millis = self
-            .running
-            .values()
-            .map(|task| task.opened_millis)
-            .min();
+        self.since_millis = self.running.values().map(|task| task.opened_millis).min();
         true
     }
 
@@ -617,7 +627,11 @@ impl CursorBackgroundCommands {
         if !self.enabled || self.tracked.is_empty() {
             return None;
         }
-        let since_millis = self.tracked.iter().map(|entry| entry.started_millis).min()?;
+        let since_millis = self
+            .tracked
+            .iter()
+            .map(|entry| entry.started_millis)
+            .min()?;
         let descriptions: Vec<&str> = self
             .tracked
             .iter()
@@ -801,7 +815,9 @@ fn read_antigravity_disk_activity_at(
     let sys = brain_dir.join(session_id).join(".system_generated");
     let mut latest_progress_nanos: Option<i128> = None;
     let mut observe_mtime = |path: &Path| {
-        let Some(modified) = std::fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+        let Some(modified) = std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
         else {
             return;
         };
@@ -1144,6 +1160,27 @@ mod tests {
         assert_eq!(waits.deadline(at), Some(start + Duration::from_secs(25)));
         waits.clear();
         assert_eq!(waits.waiting(start + Duration::from_secs(60)), None);
+    }
+
+    #[test]
+    fn has_fresh_open_except_drops_stale_and_daemon_calls() {
+        let start = Instant::now();
+        let mut waits = ToolWaits::default();
+        let daemons = HashSet::from(["daemon-1".to_string()]);
+        waits.open("daemon-1".into(), wait("dev server"), start, 1);
+        assert!(!waits.has_fresh_open_except(&daemons, start, ANTIGRAVITY_TASK_STALE_AFTER));
+
+        waits.open("tool-1".into(), wait("slow test"), start, 2);
+        assert!(waits.has_fresh_open_except(
+            &daemons,
+            start + ANTIGRAVITY_TASK_STALE_AFTER - Duration::from_secs(1),
+            ANTIGRAVITY_TASK_STALE_AFTER
+        ));
+        assert!(!waits.has_fresh_open_except(
+            &daemons,
+            start + ANTIGRAVITY_TASK_STALE_AFTER,
+            ANTIGRAVITY_TASK_STALE_AFTER
+        ));
     }
 
     #[test]

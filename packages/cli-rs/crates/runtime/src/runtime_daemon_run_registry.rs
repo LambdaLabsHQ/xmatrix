@@ -1838,25 +1838,7 @@ fn daemon_run_idle_view(
             .is_some_and(|key| !key.trim().is_empty()),
         stop_in_progress: managed.stop_in_progress,
         marker: marker.map(|marker| {
-            let executions = marker.task_execution.iter().flat_map(|snapshot| {
-                snapshot
-                    .execution
-                    .iter()
-                    .chain(snapshot.recent_executions.iter())
-            });
-            let mut execution_in_flight = false;
-            let mut last_execution_millis: Option<u64> = None;
-            for execution in executions {
-                if execution.finished_at_millis.is_none()
-                    && matches!(execution.state.as_str(), "accepted" | "running")
-                {
-                    execution_in_flight = true;
-                }
-                let at = execution
-                    .updated_at_millis
-                    .max(execution.finished_at_millis.unwrap_or_default());
-                last_execution_millis = Some(last_execution_millis.unwrap_or_default().max(at));
-            }
+            let (execution_in_flight, last_execution_millis) = marker_execution_activity(&marker);
             runtime_daemon_idle_sleep::RunIdleMarker {
                 phase: marker.phase.clone(),
                 completed: marker.completed,
@@ -1937,7 +1919,19 @@ pub(crate) async fn sleep_daemon_child_on_hub_word(
                     && managed.execution_key.as_deref() == Some(execution_key)
                     && managed.instance_id.as_deref() == Some(instance_id)
             })
-            .map(|(key, managed)| daemon_run_idle_view(key, managed))
+            .map(|(key, managed)| {
+                if let Some(status_path) = managed.status_file_path.as_deref() {
+                    reconcile_stale_antigravity_background_tasks(
+                        key,
+                        managed.pid,
+                        status_path,
+                        managed.agent_preset_id.as_deref(),
+                        managed.resume_session_key.as_deref(),
+                        unix_millis_now(),
+                    );
+                }
+                daemon_run_idle_view(key, managed)
+            })
     };
     let Some(view) = view else {
         return Err("not_running");
