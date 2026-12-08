@@ -879,6 +879,23 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
   }
   if (records.nornInstanceAddress) claim(records.nornInstanceAddress,
     { presentationRef: "norn-instance.v1", text: records.nornInstanceAddress });
+  const spliceSpans = <S extends { readonly start: number; readonly end: number }>(
+    run: string,
+    spans: readonly S[],
+    build: (span: S) => Segment | undefined,
+  ): Segment[] => {
+    const out: Segment[] = [];
+    let cursor = 0;
+    for (const span of spans) {
+      const built = build(span);
+      if (!built) continue;
+      if (span.start > cursor) out.push(plain(run.slice(cursor, span.start)));
+      out.push(built);
+      cursor = span.end;
+    }
+    if (cursor < run.length) out.push(plain(run.slice(cursor)));
+    return out;
+  };
   const rejections = records.rejections ?? [];
   const launchMatches = records.launchMatches ?? matchMessageLaunches(text, records.launches ?? [], rejections, allowed);
   const resolveSourceOffset = records.launchMatches && records.sourceOffset
@@ -888,21 +905,17 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
   segments = refine(segments, (run, offset) => {
     const boundDecls = parseBoundCollaboratorDeclarations(run);
     if (boundDecls.length === 0) return [plain(run)];
-    const out: Segment[] = [];
-    let cursor = 0;
-    for (const decl of boundDecls) {
-      if (!allowed(decl.start + offset)) continue;
-      const matchingLaunches = (records.launches ?? [])
+    return spliceSpans(run, boundDecls, (decl) => {
+      if (!allowed(decl.start + offset)) return undefined;
+      const launch = (records.launches ?? [])
         .filter((item) => !claimedBoundIds.has(item.launchId) && launchInstanceOrdinal(item) === decl.ordinal)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      const launch = matchingLaunches[0];
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
       // Outside a birthplace block (no matching launch), a bare `@agent:N` stays
       // an ordinary mention. When explicit launch conditions (`machine:`, `model:`, …)
       // are attached, keep highlighting the bound declaration as a summon chip even
       // while launch records are refetching or unavailable.
-      if (!launch && (decl.parsed.conditions.length === 0 || Boolean(decl.parsed.error))) continue;
+      if (!launch && (decl.parsed.conditions.length === 0 || Boolean(decl.parsed.error))) return undefined;
       if (launch) claimedBoundIds.add(launch.launchId);
-      if (decl.start > cursor) out.push(plain(run.slice(cursor, decl.start)));
       const mention: AutoLaunchMention = {
         start: decl.start,
         end: decl.end,
@@ -914,36 +927,30 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
         conditions: decl.parsed.conditions,
         ...(decl.parsed.error ? { error: decl.parsed.error } : {}),
       };
-      out.push({
+      return {
         presentationRef: "launch.v1",
         text: run.slice(decl.start, decl.end),
         mention,
         ...(launch ? { launch } : {}),
         boundOrdinal: decl.ordinal,
-      });
-      cursor = decl.end;
-    }
-    if (cursor < run.length) out.push(plain(run.slice(cursor)));
-    return out;
+      };
+    });
   });
-  segments = refine(segments, (run, offset) => {
-    const out: Segment[] = [];
-    let cursor = 0;
-    const parsedMentions = parseAutoLaunchMentions(run);
-    for (const mention of parsedMentions) {
-      if (!allowed(mention.start + offset)) continue;
+  segments = refine(segments, (run, offset) =>
+    spliceSpans(run, parseAutoLaunchMentions(run), (mention) => {
+      if (!allowed(mention.start + offset)) return undefined;
       const absStart = resolveSourceOffset(mention.start + offset);
       const launch = absStart !== undefined ? launchMatches.launchByStart.get(absStart) : undefined;
       const rejection = absStart !== undefined ? launchMatches.rejectionByStart.get(absStart) : undefined;
-      if (mention.error && !rejection) continue;
-      if (mention.start > cursor) out.push(plain(run.slice(cursor, mention.start)));
-      out.push({ presentationRef: "launch.v1", text: run.slice(mention.start, mention.end), mention,
-        ...(launch ? { launch } : rejection ? { rejection } : {}) });
-      cursor = mention.end;
-    }
-    if (cursor < run.length) out.push(plain(run.slice(cursor)));
-    return out;
-  });
+      if (mention.error && !rejection) return undefined;
+      return {
+        presentationRef: "launch.v1",
+        text: run.slice(mention.start, mention.end),
+        mention,
+        ...(launch ? { launch } : rejection ? { rejection } : {}),
+      };
+    }),
+  );
   segments = refine(segments, (run, offset) => splitMentionRejections(run,
     rejections.filter(item => !errorCodeStartsWith(item.code, "routing_")), start => allowed(start + offset))
     .map(part => part.kind === "rejection" ? { presentationRef: "launch.v1", text: part.text, rejection: part.rejection }
