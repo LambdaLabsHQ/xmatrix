@@ -3,6 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  filterTimelineForAttention,
   projectChannelAttention,
   resolveBlockCursorAssignment,
 } = require("./channel-attention-projection.ts");
@@ -503,4 +504,88 @@ test("Closing the last collaborator (rosterKnown=true, onlineInstances=[]) drops
   });
   assert.equal(countAgentPlacements(coldLoad, "inst-closed"), 1);
   assert.equal(countAgentPlacements(coldLoad, "inst-closed-2"), 1);
+});
+
+test("Hosted inline comment cursors place Humans and Agents inside the comment thread without duplicating onto the parent prose block", () => {
+  const prose = makeRow("msg-host", { body: "Voice assistant should stay global." });
+  const commentRoot = makeRow("comment-1", {
+    body: "```comment\ntarget: msg-host\nquote: stay global\n```\nNeeds global context",
+    parentMessageId: "msg-host",
+  });
+  const commentReply = makeRow("reply-1", {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "claude:1",
+    body: "Agreed, updating spec.",
+    parentMessageId: "comment-1",
+    writing: true,
+  });
+  const hostedThread = {
+    id: "comment-1",
+    targetMessageId: "msg-host",
+    root: commentRoot,
+    replies: [commentReply],
+  };
+  const hostedIds = new Set(["comment-1", commentRoot.id, "reply-1", commentReply.id]);
+  const filtered = filterTimelineForAttention({
+    timeline: [prose, commentRoot, commentReply],
+    hostedThreads: [hostedThread],
+    hostedMessageIds: hostedIds,
+    isFilteredOut: (item) => hostedIds.has(item.messageId || item.id),
+  });
+  assert.equal(filtered.visibleTimeline.length, 1);
+  assert.equal(filtered.commentTargetsByBlockId.get("comment-1")?.threadId, "comment-1");
+  assert.equal(filtered.commentTargetsByBlockId.get("reply-1")?.entryId, "reply-1");
+
+  const projected = projectChannelAttention({
+    foldedRows: filtered.visibleTimeline,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-1", name: "claude:1" }, blockId: "reply-1", verb: "writing", since: 1_000 },
+      { actor: { kind: "user", id: "user-alice", name: "Alice" }, blockId: "comment-1", verb: "reading", object: "评论", since: 2_000 },
+      { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "msg-host", verb: "reading", since: 3_000 },
+    ],
+    onlineInstances: [makeOnlineInstance("inst-1", "claude:1")],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    blockAliases: filtered.blockAliases,
+    commentTargetsByBlockId: filtered.commentTargetsByBlockId,
+    loadedMessageIds: filtered.loadedMessageIds,
+  });
+
+  // Agent writing reply-1 and Alice reading comment-1 both land inside comment-1, never on msg-host.
+  assert.equal(projected.agentCursorsByBlock.get("msg-host"), undefined);
+  assert.equal(projected.commentPlacedUserIds.has("user-alice"), true);
+  assert.equal(projected.commentPlacedUserIds.has("user-bob"), false);
+
+  const threadCursors = projected.commentCursorsByThread.get("comment-1") ?? [];
+  assert.equal(threadCursors.length, 2);
+  const agentCursor = threadCursors.find((c) => c.actorKind === "agent");
+  const humanCursor = threadCursors.find((c) => c.actorKind === "user");
+  assert.equal(agentCursor?.entryId, "reply-1");
+  assert.equal(agentCursor?.descriptor.verbText, "正在写");
+  assert.equal(agentCursor?.descriptor.showCaret, true);
+  assert.equal(humanCursor?.entryId, undefined);
+  assert.equal(humanCursor?.descriptor.verbText, "在看");
+  assert.equal(humanCursor?.descriptor.showCaret, false);
+
+  // Offscreen effectiveWorkingCursors retains the original comment object ("评论") for edge pills.
+  const aliceEffective = projected.effectiveWorkingCursors.find((r) => r.actor.id === "user-alice");
+  assert.equal(aliceEffective?.blockId, "comment-1");
+  assert.equal(aliceEffective?.object, "评论");
+
+  // Remote Human reading a prose block gets the same readingRecord focus as an Agent.
+  const proseAssignment = resolveBlockCursorAssignment({
+    row: prose,
+    agentCursors: projected.agentCursorsByBlock.get("msg-host"),
+    humanRecords: [
+      { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "msg-host", verb: "reading", since: 3_000 },
+    ],
+    viewerUserId: "user-me",
+    workingCursorColors: emptyColors,
+    cursorDirectory: emptyDir,
+  });
+  assert.equal(proseAssignment.readingRecord?.actor.id, "user-bob");
+  assert.equal(proseAssignment.primaryWorkingCursor?.verbText, "在看");
 });

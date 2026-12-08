@@ -132,8 +132,9 @@ test "live_block_draft and message_position bounds" {
   assert_eq(@core.block_resolve_reply_intent(true, true, true, true, true), 0)
   assert_eq(@core.block_resolve_reply_intent(false, false, false, false, false), 5)
 
-  assert_eq(@core.cursor_is_offscreen_notable(1, true), false)
-  assert_eq(@core.cursor_is_offscreen_notable(4, true), true)
+  assert_eq(@core.cursor_is_offscreen_notable(0), false)
+  assert_eq(@core.cursor_is_offscreen_notable(1), true)
+  assert_eq(@core.cursor_is_offscreen_notable(4), true)
   assert_eq(@core.cursor_offscreen_priority(true, 1, false), 5)
   assert_eq(@core.cursor_viewport_bucket(0, 10, 20, 100), 0)
   assert_eq(@core.cursor_viewport_bucket(15, 50, 20, 100), 3)

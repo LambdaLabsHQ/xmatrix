@@ -24,7 +24,9 @@ import * as Y from "yjs";
 import { buildPageCursorElement } from "./collaborative-cursor";
 import {
   buildUnifiedPageSelectionAttrs,
+  formatPageAwarenessActivity,
   isPrimaryAgentAwarenessClient,
+  syncPageCursorStatusNode,
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "./page-cursor-dom";
@@ -503,9 +505,11 @@ function presence(awareness: Awareness, onBlockChange?: (blockId: string) => voi
           if (!changed && view.state.selection.eq(previous.selection)) return;
           const block = pageDocBlockAt(view.state.doc, view.state.selection.head);
           const activity = changed ? "editing" : "viewing";
-          if (block === lastBlock && activity === lastActivity) return;
+          const hadComment = Boolean(awareness.getLocalState()?.commentId);
+          if (block === lastBlock && activity === lastActivity && !hadComment) return;
           lastBlock = block;
           lastActivity = activity;
+          if (hadComment) awareness.setLocalStateField("commentId", null);
           awareness.setLocalStateField("block", block);
           awareness.setLocalStateField("activity", activity);
           onBlockChange?.(block);
@@ -789,14 +793,19 @@ function cursorIdle(presenceOf: (clientId: number) => "active" | "idle" | null):
 }
 
 /**
- * An Agent co-writing the page live marks its caret while it thinks or writes, so the caret blinks there;
- * who it is and what it is doing are said by its face at the right edge.
+ * Marks both Human and Agent carets as live while editing/writing/thinking and keeps
+ * each pill's concise status (`· 在看` / `· 正在改` / `· 正在写` / `· 思考中`) in sync.
  */
 function cursorStatus(awareness: Awareness): Plugin {
   return everyCaret((cursor, clientId) => {
     const state = awareness.getStates().get(clientId) as { user?: { kind?: string }; activity?: unknown } | undefined;
-    cursor.toggleAttribute("data-live", state?.user?.kind === "agent"
-      && (state.activity === "writing" || state.activity === "thinking"));
+    const activity = state?.activity;
+    const isIdle = cursor.classList.contains("is-idle");
+    cursor.toggleAttribute(
+      "data-live",
+      !isIdle && (activity === "editing" || activity === "writing" || activity === "thinking"),
+    );
+    syncPageCursorStatusNode(cursor, formatPageAwarenessActivity(activity, isIdle));
   });
 }
 
@@ -1060,6 +1069,8 @@ export function editorPlugins(input: {
   /** The files this writer pasted, drawn from their own copy while they upload. */
   localMedia: Map<string, LocalMedia>;
   onMediaFailure: (message: string) => void;
+  /** Open inline comment IDs currently rendered in the page so remote peers focused inside one do not draw a duplicate prose caret. */
+  openCommentIds?: () => ReadonlySet<string>;
   extraPlugins?: readonly Plugin[];
 }): Plugin[] {
   const presenceOf = (clientId: number) => {
@@ -1069,16 +1080,31 @@ export function editorPlugins(input: {
   return [
     ySyncPlugin(input.fragment),
     yCursorPlugin(input.awareness, {
-      awarenessStateFilter: (own: number, clientId: number) =>
-        isPrimaryAgentAwarenessClient(input.awareness.getStates(), clientId, {
+      awarenessStateFilter: (own: number, clientId: number) => {
+        if (!isPrimaryAgentAwarenessClient(input.awareness.getStates(), clientId, {
           ownClientId: own,
           presenceOf,
           meta: input.awareness.meta,
-        }),
+        })) {
+          return false;
+        }
+        const state = input.awareness.getStates().get(clientId) as { commentId?: unknown } | undefined;
+        if (typeof state?.commentId === "string" && state.commentId.trim()) {
+          const openIds = input.openCommentIds?.();
+          if (openIds?.has(state.commentId.trim())) return false;
+        }
+        return true;
+      },
       cursorBuilder: (user, clientId) => {
-        const state = input.awareness.getStates().get(clientId);
+        const state = input.awareness.getStates().get(clientId) as { activity?: unknown } | undefined;
         const appearance = state ? input.cursorAppearance?.()?.(state) : undefined;
-        return namedCursor(user, clientId, presenceOf(clientId) === "idle", appearance);
+        const activity = typeof state?.activity === "string" ? state.activity : undefined;
+        return namedCursor(
+          user,
+          clientId,
+          presenceOf(clientId) === "idle",
+          activity ? { ...appearance, activity } : appearance,
+        );
       },
       selectionBuilder: (user) => buildUnifiedPageSelectionAttrs(user),
     }),

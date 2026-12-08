@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactPortal } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactPortal } from "react";
 import { createPortal } from "react-dom";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { commentSlotPlacementDecision, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
@@ -22,7 +23,16 @@ import {
   mapsEqualAlignments,
   mapsEqualNumbers,
 } from "@/components/dashboard/live-block-comments";
-import { anchorPosition } from "./page-editor-setup";
+import type { CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
+import {
+  collectPageCommentAwarenessCursors,
+  type PageCommentAwarenessCursor,
+} from "./page-cursor-dom";
+import {
+  anchorPosition,
+  type CursorAppearanceResolver,
+  type CursorPresence,
+} from "./page-editor-setup";
 import { PageCommentBox, type PageCommentText } from "./page-comment-box";
 import { PageCommentCard } from "./page-comment-card";
 
@@ -242,6 +252,10 @@ export function usePageInlineComments(input: {
   readonly view: EditorView | null;
   readonly doc: DocNode | null;
   readonly fragment: Y.XmlFragment;
+  readonly awareness: Awareness;
+  readonly localCursor?: CommentThreadLocalCursor;
+  readonly cursorPresence?: () => CursorPresence;
+  readonly cursorAppearance?: () => CursorAppearanceResolver | undefined;
   readonly handlers: PageInlineCommentHandlers | undefined;
   readonly draft: PageInlineCommentDraft | null;
   readonly focusedConversationId: string | null;
@@ -252,11 +266,16 @@ export function usePageInlineComments(input: {
 }): {
   readonly getDecorations: (state: EditorState) => DecorationSet | null;
   readonly portals: readonly ReactPortal[];
+  readonly openCommentIds: ReadonlySet<string>;
 } {
   const {
     view,
     doc,
     fragment,
+    awareness,
+    localCursor,
+    cursorPresence,
+    cursorAppearance,
     handlers,
     draft,
     focusedConversationId,
@@ -295,6 +314,60 @@ export function usePageInlineComments(input: {
       },
     ];
   }, [draft, handlers?.comments]);
+
+  const openCommentIds = useMemo<ReadonlySet<string>>(
+    () => new Set(entries.filter((entry) => !entry.isDraft).map((entry) => entry.id)),
+    [entries],
+  );
+
+  const cursorPresenceRef = useRef(cursorPresence);
+  cursorPresenceRef.current = cursorPresence;
+  const cursorAppearanceRef = useRef(cursorAppearance);
+  cursorAppearanceRef.current = cursorAppearance;
+
+  const [cursorsByComment, setCursorsByComment] = useState<ReadonlyMap<string, readonly PageCommentAwarenessCursor[]>>(
+    () => new Map(),
+  );
+
+  useEffect(() => {
+    const readCursors = () => {
+      const presenceFn = cursorPresenceRef.current?.();
+      const appearanceFn = cursorAppearanceRef.current?.();
+      const states = awareness.getStates() as ReadonlyMap<number, Record<string, unknown>>;
+      const next = collectPageCommentAwarenessCursors(states, {
+        ownClientId: awareness.clientID,
+        presenceOf: presenceFn
+          ? (clientId) => {
+              const state = states.get(clientId);
+              return state ? presenceFn(state) : null;
+            }
+          : undefined,
+        meta: awareness.meta,
+        resolveAppearance: appearanceFn ? (state) => appearanceFn(state) : undefined,
+      });
+      setCursorsByComment(next);
+    };
+    readCursors();
+    awareness.on("change", readCursors);
+    return () => {
+      awareness.off("change", readCursors);
+    };
+  }, [awareness]);
+
+  const setCommentAwareness = useCallback(
+    (blockId: string, commentId: string | null, activity: "viewing" | "editing" | null) => {
+      if (!activity || !commentId) {
+        if (awareness.getLocalState()?.commentId) {
+          awareness.setLocalStateField("commentId", null);
+        }
+        return;
+      }
+      if (blockId) awareness.setLocalStateField("block", blockId);
+      awareness.setLocalStateField("commentId", commentId);
+      awareness.setLocalStateField("activity", activity);
+    },
+    [awareness],
+  );
 
   const [mounts, setMounts] = useState<readonly InlineSlotMount[]>([]);
   const [alignments, setAlignments] = useState<ReadonlyMap<string, InlineCommentAnchorAlignment>>(() => new Map());
@@ -455,6 +528,9 @@ export function usePageInlineComments(input: {
             <PageCommentBox
               text={draft.text}
               alignment={alignment}
+              localCursor={localCursor}
+              onPresenceChange={(activity) =>
+                setCommentAwareness(draft.blockId, activity ? DRAFT_COMMENT_ID : null, activity)}
               onText={onDraftText}
               onSend={onDraftSend}
               onClose={onDraftClose}
@@ -466,16 +542,21 @@ export function usePageInlineComments(input: {
       }
       if (!entry.comment || !handlers) return [];
       const itemKey = `comment:${entry.comment.commentId}`;
+      const comment = entry.comment;
       return [
         createPortal(
           <PageCommentCard
-            comment={entry.comment}
-            focused={focusedCommentId === entry.comment.commentId}
+            comment={comment}
+            focused={focusedCommentId === comment.commentId}
             canResolve={handlers.canResolve}
-            resolving={handlers.resolvingCommentIds.has(entry.comment.commentId)}
-            promoting={handlers.promotingCommentIds.has(entry.comment.commentId)}
+            resolving={handlers.resolvingCommentIds.has(comment.commentId)}
+            promoting={handlers.promotingCommentIds.has(comment.commentId)}
             hasAiResolver={handlers.hasAiResolver}
             alignment={alignment}
+            cursors={cursorsByComment.get(comment.commentId)}
+            localCursor={localCursor}
+            onPresenceChange={(activity) =>
+              setCommentAwareness(comment.blockId, activity ? comment.commentId : null, activity)}
             onFocus={(isFocused) => onFocusConversation?.(isFocused ? itemKey : null)}
             onReply={handlers.onReply}
             onResolve={handlers.onResolve}
@@ -490,15 +571,18 @@ export function usePageInlineComments(input: {
     });
   }, [
     alignments,
+    cursorsByComment,
     draft,
     focusedCommentId,
     handlers,
+    localCursor,
     mounts,
     onDraftClose,
     onDraftSend,
     onDraftText,
     onFocusConversation,
+    setCommentAwareness,
   ]);
 
-  return { getDecorations, portals };
+  return { getDecorations, portals, openCommentIds };
 }

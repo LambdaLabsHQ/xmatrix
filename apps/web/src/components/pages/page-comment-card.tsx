@@ -1,19 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Reply, Send } from "lucide-react";
 import type { PageComment } from "@/lib/pages/page-client";
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
-import { inlineCommentCardChrome } from "@/components/dashboard/reduction-request-card";
+import { inlineCommentCardChrome, type CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import {
   CommentAuthorMeta,
   CommentBubbleIcon,
   CommentPromoteButton,
   commentAuthorFace,
 } from "@/components/ui/comment-thread-primitives";
+import { PageCollaborativeCursor } from "./collaborative-cursor";
+import { LocalHumanInputCursor } from "./local-human-input-cursor";
+import type { PageCommentAwarenessCursor } from "./page-cursor-dom";
 
 export function PageResolvingBadge({
   onForceResolve,
@@ -58,6 +61,9 @@ export function PageCommentCard({
   promoting = false,
   hasAiResolver = false,
   alignment,
+  cursors,
+  localCursor,
+  onPresenceChange,
   onFocus,
   onReply,
   onResolve,
@@ -72,6 +78,9 @@ export function PageCommentCard({
   promoting?: boolean;
   hasAiResolver?: boolean;
   alignment?: InlineCommentAnchorAlignment;
+  cursors?: readonly PageCommentAwarenessCursor[];
+  localCursor?: CommentThreadLocalCursor;
+  onPresenceChange?: (activity: "viewing" | "editing" | null) => void;
   onFocus: (focused: boolean) => void;
   onReply: (commentId: string, body: string) => Promise<void> | void;
   onResolve: (comment: PageComment) => Promise<void> | void;
@@ -82,8 +91,23 @@ export function PageCommentCard({
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [submittingReply, setSubmittingReply] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const replyWrapRef = useRef<HTMLDivElement | null>(null);
+  const replyInputRef = useRef<HTMLInputElement | null>(null);
+  const editingPresenceRef = useRef(false);
+  const presenceChangeRef = useRef(onPresenceChange);
+  presenceChangeRef.current = onPresenceChange;
   const resolving = comment.status === "resolving";
   const chrome = inlineCommentCardChrome(alignment);
+
+  useEffect(() => {
+    return () => {
+      if (editingPresenceRef.current) {
+        editingPresenceRef.current = false;
+        presenceChangeRef.current?.(null);
+      }
+    };
+  }, []);
 
   const submitReply = async () => {
     const trimmed = replyDraft.trim();
@@ -93,6 +117,8 @@ export function PageCommentCard({
       await onReply(comment.commentId, trimmed);
       setReplyDraft("");
       setReplyOpen(false);
+      editingPresenceRef.current = false;
+      onPresenceChange?.("viewing");
     } finally {
       setSubmittingReply(false);
     }
@@ -100,12 +126,17 @@ export function PageCommentCard({
 
   return (
     <PaperPopover
+      ref={cardRef}
       data-testid="page-comment-card"
       data-comment-id={comment.commentId}
       data-comment-status={comment.status}
       {...chrome.dataAttrs}
       style={chrome.style}
       onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (!editingPresenceRef.current) onPresenceChange?.("viewing");
+      }}
       onMouseEnter={() => onFocus(true)}
       onMouseLeave={() => onFocus(false)}
       className={cn(
@@ -177,9 +208,36 @@ export function PageCommentCard({
         </div>
       )}
 
+      {cursors && cursors.length > 0 && (
+        <div
+          data-comment-cursors={comment.commentId}
+          className="mt-2 flex flex-wrap items-center gap-1.5 pl-[26px]"
+        >
+          {cursors.map((cursor) => (
+            <PageCollaborativeCursor
+              key={cursor.actorKey}
+              actorKey={cursor.actorKey}
+              blockId={comment.commentId}
+              color={cursor.color}
+              actorKind={cursor.actorKind}
+              label={cursor.label}
+              statusText={cursor.statusText}
+              face={cursor.face}
+              live={cursor.live}
+              parked={!cursor.live}
+              className="ml-0!"
+            />
+          ))}
+        </div>
+      )}
+
       {replyOpen && (
-        <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-background/80 px-2 py-1 ring-1 ring-border/60">
+        <div
+          ref={replyWrapRef}
+          className="relative mt-2 flex items-center gap-1.5 rounded-lg bg-background/80 px-2 py-1 ring-1 ring-border/60"
+        >
           <input
+            ref={replyInputRef}
             type="text"
             autoFocus
             value={replyDraft}
@@ -187,18 +245,47 @@ export function PageCommentCard({
             aria-label="Reply to comment"
             placeholder="写下回复…"
             className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground caret-current placeholder:text-muted-foreground focus:outline-none"
-            onChange={(event) => setReplyDraft(event.target.value)}
+            onFocus={() => {
+              editingPresenceRef.current = true;
+              onPresenceChange?.("editing");
+            }}
+            onBlur={(event) => {
+              editingPresenceRef.current = false;
+              const stayedInsideCard = Boolean(
+                event.relatedTarget instanceof Node && cardRef.current?.contains(event.relatedTarget),
+              );
+              onPresenceChange?.(stayedInsideCard ? "viewing" : null);
+            }}
+            onChange={(event) => {
+              setReplyDraft(event.target.value);
+              editingPresenceRef.current = true;
+              onPresenceChange?.("editing");
+            }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 setReplyOpen(false);
+                editingPresenceRef.current = false;
+                onPresenceChange?.("viewing");
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 void submitReply();
               }
             }}
           />
+          {localCursor && (
+            <LocalHumanInputCursor
+              inputRef={replyInputRef}
+              containerRef={replyWrapRef}
+              label={localCursor.label}
+              color={localCursor.color}
+              face={localCursor.face}
+              hasPlaceholder={!replyDraft}
+              editable={!submittingReply}
+              statusText="正在写"
+            />
+          )}
           <button
             type="button"
             data-action="submit-page-comment-reply"

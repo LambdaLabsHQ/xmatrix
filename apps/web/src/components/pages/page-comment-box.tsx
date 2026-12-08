@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ArrowUp } from "lucide-react";
 import type { AgentInvocationSelection, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
@@ -9,8 +9,9 @@ import { useViewerCommentFace } from "@/components/ui/comment-thread-primitives"
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { actionClass } from "@/components/ui/action-tone";
 import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
-import { inlineCommentCardChrome } from "@/components/dashboard/reduction-request-card";
+import { inlineCommentCardChrome, type CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import { cn } from "@/lib/utils";
+import { LocalHumanInputCursor } from "./local-human-input-cursor";
 
 /** What a conversation's composer completes from, used by the Page editor's inline `@` co-writer completion. */
 export interface PageCommentComposerContext {
@@ -30,19 +31,39 @@ export interface PageCommentText { body: string; selections: AgentInvocationSele
  * Comments stay anchored directly on the Page without launching Agents or secretly creating
  * a Channel; promoting a comment into a Channel is always an explicit action on the card.
  */
-export function PageCommentBox({ text, alignment, onText, onSend, onClose }: {
+export function PageCommentBox({
+  text,
+  alignment,
+  localCursor,
+  onPresenceChange,
+  onText,
+  onSend,
+  onClose,
+}: {
   /** What is typed so far; it stays with the passage's draft, not with the box. */
   text: string;
   alignment?: InlineCommentAnchorAlignment;
+  localCursor?: CommentThreadLocalCursor;
+  onPresenceChange?: (activity: "editing" | null) => void;
   onText: (text: string) => void;
   onSend: (comment: PageCommentText) => void;
   /** `away`: the reader left it for somewhere else, which keeps the focus it went to. */
   onClose: (away?: boolean) => void;
 }) {
+  const inputWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const presenceChangeRef = useRef(onPresenceChange);
+  presenceChangeRef.current = onPresenceChange;
   const canSend = text.trim().length > 0;
   const viewerFace = useViewerCommentFace();
   const chrome = inlineCommentCardChrome(alignment);
+
+  useEffect(() => {
+    presenceChangeRef.current?.("editing");
+    return () => {
+      presenceChangeRef.current?.(null);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -70,7 +91,7 @@ export function PageCommentBox({ text, alignment, onText, onSend, onClose }: {
       }}
     >
       {chrome.pointerNode}
-      <div className="flex items-end gap-1.5">
+      <div ref={inputWrapRef} className="relative flex items-end gap-1.5">
         {viewerFace && (
           <Face of={viewerFace} size="xs" shape="circle" className="mb-1.5 ml-0.5 shrink-0" />
         )}
@@ -82,7 +103,11 @@ export function PageCommentBox({ text, alignment, onText, onSend, onClose }: {
           aria-label="Comment"
           placeholder="写下评论…（Enter 发送，Shift+Enter 换行）"
           className="min-h-9 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-5 text-foreground caret-current placeholder:text-muted-foreground focus:outline-none"
-          onChange={(event) => onText(event.target.value)}
+          onFocus={() => onPresenceChange?.("editing")}
+          onChange={(event) => {
+            onText(event.target.value);
+            onPresenceChange?.("editing");
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Escape") {
@@ -95,8 +120,23 @@ export function PageCommentBox({ text, alignment, onText, onSend, onClose }: {
               submit();
             }
           }}
-          onBlur={() => onClose(true)}
+          onBlur={() => {
+            onPresenceChange?.(null);
+            onClose(true);
+          }}
         />
+        {localCursor && (
+          <LocalHumanInputCursor
+            inputRef={inputRef}
+            containerRef={inputWrapRef}
+            label={localCursor.label}
+            color={localCursor.color}
+            face={localCursor.face}
+            hasPlaceholder={!text}
+            editable
+            statusText="正在写"
+          />
+        )}
         <button
           type="button"
           disabled={!canSend}
