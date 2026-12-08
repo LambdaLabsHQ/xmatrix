@@ -116,7 +116,9 @@ export type HumanSocketFrame = { type?: string; channelId?: string; requestId?: 
  */
 export async function routeHumanSocket(
   page: Page,
-  onFrame: (frame: HumanSocketFrame, reply: (message: unknown) => void, connection: number) => void,
+  onFrame: (frame: HumanSocketFrame, reply: (message: unknown) => void, connection: number) => void = (frame, reply) => {
+    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
+  },
 ) {
   let connections = 0;
   let latestReply: ((message: unknown) => void) | undefined;

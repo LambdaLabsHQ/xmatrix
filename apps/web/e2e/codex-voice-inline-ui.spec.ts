@@ -141,9 +141,7 @@ async function installFakeVoiceWebRtc(page: import("@playwright/test").Page) {
 }
 
 async function installVoiceApiFixtures(page: import("@playwright/test").Page) {
-  await routeHumanSocket(page, (frame, reply) => {
-    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
-  });
+  await routeHumanSocket(page);
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await fixtureJson(page, "voice-pref", "**/api/xmatrix/me/codex-voice", { voice: "cove" });
   await fixtureJson(

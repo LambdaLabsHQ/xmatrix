@@ -202,9 +202,7 @@ test("wide channel tables keep identical column layout and horizontal scrollport
 test("interrupted @mention keeps prose quiet and exposes interrupt status in hover title and receipt", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   const busy = { ...codexInstanceRecord(E2E_CHANNEL.id), status: "busy" as const };
-  const socket = await routeHumanSocket(page, (frame, reply) => {
-    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
-  });
+  const socket = await routeHumanSocket(page);
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [{
