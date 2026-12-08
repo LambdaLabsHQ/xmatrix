@@ -1,0 +1,202 @@
+export interface WarmParkedEntry<TSession, TMeta> {
+  readonly session: TSession;
+  meta: TMeta;
+  readonly unsubEvict: () => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface WarmSessionLruPoolConfig<TSession, TMeta> {
+  readonly maxParked: number;
+  readonly idleTtlMs: number;
+  readonly subscribeEvict: (session: TSession, onEvict: () => void) => () => void;
+  readonly onDestroy: (session: TSession, meta: TMeta, reason: "replace" | "lru" | "ttl" | "evict" | "clear") => void;
+}
+
+/**
+ * Shared bounded LRU + idle-TTL keep-alive pool for active + parked hibernatable
+ * WebSocket sessions. Reused directly by both `ChannelBlockYjsPool` (Flow blocks)
+ * and `DocumentSessionPool` (Memory documents) with zero duplicated lifecycle logic.
+ */
+export class WarmSessionLruPool<TSession, TMeta = undefined> {
+  private readonly maxParked: number;
+  private readonly idleTtlMs: number;
+  private readonly subscribeEvict: WarmSessionLruPoolConfig<TSession, TMeta>["subscribeEvict"];
+  private readonly onDestroy: WarmSessionLruPoolConfig<TSession, TMeta>["onDestroy"];
+  private readonly activeEntries = new Map<string, TSession>();
+  private readonly parkedEntries = new Map<string, WarmParkedEntry<TSession, TMeta>>();
+
+  constructor(config: WarmSessionLruPoolConfig<TSession, TMeta>) {
+    this.maxParked = Math.max(1, config.maxParked);
+    this.idleTtlMs = Math.max(1_000, config.idleTtlMs);
+    this.subscribeEvict = config.subscribeEvict;
+    this.onDestroy = config.onDestroy;
+  }
+
+  get parkedSize(): number {
+    return this.parkedEntries.size;
+  }
+
+  get activeSize(): number {
+    return this.activeEntries.size;
+  }
+
+  hasActive(key: string): boolean {
+    return this.activeEntries.has(key);
+  }
+
+  activeValues(): IterableIterator<TSession> {
+    return this.activeEntries.values();
+  }
+
+  parkedValues(): IterableIterator<WarmParkedEntry<TSession, TMeta>> {
+    return this.parkedEntries.values();
+  }
+
+  peekParked(key: string): WarmParkedEntry<TSession, TMeta> | undefined {
+    return this.parkedEntries.get(key);
+  }
+
+  activate(key: string, session: TSession): void {
+    this.activeEntries.set(key, session);
+  }
+
+  deactivate(key: string, session: TSession): void {
+    if (this.activeEntries.get(key) === session) {
+      this.activeEntries.delete(key);
+    }
+  }
+
+  clearActive(): void {
+    this.activeEntries.clear();
+  }
+
+  park(key: string, session: TSession, meta: TMeta): void {
+    if (this.parkedEntries.has(key)) {
+      this.evict(key, "replace");
+    }
+    const unsubEvict = this.subscribeEvict(session, () => {
+      const current = this.parkedEntries.get(key);
+      if (current && current.session === session) {
+        this.detach(key, current);
+      }
+    });
+    const entry: WarmParkedEntry<TSession, TMeta> = {
+      session,
+      meta,
+      unsubEvict,
+      timer: this.armTimer(key, session),
+    };
+    this.parkedEntries.set(key, entry);
+    while (this.parkedEntries.size > this.maxParked) {
+      const oldestKey = this.parkedEntries.keys().next().value;
+      if (oldestKey === undefined || oldestKey === key) break;
+      this.evict(oldestKey, "lru");
+    }
+  }
+
+  touch(key: string): WarmParkedEntry<TSession, TMeta> | undefined {
+    const entry = this.parkedEntries.get(key);
+    if (!entry) return undefined;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.timer = this.armTimer(key, entry.session);
+    this.parkedEntries.delete(key);
+    this.parkedEntries.set(key, entry);
+    return entry;
+  }
+
+  takeParked(key: string): { readonly session: TSession; readonly meta: TMeta } | undefined {
+    const entry = this.parkedEntries.get(key);
+    if (!entry) return undefined;
+    this.detach(key, entry);
+    return { session: entry.session, meta: entry.meta };
+  }
+
+  /**
+   * Acquires a warm parked session when `canReuse` passes, otherwise creates and
+   * activates a fresh session through `createFresh`.
+   */
+  acquireOrCreate(
+    key: string,
+    options: {
+      readonly canReuse: (session: TSession, meta: TMeta) => boolean;
+      readonly onReuse: (session: TSession, meta: TMeta) => void;
+      readonly onDiscardStale: (session: TSession, meta: TMeta) => void;
+      readonly createFresh: () => TSession;
+    },
+  ): { readonly session: TSession; readonly reused: boolean } {
+    const taken = this.takeParked(key);
+    if (taken) {
+      if (options.canReuse(taken.session, taken.meta)) {
+        options.onReuse(taken.session, taken.meta);
+        this.activate(key, taken.session);
+        return { session: taken.session, reused: true };
+      }
+      options.onDiscardStale(taken.session, taken.meta);
+    }
+    const session = options.createFresh();
+    this.activate(key, session);
+    return { session, reused: false };
+  }
+
+  /**
+   * Speculatively parks a fresh session if `key` is neither active nor already
+   * parked with a reusable session.
+   */
+  prewarmIfIdle(
+    key: string,
+    options: {
+      readonly canReuse: (session: TSession, meta: TMeta) => boolean;
+      readonly onTouch?: (session: TSession, meta: TMeta) => void;
+      readonly onEvictStale: () => void;
+      readonly createParked: () => { readonly session: TSession; readonly meta: TMeta };
+    },
+  ): void {
+    if (this.hasActive(key)) return;
+    const existing = this.peekParked(key);
+    if (existing) {
+      if (options.canReuse(existing.session, existing.meta)) {
+        options.onTouch?.(existing.session, existing.meta);
+        this.touch(key);
+        return;
+      }
+      options.onEvictStale();
+    }
+    const next = options.createParked();
+    this.park(key, next.session, next.meta);
+  }
+
+  evict(key: string, reason: "replace" | "lru" | "ttl" | "evict" | "clear" = "evict"): boolean {
+    const entry = this.parkedEntries.get(key);
+    if (!entry) return false;
+    this.detach(key, entry);
+    this.onDestroy(entry.session, entry.meta, reason);
+    return true;
+  }
+
+  clearParked(): void {
+    for (const [key, entry] of Array.from(this.parkedEntries.entries())) {
+      this.detach(key, entry);
+      this.onDestroy(entry.session, entry.meta, "clear");
+    }
+  }
+
+  private armTimer(key: string, session: TSession): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      const current = this.parkedEntries.get(key);
+      if (current && current.session === session) {
+        this.evict(key, "ttl");
+      }
+    }, this.idleTtlMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    return timer;
+  }
+
+  private detach(key: string, entry: WarmParkedEntry<TSession, TMeta>): void {
+    this.parkedEntries.delete(key);
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    entry.unsubEvict();
+  }
+}

@@ -232,3 +232,38 @@ test("a new page starts directly as a materialized h1 document without triggerin
   assert.equal(sockets.length, 1);
   live.destroy();
 });
+
+test("startParked prewarms without ghost awareness, emits ticket canEdit, and park/resume toggles presence cleanly", async () => {
+  sockets.length = 0;
+  const notices = [];
+  const live = new PageLiveSession({
+    spaceId: "s",
+    pageId: "p-warm",
+    token: "t",
+    user: { id: "u-1", name: "Daniel", color: "#123456" },
+    startParked: true,
+  });
+  live.on((notice) => notices.push(notice));
+  assert.equal(live.isParked, true);
+  assert.equal(live.canPark(), true);
+  assert.equal(live.awareness.getLocalState(), null, "parked prewarm publishes no local awareness state");
+
+  await settle();
+  assert.equal(live.canEdit, true, "ticket immediately populates canEdit");
+  assert.ok(notices.some((n) => n.type === "access" && n.canEdit === true));
+
+  sockets[0].open();
+  assert.equal(live.connected, true);
+  assert.equal(live.awareness.getLocalState(), null, "opening a parked socket keeps local presence silent");
+
+  live.resume({ id: "u-1", name: "Daniel", color: "#123456" });
+  assert.equal(live.isParked, false);
+  assert.equal(live.awareness.getLocalState()?.user?.name, "Daniel");
+
+  live.park();
+  assert.equal(live.isParked, true);
+  assert.equal(live.awareness.getLocalState(), null, "parking clears local awareness immediately");
+
+  live.destroy();
+  assert.equal(live.canPark(), false);
+});

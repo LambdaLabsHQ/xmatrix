@@ -56,12 +56,24 @@ test("Law 3: session, access, committed, and error events update only their owne
   assert.equal(state.notice, null);
 });
 
-test("Law 4: initialPageSession starts isolated per page visit", () => {
+test("Law 4: initialPageSession starts isolated per page visit and hydrates warm pooled sessions on Frame 0", () => {
   const pending = initialPageSession(true);
   assert.equal(pending.synced, true);
   assert.equal(pending.canEdit, true);
   assert.equal(isPageSessionDrawn(pending), false);
   assert.equal(isPageSessionDrawn({ ...pending, editorReady: true }), true);
+
+  const warm = initialPageSession(false, {
+    synced: true,
+    connected: true,
+    canEdit: true,
+    headRevision: 42,
+  });
+  assert.equal(warm.synced, true);
+  assert.equal(warm.connected, true);
+  assert.equal(warm.canEdit, true);
+  assert.equal(warm.headRevision, 42);
+  assert.equal(isPageSessionDrawn({ ...warm, editorReady: true }), true);
 });
 
 test("Law 5: projectPageViewport classifies active suggestion mark relative to viewport", () => {
