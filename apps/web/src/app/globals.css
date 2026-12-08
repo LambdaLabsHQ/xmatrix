@@ -3097,16 +3097,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     color: var(--muted-foreground);
   }
 
-  /* A linked page is its icon and title, like a word in a list row: no
-     pill, fill or edge (user 2026-11-04: 这个胶囊有点丑). */
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-page-chip.app-mobile-channel-page-chip {
-    background: transparent !important;
-    background-image: none !important;
-    border: 0 !important;
-    box-shadow: none !important;
-    color: var(--foreground) !important;
-  }
-
   /* A phone's channel list meets the sign with the same room as a
      conversation's Summary, clear of the sign's shadow (user 2026-11-06:
      列表页面只需要统一 padding，无需颜色变化). The list's skeleton holds that
@@ -3115,14 +3105,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list > .app-list-section-heading:first-child,
   .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list > .app-list-skeleton:first-child .app-list-section-heading {
     min-height: calc(36px + var(--app-mobile-head-room) - 9px);
-  }
-
-  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-pages {
-    scrollbar-width: none;
-  }
-
-  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-pages::-webkit-scrollbar {
-    display: none;
   }
 
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-about::before,
