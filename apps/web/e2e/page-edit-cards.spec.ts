@@ -99,11 +99,10 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
     { method: "PUT" });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
-  // Linked Memory appears cleanly in Channel details drawer.
-  const detailsMemory = page.getByTestId("channel-details-memory");
-  await expect(detailsMemory).toBeVisible();
-  await expect(detailsMemory).toContainText("Bali plan");
-  await expect(detailsMemory).toContainText("Itinerary");
+  // No duplicate top bookmark bar or right-rail Memory card — edited Memory lives strictly inline inside the Flow.
+  await expect(page.getByTestId("conversation-page-cards")).toHaveCount(0);
+  await expect(page.getByTestId("channel-details-memory")).toHaveCount(0);
+  await expect(page.getByTestId("flow-linked-memory")).toHaveCount(0);
 
   // Multi-slice Live Transclusion: edits to both `Itinerary` and `Stay` render as two
   // distinct focused slices (skipping emptied `Budget` and untouched `Notes`, never dumping full page).
