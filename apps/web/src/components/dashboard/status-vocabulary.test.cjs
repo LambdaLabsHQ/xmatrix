@@ -174,3 +174,33 @@ test("channel content surfaces do not paint bg-card over the shared paper canvas
       offenders.join("\n")
   );
 });
+
+test("embedded Memory windows stay flat paper slips without card borders, shadows, or glass", () => {
+  /* Product owner ruling (2026-12-08): MemoryLiveBlockWindow inside Flows must
+     follow xMatrix's flat paper-slip style — never `border`, `shadow-*`,
+     `bg-card`/`bg-white`, or `backdrop-blur` (putting `border` on `<section>`
+     or `.rounded-{md,lg}` also opts into globals.css's glass card shadow). */
+  const targets = tree.files(/memory-live-block-window\.tsx$/);
+  assert.equal(targets.length, 1, "expected memory-live-block-window.tsx in web source tree");
+  const source = strippedOfComments(tree.read(targets[0]));
+  const offenders = [];
+  const FORBIDDEN = [
+    { name: "outer border utility (triggers globals.css glass card shadow)", re: /(?:^|[\s"'`])border(?=$|[\s"'`])/u },
+    { name: "shadow utility", re: /\bshadow-/u },
+    { name: "card/white background", re: /\bbg-(?:card|white)\b|var\(--card\)/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+  ];
+  source.split("\n").forEach((line, index) => {
+    for (const check of FORBIDDEN) {
+      if (check.re.test(line)) {
+        offenders.push(`memory-live-block-window.tsx:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
+      }
+    }
+  });
+  assert.deepEqual(
+    offenders,
+    [],
+    "MemoryLiveBlockWindow must render as a flat paper slip with no border, shadow, white card bg, or blur:\n" +
+      offenders.join("\n")
+  );
+});
