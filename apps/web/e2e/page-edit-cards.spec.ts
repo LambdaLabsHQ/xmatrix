@@ -133,9 +133,15 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   await expect(staySlice.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
   await expect(staySlice.getByTestId("memory-live-window-body")).not.toContainText("Ready.");
 
-  // Normal vertical scrolling stays in the Flow (no nested vertical scrollbar inside slices).
+  // Normal vertical scrolling stays in the Flow (no nested vertical scrollbar inside slices),
+  // and the Memory slice renders as a flat paper slip with zero card shadow, blur, or outer border.
   const overflowY = await itinerarySlice.getByTestId("memory-live-window-body").evaluate((el) => getComputedStyle(el).overflowY);
   expect(overflowY).toBe("visible");
+  const nestedStyle = await itinerarySlice.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter, borderLeftWidth: cs.borderLeftWidth };
+  });
+  expect(nestedStyle).toEqual({ boxShadow: "none", backdropFilter: "none", borderLeftWidth: "0px" });
 
   // Explicit intentional action ("View full page") navigates into the full Memory page.
   await expect(itinerarySlice.getByTestId("memory-live-window-open-full")).toBeVisible();
@@ -205,6 +211,14 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
       revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
     },
   }, { method: "GET" });
+  await fixtureJson(page, "prev-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}\\?revision=3$`, "u"), {
+    page: {
+      ...refPage,
+      headRevision: 3,
+      body: BEFORE,
+      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
   await fixtureJson(page, "edit-page-inline", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
     page: { ...refPage, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nUpdated via double-click in Flow.\n" },
   }, { method: "PUT" });
@@ -230,6 +244,34 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory");
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
+  // Standalone Memory slip has zero card shadow, zero outer border, and zero backdrop blur.
+  const paperStyle = await liveWindow.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      boxShadow: cs.boxShadow,
+      backdropFilter: cs.backdropFilter,
+      borderTopWidth: cs.borderTopWidth,
+      borderLeftWidth: cs.borderLeftWidth,
+      borderBottomWidth: cs.borderBottomWidth,
+    };
+  });
+  expect(paperStyle).toEqual({
+    boxShadow: "none",
+    backdropFilter: "none",
+    borderTopWidth: "0px",
+    borderLeftWidth: "0px",
+    borderBottomWidth: "0px",
+  });
+  // Duplicated section heading is omitted in reading mode (header already names "› Itinerary").
+  await expect(liveWindow.getByTestId("memory-live-window-body").locator("h2")).toHaveCount(0);
+
+  // Toggling Diff on a standalone Memory slice reveals colored proofreader diff for the latest revision.
+  await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
+  const diffView = liveWindow.getByTestId("memory-live-window-diff");
+  await expect(diffView).toBeVisible();
+  await expect(diffView.locator("ins").first()).toHaveText(" from Shanghai on GA 859");
+  await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(liveWindow.getByTestId("memory-live-window-body")).toBeVisible();
 
   // Double-clicking the embedded Memory slice enters inline edit mode directly.
   await liveWindow.getByTestId("memory-live-window-body").dblclick();
