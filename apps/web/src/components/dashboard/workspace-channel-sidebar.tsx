@@ -251,6 +251,8 @@ export type ChannelSidebarProps = {
   create?: CreateAction | null;
   /** Unified desktop Memory tree rendered directly below Flow in the same sidebar. */
   memorySection?: ReactNode;
+  /** Called when the visible Flow list changes (including expanding "Earlier Flows" or loading older pages) so those Channels can be batch-warmed in 1 RTT. */
+  onDisplayedChannelsChange?: (channels: readonly ChannelSnapshot[]) => void;
 };
 
 export const ChannelSidebar = memo(function ChannelSidebar({
@@ -279,6 +281,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   fallbackChannels = NO_CHANNELS,
   create = null,
   memorySection = null,
+  onDisplayedChannelsChange,
 }: ChannelSidebarProps) {
   const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
   useEffect(() => {
@@ -362,6 +365,12 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     visibleChannels,
   ]);
   const displayedChannels = flowPartition.visibleChannels;
+
+  useEffect(() => {
+    if (displayedChannels.length > 0) {
+      onDisplayedChannelsChange?.(displayedChannels);
+    }
+  }, [displayedChannels, onDisplayedChannelsChange]);
 
   useLayoutEffect(() => {
     if (view !== "messages" || !selectedChannelId) return;

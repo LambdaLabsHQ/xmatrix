@@ -559,6 +559,8 @@ export async function fetchChannelHistory(
     beforeMessageId?: string;
     /** Only what this kind of sender wrote. */
     senderKind?: "user" | "agent" | "app";
+    /** Optional IDB contentRevision for fast conditional delta verification on cold open. */
+    ifContentRevision?: number;
     /** When true, request sidecar data alongside the initial history page on the static `/api/channels/open` URL. */
     includeOpenBundle?: boolean;
     signal?: AbortSignal;
@@ -589,6 +591,7 @@ export async function fetchChannelHistory(
           historyLimit: options.limit,
           order,
           ...(options.afterSequence !== undefined ? { afterSequence: options.afterSequence } : {}),
+          ...(options.ifContentRevision !== undefined ? { ifContentRevision: options.ifContentRevision } : {}),
           ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
           ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
           includeOpenBundle: options.includeOpenBundle === true,
@@ -640,6 +643,48 @@ export async function fetchChannelHistory(
     });
     const data = await requireJson<RawChannelHistoryResponse>(res, signal);
     return parseChannelHistoryPayload(channelId, data);
+  });
+}
+
+/**
+ * Fetches the newest tail window for up to 32 Channels in one Space in a
+ * single static-URL HTTP + PostgreSQL `single_read` round trip. Returns `null`
+ * when an older Hub does not support `/api/channels/tails` so callers can fall
+ * back cleanly.
+ */
+export async function fetchChannelHistoryTailsBatch(input: {
+  token: string;
+  spaceId: string;
+  channelIds: readonly string[];
+  limit: number;
+  signal?: AbortSignal;
+}): Promise<Map<string, ChannelHistoryPage> | null> {
+  if (input.channelIds.length === 0) return new Map();
+  return withAttemptTimeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS, input.signal, async (signal) => {
+    const res = await hubReadResponse({
+      hubPath: HUB_ROUTES.channel_tails,
+      webUrl: WEB_PROXY_ROUTES.channel_tails,
+      method: "POST",
+      body: {
+        spaceId: input.spaceId,
+        channelIds: input.channelIds,
+        limit: input.limit,
+      },
+      token: input.token,
+      signal,
+    });
+    if (res.status === 404 || res.status === 405) return null;
+    if (!res.ok) throw await errorFromResponse(res);
+    const payload = await requireJson<{
+      tails?: Array<RawChannelHistoryResponse & { channelId?: unknown }>;
+    }>(res, signal);
+    const results = new Map<string, ChannelHistoryPage>();
+    for (const entry of payload.tails ?? []) {
+      const channelId = typeof entry.channelId === "string" ? entry.channelId.trim() : "";
+      if (!channelId || typeof entry.hasMore !== "boolean") continue;
+      results.set(channelId, parseChannelHistoryPayload(channelId, entry));
+    }
+    return results;
   });
 }
 

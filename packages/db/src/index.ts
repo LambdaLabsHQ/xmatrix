@@ -95,6 +95,11 @@ export {
   type UserSpaceMembershipRouteMutation,
 } from "./membership-directory.js";
 export {
+  readBatchChannelHistoryTails,
+  type BatchChannelHistoryTail,
+  type BatchChannelHistoryTailsInput,
+} from "./message-batch-tails.js";
+export {
   MessageAuthorityError,
   MESSAGE_MUTATION_ACCESS,
   PostgresMessageRepository,

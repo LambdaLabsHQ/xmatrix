@@ -3,6 +3,7 @@ import type { QueryResultRow } from "pg";
 import { SettledCache } from "@xmatrix/protocol";
 
 import { authAuthority, authPostgresTransaction, requireAuthD1 } from "./auth-authority";
+import { stablePostgresCacheKey } from "./postgres-cache-key";
 import type { Env } from "./types";
 
 const BETTER_AUTH_PUBLIC_KEY_CACHE_TTL_MS = 5 * 60_000;
@@ -34,12 +35,13 @@ export async function getBetterAuthPublicKey(
   kid: string,
 ): Promise<BetterAuthPublicKey | null> {
   const connectionKey = authAuthority(env) === "postgres"
-    ? env.RELAY_POSTGRES?.connectionString?.trim()
+    ? stablePostgresCacheKey(env.RELAY_POSTGRES, env.RELAY_POSTGRES_SHARD_ID)
     : undefined;
   let cache: SettledCache<string, BetterAuthPublicKey> | undefined;
   if (connectionKey) {
     cache = publicKeysByConnection.get(connectionKey);
     if (!cache) {
+      if (publicKeysByConnection.size >= 16) publicKeysByConnection.clear();
       cache = new SettledCache(BETTER_AUTH_PUBLIC_KEY_CACHE_MAX_ENTRIES);
       publicKeysByConnection.set(connectionKey, cache);
     }

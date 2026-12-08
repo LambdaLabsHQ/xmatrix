@@ -8,9 +8,10 @@ import {
 } from "@xmatrix/db";
 
 import type { AppConnectorEnv } from "./app-connectors";
+import { stablePostgresCacheKey, type PostgresCacheKeyBinding } from "./postgres-cache-key";
 import { postgresDatabaseObservers } from "./postgres-observability";
 
-type HyperdriveBinding = { connectionString: string };
+type HyperdriveBinding = PostgresCacheKeyBinding & { connectionString: string };
 
 /**
  * Worker bindings form a finite reviewed fleet. Cloudflare bindings cannot be
@@ -94,13 +95,17 @@ function connection(binding: HyperdriveBinding | undefined, field: string): stri
  * one already resolved. They are routing hints only: each shard's fence
  * still admits or refuses the placement (see `SpacePlacementHints`).
  */
+const MAX_DIRECTORY_HINT_BUCKETS = 16;
 const placementHintsByDirectory = new Map<string, SpacePlacementHints>();
 
-function directoryPlacementHints(directoryConnectionString: string): SpacePlacementHints {
-  let hints = placementHintsByDirectory.get(directoryConnectionString);
+function directoryPlacementHints(directoryKey: string): SpacePlacementHints {
+  let hints = placementHintsByDirectory.get(directoryKey);
   if (!hints) {
+    if (placementHintsByDirectory.size >= MAX_DIRECTORY_HINT_BUCKETS) {
+      placementHintsByDirectory.clear();
+    }
     hints = new SpacePlacementHints();
-    placementHintsByDirectory.set(directoryConnectionString, hints);
+    placementHintsByDirectory.set(directoryKey, hints);
   }
   return hints;
 }
@@ -112,13 +117,14 @@ export function createPostgresAuthorityFleet(
 ): PostgresAuthorityFleet {
   const createDatabase = dependencies.createDatabase ?? createAuthorityDatabase;
   const directoryConnectionString = connection(env.RELAY_POSTGRES, "RELAY_POSTGRES");
+  const defaultShardId = identity(env.RELAY_POSTGRES_SHARD_ID, "RELAY_POSTGRES_SHARD_ID");
+  const directoryKey = stablePostgresCacheKey(env.RELAY_POSTGRES, defaultShardId) ?? directoryConnectionString;
   options = {
     ...postgresDatabaseObservers(env),
     // An injected database factory is a test seam; its databases stay unhinted.
-    ...(dependencies.createDatabase ? {} : { placementHints: directoryPlacementHints(directoryConnectionString) }),
+    ...(dependencies.createDatabase ? {} : { placementHints: directoryPlacementHints(directoryKey) }),
     ...options,
   };
-  const defaultShardId = identity(env.RELAY_POSTGRES_SHARD_ID, "RELAY_POSTGRES_SHARD_ID");
   const directoryDatabase = createDatabase({
     ...options,
     connectionString: directoryConnectionString,

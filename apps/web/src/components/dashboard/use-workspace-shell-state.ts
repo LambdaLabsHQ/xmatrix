@@ -316,9 +316,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       return;
     }
     historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
+      const wsLive = relayPushConnectedRef.current && relaySocketRef.current?.readyState === WebSocket.OPEN;
       const page = await fetchChannelHistory(token, channelId, {
         limit: INITIAL_HISTORY_LIMIT,
-        includeOpenBundle: true,
+        // Never delay HTTP history behind sidecar queries when the live socket
+        // is up: WS `user_focus_channel` streams `channel_open_bundle` right
+        // after `channel_history` asynchronously.
+        includeOpenBundle: !wsLive,
         signal,
       });
       if (page.openBundle) {
@@ -406,12 +410,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         const isInitialTail = options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
           options.beforeSequence === undefined && options.beforePosition === undefined &&
           options.afterSequence === undefined;
+        const wsLive = relayPushConnectedRef.current && relaySocketRef.current?.readyState === WebSocket.OPEN;
         const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
           ...(isOlderPageQuery && sharedOptions.timeoutMs === undefined
             ? { timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS }
             : {}),
-          ...(isInitialTail ? { includeOpenBundle: true } : {}),
+          ...(isInitialTail ? { includeOpenBundle: !wsLive } : {}),
           signal,
         });
         if (page.openBundle && authenticatedUserId) {
@@ -1294,7 +1299,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     hydrateSpaceCatalog(resolvedSpaceId);
   }, [hydrateSpaceCatalog, resolvedSpaceId]);
 
-  useChannelHistoryWarmup({
+  const { warmChannels } = useChannelHistoryWarmup({
     token,
     userId: authenticatedUserId,
     queryClient,
@@ -2255,6 +2260,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     handleTimelineMessageExposed,
     applyChannelHistory,
     preloadChannelHistory,
+    warmChannels,
+    noteAuthoritativeHistoryHead,
     selectedChannelCreating,
     cachedCatalogChannels,
     requestLiveChannelSnapshot,
