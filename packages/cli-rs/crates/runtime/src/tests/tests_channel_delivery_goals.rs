@@ -2172,6 +2172,57 @@ async fn a_queued_self_goal_reaches_claude_as_a_goal_turn() {
     session.shutdown().await;
 }
 
+/// Regression: a completed `/goal clear` turn on Claude must clear tracked goal
+/// state even when the model's ack text is localized (e.g. Chinese) instead of
+/// English `"Goal cleared"`, so a subsequent self-echoed `LocalCommand("/goal clear")`
+/// is dropped instead of spinning forever.
+#[tokio::test]
+async fn claude_goal_clear_turn_clears_tracked_state_even_on_non_english_ack() {
+    let root = TempDir::new("claude-clear-localized");
+    let mut agent = test_serialized_agent("claude-clear-localized");
+    agent.agent_type = "claude_code".to_string();
+    let (relay, mut session) =
+        mock_claude_stream_session(&root, &agent, "claude-clear-localized", None);
+    session.goals_mut().apply(protocol::AgentGoalStatus {
+        active: Some(true),
+        objective: Some("ship PR #513".to_string()),
+        status: Some("active".to_string()),
+        ..Default::default()
+    });
+    assert!(session.goals().current().is_some());
+
+    let (_event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut pending_events = VecDeque::new();
+    run_mock_claude_turn(
+        20,
+        &mut session,
+        "/goal clear",
+        "channel-clear-localized",
+        &relay,
+        &agent,
+        false,
+        Some(GoalCommand::Clear),
+        &mut event_rx,
+        &mut pending_events,
+        "the clear goal turn should settle cleanly",
+    )
+    .await;
+
+    assert!(
+        session.goals().current().is_none(),
+        "completed GoalCommand::Clear turn must clear local goal state even when ack is not English 'Goal cleared'"
+    );
+    assert_eq!(
+        crate::runtime_goal_inbox::decide_local_goal_command(
+            &GoalCommand::Clear,
+            session.goals().current(),
+            Some(&GoalCommand::Clear),
+        ),
+        crate::runtime_goal_inbox::LocalGoalDispatchDecision::SkipSelfEcho
+    );
+    session.shutdown().await;
+}
+
 /// The commands a Claude build enumerates in `system/init` (skills, custom
 /// commands) stay in every later presence frame. Turn and switch frames used to
 /// rebuild commands from the docs catalog alone, so the live list vanished from

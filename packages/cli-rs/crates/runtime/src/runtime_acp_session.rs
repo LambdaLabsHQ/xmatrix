@@ -1169,6 +1169,7 @@ impl AcpSession {
         shared_goal.set_profile(self.goal_profile());
         shared_goal.set_current_goal(self.current_goal.clone());
         shared_goal.clear_pending_steered();
+        let _active_goal_guard = shared_goal.begin_turn_goal_command(goal_command.cloned());
         self.write_message(&request).await?;
         crate::runtime_wake_metrics::record_acp_prompt_sent();
         // Whether this turn's own prompt has answered; a prompt joined to the
@@ -1233,6 +1234,7 @@ impl AcpSession {
                 *latest_goal = previous_goal.clone();
                 *published_goal = previous_goal.clone();
                 shared_goal.clear_pending_steered();
+                shared_goal.set_active_goal_command(goal_command.cloned());
                 shared_goal.set_current_goal(previous_goal.clone());
                 publish_bound_goal_state(previous_goal.as_ref());
                 if let Some(relay) = trace_relay {
