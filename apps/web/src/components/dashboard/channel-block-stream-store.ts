@@ -179,12 +179,15 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       && message.entityVersion >= 1
       ? message.entityVersion
       : undefined;
+    const isMutatedMessage = Boolean(
+      message.editedAt || message.recalledAt || message.deletedAt || message.movedAt,
+    );
     const incomingEntity = explicitEntity
-      ?? (local && local.entityVersion >= 1 && local.liveRev > 0
-        ? local.entityVersion + 1
-        : local && local.entityVersion > 1 && !message.editedAt
-          ? 1
-          : Math.max(1, local?.entityVersion ?? 1));
+      ?? (isMutatedMessage
+        ? (local && local.entityVersion >= 1 && local.liveRev > 0
+            ? local.entityVersion + 1
+            : Math.max(1, local?.entityVersion ?? 1))
+        : 1);
     const action = blockStreamMergeAction({
       hasLocal: local !== undefined,
       localEntity: local?.entityVersion ?? 0,

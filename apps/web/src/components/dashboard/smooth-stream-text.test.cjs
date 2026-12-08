@@ -6,7 +6,6 @@ const {
   advanceStreamReveal,
   atSafeRevealBoundary,
   reconcileSmoothStreamTarget,
-  recordFrontierAdvance,
   retargetStreamReveal,
 } = require("./smooth-stream-text.ts");
 
@@ -63,23 +62,6 @@ test("atSafeRevealBoundary avoids pausing mid-delimiter or mid-link URL when buf
   const midUrl = linked.indexOf("github.com");
   const afterLink = linked.indexOf(") now") + 1;
   assert.equal(atSafeRevealBoundary(linked, midUrl), afterLink);
-});
-
-test("recordFrontierAdvance buckets rapid frames and compacts settled history cleanly", () => {
-  let chunks = [];
-  chunks = recordFrontierAdvance(chunks, 0, 5, 100);
-  chunks = recordFrontierAdvance(chunks, 5, 10, 120);
-  assert.equal(chunks.length, 1);
-  assert.deepEqual(chunks[0], { start: 0, end: 10, bornAt: 100 });
-
-  chunks = recordFrontierAdvance(chunks, 10, 16, 170);
-  assert.equal(chunks.length, 2);
-  assert.deepEqual(chunks[1], { start: 10, end: 16, bornAt: 170 });
-
-  // After everything has settled (>= 180ms past last bornAt), the ring resets cleanly.
-  chunks = recordFrontierAdvance(chunks, 16, 22, 400);
-  assert.equal(chunks.length, 1);
-  assert.deepEqual(chunks[0], { start: 16, end: 22, bornAt: 400 });
 });
 
 test("reconcileSmoothStreamTarget drains monotonically across streaming -> persisted handoff without jumping or replaying", () => {

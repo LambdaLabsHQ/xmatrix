@@ -10,13 +10,9 @@ import { useEffect, useRef, useState } from "react";
    never lag far behind it.
 
    Because Channels carry an inline collaborative caret at the writing tip,
-   `useSmoothStreamState` also reports:
-   - `advancing`: true while characters are actively emerging (plus a brief
-     grace window across consecutive 80–120ms network bursts) so the caret
-     stays steady while moving instead of strobing.
-   - `frontierChunks`: recent monotonic reveal spans so newly written words
-     emerge softly (`opacity: 0.32 → 1`) directly from the caret's left edge
-     without leaving a blank gap behind the cursor or replaying on old text. */
+   `useSmoothStreamState` also reports `advancing`: true while characters are
+   actively emerging (plus a brief grace window across consecutive 80–120ms
+   network bursts) so the caret stays steady while moving instead of strobing. */
 
 /** About how long what has arrived and is not shown yet takes to come out. */
 export const STREAM_DRAIN_MS = 240;
@@ -26,24 +22,14 @@ export const STREAM_MIN_CHARS_PER_MS = 0.1;
 const STREAM_LONGEST_FRAME_MS = 64;
 /** Keep the caret solid across consecutive network frames so it never strobes while writing. */
 export const STREAM_TYPING_GRACE_MS = 200;
-/** Group reveal frames into short buckets so the frontier stays <= a handful of spans. */
-const STREAM_FRONTIER_BUCKET_MS = 55;
-/** How long a freshly revealed frontier span takes to settle before it can compact into plain text. */
-const STREAM_FRONTIER_SETTLE_MS = 180;
-/** Hard cap on retained frontier buckets inside a single unbroken paragraph. */
-const STREAM_FRONTIER_MAX_CHUNKS = 24;
 /** Max lookahead/lookbehind when avoiding a mid-URL markdown link flash. */
 const LINK_DESTINATION_LOOKAHEAD = 140;
 
 export type StreamReveal = Readonly<{ target: string; shown: number }>;
-type StreamFrontierChunk = Readonly<{ start: number; end: number; bornAt: number }>;
 export type SmoothStreamState = Readonly<{
   text: string | undefined;
   advancing: boolean;
-  frontierChunks: readonly StreamFrontierChunk[];
 }>;
-
-const NO_FRONTIER_CHUNKS: readonly StreamFrontierChunk[] = [];
 
 /** Where `shown` may stop in `text` without splitting a surrogate pair. */
 function atCharBoundary(text: string, shown: number): number {
@@ -114,40 +100,9 @@ export function advanceStreamReveal(reveal: StreamReveal, elapsedMs: number): St
   return { target: reveal.target, shown: nextShown };
 }
 
-/**
- * Appends or extends the monotonic frontier chunk ring for newly revealed
- * characters `[prevShown, nextShown)` without mutating indices of still-fading chunks.
- */
-export function recordFrontierAdvance(
-  chunks: readonly StreamFrontierChunk[],
-  prevShown: number,
-  nextShown: number,
-  now: number,
-): readonly StreamFrontierChunk[] {
-  if (nextShown <= prevShown) return chunks;
-  let next = chunks;
-  // Compact only when all retained chunks have already settled (or the cap is hit)
-  // so an actively animating span never shifts element index mid-fade.
-  if (next.length > 0 && now - next[next.length - 1]!.bornAt >= STREAM_FRONTIER_SETTLE_MS) {
-    next = NO_FRONTIER_CHUNKS;
-  } else if (next.length >= STREAM_FRONTIER_MAX_CHUNKS) {
-    const firstActive = next.findIndex((c) => now - c.bornAt < STREAM_FRONTIER_SETTLE_MS);
-    next = firstActive === -1 ? NO_FRONTIER_CHUNKS : next.slice(firstActive);
-  }
-
-  const last = next[next.length - 1];
-  if (last && last.end === prevShown && now - last.bornAt < STREAM_FRONTIER_BUCKET_MS) {
-    const updated = next.slice(0, -1);
-    updated.push({ start: last.start, end: nextShown, bornAt: last.bornAt });
-    return updated;
-  }
-  return [...next, { start: prevShown, end: nextShown, bornAt: now }];
-}
-
 const IDLE_SMOOTH_STREAM_STATE: SmoothStreamState = {
   text: undefined,
   advancing: false,
-  frontierChunks: NO_FRONTIER_CHUNKS,
 };
 
 const reducedMotionByWindow = new WeakMap<Window, { matches: boolean }>();
@@ -198,22 +153,11 @@ export function reconcileSmoothStreamTarget(
  */
 export function useSmoothStreamState(text: string | undefined, active = true): SmoothStreamState {
   const revealRef = useRef<StreamReveal | null>(null);
-  const frontierRef = useRef<readonly StreamFrontierChunk[]>(NO_FRONTIER_CHUNKS);
   const [typingGrace, setTypingGrace] = useState(false);
   const [, setFrame] = useState(0);
 
   const reduced = text === undefined ? false : motionReduced();
-  const prev = revealRef.current;
-  const next = reconcileSmoothStreamTarget(prev, text, active, reduced);
-  if (!next) {
-    revealRef.current = null;
-    frontierRef.current = NO_FRONTIER_CHUNKS;
-  } else {
-    if (prev && !text!.startsWith(prev.target.slice(0, prev.shown))) {
-      frontierRef.current = NO_FRONTIER_CHUNKS;
-    }
-    revealRef.current = next;
-  }
+  revealRef.current = reconcileSmoothStreamTarget(revealRef.current, text, active, reduced);
 
   const reveal = revealRef.current;
   const behind = reveal ? reveal.target.length - reveal.shown : 0;
@@ -227,9 +171,6 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
       if (!current) return;
       const advanced = advanceStreamReveal(current, now - last);
       last = now;
-      if (advanced.shown > current.shown) {
-        frontierRef.current = recordFrontierAdvance(frontierRef.current, current.shown, advanced.shown, now);
-      }
       revealRef.current = advanced;
       setFrame((count) => count + 1);
       if (advanced.shown < advanced.target.length) {
@@ -240,17 +181,15 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
   }, [reduced, behind > 0, reveal?.target]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Release solid-caret typing grace shortly after the buffer drains so a real
-  // pause lets the caret breathe calmly again, and compact settled frontier chunks.
+  // pause lets the caret breathe calmly again.
   useEffect(() => {
     if (!typingGrace) return;
     if (!active && behind === 0) {
-      frontierRef.current = NO_FRONTIER_CHUNKS;
       setTypingGrace(false);
       return;
     }
     if (behind > 0) return;
     const timer = window.setTimeout(() => {
-      frontierRef.current = NO_FRONTIER_CHUNKS;
       setTypingGrace(false);
     }, STREAM_TYPING_GRACE_MS);
     return () => window.clearTimeout(timer);
@@ -260,6 +199,5 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
   return {
     text: reveal.target.slice(0, reveal.shown),
     advancing: !reduced && (behind > 0 || (active && typingGrace)),
-    frontierChunks: reduced ? NO_FRONTIER_CHUNKS : frontierRef.current,
   };
 }

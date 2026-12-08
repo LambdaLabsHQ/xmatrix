@@ -188,6 +188,21 @@ test("in-place edit on unversioned v1 history row holds v2 persisted body ahead 
 
   // Subsequent in-place edit streams (1, 1) -> (1, 2) and persists (2, 0) ahead of channel_message_updated.
   store.receive(stateFrame("m-v1", 1, 1, "streaming", { body: "v2 " }));
+  drain();
+
+  // Mid-stream stale unversioned history reconciliation (v1 without editedAt) must NEVER forge v2 or kill the active (1, 1) stream.
+  store.reconcileHistory("ch-1", [{
+    messageId: "m-v1",
+    channelId: "ch-1",
+    body: "v1 draft",
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  }]);
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-v1"), undefined), {
+    text: "v2 ",
+    streaming: true,
+  });
+
   store.receive(stateFrame("m-v1", 1, 2, "streaming", { baseLiveRev: 1, append: "final" }));
   store.receive(stateFrame("m-v1", 2, 0, "persisted", { body: "v2 final" }));
   drain();
