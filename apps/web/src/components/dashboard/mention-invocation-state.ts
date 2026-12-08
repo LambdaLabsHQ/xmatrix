@@ -774,45 +774,47 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     .map(part => part.kind === "rejection" ? { presentationRef: "launch.v1", text: part.text, rejection: part.rejection }
       : plain(part.text)));
   const claimedLaunchIds = new Set<string>();
-  if (records.launches?.length) {
-    segments = refine(segments, (run, offset) => {
-      const boundDecls = parseBoundCollaboratorDeclarations(run);
-      if (boundDecls.length === 0) return [plain(run)];
-      const out: Segment[] = [];
-      let cursor = 0;
-      for (const decl of boundDecls) {
-        if (!allowed(decl.start + offset)) continue;
-        const matchingLaunches = records.launches!
-          .filter((item) => launchInstanceOrdinal(item) === decl.ordinal)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        const launch = matchingLaunches[0];
-        if (!launch) continue;
-        claimedLaunchIds.add(launch.launchId);
-        if (decl.start > cursor) out.push(plain(run.slice(cursor, decl.start)));
-        const mention: AutoLaunchMention = {
-          start: decl.start,
-          end: decl.end,
-          text: decl.text,
-          tags: {
-            ...decl.parsed.tags,
-            ...(decl.parsed.tags.harness ? {} : { harness: decl.agent }),
-          },
-          conditions: decl.parsed.conditions,
-          ...(decl.parsed.error ? { error: decl.parsed.error } : {}),
-        };
-        out.push({
-          presentationRef: "launch.v1",
-          text: run.slice(decl.start, decl.end),
-          mention,
-          launch,
-          boundOrdinal: decl.ordinal,
-        });
-        cursor = decl.end;
-      }
-      if (cursor < run.length) out.push(plain(run.slice(cursor)));
-      return out;
-    });
-  }
+  segments = refine(segments, (run, offset) => {
+    const boundDecls = parseBoundCollaboratorDeclarations(run);
+    if (boundDecls.length === 0) return [plain(run)];
+    const out: Segment[] = [];
+    let cursor = 0;
+    for (const decl of boundDecls) {
+      if (!allowed(decl.start + offset)) continue;
+      const matchingLaunches = (records.launches ?? [])
+        .filter((item) => !claimedLaunchIds.has(item.launchId) && launchInstanceOrdinal(item) === decl.ordinal)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const launch = matchingLaunches[0];
+      // Outside a birthplace block (no matching launch), a bare `@agent:N` stays
+      // an ordinary mention. When explicit launch conditions (`machine:`, `model:`, …)
+      // are attached, keep highlighting the bound declaration as a summon chip even
+      // while launch records are refetching or unavailable.
+      if (!launch && (decl.parsed.conditions.length === 0 || Boolean(decl.parsed.error))) continue;
+      if (launch) claimedLaunchIds.add(launch.launchId);
+      if (decl.start > cursor) out.push(plain(run.slice(cursor, decl.start)));
+      const mention: AutoLaunchMention = {
+        start: decl.start,
+        end: decl.end,
+        text: decl.text,
+        tags: {
+          ...decl.parsed.tags,
+          ...(decl.parsed.tags.harness ? {} : { harness: decl.agent }),
+        },
+        conditions: decl.parsed.conditions,
+        ...(decl.parsed.error ? { error: decl.parsed.error } : {}),
+      };
+      out.push({
+        presentationRef: "launch.v1",
+        text: run.slice(decl.start, decl.end),
+        mention,
+        ...(launch ? { launch } : {}),
+        boundOrdinal: decl.ordinal,
+      });
+      cursor = decl.end;
+    }
+    if (cursor < run.length) out.push(plain(run.slice(cursor)));
+    return out;
+  });
   segments = refine(segments, (run, offset) => {
     const out: Segment[] = [];
     let cursor = 0;
