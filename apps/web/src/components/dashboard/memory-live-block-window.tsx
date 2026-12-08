@@ -12,17 +12,17 @@ import {
   type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Check, ChevronDown, FileText, Lock, X } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, FileDiff, FileText, Lock, X } from "lucide-react";
 import {
   memoryTransclusionEditAuthority,
   memoryTransclusionSliceMode,
   memoryTransclusionUnplaceEffect,
 } from "@xmatrix/core-mbt";
+import { pageEditGlimpses, type PageEditGlimpse } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { blockPlacementsApi, type PlacedMemoryBlock } from "@/lib/pages/block-placements-client";
-import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
@@ -36,12 +36,18 @@ import {
 } from "./lazy-live-block-editor";
 import { hasNonEmptyDocumentSelection, isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { captureTableScrollOffsets, toggleMarkdownTaskCheckbox } from "./live-block-node-views";
+import {
+  MEMORY_DIFF_LINE_CLASS,
+  MemoryDiffSegments,
+  MemoryDiffStats,
+} from "./memory-diff-lines";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import {
   advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
   extractMemorySectionSlice,
   formatMemorySectionForSave,
+  stripRedundantLeadingHeading,
   type MemorySectionSlice,
 } from "./memory-slice-model";
 
@@ -50,6 +56,7 @@ export {
   buildMemorySliceSavePayload,
   extractMemorySectionSlice,
   formatMemorySectionForSave,
+  stripRedundantLeadingHeading,
   type MemorySectionSlice,
 };
 
@@ -109,15 +116,14 @@ interface ActiveEditDocSession {
 }
 
 /**
- * Interactive, strictly scoped WYSIWYG Live Transclusion slice for a Memory section inside a Flow:
+ * Interactive, strictly scoped WYSIWYG Live Transclusion paper slip for a Memory section inside a Flow:
  * - Enforces Z3-proved Depth = 1 truncation, no self-reference, and NO whole-page fallback
  *   (`memoryTransclusionSliceMode` + `memorySliceFocusWindow`).
- * - Bounded and non-scrolling inside the Flow (no nested `overflow-y-auto` scroll trap), so normal
- *   up/down scrolling stays in the Flow and never slides out into unrelated Memory chapters; viewing
- *   the full Memory page requires an intentional click (`View full page ↗` or header breadcrumb).
+ * - Bounded and non-scrolling inside the Flow (no nested `overflow-y-auto` scroll trap), rendered
+ *   as a flat paper slip with optional latest-revision proofreader diff.
  * - Click directly anywhere on the prose to edit in place with the exact same WYSIWYG ProseMirror
- *   `LiveBlockEditor` used by Channel blocks (0px layout jump, Typora shortcuts, auto-save on pause/blur/⌘+Enter),
- *   persisting losslessly to Memory truth and synchronously waking the host Flow's Agent.
+ *   `LiveBlockEditor` used by Channel blocks (0px jump, Typora shortcuts, auto-save on pause/blur/⌘+Enter),
+ *   saving losslessly to Memory truth and synchronously waking the host Flow's Agent.
  */
 export function MemoryLiveBlockWindow({
   spaceId,
@@ -149,6 +155,7 @@ export function MemoryLiveBlockWindow({
   const [editing, setEditing] = useState(false);
   const [editCaret, setEditCaret] = useState<LiveBlockCaretTarget | undefined>(undefined);
   const [editSeed, setEditSeed] = useState(0);
+  const [diffOpen, setDiffOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [optimisticBody, setOptimisticBody] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -157,7 +164,7 @@ export function MemoryLiveBlockWindow({
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
   const sessionDocRef = useRef<ActiveEditDocSession | null>(null);
   const placedVersionRef = useRef<number>(placedBlock?.entityVersion ?? 1);
-  const lastCommittedSliceRef = useRef<string>("");
+  const lastCommittedVisibleRef = useRef<string>("");
 
   useEffect(() => {
     if (placedBlock) {
@@ -178,6 +185,18 @@ export function MemoryLiveBlockWindow({
     staleTime: 15_000,
     retry: false,
     queryFn: ({ signal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((result) => result.page),
+  });
+
+  const headRevision = pageQuery.data?.headRevision ?? null;
+  const previousRevision = !embeddedInEditCard && !placedBlock && headRevision && headRevision > 1
+    ? headRevision - 1
+    : null;
+  const previousPageQuery = useQuery<PageDocument>({
+    queryKey: xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, previousRevision ?? 0]),
+    enabled: Boolean(diffOpen && previousRevision && spaceId && pageId && token),
+    staleTime: Infinity,
+    retry: false,
+    queryFn: ({ signal }) => pageApi.read(spaceId, pageId, token, previousRevision!, signal).then((result) => result.page),
   });
 
   const isSameContainer = hostContainerId === pageId;
@@ -215,6 +234,16 @@ export function MemoryLiveBlockWindow({
       allowPreamble,
     });
   }, [allowPreamble, blockId, focusTexts, pageQuery.data, placedBlock, sectionTitle]);
+
+  const resolvedSectionTitle = slice?.sectionTitle || sectionTitle;
+  const openTargetBlock = slice?.sectionId ?? (blockId || null);
+
+  const rawMarkdown = optimisticBody ?? slice?.markdown ?? "";
+  const displayMarkdown = useMemo(
+    () => (slice ? stripRedundantLeadingHeading(rawMarkdown, resolvedTitle, resolvedSectionTitle) : ""),
+    [rawMarkdown, resolvedSectionTitle, resolvedTitle, slice],
+  );
+  const headingStrippedForDisplay = Boolean(slice && displayMarkdown !== rawMarkdown);
 
   // Once the query refreshes to match our optimistic slice, clear the local optimistic override.
   useEffect(() => {
@@ -268,19 +297,26 @@ export function MemoryLiveBlockWindow({
     }, 2500);
   }, []);
 
+  const restoreHeadingIfStripped = useCallback((visibleText: string, activeSlice: MemorySectionSlice): string => {
+    const normalized = visibleText.replace(/\r\n?/gu, "\n").trimEnd();
+    if (!headingStrippedForDisplay || !activeSlice.headingLine) return normalized;
+    return formatMemorySectionForSave(activeSlice.headingLine, normalized).trimEnd();
+  }, [headingStrippedForDisplay]);
+
   const saveMutation = useMutation({
-    mutationFn: async (nextDraft: string) => {
+    mutationFn: async (nextVisibleDraft: string) => {
       if (placedBlock) {
+        const fullDraft = slice ? restoreHeadingIfStripped(nextVisibleDraft, slice) : nextVisibleDraft;
         const expectedVersion = placedVersionRef.current;
         const result = await blockPlacementsApi.edit(spaceId, hostContainerId, placedBlock.blockId, token, {
-          body: nextDraft,
+          body: fullDraft,
           expectedVersion,
           notifyAgents: true,
         });
         if (typeof result.entityVersion === "number") {
           placedVersionRef.current = result.entityVersion;
         }
-        return { kind: "placed" as const, nextDraft, result };
+        return { kind: "placed" as const, nextVisibleDraft, fullDraft, result };
       }
 
       const activeSession = sessionDocRef.current ?? (
@@ -290,10 +326,11 @@ export function MemoryLiveBlockWindow({
       );
       if (!activeSession) throw new Error("Memory slice is not loaded yet");
 
+      const fullDraft = restoreHeadingIfStripped(nextVisibleDraft, activeSession.slice);
       const { payload, nextPageBody, nextSlice } = advanceMemorySliceAfterSave(
         activeSession.body,
         activeSession.slice,
-        nextDraft,
+        fullDraft,
       );
       const result = await pageApi.editSection(spaceId, pageId, token, {
         baseRevision: activeSession.headRevision,
@@ -312,10 +349,10 @@ export function MemoryLiveBlockWindow({
           slice: nextSlice,
         };
       }
-      return { kind: "page" as const, nextDraft, result, updatedBody, nextRevision };
+      return { kind: "page" as const, nextVisibleDraft, fullDraft, result, updatedBody, nextRevision };
     },
     onSuccess: async (outcome) => {
-      lastCommittedSliceRef.current = outcome.nextDraft;
+      lastCommittedVisibleRef.current = outcome.nextVisibleDraft;
       if (outcome.kind === "page") {
         const pageKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]);
         queryClient.setQueryData<PageDocument | undefined>(pageKey, (prev) => (
@@ -348,17 +385,27 @@ export function MemoryLiveBlockWindow({
     },
   });
 
-  const resolvedSectionTitle = slice?.sectionTitle || sectionTitle;
-  const openTargetBlock = slice?.sectionId ?? (blockId || null);
+  const latestDiff = useMemo<{ glimpses: readonly PageEditGlimpse[]; scopedToSection: boolean } | null>(() => {
+    if (!diffOpen || !pageQuery.data || !previousPageQuery.data) return null;
+    const all = pageEditGlimpses(previousPageQuery.data.body, pageQuery.data.body);
+    if (slice?.sectionId) {
+      const inSection = all.filter((glimpse) => glimpse.blockId === slice.sectionId);
+      if (inSection.length > 0) return { glimpses: inSection, scopedToSection: true };
+    }
+    return { glimpses: all, scopedToSection: false };
+  }, [diffOpen, pageQuery.data, previousPageQuery.data, slice?.sectionId]);
+
+  const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
+  const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
 
   const openInlineEdit = useCallback((caret?: LiveBlockCaretTarget) => {
     if (editAuthority !== "direct_edit" || !slice) return;
     void preloadLiveBlockEditor();
     setCollapsed(false);
+    setDiffOpen(false);
     setSavedNotice(false);
     saveMutation.reset();
-    const initialText = optimisticBody ?? slice.editableMarkdown;
-    lastCommittedSliceRef.current = initialText;
+    lastCommittedVisibleRef.current = displayMarkdown;
     if (!placedBlock && pageQuery.data) {
       sessionDocRef.current = {
         body: pageQuery.data.body,
@@ -371,20 +418,19 @@ export function MemoryLiveBlockWindow({
     setEditCaret(caret);
     setEditSeed((n) => n + 1);
     setEditing(true);
-  }, [editAuthority, optimisticBody, pageQuery.data, placedBlock, saveMutation, slice]);
+  }, [displayMarkdown, editAuthority, pageQuery.data, placedBlock, saveMutation, slice]);
 
   const handleBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
     if (editAuthority !== "direct_edit" || editing || !slice || event.button !== 0) return;
 
-    const currentBody = optimisticBody ?? slice.editableMarkdown;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
       const boxes = Array.from(event.currentTarget.querySelectorAll("[data-task-checkbox]"));
       const checkboxIndex = boxes.indexOf(taskBox);
       if (checkboxIndex >= 0) {
-        const nextBody = toggleMarkdownTaskCheckbox(currentBody, checkboxIndex);
-        if (nextBody && nextBody !== currentBody) {
+        const nextVisible = toggleMarkdownTaskCheckbox(displayMarkdown, checkboxIndex);
+        if (nextVisible && nextVisible !== displayMarkdown) {
           event.preventDefault();
           if (!placedBlock && pageQuery.data) {
             sessionDocRef.current = {
@@ -393,8 +439,8 @@ export function MemoryLiveBlockWindow({
               slice,
             };
           }
-          setOptimisticBody(nextBody);
-          saveMutation.mutate(nextBody);
+          setOptimisticBody(restoreHeadingIfStripped(nextVisible, slice));
+          saveMutation.mutate(nextVisible);
           return;
         }
       }
@@ -407,7 +453,7 @@ export function MemoryLiveBlockWindow({
 
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     openInlineEdit({ kind: "coords", left: event.clientX, top: event.clientY });
-  }, [editAuthority, editing, openInlineEdit, optimisticBody, pageQuery.data, placedBlock, saveMutation, slice]);
+  }, [displayMarkdown, editAuthority, editing, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, saveMutation, slice]);
 
   const handleLiveCommit = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     // Skip mid-sentence keepup ticks so Memory history only records coherent pause/blur/shortcut edits
@@ -415,14 +461,16 @@ export function MemoryLiveBlockWindow({
     if (meta.reason === "keepup") return;
 
     const normalized = body.replace(/\r\n?/gu, "\n").trimEnd();
-    const prevNormalized = lastCommittedSliceRef.current.replace(/\r\n?/gu, "\n").trimEnd();
+    const prevNormalized = lastCommittedVisibleRef.current.replace(/\r\n?/gu, "\n").trimEnd();
     const shouldExit =
       meta.reason !== "pause" &&
       meta.reason !== "navigate" &&
       !meta.keepOpen;
 
     if (normalized !== prevNormalized) {
-      setOptimisticBody(normalized);
+      if (slice) {
+        setOptimisticBody(restoreHeadingIfStripped(normalized, slice));
+      }
       // On failure the rejected promise keeps the editor open so typed text is never lost.
       await saveMutation.mutateAsync(normalized);
     }
@@ -431,7 +479,7 @@ export function MemoryLiveBlockWindow({
       sessionDocRef.current = null;
       setEditing(false);
     }
-  }, [saveMutation]);
+  }, [restoreHeadingIfStripped, saveMutation, slice]);
 
   const handleLiveCancel = useCallback(() => {
     sessionDocRef.current = null;
@@ -444,7 +492,10 @@ export function MemoryLiveBlockWindow({
       <div
         data-testid="memory-live-window-unavailable"
         onClick={(event) => event.stopPropagation()}
-        className={cn("rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground", className)}
+        className={cn(
+          "rounded-[10px] bg-[color-mix(in_oklch,var(--foreground)_3.5%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2.5 text-xs text-muted-foreground",
+          className,
+        )}
       >
         Memory block unavailable or restricted.
       </div>
@@ -460,7 +511,7 @@ export function MemoryLiveBlockWindow({
   }
 
   // Z3-proved Depth = 1 truncation, cycle protection, and NO whole-page dump:
-  // nested, self-referencing, or unscoped/missing targets stay compact intentional chips.
+  // nested, self-referencing, or unscoped/missing targets stay compact flat paper tags.
   if (sliceMode === "chip_only") {
     if (hideWhenUnavailable && !hasScopedSlice && depth === 0 && !isSameContainer) {
       return null;
@@ -474,12 +525,12 @@ export function MemoryLiveBlockWindow({
           onOpenPage(pageId, openTargetBlock);
         }}
         className={cn(
-          "inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-background/80 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40",
+          "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklch,var(--foreground)_9%,transparent)]",
           className,
         )}
       >
-        <FileText aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-        <span className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">Memory ·</span>
+        <FileText aria-hidden="true" className="size-3 shrink-0 text-[var(--m-ink-attention,var(--accent))]" />
+        <span className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]">Memory ·</span>
         <span className="truncate">{resolvedTitle}</span>
         {resolvedSectionTitle && <span className="truncate text-muted-foreground">› {resolvedSectionTitle}</span>}
         <ArrowUpRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
@@ -487,10 +538,11 @@ export function MemoryLiveBlockWindow({
     );
   }
 
-  const displayMarkdown = optimisticBody ?? slice?.markdown ?? "";
   const isFocusedExcerpt = Boolean(slice && (slice.omittedBefore > 0 || slice.omittedAfter > 0));
-  const showFooter = Boolean(slice && (isFocusedExcerpt || slice.isPartialPage));
+  const showFooter = Boolean(slice && !diffOpen && (isFocusedExcerpt || slice.isPartialPage));
   const showLiveEditor = editing && editorChunkReady && Boolean(slice);
+  const iconButtonClass =
+    "inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 
   return (
     <section
@@ -504,57 +556,92 @@ export function MemoryLiveBlockWindow({
       onClick={(event) => event.stopPropagation()}
       onPointerEnter={preloadEditor}
       className={cn(
-        "overflow-hidden rounded-xl border border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_24%,var(--border))] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_4%,var(--card))]",
-        embeddedInEditCard ? "mt-1.5" : "mt-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]",
+        "app-paper-card app-memory-live-window w-full min-w-0",
+        embeddedInEditCard
+          ? "mt-2.5 border-t border-[color-mix(in_oklch,var(--foreground)_12%,transparent)] pt-2.5"
+          : cn(
+            "mt-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 md:px-4",
+            collapsed ? "py-2.5" : "pt-2.5 pb-3",
+          ),
         className,
       )}
     >
-      <header className={cn(
-        "flex flex-wrap items-center justify-between gap-2 bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_6.5%,transparent)] px-3 py-1.5 text-xs",
-        !collapsed && "border-b border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_15%,var(--border))]",
-      )}>
+      <header
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-xs",
+          !collapsed && "border-b border-[color-mix(in_oklch,var(--foreground)_10%,transparent)] pb-2",
+        )}
+      >
         <button
           type="button"
           data-testid="memory-live-window-breadcrumb"
           title={`Open full Memory page: ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
           onClick={() => onOpenPage(pageId, openTargetBlock)}
-          className="flex min-w-0 items-center gap-1.5 text-left font-medium text-foreground hover:underline hover:underline-offset-2"
+          className="group/crumb flex min-w-[12.5rem] flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <span
             data-testid="memory-live-window-badge"
-            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_11%,transparent)] px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]"
           >
             <FileText aria-hidden="true" className="size-3 shrink-0" />
             Memory
           </span>
-          <span className="truncate font-semibold">{resolvedTitle}</span>
+          <span className="truncate text-[13.5px] font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">
+            {resolvedTitle}
+          </span>
           {resolvedSectionTitle && (
-            <span className="truncate font-normal text-muted-foreground">› {resolvedSectionTitle}</span>
+            <span className="truncate text-[13px] font-normal text-muted-foreground">› {resolvedSectionTitle}</span>
           )}
-          <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <ArrowUpRight
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground/75 transition-colors group-hover/crumb:text-foreground"
+          />
         </button>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="-mr-1.5 flex shrink-0 items-center gap-1">
           {saveMutation.isPending && (
-            <span data-testid="memory-live-window-saving" className="text-[11px] text-muted-foreground">
+            <span data-testid="memory-live-window-saving" className="px-1 text-[11.5px] text-muted-foreground">
               Saving…
             </span>
           )}
           {!saveMutation.isPending && savedNotice && (
-            <span data-testid="memory-live-window-saved" className={statusInkClass("settled", "inline-flex items-center gap-1 text-[11px] font-medium")}>
+            <span data-testid="memory-live-window-saved" className={statusInkClass("settled", "inline-flex items-center gap-1 text-[11.5px] font-medium")}>
               <Check className="size-3" aria-hidden="true" />
               Saved to Memory
             </span>
           )}
+          {diffOpen && latestDiff && (diffAddedCount > 0 || diffRemovedCount > 0) && (
+            <MemoryDiffStats added={diffAddedCount} removed={diffRemovedCount} className="mr-0.5" />
+          )}
+          {previousRevision !== null && !editing && slice && (
+            <button
+              type="button"
+              data-testid="memory-live-window-diff-toggle"
+              aria-pressed={diffOpen}
+              onClick={() => {
+                setCollapsed(false);
+                setDiffOpen((was) => !was);
+              }}
+              className={cn(
+                "inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium transition-colors md:min-h-0 md:py-0.5",
+                diffOpen
+                  ? "bg-foreground/[0.08] text-foreground"
+                  : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
+              )}
+            >
+              <FileDiff className="size-3" aria-hidden="true" />
+              Diff
+            </button>
+          )}
           {pageQuery.data && (
-            <span className="text-[11px] tabular-nums text-muted-foreground/75">r{pageQuery.data.headRevision}</span>
+            <span className="hidden px-1 text-[11.5px] tabular-nums text-muted-foreground/75 sm:inline">r{pageQuery.data.headRevision}</span>
           )}
           {editAuthority === "read_only" && slice && (
             <span
               data-testid="memory-live-window-readonly"
-              className="inline-flex items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              className="inline-flex items-center gap-1 px-1 text-[11.5px] text-muted-foreground"
             >
-              <Lock className="size-2.5" aria-hidden="true" />
+              <Lock className="size-3" aria-hidden="true" />
               Read-only
             </span>
           )}
@@ -566,7 +653,7 @@ export function MemoryLiveBlockWindow({
               aria-label={collapsed ? "Expand Memory slice" : "Collapse Memory slice"}
               title={collapsed ? "Expand Memory slice" : "Collapse Memory slice"}
               onClick={() => setCollapsed((was) => !was)}
-              className={actionClass({ variant: "quiet", size: "icon-sm" }, "text-muted-foreground")}
+              className={iconButtonClass}
             >
               <ChevronDown
                 aria-hidden="true"
@@ -582,7 +669,7 @@ export function MemoryLiveBlockWindow({
               aria-label="Remove slice from this flow"
               disabled={unplaceMutation.isPending}
               onClick={() => unplaceMutation.mutate()}
-              className={actionClass({ variant: "quiet", size: "icon-sm" }, "text-muted-foreground disabled:opacity-40")}
+              className={iconButtonClass}
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -594,7 +681,7 @@ export function MemoryLiveBlockWindow({
               title="Close live slice"
               aria-label="Close live slice"
               onClick={onClose}
-              className={actionClass({ variant: "quiet", size: "icon-sm" }, "text-muted-foreground")}
+              className={iconButtonClass}
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -603,15 +690,47 @@ export function MemoryLiveBlockWindow({
       </header>
 
       {!collapsed && (
-        <div className="px-3.5 py-2.5">
+        <div>
           {loadingPage ? (
-            <p className="text-xs text-muted-foreground">Loading live Memory section…</p>
+            <div className="space-y-2 pt-2.5" aria-busy="true" aria-label="Loading live Memory section">
+              <span className="app-skeleton-bar block h-3.5 w-3/4 rounded-sm" />
+              <span className="app-skeleton-bar block h-3.5 w-1/2 rounded-sm" />
+            </div>
+          ) : diffOpen && previousRevision !== null ? (
+            <div className="pt-2.5" data-testid="memory-live-window-diff">
+              {previousPageQuery.isLoading ? (
+                <div className="space-y-2" aria-busy="true" aria-label="Loading latest revision diff">
+                  <span className="app-skeleton-bar block h-3.5 w-4/5 rounded-sm" />
+                  <span className="app-skeleton-bar block h-3.5 w-3/5 rounded-sm" />
+                </div>
+              ) : previousPageQuery.isError ? (
+                <p className="text-xs text-muted-foreground">
+                  Could not load diff for r{previousRevision} → r{headRevision}.
+                </p>
+              ) : latestDiff && latestDiff.glimpses.length > 0 ? (
+                <div>
+                  <p className="mb-1.5 text-[11.5px] text-muted-foreground tabular-nums">
+                    r{previousRevision} → r{headRevision}
+                    {!latestDiff.scopedToSection && resolvedSectionTitle ? " · latest page changes" : ""}
+                  </p>
+                  {latestDiff.glimpses.map((glimpse, index) => (
+                    <p key={index} className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind}>
+                      <MemoryDiffSegments segments={glimpse.segments} lineKind={glimpse.kind} />
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No text changes in r{previousRevision} → r{headRevision}.
+                </p>
+              )}
+            </div>
           ) : slice ? (
             <MemoryTransclusionDepthProvider depth={depth + 1}>
               {slice.omittedBefore > 0 && (
                 <p
                   data-testid="memory-live-window-omitted-before"
-                  className="mb-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/80 select-none"
+                  className="pt-2 pb-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/80 select-none"
                 >
                   <span aria-hidden="true">⋯</span>
                   <span>
@@ -622,13 +741,16 @@ export function MemoryLiveBlockWindow({
               {showLiveEditor ? (
                 <div
                   data-testid="memory-live-window-editor"
-                  className="overflow-x-clip overflow-y-visible"
+                  className={cn(
+                    "overflow-x-clip overflow-y-visible pt-2.5",
+                    slice.omittedBefore > 0 && "pt-1",
+                  )}
                 >
                   <LazyLiveBlockEditor
                     key={`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}:${editSeed}`}
                     draftId={`memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`}
                     mode="edit"
-                    initialBody={optimisticBody ?? slice.editableMarkdown}
+                    initialBody={displayMarkdown}
                     initialCaret={editCaret}
                     initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
                     onCaptureTableScrollOffsets={(offsets) => {
@@ -649,7 +771,8 @@ export function MemoryLiveBlockWindow({
                   data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
                   onClick={handleBodyClick}
                   className={cn(
-                    "overflow-x-clip overflow-y-visible",
+                    "overflow-x-clip overflow-y-visible pt-2.5",
+                    slice.omittedBefore > 0 && "pt-1",
                     editAuthority === "direct_edit" && "[@media(hover:hover)]:cursor-text",
                   )}
                 >
@@ -664,7 +787,7 @@ export function MemoryLiveBlockWindow({
               {showFooter && (
                 <footer
                   data-testid="memory-live-window-footer"
-                  className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,var(--border))] pt-1.5 text-[11.5px] text-muted-foreground"
+                  className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)] pt-1.5 text-[11.5px] text-muted-foreground"
                 >
                   <span data-testid="memory-live-window-scope-cue" className="select-none">
                     {slice.omittedAfter > 0
@@ -677,7 +800,7 @@ export function MemoryLiveBlockWindow({
                     type="button"
                     data-testid="memory-live-window-open-full"
                     onClick={() => onOpenPage(pageId, openTargetBlock)}
-                    className="inline-flex min-h-[28px] items-center gap-1 font-medium text-foreground/85 transition-colors hover:text-foreground hover:underline hover:underline-offset-2 md:min-h-0"
+                    className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 font-medium text-foreground/85 transition-colors hover:text-foreground hover:underline hover:underline-offset-2 md:min-h-0"
                   >
                     View full page
                     <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
