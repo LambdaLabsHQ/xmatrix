@@ -1139,6 +1139,7 @@ impl Reporter {
             } else {
                 if !bs.opened {
                     let initial = piece_max(body, BLOCK_STREAM_DELTA_MAX_CHARS).to_string();
+                    bs.sent_bytes = initial.len();
                     self.block_stream_outbox.push_back(
                         AgentInstanceClientMessage::BlockStreamOpen {
                             request_id: None,
@@ -1151,6 +1152,27 @@ impl Reporter {
                         },
                     );
                     bs.opened = true;
+                }
+                while bs.sent_bytes < body.len() {
+                    if !body.is_char_boundary(bs.sent_bytes) {
+                        break;
+                    }
+                    let chunk =
+                        piece_max(&body[bs.sent_bytes..], BLOCK_STREAM_DELTA_MAX_CHARS)
+                            .to_string();
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    bs.sent_bytes += chunk.len();
+                    bs.seq += 1;
+                    self.block_stream_outbox.push_back(
+                        AgentInstanceClientMessage::BlockStreamDelta {
+                            channel_id: self.channel_id.clone(),
+                            block_id: bs.block_id.clone(),
+                            seq: bs.seq,
+                            append: chunk,
+                        },
+                    );
                 }
                 closed_block_stream = Some(ClosedBlockStream {
                     block_id: bs.block_id,
@@ -3900,10 +3922,18 @@ mod tests {
         assert_eq!(
             reply.block_stream,
             Some(ClosedBlockStream {
-                block_id: opened_block_id,
+                block_id: opened_block_id.clone(),
                 mode: BlockStreamMode::Create,
             })
         );
+        // Unsent tail bytes ("!") must flush as an ordered BlockStreamDelta BEFORE close_block_stream
+        // so the DO memory object converges 100% before checkpointing to PostgreSQL.
+        let tail_outbox = reporter.drain_block_stream_outbox();
+        assert!(matches!(
+            &tail_outbox[..],
+            [AgentInstanceClientMessage::BlockStreamDelta { block_id, seq: 2, append, .. }]
+                if block_id == &opened_block_id && append == "!"
+        ));
     }
 
     #[test]
@@ -3965,6 +3995,36 @@ mod tests {
                 initial_text: Some(text),
                 ..
             }] if block_id == &bs.block_id && text == "Done."
+        ));
+    }
+
+    #[test]
+    fn block_stream_v1_large_single_chunk_close_flushes_open_plus_tail_deltas() {
+        let mut reporter = reporter();
+        reporter.set_use_block_stream(true);
+        reporter.turn_started();
+        let long_body = "a".repeat(BLOCK_STREAM_DELTA_MAX_CHARS + 42);
+        let ends = reporter.text(&format!("⟦doc append final⟧{long_body}⟦/doc⟧"));
+        let reply = closed(ends);
+        let bs = reply.block_stream.expect("block_stream metadata");
+        let outbox = reporter.drain_block_stream_outbox();
+        assert_eq!(outbox.len(), 2);
+        assert!(matches!(
+            &outbox[0],
+            AgentInstanceClientMessage::BlockStreamOpen {
+                block_id,
+                initial_text: Some(text),
+                ..
+            } if block_id == &bs.block_id && text.len() == BLOCK_STREAM_DELTA_MAX_CHARS
+        ));
+        assert!(matches!(
+            &outbox[1],
+            AgentInstanceClientMessage::BlockStreamDelta {
+                block_id,
+                seq: 1,
+                append,
+                ..
+            } if block_id == &bs.block_id && append.len() == 42
         ));
     }
 }
