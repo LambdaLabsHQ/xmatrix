@@ -42,8 +42,8 @@ function ProgramFlowView({ program, render }: {
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [texts, setTexts] = useState<DrawnProgramFlow["texts"]>([]);
-  // The time a step has left is told to the minute, so only a running program with an open deadline needs minute ticks.
-  const hasOpenDeadline = program.state === "running"
+  // The time a step has left is told to the minute, so only a running/draining program with an open deadline needs minute ticks.
+  const hasOpenDeadline = (program.state === "running" || program.state === "draining")
     && program.requests.some((request) => request.outcome === null && Boolean(request.by));
   const [minute, setMinute] = useState(0);
   useEffect(() => {
@@ -78,9 +78,9 @@ export function MessageProgramFlowProvider({ spaceId, programId, token, userId, 
 }) {
   const query = useQuery<PageProgramStatus[]>({
     queryKey: xmatrixQueryKeys.domain({ userId }, "norn-program", [spaceId, programId]), retry: false, staleTime: 15_000,
-    // A program that runs is read again, as an open request's chip is, so its flow moves on as it does; one that
+    // A program that runs or drains is read again, as an open request's chip is, so its flow moves on as it does; one that
     // has ended does not change.
-    refetchInterval: (current) => (current.state.data?.some((program) => program.state === "running") ? 30_000 : false),
+    refetchInterval: (current) => (current.state.data?.some((program) => program.state === "running" || program.state === "draining") ? 30_000 : false),
     queryFn: ({ signal }) => pageApi.messagePrograms(spaceId, programId, token, signal),
   });
   const value = useMemo<MessageProgramContextValue>(

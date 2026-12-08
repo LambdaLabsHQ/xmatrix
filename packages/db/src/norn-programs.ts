@@ -36,6 +36,8 @@ export interface NornProgramState {
 /** What a step writes: the whole ledger, and each request the index must hold. */
 export interface NornProgramWrite {
   ledger: unknown; state: "running" | "completed" | "failed"; nextDueMs: number | null;
+  /** When `state === "running"`, preserves a graceful-drain stop reason in place; cleared otherwise. */
+  stopReason?: string | null;
   requests: { requestId: string; requestRef: string; epoch: number; holder: string; settled: boolean;
     /** The ledger says its holder answers it for someone who delegated it (Norn spec §7). */
     delegated: boolean;
@@ -145,6 +147,39 @@ const NORN_REQUEST_WORKED_SQL = `(${NORN_REQUEST_HELD_BY_PERSON_SQL} OR ${NORN_R
     OR (r.instance_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions taken
         WHERE taken.instance_id=r.instance_id AND taken.source_message_id=r.delivery_message_id)
       AND EXISTS (SELECT 1 FROM data.instances held WHERE held.instance_id=r.instance_id AND ${instanceTakesMessages("held")})))`;
+/** Why a program whose block left its Page stopped (or drains in-flight work before stopping): what its ledger ends with, and what lets the block bring it back. */
+export const NORN_REMOVED_FROM_PAGE = "Removed from its page";
+/** Why a program whose author left the Space stopped: ends the entire program and cancels open requests. */
+export const NORN_AUTHORITY_LEFT_SPACE = "The program's author left the Space";
+/**
+ * Why the ledger's evidence holds a holding that was given up on: the host
+ * handed the request to a new Instance because the work on it broke off.
+ */
+export const NORN_HANDED_ON_REASON = "The work broke off, and the request was handed to a new Instance";
+/** Why a question an Agent asked with a command stopped: the Agent called it off. */
+const NORN_QUESTION_CALLED_OFF = "Called off by the Agent that asked";
+/** Whether program `p`'s authority user is still a member of its Space. */
+const NORN_AUTHORITY_PRESENT_SQL = `EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=p.space_id AND m.user_id=p.authority_user_id)`;
+/** Whether program `p` is gracefully draining in-flight work after its block left its Page. */
+const NORN_PROGRAM_DRAINING_SQL = `(p.stop_reason='${NORN_REMOVED_FROM_PAGE}')`;
+/**
+ * Whether running program `p` needs an immediate stop pass right now: a
+ * force-stop reason (channel stop, page deletion, authority left Space, called
+ * off), missing authority membership, or a drain with no open requests left.
+ */
+const NORN_PROGRAM_NEEDS_IMMEDIATE_STOP_SQL = `((p.stop_reason IS NOT NULL AND NOT ${NORN_PROGRAM_DRAINING_SQL})
+  OR NOT ${NORN_AUTHORITY_PRESENT_SQL}
+  OR (${NORN_PROGRAM_DRAINING_SQL} AND NOT EXISTS (SELECT 1 FROM data.norn_requests open_r
+    WHERE open_r.space_id=p.space_id AND open_r.program_id=p.program_id AND open_r.settled_at IS NULL)))`;
+/**
+ * Whether an undelivered request `r` of program `p` may still be delivered:
+ * always when running normally, never when force-stopping, and while draining
+ * only for delegation/give-back re-deliveries of an already-in-flight request.
+ */
+const NORN_REQUEST_DELIVERABLE_WHILE_STOPPING_SQL = `(p.stop_reason IS NULL
+  OR (${NORN_PROGRAM_DRAINING_SQL} AND (r.delegator_user_id IS NOT NULL
+    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.ledger_json->'delegations')='array'
+      THEN p.ledger_json->'delegations' ELSE '[]'::jsonb END) entry WHERE entry->>'request'=r.request_id))))`;
 /** How request `q` of program `owner` ended, when its holder ended it: an answer, a refusal, a failure. */
 const endedByHolder = (q: string, owner: string) =>
   `(${owner}.ledger_json->'requests'->${q}.request_id->'reply'->>'tag' IN ('Answered','Refused','Broke'))`;
@@ -155,23 +190,28 @@ const endedByHolder = (q: string, owner: string) =>
  * finds it. In a Page program's conversation it also stays as the one a
  * running program asks again by name, and as the one that ended a request
  * last: after the program, a person who writes there reaches the Agent that
- * did the work. Every other Instance a request started is let go once its
- * request has ended, or once its Agent delegated the request.
+ * did the work (except once a removed-from-page program finishes draining, when
+ * its Instances are released). Every other Instance a request started is let go
+ * once its request has ended, or once its Agent delegated the request.
  */
 const instanceStays = (instance: string) => `(EXISTS (SELECT 1 FROM data.norn_requests other
       JOIN data.norn_programs theirs ON theirs.space_id=other.space_id AND theirs.program_id=other.program_id
     WHERE other.space_id=r.space_id AND other.channel_id=r.channel_id AND other.delivered_at IS NOT NULL
       AND other.holder_user_id IS NULL AND ${requestInstance("other")}=${instance}
       AND (other.settled_at IS NULL
-        OR (theirs.page_id IS NOT NULL AND theirs.state='running' AND other.holder<>'@auto'
+        OR (theirs.page_id IS NOT NULL AND theirs.state='running' AND theirs.stop_reason IS NULL AND other.holder<>'@auto'
           AND NOT EXISTS (SELECT 1 FROM data.norn_requests later WHERE later.space_id=other.space_id
             AND later.program_id=other.program_id AND later.channel_id=other.channel_id AND later.holder=other.holder
             AND later.delivered_at IS NOT NULL AND later.settled_at>other.settled_at))
-        OR (theirs.page_id IS NOT NULL AND ${endedByHolder("other", "theirs")}
+        OR (theirs.page_id IS NOT NULL AND theirs.stop_reason IS NULL
+          AND COALESCE(theirs.ledger_json->'ended'->>'error','')<>'${NORN_REMOVED_FROM_PAGE}'
+          AND ${endedByHolder("other", "theirs")}
           AND NOT EXISTS (SELECT 1 FROM data.norn_requests newer
               JOIN data.norn_programs newest ON newest.space_id=newer.space_id AND newest.program_id=newer.program_id
             WHERE newer.space_id=other.space_id AND newer.channel_id=other.channel_id AND newer.delivered_at IS NOT NULL
               AND newer.holder_user_id IS NULL AND newer.settled_at>other.settled_at AND newest.page_id IS NOT NULL
+              AND newest.stop_reason IS NULL
+              AND COALESCE(newest.ledger_json->'ended'->>'error','')<>'${NORN_REMOVED_FROM_PAGE}'
               AND ${endedByHolder("newer", "newest")}))))
     OR EXISTS (SELECT 1 FROM data.norn_programs asking WHERE asking.space_id=r.space_id AND asking.channel_id=r.channel_id
       AND asking.state='running' AND asking.author_kind='agent' AND asking.author_id=${instance}))`;
@@ -212,31 +252,19 @@ const NORN_REQUEST_BROKE_OFF_SQL = `(NOT EXISTS (SELECT 1 FROM data.agent_messag
       AND (stopped_run.metadata_json->'stopRequest' IS NOT NULL
         OR stopped_run.metadata_json->'executionCancellation' IS NOT NULL)))`;
 /**
- * Why the ledger's evidence holds a holding that was given up on: the host
- * handed the request to a new Instance because the work on it broke off.
- */
-/** Why a program whose block left its Page stopped: what its ledger ends with, and what lets the block bring it back. */
-export const NORN_REMOVED_FROM_PAGE = "Removed from its page";
-/** Why a program whose author left the Space stopped: ends the entire program and cancels open requests. */
-export const NORN_AUTHORITY_LEFT_SPACE = "The program's author left the Space";
-export const NORN_HANDED_ON_REASON = "The work broke off, and the request was handed to a new Instance";
-/** Why a question an Agent asked with a command stopped: the Agent called it off. */
-const NORN_QUESTION_CALLED_OFF = "Called off by the Agent that asked";
-/** Whether program `p`'s authority user is still a member of its Space. */
-const NORN_AUTHORITY_PRESENT_SQL = `EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=p.space_id AND m.user_id=p.authority_user_id)`;
-
-/**
  * When a Channel's programs next need a pass, a delivery or a report; NULL
  * with none. `$1` is the Channel. Each term is exactly what `nornChannelWork`
  * selects, so a due time always has work behind it.
  */
 export const NORN_CHANNEL_DUE_SQL = `LEAST(
-    (SELECT MIN(CASE WHEN p.stop_reason IS NOT NULL OR NOT ${NORN_AUTHORITY_PRESENT_SQL} THEN p.updated_at ELSE p.next_due_at END)
+    (SELECT MIN(CASE WHEN ${NORN_PROGRAM_NEEDS_IMMEDIATE_STOP_SQL} THEN p.updated_at ELSE p.next_due_at END)
       FROM data.norn_programs p WHERE p.channel_id=$1 AND p.state='running'),
     (SELECT MIN(p.updated_at) FROM data.norn_programs p
       WHERE p.channel_id=$1 AND p.state<>'running' AND p.reported_at IS NULL),
     (SELECT MIN(r.created_at) FROM data.norn_requests r
-      WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NULL),
+        JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
+      WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NULL
+        AND ${NORN_REQUEST_DELIVERABLE_WHILE_STOPPING_SQL}),
     (SELECT MIN(r.delivered_at) FROM data.norn_requests r WHERE r.channel_id=$1 AND ${NORN_REQUEST_ABANDONED_SQL}),
     (SELECT MIN(r.host_due_at) FROM data.norn_requests r
       WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NOT NULL AND r.host_due_at IS NOT NULL),
@@ -323,9 +351,11 @@ export class PostgresNornProgramRepository {
       FROM (SELECT 1) one LEFT JOIN data.norn_requests r ON r.space_id=$1 AND r.program_id=$2
       ORDER BY r.created_at,r.request_id LIMIT 10000`, values: [...scope, String(program.authority_user_id)], maxRows: 10_000 });
     const existingRows = rows.filter(row => row.request_id !== null);
-    const stopReason = program.stop_reason !== null
-      ? String(program.stop_reason)
-      : rows[0]?.authority_present === false ? NORN_AUTHORITY_LEFT_SPACE : null;
+    const stopReason = rows[0]?.authority_present === false
+      ? NORN_AUTHORITY_LEFT_SPACE
+      : program.stop_reason !== null
+        ? String(program.stop_reason)
+        : null;
     const { write, result } = step({ spaceId: this.placement.spaceId, channelId: String(program.channel_id),
       programId: String(program.program_id), source: String(program.source), ledger: program.ledger_json,
       nowMs: Number(rows[0]!.now_millis), stopReason,
@@ -350,9 +380,9 @@ export class PostgresNornProgramRepository {
       notice_id: notice.noticeId, recipient: notice.recipient, body: notice.body })));
     // Single-round-trip CTE write: updates the program ledger, upserts every indexed request (including clearing
     // stale delegator_user_id on rows no longer delegated), and inserts any new notices in one PostgreSQL hop.
-    await tx.query({ name: "norn_program_pass_write_v1", text: `WITH upd_program AS (
+    await tx.query({ name: "norn_program_pass_write_v2", text: `WITH upd_program AS (
         UPDATE data.norn_programs SET ledger_json=$3::jsonb,state=$4,
-          next_due_at=$5,waits_json=$6::jsonb,stop_reason=NULL,revision=revision+1,updated_at=clock_timestamp()
+          next_due_at=$5,waits_json=$6::jsonb,stop_reason=$11,revision=revision+1,updated_at=clock_timestamp()
         WHERE space_id=$1 AND program_id=$2
       ), upsert_requests AS (
         INSERT INTO data.norn_requests
@@ -386,7 +416,8 @@ export class PostgresNornProgramRepository {
       values: [...scope, JSON.stringify(write.ledger), write.state,
         write.nextDueMs === null || write.state !== "running" ? null : new Date(write.nextDueMs).toISOString(),
         write.state === "running" && write.waits.length ? JSON.stringify(write.waits) : null,
-        String(program.channel_id), requestEntries, delegatedIds, noticeEntries], maxRows: 1 });
+        String(program.channel_id), requestEntries, delegatedIds, noticeEntries,
+        write.state === "running" ? (write.stopReason ?? null) : null], maxRows: 1 });
     // Safety net only if an existing index row was omitted from write.requests (never happens in normal evaluation).
     const writtenIds = new Set(write.requests.map(request => request.requestId));
     if (existingRows.some(row => !writtenIds.has(String(row.request_id)))) {
@@ -522,10 +553,10 @@ export class PostgresNornProgramRepository {
    */
   async revise<T>(input: Scope & { source: string; authorityUserId: string }, step: NornStep<T>): Promise<T | undefined> {
     return this.transaction(input.requestId, "revise", async tx => {
-      const [program] = await tx.query<QueryResultRow>({ name: "norn_program_revise_v1", text: `UPDATE data.norn_programs
-        SET source=$4,authority_user_id=$5,updated_at=clock_timestamp()
+      const [program] = await tx.query<QueryResultRow>({ name: "norn_program_revise_v2", text: `UPDATE data.norn_programs
+        SET source=$4,authority_user_id=$5,stop_reason=CASE WHEN stop_reason=$6 THEN NULL ELSE stop_reason END,updated_at=clock_timestamp()
         WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' RETURNING *`,
-        values: [this.placement.spaceId, input.channelId, input.programId, input.source, input.authorityUserId], maxRows: 1 });
+        values: [this.placement.spaceId, input.channelId, input.programId, input.source, input.authorityUserId, NORN_REMOVED_FROM_PAGE], maxRows: 1 });
       return program ? this.pass(tx, program, step) : undefined;
     });
   }
@@ -550,11 +581,15 @@ export class PostgresNornProgramRepository {
     });
   }
 
-  /** The program's block left its Page: its next pass ends it and cancels what it left open. */
+  /**
+   * The program's block left its Page: its next pass drains any in-flight
+   * requests (blocking new dispatches) and ends the program once all are
+   * settled, or stops immediately when none are in flight.
+   */
   async remove(input: Scope): Promise<void> {
     await this.transaction(input.requestId, "remove", async tx => {
-      await tx.query({ name: "norn_program_remove_v2", text: `UPDATE
-        data.norn_programs SET stop_reason=$4,updated_at=clock_timestamp()
+      await tx.query({ name: "norn_program_remove_v3", text: `UPDATE
+        data.norn_programs SET stop_reason=$4,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' AND stop_reason IS NULL`,
         values: [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE], maxRows: 0 });
       await clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId);
@@ -568,12 +603,14 @@ export class PostgresNornProgramRepository {
   }
 
   /**
-   * The block came back before its program's pass ended it: the removal is
-   * called off and the program goes on. True when there was one to call off.
+   * The block came back before its removal finished draining or ended the
+   * program: the removal is called off and the next pass immediately resumes
+   * normal evaluation (restoring waits and deadlines). True when there was one
+   * to call off.
    */
   async restore(input: Scope): Promise<boolean> {
-    return this.transaction(input.requestId, "restore", async tx => (await tx.query({ name: "norn_program_restore_v1",
-      text: `UPDATE data.norn_programs SET stop_reason=NULL,updated_at=clock_timestamp()
+    return this.transaction(input.requestId, "restore", async tx => (await tx.query({ name: "norn_program_restore_v2",
+      text: `UPDATE data.norn_programs SET stop_reason=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
       WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' AND stop_reason=$4 RETURNING program_id`,
       values: [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE], maxRows: 1 })).length > 0);
   }
@@ -709,15 +746,15 @@ export class PostgresNornProgramRepository {
       reply: row.reply_json as unknown });
     return this.transaction(input.requestId, "channel-work", async tx => {
       const values = [input.channelId];
-      const passes = await tx.query<QueryResultRow>({ name: "norn_channel_passes_v3", text: `SELECT p.program_id,p.channel_id,
+      const passes = await tx.query<QueryResultRow>({ name: "norn_channel_passes_v4", text: `SELECT p.program_id,p.channel_id,
           p.page_id,p.page_name,p.authority_user_id
         FROM data.norn_programs p WHERE p.state='running' AND (
-          (p.channel_id=$1 AND (p.stop_reason IS NOT NULL OR NOT ${NORN_AUTHORITY_PRESENT_SQL} OR p.next_due_at<=clock_timestamp()))
+          (p.channel_id=$1 AND (${NORN_PROGRAM_NEEDS_IMMEDIATE_STOP_SQL} OR p.next_due_at<=clock_timestamp()))
           OR EXISTS (SELECT 1 FROM data.norn_requests r
             WHERE r.space_id=p.space_id AND r.program_id=p.program_id AND r.channel_id=$1 AND ${NORN_REQUEST_ABANDONED_SQL})
         )
         ORDER BY p.created_at,p.program_id LIMIT 200`, values, maxRows: 200 });
-      const deliveries = await tx.query<QueryResultRow>({ name: "norn_channel_deliveries_v6", text: `SELECT r.program_id,
+      const deliveries = await tx.query<QueryResultRow>({ name: "norn_channel_deliveries_v7", text: `SELECT r.program_id,
           r.request_id,r.request_ref,r.epoch,r.holder,r.delivery_message_id,p.authority_user_id,p.page_id,p.page_name,
           p.channel_id AS program_channel_id,p.source,
           ${AUTHOR_MENTION_SQL} AS author_mention,
@@ -754,6 +791,7 @@ export class PostgresNornProgramRepository {
                 AND had.channel_id=r.channel_id AND had.source_message_id LIKE 'norn:'||r.request_ref||':%')
             ORDER BY earlier.settled_at DESC LIMIT 1) there ON TRUE
         WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NULL
+          AND ${NORN_REQUEST_DELIVERABLE_WHILE_STOPPING_SQL}
         ORDER BY r.created_at,r.request_id LIMIT 200`, values: [input.channelId, NORN_HANDED_ON_REASON], maxRows: 200 });
       const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v5", text: `SELECT p.program_id,p.state,
           p.authority_user_id,p.page_id,p.page_name,p.ledger_json->'ended' AS ended_json,
@@ -784,14 +822,14 @@ export class PostgresNornProgramRepository {
                 AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
                 AND registration.harness=binding.harness
             WHERE instance.instance_id=${instance} LIMIT 1) started ON TRUE`;
-      const releases = await tx.query<QueryResultRow>({ name: "norn_channel_releases_v6", text: `SELECT r.program_id,r.request_id,
+      const releases = await tx.query<QueryResultRow>({ name: "norn_channel_releases_v7", text: `SELECT r.program_id,r.request_id,
           r.holder,r.request_ref,r.delivery_message_id,p.authority_user_id,p.source,
           p.ledger_json->'requests'->r.request_id->'reply' AS reply_json,started.run_id,started.mention
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           ${started(requestInstance("r"))}
         WHERE r.channel_id=$1 AND ${NORN_REQUEST_UNRELEASED_SQL} ORDER BY r.settled_at,r.request_id LIMIT 200`, values, maxRows: 200 });
       // So is the one whose Agent delegated the request, once nothing else keeps it here.
-      const delegatedAway = await tx.query<QueryResultRow>({ name: "norn_channel_delegated_away_v1", text: `SELECT r.program_id,
+      const delegatedAway = await tx.query<QueryResultRow>({ name: "norn_channel_delegated_away_v2", text: `SELECT r.program_id,
           r.request_id,p.authority_user_id,started.run_id,started.mention
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           ${started("r.delegated_away_instance_id")}
@@ -805,8 +843,8 @@ export class PostgresNornProgramRepository {
           n.recipient,n.body,p.authority_user_id,p.page_id
         FROM data.norn_notices n JOIN data.norn_programs p ON p.space_id=n.space_id AND p.program_id=n.program_id
         WHERE n.channel_id=$1 AND n.posted_at IS NULL ORDER BY n.created_at,n.notice_id LIMIT 200`, values, maxRows: 200 });
-      const eventDeliveries = await tx.query<QueryResultRow>({ name: "norn_channel_event_deliveries_v2", text: `SELECT d.space_id,
-          d.program_id,d.event_id,d.payload_json,d.attempts,p.state,p.authority_user_id,p.page_id,p.page_name,
+      const eventDeliveries = await tx.query<QueryResultRow>({ name: "norn_channel_event_deliveries_v3", text: `SELECT d.space_id,
+          d.program_id,d.event_id,d.payload_json,d.attempts,p.state,p.stop_reason,p.authority_user_id,p.page_id,p.page_name,
           (member.user_id IS NOT NULL) AS authority_allowed
         FROM data.norn_event_deliveries d
           JOIN data.norn_programs p ON p.space_id=d.space_id AND p.program_id=d.program_id
@@ -817,7 +855,7 @@ export class PostgresNornProgramRepository {
       return {
         eventDeliveries: eventDeliveries.map(row => ({ spaceId: String(row.space_id), programId: String(row.program_id),
           eventId: String(row.event_id), payload: row.payload_json as unknown, attempts: Number(row.attempts),
-          running: row.state === "running", authorityUserId: String(row.authority_user_id),
+          running: row.state === "running" && row.stop_reason === null, authorityUserId: String(row.authority_user_id),
           pageId: row.page_id === null || row.page_id === undefined ? null : String(row.page_id),
           pageName: row.page_name === null || row.page_name === undefined ? null : String(row.page_name),
           authorityAllowed: row.authority_allowed === true })),
@@ -1166,7 +1204,7 @@ export async function readMessageNornPrograms(database: AuthorityDatabase, input
     ? [input.programId]
     : Array.from({ length: MAX_MESSAGE_NORN_PROGRAMS }, (_, index) => nornMessageProgramId(parsed.messageId, index));
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.message-programs", spaceId: input.spaceId }, NornSpaceError,
-    async tx => (await tx.query<QueryResultRow>({ name: "norn_message_programs_view_v1", text: `SELECT p.program_id,p.channel_id,p.page_name,p.source,p.state,p.ledger_json
+    async tx => (await tx.query<QueryResultRow>({ name: "norn_message_programs_view_v2", text: `SELECT p.program_id,p.channel_id,p.page_name,p.source,p.state,p.stop_reason,p.ledger_json
       FROM data.norn_programs p JOIN data.channels c ON c.space_id=p.space_id AND c.channel_id=p.channel_id
       WHERE p.space_id=$1 AND p.program_id=ANY($2::text[]) AND ${channelCapabilityPredicate({ capability: "message_content_read",
         channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })}
@@ -1181,6 +1219,7 @@ export async function readMessageNornPrograms(database: AuthorityDatabase, input
           name: row.page_name === null ? null : String(row.page_name),
           source: String(row.source),
           state: String(row.state),
+          stopReason: row.stop_reason == null ? null : String(row.stop_reason),
           ledger: row.ledger_json as unknown,
         };
       })
@@ -1229,11 +1268,11 @@ export async function readWaitingNornPrograms(database: AuthorityDatabase, input
   const limit = Math.max(1, Math.min(1000, Math.trunc(input.limit ?? 200)));
   return database.transaction({ requestId: input.requestId, operation: "norn.waiting-programs",
     statement: "single_read" }, async tx =>
-    (await tx.query<QueryResultRow>({ name: "norn_waiting_programs_v3", text: `SELECT p.space_id,p.channel_id,p.program_id,
+    (await tx.query<QueryResultRow>({ name: "norn_waiting_programs_v4", text: `SELECT p.space_id,p.channel_id,p.program_id,
         p.page_id,p.page_name,p.authority_user_id,p.waits_json
       FROM data.norn_programs p JOIN data.space_members member ON member.space_id=p.space_id
         AND member.user_id=p.authority_user_id AND member.role NOT IN ('viewer','participant')
-      WHERE p.state='running' AND p.waits_json IS NOT NULL AND ($1::text IS NULL OR p.space_id=$1)
+      WHERE p.state='running' AND p.stop_reason IS NULL AND p.waits_json IS NOT NULL AND ($1::text IS NULL OR p.space_id=$1)
         AND ($2::text IS NULL OR p.program_id>$2)
       ORDER BY p.program_id LIMIT $3`, values: [input.spaceId ?? null, input.afterProgramId ?? null, limit], maxRows: limit }))
       .map(row => ({ spaceId: String(row.space_id), channelId: String(row.channel_id), programId: String(row.program_id),
@@ -1252,12 +1291,12 @@ export async function readHoldingNornPrograms(database: AuthorityDatabase, input
 }) {
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.holding-programs", spaceId: input.spaceId },
     NornSpaceError, async tx => (await tx.query<QueryResultRow>({
-      name: "norn_holding_programs_v1",
+      name: "norn_holding_programs_v2",
       text: `SELECT p.channel_id,p.program_id,p.page_id,p.page_name,p.authority_user_id,p.waits_json
         FROM data.norn_programs p
         JOIN data.space_members member ON member.space_id=p.space_id AND member.user_id=p.authority_user_id
           AND member.role NOT IN ('viewer','participant')
-        WHERE p.space_id=$1 AND p.state='running' AND p.waits_json IS NOT NULL
+        WHERE p.space_id=$1 AND p.state='running' AND p.stop_reason IS NULL AND p.waits_json IS NOT NULL
           AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.waits_json) w
             WHERE w->>'type'='hold' AND starts_with(COALESCE(w->>'kind',''), $2))
         ORDER BY p.program_id LIMIT 200`,
@@ -1290,11 +1329,11 @@ export async function enqueueNornEventDeliveries(database: AuthorityDatabase, in
   if (!input.deliveries.length) return 0;
   const rows = await database.transaction({ requestId: input.requestId.slice(0, 200),
     operation: "norn.enqueue-event-deliveries" }, tx => tx.query<QueryResultRow>({
-    name: "norn_event_deliveries_enqueue_v1", text: `INSERT INTO data.norn_event_deliveries
+    name: "norn_event_deliveries_enqueue_v2", text: `INSERT INTO data.norn_event_deliveries
         (space_id,channel_id,program_id,event_id,payload_json)
       SELECT entry.space_id,entry.channel_id,entry.program_id,entry.event_id,entry.payload_json
       FROM jsonb_to_recordset($1::jsonb) AS entry(space_id text,channel_id text,program_id text,event_id text,payload_json jsonb)
-        JOIN data.norn_programs p ON p.space_id=entry.space_id AND p.program_id=entry.program_id AND p.state='running'
+        JOIN data.norn_programs p ON p.space_id=entry.space_id AND p.program_id=entry.program_id AND p.state='running' AND p.stop_reason IS NULL
       ON CONFLICT (space_id,program_id,event_id) DO NOTHING
       RETURNING program_id`,
     values: [JSON.stringify(input.deliveries.slice(0, 200).map(entry => ({

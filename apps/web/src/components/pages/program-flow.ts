@@ -44,9 +44,10 @@ export function programStep(request: PageProgramRequest, now: number): ProgramSt
 }
 
 /** How the program stands below its steps, or null while its steps say it all. */
-export function programFooter(program: PageProgramStatus | undefined): { state: "starting" | "running" | "finished" | "stopped" | "problem"; text: string } | null {
+export function programFooter(program: PageProgramStatus | undefined): { state: "starting" | "running" | "draining" | "finished" | "stopped" | "problem"; text: string } | null {
   if (program?.problem) return { state: "problem", text: program.problem.split("\n")[0]!.replace(/^\d+:\d+\s+/u, "") };
   if (!program || program.state === "not_started") return { state: "starting", text: "starting…" };
+  if (program.state === "draining") return { state: "draining", text: "Stopping after in-flight work finishes" };
   if (program.state === "completed") return { state: "finished", text: program.result || "finished" };
   if (program.state === "failed") return { state: "stopped", text: program.result || "stopped" };
   return program.next?.length || program.requests.some((request) => request.outcome === null) ? null : { state: "running", text: "running" };
