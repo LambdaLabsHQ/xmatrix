@@ -406,7 +406,7 @@ export function channelMessage(
     ...(parentMessageId ? { parentMessageId } : {}),
     ...(afterMessageId ? { afterMessageId } : {}),
     ...messagePublicationEvidence(input),
-    ...((recalledAt || deletedAt || editedAt || movedAt) && Number.isSafeInteger(input.entityVersion) && Number(input.entityVersion) > 0
+    ...(Number.isSafeInteger(input.entityVersion) && Number(input.entityVersion) > 0
       ? { entityVersion: Number(input.entityVersion) } : {}),
     from: input.from as ChannelMessage["from"],
     body,

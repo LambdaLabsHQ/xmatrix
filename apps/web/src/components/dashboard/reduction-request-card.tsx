@@ -462,12 +462,10 @@ function InlineCommentEntryBody({
   readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }) {
   const blockStreamView = resolveBlockStreamView(useBlockStreamEntry(entry.messageId), undefined);
-  const unifiedStream = useSmoothStreamState(blockStreamView?.streaming ? blockStreamView.text : undefined);
-  const unifiedBody = blockStreamView
-    ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
-    : undefined;
-  const effectiveBody = unifiedBody ?? entry.body;
-  const isTyping = Boolean(blockStreamView?.streaming && unifiedStream.advancing);
+  const rawBody = blockStreamView?.text ?? entry.body;
+  const unifiedStream = useSmoothStreamState(rawBody, Boolean(blockStreamView?.streaming));
+  const effectiveBody = unifiedStream.text ?? rawBody;
+  const isTyping = unifiedStream.advancing;
   const cursorBlockId = entry.messageId ?? commentId;
 
   let cursorNodes: ReactNode = null;
@@ -475,7 +473,7 @@ function InlineCommentEntryBody({
     cursorNodes = (
       <span className="inline-flex flex-wrap items-center gap-1 align-baseline" data-comment-entry-writing={entry.writing ? "true" : undefined}>
         {entryCursors.map((cursor) => renderPlacedCommentCursor(cursor, cursorBlockId, {
-          streaming: Boolean(entry.writing || blockStreamView?.streaming),
+          streaming: Boolean(entry.writing || blockStreamView?.streaming || unifiedStream.advancing),
           typing: isTyping,
           onCursorClick,
         }))}
@@ -505,7 +503,6 @@ function InlineCommentEntryBody({
       </span>
     );
   }
-
   return (
     <>
       {renderBody && effectiveBody !== undefined

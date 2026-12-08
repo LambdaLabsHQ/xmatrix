@@ -614,7 +614,9 @@ export function prepareRichMessageContent({
         ...(hasCommentAnchors ? { [INLINE_COMMENT_SLOT_TAG]: InlineCommentSlot } : {}),
       } as Components)
     : baseComponents;
-  const useIncrementalBlocks = streaming && !collapsed && !renderPlainText && !command
+  // Use the exact same top-level block split during streaming AND after commit so
+  // finalizing a streamed block never swaps React tree shape or remounts DOM nodes.
+  const canSplitMarkdownBlocks = !collapsed && !renderPlainText && !command
     && activeSelections.length === 0
     && (!collaborativeCursor || typeof collaborativeCursor.editEndOffset !== "number");
 
@@ -657,7 +659,7 @@ export function prepareRichMessageContent({
       });
     };
 
-    const split = useIncrementalBlocks ? splitStreamingMarkdownBlocks(markdownBody) : null;
+    const split = canSplitMarkdownBlocks ? splitStreamingMarkdownBlocks(markdownBody) : null;
     if (split && split.stableBlocks.length > 0) {
       const stableNodes: ReactNode[] = [];
       for (let i = 0; i < split.stableBlocks.length; i += 1) {
@@ -671,16 +673,32 @@ export function prepareRichMessageContent({
         nornRunBlocks.count += cached.nornRunBlockCount;
         stableNodes.push(<Fragment key={`sb:${i}`}>{cached.node}</Fragment>);
       }
+      let tailNode: ReactNode = null;
+      if (split.activeTail.trim()) {
+        if (!collaborativeCursor) {
+          const cachedTail = renderCachedStableBlock(
+            split.activeTail,
+            components,
+            baseComponents,
+            nornRunBlocks.count,
+          );
+          for (const place of cachedTail.picturedPlaces) picturedPlaces.add(place);
+          nornRunBlocks.count += cachedTail.nornRunBlockCount;
+          tailNode = cachedTail.node;
+        } else {
+          tailNode = renderActiveChunk(split.activeTail);
+        }
+      } else if (collaborativeCursor) {
+        tailNode = (
+          <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
+            {renderCollaborativeCursorCluster(collaborativeCursor)}
+          </p>
+        );
+      }
       prose = (
         <>
           {stableNodes}
-          {split.activeTail.trim()
-            ? renderActiveChunk(split.activeTail)
-            : (collaborativeCursor ? (
-              <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-                {renderCollaborativeCursorCluster(collaborativeCursor)}
-              </p>
-            ) : null)}
+          {tailNode}
         </>
       );
     } else if (!streaming && !collaborativeCursor && activeSelections.length === 0) {
@@ -689,7 +707,7 @@ export function prepareRichMessageContent({
       nornRunBlocks.count += cached.nornRunBlockCount;
       prose = cached.node;
     } else {
-      prose = renderActiveChunk(markdownBody, useIncrementalBlocks ? undefined : markdownBody);
+      prose = renderActiveChunk(markdownBody, canSplitMarkdownBlocks ? undefined : markdownBody);
     }
   }
 

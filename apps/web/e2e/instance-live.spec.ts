@@ -178,23 +178,36 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   await expect(row.getByRole("status", { name: "Writing" })).toBeVisible();
   await expect(timeline.getByText("from another channel")).toHaveCount(0);
   await expect(timeline.getByText("from nobody")).toHaveCount(0);
-  streamBlock("reply-live-1", { append: ", as it was." });
-  await expect(row).toContainText("The answer is forty-two, as it was.");
+  streamBlock("reply-live-1", { append: ", as it was.\n\nSecond paragraph." });
+  await expect(row).toContainText("Second paragraph.");
 
   // The Instance moves on before its message lands; the row stays. Then the message takes its place:
-  // the same element, once, no longer marked.
-  await row.evaluate((element) => { (element as HTMLElement & { watched?: boolean }).watched = true; });
+  // the exact same row AND first-paragraph DOM nodes stay mounted with zero post-stream arrival animation.
+  await row.evaluate((element) => {
+    (element as HTMLElement & { watched?: boolean }).watched = true;
+    const firstParagraph = element.querySelector("p");
+    if (firstParagraph) (firstParagraph as HTMLElement & { watchedP?: boolean }).watchedP = true;
+  });
   live({ segmentId: "segment-3", state: "thinking" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
   await expect(row).toContainText("The answer is forty-two, as it was.");
   send({ type: "channel_message_received", message: {
-    messageId: "reply-live-1", channelId: E2E_CHANNEL.id, sequence: 41, body: "The answer is **forty-two**, as it was.",
+    messageId: "reply-live-1", channelId: E2E_CHANNEL.id, sequence: 41, entityVersion: 1,
+    body: "The answer is **forty-two**, as it was.\n\nSecond paragraph.",
     sentAt: new Date().toISOString(), reactions: [], annotations: [], attachments: [],
     from: agentFrom,
   } });
   await expect(row.getByRole("status", { name: "Writing" })).toHaveCount(0);
   await expect(timeline.getByText("The answer is forty-two, as it was.")).toHaveCount(1);
-  expect(await row.evaluate((element) => (element as HTMLElement & { watched?: boolean }).watched)).toBe(true);
+  expect(await row.evaluate((element) => ({
+    rowSame: Boolean((element as HTMLElement & { watched?: boolean }).watched),
+    firstParagraphSame: Boolean((element.querySelector("p") as (HTMLElement & { watchedP?: boolean }) | null)?.watchedP),
+    hasArriveAnimation: element.className.includes("app-block-arrive"),
+  }))).toEqual({
+    rowSame: true,
+    firstParagraphSame: true,
+    hasArriveAnimation: false,
+  });
 
   // An aborted stream disappears.
   streamBlock("reply-live-2", { append: "Half a thought" });

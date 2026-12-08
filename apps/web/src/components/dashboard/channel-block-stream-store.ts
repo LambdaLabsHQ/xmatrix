@@ -29,6 +29,8 @@ export interface BlockStreamEntry {
   readonly since: number;
   /** True while this block originated at `entityVersion === 0` and has not yet been confirmed in history. */
   readonly wasUnpersistedNew: boolean;
+  /** True while this DO state `(entityVersion, liveRev)` is ahead of `historyBook` (waiting on `channel_message_{received,updated}`). */
+  readonly awaitingHistorySync: boolean;
 }
 
 /**
@@ -73,7 +75,11 @@ export function resolveBlockStreamView(
     return undefined;
   }
   if (entry.status === "persisted" && entry.liveRev === 0) {
-    if (entry.wasUnpersistedNew || (knownEntity !== undefined && entry.entityVersion > knownEntity)) {
+    if (entry.wasUnpersistedNew) {
+      return { text: entry.body, streaming: false };
+    }
+    const effectiveEntity = knownEntity ?? 1;
+    if (entry.entityVersion > effectiveEntity && (knownEntity !== undefined || entry.awaitingHistorySync)) {
       return { text: entry.body, streaming: false };
     }
   }
@@ -148,6 +154,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       : frame.entityVersion === 0
         ? true
         : (local?.wasUnpersistedNew ?? false);
+    const awaitingHistorySync = frame.status !== "abandoned";
     entries.set(frame.blockId, {
       channelId: frame.channelId,
       blockId: frame.blockId,
@@ -159,6 +166,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       ...((frame.placement ?? local?.placement) ? { placement: frame.placement ?? local?.placement } : {}),
       since: frame.since ?? local?.since ?? at,
       wasUnpersistedNew,
+      awaitingHistorySync,
     });
     return true;
   }
@@ -171,10 +179,15 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       && message.entityVersion >= 1
       ? message.entityVersion
       : undefined;
+    const isMutatedMessage = Boolean(
+      message.editedAt || message.recalledAt || message.deletedAt || message.movedAt,
+    );
     const incomingEntity = explicitEntity
-      ?? (local && local.entityVersion >= 1 && local.liveRev > 0
-        ? local.entityVersion + 1
-        : Math.max(1, local?.entityVersion ?? 1));
+      ?? (isMutatedMessage
+        ? (local && local.entityVersion >= 1 && local.liveRev > 0
+            ? local.entityVersion + 1
+            : Math.max(1, local?.entityVersion ?? 1))
+        : 1);
     const action = blockStreamMergeAction({
       hasLocal: local !== undefined,
       localEntity: local?.entityVersion ?? 0,
@@ -185,8 +198,8 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       incomingBaseLive: 0,
     });
     if (action === "ignore_stale" || action === "gap_need_full") {
-      if (local?.wasUnpersistedNew && incomingEntity >= local.entityVersion) {
-        entries.set(message.messageId, { ...local, wasUnpersistedNew: false });
+      if ((local?.wasUnpersistedNew || local?.awaitingHistorySync) && incomingEntity >= local.entityVersion) {
+        entries.set(message.messageId, { ...local, wasUnpersistedNew: false, awaitingHistorySync: false });
         return true;
       }
       return false;
@@ -202,6 +215,7 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       from: message.from,
       since: local?.since ?? (Number.isFinite(parsedSentAt) ? parsedSentAt : at),
       wasUnpersistedNew: false,
+      awaitingHistorySync: false,
     });
     return true;
   }
