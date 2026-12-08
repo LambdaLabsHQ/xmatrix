@@ -1033,7 +1033,7 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   expect(diffCaretCheck.p2HasCaret).toBe(false);
 });
 
-test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged human-above rail, folded live work, and CJK/Latin vertical alignment", async ({ page }) => {
+test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure offscreen cursor rail (no static human-above), folded live work, and CJK/Latin vertical alignment", async ({ page }) => {
   const space = workingAgentsSpace(3, "solidunify", { focusedInstances: 3 });
   const a0 = space.agents[0]!;
   const a1 = space.agents[1]!;
@@ -1138,13 +1138,12 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     state: "thinking",
   });
 
-  // 1. Unified top off-viewport rail holds BOTH merged `timeline-human-above` (`↑ Daniel`) AND off-viewport working Agent as pure solid-color flags.
+  // 1. Unified top off-viewport rail shows ONLY live off-viewport cursors (never static `timeline-human-above` history jumps).
   const aboveEdge = page.getByTestId("working-cursor-edge-above");
   await expect(aboveEdge).toBeVisible();
-  const humanPill = aboveEdge.getByTestId("timeline-human-above");
-  await expect(humanPill).toBeVisible();
-  await expect(humanPill).toContainText("E2E Tester");
-  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(2);
+  await expect(page.getByTestId("timeline-human-above")).toHaveCount(0);
+  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(aboveEdge).toContainText(i1.label);
   await expect(page.locator(".app-work-fold")).toHaveCount(0);
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
   await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
@@ -1252,11 +1251,12 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     });
   }
 
-  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, unified solid-color top rail, zero horizontal overflow.
+  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, unified solid-color top rail (live cursors only), zero horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
   await expect(aboveEdge).toBeVisible();
-  await expect(aboveEdge.getByTestId("timeline-human-above")).toBeVisible();
+  await expect(page.getByTestId("timeline-human-above")).toHaveCount(0);
+  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(page.locator(".app-work-fold")).toHaveCount(0);
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(mobileOverflow).toBe(false);
