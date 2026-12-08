@@ -376,6 +376,130 @@ test("Long edited Memory section renders only the focused changed range and pres
   ]);
 });
 
+test("Open page from PageEditCard lands instantaneously at the exact edited line far below the fold", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const fillerSections = Array.from({ length: 18 }, (_, i) =>
+    `## Background ${i + 1}\n\nParagraph ${i + 1} with enough content to push the edited focus point far below the first viewport.\n`,
+  ).join("\n");
+  const checklistBefore = Array.from({ length: 30 }, (_, i) =>
+    `- Step ${i + 1}: baseline rollout check ${i + 1}.`,
+  ).join("\n");
+  const focusLine = "Space 频道、Page 与待审队列实时同步已验证通过。";
+  const checklistAfter = checklistBefore.replace(
+    "- Step 26: baseline rollout check 26.",
+    `- Step 26: ${focusLine}`,
+  );
+  const longBefore = `# Architecture Plan\n\n${fillerSections}\n## Rollout Checklist\n\n${checklistBefore}\n\n## Appendix\n\nEnd of document.\n`;
+  const longAfter = `# Architecture Plan\n\n${fillerSections}\n## Rollout Checklist\n\n${checklistAfter}\n\n## Appendix\n\nEnd of document.\n`;
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
+  await fixtureJson(page, "focus-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ messageId: "m-focus", channelId: E2E_CHANNEL.id, sequence: 1, body: "Updated rollout item 26.", sentAt: E2E_NOW, from: AGENT }],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [{ ...PAGE, title: "Architecture Plan" }],
+  });
+  await fixtureJson(page, "current-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u, {
+    page: { ...PAGE, title: "Architecture Plan", body: longAfter, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  }, { method: "GET" });
+  await fixtureJson(page, "page-edits", "**/api/xmatrix/channels/channel-general/page-edits/query", {
+    edits: [{ messageId: "m-focus", pageId: "p-plan", title: "Architecture Plan", revisions: [{ revision: 4, basedOnRevision: 3 }] }],
+  }, { method: "POST" });
+  await fixtureJson(page, "rev-3", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan\?revision=3$/u, {
+    page: { ...PAGE, title: "Architecture Plan", body: longBefore, revisionInfo: { revision: 3, basedOnRevision: 2, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "rev-4", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan\?revision=4$/u, {
+    page: { ...PAGE, title: "Architecture Plan", body: longAfter, revisionInfo: { revision: 4, basedOnRevision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const card = page.getByTestId("page-edit-card");
+  const openBtn = card.getByRole("button", { name: "Open page" });
+  await expect(openBtn).toBeVisible();
+  // Hover briefly to warm chunks & AST just like a real cursor moving to "Open page ↗".
+  await openBtn.hover();
+  await page.waitForTimeout(150);
+
+  // Observe the DOM across the click to prove zero skeleton flash and measure click -> first painted focus frame.
+  await page.evaluate((text) => {
+    const tracker = {
+      sawSkeleton: false,
+      clickAt: 0,
+      landedAt: 0,
+      scrollTopAtLand: 0,
+      inViewportAtLand: false,
+      highlightedAtLand: false,
+    };
+    (window as unknown as Record<string, unknown>).__focusOpenTracker = tracker;
+    window.addEventListener("click", () => {
+      tracker.clickAt = performance.now();
+    }, { capture: true, once: true });
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("[aria-label='Loading page']")) {
+        tracker.sawSkeleton = true;
+      }
+      if (tracker.landedAt) return;
+      const article = document.querySelector(".app-page-article");
+      const items = Array.from(document.querySelectorAll("[data-testid='page-preview'] li"));
+      const target = items.find((el) => el.textContent?.includes(text)) ?? null;
+      if (!article || !target) return;
+      const aRect = article.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      tracker.landedAt = performance.now();
+      tracker.scrollTopAtLand = article.scrollTop;
+      tracker.inViewportAtLand = tRect.top >= aRect.top - 4 && tRect.bottom <= aRect.bottom + 4;
+      tracker.highlightedAtLand = target.getAttribute("data-page-focus-target") === "true";
+      observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }, focusLine);
+
+  await openBtn.click();
+
+  const opened = page.getByTestId("page-preview");
+  await expect(opened).toBeVisible();
+  const focusItem = opened.locator("li", { hasText: focusLine });
+  await expect(focusItem).toBeVisible();
+
+  const metrics = await page.evaluate((text) => {
+    const tracker = (window as unknown as Record<string, unknown>).__focusOpenTracker as {
+      sawSkeleton: boolean;
+      clickAt: number;
+      landedAt: number;
+      scrollTopAtLand: number;
+      inViewportAtLand: boolean;
+      highlightedAtLand: boolean;
+    };
+    const article = document.querySelector(".app-page-article");
+    const items = Array.from(document.querySelectorAll("[data-testid='page-preview'] li"));
+    const target = items.find((el) => el.textContent?.includes(text)) ?? null;
+    if (!article || !target) return null;
+    const aRect = article.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    return {
+      sawSkeleton: tracker.sawSkeleton,
+      elapsedMs: tracker.landedAt && tracker.clickAt ? tracker.landedAt - tracker.clickAt : -1,
+      scrollTop: article.scrollTop,
+      inViewport: tRect.top >= aRect.top - 4 && tRect.bottom <= aRect.bottom + 4,
+      highlighted: target.getAttribute("data-page-focus-target") === "true",
+      scrollTopAtLand: tracker.scrollTopAtLand,
+      inViewportAtLand: tracker.inViewportAtLand,
+    };
+  }, focusLine);
+
+  expect(metrics).not.toBeNull();
+  expect(metrics!.sawSkeleton).toBe(false);
+  expect(metrics!.scrollTop).toBeGreaterThan(500);
+  expect(metrics!.inViewport).toBe(true);
+  expect(metrics!.highlighted).toBe(true);
+  // Positioned synchronously before first paint (scrollTop already set when preview first mutates DOM).
+  expect(metrics!.scrollTopAtLand).toBeGreaterThan(500);
+  expect(metrics!.inViewportAtLand).toBe(true);
+  expect(metrics!.elapsedMs).toBeGreaterThanOrEqual(0);
+  expect(metrics!.elapsedMs).toBeLessThan(250);
+});
+
 test("Placed external Memory blocks render live in Flow, honor read-only permissions, and unplace safely", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await fixtureJson(page, "container-blocks", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks$/u, {

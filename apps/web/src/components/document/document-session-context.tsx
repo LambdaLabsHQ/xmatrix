@@ -13,6 +13,7 @@ import {
 import { pageAuthorColor } from "@xmatrix/protocol";
 import { DocumentSessionPool } from "@/lib/document/document-session-pool";
 import { preloadDocumentEditor } from "./lazy-document-editor";
+import { preloadPagesSurface } from "./lazy-pages-surface";
 
 const HOVER_PREWARM_DEBOUNCE_MS = 100;
 
@@ -70,6 +71,7 @@ export function DocumentSessionPoolProvider({
   const runPrewarm = useCallback((pageId: string) => {
     const cur = latestRef.current;
     if (!cur.spaceId || !cur.userId || !cur.token || !pageId) return;
+    void preloadPagesSurface().catch(() => undefined);
     void preloadDocumentEditor().catch(() => undefined);
     pool.prewarm({
       spaceId: cur.spaceId,
@@ -86,6 +88,7 @@ export function DocumentSessionPoolProvider({
 
   const prewarmDocument = useCallback((pageId: string, options?: { readonly immediate?: boolean }) => {
     if (!pageId) return;
+    void preloadPagesSurface().catch(() => undefined);
     void preloadDocumentEditor().catch(() => undefined);
     if (options?.immediate) {
       clearHoverTimer();

@@ -37,8 +37,8 @@ import { markdownShortcuts, syntaxPlugin, typoraKeymap } from "./page-editor-syn
 import { codeHighlight } from "./page-code-highlight";
 import { pageTriggers } from "./page-triggers";
 import { tableCells } from "./page-table-cells-plugin";
-import { scrollElementIntoContainerTop } from "@/components/dashboard/workspace-shell-helpers";
 import { NEW_PAGE_TITLE } from "./page-creation";
+import { collectEditorHeadings, positionPageFocusElement, resolvePageFocusElement } from "./page-focus-target";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
 
 /**
@@ -721,20 +721,27 @@ export function scrollToSection(
   view: EditorView,
   blockId: string,
   align: "center" | "start" = "center",
-): void {
-  const block = pageDocBlocks(view.state.doc).find((entry) => entry.id === blockId);
-  const dom = view.nodeDOM(block?.pos ?? 0);
-  if (!(dom instanceof HTMLElement)) return;
-  if (align === "start") {
-    const scrollContainer = dom.closest<HTMLElement>(".app-page-article, .app-mobile-page-article");
-    if (scrollContainer) {
-      scrollElementIntoContainerTop(dom, scrollContainer, { behavior: "smooth" });
-      return;
-    }
-    dom.scrollIntoView({ block: "start", behavior: "smooth" });
-    return;
-  }
-  dom.scrollIntoView({ block: "center", behavior: "smooth" });
+  options?: {
+    readonly focusTexts?: readonly string[];
+    readonly behavior?: "instant" | "smooth";
+    readonly highlight?: boolean;
+  },
+): boolean {
+  const headings = collectEditorHeadings(view);
+  const resolved = resolvePageFocusElement(view.dom, headings, {
+    blockId,
+    focusTexts: options?.focusTexts,
+  });
+  const element = resolved?.element ?? (blockId ? null : view.nodeDOM(0) instanceof HTMLElement ? view.nodeDOM(0) as HTMLElement : null);
+  if (!element) return false;
+  const scrollContainer = element.closest<HTMLElement>(".app-page-article, .app-mobile-page-article");
+  positionPageFocusElement(element, scrollContainer, {
+    kind: resolved?.kind ?? "heading",
+    align,
+    behavior: options?.behavior ?? "smooth",
+    highlight: options?.highlight,
+  });
+  return true;
 }
 
 /**

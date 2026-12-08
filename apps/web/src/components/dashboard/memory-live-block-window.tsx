@@ -28,6 +28,7 @@ import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { DocumentComposeContext } from "./document-block-controls";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
 import {
   LazyLiveBlockEditor,
   preloadLiveBlockEditor,
@@ -98,7 +99,7 @@ export interface MemoryLiveBlockWindowProps {
   /** When backed by a Phase 4 placed block (`data.container_blocks`), pass it here. */
   readonly placedBlock?: PlacedMemoryBlock | null;
   readonly canWriteHost?: boolean;
-  readonly onOpenPage: (pageId: string, blockId?: string | null) => void;
+  readonly onOpenPage: (pageId: string, blockId?: string | null, focusTexts?: readonly string[]) => void;
   /** Closes/collapses an inline window, or detaches a placed block (`unplace`) without deleting Memory truth. */
   readonly onClose?: () => void;
   /** Allows collapsing the embedded Memory slice down to its header bar. */
@@ -153,13 +154,21 @@ export function MemoryLiveBlockWindow({
   const identity = { userId: user?.id ?? "anonymous" };
   const editorChunkReady = useLiveBlockEditorReady();
   const documentSessionPool = useDocumentSessionPool();
+  const pageBodyRef = useRef<string | null>(null);
+  const warmFullPage = useCallback((immediate = false) => {
+    preloadPageChunks();
+    documentSessionPool?.prewarmDocument(pageId, immediate ? { immediate: true } : undefined);
+    documentSessionPool?.pool.warmParsedDoc(pageBodyRef.current);
+    void queryClient.prefetchQuery(pageLinksQuery(user?.id ?? null, spaceId, pageId, token));
+  }, [documentSessionPool, pageId, queryClient, spaceId, token, user?.id]);
   const openFullPrewarmProps = useMemo(() => ({
-    onPointerEnter: () => documentSessionPool?.prewarmDocument(pageId),
+    onPointerEnter: () => warmFullPage(false),
     onPointerLeave: () => documentSessionPool?.cancelPrewarm(pageId),
+    onFocus: () => warmFullPage(false),
     onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (event.button === 0) documentSessionPool?.prewarmDocument(pageId, { immediate: true });
+      if (event.button === 0) warmFullPage(true);
     },
-  }), [documentSessionPool, pageId]);
+  }), [documentSessionPool, pageId, warmFullPage]);
 
   const [editing, setEditing] = useState(false);
   const [editCaret, setEditCaret] = useState<LiveBlockCaretTarget | undefined>(undefined);
@@ -246,6 +255,15 @@ export function MemoryLiveBlockWindow({
 
   const resolvedSectionTitle = slice?.sectionTitle || sectionTitle;
   const openTargetBlock = slice?.sectionId ?? (blockId || null);
+  pageBodyRef.current = pageQuery.data?.body ?? null;
+  useEffect(() => {
+    if (!pageQuery.data?.body) return;
+    const timer = window.setTimeout(() => {
+      preloadPageChunks();
+      documentSessionPool?.pool.warmParsedDoc(pageQuery.data?.body);
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [documentSessionPool, pageQuery.data?.body]);
 
   const rawMarkdown = optimisticBody ?? slice?.markdown ?? "";
   const displayMarkdown = useMemo(
@@ -531,7 +549,7 @@ export function MemoryLiveBlockWindow({
         data-testid="memory-live-window-chip"
         onClick={(event) => {
           event.stopPropagation();
-          onOpenPage(pageId, openTargetBlock);
+          onOpenPage(pageId, openTargetBlock, focusTexts);
         }}
         className={cn(
           "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklch,var(--foreground)_9%,transparent)]",
@@ -586,7 +604,7 @@ export function MemoryLiveBlockWindow({
           data-testid="memory-live-window-breadcrumb"
           title={`Open full Memory page: ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
           {...openFullPrewarmProps}
-          onClick={() => onOpenPage(pageId, openTargetBlock)}
+          onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
           className="group/crumb flex min-w-[12.5rem] flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <span
@@ -810,7 +828,7 @@ export function MemoryLiveBlockWindow({
                     type="button"
                     data-testid="memory-live-window-open-full"
                     {...openFullPrewarmProps}
-                    onClick={() => onOpenPage(pageId, openTargetBlock)}
+                    onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
                     className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 font-medium text-foreground/85 transition-colors hover:text-foreground hover:underline hover:underline-offset-2 md:min-h-0"
                   >
                     View full page
@@ -842,7 +860,7 @@ export function FlowPlacedMemoryWindows({
   readonly channelId: string;
   readonly token: string;
   readonly canWriteFlow: boolean;
-  readonly onOpenPage: (pageId: string, blockId?: string | null) => void;
+  readonly onOpenPage: (pageId: string, blockId?: string | null, focusTexts?: readonly string[]) => void;
 }) {
   const { user } = useAuth();
   const identity = { userId: user?.id ?? "anonymous" };

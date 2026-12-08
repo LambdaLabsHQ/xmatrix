@@ -8,8 +8,7 @@ import {
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import dynamic from "next/dynamic";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -104,8 +103,15 @@ import { LazyDocumentEditor } from "@/components/document/lazy-document-editor";
 import {
   hydrateCachedPageDocument, pageDocumentQuery, pageLinksQuery, preloadPageChunks, usePageAgents, usePageTree,
 } from "./page-tree-panel";
+import { PageDocumentStatic } from "./page-document-static";
+import type { PageFocusTarget } from "./page-focus-target";
 
-const PageDocumentStatic = dynamic(() => import("./page-document-static").then((m) => m.PageDocumentStatic), { ssr: false, loading: () => null });
+export interface QueuedPageSectionTarget {
+  readonly pageId: string;
+  readonly blockId: string;
+  readonly opening?: PageEditOpening;
+  readonly seq?: number;
+}
 
 const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness"];
 const REVISION_REFRESH_MS = 1_000;
@@ -183,7 +189,8 @@ function channelInstanceStatuses(channel: LiveChannel | undefined): Readonly<Rec
 function PagesView({
   spaceId, token, selectedPageId, onSelectPage, onOpenSection, onPageDeleted, conversation, onSend, activeConversationId = null,
   renderConversation, onConversationDockChange, onOpenConversation,
-  onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop", onRegisterSectionTarget, onReturnToMessage,
+  onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop",
+  onRegisterSectionTarget, peekSectionTarget, onReturnToMessage,
   creation, members = NO_MEMBERS, commentComposer,
 }: {
   spaceId: string | null;
@@ -192,7 +199,7 @@ function PagesView({
   members?: readonly SpaceMember[];
   selectedPageId: string | null;
   onSelectPage: (pageId: string) => void;
-  onOpenSection: (pageId: string, blockId?: string | null) => void;
+  onOpenSection: (pageId: string, blockId?: string | null, opening?: PageEditOpening) => void;
   onPageDeleted: () => void;
   conversation: (conversationId: string) => ChannelSnapshot | null;
   onSend: (channel: ChannelSnapshot, body: string) => Promise<string | null>;
@@ -213,8 +220,10 @@ function PagesView({
   }) => Promise<unknown>;
   canMigrate: boolean;
   layout?: "desktop" | "phone";
-  onRegisterSectionTarget?: (deliver: (target: { pageId: string; blockId: string; opening?: PageEditOpening }) => void) => () => void;
-  onReturnToMessage?: (from: PageEditOpening["from"]) => void;
+  onRegisterSectionTarget?: (deliver: (target: QueuedPageSectionTarget) => void) => () => void;
+  /** Non-mutating read of any queued focus target so Frame 1 positions synchronously before paint. */
+  peekSectionTarget?: () => QueuedPageSectionTarget | null;
+  onReturnToMessage?: (from: NonNullable<PageEditOpening["from"]>) => void;
   creation: PageCreation;
 }) {
   const { user } = useAuth();
@@ -280,10 +289,9 @@ function PagesView({
   const [mode, setMode] = useState<"page" | "history">("page");
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
-  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
-  useEffect(() => {
-    setDesktopDetailsOpen(readStoredDesktopChannelDetailsOpen());
-  }, []);
+  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(() =>
+    typeof window !== "undefined" ? readStoredDesktopChannelDetailsOpen() : true,
+  );
   const toggleDesktopDetails = useCallback(() => {
     setDesktopDetailsOpen((open) => {
       const next = !open;
@@ -292,7 +300,11 @@ function PagesView({
     });
   }, []);
   const [overlayDetailsOpen, setOverlayDetailsOpen] = useState(false);
-  const [isDesktopDetailsViewport, setIsDesktopDetailsViewport] = useState(false);
+  const [isDesktopDetailsViewport, setIsDesktopDetailsViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 1280px)").matches
+      : false,
+  );
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 1280px)");
@@ -334,10 +346,23 @@ function PagesView({
     if (!needsScrollViewportRef.current || scrollFrame.current) return;
     scrollFrame.current = requestAnimationFrame(() => { scrollFrame.current = 0; readViewportNow(); });
   }, [readViewportNow]);
+  const activeFocusSeqRef = useRef(0);
+  const userScrolledFocusSeqRef = useRef(0);
+  const previewAppliedFocusSeqRef = useRef(0);
+  const markUserScrolledDuringFocus = useCallback(() => {
+    if (activeFocusSeqRef.current > 0) {
+      userScrolledFocusSeqRef.current = activeFocusSeqRef.current;
+    }
+  }, []);
   const measureArticle = useCallback((article: HTMLElement | null) => {
     observer.current?.disconnect();
     observer.current = null;
-    articleElement.current?.removeEventListener("scroll", readViewport);
+    if (articleElement.current) {
+      articleElement.current.removeEventListener("scroll", readViewport);
+      articleElement.current.removeEventListener("wheel", markUserScrolledDuringFocus);
+      articleElement.current.removeEventListener("touchstart", markUserScrolledDuringFocus);
+      articleElement.current.removeEventListener("pointerdown", markUserScrolledDuringFocus);
+    }
     articleElement.current = article;
     if (!article) return;
     observer.current = new ResizeObserver(() => {
@@ -345,7 +370,10 @@ function PagesView({
     });
     observer.current.observe(article);
     article.addEventListener("scroll", readViewport, { passive: true });
-  }, [readViewport, readViewportNow]);
+    article.addEventListener("wheel", markUserScrolledDuringFocus, { passive: true });
+    article.addEventListener("touchstart", markUserScrolledDuringFocus, { passive: true });
+    article.addEventListener("pointerdown", markUserScrolledDuringFocus, { passive: true });
+  }, [markUserScrolledDuringFocus, readViewport, readViewportNow]);
 
   const blameRevision = useRef(headRevision);
   blameRevision.current = headRevision;
@@ -357,12 +385,53 @@ function PagesView({
     await pageApi.uploadMedia(spaceId, writing, token, file, onProgress);
   }, [spaceId, pageId, session, token]);
 
-  const [cameFrom, setCameFrom] = useState<{ pageId: string; from: PageEditOpening["from"] } | null>(null);
-  const [pendingSection, setPendingSection] = useState<{ pageId: string; blockId: string } | null>(null);
-  useEffect(() => onRegisterSectionTarget?.((target) => {
-    if (target.opening) setCameFrom({ pageId: target.pageId, from: target.opening.from });
-    setPendingSection(target.blockId ? { pageId: target.pageId, blockId: target.blockId } : null);
-  }), [onRegisterSectionTarget]);
+  const toFocusTarget = useCallback((target: QueuedPageSectionTarget | null, fallbackSeq: number): PageFocusTarget | null => {
+    if (!target) return null;
+    const focusTexts = target.opening?.focusTexts?.filter((text) => text.trim().length > 0) ?? [];
+    if (!target.blockId && focusTexts.length === 0) return null;
+    return {
+      pageId: target.pageId,
+      blockId: target.blockId,
+      ...(focusTexts.length > 0 ? { focusTexts } : {}),
+      align: "center",
+      behavior: "instant",
+      seq: target.seq ?? fallbackSeq,
+    };
+  }, []);
+
+  const initialSectionTargetRef = useRef<QueuedPageSectionTarget | null | undefined>(undefined);
+  if (initialSectionTargetRef.current === undefined) {
+    initialSectionTargetRef.current = peekSectionTarget?.() ?? null;
+  }
+  const initialSectionTarget = initialSectionTargetRef.current;
+  const focusSeqCounterRef = useRef(initialSectionTarget?.seq ?? 1);
+  const lastDeliveredBridgeSeqRef = useRef<number | null>(initialSectionTarget?.seq ?? null);
+
+  const [cameFrom, setCameFrom] = useState<{ pageId: string; from: NonNullable<PageEditOpening["from"]> } | null>(() =>
+    initialSectionTarget?.opening?.from
+      ? { pageId: initialSectionTarget.pageId, from: initialSectionTarget.opening.from }
+      : null,
+  );
+  const [pendingFocus, setPendingFocus] = useState<PageFocusTarget | null>(() => {
+    const initial = toFocusTarget(initialSectionTarget, 1);
+    if (initial) activeFocusSeqRef.current = initial.seq;
+    return initial;
+  });
+  useLayoutEffect(() => onRegisterSectionTarget?.((target) => {
+    if (typeof target.seq === "number" && lastDeliveredBridgeSeqRef.current === target.seq) return;
+    if (typeof target.seq === "number") lastDeliveredBridgeSeqRef.current = target.seq;
+    if (target.opening?.from) setCameFrom({ pageId: target.pageId, from: target.opening.from });
+    focusSeqCounterRef.current = Math.max(focusSeqCounterRef.current + 1, target.seq ?? 0);
+    const next = toFocusTarget(target, focusSeqCounterRef.current);
+    activeFocusSeqRef.current = next?.seq ?? 0;
+    setPendingFocus(next);
+  }), [onRegisterSectionTarget, toFocusTarget]);
+  useEffect(() => {
+    if (pendingFocus && pageId && pendingFocus.pageId !== pageId) {
+      activeFocusSeqRef.current = 0;
+      setPendingFocus(null);
+    }
+  }, [pageId, pendingFocus]);
 
   const visit = usePageVisit({
     spaceId, pageId, token, headRevision, onScreen: drawn,
@@ -576,14 +645,38 @@ function PagesView({
     return who ? `Last edit by ${who} · ${when}` : `Last edit ${when}`;
   }, [awareness.data]);
 
-  const [follow, setFollow] = useState<{ blockId: string; seq: number; align?: "center" | "start" } | null>(null);
-  const followBlock = (blockId: string, align?: "center" | "start") =>
-    setFollow((cur) => ({ blockId, seq: (cur?.seq ?? 0) + 1, ...(align ? { align } : {}) }));
-  useEffect(() => {
-    if (!pendingSection || pendingSection.pageId !== pageId || !blocks.some((b) => b.id === pendingSection.blockId)) return;
-    setPendingSection(null);
-    followBlock(pendingSection.blockId);
-  }, [pendingSection, pageId, blocks]);
+  const [manualFollow, setManualFollow] = useState<{
+    blockId: string;
+    seq: number;
+    align?: "center" | "start";
+    behavior?: "instant" | "smooth";
+    highlight?: boolean;
+  } | null>(null);
+  const followBlock = (blockId: string, align?: "center" | "start") => {
+    focusSeqCounterRef.current += 1;
+    setManualFollow({ blockId, seq: focusSeqCounterRef.current, ...(align ? { align } : {}), behavior: "smooth" });
+  };
+  const activePreviewFocus = !drawn && pendingFocus && pendingFocus.pageId === pageId ? pendingFocus : null;
+  const handlePreviewFocusApplied = useCallback((seq: number) => {
+    previewAppliedFocusSeqRef.current = seq;
+  }, []);
+  const handleEditorFollowApplied = useCallback((seq: number) => {
+    setPendingFocus((current) => (current?.seq === seq ? null : current));
+  }, []);
+  const editorFollow = useMemo(() => {
+    if (drawn && pendingFocus && pendingFocus.pageId === pageId && userScrolledFocusSeqRef.current !== pendingFocus.seq) {
+      const alreadyLandedInPreview = previewAppliedFocusSeqRef.current === pendingFocus.seq;
+      return {
+        blockId: pendingFocus.blockId,
+        seq: pendingFocus.seq,
+        align: pendingFocus.align ?? ("center" as const),
+        focusTexts: pendingFocus.focusTexts,
+        behavior: "instant" as const,
+        highlight: !alreadyLandedInPreview,
+      };
+    }
+    return manualFollow;
+  }, [drawn, manualFollow, pageId, pendingFocus]);
 
   const pageAgents = usePageAgents(spaceId, token);
   const rawLiveOnPage = useMemo(() => pageAgents.data?.agents.get(pageId ?? "") ?? [], [pageAgents.data, pageId]);
@@ -1489,6 +1582,8 @@ function PagesView({
                         mediaUrl={mediaUrl}
                         canEdit={previewCanEdit}
                         onClickProse={capturePreviewClick}
+                        focusTarget={activePreviewFocus}
+                        onFocusApplied={handlePreviewFocusApplied}
                       />
                     </div>
                   )}
@@ -1505,7 +1600,7 @@ function PagesView({
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
                         suggestionControl={suggestionControl} actions={sectionActions}
                         onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
-                        follow={follow} onOpenConversation={openConversation} discussions={discussions}
+                        follow={editorFollow} onFollowApplied={handleEditorFollowApplied} onOpenConversation={openConversation} discussions={discussions}
                         programs={programsByName} onProgramsPresent={setHasProgram} onAnswerOpenCard={answerProgramOpenCard} references={references} completion={completion}
                         summons={pageSummons} focusedConversationId={activeConversationId ?? focused} readCard={readCard}
                         onFocusConversation={setFocused} inlineComments={inlineCommentHandlers}

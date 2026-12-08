@@ -178,7 +178,9 @@ import type { SearchFilters } from "./workspace-search-model";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
 import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
-import { ActiveToolSurfaceLoading, ActiveToolViewContext, PageDocumentSkeleton, ToolDetailSkeleton } from "./view-skeletons";
+import { ActiveToolSurfaceLoading, ActiveToolViewContext, ToolDetailSkeleton } from "./view-skeletons";
+import { LazyPagesSurface } from "@/components/document/lazy-pages-surface";
+import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 
 // Views the first screen does not draw load when first shown, so their code is
 // not downloaded and parsed before the app opens. A view panel shows its own
@@ -186,10 +188,6 @@ import { ActiveToolSurfaceLoading, ActiveToolViewContext, PageDocumentSkeleton, 
 const ToolSurface = dynamic(() => import("./workspace-tool-surface").then((module) => module.ToolSurface), {
   ssr: false,
   loading: () => <ActiveToolSurfaceLoading />,
-});
-const PagesSurface = dynamic(() => import("@/components/pages/pages-view").then((module) => module.PagesSurface), {
-  ssr: false,
-  loading: () => <PageDocumentSkeleton />,
 });
 const NewConversation = dynamic(() => import("./new-conversation").then((module) => module.NewConversation), {
   ssr: false,
@@ -824,10 +822,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // A `page:<id>#<section>` chip or edit card hands its target directly to a mounted PagesView,
   // or queues it once for the upcoming mount without leaving replayable state behind.
   const pageSectionBridgeRef = useRef<{
-    deliver: ((target: { pageId: string; blockId: string; opening?: PageEditOpening }) => void) | null;
-    pending: { pageId: string; blockId: string; opening?: PageEditOpening } | null;
-  }>({ deliver: null, pending: null });
-  const registerPageSectionTarget = useCallback((deliver: (target: { pageId: string; blockId: string; opening?: PageEditOpening }) => void) => {
+    deliver: ((target: QueuedPageSectionTarget) => void) | null;
+    pending: QueuedPageSectionTarget | null;
+    seq: number;
+  }>({ deliver: null, pending: null, seq: 0 });
+  const peekPageSectionTarget = useCallback(() => pageSectionBridgeRef.current.pending, []);
+  const registerPageSectionTarget = useCallback((deliver: (target: QueuedPageSectionTarget) => void) => {
     const bridge = pageSectionBridgeRef.current;
     bridge.deliver = deliver;
     if (bridge.pending) {
@@ -838,12 +838,28 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return () => { if (bridge.deliver === deliver) bridge.deliver = null; };
   }, []);
   const openPageAt = useStableCallback((pageId: string, blockId?: string | null, opening?: PageEditOpening) => {
-    openPage(pageId);
     const bridge = pageSectionBridgeRef.current;
-    if (!blockId && !opening) { bridge.pending = null; return; }
-    const target = { pageId, blockId: blockId ?? "", ...(opening ? { opening } : {}) };
-    if (bridge.deliver) bridge.deliver(target);
-    else bridge.pending = target;
+    const hasFocus = Boolean(blockId) || Boolean(opening?.from) || Boolean(opening?.focusTexts?.length);
+    if (!hasFocus) {
+      bridge.pending = null;
+      openPage(pageId);
+      return;
+    }
+    bridge.seq += 1;
+    const target: QueuedPageSectionTarget = {
+      pageId,
+      blockId: blockId ?? "",
+      ...(opening ? { opening } : {}),
+      seq: bridge.seq,
+    };
+    if (bridge.deliver) {
+      bridge.pending = null;
+      openPage(pageId);
+      bridge.deliver(target);
+    } else {
+      bridge.pending = target;
+      openPage(pageId);
+    }
   });
   // A page opened from the Overview goes back to the Overview: on a phone, where Back is the screen's parent.
   const [pageFromOverview, setPageFromOverview] = useState<string | null>(null);
@@ -2495,7 +2511,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             channelId={selectedChannel.id}
             token={token}
             canWriteFlow={canUseSelectedChannel}
-            onOpenPage={openPageAt}
+            onOpenPage={(pageId, blockId, focusTexts) =>
+              openPageAt(pageId, blockId, focusTexts?.length ? { focusTexts } : undefined)}
           />
         </DocumentComposeContext.Provider>
       )}
@@ -2686,7 +2703,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // phone's Pages list, shown while the Space is being moved to pages, or a new
   // page not made until it is first written on.
   const pagesViewSurface = (
-    <PagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
+    <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
       overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
         onLand: () => {
           if (selectedPageIdRef.current === null) openPage(OVERVIEW_PAGE_ID, { replace: true });
@@ -2696,7 +2713,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       commentComposer={{ space: currentSpace, token: token ?? null, workspaces: projects,
         localContext: localMentionContext, onOpenAppsForSpace: openAppsForSpace,
         onEditHarnessProfile: openHarnessProfile }}
-      onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation} onRegisterSectionTarget={registerPageSectionTarget}
+      onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation}
+      onRegisterSectionTarget={registerPageSectionTarget} peekSectionTarget={peekPageSectionTarget}
       onReturnToMessage={(from) => navigateToChannel(from.channelId, from.messageId)}
       activeConversationId={selectedPageId ? selectedChannelId : null}
       {...(selectedChannel && selectedPageId ? { renderConversation: () =>
