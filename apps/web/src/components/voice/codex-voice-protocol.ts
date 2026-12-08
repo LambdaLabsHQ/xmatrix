@@ -8,10 +8,73 @@
 export const CODEX_VOICE_CONTEXT_MAX_BYTES = 480;
 export const DEFAULT_MAX_CONTEXT_CHUNKS = 16;
 
+export type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
+
+export type VoiceStatusTone = "settled" | "attention" | "secondary" | "alert";
+
+export interface VoiceControlStatus {
+  label: string;
+  tone: VoiceStatusTone;
+}
+
 export interface CodexVoiceOption {
   value: string;
   label: string;
   hint?: string;
+}
+
+/** Derives the concise in-place top-bar status label and semantic tone for Codex Voice. */
+export function deriveVoiceControlStatus(input: {
+  uiState: VoiceUiState;
+  lastAction: string | null;
+  activeWatchCount: number;
+  hasPendingSend: boolean;
+}): VoiceControlStatus {
+  if (input.uiState === "idle") {
+    return { label: "Voice", tone: "secondary" };
+  }
+  if (input.uiState === "connecting") {
+    return { label: "Connecting…", tone: "attention" };
+  }
+  if (input.uiState === "error") {
+    return { label: "Voice failed", tone: "alert" };
+  }
+  if (input.uiState === "muted") {
+    return { label: "Muted", tone: "secondary" };
+  }
+  if (input.hasPendingSend) {
+    return { label: "Confirm send", tone: "attention" };
+  }
+  if (input.lastAction && /^thinking\b/iu.test(input.lastAction.trim())) {
+    return { label: "Thinking…", tone: "attention" };
+  }
+  if (input.activeWatchCount > 0) {
+    return {
+      label: input.activeWatchCount === 1 ? "Watching" : `Watching · ${input.activeWatchCount}`,
+      tone: "attention",
+    };
+  }
+  return { label: "Live", tone: "settled" };
+}
+
+/** Formats active Space voice watches for compact display in the anchored status popover. */
+export function formatVoiceWatchSummary(
+  watches: readonly { label: string; mode: "event" | "poll" | "hybrid"; intervalSeconds: number | null }[],
+): string {
+  if (watches.length === 0) return "";
+  if (watches.length === 1) {
+    const watch = watches[0]!;
+    const modeLabel =
+      watch.mode === "event"
+        ? "event"
+        : watch.mode === "poll"
+          ? watch.intervalSeconds != null
+            ? `poll ${watch.intervalSeconds}s`
+            : "poll"
+          : "live";
+    return `${watch.label} · ${modeLabel}`;
+  }
+  return `${watches.length} targets (${watches.map((watch) => watch.label).join(", ")})`;
 }
 
 /** Human-readable display label for a Codex realtime voice identifier. */

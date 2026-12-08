@@ -7,7 +7,9 @@ const {
   DEFAULT_MAX_CONTEXT_CHUNKS,
   buildCodexVoiceOptions,
   chunkVoiceContextUtf8,
+  deriveVoiceControlStatus,
   formatCodexVoiceLabel,
+  formatVoiceWatchSummary,
   parseVoiceServerEvent,
   resolveInitialVoiceSelection,
   shouldPromptForFirstVoice,
@@ -123,4 +125,66 @@ test("resolves first-run voice preselection and prompts only when preference is 
   assert.equal(shouldPromptForFirstVoice({ preferenceLoaded: true, preferredVoice: null }), true);
   assert.equal(shouldPromptForFirstVoice({ preferenceLoaded: true, preferredVoice: "cove" }), false);
   assert.equal(shouldPromptForFirstVoice({ preferenceLoaded: false, preferredVoice: null }), false);
+});
+
+test("derives concise in-place voice status labels and semantic tones", () => {
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "idle", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
+    { label: "Voice", tone: "secondary" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "connecting", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
+    { label: "Connecting…", tone: "attention" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "live", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
+    { label: "Live", tone: "settled" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "live", lastAction: "Thinking across Space…", activeWatchCount: 2, hasPendingSend: false }),
+    { label: "Thinking…", tone: "attention" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "live", lastAction: null, activeWatchCount: 1, hasPendingSend: false }),
+    { label: "Watching", tone: "attention" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "live", lastAction: null, activeWatchCount: 3, hasPendingSend: false }),
+    { label: "Watching · 3", tone: "attention" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "live", lastAction: "Thinking across Space…", activeWatchCount: 1, hasPendingSend: true }),
+    { label: "Confirm send", tone: "attention" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "muted", lastAction: null, activeWatchCount: 1, hasPendingSend: false }),
+    { label: "Muted", tone: "secondary" },
+  );
+  assert.deepEqual(
+    deriveVoiceControlStatus({ uiState: "error", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
+    { label: "Voice failed", tone: "alert" },
+  );
+});
+
+test("formats active watch summaries cleanly for the anchored status popover", () => {
+  assert.equal(formatVoiceWatchSummary([]), "");
+  assert.equal(
+    formatVoiceWatchSummary([{ label: "#general", mode: "hybrid", intervalSeconds: 60 }]),
+    "#general · live",
+  );
+  assert.equal(
+    formatVoiceWatchSummary([{ label: "All Space", mode: "event", intervalSeconds: 0 }]),
+    "All Space · event",
+  );
+  assert.equal(
+    formatVoiceWatchSummary([{ label: "#ops", mode: "poll", intervalSeconds: 30 }]),
+    "#ops · poll 30s",
+  );
+  assert.equal(
+    formatVoiceWatchSummary([
+      { label: "#general", mode: "hybrid", intervalSeconds: 60 },
+      { label: "#ops", mode: "poll", intervalSeconds: 30 },
+    ]),
+    "2 targets (#general, #ops)",
+  );
 });

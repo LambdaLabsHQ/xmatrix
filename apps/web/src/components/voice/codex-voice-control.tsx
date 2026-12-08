@@ -1,11 +1,17 @@
 "use client";
 
-import { memo, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Loader2, Mic, Radio } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AlertCircle, Mic, MicOff, PhoneOff, X } from "lucide-react";
 import { useAuthToken } from "@/lib/auth-context";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
+import {
+  CodexVoiceStatusPopover,
+  CodexVoiceUnavailablePopover,
+  VoiceLevelMeter,
+} from "./codex-voice-popover";
+import { deriveVoiceControlStatus } from "./codex-voice-protocol";
 import { useCodexVoice } from "./codex-voice-provider";
 import type { VoiceContainerKind } from "./viewport-bridge";
 
@@ -13,44 +19,83 @@ type VoiceControlVariant = "header" | "mobile-topbar" | "compact";
 
 const DEFAULT_UNAVAILABLE_MESSAGE = "Codex Voice requires your own online machine with Codex signed in.";
 
+const ACTIVE_STRIP_BG =
+  "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]";
+const ERROR_STRIP_BG =
+  "bg-[color-mix(in_oklch,var(--m-ink-alert,var(--destructive))_9%,var(--app-panel-paper,oklch(0.976_0.005_85)))]";
+
 export const CodexVoiceControl = memo(function CodexVoiceControl({
   spaceId,
   variant = "header",
+  onlyWhenEngaged = false,
 }: {
   spaceId: string;
   containerKind?: VoiceContainerKind;
   containerId?: string;
   containerTitle?: string;
   variant?: VoiceControlVariant;
+  /** When true, only renders while a voice session is active or showing an error. */
+  onlyWhenEngaged?: boolean;
 }) {
   const token = useAuthToken();
   const voice = useCodexVoice();
-  const [unavailableOpen, setUnavailableOpen] = useState(false);
+  const [popoverMode, setPopoverMode] = useState<"closed" | "unavailable" | "status">("closed");
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const lastPendingSendIdRef = useRef<string | null>(null);
 
   const availability = voice?.availability ?? null;
   const uiState = voice?.uiState ?? "idle";
   const isAvailable = availability?.available === true;
+  const isActive = uiState === "connecting" || uiState === "live" || uiState === "muted";
+  const isEngaged = isActive || uiState === "error";
+  const pendingSendKey = voice?.pendingSend
+    ? `${voice.pendingSend.channelId}\u0000${voice.pendingSend.underMessageId ?? ""}\u0000${voice.pendingSend.body}`
+    : null;
 
+  // Automatically drop the anchored popover when a staged draft needs user confirmation.
   useEffect(() => {
-    if (!unavailableOpen) {
+    if (pendingSendKey && pendingSendKey !== lastPendingSendIdRef.current) {
+      setPopoverMode("status");
+    }
+    lastPendingSendIdRef.current = pendingSendKey;
+  }, [pendingSendKey]);
+
+  // Close status popover once voice returns to idle, and close unavailable popover if it becomes available.
+  useEffect(() => {
+    if (popoverMode === "status" && !isEngaged) {
+      setPopoverMode("closed");
+    } else if (popoverMode === "unavailable" && isAvailable) {
+      setPopoverMode("closed");
+    }
+  }, [isAvailable, isEngaged, popoverMode]);
+
+  useLayoutEffect(() => {
+    if (popoverMode === "closed") {
       setPopoverPos(null);
       return;
     }
     const updatePosition = () => {
       const margin = 16;
       const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 390;
-      const width = Math.min(288, Math.max(200, viewportWidth - margin * 2));
-      const rect = buttonRef.current?.getBoundingClientRect();
+      const isNarrowViewport = viewportWidth < 640;
+      const maxWidth = isNarrowViewport
+        ? viewportWidth - margin * 2
+        : popoverMode === "status"
+          ? 320
+          : 288;
+      const width = Math.min(maxWidth, Math.max(200, viewportWidth - margin * 2));
+      const rect = anchorRef.current?.getBoundingClientRect();
       if (!rect) {
-        setPopoverPos({ top: 60, left: Math.max(margin, viewportWidth - width - margin), width });
+        setPopoverPos({ top: 64, left: Math.max(margin, viewportWidth - width - margin), width });
         return;
       }
-      const left = Math.max(margin, Math.min(rect.right - width, viewportWidth - width - margin));
-      const top = Math.max(margin, rect.bottom + 8);
+      const left = isNarrowViewport
+        ? margin
+        : Math.max(margin, Math.min(rect.right - width, viewportWidth - width - margin));
+      const top = Math.max(margin, rect.bottom + (isNarrowViewport ? 12 : 8));
       setPopoverPos({ top, left, width });
     };
     updatePosition();
@@ -58,124 +103,280 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     const stopDismiss = listenForOverlayDismissal(
       (event) => {
         if (event.target instanceof Node) {
-          if (buttonRef.current?.contains(event.target) || popoverRef.current?.contains(event.target)) return;
+          if (anchorRef.current?.contains(event.target) || popoverRef.current?.contains(event.target)) return;
         }
-        setUnavailableOpen(false);
+        setPopoverMode("closed");
       },
-      () => setUnavailableOpen(false),
+      () => setPopoverMode("closed"),
     );
     return () => {
       window.removeEventListener("resize", updatePosition);
       stopDismiss();
     };
-  }, [unavailableOpen]);
+  }, [popoverMode]);
 
   if (!token || !spaceId || !voice) return null;
+  if (onlyWhenEngaged && !isEngaged) return null;
 
-  const isActive = uiState === "connecting" || uiState === "live" || uiState === "muted";
-  const buttonTitle = isActive
-    ? "Stop Codex Voice"
-    : isAvailable
-      ? `Start live Codex Voice (${availability.machineName})`
-      : availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE;
+  const status = deriveVoiceControlStatus({
+    uiState,
+    lastAction: voice.lastAction,
+    activeWatchCount: voice.activeWatches.length,
+    hasPendingSend: voice.pendingSend !== null,
+  });
+
+  const hasAttentionBadge = voice.pendingSend !== null || voice.activeWatches.length > 0;
+  const idleTitle = isAvailable
+    ? `Start live Codex Voice (${availability.machineName})`
+    : availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE;
+  const activeTitle = voice.detail ?? status.label;
+
+  const handleStart = () => {
+    setPopoverMode("closed");
+    void voice.startVoice().then((started) => {
+      if (!started) setPopoverMode("unavailable");
+    });
+  };
+
+  const toggleStatusPopover = () => {
+    setPopoverMode((current) => (current === "status" ? "closed" : "status"));
+  };
+
+  const popoverNode =
+    popoverPos && popoverMode === "unavailable" && !isAvailable ? (
+      <CodexVoiceUnavailablePopover
+        popoverRef={popoverRef}
+        pos={popoverPos}
+        message={availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE}
+        onRecheck={() => void voice.refreshAvailability()}
+        onClose={() => setPopoverMode("closed")}
+      />
+    ) : popoverPos && popoverMode === "status" && isEngaged ? (
+      <CodexVoiceStatusPopover
+        popoverRef={popoverRef}
+        pos={popoverPos}
+        uiState={uiState}
+        detail={voice.detail}
+        lastAction={voice.lastAction}
+        surfaceLabel={voice.surfaceLabel}
+        microphoneLevel={voice.microphoneLevel}
+        transcripts={voice.transcripts}
+        activeWatches={voice.activeWatches}
+        pendingSend={voice.pendingSend}
+        sendingPending={voice.sendingPending}
+        showInlineControls={variant !== "header"}
+        onToggleMute={voice.toggleMute}
+        onStop={() => {
+          setPopoverMode("closed");
+          void voice.stopVoice();
+        }}
+        onRetry={handleStart}
+        onClearWatches={voice.clearWatches}
+        onConfirmPendingSend={() => void voice.confirmPendingSend()}
+        onCancelPendingSend={voice.cancelPendingSend}
+      />
+    ) : null;
+
+  // Desktop top-bar engaged state: flat in-place warm paper status strip with live meter & direct controls.
+  if (variant === "header" && isEngaged) {
+    const stripBg =
+      uiState === "error"
+        ? ERROR_STRIP_BG
+        : uiState === "muted"
+          ? "bg-foreground/[0.055]"
+          : ACTIVE_STRIP_BG;
+
+    return (
+      <>
+        <div
+          ref={(node) => {
+            anchorRef.current = node;
+          }}
+          data-testid="codex-voice-control"
+          data-voice-state={uiState}
+          className={cn(
+            "relative inline-flex h-8 shrink-0 items-center gap-0.5 rounded-lg px-1 text-xs",
+            stripBg,
+          )}
+        >
+          <button
+            type="button"
+            data-testid="codex-voice-button"
+            title={activeTitle}
+            aria-label={activeTitle}
+            aria-pressed={isActive}
+            aria-expanded={popoverMode === "status"}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              toggleStatusPopover();
+            }}
+            className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs font-semibold transition-colors hover:bg-foreground/[0.06]"
+          >
+            {uiState === "error" ? (
+              <AlertCircle className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+            ) : (
+              <VoiceLevelMeter uiState={uiState} microphoneLevel={voice.microphoneLevel} />
+            )}
+            <span className={statusInkClass(status.tone, "max-w-[7.5rem] truncate")}>{status.label}</span>
+            {voice.pendingSend && (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+              />
+            )}
+          </button>
+
+          {(uiState === "live" || uiState === "muted") && (
+            <button
+              type="button"
+              title={uiState === "muted" ? "Unmute microphone" : "Mute microphone"}
+              aria-label={uiState === "muted" ? "Unmute microphone" : "Mute microphone"}
+              aria-pressed={uiState === "muted"}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                voice.toggleMute();
+              }}
+              className={cn(
+                "inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-foreground/[0.07]",
+                uiState === "muted" ? "text-destructive" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {uiState === "muted" ? (
+                <MicOff className="size-3.5" aria-hidden="true" />
+              ) : (
+                <Mic className="size-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {uiState === "error" && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                handleStart();
+              }}
+              className="inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[11px] font-semibold text-destructive transition-colors hover:bg-destructive/10"
+            >
+              Retry
+            </button>
+          )}
+
+          <button
+            type="button"
+            title={uiState === "error" ? "Dismiss voice error" : "End Codex Voice"}
+            aria-label={uiState === "error" ? "Dismiss voice error" : "End Codex Voice"}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setPopoverMode("closed");
+              void voice.stopVoice();
+            }}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+          >
+            {uiState === "error" ? (
+              <X className="size-3.5" aria-hidden="true" />
+            ) : (
+              <PhoneOff className="size-3.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+        {popoverNode}
+      </>
+    );
+  }
+
+  // Mobile topbar, compact companion, and idle desktop header button.
+  const buttonTitle = isEngaged ? activeTitle : idleTitle;
   const iconClass = variant === "compact" ? "size-[15px]" : "size-4";
   const buttonVariantClass =
     variant === "mobile-topbar"
       ? cn(
-          "app-mobile-voice-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md transition-colors md:hidden",
-          isActive
-            ? "[--mobile-bar-btn-bg:var(--primary)] bg-primary text-primary-foreground hover:opacity-90"
-            : isAvailable
-              ? "text-muted-foreground hover:bg-card/10 hover:text-foreground"
-              : "text-muted-foreground/55 hover:bg-card/10 hover:text-muted-foreground",
+          "app-mobile-voice-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full transition-colors md:hidden",
+          uiState === "error"
+            ? "[--mobile-bar-btn-bg:color-mix(in_oklch,var(--m-ink-alert,var(--destructive))_12%,var(--app-panel-paper,oklch(0.976_0.005_85)))] bg-[color-mix(in_oklch,var(--m-ink-alert,var(--destructive))_12%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-destructive"
+            : uiState === "muted"
+              ? "[--mobile-bar-btn-bg:color-mix(in_oklch,var(--foreground)_8%,transparent)] bg-foreground/[0.08] text-destructive"
+              : isActive
+                ? "[--mobile-bar-btn-bg:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,var(--app-panel-paper,oklch(0.976_0.005_85)))] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-foreground"
+                : isAvailable
+                  ? "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                  : "text-muted-foreground/55 hover:bg-foreground/[0.05] hover:text-muted-foreground",
         )
       : variant === "compact"
         ? cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors",
-            isActive
-              ? "bg-primary text-primary-foreground hover:opacity-90"
-              : isAvailable
-                ? "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
-                : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
+            "relative flex shrink-0 items-center justify-center transition-colors",
+            isEngaged
+              ? cn(
+                  "h-7 gap-1.5 rounded-md px-2 text-xs font-semibold",
+                  uiState === "error"
+                    ? cn(ERROR_STRIP_BG, "text-destructive")
+                    : uiState === "muted"
+                      ? "bg-foreground/[0.06] text-muted-foreground"
+                      : cn(ACTIVE_STRIP_BG, "text-foreground"),
+                )
+              : cn(
+                  "size-7 rounded-lg",
+                  isAvailable
+                    ? "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                    : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
+                ),
           )
         : cn(
             "relative flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
-            isActive
-              ? "bg-primary text-primary-foreground hover:opacity-90"
-              : isAvailable
-                ? "text-muted-foreground hover:bg-muted hover:text-foreground"
-                : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
+            isAvailable
+              ? "text-muted-foreground hover:bg-muted hover:text-foreground"
+              : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
           );
-
-  const unavailableDialog =
-    unavailableOpen && !isAvailable && typeof document !== "undefined"
-      ? createPortal(
-          <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label="Codex Voice unavailable"
-            data-testid="codex-voice-unavailable"
-            style={popoverPos ? { top: popoverPos.top, left: popoverPos.left, width: popoverPos.width } : undefined}
-            className="xmatrix-app fixed z-[var(--z-popover)] rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"
-          >
-            <p className="font-semibold text-foreground">Codex Voice unavailable</p>
-            <p className="mt-1 leading-relaxed text-muted-foreground">
-              {availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE}
-            </p>
-            <div className="mt-2.5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => void voice.refreshAvailability()}
-                className="rounded px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                Recheck
-              </button>
-              <button
-                type="button"
-                onClick={() => setUnavailableOpen(false)}
-                className="rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
-              >
-                Close
-              </button>
-            </div>
-          </div>,
-          document.body,
-        )
-      : null;
 
   return (
     <>
       <button
-        ref={buttonRef}
+        ref={(node) => {
+          anchorRef.current = node;
+        }}
         type="button"
         data-testid="codex-voice-button"
+        data-voice-state={uiState}
         title={buttonTitle}
         aria-label={buttonTitle}
         aria-pressed={isActive}
+        aria-expanded={popoverMode !== "closed" ? true : undefined}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          if (isActive) {
-            void voice.stopVoice();
+          if (isEngaged) {
+            toggleStatusPopover();
           } else {
-            setUnavailableOpen(false);
-            void voice.startVoice().then((started) => {
-              if (!started) setUnavailableOpen(true);
-            });
+            handleStart();
           }
         }}
         className={buttonVariantClass}
       >
-        {uiState === "connecting" ? (
-          <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
+        {uiState === "error" ? (
+          <AlertCircle className={cn(iconClass, "text-destructive")} aria-hidden="true" />
+        ) : uiState === "muted" ? (
+          <MicOff className={cn(iconClass, "text-destructive")} aria-hidden="true" />
         ) : isActive ? (
-          <Radio className={iconClass} aria-hidden="true" />
+          <VoiceLevelMeter uiState={uiState} microphoneLevel={voice.microphoneLevel} compact />
         ) : (
           <Mic className={iconClass} aria-hidden="true" />
         )}
-        {variant === "header" && <span className="hidden sm:inline">{isActive ? "Live" : "Voice"}</span>}
+        {variant === "header" && <span className="hidden sm:inline">Voice</span>}
+        {variant === "compact" && isEngaged && (
+          <span className={statusInkClass(status.tone, "max-w-[5.5rem] truncate")}>{status.label}</span>
+        )}
+        {variant === "mobile-topbar" && isActive && hasAttentionBadge && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+          />
+        )}
       </button>
-      {unavailableDialog}
+      {popoverNode}
     </>
   );
 });

@@ -13,6 +13,7 @@ import type {
 import { ArrowDown, Check, Hash, Loader2, Lock, PanelRightClose, PanelRightOpen, Target } from "lucide-react";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { SearchGlyph } from "@/components/ui/search-glyph";
+import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { sentPictures } from "./inline-attachments";
@@ -90,6 +91,8 @@ export function DraftChannelHeaderBar({
   hasDraftText,
   disabled,
   detailsOpen = false,
+  spaceId,
+  showVoice = false,
   onToggleMode,
   onToggleDetails,
   onOpenSearch,
@@ -100,6 +103,8 @@ export function DraftChannelHeaderBar({
   readonly hasDraftText: boolean;
   readonly disabled: boolean;
   readonly detailsOpen?: boolean;
+  readonly spaceId?: string | null;
+  readonly showVoice?: boolean;
   readonly onToggleMode: () => void;
   readonly onToggleDetails?: () => void;
   readonly onOpenSearch?: () => void;
@@ -126,6 +131,7 @@ export function DraftChannelHeaderBar({
         </div>
       </div>
       <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
+        {showVoice && spaceId && <CodexVoiceControl spaceId={spaceId} />}
         {onToggleDetails && (
           <button
             type="button"
