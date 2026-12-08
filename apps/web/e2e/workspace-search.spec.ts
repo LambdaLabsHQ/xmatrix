@@ -25,7 +25,7 @@ test("recent searches ignore ownerless device history and keep the current reade
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog.getByText(/previous-account-private-search/u)).toHaveCount(0);
   await page.keyboard.type("Pages");
-  await dialog.getByRole("button", { name: "Pages Open", exact: true }).click();
+  await dialog.getByRole("button", { name: "Memory Open", exact: true }).click();
   await expect(dialog).toBeHidden();
   await page.reload({ waitUntil: "domcontentloaded" });
   await open();

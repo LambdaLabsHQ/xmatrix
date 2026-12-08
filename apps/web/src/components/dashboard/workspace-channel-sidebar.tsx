@@ -184,6 +184,37 @@ export type { ChannelTreeNode } from "./workspace-shell-search-model";
 export type { AgentTraceTarget, ChannelNavItemProps } from "./workspace-shell-message-model";
 import type { ChannelAgentAvatarItem, ChannelNavItemProps } from "./workspace-shell-message-model";
 
+const MOBILE_FLOW_RECENT_VISIBLE = 30;
+
+function partitionChannelsForFlowList(input: {
+  readonly channels: readonly ChannelSnapshot[];
+  readonly pinnedChannelIds: ReadonlySet<string>;
+  readonly selectedChannelId: string | null;
+  readonly readCounts: Record<string, number>;
+  readonly readCountsBaselineReady: boolean;
+  readonly expanded: boolean;
+  readonly maxRecentQuiet?: number;
+}) {
+  const unreadByChannelId = new Map<string, number>();
+  const activeAgentChannelIds = new Set<string>();
+  for (const channel of input.channels) {
+    const unread = channelUnreadCount(channel, input.readCounts, input.readCountsBaselineReady);
+    if (unread > 0) unreadByChannelId.set(channel.id, unread);
+    if (isLiveChannel(channel) && channelOnlineAgentAvatarItems(channel).length > 0) {
+      activeAgentChannelIds.add(channel.id);
+    }
+  }
+  return partitionFlowSidebarChannels({
+    channels: input.channels,
+    pinnedChannelIds: input.pinnedChannelIds,
+    selectedChannelId: input.selectedChannelId,
+    unreadByChannelId,
+    activeAgentChannelIds,
+    expanded: input.expanded,
+    ...(input.maxRecentQuiet !== undefined ? { maxRecentQuiet: input.maxRecentQuiet } : {}),
+  });
+}
+
 export type ChannelSidebarProps = {
   events: ObservabilityEvent[];
   spaces: SerializedSpace[];
@@ -306,19 +337,12 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     if (!memorySection) {
       return { visibleChannels, foldedCount: 0 };
     }
-    const unreadByChannelId = new Map<string, number>();
-    const activeAgentChannelIds = new Set<string>();
-    for (const channel of visibleChannels) {
-      const unread = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
-      if (unread > 0) unreadByChannelId.set(channel.id, unread);
-      if (isLiveChannel(channel) && channelOnlineAgentAvatarItems(channel).length > 0) activeAgentChannelIds.add(channel.id);
-    }
-    return partitionFlowSidebarChannels({
+    return partitionChannelsForFlowList({
       channels: visibleChannels,
       pinnedChannelIds: channelPinLookup.pinnedChannelIds,
       selectedChannelId: view === "messages" ? selectedChannelId : null,
-      unreadByChannelId,
-      activeAgentChannelIds,
+      readCounts,
+      readCountsBaselineReady,
       expanded: earlierFlowsOpen,
     });
   }, [
@@ -1649,6 +1673,10 @@ export function MobileChannelChatList({
   onSelect: (channelId: string, messageId?: string) => void;
 }) {
   const [actionChannelId, setActionChannelId] = useState<string | null>(null);
+  const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
+  useEffect(() => {
+    setEarlierFlowsOpen(false);
+  }, [currentSpaceId]);
   const page = catalogPaging.page(CONVERSATION_QUERY);
   useEffect(() => {
     void catalogPaging.load(CONVERSATION_QUERY);
@@ -1680,6 +1708,27 @@ export function MobileChannelChatList({
 
   const [listScrollRoot, setListScrollRoot] = useState<HTMLDivElement | null>(null);
   const pinnedChannelIds = useMemo(() => new Set(pinState.pinnedChannelIds), [pinState]);
+  const mobileFlowPartition = useMemo(
+    () => partitionChannelsForFlowList({
+      channels: conversations,
+      pinnedChannelIds,
+      selectedChannelId: selectedChannelId ?? pendingChannelId ?? null,
+      readCounts,
+      readCountsBaselineReady,
+      expanded: earlierFlowsOpen,
+      maxRecentQuiet: MOBILE_FLOW_RECENT_VISIBLE,
+    }),
+    [
+      conversations,
+      earlierFlowsOpen,
+      pendingChannelId,
+      pinnedChannelIds,
+      readCounts,
+      readCountsBaselineReady,
+      selectedChannelId,
+    ],
+  );
+  const displayedConversations = mobileFlowPartition.visibleChannels;
 
   return (
     <>
@@ -1700,7 +1749,7 @@ export function MobileChannelChatList({
             {paintedConversations.confirmed && !page.error && conversations.length === 0 && (
               <div className="app-mobile-list-empty app-mobile-channel-empty px-3 py-6 text-center text-[13px] max-md:text-muted-foreground max-md:text-[0.6875rem]! max-md:leading-[1.2]! max-md:py-10! max-md:[&_p]:m-0 max-md:[&_p]:text-foreground max-md:[&_p]:text-[0.9375rem] max-md:[&_p]:font-[850] max-md:[&_p]:leading-[1.25] max-md:[&_span]:mt-0.5 max-md:[&_span]:block max-md:[&_span]:text-[0.8125rem] max-md:[&_span]:leading-[1.35]">
                 {/* The + beside the dock starts one; the empty list only says so. */}
-                <p>No conversations yet</p>
+                <p>No flows yet</p>
                 {canCreateChannel && <span>Tap + to start one.</span>}
               </div>
             )}
@@ -1708,7 +1757,7 @@ export function MobileChannelChatList({
                 bare row; only the rows near the viewport are mounted. */}
             <VirtualChannelSections
               scrollRoot={listScrollRoot}
-              channels={conversations}
+              channels={displayedConversations}
               pinnedChannelIds={pinnedChannelIds}
               onMarkDone={onMarkDone}
               row={(channel) => {
@@ -1751,6 +1800,31 @@ export function MobileChannelChatList({
                 );
               }}
             />
+            {mobileFlowPartition.foldedCount > 0 && (
+              <div className="px-[var(--mobile-horizontal-padding,0.75rem)] pt-1 pb-2">
+                <button
+                  type="button"
+                  data-testid="mobile-flow-earlier-toggle"
+                  onClick={() => setEarlierFlowsOpen(true)}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors active:bg-foreground/[0.06]"
+                >
+                  <span>Earlier flows ({mobileFlowPartition.foldedCount})</span>
+                  <ChevronDown className="size-4 opacity-70" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+            {earlierFlowsOpen && conversations.length > MOBILE_FLOW_RECENT_VISIBLE && (
+              <div className="px-[var(--mobile-horizontal-padding,0.75rem)] pt-1 pb-2">
+                <button
+                  type="button"
+                  data-testid="mobile-flow-earlier-collapse"
+                  onClick={() => setEarlierFlowsOpen(false)}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors active:bg-foreground/[0.06]"
+                >
+                  <span>Hide earlier flows</span>
+                </button>
+              </div>
+            )}
             {page.nextCursor && (
               <ChannelCatalogPageSentinel
                 loading={page.loading}

@@ -79,8 +79,8 @@ enum MobileTabView: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .pages: return "Pages"
-        case .messages: return "Channels"
+        case .pages: return "Memory"
+        case .messages: return "Flow"
         case .status: return "Agents"
         case .more: return "More"
         }

@@ -261,3 +261,74 @@ test("a phone inserts a video inline into a Page via the media button and slash 
   await expect(page.getByTestId("page-media").locator("video")).toHaveCount(1);
   await expect(page.getByTestId("page-media-failure")).toHaveCount(0);
 });
+
+test("phone nested Memory page exposes clickable parent chip and navigates up cleanly", async ({ page }) => {
+  await installMobilePages(page, [
+    summary("p-lambda", null, "Lambda Labs"),
+    summary("p-xm", "p-lambda", "xMatrix"),
+  ]);
+  await fixtureJson(page, "doc-xm", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-xm$/u, {
+    page: { ...summary("p-xm", "p-lambda", "xMatrix"), body: "# xMatrix\n\n## Status\n\nMobile ready.\n",
+      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+  await fixtureJson(page, "doc-lambda", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-lambda$/u, {
+    page: { ...summary("p-lambda", null, "Lambda Labs"), body: "# Lambda Labs\n\nCompany root.\n",
+      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+  await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
+
+  const { list } = await openMobilePages(page);
+  await list.getByRole("button", { name: "xMatrix" }).click();
+  await expect(page).toHaveURL(/page=p-xm/u);
+  const parentChip = page.getByTestId("page-mobile-parent-chip");
+  await expect(parentChip).toBeVisible();
+  await expect(parentChip).toContainText("Lambda Labs");
+  await parentChip.tap();
+  await expect(page).toHaveURL(/page=p-lambda/u);
+  await expect(page.getByTestId("page-preview")).toContainText("Company root.");
+});
+
+test("phone Flow list folds quiet older Flows behind Earlier flows and expands on tap", async ({ page }) => {
+  const flows = Array.from({ length: 32 }, (_, index) => ({
+    ...E2E_CHANNEL,
+    id: `channel-flow-${index + 1}`,
+    name: `flow-${index + 1}`,
+    updatedAt: new Date(Date.parse(NOW) - index * 60_000).toISOString(),
+  }));
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: flows });
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+
+  const toggle = page.getByTestId("mobile-flow-earlier-toggle");
+  await toggle.scrollIntoViewIfNeeded();
+  await expect(toggle).toContainText("Earlier flows (2)");
+  await toggle.tap();
+  await expect(page.getByTestId("mobile-flow-earlier-collapse")).toBeVisible();
+});
+
+test("phone Flow renders placed Memory live window with zero overflow and writes back to Memory truth", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  const placedBlock = {
+    blockId: "blk-mobile", containerId: E2E_CHANNEL.id, containerKind: "channel",
+    homeContainerId: "p-plan", homeContainerKind: "page", isExternalPlacement: true,
+    entityVersion: 2, body: "## Mobile Checklist\n\nShip iOS and Mobile Web.",
+    headingSlug: "mobile-checklist", updatedAt: NOW, canEditContent: true, canMoveOrUnplace: true,
+  };
+  await fixtureJson(page, "container-blocks", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks$/u,
+    { containerId: E2E_CHANNEL.id, blocks: [placedBlock] }, { method: "GET" });
+  await fixtureJson(page, "patch-mobile-block", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks\/blk-mobile$/u,
+    { kind: "edit", blockId: "blk-mobile", homeContainerId: "p-plan", entityVersion: 3, body: "## Mobile Checklist\n\nVerified on 390px.", updatedAt: NOW },
+    { method: "PATCH" });
+
+  await page.goto("/app/personal-sspaceperso/channels/general--channel-general", { waitUntil: "domcontentloaded" });
+  const liveWindow = page.getByTestId("memory-live-window");
+  await expect(liveWindow).toBeVisible();
+  const overflow = await liveWindow.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  await liveWindow.getByTestId("memory-live-window-edit").tap();
+  await liveWindow.getByTestId("memory-live-window-editor").locator("textarea").fill("## Mobile Checklist\n\nVerified on 390px.");
+  await liveWindow.getByTestId("memory-live-window-save").tap();
+  await expect.poll(async () => fixtureRequestBodies(page, "patch-mobile-block")).toEqual([
+    expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2 }),
+  ]);
+});
