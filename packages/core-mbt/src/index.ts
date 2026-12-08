@@ -284,8 +284,8 @@ export const blockResolveReplyIntentCode = (i: {
 
 const VIEWPORT_BUCKETS = ["above", "in_view", "below", "in_view_top_clipped"] as const;
 
-export const cursorIsOffscreenNotable = (verb: string, isUser: boolean): boolean =>
-  mbt.cursor_is_offscreen_notable(attentionVerbCode(verb), isUser);
+export const cursorIsOffscreenNotable = (verb: string): boolean =>
+  mbt.cursor_is_offscreen_notable(attentionVerbCode(verb));
 
 export const cursorOffscreenPriority = (waitingOnViewer: boolean, verb: string | undefined, active: boolean): number =>
   mbt.cursor_offscreen_priority(waitingOnViewer, verb ? attentionVerbCode(verb) : 0, active);

@@ -779,10 +779,26 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     closeComment({ away });
   }, [closeComment]);
 
+  const localCursorIdentity = useMemo(() => {
+    const localUser = session.awareness.getLocalState()?.user as
+      | { id?: string; name?: string; color?: string }
+      | undefined;
+    const label = localUser?.name?.trim() || "You";
+    const userId = localUser?.id?.trim() || label;
+    const color = localUser?.color?.trim()
+      || resolveWorkingCursorColor({ kind: "user", id: userId, name: label });
+    const face: FaceOf = { kind: "user", id: userId, name: label };
+    return { label, color, face };
+  }, [session]);
+
   const inlineCommentState = usePageInlineComments({
     view: drawn?.view ?? null,
     doc: drawn?.doc ?? null,
     fragment: session.fragment,
+    awareness: session.awareness,
+    localCursor: localCursorIdentity,
+    cursorPresence: () => presenceOf.current,
+    cursorAppearance: () => cursorAppearanceRef.current,
     handlers: inlineComments,
     draft: commentDraft,
     focusedConversationId,
@@ -793,6 +809,15 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   });
   const inlineCommentDecorationsRef = useRef(inlineCommentState.getDecorations);
   inlineCommentDecorationsRef.current = inlineCommentState.getDecorations;
+  const openCommentIdsRef = useRef(inlineCommentState.openCommentIds);
+  openCommentIdsRef.current = inlineCommentState.openCommentIds;
+
+  useEffect(() => {
+    const current = view.current;
+    if (current && !current.isDestroyed) {
+      current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+    }
+  }, [inlineCommentState.openCommentIds]);
 
   const sessionChanges = useRef(onChanges);
   sessionChanges.current = onChanges;
@@ -913,6 +938,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         uploadMedia: () => media.current.upload,
         localMedia,
         onMediaFailure: setMediaFailure,
+        openCommentIds: () => openCommentIdsRef.current,
         extraPlugins: [pageInlineCommentsPlugin(() => inlineCommentDecorationsRef.current)],
       }), pageSuggestions(() => suggestionReport.current)] }),
       nodeViews: nodeViews(() => media.current.url
@@ -1334,18 +1360,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     return () => { live = false; };
   }, [namedPage, readPage, sectionsRead]);
 
-  const localCursorIdentity = useMemo(() => {
-    const localUser = session.awareness.getLocalState()?.user as
-      | { id?: string; name?: string; color?: string }
-      | undefined;
-    const label = localUser?.name?.trim() || "You";
-    const userId = localUser?.id?.trim() || label;
-    const color = localUser?.color?.trim()
-      || resolveWorkingCursorColor({ kind: "user", id: userId, name: label });
-    const face: FaceOf = { kind: "user", id: userId, name: label };
-    return { label, color, face };
-  }, [session]);
-
   return (
     <div ref={frame} className="relative" data-testid="page-editor">
       {canEdit && uploadMedia && (
@@ -1443,6 +1457,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         hasPlaceholder={Boolean(placeholder && (!drawn || drawn.doc.textContent.length === 0))}
         editable={canEdit}
         hideFlag={Boolean(selectionMenu && selectionCaps?.hideLocalCursorFlag)}
+        typingStatusText="正在改"
+        idleStatusText="在看"
       />
       {selectionMenu && selectionCaps && (() => {
         const formatting = selectionCaps.showFormatting && toolbar

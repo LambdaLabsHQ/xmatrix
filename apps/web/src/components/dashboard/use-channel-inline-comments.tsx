@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import { channelPresenceInstances, formatChannelDocumentHash, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
 import { UserFacingProblem } from "@/lib/user-facing-error";
+import type { PlacedCommentCursor } from "./channel-attention-projection";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
 import {
@@ -17,7 +18,9 @@ import {
   type ReductionAnchorReference,
 } from "./reduction-request";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
-import { renderInlineCommentSlotItems } from "./reduction-request-card";
+import { renderInlineCommentSlotItems, type CommentThreadLocalCursor } from "./reduction-request-card";
+import { useReportHumanWorkingCursor } from "./use-working-cursor";
+import type { BlockAttachedCursorItem } from "./working-cursor-row";
 import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
   attachmentSource,
@@ -46,6 +49,9 @@ export function useChannelInlineComments(options: {
   readonly messageById: ReadonlyMap<string, TimelineItem>;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<TimelineItem>>;
   readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<TimelineItem>[]>;
+  readonly cursorsByThread?: ReadonlyMap<string, readonly PlacedCommentCursor[]>;
+  readonly localCursor?: CommentThreadLocalCursor;
+  readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onEdit: (
     message: TimelineItem,
     nextBody: string,
@@ -67,11 +73,27 @@ export function useChannelInlineComments(options: {
     messageById,
     threadById,
     threadsByTarget,
+    cursorsByThread,
+    localCursor,
+    onCursorClick,
     onEdit,
     onUnsentAction,
     onPromoteCommentToChannel,
     onOpenInternalAppLink,
   } = options;
+
+  const reportHumanCursor = useReportHumanWorkingCursor();
+  const handleCommentPresenceChange = useCallback(
+    (blockId: string, verb: "reading" | "writing" | "idle") => {
+      if (!blockId) return;
+      if (verb === "idle") {
+        reportHumanCursor({ verb: "idle", blockId });
+        return;
+      }
+      reportHumanCursor({ blockId, verb, object: "评论" });
+    },
+    [reportHumanCursor],
+  );
 
   const commentMarkdownComponents = useMemo(
     () => createMessageMarkdownComponents(onOpenInternalAppLink),
@@ -282,6 +304,10 @@ export function useChannelInlineComments(options: {
       activeComposer: activeReductionComposer,
       getMessageById: (id) => messageById.get(id),
       threadById,
+      cursorsByThread,
+      localCursor,
+      onCursorClick,
+      onCommentPresenceChange: !inPageMargin ? handleCommentPresenceChange : undefined,
       canEdit: Boolean(isJoined && !inPageMargin),
       renderBody: (markdown) => <RichMessageContent body={markdown} components={commentMarkdownComponents} />,
       onUploadImage: composeContext?.uploadInlineImage,
@@ -301,10 +327,14 @@ export function useChannelInlineComments(options: {
     commitComposerDraft,
     composeContext?.commitInlineBlock,
     composeContext?.uploadInlineImage,
+    cursorsByThread,
+    handleCommentPresenceChange,
     inPageMargin,
     initiateCommentResolve,
     isJoined,
+    localCursor,
     messageById,
+    onCursorClick,
     onEdit,
     onPromoteCommentToChannel,
     onUnsentAction,

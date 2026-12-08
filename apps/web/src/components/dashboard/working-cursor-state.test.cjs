@@ -216,11 +216,13 @@ test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST te
   assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
 });
 
-test("isOffscreenNotablePresence ignores passive human reading and idle while keeping human edits and active AI work", () => {
-  assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "reading", since: 1 }), false);
+test("isOffscreenNotablePresence treats Human and Agent reading/editing identically and excludes idle", () => {
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "reading", since: 1 }), true);
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "agent", id: "a1" }, blockId: "b1", verb: "reading", since: 1 }), true);
   assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "editing", since: 1 }), true);
   assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "writing", since: 1 }), true);
   assert.equal(isOffscreenNotablePresence({ actor: { kind: "agent", id: "a1" }, blockId: "b1", verb: "tool", since: 1 }), true);
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "idle", since: 1 }), false);
   assert.equal(isOffscreenNotablePresence({ actor: { kind: "agent", id: "a1" }, blockId: "b1", verb: "idle", since: 1 }), false);
 });
 
@@ -312,7 +314,7 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
         : { kind: "user", id: actor.id, name: actor.name || actor.id },
     }),
   });
-  assert.deepEqual(items.map((item) => item.actorKey), ["agent:a-wait", "agent:a-edit", "user:u-cara"]);
+  assert.deepEqual(items.map((item) => item.actorKey), ["agent:a-wait", "agent:a-edit", "user:u-cara", "user:u-bob"]);
   assert.equal(items[0].waitingOnViewer, true);
   assert.equal(items[0].action, "在等你 · 批准发布");
   assert.equal(items[0].anchorX, 0);
@@ -321,6 +323,8 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
   assert.equal(items[2].action, "刚改了内容");
   assert.equal(items[2].anchorX, 188);
   assert.equal(items[2].face.kind, "user");
+  assert.equal(items[3].action, "在看");
+  assert.equal(items[3].face.kind, "user");
 });
 
 test("working cursor never leaks raw channel:instance UUIDs and backfills names from instance directory", () => {

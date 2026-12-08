@@ -14,6 +14,51 @@ export interface PageCursorRenderOptions {
   readonly face?: FaceOf | null;
   /** Pre-resolved avatar image URL (e.g. from `faceDirectory` or `staticFace`). */
   readonly imageUrl?: string | null;
+  /** Optional awareness activity (`viewing` / `editing` / `writing` / `thinking`) rendered identically for Humans and Agents. */
+  readonly activity?: string | null;
+}
+
+/**
+ * Formats a Page awareness activity token into concise unified cursor status text
+ * shared identically by Humans and Agents (`在看` / `正在改` / `正在写` / `思考中`).
+ */
+export function formatPageAwarenessActivity(activity: unknown, idle = false): string | undefined {
+  if (idle || typeof activity !== "string") return undefined;
+  switch (activity.trim().toLowerCase()) {
+    case "editing":
+      return "正在改";
+    case "writing":
+      return "正在写";
+    case "thinking":
+      return "思考中";
+    case "viewing":
+    case "reading":
+      return "在看";
+    default:
+      return undefined;
+  }
+}
+
+/** Updates or removes the inline status span (`· 在看` / `· 正在改`) inside a rendered Yjs cursor pill. */
+export function syncPageCursorStatusNode(cursor: HTMLElement, statusText: string | undefined): void {
+  const pill = cursor.querySelector<HTMLElement>(".ProseMirror-yjs-cursor-label");
+  if (!pill) return;
+  let statusNode = pill.querySelector<HTMLElement>(".ProseMirror-yjs-cursor-status");
+  if (!statusText) {
+    statusNode?.remove();
+    return;
+  }
+  if (!statusNode) {
+    statusNode = cursor.ownerDocument.createElement("span");
+    statusNode.className = "ProseMirror-yjs-cursor-status";
+    statusNode.dataset.workingCursorStatus = "true";
+    statusNode.style.fontWeight = "500";
+    statusNode.style.opacity = "0.95";
+    statusNode.style.whiteSpace = "nowrap";
+    pill.append(statusNode);
+  }
+  const text = `· ${statusText}`;
+  if (statusNode.textContent !== text) statusNode.textContent = text;
 }
 
 function createInitialsNode(name: string, color: string): HTMLSpanElement {
@@ -103,9 +148,96 @@ export function buildUnifiedPageCursorElement(
   name.style.textOverflow = "ellipsis";
   name.textContent = displayName;
 
-  label.append(avatar, name);
+  const statusText = formatPageAwarenessActivity(options?.activity, idle);
+  if (statusText) {
+    const status = document.createElement("span");
+    status.className = "ProseMirror-yjs-cursor-status";
+    status.dataset.workingCursorStatus = "true";
+    status.style.fontWeight = "500";
+    status.style.opacity = "0.95";
+    status.style.whiteSpace = "nowrap";
+    status.textContent = `· ${statusText}`;
+    label.append(avatar, name, status);
+  } else {
+    label.append(avatar, name);
+  }
   cursor.append("\u2060", label, "\u2060");
   return cursor;
+}
+
+export interface PageCommentAwarenessCursor {
+  readonly actorKey: string;
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly commentId: string;
+  readonly label: string;
+  readonly color: string;
+  readonly statusText?: string;
+  readonly face?: FaceOf;
+  readonly live: boolean;
+}
+
+/**
+ * Projects live Yjs awareness states targeting an open inline Page comment into
+ * unified solid-color cursors for both Humans and Agents (deduplicated per actor).
+ */
+export function collectPageCommentAwarenessCursors(
+  states: ReadonlyMap<number, Record<string, unknown>>,
+  options?: {
+    readonly ownClientId?: number;
+    readonly presenceOf?: (clientId: number) => "active" | "idle" | null;
+    readonly meta?: ReadonlyMap<number, { readonly lastUpdated?: number }>;
+    readonly resolveAppearance?: (state: Record<string, unknown>) => PageCursorRenderOptions | undefined;
+  },
+): ReadonlyMap<string, readonly PageCommentAwarenessCursor[]> {
+  const byComment = new Map<string, PageCommentAwarenessCursor[]>();
+  const seenActors = new Set<string>();
+  for (const [clientId, state] of states) {
+    if (options?.ownClientId !== undefined && clientId === options.ownClientId) continue;
+    const rawCommentId = typeof state.commentId === "string" ? state.commentId.trim() : "";
+    if (!rawCommentId) continue;
+    if (!isPrimaryAgentAwarenessClient(states, clientId, {
+      ownClientId: options?.ownClientId,
+      presenceOf: options?.presenceOf,
+      meta: options?.meta,
+    })) {
+      continue;
+    }
+    const user = state.user as PageCursorAwarenessUser | undefined;
+    if (!user?.name?.trim()) continue;
+    const actorKind: "agent" | "user" = user.kind === "agent" ? "agent" : "user";
+    const actorId = user.id?.trim() || user.name.trim();
+    const actorKey = `${actorKind}:${actorId}`;
+    if (seenActors.has(actorKey)) continue;
+    seenActors.add(actorKey);
+
+    const presence = options?.presenceOf ? options.presenceOf(clientId) : (state.idle ? "idle" : "active");
+    const idle = presence === "idle";
+    const activity = typeof state.activity === "string" ? state.activity : undefined;
+    const statusText = formatPageAwarenessActivity(activity ?? "viewing", idle);
+    const live = !idle && (activity === "editing" || activity === "writing" || activity === "thinking");
+    const appearance = options?.resolveAppearance?.(state);
+    const face: FaceOf | undefined = appearance?.face ?? (
+      actorKind === "agent"
+        ? { kind: "agent", id: actorId, name: user.name.trim(), harness: user.harness ?? null }
+        : { kind: "user", id: actorId, name: user.name.trim() }
+    );
+    const entry: PageCommentAwarenessCursor = {
+      actorKey,
+      actorKind,
+      actorId,
+      commentId: rawCommentId,
+      label: user.name.trim(),
+      color: user.color?.trim() || "#888888",
+      ...(statusText ? { statusText } : {}),
+      ...(face ? { face } : {}),
+      live,
+    };
+    const list = byComment.get(rawCommentId);
+    if (list) list.push(entry);
+    else byComment.set(rawCommentId, [entry]);
+  }
+  return byComment;
 }
 
 /**

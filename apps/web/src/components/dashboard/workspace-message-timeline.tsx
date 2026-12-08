@@ -912,26 +912,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnOpenAgentTrace = useStableCallback(onOpenAgentTrace);
   const stableOnOpenHumanProfile = useStableCallback(onOpenHumanProfile);
   const stableOnOpenInternalAppLink = useStableCallback(onOpenInternalAppLink);
-  const {
-    resolveRowCommentState,
-    renderInlineCommentSlot,
-  } = useChannelInlineComments({
-    channel,
-    token,
-    isJoined,
-    inPageMargin,
-    mediaStore,
-    composeContext,
-    activeReductionComposer,
-    setActiveReductionComposer,
-    messageById,
-    threadById: inlineComments.threadById,
-    threadsByTarget: inlineComments.threadsByTarget,
-    onEdit: stableOnEdit,
-    onUnsentAction: stableOnUnsentAction,
-    onPromoteCommentToChannel,
-    onOpenInternalAppLink: stableOnOpenInternalAppLink,
-  });
   const handleStartLiveEditorComment = useStableCallback((targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => {
     setActiveReductionComposer({ targetMessageId, quote: anchor.quote, range: anchor.range });
   });
@@ -1057,13 +1037,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => assignWorkingCursorColors(workingCursors, { resolveActorName: resolveCursorActorName }),
     [workingCursors, resolveCursorActorName],
   );
-  const humanCursorsByBlock = useMemo(
-    () => activeWorkingCursorsByBlock(
-      workingCursors.filter((record) => record.actor.kind === "user"),
-      { excludeUserId: viewerUserId },
-    ),
-    [workingCursors, viewerUserId],
-  );
   const resolveRemoteDraftPresentation = useCallback((draft: LiveBlockDraftRecord) => {
     const key = `user:${draft.actor.id}`;
     const label = draft.actor.name?.trim() || cursorDirectory.names.get(key) || "Collaborator";
@@ -1134,10 +1107,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     persistedWorkStartedAtByInstance,
     persistedWorkByInstance,
     agentCursorsByBlock,
+    commentCursorsByThread,
+    commentPlacedUserIds,
     tailAgentCursors,
     effectiveWorkingCursors,
   } = useMemo(() => {
-    const { visibleTimeline, loadedMessageIds, blockAliases } = filterTimelineForAttention({
+    const { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId } = filterTimelineForAttention({
       timeline,
       hostedThreads: inlineComments.threadById.values(),
       hostedMessageIds: inlineComments.hostedMessageIds,
@@ -1169,6 +1144,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       viewerUserId,
       hasOlderMessages,
       blockAliases,
+      commentTargetsByBlockId,
       loadedMessageIds,
       evaluationTraces,
     });
@@ -1184,6 +1160,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       persistedWorkStartedAtByInstance: projection.persistedWorkStartedAtByInstance,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
+      commentCursorsByThread: projection.commentCursorsByThread,
+      commentPlacedUserIds: projection.commentPlacedUserIds,
       tailAgentCursors: projection.tailAgentCursors,
       effectiveWorkingCursors: projection.effectiveWorkingCursors,
     };
@@ -1906,11 +1884,18 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
     },
   );
+  const humanCursorsByBlock = useMemo(
+    () => activeWorkingCursorsByBlock(
+      workingCursors.filter((record) => record.actor.kind === "user" && !commentPlacedUserIds.has(record.actor.id)),
+      { excludeUserId: viewerUserId },
+    ),
+    [workingCursors, commentPlacedUserIds, viewerUserId],
+  );
   const cursorPartition = useWorkingCursorViewportPartition(
     timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
-    { excludeUserId: viewerUserId, hasOlderMessages },
+    { excludeUserId: viewerUserId, hasOlderMessages, blockAliases: filteredBlockAliases },
   );
   const recentOffscreenUpdates = useRecentOffscreenUpdates({
     channelId: channel?.id,
@@ -1996,10 +1981,40 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined;
     return { messageKey, cursorAssignment };
   };
-  const handleTimelineAttachedCursorClick = (
-    cursor: BlockAttachedCursorItem,
-    event: ReactMouseEvent<HTMLButtonElement>,
-  ) => handleCursorFlagClick(toCursorFlagActor(cursor), event);
+  const handleTimelineAttachedCursorClick = useCallback(
+    (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) =>
+      handleCursorFlagClick(toCursorFlagActor(cursor), event),
+    [handleCursorFlagClick],
+  );
+  const localCommentCursor = useMemo(() => {
+    const label = cursorDirectory.names.get(`user:${viewerUserId}`) ?? "You";
+    const face: FaceOf = cursorDirectory.faces.get(`user:${viewerUserId}`)
+      ?? { kind: "user", id: viewerUserId, name: label };
+    return { label, color: localCrdtUserColor, face };
+  }, [cursorDirectory, localCrdtUserColor, viewerUserId]);
+  const {
+    resolveRowCommentState,
+    renderInlineCommentSlot,
+  } = useChannelInlineComments({
+    channel,
+    token,
+    isJoined,
+    inPageMargin,
+    mediaStore,
+    composeContext,
+    activeReductionComposer,
+    setActiveReductionComposer,
+    messageById,
+    threadById: inlineComments.threadById,
+    threadsByTarget: inlineComments.threadsByTarget,
+    cursorsByThread: commentCursorsByThread,
+    localCursor: localCommentCursor,
+    onCursorClick: handleTimelineAttachedCursorClick,
+    onEdit: stableOnEdit,
+    onUnsentAction: stableOnUnsentAction,
+    onPromoteCommentToChannel,
+    onOpenInternalAppLink: stableOnOpenInternalAppLink,
+  });
 
   const renderLeafTimelineRow = (
     _index: number,
@@ -2034,22 +2049,22 @@ export const MessageTimeline = memo(function MessageTimeline({
     const { openReductionAnchors } = resolveRowCommentState(message.messageId, rowCommentThreads);
     const rowCommentKey = commentItemIdentity(message);
     const isOrphanCommentRow = Boolean(rowCommentKey && inlineComments.threadById.has(rowCommentKey));
-    const readingAgentRecord = cursorAssignment?.readingAgentRecord;
-    const readingFocus: ReadingFocusDescriptor | undefined = readingAgentRecord
+    const readingRecord = cursorAssignment?.readingRecord;
+    const readingFocus: ReadingFocusDescriptor | undefined = readingRecord
       ? (() => {
-          const explicitSelection = extractWorkingPresenceSelection(readingAgentRecord);
-          const actorName = resolveCursorActorName(readingAgentRecord)
-            ?? (message.senderInstanceId === readingAgentRecord.actor.id ? message.author : undefined)
-            ?? readingAgentRecord.actor.name
-            ?? readingAgentRecord.actor.id;
+          const explicitSelection = extractWorkingPresenceSelection(readingRecord);
+          const actorName = resolveCursorActorName(readingRecord)
+            ?? (readingRecord.actor.kind === "agent" && message.senderInstanceId === readingRecord.actor.id ? message.author : undefined)
+            ?? readingRecord.actor.name
+            ?? readingRecord.actor.id;
           return {
-            actorId: readingAgentRecord.actor.id,
+            actorId: readingRecord.actor.id,
             actorName,
             color: resolveWorkingCursorColor(
-              { kind: "agent", id: readingAgentRecord.actor.id, name: actorName },
+              { kind: readingRecord.actor.kind, id: readingRecord.actor.id, name: actorName },
               workingCursorColors,
             ),
-            since: readingAgentRecord.since,
+            since: readingRecord.since,
             ...explicitSelection,
           };
         })()
@@ -4382,11 +4397,11 @@ const MessageRow = memo(function MessageRow({
         ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
     });
-    const restingAgentWorkingCursor =
-      workingCursor && !workingCursor.showCaret && workingCursor.actorKind === "agent"
+    const passiveWorkingCursor =
+      workingCursor && !workingCursor.showCaret
         ? workingCursor
         : undefined;
-    const collectExtras = (primaryKey: string, includeResting: boolean) => {
+    const collectExtras = (primaryKey: string, includePassive: boolean) => {
       const seenKeys = new Set<string>([primaryKey]);
       const extras = [];
       for (const item of extraActiveCursors ?? []) {
@@ -4395,11 +4410,11 @@ const MessageRow = memo(function MessageRow({
         seenKeys.add(key);
         extras.push(item.showCaret ? toActiveNode(item) : toParkedNode(item));
       }
-      if (includeResting && restingAgentWorkingCursor) {
-        const key = `${restingAgentWorkingCursor.actorKind}:${restingAgentWorkingCursor.actorId}`;
+      if (includePassive && passiveWorkingCursor) {
+        const key = `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          extras.push(toParkedNode(restingAgentWorkingCursor));
+          extras.push(toParkedNode(passiveWorkingCursor));
         }
       }
       for (const item of parkedCursors ?? []) {
@@ -4452,27 +4467,27 @@ const MessageRow = memo(function MessageRow({
         ...(extras.length > 0 ? { extraCursors: extras } : {}),
       };
     }
-    if (restingAgentWorkingCursor) {
+    if (passiveWorkingCursor) {
       const extras = collectExtras(
-        `${restingAgentWorkingCursor.actorKind}:${restingAgentWorkingCursor.actorId}`,
+        `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`,
         false,
       );
-      const explicitCharAnchor = typeof restingAgentWorkingCursor.charOffset === "number"
+      const explicitCharAnchor = typeof passiveWorkingCursor.charOffset === "number"
         ? channelDocClampCharSpan(
             displayBody.length,
-            restingAgentWorkingCursor.charOffset,
-            restingAgentWorkingCursor.charEnd ?? restingAgentWorkingCursor.charOffset,
+            passiveWorkingCursor.charOffset,
+            passiveWorkingCursor.charEnd ?? passiveWorkingCursor.charOffset,
           )
         : undefined;
       const readingAnchor = explicitCharAnchor
         ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
         : stableReadingFocus
           && readingFocusSpan
-          && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
+          && stableReadingFocus.actorId === passiveWorkingCursor.actorId
           ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
           : {};
       return {
-        ...toParkedNode(restingAgentWorkingCursor),
+        ...toParkedNode(passiveWorkingCursor),
         ...readingAnchor,
         ...(extras.length > 0 ? { extraCursors: extras } : {}),
       };
@@ -4806,11 +4821,11 @@ const MessageRow = memo(function MessageRow({
               "attached_cursors",
               editing,
               hasCardBody,
-              !recalled && !(nornRequest && channel) && attachedCursors.some((cursor) => cursor.actorKind === "agent"),
+              !recalled && !(nornRequest && channel) && attachedCursors.some((cursor) => cursor.actorKind === "agent" || !cursor.showCaret),
             ) && (
               <BlockAttachedCursors
                 blockId={cursorBlockId}
-                cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent")}
+                cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent" || !cursor.showCaret)}
                 onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
               />
             )}
