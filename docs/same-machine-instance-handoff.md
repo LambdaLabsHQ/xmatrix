@@ -93,43 +93,41 @@ exactly that mention, and nothing else:
 
 ### 2.2 Moving to another machine
 
-`handoff-successor.ts` moves a source to a successor on any machine. A
-repository-backed checkout travels on a handoff branch; a private managed
-directory (a page co-write, a first message) has no checkout to carry, so the
-successor starts in a fresh one. Every source's conversation travels (§2.3):
+`handoff-successor.ts` moves a source to a successor on any machine. Repository
+checkouts travel strictly peer-to-peer with ephemeral end-to-end encryption
+(`machine_handoff_p2p_v1` — X25519 + HKDF-SHA256 + ChaCha20-Poly1305) and are
+never pushed as uncommitted WIP to GitHub (`xmatrix/handoff/*` branch export is
+retired). A private managed directory (a page co-write, a first message) starts
+the successor in a fresh one while still transferring any repository worktrees
+the predecessor checked out. Every source's conversation travels (§2.3):
 
 1. Hub resolves the exact source Run and Instance even when its Run has
    already exited. A sleeping/interrupted source is marked `stopped` before
    dispatch, so the successor's reply cannot wake it again. This serializes
    with wake preparation; a pending continuation or changed source refuses
    the handoff. An automatic wake rechecks rest under the source lock.
-   Hub then stops the source with `worktreeDisposition: "retain"` and a
-   `handoffExport: { branch, channelId }` (branch `xmatrix/handoff/<16 hex>`,
-   one per handoff message). A daemon advertising `machine_handoff_export_v1`
-   waits until the process tree is gone, then, before reporting the stop,
-   captures the whole checkout on top of its `HEAD` through a scratch index
-   (tracked edits, staged and untracked files; ignored files stay out; the
-   checkout and its index are not touched; a clean checkout yields `HEAD`,
-   which still carries unpushed commits), commits it as xMatrix and
-   force-pushes it to that branch on `origin` under a Git grant for the
-   Channel's Space that is revoked as soon as the push ends. Branches outside
-   `xmatrix/handoff/` are refused by the Hub schema and by the daemon. The stop
-   result carries `handoffExport: { branch, state: "pushed" | "failed", commit, base, dirty, error }`.
-   An exited source carries its Hub-recorded session and repo-pool authority
-   in the same stop command. The daemon resolves the exact retained binding
-   after stop admission, without requiring a live child registry row. If the
-   sweep already reclaimed the directory, its recorded snapshot (including
-   dirty work) is pushed from the pinned pool parent. The pool guard remains
-   held through the export, preventing concurrent reclaim or rebind; stale
-   Run, execution, Instance, session or slot tuples fail closed. Missing or
-   unreachable retained work reports export failure. This recovery requires
-   the updated CLI; older daemons retain the bounded recovery behavior below.
+   Hub then stops the source with `worktreeDisposition: "retain"`,
+   `handoffContext: { maxChars }`, and `preserveInstanceForReborn: true` (for
+   repository handoffs). A daemon advertising `machine_handoff_p2p_v1` waits
+   until the process tree is gone, then captures the checkout on top of its
+   `HEAD` through a scratch index (tracked edits, staged and untracked files;
+   ignored files stay out; the checkout and its index are not touched), packs a
+   local owner-only git bundle archive, and returns an opaque
+   `handoffPackage` offer (direct TCP first, zero-storage E2EE Hub rendezvous
+   pipe fallback). An exited source carries its Hub-recorded session and
+   repo-pool authority in the same stop command. The daemon resolves the exact
+   retained binding after stop admission, without requiring a live child
+   registry row. If the sweep already reclaimed the directory, its recorded
+   snapshot (including dirty work) is packaged from the pinned pool parent. The
+   pool guard remains held while reading each pool, preventing concurrent
+   reclaim or rebind; stale Run, execution, Instance, session or slot tuples
+   fail closed.
 2. A source lookup or stop issuance failure refuses the handoff; it does not
    silently launch a successor. After a durable stop request, Hub waits up to
    15 s for that result (post-commit work runs in a Worker's
    background budget). An unconfirmed stop refuses with
    `handoff_source_stop_pending`; no successor starts until the daemon confirms
-   the source exited. Replaying the handoff then uses the same stop and branch.
+   the source exited. Replaying the handoff then uses the same stop command.
    After confirmation Hub starts the successor through an ordinary
    any-input launch as the handoff's author, pinned to `repo:<repository>` and,
    for a named successor, `harness:<harness>`. Conditions immediately after the
@@ -155,9 +153,9 @@ successor starts in a fresh one. Every source's conversation travels (§2.3):
    harness parameter, the source registration remains eligible so a handoff can
    change model/effort/parameters even when only one matching Agent exists.
    The same harness on another machine remains eligible either way. The
-   successor prompt always names the handoff's stable
-   branch and gives bounded fetch retries, then recovery from the source's
-   existing branch or pull request if the export never appears. Stop/export
+   successor prompt instructs the successor to restore transferred work via
+   `xmatrix repo checkout <repo>` (and `HANDOFF.md`), or continue from the
+   source's existing branch or pull request if no P2P package arrived. Stop
    observations do not change this launch request: a replay after the source
    exits must recover the same staged launch, including a lost coordinator
    wake, without an idempotency mismatch or a second successor. The source's

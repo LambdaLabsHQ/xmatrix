@@ -16,12 +16,6 @@ export interface ProductAgentKillTarget {
   stopRequestSourceMessageId?: string;
 }
 
-/** Push the stopped Run's whole checkout to `branch` (docs/same-machine-instance-handoff.md §2.1). */
-export interface ProductAgentHandoffExport {
-  branch: string;
-  channelId: string;
-}
-
 export interface ProductAgentHandoffSource {
   instanceId: string;
   runId: string;
@@ -38,21 +32,19 @@ export interface ProductAgentInterventionPort {
     waitForTermination?: boolean,
   ): Promise<void>;
   /**
-   * Stop the target, with `handoffExport` so its daemon carries its checkout
-   * to a handoff branch, and wait up to `timeoutMs` for the daemon's report.
-   * The reported `handoffExport` is the export outcome, and `handoffContext`
-   * the source's conversation; a daemon that predates either reports none.
+   * Stop the target for a handoff so its daemon packages any uncommitted
+   * checkouts locally for P2P E2EE transfer and exports its conversation, and
+   * wait up to `timeoutMs` for the daemon's report.
    */
   issueHandoffStop?(
     target: ProductAgentKillTarget,
     controlId: string,
     reason: string,
     channelId: string,
-    handoffExport: ProductAgentHandoffExport | undefined,
+    preserveInstanceForReborn: boolean,
     timeoutMs: number,
   ): Promise<{
     stopped: boolean;
-    handoffExport?: Record<string, unknown>;
     handoffContext?: Record<string, unknown>;
     handoffPackage?: Record<string, unknown>;
   }>;
