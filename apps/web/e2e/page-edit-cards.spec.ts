@@ -116,12 +116,13 @@ test("PageEditCard opens a live read/write Memory window inside Flow and Channel
   await expect(detailsMemory).toContainText("Bali plan");
   await expect(detailsMemory).toContainText("Itinerary");
 
-  // Open the interactive Live Transclusion window directly inside the Flow card.
+  // Live Transclusion Memory window is embedded directly inside the Flow message by default
+  // with an unmistakable Memory badge and breadcrumb (no extra click required).
   const card = page.getByTestId("page-edit-card");
-  await card.getByTestId("page-edit-live-window-toggle").click();
   const liveWindow = card.getByTestId("memory-live-window");
   await expect(liveWindow).toBeVisible();
-  await expect(liveWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("Memory ·Bali plan› Itinerary");
+  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory");
+  await expect(liveWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("MemoryBali plan› Itinerary");
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
 
   // Live edit writes straight back to Memory truth with baseRevision + sectionId.
@@ -138,6 +139,83 @@ test("PageEditCard opens a live read/write Memory window inside Flow and Channel
       conversationIds: [E2E_CHANNEL.id],
     }),
   ]);
+
+  // Toggle collapses and restores the embedded live Memory window cleanly.
+  await card.getByTestId("page-edit-live-window-toggle").click();
+  await expect(liveWindow).toHaveCount(0);
+  await card.getByTestId("page-edit-live-window-toggle").click();
+  await expect(liveWindow).toBeVisible();
+});
+
+test("Flow messages referencing page:<id>#<section> embed live Memory blocks inline with double-click editing", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const refPageId = "22222222-2222-4222-8222-222222222222";
+  const refPage = { ...PAGE, pageId: refPageId };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 2, historyHeadSequence: 2 }] });
+  await fixtureJson(page, "ref-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: "m-early",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: `Earlier note referencing page:${refPageId}#itinerary before update.`,
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "m-latest",
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: `Decision aligned with page:${refPageId}#itinerary for next week.`,
+        sentAt: E2E_NOW,
+        from: AGENT,
+      },
+    ],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [refPage] });
+  await fixtureJson(page, "current-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
+    page: {
+      ...refPage,
+      body: AFTER,
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureJson(page, "edit-page-inline", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
+    page: { ...refPage, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nUpdated via double-click in Flow.\n" },
+  }, { method: "PUT" });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  // Deduplicates repeated references so only the latest message embeds the live Memory block inline.
+  const embeds = page.getByTestId("message-memory-embeds");
+  await expect(embeds).toHaveCount(1);
+  const latestRow = page.locator(".app-message-row", { hasText: "Decision aligned with" });
+  const liveWindow = latestRow.getByTestId("memory-live-window");
+  await expect(liveWindow).toBeVisible();
+  await expect(liveWindow).toHaveAttribute("data-memory-embed", "true");
+  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory");
+  await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
+
+  // Double-clicking the embedded Memory passage enters inline edit mode directly.
+  await liveWindow.getByTestId("memory-live-window-body").dblclick();
+  const textarea = liveWindow.getByTestId("memory-live-window-editor").locator("textarea");
+  await textarea.fill("Updated via double-click in Flow.");
+  await liveWindow.getByTestId("memory-live-window-save").click();
+  await expect(liveWindow.getByTestId("memory-live-window-saved")).toBeVisible();
+  await expect.poll(async () => fixtureRequestBodies(page, "edit-page-inline")).toEqual([
+    expect.objectContaining({
+      baseRevision: 4,
+      sectionId: "itinerary",
+      body: "## Itinerary\n\nUpdated via double-click in Flow.\n",
+      conversationIds: [E2E_CHANNEL.id],
+    }),
+  ]);
+
+  // Collapse button folds the Memory body without removing its header bar.
+  await liveWindow.getByTestId("memory-live-window-collapse").click();
+  await expect(liveWindow.getByTestId("memory-live-window-body")).toHaveCount(0);
+  await expect(liveWindow.getByTestId("memory-live-window-badge")).toBeVisible();
 });
 
 test("Placed external Memory blocks render live in Flow, honor read-only permissions, and unplace safely", async ({ page }) => {

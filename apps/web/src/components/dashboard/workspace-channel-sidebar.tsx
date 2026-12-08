@@ -17,7 +17,7 @@ import { ListCreate, type CreateAction } from "./list-create";
 import { ListSectionHeading, RECENT_SECTION, type ListSectionMark } from "./list-section-heading";
 import {
   channelHasActiveWorkingAgent,
-  DEFAULT_DESKTOP_FLOW_MAX_VISIBLE,
+  DEFAULT_FLOW_RECENT_VISIBLE,
   partitionFlowSidebarChannels,
 } from "./flow-sidebar-model";
 import { markAllDoneAction, NEEDS_YOU_SECTION_LABEL, useMarkAllDoneArmed } from "./needs-you-mark-all";
@@ -197,7 +197,7 @@ function partitionChannelsForFlowList(input: {
   readonly readCountsBaselineReady: boolean;
   readonly expanded: boolean;
   readonly maxRecentQuiet?: number;
-  readonly maxVisible?: number;
+  readonly recencyFirstDesktop?: boolean;
 }) {
   const unreadByChannelId = new Map<string, number>();
   const activeAgentChannelIds = new Set<string>();
@@ -216,7 +216,7 @@ function partitionChannelsForFlowList(input: {
     activeAgentChannelIds,
     expanded: input.expanded,
     ...(input.maxRecentQuiet !== undefined ? { maxRecentQuiet: input.maxRecentQuiet } : {}),
-    ...(input.maxVisible !== undefined ? { maxVisible: input.maxVisible } : {}),
+    ...(input.recencyFirstDesktop ? { recencyFirstDesktop: true } : {}),
   });
 }
 
@@ -349,7 +349,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       readCounts,
       readCountsBaselineReady,
       expanded: earlierFlowsOpen,
-      maxVisible: DEFAULT_DESKTOP_FLOW_MAX_VISIBLE,
+      recencyFirstDesktop: true,
     });
   }, [
     channelPinLookup.pinnedChannelIds,
@@ -556,7 +556,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           </span>
         </button>
       )}
-      {earlierFlowsOpen && memorySection && visibleChannels.length > DEFAULT_DESKTOP_FLOW_MAX_VISIBLE && (
+      {earlierFlowsOpen && memorySection && visibleChannels.length > DEFAULT_FLOW_RECENT_VISIBLE && (
         <button
           type="button"
           data-testid="flow-earlier-collapse"
