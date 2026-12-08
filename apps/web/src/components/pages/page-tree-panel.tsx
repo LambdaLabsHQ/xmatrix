@@ -390,8 +390,12 @@ export function PageTreePanel({
 
   if (embedded) {
     return (
-      <section className="mt-3 border-t border-sidebar-border/50 pt-2 pb-4" data-testid="page-tree" aria-label="Memory">
-        <div className="flex items-center justify-between px-4 py-1.5" data-testid="memory-section-header">
+      <section
+        className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border/50 pt-1.5"
+        data-testid="page-tree"
+        aria-label="Memory"
+      >
+        <div className="flex shrink-0 items-center justify-between px-4 py-1.5" data-testid="memory-section-header">
           <span className="text-[11px] font-black uppercase tracking-[0.06em] text-muted-foreground">Memory</span>
           <button
             type="button"
@@ -404,7 +408,11 @@ export function PageTreePanel({
             <Plus className="size-3.5" />
           </button>
         </div>
-        {listBody}
+        <div className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto">
+          <div className="app-material-scroll-content min-h-full pb-4">
+            {listBody}
+          </div>
+        </div>
       </section>
     );
   }
