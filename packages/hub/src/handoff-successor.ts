@@ -1,7 +1,5 @@
 import {
   classifyHandoffPrecheckRefusal,
-  HANDOFF_BRANCH_PREFIX,
-  sha256Hex,
   type AgentQuotaRetryAdmission,
   type AutoLaunchTags,
   type QuotaRetryRegistration,
@@ -40,7 +38,7 @@ export interface HandoffSuccessor {
   request: string;
   /** Where the source worked; with neither, a private managed directory and
    * the successor starts in a fresh one. A repository's whole checkout
-   * travels on a handoff branch. */
+   * travels peer-to-peer with ephemeral end-to-end encryption. */
   repository?: string;
   /** A directory registered on a machine: routing can only place it there. */
   directory?: string;
@@ -69,24 +67,14 @@ type Dependencies = {
   recordRejection?: (code: string) => Promise<void>;
 };
 
-/** One branch per source Run. Its stop is one idempotent command per Run, so
- * a later handoff of the same source (after a failed successor launch, or to
- * another harness) must repeat that exact stop and fetch the same branch. */
-export async function handoffBranch(sourceRunId: string): Promise<string> {
-  return HANDOFF_BRANCH_PREFIX + (await sha256Hex(sourceRunId)).slice(0, 16);
-}
-
 /** The assignment of a handoff successor. */
 export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress: string; sourceInstanceId: string;
-  request: string; repository?: string; branch?: string; directory?: string }): string {
-  const site = input.repository && input.branch ? [
+  request: string; repository?: string; directory?: string }): string {
+  const site = input.repository ? [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in ${input.repository}`,
     "You run in a fresh checkout, possibly on another machine.",
     `Running \`xmatrix repo checkout ${input.repository}\` automatically restores any unpushed commits and uncommitted/untracked changes transferred peer-to-peer from the predecessor (see \`HANDOFF.md\` in \`$XMATRIX_HANDOFF_SESSION_DIR\`).`,
-    `If no peer-to-peer package arrived, its machine was asked to push its whole checkout, including uncommitted and untracked work, to branch \`${input.branch}\` as it stops.`,
-    `Fetch it with \`git fetch origin ${input.branch} && git checkout --detach FETCH_HEAD\`; if the branch is not there yet, retry for a few minutes.`,
-    "If its last commit is \"xMatrix handoff: uncommitted work of …\", treat it as work in progress and reshape it into proper commits on your own branch.",
-    "If the branch never appears, its directory remains on its machine. Continue from what it already pushed (its branch or pull request, named in the Channel or on the remote); do not redo finished work.",
+    "If no peer-to-peer package arrived, its directory remains on its machine. Continue from what it already pushed (its branch or pull request, named in the Channel or on the remote); do not redo finished work.",
   ] : input.directory ? [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in ${input.directory}`,
     "You run in the same directory; its files are as the predecessor left them.",
@@ -108,23 +96,22 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
 }
 
 /**
- * Move a source's work to a successor. Its daemon stops it (a repository
- * checkout is pushed whole, uncommitted and untracked changes included, to a
- * handoff branch); then a new Instance starts through the ordinary any-input
- * launch with its work site, launch conditions and named harness, so routing
- * weighs eligible registrations with quota, as for any summon.
+ * Move a source's work to a successor. Its daemon stops it (packaging any
+ * repository checkouts locally for ephemeral P2P E2EE transfer without pushing
+ * uncommitted WIP to GitHub); then a new Instance starts through the ordinary
+ * any-input launch with its work site, launch conditions and named harness, so
+ * routing weighs eligible registrations with quota, as for any summon.
  * Only the source's own registration is excluded.
  */
 export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
   dependencies: Dependencies = {}): Promise<{ agentName: string }> {
   const { repository, directory } = input;
   // A handoff transfers the source work site; a different work site needs a
-  // new assignment, otherwise its branch would be fetched into the wrong repo.
+  // new assignment, otherwise its work would be applied to the wrong repo.
   if (input.tags?.repo && input.tags.repo !== repository || input.tags?.pwd && input.tags.pwd !== directory) {
     throw Object.assign(new Error("Handoff work site conflicts with the source"), { code: "handoff_location_conflict" });
   }
-  const branch = repository ? await handoffBranch(input.sourceRunId) : undefined;
-  const site = repository && branch ? { repository, branch } : directory ? { directory } : {};
+  const site = repository ? { repository } : directory ? { directory } : {};
   const body = handoffSuccessorPrompt({ channelId: input.channelId, sourceAddress: input.sourceAddress,
     sourceInstanceId: input.sourceInstanceId, request: input.request, ...site });
   const authored: AutoLaunchTags = { ...(repository ? { repo: repository } : directory ? { pwd: directory } : {}),
@@ -134,7 +121,7 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
   // run refuses the handoff while the source still works.
   const tags = await successorConditions(env, input, body, authored, dependencies);
   // A confirmed stop may omit the conversation; it never omits the exit fence.
-  const { handoffContext, handoffPackage, sourceRoute } = await stopSource(env, input, branch, dependencies);
+  const { handoffContext, handoffPackage, sourceRoute } = await stopSource(env, input, Boolean(repository), dependencies);
   if (handoffPackage && sourceRoute && typeof handoffPackage.transferId === "string") {
     // Register the ephemeral zero-storage pipe ticket in volatile RAM so NAT
     // traversal works if direct P2P TCP cannot connect. Never fails the handoff.
@@ -271,9 +258,9 @@ async function successorConditions(env: Env, input: HandoffSuccessor, body: stri
   }
 }
 
-/** Stop the source; with a branch its daemon pushes its checkout. The
- * directory stays. Its daemon also exports its conversation and P2P package offer. */
-async function stopSource(env: Env, input: HandoffSuccessor, branch: string | undefined,
+/** Stop the source so its daemon exports its conversation and P2P package
+ * offer. The directory stays; uncommitted work is never pushed to GitHub. */
+async function stopSource(env: Env, input: HandoffSuccessor, preserveInstanceForReborn: boolean,
   dependencies: Dependencies): Promise<{
   handoffContext?: Record<string, unknown>;
   handoffPackage?: Record<string, unknown>;
@@ -291,7 +278,7 @@ async function stopSource(env: Env, input: HandoffSuccessor, branch: string | un
   // must surface instead of starting a successor while the source can still act.
   const stopped = await port.issueHandoffStop(target, `handoff-stop:${input.sourceRunId}`.slice(0, 200),
     `${input.sourceAddress} handed off`, input.channelId,
-    branch ? { branch, channelId: input.channelId } : undefined, HANDOFF_STOP_WAIT_MS);
+    preserveInstanceForReborn, HANDOFF_STOP_WAIT_MS);
   if (!stopped.stopped) throw Object.assign(new Error("Source stop is still awaiting its daemon report"), {
     code: "handoff_source_stop_pending",
   });
