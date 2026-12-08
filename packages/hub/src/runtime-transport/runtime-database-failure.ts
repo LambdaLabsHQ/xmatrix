@@ -1,4 +1,4 @@
-import { databaseFailureEvidence } from "@xmatrix/db";
+import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { serverCodeFailure } from "../server-code-failure";
 
@@ -32,7 +32,7 @@ export function reportRuntimeDatabaseFailure(error: unknown, diagnosticId: strin
   // without copying the driver's headline or multiline SQL diagnostics.
   const failure = serverCodeFailure(error, "RuntimeDatabaseFailure", `Runtime database operation failed (${code}; ${reason})`);
   reportError(failure, { operation: "runtime.database", fingerprint: ["{{ default }}", code, reason], ids: {
-    diagnosticId, database_failure_attempts: JSON.stringify(attempts), runtime_database_reason: reason,
+    diagnosticId, ...databaseFailureExtras(attempts), runtime_database_reason: reason,
   } });
   return true;
 }
