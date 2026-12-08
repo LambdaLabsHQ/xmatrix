@@ -7,6 +7,7 @@ import {
 } from "@xmatrix/protocol";
 import {
   awaitPoolClientRemovals,
+  capacityRejectedAtStart,
   cloudflarePostgresStream,
   createAuthorityDatabase,
   lostBeforeCommit,
@@ -120,13 +121,17 @@ export function retryAuthAdapterReads(pool: Pool): Pool {
       try {
         return await run(input, ...rest);
       } catch (error) {
-        if (!text || !AUTH_ADAPTER_READ.test(text) || !lostBeforeCommit(error)) throw error;
+        if (!text || !AUTH_ADAPTER_READ.test(text) || (!lostBeforeCommit(error) && !capacityRejectedAtStart(error))) throw error;
         const fresh = await connect();
+        let destroy = false;
         try {
           const replay = fresh.query.bind(fresh) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
           return await replay(input, ...rest);
+        } catch (retryError) {
+          destroy = lostBeforeCommit(retryError) || capacityRejectedAtStart(retryError);
+          throw retryError;
         } finally {
-          fresh.release();
+          fresh.release(destroy ? true : undefined);
         }
       }
     }) as typeof client.query;

@@ -271,7 +271,7 @@ function droppedAtOpening(error: unknown): boolean {
  * statement/transaction start and gated by the shard connectivity breaker
  * (which counts `53300`), never on COMMIT or mid-transaction SQL.
  */
-function capacityRejectedAtStart(error: unknown): boolean {
+export function capacityRejectedAtStart(error: unknown): boolean {
   return errorCode(error).toUpperCase() === "53300";
 }
 

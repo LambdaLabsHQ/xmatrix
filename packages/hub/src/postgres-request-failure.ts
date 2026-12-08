@@ -1,4 +1,4 @@
-import { databaseFailureEvidence } from "@xmatrix/db";
+import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 
 interface MessageSearchFailure {
@@ -23,7 +23,7 @@ export function reportPostgresUnavailable(error: unknown): void {
   const attempts = databaseFailureEvidence(error);
   const search = error && typeof error === "object" ? searches.get(error) : undefined;
   reportError(error, { operation: "postgres.unavailable", ids: {
-    ...(attempts.length ? { database_failure_attempts: JSON.stringify(attempts) } : {}),
+    ...databaseFailureExtras(attempts),
     ...(search ? { message_search_failure: JSON.stringify(search) } : {}),
   } });
   console.warn("PostgreSQL is unavailable", error);
