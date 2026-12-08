@@ -681,10 +681,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .program-flow-step[data-kind="ended"][data-state="finished"] > .program-flow-icon { color: var(--code-ink-string); }
 .program-flow-step[data-kind="ended"]:is([data-state="stopped"], [data-state="problem"]) { color: var(--destructive); }
 .program-flow-step[data-kind="ended"]:is([data-state="stopped"], [data-state="problem"]) > .program-flow-icon { color: var(--destructive); }
-.program-flow-step[data-kind="ended"]:is([data-state="starting"], [data-state="running"]),
+.program-flow-step[data-kind="ended"]:is([data-state="starting"], [data-state="running"], [data-state="draining"]),
 .program-flow-step:is([data-kind="end"], [data-kind="again"], [data-kind="more"]) { color: var(--muted-foreground); }
 .program-flow-step:is([data-kind="end"], [data-kind="again"], [data-kind="more"]) .program-flow-title,
-.program-flow-step[data-kind="ended"]:is([data-state="starting"], [data-state="running"]) .program-flow-title { font-weight: 400; }
+.program-flow-step[data-kind="ended"]:is([data-state="starting"], [data-state="running"], [data-state="draining"]) .program-flow-title { font-weight: 400; }
 
 /* In a conversation the flow stands over the program's text, the two one tinted surface. */
 .xmatrix-app .rich-message .message-program-flow:not(:empty) + .message-code-block {

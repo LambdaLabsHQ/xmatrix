@@ -20,8 +20,8 @@ function respond(query) {
     actor_access: null, is_governance: false,
   }];
   if (query.name === "page_tree_reads_v1") return [{ page_id: "page-1", revision: "2" }];
-  if (query.name === "norn_message_programs_view_v1") return [{
-    program_id: "program-1", channel_id: "channel-1", page_name: "stability", source: "source", state: "running", ledger_json: {},
+  if (query.name === "norn_message_programs_view_v2") return [{
+    program_id: "program-1", channel_id: "channel-1", page_name: "stability", source: "source", state: "running", stop_reason: null, ledger_json: {},
   }];
   if (query.name === "norn_request_view_v3") return [{ channel_id: "channel-1", holder: "grok", delivery_message_id: "norn:rabcdefgh23:0", delegated_by_reader: false, request_json: {} }];
   if (query.name === "norn_deleted_conversations_v1") return [{ channel_id: "gone" }];

@@ -6,7 +6,7 @@ import {
   type NornRequestCardMetadata, type NornRequestCardPresentation, type NornRequestFormQuestion, type NornRequestHarnessBridge,
   type NornRequestOption, type NornRequestResolution,
 } from "@xmatrix/protocol";
-import { NORN_HANDED_ON_REASON, type NornProgramState, type NornProgramWrite, type NornStep } from "@xmatrix/db";
+import { NORN_HANDED_ON_REASON, NORN_REMOVED_FROM_PAGE, type NornProgramState, type NornProgramWrite, type NornStep } from "@xmatrix/db";
 import {
   checkSource, diffProgramUpgrade, elaborate, hostSources, manifestEventForm, pinProgramDefinitions, readInterface, readLibrary,
   type Form, type Library, type ProgramPin, type ReportForm, type UpgradeDiff,
@@ -17,7 +17,7 @@ import { compile, type Code } from "./vendor/norn/runtime/code";
 import { checkFacts } from "./vendor/norn/runtime/facts";
 import { start } from "./vendor/norn/runtime/machine";
 import {
-  delegate, deliverEvent, emptyLedger, evaluate, hold, holdKind, holdKindKey, migrateLedger, occur, preparedAction, previewEdit, reclaim, settle, stop, take, verifyMigration,
+  delegate, deliverEvent, emptyLedger, evaluate, hold, holdKind, holdKindKey, migrateLedger, occur, preparedAction, previewEdit, reclaim, settle, settleDue, stop, take, verifyMigration,
   type CloudEventInput, type Delegation, type EditPreview, type Ledger, type LedgerRequest, type MigrationReport, type MigrationResult,
   type MigrationStep, type Pass, type PassOptions, type Reply,
 } from "./vendor/norn/runtime/ledger";
@@ -1492,14 +1492,11 @@ export function nornStep(act?: NornAct,
         return { write: null, result: { status: "running" } };
       }
     }
-    const checked = checkNornProgram(state.source, {
-      ...(activeLibraries && Object.keys(activeLibraries).length ? { libraries: activeLibraries } : {}),
-      ...(ledger.pinnedBuiltinLibraries ? { pinnedBuiltins: ledger.pinnedBuiltinLibraries } : {}),
-      ...(isLegacy ? { legacyKey: true } : {}),
-      ...(ledger.pinnedStd ? { stdSource: ledger.pinnedStd } : { legacyStd: scheme === 1 ? "v1" : scheme === 2 ? "v2" : false }),
-    });
+    const prevRequests = new Map(state.requests.map(row => [row.requestId, row]));
+    const draining = state.stopReason === NORN_REMOVED_FROM_PAGE;
     let refusal: string | undefined, returnedTo: string | undefined, nextDue: number | null = null, taken = false;
     let settledReply: Reply | undefined;
+    let drainingRemaining = false;
     // What the program says is new to the ledger in the pass that says it, so it is collected here and nowhere else.
     const said: { to: string; text: string }[] = [];
     let waits: unknown[] = [];
@@ -1507,13 +1504,28 @@ export function nornStep(act?: NornAct,
     let latestHolding: string[] = [];
     // A program is checked where it is written, so text that does not check here was written for another
     // build of the Hub: one being rolled out, or one rolled back. The program is left as it is and the pass is
-    // tried again later, on a build that reads it. Stopping it would end work that nothing is wrong with.
-    // A stop needs no reading of the text, so it is taken either way.
-    if (state.stopReason !== null) stop(ledger, now, state.stopReason);
-    else if ("refusal" in checked) {
-      return { write: { retryAtMs: now + NORN_RECHECK_MS, ...(occurred ? { ledger } : {}) },
-        result: { status: "running", refusal: `The program does not check on this build of the Hub yet:\n${checked.refusal}` } };
+    // tried again later, on a build that reads it. Stopping or draining needs no reading of the text, so it is
+    // taken either way.
+    if (state.stopReason !== null && !draining) {
+      stop(ledger, now, state.stopReason);
     } else {
+      let checkedCode: Code | undefined;
+      if (!draining) {
+        const checked = checkNornProgram(state.source, {
+          ...(activeLibraries && Object.keys(activeLibraries).length ? { libraries: activeLibraries } : {}),
+          ...(ledger.pinnedBuiltinLibraries ? { pinnedBuiltins: ledger.pinnedBuiltinLibraries } : {}),
+          ...(isLegacy ? { legacyKey: true } : {}),
+          ...(ledger.pinnedStd ? { stdSource: ledger.pinnedStd } : { legacyStd: scheme === 1 ? "v1" : scheme === 2 ? "v2" : false }),
+        });
+        if ("refusal" in checked) {
+          return { write: { retryAtMs: now + NORN_RECHECK_MS, ...(occurred ? { ledger } : {}) },
+            result: { status: "running", refusal: `The program does not check on this build of the Hub yet:\n${checked.refusal}` } };
+        }
+        checkedCode = checked.code;
+      } else {
+        // Close any expired in-flight requests under their original `~by` deadline before checking remaining work.
+        settleDue(ledger, now);
+      }
       const asked = act ? ledger.requests[act.requestId] : undefined;
       if (act && asked && "reply" in act) {
         const read = "typed" in act.reply ? readNornAnswer(asked, act.reply.typed) : undefined;
@@ -1550,8 +1562,9 @@ export function nornStep(act?: NornAct,
         const person = personHolder(request.holder);
         const handedOn = ledger.evidence.some(entry => entry.request === request.id && entry.reason === NORN_HANDED_ON_REASON);
         // Work that broke off (a turn that failed, a Run that never started) is not the Agent giving up: the request
-        // goes once to a new Instance, as a new holding, which is delivered again. What the first one left is evidence.
-        if (!person && row.brokeOff && nornBrokeHandoffGate(handedOn ? 1 : 0, false) === "hand_on_once") {
+        // goes once to a new Instance, as a new holding, which is delivered again. While draining after block removal,
+        // never respawn a new Instance: settle immediately as Broke instead.
+        if (!draining && !person && row.brokeOff && nornBrokeHandoffGate(handedOn ? 1 : 0, false) === "hand_on_once") {
           ledger.evidence.push({ request: request.id, holder: request.holder, at: now, reason: NORN_HANDED_ON_REASON,
             reply: { tag: "Broke", reason: "The Agent's work on this request broke off without an answer" } });
           request.epoch++;
@@ -1561,114 +1574,155 @@ export function nornStep(act?: NornAct,
           : handedOn ? "The Agent's work on this request ended without an answer, the second time on a new Instance"
           : "The Agent's work on this request ended without an answer" }, now, row.epoch);
       }
-      nornPasses(checked.code, ledger, now, pass => {
-        nextDue = pass.nextDue;
-        latestPassBranches = pass.branches;
-        // Surface `accepting` request validator rejections directly back to the respondent so they can retry.
-        if (act && asked && "reply" in act) {
-          const validationError = pass.validationErrors?.find(err => err.id === asked.id);
-          if (validationError) {
-            refusal = validationError.reason;
-            taken = false;
-            settledReply = undefined;
+      if (draining) {
+        // Graceful drain: keep already-delivered (or delegated) in-flight requests open without evaluating
+        // subsequent steps, next rounds, or switch retry/fallback branches. Undelivered requests and
+        // pending `prepare` approvals (which can never reach `perform`) are cancelled immediately.
+        const delegatedIds = new Set((ledger.delegations ?? []).map(entry => entry.request));
+        const inFlight: LedgerRequest[] = [];
+        for (const request of Object.values(ledger.requests)) {
+          if (request.reply !== null || request.verb === "spawn") continue;
+          const row = prevRequests.get(request.id);
+          const wasDelegated = Boolean(request.delegatedBy) || delegatedIds.has(request.id);
+          if ((appRequest(request) && request.verb === "prepare") || (!row?.delivered && !wasDelegated)) {
+            request.reply = { tag: "Cancelled" };
+            request.settledAt = now;
+            continue;
           }
+          inFlight.push(request);
         }
-        // The streams a plain wait is on, and those the program's loops take from while a handler works:
-        // an event on one of the latter is kept for the loop, which handles it when the round is over.
-        const streams = [...(pass.waiting?.targets ?? []).flatMap(target => target.kind === "stream" ? [target.source] : []), ...pass.listening];
-        const uniqueStreams = streams.filter((stream, index) => streams.findIndex(other => eventKey(other) === eventKey(stream)) === index);
-        const heldKinds = new Set<string>(pass.holding);
-        for (const stream of uniqueStreams) {
-          if (stream.name === "Holds.members" && stream.args[0]) {
-            try { heldKinds.add(holdKindKey(stream.args[0])); } catch { /* ignore */ }
-          } else if (stream.name === "Holds.changes" && stream.args[0]?.type === "variant" && stream.args[0].name === "Held" && stream.args[0].args[0]) {
-            try { heldKinds.add(holdKindKey(stream.args[0].args[0])); } catch { /* ignore */ }
+        if (inFlight.length === 0) {
+          stop(ledger, now, state.stopReason!);
+        } else {
+          for (const request of inFlight) {
+            if (request.by !== null && (nextDue === null || request.by < nextDue)) nextDue = request.by;
           }
+          drainingRemaining = true;
         }
-        latestHolding = [...heldKinds];
-        waits = [...uniqueStreams, ...latestHolding.map(kind => ({ type: "hold", kind }))];
-        said.push(...pass.said);
-        // A round whose handler ended in anything but an answer is told in the program's conversation, once.
-        for (const entry of pass.log) {
-          if (entry.kind === "handlerFailed") said.push({ to: "", text: `A round of this program did not succeed: ${show(entry.reply)}` });
-        }
-      });
+      } else {
+        nornPasses(checkedCode!, ledger, now, pass => {
+          nextDue = pass.nextDue;
+          latestPassBranches = pass.branches;
+          // Surface `accepting` request validator rejections directly back to the respondent so they can retry.
+          if (act && asked && "reply" in act) {
+            const validationError = pass.validationErrors?.find(err => err.id === asked.id);
+            if (validationError) {
+              refusal = validationError.reason;
+              taken = false;
+              settledReply = undefined;
+            }
+          }
+          // The streams a plain wait is on, and those the program's loops take from while a handler works:
+          // an event on one of the latter is kept for the loop, which handles it when the round is over.
+          const streams = [...(pass.waiting?.targets ?? []).flatMap(target => target.kind === "stream" ? [target.source] : []), ...pass.listening];
+          const uniqueStreams = streams.filter((stream, index) => streams.findIndex(other => eventKey(other) === eventKey(stream)) === index);
+          const heldKinds = new Set<string>(pass.holding);
+          for (const stream of uniqueStreams) {
+            if (stream.name === "Holds.members" && stream.args[0]) {
+              try { heldKinds.add(holdKindKey(stream.args[0])); } catch { /* ignore */ }
+            } else if (stream.name === "Holds.changes" && stream.args[0]?.type === "variant" && stream.args[0].name === "Held" && stream.args[0].args[0]) {
+              try { heldKinds.add(holdKindKey(stream.args[0].args[0])); } catch { /* ignore */ }
+            }
+          }
+          latestHolding = [...heldKinds];
+          waits = [...uniqueStreams, ...latestHolding.map(kind => ({ type: "hold", kind }))];
+          said.push(...pass.said);
+          // A round whose handler ended in anything but an answer is told in the program's conversation, once.
+          for (const entry of pass.log) {
+            if (entry.kind === "handlerFailed") said.push({ to: "", text: `A round of this program did not succeed: ${show(entry.reply)}` });
+          }
+        });
+      }
     }
     if (act && !taken && refusal === undefined) refusal = "The request has already ended";
     const activeBranches: NornBranchChannel[] = [];
     if (state.pageId && state.pageName) {
-      // Nested `forEach` loops prepend `loop:` on each nesting level (`loop:loop:...`);
-      // stripping leading `loop:` prefixes restores a strict slash-delimited ancestry path.
-      const normalizeBranchScope = (scope: string): string => scope.replace(/^(?:loop:)+/u, "");
-      type BranchDescriptor = NornBranchChannel & { active: boolean; spawnId?: string };
-      const descriptors: BranchDescriptor[] = [];
-      for (const branch of latestPassBranches) {
-        const loopName = branch.loop.replace(/^loop:/u, "");
-        let partition = branch.partition;
-        if (partition.startsWith("\"") && partition.endsWith("\"")) {
-          try {
-            const parsed = JSON.parse(partition);
-            if (typeof parsed === "string") partition = parsed;
-          } catch { /* keep raw partition representation */ }
+      if (drainingRemaining) {
+        if (ledger.branchMeta) {
+          const activeBranchKeys = new Set(
+            Object.values(ledger.requests)
+              .filter(req => req.reply === null && req.verb !== "spawn")
+              .map(req => ledger.requestBranches?.[req.id])
+              .filter((key): key is string => Boolean(key)),
+          );
+          for (const entry of Object.values(ledger.branchMeta)) {
+            entry.active = activeBranchKeys.has(entry.key);
+            if (entry.active) activeBranches.push({ key: entry.key, label: entry.label, scope: entry.scope, channelId: entry.channelId });
+          }
         }
-        const key = `${loopName}:${partition}`;
-        descriptors.push({
-          key,
-          label: partition,
-          scope: branch.scope,
-          channelId: nornBranchConversationId(state.pageId, state.pageName, key),
-          active: true,
-        });
-      }
-      for (const req of Object.values(ledger.requests)) {
-        if (req.verb !== "spawn" || req.text === "$spawn" || !req.spawnScope) continue;
-        const spawnNorm = normalizeBranchScope(req.spawnScope);
-        const outer = descriptors
-          .filter(d => {
-            if (d.spawnId) return false;
-            const dNorm = normalizeBranchScope(d.scope);
-            return spawnNorm === dNorm || spawnNorm.startsWith(`${dNorm}/`);
-          })
-          .sort((a, b) => normalizeBranchScope(b.scope).length - normalizeBranchScope(a.scope).length)[0];
-        const key = outer ? `${outer.key}/spawn:${req.text}` : `spawn:${req.text}`;
-        const label = outer ? `${outer.label} · ${req.text}` : req.text;
-        descriptors.push({
-          key,
-          label,
-          scope: req.spawnScope,
-          channelId: nornBranchConversationId(state.pageId, state.pageName, key),
-          active: req.reply === null,
-          spawnId: req.id,
-        });
-      }
-      if (descriptors.length > 0 || ledger.branchMeta) {
-        const meta = (ledger.branchMeta ??= {});
-        const reqBranches = (ledger.requestBranches ??= {});
-        for (const existing of Object.values(meta)) existing.active = false;
-        for (const desc of descriptors) {
-          meta[desc.key] = { key: desc.key, label: desc.label, scope: desc.scope, channelId: desc.channelId, active: desc.active };
+      } else {
+        // Nested `forEach` loops prepend `loop:` on each nesting level (`loop:loop:...`);
+        // stripping leading `loop:` prefixes restores a strict slash-delimited ancestry path.
+        const normalizeBranchScope = (scope: string): string => scope.replace(/^(?:loop:)+/u, "");
+        type BranchDescriptor = NornBranchChannel & { active: boolean; spawnId?: string };
+        const descriptors: BranchDescriptor[] = [];
+        for (const branch of latestPassBranches) {
+          const loopName = branch.loop.replace(/^loop:/u, "");
+          let partition = branch.partition;
+          if (partition.startsWith("\"") && partition.endsWith("\"")) {
+            try {
+              const parsed = JSON.parse(partition);
+              if (typeof parsed === "string") partition = parsed;
+            } catch { /* keep raw partition representation */ }
+          }
+          const key = `${loopName}:${partition}`;
+          descriptors.push({
+            key,
+            label: partition,
+            scope: branch.scope,
+            channelId: nornBranchConversationId(state.pageId, state.pageName, key),
+            active: true,
+          });
         }
-        const byScopeDesc = [...descriptors]
-          .map(desc => ({ desc, norm: normalizeBranchScope(desc.scope) }))
-          .sort((a, b) => b.norm.length - a.norm.length);
-        const bySpawnId = new Map(descriptors.filter(d => d.spawnId).map(d => [d.spawnId!, d]));
         for (const req of Object.values(ledger.requests)) {
-          // A connected app's prepare, perform or read stays in the program's conversation.
-          // The branch isolates Agent instances; the approval card, the receipt and an
-          // attachment the action names (an MP4 for X.prepareVideo) are read where the
-          // program runs. A request already recorded on a branch keeps that channel.
-          if (req.verb === "spawn" || reqBranches[req.id] || appRequest(req)) continue;
-          const reqNorm = normalizeBranchScope(req.scope ?? req.openedBy ?? "");
-          const matched = byScopeDesc.find(({ norm }) => reqNorm === norm || reqNorm.startsWith(`${norm}/`))?.desc
-            ?? (req.spawnOwner ? bySpawnId.get(req.spawnOwner) : undefined);
-          if (matched) reqBranches[req.id] = matched.key;
+          if (req.verb !== "spawn" || req.text === "$spawn" || !req.spawnScope) continue;
+          const spawnNorm = normalizeBranchScope(req.spawnScope);
+          const outer = descriptors
+            .filter(d => {
+              if (d.spawnId) return false;
+              const dNorm = normalizeBranchScope(d.scope);
+              return spawnNorm === dNorm || spawnNorm.startsWith(`${dNorm}/`);
+            })
+            .sort((a, b) => normalizeBranchScope(b.scope).length - normalizeBranchScope(a.scope).length)[0];
+          const key = outer ? `${outer.key}/spawn:${req.text}` : `spawn:${req.text}`;
+          const label = outer ? `${outer.label} · ${req.text}` : req.text;
+          descriptors.push({
+            key,
+            label,
+            scope: req.spawnScope,
+            channelId: nornBranchConversationId(state.pageId, state.pageName, key),
+            active: req.reply === null,
+            spawnId: req.id,
+          });
         }
-        for (const entry of Object.values(meta)) {
-          if (entry.active) activeBranches.push({ key: entry.key, label: entry.label, scope: entry.scope, channelId: entry.channelId });
+        if (descriptors.length > 0 || ledger.branchMeta) {
+          const meta = (ledger.branchMeta ??= {});
+          const reqBranches = (ledger.requestBranches ??= {});
+          for (const existing of Object.values(meta)) existing.active = false;
+          for (const desc of descriptors) {
+            meta[desc.key] = { key: desc.key, label: desc.label, scope: desc.scope, channelId: desc.channelId, active: desc.active };
+          }
+          const byScopeDesc = [...descriptors]
+            .map(desc => ({ desc, norm: normalizeBranchScope(desc.scope) }))
+            .sort((a, b) => b.norm.length - a.norm.length);
+          const bySpawnId = new Map(descriptors.filter(d => d.spawnId).map(d => [d.spawnId!, d]));
+          for (const req of Object.values(ledger.requests)) {
+            // A connected app's prepare, perform or read stays in the program's conversation.
+            // The branch isolates Agent instances; the approval card, the receipt and an
+            // attachment the action names (an MP4 for X.prepareVideo) are read where the
+            // program runs. A request already recorded on a branch keeps that channel.
+            if (req.verb === "spawn" || reqBranches[req.id] || appRequest(req)) continue;
+            const reqNorm = normalizeBranchScope(req.scope ?? req.openedBy ?? "");
+            const matched = byScopeDesc.find(({ norm }) => reqNorm === norm || reqNorm.startsWith(`${norm}/`))?.desc
+              ?? (req.spawnOwner ? bySpawnId.get(req.spawnOwner) : undefined);
+            if (matched) reqBranches[req.id] = matched.key;
+          }
+          for (const entry of Object.values(meta)) {
+            if (entry.active) activeBranches.push({ key: entry.key, label: entry.label, scope: entry.scope, channelId: entry.channelId });
+          }
         }
       }
     }
-    const prevRequests = new Map(state.requests.map(row => [row.requestId, row]));
     const status = ledger.ended ? ledger.ended.status : "running";
     const indexedRequests = Object.values(ledger.requests)
       .filter(request => request.verb !== "spawn" && (prevRequests.has(request.id) || request.reply === null))
@@ -1704,6 +1758,7 @@ export function nornStep(act?: NornAct,
       }
     }
     const write: NornProgramWrite = { ledger, state: status, nextDueMs: ledger.ended ? null : nextDue,
+      ...(drainingRemaining ? { stopReason: state.stopReason } : {}),
       // Only external participant requests that were or will be delivered are indexed; internal `spawn` handles are settled by the evaluator.
       requests: indexedRequests,
       waits, notices: said.map(({ to, text: body }) => ({ noticeId: reference(), recipient: to, body })) };
