@@ -33,7 +33,7 @@ const RESTING_PHASES: &[&str] = &[
     "effort_selected",
 ];
 
-fn is_resting_phase(phase: &str) -> bool {
+pub(crate) fn is_resting_phase(phase: &str) -> bool {
     RESTING_PHASES.contains(&phase) || phase.ends_with("_app_ready")
 }
 

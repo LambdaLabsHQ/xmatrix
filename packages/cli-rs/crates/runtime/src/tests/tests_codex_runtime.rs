@@ -4040,6 +4040,256 @@ fn a_handoff_request_sits_next_to_its_run_status_file() {
     );
 }
 
+#[test]
+fn daemon_supersedes_stale_or_older_version_handoff_requests_while_preferring_fresh_runs() {
+    use super::next_daemon_run_handoff;
+    let now = 100 * 60 * 1000;
+    let requested = HashMap::new();
+
+    // A pending request for an older daemon version (past the 3m in-progress window)
+    // is superseded so a stale `.handoff.json` never blocks future upgrades.
+    let mut older_version_pending = handoff_candidate(
+        "old-pending",
+        "0.16.498",
+        "turn_completed",
+        Some(now - 4 * 60 * 1000),
+    );
+    older_version_pending.pending.as_mut().unwrap().version = "0.16.499".to_string();
+    assert_eq!(
+        next_daemon_run_handoff(&[older_version_pending], &requested, "0.16.500", now)
+            .map(|candidate| candidate.key.as_str()),
+        Some("old-pending")
+    );
+
+    // Same-version pending past the 10m retry window is also eligible again,
+    // while runs with no pending file are still picked first.
+    let retryable_pending = || {
+        handoff_candidate(
+            "retryable",
+            "0.16.499",
+            "turn_completed",
+            Some(now - 11 * 60 * 1000),
+        )
+    };
+    let fresh_waiting = handoff_candidate("fresh", "0.16.499", "turn_completed", None);
+    assert_eq!(
+        next_daemon_run_handoff(
+            &[retryable_pending(), fresh_waiting],
+            &requested,
+            "0.16.500",
+            now,
+        )
+        .map(|candidate| candidate.key.as_str()),
+        Some("fresh")
+    );
+    assert_eq!(
+        next_daemon_run_handoff(&[retryable_pending()], &requested, "0.16.500", now)
+            .map(|candidate| candidate.key.as_str()),
+        Some("retryable")
+    );
+
+    // Same-version pending between 3m and 10m is NOT immediately rewritten.
+    let cooling_down = handoff_candidate(
+        "cooling",
+        "0.16.499",
+        "turn_completed",
+        Some(now - 4 * 60 * 1000),
+    );
+    assert!(next_daemon_run_handoff(&[cooling_down], &requested, "0.16.500", now).is_none());
+}
+
+#[test]
+fn stale_antigravity_background_tasks_clear_only_when_resting_and_disk_idle() {
+    use super::should_clear_stale_antigravity_background_tasks;
+    let brain = std::env::temp_dir().join(format!(
+        "xmatrix-stale-agy-bg-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let session_id = "sess-ghost-bg";
+    let sys = brain.join(session_id).join(".system_generated");
+    std::fs::create_dir_all(sys.join("tasks")).unwrap();
+    std::fs::create_dir_all(sys.join("messages").join("undelivered")).unwrap();
+
+    let now = 200 * 60 * 1000;
+    let mut marker = replacement_ready_marker(42, "4.16.1-beta.378", Some(now - 5 * 60 * 1000));
+    marker.phase = "turn_completed".to_string();
+    marker.wrapper_args = Some(vec!["agy".to_string()]);
+    marker.background_tasks = Some(2);
+
+    // Resting Antigravity run with no active subagents, task logs, or wakeups clears.
+    assert!(should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // Non-Antigravity harness (Claude) is never touched.
+    let mut claude_marker = marker.clone();
+    claude_marker.wrapper_args = Some(vec!["claude".to_string()]);
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("claude"),
+        &claude_marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // Within the 60s resting grace window, keep reported background tasks.
+    let mut just_finished = marker.clone();
+    just_finished.wrapper_ready_at_millis = Some(now - 30 * 1000);
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &just_finished,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // Active turn is never cleared.
+    let mut running = marker.clone();
+    running.phase = "turn_running".to_string();
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &running,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // A fresh running background command log blocks clearing.
+    let task_log = sys.join("tasks").join("task-101.log");
+    std::fs::write(&task_log, "running\n").unwrap();
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+    std::fs::remove_file(&task_log).unwrap();
+
+    // A fresh undelivered wakeup message blocks clearing.
+    let wakeup = sys.join("messages").join("undelivered").join("wake.json");
+    std::fs::write(&wakeup, r#"{"sender":"system","content":"wake"}"#).unwrap();
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+    std::fs::remove_file(&wakeup).unwrap();
+
+    // Without a session id, require the full 45m ANTIGRAVITY_TASK_STALE_AFTER window.
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        None,
+        now,
+    ));
+    let mut long_idle = marker.clone();
+    long_idle.wrapper_ready_at_millis = Some(now - 46 * 60 * 1000);
+    assert!(should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &long_idle,
+        Some(&brain),
+        None,
+        now,
+    ));
+
+    let _ = std::fs::remove_dir_all(&brain);
+}
+
+#[test]
+fn recovered_standby_run_env_populates_run_identity_and_drops_standby_slot() {
+    use super::{HANDOFF_REPLACEMENT_REMOVED_ENV, recovered_run_env_from_persisted_run};
+    assert!(
+        HANDOFF_REPLACEMENT_REMOVED_ENV
+            .contains(&xmatrix_cli_core::run_env::STANDBY_SLOT_ENV)
+    );
+    let run: super::PersistedDaemonRun = serde_json::from_value(serde_json::json!({
+        "pid": 4000800,
+        "profileId": "profile:test",
+        "cwd": "/home/daniel/.xmatrix-management/standby-abc",
+        "runId": "chan-1:1#1",
+        "executionKey": "exec:1",
+        "instanceId": "chan-1:1",
+        "resumeSessionKey": "resume:u:chan-1:chan-1:1",
+        "agentId": "chan-1:1",
+        "agentName": "antigravity",
+        "agentPresetId": "antigravity",
+        "authCapability": "sha256:authcap",
+        "requestCapability": "sha256:reqcap",
+        "requestContext": {
+            "agentId": "chan-1:1",
+            "agentName": "antigravity",
+            "spaceId": "space-1",
+            "channelId": "chan-1",
+            "runId": "chan-1:1#1",
+            "executionKey": "exec:1",
+            "workspaceCwd": "/home/daniel/.xmatrix-management/standby-abc",
+            "admittedSecrets": []
+        },
+        "statusFilePath": "/home/daniel/.config/xmatrix/runs/chan-1.status.json",
+        "stdoutLogPath": "/home/daniel/.config/xmatrix/runs/chan-1.out.log",
+        "stderrLogPath": "/home/daniel/.config/xmatrix/runs/chan-1.err.log",
+        "updatedAt": "1"
+    }))
+    .unwrap();
+    let env = recovered_run_env_from_persisted_run(
+        &run,
+        Some("http://127.0.0.1:41001"),
+        Some("http://127.0.0.1:41002"),
+        Some(r#"{"machineId":"machine:abc"}"#),
+    );
+    assert_eq!(
+        env.get("XMATRIX_RUN_STATUS_FILE").map(String::as_str),
+        Some("/home/daniel/.config/xmatrix/runs/chan-1.status.json")
+    );
+    assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("chan-1:1#1"));
+    assert_eq!(env.get("XMATRIX_EXECUTION_KEY").map(String::as_str), Some("exec:1"));
+    assert_eq!(
+        env.get("XMATRIX_AUTO_JOIN_CHANNEL_ID").map(String::as_str),
+        Some("chan-1")
+    );
+    assert_eq!(
+        env.get("XMATRIX_RESUME_SESSION_KEY").map(String::as_str),
+        Some("resume:u:chan-1:chan-1:1")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_AUTH_CAPABILITY").map(String::as_str),
+        Some("sha256:authcap")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_REQUEST_CAPABILITY").map(String::as_str),
+        Some("sha256:reqcap")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_AUTH_URL").map(String::as_str),
+        Some("http://127.0.0.1:41001")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_REQUEST_URL").map(String::as_str),
+        Some("http://127.0.0.1:41002")
+    );
+    assert_eq!(
+        env.get("XMATRIX_WORKSPACE_MACHINE_ID").map(String::as_str),
+        Some("machine:abc")
+    );
+    assert!(!env.contains_key(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV));
+}
+
 #[cfg(unix)]
 async fn assert_daemon_registry_snapshot(registry: &DaemonRunRegistry, run_id: &str, pid: u32) {
     let snapshot = {
