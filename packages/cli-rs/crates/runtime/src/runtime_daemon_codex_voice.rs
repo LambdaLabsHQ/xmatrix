@@ -33,6 +33,7 @@ const MAX_EVENT_TEXT_CHARS: usize = 8_000;
 const MAX_EVENT_BUFFER_LEN: usize = 64;
 const MAX_EVENTS_PER_POLL: usize = 32;
 const MAX_PENDING_TOOL_CALLS: usize = 32;
+const MAX_PENDING_SPEECH_RPCS: usize = 16;
 const MAX_VOICE_CATALOG_ENTRIES: usize = 64;
 const VOICE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_POLL_WAIT_MS: u64 = 8_000;
@@ -68,6 +69,10 @@ pub(crate) struct CodexVoiceExecuteInput {
 enum SessionControl {
     AppendText {
         role: String,
+        text: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    AppendSpeech {
         text: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -331,6 +336,16 @@ enum AppServerInbound {
     UnsupportedServerRequest {
         rpc_id: Value,
     },
+}
+
+fn parse_failed_rpc_id(raw: &str) -> Option<(u64, bool)> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    if value.get("method").is_some() {
+        return None;
+    }
+    let id = value.get("id")?.as_u64()?;
+    let is_error = value.get("error").is_some_and(|err| !err.is_null());
+    Some((id, is_error))
 }
 
 fn parse_app_server_inbound(raw: &str, dual_brain: bool) -> Option<AppServerInbound> {
@@ -732,6 +747,7 @@ pub(crate) async fn execute(input: CodexVoiceExecuteInput) -> MachineCodexVoiceO
             .await
         }
         "append_context" => append_context(input.session_id, input.role, input.text).await,
+        "append_speech" => append_speech(input.session_id, input.text).await,
         "tool_result" => {
             submit_tool_result(input.session_id, input.call_id, input.success, input.text).await
         }
@@ -983,6 +999,7 @@ async fn start_session(
         let _tree = tree;
         let mut next_rpc_id: u64 = 10;
         let mut pending_tool_calls: HashMap<String, Value> = HashMap::new();
+        let mut pending_speech_rpcs: HashMap<u64, String> = HashMap::new();
         let deadline = tokio::time::sleep(MAX_SESSION_LIFETIME);
         tokio::pin!(deadline);
         loop {
@@ -993,6 +1010,31 @@ async fn start_session(
                 line = lines.next_line() => {
                     match line {
                         Ok(Some(raw)) => {
+                            if let Some((rpc_id, is_error)) = parse_failed_rpc_id(&raw)
+                                && let Some(fallback_text) = pending_speech_rpcs.remove(&rpc_id)
+                            {
+                                if is_error {
+                                    // Older Codex CLI builds may not expose `thread/realtime/appendSpeech`;
+                                    // gracefully degrade to `thread/realtime/appendText` with role `user`.
+                                    let fallback_id = next_rpc_id;
+                                    next_rpc_id += 1;
+                                    let _ = write_json_line(
+                                        &mut stdin,
+                                        &json!({
+                                            "jsonrpc": "2.0",
+                                            "id": fallback_id,
+                                            "method": "thread/realtime/appendText",
+                                            "params": {
+                                                "threadId": bg_thread_id,
+                                                "role": "user",
+                                                "text": fallback_text,
+                                            }
+                                        }),
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
                             match parse_app_server_inbound(&raw, dual_brain) {
                                 Some(AppServerInbound::Notification { kind, text, item_id }) => {
                                     let is_closed = kind == "closed";
@@ -1078,6 +1120,33 @@ async fn start_session(
                                 }),
                             )
                             .await;
+                            let _ = reply.send(res);
+                        }
+                        SessionControl::AppendSpeech { text, reply } => {
+                            let id = next_rpc_id;
+                            next_rpc_id += 1;
+                            if pending_speech_rpcs.len() >= MAX_PENDING_SPEECH_RPCS
+                                && let Some(&oldest_id) = pending_speech_rpcs.keys().min()
+                            {
+                                pending_speech_rpcs.remove(&oldest_id);
+                            }
+                            pending_speech_rpcs.insert(id, text.clone());
+                            let res = write_json_line(
+                                &mut stdin,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "method": "thread/realtime/appendSpeech",
+                                    "params": {
+                                        "threadId": bg_thread_id,
+                                        "text": text,
+                                    }
+                                }),
+                            )
+                            .await;
+                            if res.is_err() {
+                                pending_speech_rpcs.remove(&id);
+                            }
                             let _ = reply.send(res);
                         }
                         SessionControl::ToolResult {
@@ -1348,6 +1417,19 @@ async fn append_context(
     .await
 }
 
+async fn append_speech(session_id: String, text: Option<String>) -> MachineCodexVoiceOutcome {
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return failed(&session_id, "append_speech", "Missing text for proactive speech");
+    };
+    send_session_control(
+        session_id,
+        "append_speech",
+        |reply| SessionControl::AppendSpeech { text, reply },
+        "Timed out sending proactive speech to Codex voice session",
+    )
+    .await
+}
+
 async fn submit_tool_result(
     session_id: String,
     call_id: Option<String>,
@@ -1425,6 +1507,43 @@ mod tests {
         assert_eq!(outcome.status, "failed");
         assert_eq!(outcome.action, "append_context");
         assert!(outcome.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn append_speech_validates_text_and_fails_cleanly_when_session_absent() {
+        let empty = append_speech(
+            "00000000-0000-0000-0000-000000000003".to_string(),
+            Some("   ".to_string()),
+        )
+        .await;
+        assert_eq!(empty.status, "failed");
+        assert_eq!(empty.action, "append_speech");
+        assert!(empty.error.as_deref().unwrap_or("").contains("Missing text"));
+
+        let missing = append_speech(
+            "00000000-0000-0000-0000-000000000003".to_string(),
+            Some("Update in #release".to_string()),
+        )
+        .await;
+        assert_eq!(missing.status, "failed");
+        assert_eq!(missing.action, "append_speech");
+        assert!(missing.error.is_some());
+    }
+
+    #[test]
+    fn parses_rpc_response_error_state_for_append_speech_fallback() {
+        assert_eq!(
+            parse_failed_rpc_id(r#"{"jsonrpc":"2.0","id":11,"result":{}}"#),
+            Some((11, false))
+        );
+        assert_eq!(
+            parse_failed_rpc_id(r#"{"jsonrpc":"2.0","id":12,"error":{"code":-32601,"message":"Method not found"}}"#),
+            Some((12, true))
+        );
+        assert_eq!(
+            parse_failed_rpc_id(r#"{"jsonrpc":"2.0","id":13,"method":"item/tool/call","params":{}}"#),
+            None
+        );
     }
 
     #[test]
