@@ -54,6 +54,7 @@ function boundedSpaceId(value: unknown): string {
  */
 export class SpacePlacementHints {
   private readonly entries: SettledCache<string, SpacePlacement>;
+  private readonly channelRoutes: SettledCache<string, ChannelSpaceRoute>;
 
   constructor(
     maximumEntries = 4_096,
@@ -64,6 +65,7 @@ export class SpacePlacementHints {
       throw new DatabaseContractError("Space placement hint bounds are invalid");
     }
     this.entries = new SettledCache(maximumEntries);
+    this.channelRoutes = new SettledCache(maximumEntries);
   }
 
   get(spaceId: string): SpacePlacement | undefined {
@@ -78,6 +80,18 @@ export class SpacePlacementHints {
 
   forget(spaceId: string): void {
     this.entries.delete(spaceId);
+  }
+
+  getChannelRoute(channelId: string): ChannelSpaceRoute | undefined {
+    return this.channelRoutes.get(channelId);
+  }
+
+  rememberChannelRoute(route: ChannelSpaceRoute): void {
+    this.channelRoutes.set(route.channelId, route, Date.now() + this.ttlMs);
+  }
+
+  forgetChannelRoute(channelId: string): void {
+    this.channelRoutes.delete(channelId);
   }
 }
 
@@ -264,8 +278,12 @@ export class PostgresChannelSpaceDirectory {
     context: Omit<DatabaseRequestContext, "placement">,
     channelIdValue: string,
   ): Promise<ChannelSpaceRoute | null> {
-    const read = await this.readRoute<ChannelSpaceRouteRow>(context, channelIdValue,
+    const channelId = boundedDatabaseIdentifier(channelIdValue, "channelId");
+    const cached = this.directoryDatabase.placementHints?.getChannelRoute(channelId);
+    if (cached) return cached;
+    const read = await this.readRoute<ChannelSpaceRouteRow>(context, channelId,
       "channel_space_directory_resolve_v2", CHANNEL_ROUTE_SQL);
+    if (read) this.directoryDatabase.placementHints?.rememberChannelRoute(read.route);
     return read && read.route;
   }
 
@@ -280,6 +298,13 @@ export class PostgresChannelSpaceDirectory {
     context: Omit<DatabaseRequestContext, "placement">,
     channelIdValue: string,
   ): Promise<{ route: ChannelSpaceRoute; placement: SpacePlacement | null } | null> {
+    const channelId = boundedDatabaseIdentifier(channelIdValue, "channelId");
+    const hints = this.directoryDatabase.placementHints;
+    const cachedRoute = hints?.getChannelRoute(channelId);
+    const cachedPlacement = cachedRoute ? hints?.get(cachedRoute.spaceId) : undefined;
+    if (cachedRoute && cachedPlacement) {
+      return { route: cachedRoute, placement: cachedPlacement };
+    }
     const read = await this.readRoute<ChannelSpaceRouteRow & {
       placement_space_id: string | null;
       placement_shard_id: string | null;
@@ -287,7 +312,7 @@ export class PostgresChannelSpaceDirectory {
       placement_state: string | null;
       placement_target_shard_id: string | null;
       placement_plan_class: string | null;
-    }>(context, channelIdValue, "channel_space_directory_resolve_placed_v1",
+    }>(context, channelId, "channel_space_directory_resolve_placed_v1",
       `SELECT route.channel_id, route.space_id, route.shard_id, route.placement_epoch,
           route.entity_version, placement.space_id AS placement_space_id,
           placement.shard_id AS placement_shard_id,
@@ -311,6 +336,8 @@ export class PostgresChannelSpaceDirectory {
     if (current.spaceId !== route.spaceId) {
       throw new DatabaseContractError("Space placement identity differs");
     }
+    hints?.rememberChannelRoute(route);
+    hints?.remember(current);
     return { route, placement: current };
   }
 
@@ -459,5 +486,21 @@ export class PostgresChannelSpaceDirectory {
         maxRows: 0,
       });
     });
+    const hints = this.directoryDatabase.placementHints;
+    if (hints) {
+      for (const mutation of mutations) {
+        if (mutation.state === "deleted") {
+          hints.forgetChannelRoute(mutation.channelId);
+        } else {
+          hints.rememberChannelRoute({
+            channelId: mutation.channelId,
+            spaceId: mutation.spaceId,
+            shardId: mutation.shardId,
+            placementEpoch: mutation.placementEpoch,
+            entityVersion: mutation.entityVersion,
+          });
+        }
+      }
+    }
   }
 }

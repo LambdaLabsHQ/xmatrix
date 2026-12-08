@@ -17,6 +17,7 @@ import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
+import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
 import { fetchChannelCatalogResolve } from "./channel-catalog-query";
 import { useHumanProfileViewState } from "./use-human-profile-view-state";
 import {
@@ -1676,6 +1677,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     show((current) => replaceChannel(current, channel));
     s.broadcastChannelUpsert(channel);
     const created = createConversation({ ...request, token, requestKey }).then((committed) => {
+      // Seed brand-new Channel caches locally before clearing `creatingChannelIds`
+      // so the newly created Channel transitions to open in 0 ms without firing
+      // redundant `/open`, `/evaluation-traces`, `/approvals`, or `/outline` reads.
+      if (!s.historyBook.has(committed.id)) {
+        s.historyBook.set(committed.id, [], false);
+      }
+      recordHistoryTailBase(committed.id);
+      s.noteAuthoritativeHistoryHead(committed.id, committed.historyHeadSequence ?? 0);
+      applyChannelOpenBundleToCaches(queryClient, userId, {
+        channelId: committed.id,
+        spaceId: committed.spaceId,
+        evaluationTraces: [],
+        pendingCrossSpaceReads: [],
+        connectorActionRequests: [],
+        outline: { entries: [] },
+      });
       show((current) => replaceChannel(current, committed));
       s.broadcastChannelUpsert(committed);
       settled();

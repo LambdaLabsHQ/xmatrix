@@ -253,6 +253,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   onSelectMember,
   onChangeView,
   onCancel,
+  onWarmChannels,
   keepMounted = false,
   onExited,
 }: {
@@ -284,6 +285,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   onSelectMember: (userId: string, spaceId?: string) => void;
   onChangeView: (view: AppView) => void;
   onCancel: () => void;
+  onWarmChannels?: (channels: ChannelSnapshot[]) => void;
 }) {
   const { user } = useAuth();
   const userId = user?.id;
@@ -409,6 +411,25 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   }, [agents, channels, filters, messages.more, pending, rankedRows, rerankReading, searchText, space, spaceId, userId]);
 
   const rows = sections.flatMap((section) => section.rows);
+  useEffect(() => {
+    if (!open || !onWarmChannels || rows.length === 0) return;
+    const seen = new Set<string>();
+    const targets: ChannelSnapshot[] = [];
+    for (const row of rows) {
+      let channel: ChannelSnapshot | undefined;
+      if (row.kind === "directory" && row.result.kind === "channel" && row.result.channelId) {
+        channel = channelById.get(row.result.channelId);
+      } else if (row.kind === "message") {
+        channel = channelById.get(row.hit.channelId);
+      }
+      if (channel && !seen.has(channel.id)) {
+        seen.add(channel.id);
+        targets.push(channel);
+        if (targets.length >= 16) break;
+      }
+    }
+    if (targets.length > 0) onWarmChannels(targets);
+  }, [channelById, onWarmChannels, open, rows]);
   useLayoutEffect(() => {
     scrollActiveCommandResultIntoView(rowRefs.current[activeIndex]);
   }, [activeIndex, rows.length]);

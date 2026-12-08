@@ -23,6 +23,7 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
   { method: "GET", path: /^\/api\/channels\/page$/u },
   { method: "POST", path: /^\/api\/channels\/resolve$/u },
   { method: "POST", path: /^\/api\/channels\/open$/u },
+  { method: "POST", path: /^\/api\/channels\/tails$/u },
   { method: "POST", path: /^\/api\/channels$/u },
   { method: "GET", path: /^\/api\/shared-memory$/u },
   { method: "GET", path: /^\/api\/machine-daemons$/u },

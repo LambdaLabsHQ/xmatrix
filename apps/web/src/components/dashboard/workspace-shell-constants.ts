@@ -112,7 +112,7 @@ export const WORKING_SPACE_STORAGE_PREFIX = "xmatrix:working-space:";
 
 export const WORKING_SPACE_KV_KEY = "app:working-space.v1";
 
-export const CHANNEL_HISTORY_CACHE_MAX_CHANNELS = 80;
+export const CHANNEL_HISTORY_CACHE_MAX_CHANNELS = 160;
 
 export const CHANNEL_HISTORY_CACHE_MAX_MESSAGES = 120;
 

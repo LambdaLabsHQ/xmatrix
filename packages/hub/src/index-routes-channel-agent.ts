@@ -32,6 +32,7 @@ import {
   committedChannelWithLiveHumanPresence,
 } from "./channel-response-human-presence";
 import { openChannelBootstrap } from "./channel-open-bundle";
+import { postgresBatchChannelHistoryTails } from "./postgres-message-authority";
 import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
 import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
@@ -502,6 +503,10 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) {
       return c.json({ error: "afterSequence must be a non-negative integer" }, 400);
     }
+    const ifContentRevision = body?.ifContentRevision === undefined ? undefined : Number(body.ifContentRevision);
+    if (ifContentRevision !== undefined && (!Number.isSafeInteger(ifContentRevision) || ifContentRevision < 0)) {
+      return c.json({ error: "ifContentRevision must be a non-negative integer" }, 400);
+    }
     const beforePosition = typeof body?.beforePosition === "string" && body.beforePosition.trim()
       ? body.beforePosition.trim() : undefined;
     const beforeMessageId = typeof body?.beforeMessageId === "string" && body.beforeMessageId.trim()
@@ -512,10 +517,34 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       ...(historyLimit !== undefined ? { historyLimit } : {}),
       ...(order !== undefined ? { order } : {}),
       ...(afterSequence !== undefined ? { afterSequence } : {}),
+      ...(ifContentRevision !== undefined ? { ifContentRevision } : {}),
       ...(beforePosition ? { beforePosition } : {}),
       ...(beforeMessageId ? { beforeMessageId } : {}),
       includeOpenBundle: body?.includeOpenBundle !== false,
       includeOutline: body?.includeOutline === true,
+    });
+    return c.json(result, 200, { "cache-control": "private, no-store" });
+  }));
+  app.post("/api/channels/tails", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    const spaceId = typeof body?.spaceId === "string" ? body.spaceId.trim() : "";
+    if (!spaceId || spaceId.length > 180) {
+      return c.json({ error: "spaceId is required" }, 400);
+    }
+    if (!Array.isArray(body?.channelIds) || body.channelIds.length === 0 || body.channelIds.length > 32 ||
+        body.channelIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 180)) {
+      return c.json({ error: "channelIds must contain between 1 and 32 channel ids" }, 400);
+    }
+    const limit = body?.limit === undefined ? undefined : Number(body.limit);
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 25)) {
+      return c.json({ error: "limit must be between 1 and 25" }, 400);
+    }
+    const result = await postgresBatchChannelHistoryTails(c.env, {
+      spaceId,
+      channelIds: body.channelIds as string[],
+      ...(limit !== undefined ? { limit } : {}),
+      principal: { kind: "user", id: authUser.id },
     });
     return c.json(result, 200, { "cache-control": "private, no-store" });
   }));

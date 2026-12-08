@@ -329,6 +329,7 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     search_rerank: `${api}/search/rerank` as const,
     channel_catalog_resolve: `${api}/channels/resolve` as const,
     channel_open: `${api}/channels/open` as const,
+    channel_tails: `${api}/channels/tails` as const,
     channel: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}`,
     channel_history: (channelId: string) =>
