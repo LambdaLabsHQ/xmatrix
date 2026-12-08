@@ -60,6 +60,22 @@ export interface PlacedAgentCursor {
   readonly resting: boolean;
 }
 
+export interface HostedCommentCursorTarget {
+  readonly threadId: string;
+  readonly targetMessageId: string;
+  readonly entryId?: string;
+}
+
+export interface PlacedCommentCursor {
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly threadId: string;
+  readonly entryId?: string;
+  readonly descriptor: InlineRowCursorDescriptor;
+  readonly record: WorkingPresenceRecord;
+  readonly resting: boolean;
+}
+
 export interface PersistedLiveWorkMeta {
   readonly activity: Extract<ChannelActivity, { kind: "work" }>;
   readonly messageId?: string;
@@ -70,6 +86,10 @@ export interface ChannelAttentionProjection {
   readonly visibleRows: readonly TimelineItem[];
   /** Agent cursors placed on rendered content blocks (`blockId -> list`, every instanceId <= 1 globally). */
   readonly agentCursorsByBlock: ReadonlyMap<string, readonly PlacedAgentCursor[]>;
+  /** Agent and remote Human cursors placed inside hosted inline comment threads (`threadId -> list`). */
+  readonly commentCursorsByThread: ReadonlyMap<string, readonly PlacedCommentCursor[]>;
+  /** Remote Human user IDs currently placed inside a hosted inline comment thread (excluded from parent prose block). */
+  readonly commentPlacedUserIds: ReadonlySet<string>;
   /** Unanchored active Agent cursors when the Channel has no content blocks yet. */
   readonly tailAgentCursors: readonly PlacedAgentCursor[];
   /** Authoritative working_presence records remapped to rendered host blocks (for viewport edge counters). */
@@ -85,7 +105,8 @@ export interface BlockCursorAssignment {
   readonly primaryWorkingCursor?: InlineRowCursorDescriptor;
   readonly extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   readonly parkedCursors?: readonly InlineRowCursorDescriptor[];
-  readonly readingAgentRecord?: WorkingPresenceRecord;
+  /** Reading record (Agent or remote Human) anchored on this block for unified reading-focus cues. */
+  readonly readingRecord?: WorkingPresenceRecord;
   readonly blockPresenceRecords: readonly WorkingPresenceRecord[];
 }
 
@@ -241,21 +262,46 @@ export function filterTimelineForAttention(params: {
   readonly visibleTimeline: readonly TimelineItem[];
   readonly loadedMessageIds: ReadonlySet<string>;
   readonly blockAliases: ReadonlyMap<string, string>;
+  readonly commentTargetsByBlockId: ReadonlyMap<string, HostedCommentCursorTarget>;
 } {
   const { timeline, hostedThreads, hostedMessageIds, isFilteredOut } = params;
   const loadedMessageIds = new Set<string>();
   const blockAliases = new Map<string, string>();
+  const commentTargetsByBlockId = new Map<string, HostedCommentCursorTarget>();
   for (const thread of hostedThreads) {
     const rootHosted = hostedMessageIds.has(thread.id)
       || Boolean(thread.root.id && hostedMessageIds.has(thread.root.id))
       || Boolean(thread.root.messageId && hostedMessageIds.has(thread.root.messageId));
     if (!rootHosted) continue;
+    const rootTarget: HostedCommentCursorTarget = {
+      threadId: thread.id,
+      targetMessageId: thread.targetMessageId,
+    };
     blockAliases.set(thread.id, thread.targetMessageId);
-    if (thread.root.id) blockAliases.set(thread.root.id, thread.targetMessageId);
-    if (thread.root.messageId) blockAliases.set(thread.root.messageId, thread.targetMessageId);
+    commentTargetsByBlockId.set(thread.id, rootTarget);
+    if (thread.root.id) {
+      blockAliases.set(thread.root.id, thread.targetMessageId);
+      commentTargetsByBlockId.set(thread.root.id, rootTarget);
+    }
+    if (thread.root.messageId) {
+      blockAliases.set(thread.root.messageId, thread.targetMessageId);
+      commentTargetsByBlockId.set(thread.root.messageId, rootTarget);
+    }
     for (const reply of thread.replies) {
-      if (reply.messageId) blockAliases.set(reply.messageId, thread.targetMessageId);
-      if (reply.id) blockAliases.set(reply.id, thread.targetMessageId);
+      const replyEntryId = reply.messageId || reply.id;
+      const replyTarget: HostedCommentCursorTarget = {
+        threadId: thread.id,
+        targetMessageId: thread.targetMessageId,
+        ...(replyEntryId ? { entryId: replyEntryId } : {}),
+      };
+      if (reply.messageId) {
+        blockAliases.set(reply.messageId, thread.targetMessageId);
+        commentTargetsByBlockId.set(reply.messageId, replyTarget);
+      }
+      if (reply.id) {
+        blockAliases.set(reply.id, thread.targetMessageId);
+        commentTargetsByBlockId.set(reply.id, replyTarget);
+      }
     }
   }
   const visibleTimeline: TimelineItem[] = [];
@@ -273,7 +319,36 @@ export function filterTimelineForAttention(params: {
     lastVisibleKey = item.messageId || item.id;
     visibleTimeline.push(item);
   }
-  return { visibleTimeline, loadedMessageIds, blockAliases };
+  return { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId };
+}
+
+function buildRemoteHumanDescriptor(params: {
+  readonly record: WorkingPresenceRecord;
+  readonly viewerUserId?: string | null;
+  readonly workingCursorColors: ReadonlyMap<string, string>;
+  readonly cursorDirectory: CursorDirectoryLike;
+  readonly insideComment?: boolean;
+}): InlineRowCursorDescriptor {
+  const { record, viewerUserId, workingCursorColors, cursorDirectory, insideComment = false } = params;
+  const actorKey = workingPresenceActorKey(record.actor);
+  const label = resolveWorkingActorDisplayName(record, (r) => cursorDirectory.names.get(workingPresenceActorKey(r.actor)));
+  const showCaret = record.verb === "editing" || record.verb === "writing";
+  const selection = extractWorkingPresenceSelection(record);
+  const effectiveRecord = insideComment && record.object?.trim() === "评论"
+    ? { ...record, object: undefined }
+    : record;
+  return {
+    actorKind: "user",
+    actorId: record.actor.id,
+    color: resolveWorkingCursorColor({ kind: "user", id: record.actor.id, name: label }, workingCursorColors),
+    label,
+    verbText: formatWorkingCursorAction(effectiveRecord, viewerUserId),
+    showCaret,
+    face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
+    ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+    ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
+    ...selection,
+  };
 }
 
 /**
@@ -295,6 +370,8 @@ export function projectChannelAttention(params: {
   readonly hasOlderMessages?: boolean;
   /** Optional mapping from filtered/hosted message IDs (e.g. inline comments, recalled rows) to a visible host message ID. */
   readonly blockAliases?: ReadonlyMap<string, string>;
+  /** Optional mapping from hosted comment/reply message IDs to their inline comment thread slot. */
+  readonly commentTargetsByBlockId?: ReadonlyMap<string, HostedCommentCursorTarget>;
   /** Optional set of all loaded message IDs in `timeline` so filtered-out loaded rows are never misclassified as unloaded older history. */
   readonly loadedMessageIds?: ReadonlySet<string>;
   /** Authoritative block-level evaluation traces from `data.block_evaluation_traces` (outside `channel_messages`). */
@@ -310,6 +387,7 @@ export function projectChannelAttention(params: {
     viewerUserId,
     hasOlderMessages = false,
     blockAliases,
+    commentTargetsByBlockId,
     loadedMessageIds,
     evaluationTraces = [],
   } = params;
@@ -367,9 +445,17 @@ export function projectChannelAttention(params: {
   }
 
   const agentCursorsByBlock = new Map<string, PlacedAgentCursor[]>();
+  const commentCursorsByThread = new Map<string, PlacedCommentCursor[]>();
+  const commentPlacedUserIds = new Set<string>();
   const tailAgentCursors: PlacedAgentCursor[] = [];
   const effectiveWorkingCursors: WorkingPresenceRecord[] = [];
   const seenAgentIds = new Set<string>();
+
+  const pushCommentCursor = (placed: PlacedCommentCursor) => {
+    const list = commentCursorsByThread.get(placed.threadId);
+    if (list) list.push(placed);
+    else commentCursorsByThread.set(placed.threadId, [placed]);
+  };
 
   pipeValue(
     workingCursors,
@@ -381,10 +467,34 @@ export function projectChannelAttention(params: {
         }
         return isOnlineAgent(record.actor.id);
       }),
-    // 2. Place each record onto at most one block (or tail slot on an empty channel).
+    // 2. Place each record onto at most one block, inline comment thread, or tail slot.
     (records) => {
       for (const record of records) {
         if (record.actor.kind === "user") {
+          const commentTarget = record.blockId ? commentTargetsByBlockId?.get(record.blockId) : undefined;
+          const commentHostVisible = Boolean(
+            commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),
+          );
+          if (commentTarget && commentHostVisible && isActiveWorkingPresenceVerb(record.verb)) {
+            commentPlacedUserIds.add(record.actor.id);
+            pushCommentCursor({
+              actorKind: "user",
+              actorId: record.actor.id,
+              threadId: commentTarget.threadId,
+              ...(commentTarget.entryId ? { entryId: commentTarget.entryId } : {}),
+              descriptor: buildRemoteHumanDescriptor({
+                record,
+                viewerUserId,
+                workingCursorColors,
+                cursorDirectory,
+                insideComment: true,
+              }),
+              record,
+              resting: false,
+            });
+            effectiveWorkingCursors.push(record);
+            continue;
+          }
           const resolvedUserBlockId = record.blockId
             ? (resolveHostBlock(record.blockId)
               ?? (hasOlderMessages && !isKnownLoadedNonHost(record.blockId)
@@ -405,8 +515,15 @@ export function projectChannelAttention(params: {
         const active = isActiveWorkingPresenceVerb(record.verb);
         const allowTailHostFallback = active && record.verb !== "reading";
         const rawBlockId = record.blockId;
+        const commentTarget = rawBlockId ? commentTargetsByBlockId?.get(rawBlockId) : undefined;
+        const commentHostVisible = Boolean(
+          commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),
+        );
+
         let resolvedBlockId: string | undefined;
-        if (rawBlockId) {
+        if (commentTarget && commentHostVisible) {
+          resolvedBlockId = rawBlockId;
+        } else if (rawBlockId) {
           resolvedBlockId = resolveHostBlock(rawBlockId);
           if (!resolvedBlockId) {
             if (hasOlderMessages && !isKnownLoadedNonHost(rawBlockId)) {
@@ -435,13 +552,16 @@ export function projectChannelAttention(params: {
         const persistedStartedAt = persistedWorkStartedAtByInstance.get(instanceId);
         const isReading = record.verb === "reading";
         const showCaret = active && !isReading;
+        const formatSource = commentTarget && commentHostVisible && record.object?.trim() === "评论"
+          ? { ...record, object: undefined }
+          : record;
         const verbText = !active
           ? ""
           : record.verb === "writing"
             ? "正在写"
             : record.verb === "editing"
               ? "正在改"
-              : formatWorkingCursorAction(record, viewerUserId);
+              : formatWorkingCursorAction(formatSource, viewerUserId);
 
         const descriptor: InlineRowCursorDescriptor = {
           actorKind: "agent",
@@ -456,6 +576,19 @@ export function projectChannelAttention(params: {
           ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
           ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
         };
+
+        if (commentTarget && commentHostVisible) {
+          pushCommentCursor({
+            actorKind: "agent",
+            actorId: instanceId,
+            threadId: commentTarget.threadId,
+            ...(commentTarget.entryId ? { entryId: commentTarget.entryId } : {}),
+            descriptor,
+            record: effectiveRecord,
+            resting: !active,
+          });
+          continue;
+        }
 
         const placed: PlacedAgentCursor = {
           instanceId,
@@ -536,6 +669,8 @@ export function projectChannelAttention(params: {
   return {
     visibleRows,
     agentCursorsByBlock,
+    commentCursorsByThread,
+    commentPlacedUserIds,
     tailAgentCursors,
     effectiveWorkingCursors,
     persistedWorkStartedAtByInstance,
@@ -562,24 +697,14 @@ export function resolveBlockCursorAssignment(params: {
     (record) => record.actor.kind === "user" && (!viewerUserId || record.actor.id !== viewerUserId),
   );
 
-  const humanDescriptors: InlineRowCursorDescriptor[] = humans.map((record) => {
-    const actorKey = workingPresenceActorKey(record.actor);
-    const label = resolveWorkingActorDisplayName(record, (r) => cursorDirectory.names.get(workingPresenceActorKey(r.actor)));
-    const showCaret = record.verb === "editing" || record.verb === "writing";
-    const selection = extractWorkingPresenceSelection(record);
-    return {
-      actorKind: "user",
-      actorId: record.actor.id,
-      color: resolveWorkingCursorColor({ kind: "user", id: record.actor.id, name: label }, workingCursorColors),
-      label,
-      verbText: formatWorkingCursorAction(record, viewerUserId),
-      showCaret,
-      face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
-      ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
-      ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
-      ...selection,
-    };
-  });
+  const humanDescriptors: InlineRowCursorDescriptor[] = humans.map((record) =>
+    buildRemoteHumanDescriptor({
+      record,
+      viewerUserId,
+      workingCursorColors,
+      cursorDirectory,
+    }),
+  );
 
   // Primary cursor: active agent (writing/editing/tool/thinking/waiting/reading) > active human > resting agent.
   const activeDescriptors: InlineRowCursorDescriptor[] = [
@@ -587,7 +712,8 @@ export function resolveBlockCursorAssignment(params: {
     ...humanDescriptors,
   ];
   const restingDescriptors: InlineRowCursorDescriptor[] = restingAgentSlots.map((slot) => slot.descriptor);
-  const readingAgentRecord = activeAgentSlots.find((slot) => slot.record.verb === "reading")?.record;
+  const readingRecord = activeAgentSlots.find((slot) => slot.record.verb === "reading")?.record
+    ?? humans.find((record) => record.verb === "reading");
 
   const blockPresenceRecords: WorkingPresenceRecord[] = [
     ...humans,
@@ -612,7 +738,7 @@ export function resolveBlockCursorAssignment(params: {
     ...(primaryWorkingCursor ? { primaryWorkingCursor } : {}),
     ...(extraActiveCursors && extraActiveCursors.length > 0 ? { extraActiveCursors } : {}),
     ...(parkedCursors.length > 0 ? { parkedCursors } : {}),
-    ...(readingAgentRecord ? { readingAgentRecord } : {}),
+    ...(readingRecord ? { readingRecord } : {}),
     blockPresenceRecords,
   };
 }

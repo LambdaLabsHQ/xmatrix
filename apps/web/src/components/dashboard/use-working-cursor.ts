@@ -138,7 +138,9 @@ function escapeCssAttr(value: string): string {
 export function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
   const escaped = escapeCssAttr(blockId);
   const el = document.getElementById(`message:${blockId}`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`)
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-comment-card-id="${escaped}"]`)
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-comment-entry-id="${escaped}"]`);
   return el && scrollRoot.contains(el) ? el : null;
 }
 
@@ -271,11 +273,16 @@ export function useWorkingCursorViewportPartition(
   scrollRoot: HTMLElement | null,
   rows: readonly { id: string; messageId?: string }[],
   records: readonly WorkingPresenceRecord[],
-  options: { excludeUserId?: string; hasOlderMessages?: boolean } = {},
+  options: {
+    excludeUserId?: string;
+    hasOlderMessages?: boolean;
+    blockAliases?: ReadonlyMap<string, string>;
+  } = {},
 ): WorkingCursorViewportPartition {
   const [partition, setPartition] = useState<WorkingCursorViewportPartition>(NO_PARTITION);
   const excludeUserId = options.excludeUserId;
   const hasOlderMessages = Boolean(options.hasOlderMessages);
+  const blockAliases = options.blockAliases;
   const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
   const cachedScrollRootRef = useRef<HTMLElement | null>(null);
 
@@ -298,6 +305,13 @@ export function useWorkingCursorViewportPartition(
       const row = rows[i]!;
       indexByBlockId.set(row.id, i);
       if (row.messageId) indexByBlockId.set(row.messageId, i);
+    }
+    if (blockAliases) {
+      for (const [aliasId, hostId] of blockAliases) {
+        if (indexByBlockId.has(aliasId)) continue;
+        const hostIdx = indexByBlockId.get(hostId);
+        if (hostIdx !== undefined) indexByBlockId.set(aliasId, hostIdx);
+      }
     }
 
     let rafId: number | null = null;
@@ -371,7 +385,7 @@ export function useWorkingCursorViewportPartition(
       observer?.disconnect();
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
     };
-  }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages]);
+  }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages, blockAliases]);
 
   return partition;
 }

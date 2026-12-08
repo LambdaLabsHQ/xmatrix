@@ -2508,11 +2508,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             const appearance = propsRef.current.crdtSession?.resolveCursorFace?.(
               peerUser as PageCursorAwarenessUser,
             );
+            const activity = typeof peerState?.activity === "string" ? peerState.activity : "editing";
             return buildUnifiedPageCursorElement(
               peerUser as PageCursorAwarenessUser,
               clientId,
               Boolean(peerState?.idle),
-              appearance,
+              { ...appearance, activity },
             );
           },
           selectionBuilder: (peerUser) => buildUnifiedPageSelectionAttrs(peerUser),
@@ -3536,6 +3537,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
           editable
           hideFlag={Boolean(selectionBar?.hideLocalCursorFlag)}
+          typingStatusText={props.mode === "edit" ? "正在改" : "正在写"}
+          idleStatusText={props.mode === "edit" ? "在看" : "正在写"}
         />
       </div>
       {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}
