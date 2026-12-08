@@ -372,14 +372,38 @@ async function openChannelTouchingRelay(browser: import("@playwright/test").Page
   await browser.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
 }
 
-test("a conversation lists linked Memory pages in Channel Details instead of a duplicate top bookmark strip", async ({ page: browser }) => {
+test("a conversation embeds linked Memory directly inside the Flow body instead of top bookmarks or Details sidebar", async ({ page: browser }) => {
   await openChannelTouchingRelay(browser);
   await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
-  const detailsMemory = browser.getByTestId("channel-details-memory");
-  await expect(detailsMemory).toContainText("Relay › Status");
-  await detailsMemory.getByRole("button", { name: /Relay › Status/u }).click();
+  await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
+  const embedded = browser.getByTestId("flow-linked-memory").getByTestId("memory-live-window");
+  await expect(embedded).toBeVisible();
+  await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Relay");
+  await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Status");
+  await expect(embedded.getByTestId("memory-live-window-body")).toContainText("In progress");
+  await expect(embedded.getByTestId("memory-live-window-unlink")).toBeVisible();
+  await embedded.getByTestId("memory-live-window-breadcrumb").click();
   await expect(browser.getByTestId("pages-view")).toBeVisible();
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
+});
+
+test("whole-page Memory reads render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
+  await openChannelTouchingRelay(browser, undefined, async () => {
+    await fixtureJson(browser, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+      links: [{ linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "read",
+        createdAt: NOW, lastSeenAt: NOW }],
+    });
+    await fixtureJson(browser, "unlink-relay", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*pageId=p-relay/u,
+      { removed: true }, { method: "DELETE" });
+  });
+  await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
+  await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
+  const refSlip = browser.getByTestId("flow-linked-memory-ref");
+  await expect(refSlip).toBeVisible();
+  await expect(refSlip).toContainText("Relay");
+  await expect(refSlip).toContainText("In progress");
+  await refSlip.getByTestId("flow-linked-memory-unlink").click();
+  await expect.poll(async () => (await fixtureRequestRecords(browser, "unlink-relay")).length).toBe(1);
 });
 
 for (const width of [1000, 1440, 1600]) for (const refused of [false, true]) {
@@ -518,24 +542,24 @@ test.describe("on a phone", () => {
   test.use({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 
   for (const summary of ["Shipping the relay rewrite behind the v2 flag.", undefined]) {
-    test(`the phone head omits duplicate linked Memory strips ${summary ? "with" : "without"} a Summary and keeps Memory in Details`, async ({ page: browser }) => {
+    test(`the phone Flow embeds linked Memory inline ${summary ? "with" : "without"} a Summary and omits duplicate top/Details lists`, async ({ page: browser }) => {
       await openChannelTouchingRelay(browser, summary);
       await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
       await expect(browser.getByTestId("mobile-conversation-pages")).toHaveCount(0);
+      await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
       const plaque = browser.locator(".app-mobile-channel-about");
       if (summary) {
         await expect(plaque).toHaveCount(1);
         await expect(plaque).toContainText("Shipping the relay rewrite");
         const fill = await plaque.evaluate(element => getComputedStyle(element).backgroundColor);
         await expect(browser.locator(".app-topbar").first()).toHaveCSS("background-color", fill);
-        await plaque.getByRole("button", { name: "Open channel Summary" }).click();
       } else {
         await expect(plaque).toHaveCount(0);
-        await browser.getByRole("button", { name: "More", exact: true }).tap();
       }
-      const detailsMemory = browser.getByTestId("channel-details-memory");
-      await expect(detailsMemory).toContainText("Relay › Status");
-      await detailsMemory.getByRole("button", { name: /Relay › Status/u }).click();
+      const embedded = browser.getByTestId("flow-linked-memory").getByTestId("memory-live-window");
+      await expect(embedded).toBeVisible();
+      await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Relay");
+      await embedded.getByTestId("memory-live-window-breadcrumb").click();
       await expect(browser.getByTestId("pages-view")).toBeVisible();
       await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
     });
