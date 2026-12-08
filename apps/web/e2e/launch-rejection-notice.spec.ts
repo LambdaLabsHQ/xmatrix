@@ -53,6 +53,53 @@ test("an older Hub notice without structured kind still becomes a problem card",
     .toContainText("Send the message again", { timeout: 20_000 });
 });
 
+test("an edited block keeps its succeeded launch chip and binds a single rejection only to the failed summon", async ({ page }) => {
+  const editedSummon = {
+    ...SUMMON,
+    body: "First paragraph @antigravity\n\nSecond paragraph @antigravity",
+    editedAt: E2E_NOW,
+    entityVersion: 2,
+  };
+  const succeededLaunch = {
+    launchId: "launch:first",
+    channelId: CHANNEL.id,
+    sourceMessageId: "summon",
+    targetName: "antigravity",
+    targetHarness: "antigravity",
+    launchKind: "message",
+    sourceMention: "@antigravity",
+    runId: `${CHANNEL.id}:1#1`,
+    instanceId: `${CHANNEL.id}:1`,
+    state: "connected",
+    attempt: 0,
+    retryable: false,
+    createdAt: E2E_NOW,
+    updatedAt: E2E_NOW,
+    activity: {
+      runStatus: "running",
+      instanceStatus: "online",
+      hostName: "srv2006562",
+      phase: "turn_running",
+      updatedAt: E2E_NOW,
+      observedAt: E2E_NOW,
+      evidenceStale: false,
+    },
+  };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`,
+    { messages: [editedSummon, NOTICE], hasMore: false });
+  await fixtureJson(page, "invocations", `**/api/xmatrix/channels/${CHANNEL.id}/agent-launches/query`,
+    { launches: [succeededLaunch], rejections: [REJECTION], continuations: [] });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+
+  const block = page.locator('[id="message:summon"]');
+  const chips = block.getByRole("button", { name: /@antigravity/u });
+  await expect(chips).toHaveCount(2, { timeout: 20_000 });
+  await expect(chips.nth(0)).toContainText("Started");
+  await expect(chips.nth(0)).not.toContainText("Failed");
+  await expect(chips.nth(1)).toContainText("Failed");
+});
+
 test.describe("Chinese launch rejection card", () => {
   test.use({ locale: "zh-CN" });
   test("translates title, steps, details, and resend button", async ({ page }) => {
