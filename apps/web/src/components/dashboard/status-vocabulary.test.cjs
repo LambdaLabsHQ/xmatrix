@@ -204,3 +204,36 @@ test("embedded Memory windows stay flat paper slips without card borders, shadow
       offenders.join("\n")
   );
 });
+
+test("Codex Voice UI stays in-place on flat paper/PaperPopover without detached floating cards or spinners", () => {
+  /* Product owner ruling (2026-12-08): Live voice shows its status in place
+     where it is toggled, using flat paper slips and borderless PaperPopover —
+     never a detached bottom-right bg-card/shadow-xl dock, bordered bg-popover
+     dialog, backdrop-blur, or Loader2 spinner. */
+  const targets = tree.files(/codex-voice-(?:control|popover)\.tsx$/);
+  assert.equal(targets.length, 2, "expected codex-voice-control.tsx and codex-voice-popover.tsx");
+  assert.equal(tree.files(/codex-voice-dock\.tsx$/).length, 0, "detached codex-voice-dock.tsx must not return");
+  const FORBIDDEN = [
+    { name: "floating card/popover background", re: /\bbg-(?:card|popover)\b/u },
+    { name: "card/popover drop shadow", re: /\bshadow-(?:md|lg|xl|2xl)\b/u },
+    { name: "outer border utility", re: /(?:^|[\s"'`])border(?:-[a-z0-9[\].]+)?(?=$|[\s"'`])/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
+    { name: "spinning loader", re: /\b(?:Loader2|animate-spin)\b/u },
+  ];
+  const offenders = [];
+  for (const file of targets) {
+    const source = strippedOfComments(tree.read(file));
+    source.split("\n").forEach((line, index) => {
+      for (const check of FORBIDDEN) {
+        if (check.re.test(line)) {
+          offenders.push(`${tree.basename(file)}:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
+        }
+      }
+    });
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    "Codex Voice UI must follow xMatrix flat paper + PaperPopover design rules:\n" + offenders.join("\n")
+  );
+});

@@ -1,0 +1,331 @@
+import { expect, test } from "./fixtures";
+import { fixtureJson } from "./in-page-api-fixtures";
+import {
+  E2E_CHANNEL,
+  E2E_DESKTOP_CONTEXT,
+  E2E_MOBILE_CONTEXT,
+  E2E_SPACE,
+  installWorkspaceStubs,
+  routeHumanSocket,
+} from "./workspace-fixtures";
+
+const CHANNEL_PATH = "/app/personal-sspaceperso/channels/general-cchannelgen";
+
+const SAMPLE_PAGE = {
+  pageId: "p-voice-ui",
+  parentPageId: null,
+  title: "Voice UI Spec",
+  position: "a0",
+  accessMode: "open",
+  headRevision: 1,
+  agentSuggestOnly: false,
+  canEdit: true,
+  updatedAt: "2026-12-08T00:00:00.000Z",
+};
+
+/**
+ * Installs a lightweight fake WebRTC + getUserMedia pair in the browser so E2E
+ * can exercise live, muted, transcript, watch, and pending-send states without
+ * real microphone hardware or an external OpenAI Realtime endpoint.
+ */
+async function installFakeVoiceWebRtc(page: import("@playwright/test").Page) {
+  await page.addInitScript(() => {
+    const win = window as unknown as Record<string, unknown>;
+    let activeChannel: { onmessage: ((ev: { data: string }) => void) | null; send: (data: string) => void } | null = null;
+
+    win.__xmatrixEmitVoiceEvent = (payload: unknown) => {
+      activeChannel?.onmessage?.({ data: JSON.stringify(payload) });
+    };
+
+    class FakeAudioTrack {
+      enabled = true;
+      kind = "audio";
+      readyState = "live";
+      stop() {
+        this.readyState = "ended";
+      }
+    }
+
+    class FakeMediaStream {
+      private tracks: FakeAudioTrack[];
+      constructor(tracks?: FakeAudioTrack[]) {
+        this.tracks = tracks ?? [new FakeAudioTrack()];
+      }
+      getTracks() {
+        return this.tracks;
+      }
+      getAudioTracks() {
+        return this.tracks;
+      }
+    }
+
+    class FakeEventTarget {
+      private listeners = new Map<string, Set<() => void>>();
+      addEventListener(type: string, fn: () => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(fn);
+      }
+      removeEventListener(type: string, fn: () => void) {
+        this.listeners.get(type)?.delete(fn);
+      }
+      protected emit(type: string) {
+        for (const fn of this.listeners.get(type) ?? []) fn();
+      }
+    }
+
+    class FakeDataChannel extends FakeEventTarget {
+      readyState = "connecting";
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      send(_data: string) {}
+      close() {
+        this.readyState = "closed";
+        this.onclose?.();
+      }
+      _open() {
+        this.readyState = "open";
+        this.onopen?.();
+        this.emit("open");
+      }
+    }
+
+    class FakePeerConnection extends FakeEventTarget {
+      iceGatheringState = "complete";
+      connectionState = "connecting";
+      iceConnectionState = "checking";
+      localDescription: { type: string; sdp: string } | null = null;
+      remoteDescription: { type: string; sdp: string } | null = null;
+      ontrack: ((ev: unknown) => void) | null = null;
+      ondatachannel: ((ev: unknown) => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      oniceconnectionstatechange: (() => void) | null = null;
+      private dc: FakeDataChannel | null = null;
+      addTrack() {}
+      createDataChannel() {
+        const dc = new FakeDataChannel();
+        this.dc = dc;
+        activeChannel = dc;
+        return dc;
+      }
+      async createOffer() {
+        return { type: "offer", sdp: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" };
+      }
+      async setLocalDescription(desc: { type: string; sdp: string }) {
+        this.localDescription = desc;
+      }
+      async setRemoteDescription(desc: { type: string; sdp: string }) {
+        this.remoteDescription = desc;
+        setTimeout(() => {
+          this.connectionState = "connected";
+          this.iceConnectionState = "connected";
+          this.dc?._open();
+          this.onconnectionstatechange?.();
+          this.emit("connectionstatechange");
+        }, 25);
+      }
+      close() {
+        this.connectionState = "closed";
+        this.iceConnectionState = "closed";
+      }
+    }
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: async () => new FakeMediaStream(),
+      },
+    });
+    win.RTCPeerConnection = FakePeerConnection;
+  });
+}
+
+async function installVoiceApiFixtures(page: import("@playwright/test").Page) {
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await fixtureJson(page, "voice-pref", "**/api/xmatrix/me/codex-voice", { voice: "cove" });
+  await fixtureJson(
+    page,
+    "voice-status",
+    /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/status$/u,
+    { available: true, machineId: "machine-studio", machineName: "Mac Studio" },
+  );
+  await fixtureJson(page, "voice-page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [SAMPLE_PAGE],
+  });
+  await fixtureJson(page, "voice-page-live", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-ui\/live$/u, {
+    protocol: "xmatrix-page-v2.ticket",
+    socketPath: "/ws/pages/space-personal/p-voice-ui",
+    canEdit: true,
+    headRevision: 1,
+  });
+  await fixtureJson(page, "voice-page-doc", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-ui$/u, {
+    page: {
+      ...SAMPLE_PAGE,
+      body: "# Voice UI Spec\n\nIn-place top bar voice control.\n",
+      revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: SAMPLE_PAGE.updatedAt },
+    },
+  });
+  await fixtureJson(page, "voice-page-awareness", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-ui\/awareness(?:\?.*)?$/u, {
+    pageId: SAMPLE_PAGE.pageId,
+    headRevision: 1,
+    blocks: [],
+  });
+  await fixtureJson(page, "voice-page-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-ui\/read$/u, {
+    revision: 1,
+  });
+  await fixtureJson(
+    page,
+    "voice-action-post",
+    /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions$/u,
+    { controlId: "ctrl-voice-1" },
+    { method: "POST" },
+  );
+  await fixtureJson(
+    page,
+    "voice-action-get",
+    /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u,
+    {
+      controlId: "ctrl-voice-1",
+      status: "ready",
+      sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+      events: [],
+    },
+    { method: "GET", delayMs: 80 },
+  );
+}
+
+test.describe("In-place Codex Voice UI — desktop", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+
+  test("renders flat in-place status strip and borderless PaperPopover without any floating corner dock", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+
+    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+    const header = page.locator(".app-panel-header");
+    const voiceBtn = header.getByTestId("codex-voice-button");
+    await expect(voiceBtn).toBeVisible();
+    await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
+
+    // Start voice: status expands directly in place inside the top bar, with no bottom-right floating dock.
+    await voiceBtn.click();
+    const strip = header.getByTestId("codex-voice-control");
+    await expect(strip).toBeVisible();
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+    await expect(strip).toContainText("Live");
+    await expect(page.getByTestId("codex-voice-dock")).toHaveCount(0);
+
+    // Strip follows flat paper design: zero border, zero drop shadow, zero backdrop-blur.
+    const stripStyle = await strip.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        borderTopWidth: s.borderTopWidth,
+        boxShadow: s.boxShadow,
+        backdropFilter: s.backdropFilter,
+      };
+    });
+    expect(stripStyle.borderTopWidth).toBe("0px");
+    expect(stripStyle.boxShadow).toBe("none");
+    expect(stripStyle.backdropFilter).toBe("none");
+
+    // Inline mute toggles cleanly in place.
+    await strip.getByRole("button", { name: "Mute microphone" }).click();
+    await expect(strip).toHaveAttribute("data-voice-state", "muted");
+    await expect(strip).toContainText("Muted");
+    await strip.getByRole("button", { name: "Unmute microphone" }).click();
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+
+    // Emit a pending-send directive + transcript; anchored PaperPopover opens directly under the control.
+    await page.mouse.move(10, 10);
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __xmatrixEmitVoiceEvent?: (p: unknown) => void }).__xmatrixEmitVoiceEvent;
+      emit?.({ type: "turn.done", turn: { role: "user", transcript: "Post an update to general" } });
+      emit?.({
+        type: "turn.done",
+        turn: { role: "assistant", transcript: "Ready to post [[send:Voice UI is now live in place]]" },
+      });
+    });
+
+    const popover = page.getByTestId("codex-voice-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover).toHaveAttribute("data-material", "paper-popover");
+    await expect(popover.getByTestId("codex-voice-pending-send")).toContainText("Confirm send to #general");
+    await expect(strip).toContainText("Confirm send");
+
+    const popoverStyle = await popover.evaluate((el) => {
+      const s = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const visibleShadow =
+        s.boxShadow !== "none" &&
+        s.boxShadow.split(/,(?![^(]*\))/).some((layer) => {
+          const trimmed = layer.trim();
+          return trimmed.length > 0 && !trimmed.startsWith("rgba(0, 0, 0, 0)");
+        });
+      return {
+        borderTopWidth: s.borderTopWidth,
+        visibleShadow,
+        boxShadow: s.boxShadow,
+        backdropFilter: s.backdropFilter,
+        top: rect.top,
+      };
+    });
+    expect(popoverStyle.borderTopWidth).toBe("0px");
+    expect(popoverStyle.visibleShadow, popoverStyle.boxShadow).toBe(false);
+    expect(popoverStyle.backdropFilter).toBe("none");
+    expect(popoverStyle.top).toBeLessThan(120);
+
+    // Cancel pending send and press Escape to dismiss popover while call remains live.
+    await popover.getByRole("button", { name: "Cancel" }).click();
+    await expect(popover.getByTestId("codex-voice-pending-send")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+
+    // Navigate in-app to a Page and then Agents: exactly one live voice control stays visible in the top bar.
+    await page.locator(".app-sidebar").getByText("Voice UI Spec", { exact: true }).click();
+    await expect(page.getByTestId("pages-view")).toBeVisible();
+    await expect(page.getByTestId("codex-voice-control")).toHaveCount(1);
+    await expect(page.getByTestId("codex-voice-control")).toHaveAttribute("data-voice-state", "live");
+
+    await page.getByRole("button", { name: "Agents" }).click();
+    await expect(page.getByTestId("codex-voice-control")).toHaveCount(1);
+    await expect(page.getByTestId("codex-voice-control")).toHaveAttribute("data-voice-state", "live");
+
+    // End call directly from the in-place strip.
+    await page.getByTestId("codex-voice-control").getByRole("button", { name: "End Codex Voice" }).click();
+    await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
+    await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
+  });
+});
+
+test.describe("In-place Codex Voice UI — mobile", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+
+  test("shows live voice state in the mobile top bar and opens a viewport-clamped PaperPopover", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+
+    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+    const voiceBtn = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
+    await expect(voiceBtn).toBeVisible();
+    await voiceBtn.tap();
+
+    await expect(voiceBtn).toHaveAttribute("data-voice-state", "live");
+    await expect(page.getByTestId("codex-voice-dock")).toHaveCount(0);
+
+    // Tapping the live top-bar button opens a viewport-clamped PaperPopover with Mute and End.
+    await voiceBtn.tap();
+    const popover = page.getByTestId("codex-voice-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover).toHaveAttribute("data-material", "paper-popover");
+    const box = await popover.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(12);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390 - 12);
+
+    await popover.getByRole("button", { name: "End Codex Voice" }).tap();
+    await expect(popover).toHaveCount(0);
+    await expect(voiceBtn).toHaveAttribute("data-voice-state", "idle");
+  });
+});

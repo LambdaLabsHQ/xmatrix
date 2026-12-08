@@ -64,9 +64,7 @@ async function openChannel(page: Page, channel: unknown, history = HISTORY) {
 }
 
 async function openInstanceChannel(page: Page, instance: ReturnType<typeof codexInstanceRecord>, message: Record<string, unknown>) {
-  const socket = await routeHumanSocket(page, (frame, reply) => {
-    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
-  });
+  const socket = await routeHumanSocket(page);
   await openChannel(
     page,
     { ...CHANNEL, memberPresence: {}, memberReadSequences: {}, instanceRecords: [instance] },

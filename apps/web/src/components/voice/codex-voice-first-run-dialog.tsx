@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { Check, Loader2, Mic } from "lucide-react";
+import { Check, Mic } from "lucide-react";
 
 import {
   CenteredDialogShell,
@@ -11,7 +11,6 @@ import {
   DialogPanelHeader,
 } from "@/components/dashboard/centered-dialog-shell";
 import { useCodexVoiceCatalog } from "@/components/dashboard/codex-voice-setting";
-import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import {
@@ -91,9 +90,17 @@ export function CodexVoiceFirstRunDialog({
       />
       <div className="px-5 py-4" data-testid="codex-voice-first-run-dialog">
         {catalogQuery.isPending ? (
-          <DialogInset className="flex items-center gap-2.5 text-muted-foreground">
-            <AnimatedIcon icon={Loader2} className="size-4 shrink-0 animate-spin" />
-            <span>Loading available voices from {machineName}…</span>
+          <DialogInset
+            aria-busy="true"
+            aria-label={`Loading available voices from ${machineName}`}
+            className="space-y-1 p-1.5"
+          >
+            {["w-24", "w-32", "w-20"].map((width, index) => (
+              <div key={index} className="flex items-center justify-between rounded-xl px-2.5 py-2">
+                <span className={cn("app-skeleton-bar h-3.5", width)} />
+                {index === 0 && <span className="app-skeleton-bar h-3 w-11" />}
+              </div>
+            ))}
           </DialogInset>
         ) : voices && voices.length > 0 ? (
           <DialogInset
