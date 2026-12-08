@@ -107,17 +107,18 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   // Multi-slice Live Transclusion: edits to both `Itinerary` and `Stay` render as two
   // distinct focused slices (skipping emptied `Budget` and untouched `Notes`, never dumping full page).
   const card = page.getByTestId("page-edit-card");
+  await expect(card.getByTestId("page-edit-memory-badge")).toHaveText("Memory updated");
   const slices = card.getByTestId("memory-live-window");
   await expect(slices).toHaveCount(2);
 
   const itinerarySlice = slices.nth(0);
-  await expect(itinerarySlice.getByTestId("memory-live-window-badge")).toHaveText("Memory");
-  await expect(itinerarySlice.getByTestId("memory-live-window-breadcrumb")).toContainText("MemoryBali plan› Itinerary");
+  await expect(itinerarySlice.getByTestId("memory-live-window-badge")).toHaveText("Live");
+  await expect(itinerarySlice.getByTestId("memory-live-window-breadcrumb")).toContainText("LiveBali plan› Itinerary");
   await expect(itinerarySlice.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(itinerarySlice.getByTestId("memory-live-window-body")).not.toContainText("Ready.");
 
   const staySlice = slices.nth(1);
-  await expect(staySlice.getByTestId("memory-live-window-breadcrumb")).toContainText("MemoryBali plan› Stay");
+  await expect(staySlice.getByTestId("memory-live-window-breadcrumb")).toContainText("LiveBali plan› Stay");
   await expect(staySlice.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
   await expect(staySlice.getByTestId("memory-live-window-body")).not.toContainText("Ready.");
 
@@ -234,7 +235,7 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
   const liveWindow = latestRow.getByTestId("memory-live-window");
   await expect(liveWindow).toHaveCount(1);
   await expect(liveWindow).toHaveAttribute("data-memory-embed", "true");
-  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory");
+  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory referenced");
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
   // Standalone Memory slip has zero card shadow, zero outer border, and zero backdrop blur.
@@ -569,4 +570,95 @@ test("Placed external Memory blocks render live in Flow, honor read-only permiss
 
   await editableWindow.getByTestId("memory-live-window-unplace").click();
   await expect.poll(async () => fixtureRequests(page, "unplace-placed")).toHaveLength(1);
+});
+
+test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memory read for reads, and toggles cleanly to live", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const updatedPage = { ...PAGE, pageId: "p-updated", title: "Realtime Flow" };
+  const legacyUpdatedPage = { ...PAGE, pageId: "p-legacy-updated", title: "Legacy Link Page" };
+  const readPage = { ...PAGE, pageId: "p-read", title: "Design Spec" };
+  const wholeReadPage = { ...PAGE, pageId: "p-whole-read", title: "Workspace Guide", summary: { text: "Current workspace guidelines.", revision: 4, at: E2E_NOW } };
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
+  await fixtureJson(page, "activity-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ messageId: "m-activity", channelId: E2E_CHANNEL.id, sequence: 1, body: "Shipped the fix and updated Memory.", sentAt: E2E_NOW, from: AGENT }],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [updatedPage, legacyUpdatedPage, readPage, wholeReadPage],
+  });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [
+      { linkId: "l-upd", conversationId: E2E_CHANNEL.id, pageId: updatedPage.pageId, blockId: "itinerary", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-legacy", conversationId: E2E_CHANNEL.id, pageId: legacyUpdatedPage.pageId, blockId: "itinerary", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: readPage.pageId, blockId: "stay", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-whole", conversationId: E2E_CHANNEL.id, pageId: wholeReadPage.pageId, blockId: "", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+    ],
+  });
+
+  await fixtureJson(page, "p-updated-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-updated$/u, {
+    page: { ...updatedPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-updated-prev", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-updated\?revision=3$/u, {
+    page: { ...updatedPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-legacy-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-legacy-updated$/u, {
+    page: { ...legacyUpdatedPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-legacy-prev", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-legacy-updated\?revision=3$/u, {
+    page: { ...legacyUpdatedPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-read-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-read$/u, {
+    page: { ...readPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-read-prev", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-read\?revision=3$/u, {
+    page: { ...readPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "p-whole-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-whole-read$/u, {
+    page: { ...wholeReadPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  // 1. Explicit edited link defaults to Diff ON with "Memory updated" badge and +1/-1 stats.
+  const updatedWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-updated"]');
+  await expect(updatedWin).toBeVisible();
+  await expect(updatedWin.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
+  await expect(updatedWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(updatedWin.getByTestId("memory-live-window-diff")).toBeVisible();
+  await expect(updatedWin.getByTestId("memory-live-window-diff")).toContainText("r3 → r4");
+  await expect(updatedWin.getByTestId("memory-live-window-diff").locator("ins").first()).toHaveText(" from Shanghai on GA 859");
+  await expect(updatedWin).toContainText("+1");
+  await expect(updatedWin).toContainText("−1");
+  await expect(updatedWin.getByTestId("memory-live-window-body")).toHaveCount(0);
+
+  // 2. Pre-existing read link whose latest revision was authored in this Flow also promotes to "Memory updated" + default Diff.
+  const legacyWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-legacy-updated"]');
+  await expect(legacyWin.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
+  await expect(legacyWin.getByTestId("memory-live-window-diff")).toBeVisible();
+
+  // 3. Read link from another Flow's revision displays "Memory read" and defaults to the live readable section body.
+  const readWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-read"]');
+  await expect(readWin.getByTestId("memory-live-window-badge")).toHaveText("Memory read");
+  await expect(readWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
+  await expect(readWin.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
+  await expect(readWin.getByTestId("memory-live-window-diff")).toHaveCount(0);
+
+  // 4. Whole-page read slip renders "Memory read" badge cleanly.
+  const wholeRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-whole-read"]');
+  await expect(wholeRef.getByTestId("flow-linked-memory-badge")).toHaveText("Memory read");
+
+  // 5. Clicking Diff on the updated card switches cleanly to the live editable body and back.
+  await updatedWin.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(updatedWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
+  await expect(updatedWin.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
+  await updatedWin.getByTestId("memory-live-window-diff-toggle").click();
+  await expect(updatedWin.getByTestId("memory-live-window-diff")).toBeVisible();
+
+  await page.screenshot({ path: test.info().outputPath("memory-activity-desktop-1440.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(updatedWin.getByTestId("memory-live-window-diff")).toBeVisible();
+  const mobileOverflow = await updatedWin.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(mobileOverflow).toBe(false);
+  await page.screenshot({ path: test.info().outputPath("memory-activity-mobile-390.png") });
 });

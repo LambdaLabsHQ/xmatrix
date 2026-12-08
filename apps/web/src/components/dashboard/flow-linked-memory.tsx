@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useMemo, type ReactNode } from "react";
-import { ArrowUpRight, FileText, X } from "lucide-react";
+import { ArrowUpRight, X } from "lucide-react";
 import type { PageMessageEdit } from "@xmatrix/protocol";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { useUnlinkConversationPage } from "@/components/pages/conversation-page-cards";
@@ -9,6 +9,8 @@ import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import { assignFlowLinkedMemoryEntries } from "./flow-linked-memory-model";
 import { InlineRowPreview } from "./inline-row-preview";
+import { MemoryActivityBadge } from "./memory-activity-badge";
+import { memoryActivityFromLinkSource, resolveMemoryWindowActivity } from "./memory-activity-model";
 import { MemoryLiveBlockWindow } from "./memory-live-block-window";
 import { selectLatestMessageMemoryEmbeds, type InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
 import { pageStatusLine, usePageReferenceScope } from "./page-reference-chip";
@@ -164,6 +166,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
           focusTexts={entry.quote ? [entry.quote] : undefined}
           token={scope.token}
           canWriteHost={canWriteFlow}
+          activity={memoryActivityFromLinkSource(entry.source)}
           collapsible
           hideWhenUnavailable
           onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(
@@ -179,11 +182,17 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
         <div className="flex flex-col gap-1.5" data-testid="flow-linked-memory-refs">
           {wholePageEntries.map((entry) => {
             const detail = entry.quote ? `“${entry.quote}”` : pageStatusLine(entry.page, "");
+            const entryActivity = resolveMemoryWindowActivity({
+              explicitActivity: memoryActivityFromLinkSource(entry.source),
+              hostContainerId: channelId,
+              revisionInfo: entry.page.revisionInfo,
+            });
             return (
               <div
                 key={entry.pageId}
                 data-testid="flow-linked-memory-ref"
                 data-page-id={entry.pageId}
+                data-memory-activity={entryActivity}
                 onClick={(event) => event.stopPropagation()}
                 className="group/ref flex w-full min-w-0 items-start justify-between gap-2 rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 py-2 md:px-4"
               >
@@ -193,10 +202,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
                   className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_11%,transparent)] px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]">
-                      <FileText aria-hidden="true" className="size-3 shrink-0" />
-                      Memory
-                    </span>
+                    <MemoryActivityBadge activity={entryActivity} testId="flow-linked-memory-badge" />
                     <span className="truncate text-[13.5px] font-[650] text-foreground group-hover/ref:underline group-hover/ref:underline-offset-2">
                       {entry.page.title}
                     </span>
