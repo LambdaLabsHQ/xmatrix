@@ -302,12 +302,20 @@ pub(crate) async fn run_claude_stream_turn(
     // of this goal turn.
     let mut goal_changed = session.poll_transcript();
     if matches!(goal_command, Some(GoalCommand::Clear)) && turn_completed {
-        if claude_goal_status_from_result_text(&body).is_some_and(|goal| {
+        let clear_confirmed = claude_goal_status_from_result_text(&body).is_some_and(|goal| {
             goal.status
                 .as_deref()
                 .is_some_and(|status| status.eq_ignore_ascii_case("cleared"))
                 || goal_status_represents_absence(&goal)
-        }) {
+        });
+        let transcript_activated_new_goal = goal_changed
+            && session
+                .goals()
+                .current()
+                .is_some_and(|goal| goal.active == Some(true));
+        if clear_confirmed
+            || (!transcript_activated_new_goal && session.goals().current().is_some())
+        {
             session.goals_mut().clear();
             goal_changed = true;
         }

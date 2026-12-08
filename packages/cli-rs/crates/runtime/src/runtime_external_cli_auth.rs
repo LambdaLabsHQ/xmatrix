@@ -1694,6 +1694,22 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                         );
                         continue;
                     };
+                    let last_goal_command = run.app.shared_goal.last_turn_goal_command();
+                    match crate::runtime_goal_inbox::decide_local_goal_command(
+                        &command,
+                        run.latest_goal.as_ref(),
+                        last_goal_command.as_ref(),
+                    ) {
+                        crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => {}
+                        decision => {
+                            eprintln!(
+                                "{} Ignoring redundant queued self-command `{body}` ({})",
+                                "○".cyan().bold(),
+                                decision.label()
+                            );
+                            continue;
+                        }
+                    }
                     let payload = run.goal_input_for(&command, profile);
                     run.run_text_turn(
                         &mut events,
@@ -2862,6 +2878,22 @@ async fn submit_acp_turn_interruptible(
             && let Some(profile) = interrupter.goal_profile()
         {
             let current_goal = interrupter.current_goal();
+            let active_goal_command = interrupter.active_goal_command();
+            match crate::runtime_goal_inbox::decide_local_goal_command(
+                &command,
+                current_goal.as_ref(),
+                active_goal_command.as_ref(),
+            ) {
+                crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => {}
+                decision => {
+                    eprintln!(
+                        "{} Ignoring redundant mid-turn self-command `{body}` ({})",
+                        "○".cyan().bold(),
+                        decision.label()
+                    );
+                    return true;
+                }
+            }
             let payload = interrupter.goal_input_for(&command, profile, current_goal.as_ref());
             match interrupter
                 .steer_goal_command(event, current_goal.clone(), vec![acp_text_block(&payload)])
@@ -3093,6 +3125,10 @@ impl AcpInterrupter {
 
     fn current_goal(&self) -> Option<protocol::AgentGoalStatus> {
         self.shared_goal.current_goal()
+    }
+
+    fn active_goal_command(&self) -> Option<GoalCommand> {
+        self.shared_goal.active_goal_command()
     }
 
     fn goal_input_for(
@@ -3719,7 +3755,17 @@ fn log_acp_goal_command(display_name: &str, command: &GoalCommand) {
 struct AcpSharedGoalInner {
     profile: Option<AcpGoalProfile>,
     current_goal: Option<protocol::AgentGoalStatus>,
+    active_goal_command: Option<GoalCommand>,
+    last_turn_goal_command: Option<GoalCommand>,
     steered_updates: Vec<(GoalCommand, Option<protocol::AgentGoalStatus>)>,
+}
+
+struct AcpActiveGoalTurnGuard(AcpSharedGoalState);
+
+impl Drop for AcpActiveGoalTurnGuard {
+    fn drop(&mut self) {
+        self.0.finish_turn_goal_command();
+    }
 }
 
 /// Goal metadata shared between an `AcpSession` turn loop and its
@@ -3750,6 +3796,28 @@ impl AcpSharedGoalState {
             .clone()
     }
 
+    fn begin_turn_goal_command(&self, command: Option<GoalCommand>) -> AcpActiveGoalTurnGuard {
+        self.0.lock_unpoisoned().active_goal_command = command;
+        AcpActiveGoalTurnGuard(self.clone())
+    }
+
+    fn set_active_goal_command(&self, command: Option<GoalCommand>) {
+        self.0.lock_unpoisoned().active_goal_command = command;
+    }
+
+    fn active_goal_command(&self) -> Option<GoalCommand> {
+        self.0.lock_unpoisoned().active_goal_command.clone()
+    }
+
+    fn finish_turn_goal_command(&self) {
+        let mut inner = self.0.lock_unpoisoned();
+        inner.last_turn_goal_command = inner.active_goal_command.take();
+    }
+
+    fn last_turn_goal_command(&self) -> Option<GoalCommand> {
+        self.0.lock_unpoisoned().last_turn_goal_command.clone()
+    }
+
     fn push_steered_update(
         &self,
         command: GoalCommand,
@@ -3760,6 +3828,7 @@ impl AcpSharedGoalState {
         if let Some(goal) = optimistic.as_ref() {
             inner.current_goal = (!goal_status_represents_absence(goal)).then(|| goal.clone());
         }
+        inner.active_goal_command = Some(command.clone());
         inner.steered_updates.push((command, optimistic));
     }
 

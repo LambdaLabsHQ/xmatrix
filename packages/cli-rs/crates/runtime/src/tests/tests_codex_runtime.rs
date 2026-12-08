@@ -2605,6 +2605,157 @@ async fn acp_mid_turn_steered_goal_observes_sentinel_completion() {
     .expect("mid-turn ACP goal completion test should not hang");
 }
 
+#[tokio::test]
+async fn acp_mid_turn_redundant_local_goal_clear_and_self_echo_are_skipped() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let cwd = env!("CARGO_MANIFEST_DIR");
+
+        // Case 1: no active goal -> mid-turn `/goal clear` must not be steered or parked;
+        // a real follow-up `/goal` steer still goes through and closes the fixture turn.
+        {
+            let mut session = spawn_generic_acp_fixture("acp-steer-goal", "antigravity").await;
+            session
+                .initialize(Some(cwd), None, false, None)
+                .await
+                .expect("initialize ACP steer-goal fixture");
+            let agent = test_serialized_agent("antigravity-fixture");
+            let runtime_state = AgentRuntimeStateTracker::for_current_run("antigravity_acp");
+            let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_events(
+                &mut session,
+                &agent,
+                &runtime_state,
+                vec![
+                    (
+                        Duration::from_millis(80),
+                        xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+                            body: "/goal clear".to_string(),
+                        },
+                    ),
+                    (
+                        Duration::from_millis(80),
+                        xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+                            body: "/goal ship fix".to_string(),
+                        },
+                    ),
+                ],
+            )
+            .await;
+            assert!(!turn.failed, "{:?}", turn.failure_detail);
+            assert!(
+                pending_events.is_empty(),
+                "redundant local /goal clear must be consumed rather than parked"
+            );
+            assert_eq!(
+                turn.local_output, "working;joined:/goal ship fix",
+                "redundant local /goal clear must not be steered before the real goal"
+            );
+            assert_eq!(
+                session
+                    .current_goal
+                    .as_ref()
+                    .and_then(|g| g.objective.as_deref()),
+                Some("ship fix")
+            );
+            session.shutdown().await;
+        }
+
+        // Case 2: active turn is already executing GoalCommand::Clear while current_goal is
+        // still populated -> mid-turn self-echo `/goal clear` must not steer or loop, and
+        // last_turn_goal_command records Clear so post-turn echoes are also dropped.
+        {
+            let mut session = spawn_generic_acp_fixture("acp-steer-goal", "antigravity").await;
+            session
+                .initialize(Some(cwd), None, false, None)
+                .await
+                .expect("initialize ACP steer-goal fixture");
+            session.current_goal = Some(protocol::AgentGoalStatus {
+                active: Some(true),
+                objective: Some("watch PR #513".to_string()),
+                status: Some("active".to_string()),
+                ..Default::default()
+            });
+            session
+                .shared_goal
+                .set_current_goal(session.current_goal.clone());
+            let agent = test_serialized_agent("antigravity-fixture");
+            let runtime_state = AgentRuntimeStateTracker::for_current_run("antigravity_acp");
+            let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut pending_events = VecDeque::new();
+            let mut materialized_images = Vec::new();
+            let emitter = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let _ = event_tx.send(
+                    xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+                        body: "/goal clear".to_string(),
+                    },
+                );
+                // Follow with a normal steered channel message so the acp-steer-goal
+                // fixture completes the primary turn; the redundant /goal clear must
+                // never appear in the steered prompt output.
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let _ = event_tx.send(steering_channel_message_event(
+                    "msg-finish-clear",
+                    "channel-1",
+                    "DONE_PING",
+                ));
+            });
+            let clear_cmd = crate::GoalCommand::Clear;
+            let turn = crate::submit_acp_turn_interruptible(
+                &mut session,
+                &mut event_rx,
+                &mut pending_events,
+                "Stop and cancel the current goal.",
+                vec![crate::acp_text_block("Stop and cancel the current goal.")],
+                None,
+                Some(&clear_cmd),
+                true,
+                &agent,
+                None,
+                Some("channel-1"),
+                &runtime_state,
+                None,
+                &mut materialized_images,
+            )
+            .await
+            .expect("clear turn completes");
+            emitter.await.expect("emitter finished");
+            assert!(!turn.failed, "{:?}", turn.failure_detail);
+            assert!(
+                pending_events.is_empty(),
+                "self-echo /goal clear during a Clear turn must be dropped"
+            );
+            assert!(
+                !turn.local_output.contains("Stop and cancel the current goal.")
+                    && !turn.local_output.contains("/goal clear"),
+                "self-echo /goal clear must not steer another cancel prompt, got: {}",
+                turn.local_output
+            );
+            assert!(
+                turn.local_output.contains("DONE_PING"),
+                "follow-up normal steer should complete the fixture turn, got: {}",
+                turn.local_output
+            );
+            assert!(
+                session.current_goal.is_none(),
+                "Clear turn must settle with no active goal"
+            );
+            assert_eq!(
+                session.shared_goal.last_turn_goal_command(),
+                Some(crate::GoalCommand::Clear),
+                "completed Clear turn must record last_turn_goal_command so post-turn echoes are also dropped"
+            );
+            assert!(
+                session.shared_goal.active_goal_command().is_none(),
+                "active_goal_command must be cleared once the turn finishes"
+            );
+            session.shutdown().await;
+        }
+    })
+    .await
+    .expect("redundant mid-turn goal clear test should not hang");
+}
+
 /// Any ACP agent — Grok included — accepts mid-turn prompts without a vendor
 /// whitelist. When an agent queues the concurrent prompt and answers the
 /// primary prompt first (Grok's ACP queue behavior), the turn stays open until
