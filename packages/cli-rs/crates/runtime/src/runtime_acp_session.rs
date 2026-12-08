@@ -1464,8 +1464,17 @@ impl AcpSession {
                         }
                     }
                     self.cursor_bg_commands.refresh(self.child.id());
+                    let has_active_open_tool = if self.config.uses_antigravity_transcript {
+                        tool_waits.has_fresh_open_except(
+                            &daemon_tool_ids,
+                            Instant::now(),
+                            crate::runtime_waiting::ANTIGRAVITY_TASK_STALE_AFTER,
+                        )
+                    } else {
+                        tool_waits.has_open_except(&daemon_tool_ids)
+                    };
                     if within_silent_cap
-                        && (tool_waits.has_open_except(&daemon_tool_ids)
+                        && (has_active_open_tool
                             || !self.background_tasks.is_empty()
                             || disk_active
                             || (self.config.supports_background_tasks
