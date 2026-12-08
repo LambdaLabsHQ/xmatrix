@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   channelHasActiveWorkingAgent,
+  orderUnifiedDesktopFlowChannels,
   partitionFlowSidebarChannels,
 } = require("./flow-sidebar-model.ts");
 
@@ -79,58 +80,48 @@ test("never folds when quiet Flows are within the active limit", () => {
   assert.equal(result.foldedCount, 0);
 });
 
-test("desktop recencyFirstDesktop sorts by activity before folding so newest Flows are never crowded out by old Needs you or stale unreads", () => {
+test("orderUnifiedDesktopFlowChannels pins only the 3 newest Needs you at the top and interleaves older Needs you by recency without hiding any Flows", () => {
   const channels = [
-    makeChannel("old-needs-1", { updatedAt: "2026-12-01T01:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
-    makeChannel("old-needs-2", { updatedAt: "2026-12-02T01:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
-    makeChannel("old-needs-3", { updatedAt: "2026-12-03T01:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
-    makeChannel("old-needs-4", { updatedAt: "2026-12-04T01:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
-    makeChannel("stale-unread-1", { updatedAt: "2026-12-05T01:00:00.000Z" }),
-    makeChannel("stale-unread-2", { updatedAt: "2026-12-05T02:00:00.000Z" }),
-    makeChannel("working-1", { updatedAt: "2026-12-06T01:00:00.000Z" }),
     makeChannel("pinned-1", { updatedAt: "2026-12-06T02:00:00.000Z" }),
+    makeChannel("pinned-needs", { updatedAt: "2026-12-08T08:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+    makeChannel("old-needs-1", { updatedAt: "2026-12-01T01:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+    makeChannel("old-needs-2", { updatedAt: "2026-12-07T02:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+    makeChannel("new-needs-1", { updatedAt: "2026-12-08T11:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
+    makeChannel("new-needs-2", { updatedAt: "2026-12-08T09:00:00.000Z", attention: { waitingOnUser: true, unreadAttentionCount: 1 } }),
     makeChannel("brand-new-1", { updatedAt: "2026-12-08T10:00:00.000Z" }),
-    makeChannel("brand-new-2", { updatedAt: "2026-12-08T09:50:00.000Z" }),
-    makeChannel("brand-new-3", { updatedAt: "2026-12-08T09:40:00.000Z" }),
-    makeChannel("brand-new-4", { updatedAt: "2026-12-08T09:30:00.000Z" }),
-    makeChannel("brand-new-5", { updatedAt: "2026-12-08T09:20:00.000Z" }),
+    makeChannel("brand-new-2", { updatedAt: "2026-12-08T09:30:00.000Z" }),
     makeChannel("older-quiet", { updatedAt: "2026-12-07T01:00:00.000Z" }),
     makeChannel("selected-deep", { updatedAt: "2026-12-01T00:00:00.000Z" }),
   ];
 
-  const collapsed = partitionFlowSidebarChannels({
+  const result = orderUnifiedDesktopFlowChannels({
     channels,
-    pinnedChannelIds: new Set(["pinned-1"]),
-    selectedChannelId: "selected-deep",
-    unreadByChannelId: new Map([
-      ["stale-unread-1", 3],
-      ["stale-unread-2", 2],
-    ]),
-    activeAgentChannelIds: new Set(["working-1"]),
-    expanded: false,
-    recencyFirstDesktop: true,
+    pinnedChannelIds: new Set(["pinned-1", "pinned-needs"]),
   });
 
-  const ids = collapsed.visibleChannels.map((c) => c.id);
-  // All 5 brand-new Flows stay visible even though 4 old Needs you + 2 stale unreads + pinned + working exist.
-  for (const fresh of ["brand-new-1", "brand-new-2", "brand-new-3", "brand-new-4", "brand-new-5"]) {
-    assert.ok(ids.includes(fresh), `expected newest flow ${fresh} to stay visible`);
-  }
-  // Newest 3 Needs you stay visible; oldest Needs you folds with foldedAttentionCount === 1.
-  assert.ok(ids.includes("old-needs-4"));
-  assert.ok(ids.includes("old-needs-3"));
-  assert.ok(ids.includes("old-needs-2"));
-  assert.equal(ids.includes("old-needs-1"), false);
-  // Selected, pinned, and working stay visible; stale unreads and older quiet fold.
-  assert.ok(ids.includes("selected-deep"));
-  assert.ok(ids.includes("pinned-1"));
-  assert.ok(ids.includes("working-1"));
-  assert.equal(ids.includes("stale-unread-1"), false);
-  assert.equal(ids.includes("stale-unread-2"), false);
-  assert.equal(ids.includes("older-quiet"), false);
-  assert.equal(collapsed.foldedCount, 4);
-  assert.equal(collapsed.foldedAttentionCount, 1);
-  assert.equal(collapsed.foldedUnreadCount, 2);
+  // Top 3 newest Needs you (new-needs-1, new-needs-2, pinned-needs) come first,
+  // followed by remaining pinned (pinned-1), then ALL remaining Flows (including older
+  // Needs you old-needs-2 and old-needs-1) strictly by latest activity descending.
+  assert.deepEqual(
+    result.orderedChannels.map((c) => c.id),
+    [
+      "new-needs-1",
+      "new-needs-2",
+      "pinned-needs",
+      "pinned-1",
+      "brand-new-1",
+      "brand-new-2",
+      "old-needs-2",
+      "older-quiet",
+      "old-needs-1",
+      "selected-deep",
+    ],
+  );
+  // waitingChannels tracks every waiting Flow so "Mark all done" clears all of them.
+  assert.deepEqual(
+    result.waitingChannels.map((c) => c.id),
+    ["new-needs-1", "new-needs-2", "pinned-needs", "old-needs-2", "old-needs-1"],
+  );
 });
 
 test("channelHasActiveWorkingAgent ignores idle and sleeping resident agents", () => {

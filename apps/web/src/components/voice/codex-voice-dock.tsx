@@ -1,13 +1,14 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { ChevronDown, ChevronUp, Loader2, Mic, MicOff, PhoneOff, Send } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, Mic, MicOff, PhoneOff, Radio, Send } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import type { VoiceTranscriptEntry } from "./codex-voice-client";
 import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
 import type { PendingVoiceSend } from "./space-voice-directives";
+import type { SpaceVoiceWatchSummary } from "./space-voice-watcher";
 
 export type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
 
@@ -23,6 +24,8 @@ export function CodexVoiceDock({
   transcriptOpen,
   pendingSend,
   sendingPending,
+  activeWatches,
+  onClearWatches,
   onConfirmPendingSend,
   onCancelPendingSend,
   onToggleTranscript,
@@ -38,6 +41,8 @@ export function CodexVoiceDock({
   transcriptOpen: boolean;
   pendingSend?: PendingVoiceSend | null;
   sendingPending?: boolean;
+  activeWatches?: readonly SpaceVoiceWatchSummary[];
+  onClearWatches?: () => void;
   onConfirmPendingSend?: () => void;
   onCancelPendingSend?: () => void;
   onToggleTranscript: () => void;
@@ -138,6 +143,35 @@ export function CodexVoiceDock({
           <PhoneOff className="size-4" />
         </button>
       </div>
+      {activeWatches && activeWatches.length > 0 && (
+        <div
+          data-testid="codex-voice-active-watches"
+          className="flex items-center gap-2 border-t border-border bg-muted/30 px-3 py-1.5 text-[11px]"
+        >
+          <Radio className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <p className="min-w-0 flex-1 truncate text-muted-foreground">
+            <span className="font-medium text-foreground">Watching: </span>
+            {activeWatches.length === 1
+              ? `${activeWatches[0]!.label} (${
+                  activeWatches[0]!.mode === "event"
+                    ? "event"
+                    : activeWatches[0]!.mode === "poll"
+                      ? `poll ${activeWatches[0]!.intervalSeconds}s`
+                      : "live"
+                })`
+              : `${activeWatches.length} targets (${activeWatches.map((w) => w.label).join(", ")})`}
+          </p>
+          {onClearWatches && (
+            <button
+              type="button"
+              onClick={onClearWatches}
+              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              Stop
+            </button>
+          )}
+        </div>
+      )}
       {pendingSend && (
         <div
           data-testid="codex-voice-pending-send"

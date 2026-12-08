@@ -9,11 +9,22 @@ import {
 export const DEFAULT_FLOW_RECENT_VISIBLE = 5;
 
 /**
- * Maximum number of `Needs you` Flows kept visible on the collapsed desktop unified
- * sidebar before folding older waiting Flows behind "Earlier flows" (with an attention
- * indicator), ensuring the newest `Recent` Flows are never crowded out.
+ * Maximum number of newest `Needs you` Flows pinned to the top of the unified desktop
+ * Flow list; older waiting Flows stay visible below interleaved by latest activity so
+ * stale waiting items never crowd out newly active Flows.
  */
 export const DEFAULT_DESKTOP_FLOW_MAX_NEEDS_YOU = 3;
+
+export interface UnifiedDesktopFlowOrderInput {
+  readonly channels: readonly ChannelSnapshot[];
+  readonly pinnedChannelIds: ReadonlySet<string>;
+  readonly maxPinnedNeedsYou?: number;
+}
+
+export interface UnifiedDesktopFlowOrderResult {
+  readonly orderedChannels: readonly ChannelSnapshot[];
+  readonly waitingChannels: readonly ChannelSnapshot[];
+}
 
 export interface FlowSidebarPartitionInput {
   readonly channels: readonly ChannelSnapshot[];
@@ -23,13 +34,6 @@ export interface FlowSidebarPartitionInput {
   readonly activeAgentChannelIds?: ReadonlySet<string>;
   readonly expanded: boolean;
   readonly maxRecentQuiet?: number;
-  /**
-   * When true (unified desktop sidebar), sorts by recency first and guarantees the
-   * top `maxRecentQuiet` newest Flows always stay visible instead of letting older
-   * unread or waiting Flows crowd out newly active Flows.
-   */
-  readonly recencyFirstDesktop?: boolean;
-  readonly maxNeedsYou?: number;
 }
 
 export interface FlowSidebarPartitionResult {
@@ -71,12 +75,68 @@ export function channelHasActiveWorkingAgent(channel: ChannelSnapshot): boolean 
 }
 
 /**
- * Partitions Flow rows so the newest and actively working Flows always stay visible
- * while older settled or stale-unread Flows fold quietly behind "Earlier flows".
- *
- * On desktop (`recencyFirstDesktop: true`), channels are ranked strictly by latest
- * activity BEFORE folding so newly active Flows always appear at the top and can
- * never be starved out by older `Needs you` or older unread Flows.
+ * Orders every loaded Flow for the unified desktop sidebar in one continuous scrollable
+ * list (no folded/All toggle):
+ * 1. Up to `maxPinnedNeedsYou` (default 3) newest `Needs you` Flows at the top.
+ * 2. Remaining pinned Flows in their pin order.
+ * 3. All remaining Flows — including older `Needs you` beyond the top cap —
+ *    interleaved strictly by latest activity descending.
+ */
+export function orderUnifiedDesktopFlowChannels(
+  input: UnifiedDesktopFlowOrderInput,
+): UnifiedDesktopFlowOrderResult {
+  const {
+    channels,
+    pinnedChannelIds,
+    maxPinnedNeedsYou = DEFAULT_DESKTOP_FLOW_MAX_NEEDS_YOU,
+  } = input;
+
+  if (channels.length === 0) {
+    return { orderedChannels: [], waitingChannels: [] };
+  }
+
+  const byRecency = channels
+    .map((channel, index) => ({ channel, index, activityMs: channelActivityMs(channel) }))
+    .sort((a, b) => b.activityMs - a.activityMs || a.index - b.index);
+
+  const waitingChannels: ChannelSnapshot[] = [];
+  const topNeedsYou: ChannelSnapshot[] = [];
+  const placed = new Set<number>();
+
+  for (const { channel, index } of byRecency) {
+    if ((channel.attention?.unreadAttentionCount ?? 0) <= 0) continue;
+    waitingChannels.push(channel);
+    if (topNeedsYou.length < maxPinnedNeedsYou) {
+      topNeedsYou.push(channel);
+      placed.add(index);
+    }
+  }
+
+  const pinned: ChannelSnapshot[] = [];
+  for (let index = 0; index < channels.length; index += 1) {
+    if (placed.has(index)) continue;
+    const channel = channels[index]!;
+    if (pinnedChannelIds.has(channel.id)) {
+      pinned.push(channel);
+      placed.add(index);
+    }
+  }
+
+  const rest: ChannelSnapshot[] = [];
+  for (const { channel, index } of byRecency) {
+    if (placed.has(index)) continue;
+    rest.push(channel);
+  }
+
+  return {
+    orderedChannels: [...topNeedsYou, ...pinned, ...rest],
+    waitingChannels,
+  };
+}
+
+/**
+ * Partitions mobile Flow rows so active and recent Flows stay visible while older
+ * quiet Flows fold behind "Earlier flows".
  */
 export function partitionFlowSidebarChannels(
   input: FlowSidebarPartitionInput,
@@ -89,8 +149,6 @@ export function partitionFlowSidebarChannels(
     activeAgentChannelIds,
     expanded,
     maxRecentQuiet = DEFAULT_FLOW_RECENT_VISIBLE,
-    recencyFirstDesktop = false,
-    maxNeedsYou = DEFAULT_DESKTOP_FLOW_MAX_NEEDS_YOU,
   } = input;
 
   if (expanded || channels.length === 0) {
@@ -103,66 +161,21 @@ export function partitionFlowSidebarChannels(
   }
 
   const kept = new Set<number>();
+  let quietShown = 0;
+  for (let index = 0; index < channels.length; index += 1) {
+    const channel = channels[index]!;
+    const isUrgentOrActive =
+      (channel.attention?.unreadAttentionCount ?? 0) > 0
+      || pinnedChannelIds.has(channel.id)
+      || channel.id === selectedChannelId
+      || (unreadByChannelId?.get(channel.id) ?? 0) > 0
+      || Boolean(activeAgentChannelIds?.has(channel.id));
 
-  if (!recencyFirstDesktop) {
-    let quietShown = 0;
-    for (let index = 0; index < channels.length; index += 1) {
-      const channel = channels[index]!;
-      const isUrgentOrActive =
-        (channel.attention?.unreadAttentionCount ?? 0) > 0
-        || pinnedChannelIds.has(channel.id)
-        || channel.id === selectedChannelId
-        || (unreadByChannelId?.get(channel.id) ?? 0) > 0
-        || Boolean(activeAgentChannelIds?.has(channel.id));
-
-      if (isUrgentOrActive) {
-        kept.add(index);
-      } else if (quietShown < maxRecentQuiet) {
-        kept.add(index);
-        quietShown += 1;
-      }
-    }
-  } else {
-    // Rank every index strictly by most recent activity first (tie-breaking by input order)
-    // BEFORE deciding what folds, so the newest Flows always stay at the top.
-    const byRecency = channels
-      .map((channel, index) => ({ channel, index, activityMs: channelActivityMs(channel) }))
-      .sort((a, b) => b.activityMs - a.activityMs || a.index - b.index);
-
-    // 1. Always keep the selected Flow, pinned Flows, and Flows with actively working Agents.
-    for (const { channel, index } of byRecency) {
-      if (
-        channel.id === selectedChannelId
-        || pinnedChannelIds.has(channel.id)
-        || Boolean(activeAgentChannelIds?.has(channel.id))
-      ) {
-        kept.add(index);
-      }
-    }
-
-    // 2. Keep the newest `Needs you` Flows (capped so stale waiting items never crowd out Recent).
-    let needsYouShown = 0;
-    for (const { channel, index } of byRecency) {
-      if ((channel.attention?.unreadAttentionCount ?? 0) <= 0) continue;
-      if (kept.has(index)) {
-        needsYouShown += 1;
-        continue;
-      }
-      if (needsYouShown < maxNeedsYou) {
-        kept.add(index);
-        needsYouShown += 1;
-      }
-    }
-
-    // 3. Guarantee the newest non-waiting, non-pinned Recent Flows ALWAYS stay visible
-    // (regardless of read/unread state — stale old unreads fold behind Earlier flows).
-    let recentShown = 0;
-    for (const { channel, index } of byRecency) {
-      if (kept.has(index)) continue;
-      if ((channel.attention?.unreadAttentionCount ?? 0) > 0) continue;
-      if (recentShown >= maxRecentQuiet) break;
+    if (isUrgentOrActive) {
       kept.add(index);
-      recentShown += 1;
+    } else if (quietShown < maxRecentQuiet) {
+      kept.add(index);
+      quietShown += 1;
     }
   }
 

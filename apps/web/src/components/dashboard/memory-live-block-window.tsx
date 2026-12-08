@@ -102,6 +102,9 @@ export interface MemoryLiveBlockWindowProps {
   readonly onOpenPage: (pageId: string, blockId?: string | null, focusTexts?: readonly string[]) => void;
   /** Closes/collapses an inline window, or detaches a placed block (`unplace`) without deleting Memory truth. */
   readonly onClose?: () => void;
+  /** Unlinks a linked Memory page from this Flow (Memory page stays intact). */
+  readonly onUnlink?: () => void;
+  readonly unlinkPending?: boolean;
   /** Allows collapsing the embedded Memory slice down to its header bar. */
   readonly collapsible?: boolean;
   /** When true, hides silently instead of rendering an unavailable banner if the Memory slice cannot be resolved. */
@@ -142,6 +145,8 @@ export function MemoryLiveBlockWindow({
   canWriteHost = true,
   onOpenPage,
   onClose,
+  onUnlink,
+  unlinkPending = false,
   collapsible = false,
   hideWhenUnavailable = false,
   embeddedInEditCard = false,
@@ -702,7 +707,20 @@ export function MemoryLiveBlockWindow({
               <X className="size-3.5" aria-hidden="true" />
             </button>
           )}
-          {!placedBlock && !embeddedInEditCard && onClose && (
+          {!placedBlock && !embeddedInEditCard && onUnlink && (
+            <button
+              type="button"
+              data-testid="memory-live-window-unlink"
+              title={`Unlink ${resolvedTitle} from this flow`}
+              aria-label={`Unlink ${resolvedTitle}`}
+              disabled={unlinkPending}
+              onClick={onUnlink}
+              className={iconButtonClass}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+          {!placedBlock && !embeddedInEditCard && !onUnlink && onClose && (
             <button
               type="button"
               data-testid="memory-live-window-close"

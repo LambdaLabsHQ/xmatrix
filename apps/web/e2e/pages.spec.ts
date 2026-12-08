@@ -372,14 +372,38 @@ async function openChannelTouchingRelay(browser: import("@playwright/test").Page
   await browser.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
 }
 
-test("a conversation lists linked Memory pages in Channel Details instead of a duplicate top bookmark strip", async ({ page: browser }) => {
+test("a conversation embeds linked Memory directly inside the Flow body instead of top bookmarks or Details sidebar", async ({ page: browser }) => {
   await openChannelTouchingRelay(browser);
   await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
-  const detailsMemory = browser.getByTestId("channel-details-memory");
-  await expect(detailsMemory).toContainText("Relay › Status");
-  await detailsMemory.getByRole("button", { name: /Relay › Status/u }).click();
+  await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
+  const embedded = browser.getByTestId("flow-linked-memory").getByTestId("memory-live-window");
+  await expect(embedded).toBeVisible();
+  await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Relay");
+  await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Status");
+  await expect(embedded.getByTestId("memory-live-window-body")).toContainText("In progress");
+  await expect(embedded.getByTestId("memory-live-window-unlink")).toBeVisible();
+  await embedded.getByTestId("memory-live-window-breadcrumb").click();
   await expect(browser.getByTestId("pages-view")).toBeVisible();
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
+});
+
+test("whole-page Memory reads render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
+  await openChannelTouchingRelay(browser, undefined, async () => {
+    await fixtureJson(browser, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+      links: [{ linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "read",
+        createdAt: NOW, lastSeenAt: NOW }],
+    });
+    await fixtureJson(browser, "unlink-relay", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*pageId=p-relay/u,
+      { removed: true }, { method: "DELETE" });
+  });
+  await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
+  await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
+  const refSlip = browser.getByTestId("flow-linked-memory-ref");
+  await expect(refSlip).toBeVisible();
+  await expect(refSlip).toContainText("Relay");
+  await expect(refSlip).toContainText("In progress");
+  await refSlip.getByTestId("flow-linked-memory-unlink").click();
+  await expect.poll(async () => (await fixtureRequestRecords(browser, "unlink-relay")).length).toBe(1);
 });
 
 for (const width of [1000, 1440, 1600]) for (const refused of [false, true]) {
@@ -518,24 +542,24 @@ test.describe("on a phone", () => {
   test.use({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 
   for (const summary of ["Shipping the relay rewrite behind the v2 flag.", undefined]) {
-    test(`the phone head omits duplicate linked Memory strips ${summary ? "with" : "without"} a Summary and keeps Memory in Details`, async ({ page: browser }) => {
+    test(`the phone Flow embeds linked Memory inline ${summary ? "with" : "without"} a Summary and omits duplicate top/Details lists`, async ({ page: browser }) => {
       await openChannelTouchingRelay(browser, summary);
       await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
       await expect(browser.getByTestId("mobile-conversation-pages")).toHaveCount(0);
+      await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
       const plaque = browser.locator(".app-mobile-channel-about");
       if (summary) {
         await expect(plaque).toHaveCount(1);
         await expect(plaque).toContainText("Shipping the relay rewrite");
         const fill = await plaque.evaluate(element => getComputedStyle(element).backgroundColor);
         await expect(browser.locator(".app-topbar").first()).toHaveCSS("background-color", fill);
-        await plaque.getByRole("button", { name: "Open channel Summary" }).click();
       } else {
         await expect(plaque).toHaveCount(0);
-        await browser.getByRole("button", { name: "More", exact: true }).tap();
       }
-      const detailsMemory = browser.getByTestId("channel-details-memory");
-      await expect(detailsMemory).toContainText("Relay › Status");
-      await detailsMemory.getByRole("button", { name: /Relay › Status/u }).click();
+      const embedded = browser.getByTestId("flow-linked-memory").getByTestId("memory-live-window");
+      await expect(embedded).toBeVisible();
+      await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Relay");
+      await embedded.getByTestId("memory-live-window-breadcrumb").click();
       await expect(browser.getByTestId("pages-view")).toBeVisible();
       await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
     });
@@ -1627,7 +1651,7 @@ test("unified PageHeader shows clickable breadcrumbs, syncs inline title rename 
   await expect(drawer).toBeVisible();
 });
 
-test("unified desktop sidebar shows Flow above Memory simultaneously and folds quiet older Flows", async ({ page: browser }) => {
+test("unified desktop sidebar shows Flow above Memory simultaneously with all loaded Flows scrollable directly", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1440, height: 900 });
   const extraFlows = Array.from({ length: 7 }, (_, i) => ({
     ...E2E_CHANNEL,
@@ -1647,15 +1671,15 @@ test("unified desktop sidebar shows Flow above Memory simultaneously and folds q
   await expect(rail.getByRole("button", { name: "Memory", exact: true })).toHaveCount(0);
   await expect(rail.getByRole("button", { name: "Flow", exact: true })).toHaveCount(0);
   await expect(browser.getByTestId("flow-section-header")).toContainText("Flow");
+  await expect(browser.getByTestId("flow-section-header")).toContainText("8");
   await expect(browser.getByTestId("memory-section-header")).toContainText("Memory");
   const memoryTree = browser.getByTestId("page-tree");
   await expect(memoryTree).toContainText("Relay");
   await expect(memoryTree.getByTestId("memory-updated-dot")).toHaveCount(1);
 
-  // Quiet older Flows (> 5) fold cleanly behind "All N ›" in the Flow band and expand on click.
-  const earlierToggle = browser.getByTestId("flow-earlier-toggle");
-  await expect(earlierToggle).toContainText("All 8");
-  await earlierToggle.click();
+  // Desktop Flow renders all loaded Flows directly inside the bounded scrollable pane (no All/Hide toggle).
+  await expect(browser.getByTestId("flow-earlier-toggle")).toHaveCount(0);
+  await expect(browser.getByTestId("flow-earlier-collapse")).toHaveCount(0);
   await expect(browser.locator(`[data-channel-row-id="${extraFlows[6]!.id}"]`)).toBeVisible();
 
   // Clicking a Memory node directly from Flow opens the Memory page while keeping Flow visible above it.
@@ -1672,18 +1696,27 @@ test("unified desktop sidebar shows Flow above Memory simultaneously and folds q
   await expect(browser.getByTestId("page-editor")).toContainText("In progress");
 });
 
-test("busy desktop Flow list stays bounded and never pushes Memory below the fold even when expanded", async ({ page: browser }) => {
+test("busy desktop Flow list stays bounded, pins only top 3 Needs you, and never pushes Memory below the fold", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1440, height: 900 });
+  const now = Date.now();
   const busyFlows = Array.from({ length: 24 }, (_, i) => ({
     ...E2E_CHANNEL,
     id: `20000000-0000-4000-8000-0000000000${String(i + 1).padStart(2, "0")}`,
     name: `busy-flow-${i + 1}`,
     messageCount: 12,
-    updatedAt: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
+    updatedAt: new Date(now - (i + 1) * 60_000).toISOString(),
     attention: i < 8 ? { waitingOnUser: true, unreadAttentionCount: 1 } : null,
   }));
+  const freshRecent = {
+    ...E2E_CHANNEL,
+    id: "20000000-0000-4000-8000-000000000099",
+    name: "fresh-recent-flow",
+    messageCount: 4,
+    updatedAt: new Date(now - 30_000).toISOString(),
+    attention: null,
+  };
   const freshMemory = { ...page("p-relay", null, "Relay", "V"), headRevision: 4, readRevision: 2 };
-  await stubPages(browser, [freshMemory], [E2E_CHANNEL, ...busyFlows]);
+  await stubPages(browser, [freshMemory], [E2E_CHANNEL, freshRecent, ...busyFlows]);
   await servePageSession(browser, pageDocument(BODY));
   await browser.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
 
@@ -1691,32 +1724,34 @@ test("busy desktop Flow list stays bounded and never pushes Memory below the fol
   const memoryHeader = browser.getByTestId("memory-section-header");
   const memoryRow = browser.getByTestId("page-tree").getByRole("button", { name: /^Relay/u });
 
-  // Collapsed state keeps newest Needs you (3) + newest Recent Flows (5) + selected (1) = 9,
-  // folding the remaining 16 behind "All 25 ›" while keeping the newest Flows at the top.
-  await expect(browser.getByTestId("flow-earlier-toggle")).toContainText("All 25");
-  await expect(browser.locator(`[data-channel-row-id="${busyFlows[8]!.id}"]`)).toBeVisible();
+  // No redundant All/Hide toggle: all 26 Flows live directly in the bounded scrollable pane.
+  await expect(browser.getByTestId("flow-earlier-toggle")).toHaveCount(0);
+  await expect(browser.getByTestId("flow-earlier-collapse")).toHaveCount(0);
+  await expect(browser.getByTestId("flow-section-header")).toContainText("26");
+
+  // Top 3 newest Needs you (busyFlows[0..2]) pin first, then newest non-waiting Flows
+  // (freshRecent) ahead of the 4th+ older Needs you (busyFlows[3]).
+  await expect(flowPane.locator(`[data-channel-row-id="${freshRecent.id}"]`)).toBeVisible();
+  await expect(flowPane.locator(`[data-channel-row-id="${busyFlows[3]!.id}"]`)).toBeVisible();
+  const renderedIds = await flowPane
+    .locator("[data-channel-row-id]")
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-channel-row-id")));
+  expect(renderedIds.slice(0, 3)).toEqual([busyFlows[0]!.id, busyFlows[1]!.id, busyFlows[2]!.id]);
+  expect(renderedIds.indexOf(freshRecent.id)).toBeGreaterThanOrEqual(3);
+  expect(renderedIds.indexOf(freshRecent.id)).toBeLessThan(renderedIds.indexOf(busyFlows[3]!.id));
+
+  // Bounded Flow pane scrolls internally without pushing Memory off-screen.
   await expect(memoryHeader).toBeVisible();
   await expect(memoryRow).toBeVisible();
-
-  const collapsedHeaderBox = await memoryHeader.boundingBox();
-  const collapsedRowBox = await memoryRow.boundingBox();
-  expect(collapsedHeaderBox).not.toBeNull();
-  expect(collapsedRowBox).not.toBeNull();
-  expect(collapsedHeaderBox!.y).toBeLessThan(560);
-  expect(collapsedRowBox!.y + collapsedRowBox!.height).toBeLessThanOrEqual(900);
-
-  // Expanding all 25 Flows scrolls inside the bounded Flow pane without pushing Memory off-screen.
-  await browser.getByTestId("flow-earlier-toggle").click();
-  await expect(browser.getByTestId("flow-earlier-collapse")).toBeVisible();
-  const expandedFlowBox = await flowPane.boundingBox();
-  const expandedHeaderBox = await memoryHeader.boundingBox();
-  const expandedRowBox = await memoryRow.boundingBox();
-  expect(expandedFlowBox).not.toBeNull();
-  expect(expandedHeaderBox).not.toBeNull();
-  expect(expandedRowBox).not.toBeNull();
-  expect(expandedFlowBox!.height).toBeLessThanOrEqual(460);
-  expect(expandedHeaderBox!.y).toBeLessThan(580);
-  expect(expandedRowBox!.y + expandedRowBox!.height).toBeLessThanOrEqual(900);
+  const flowBox = await flowPane.boundingBox();
+  const headerBox = await memoryHeader.boundingBox();
+  const rowBox = await memoryRow.boundingBox();
+  expect(flowBox).not.toBeNull();
+  expect(headerBox).not.toBeNull();
+  expect(rowBox).not.toBeNull();
+  expect(flowBox!.height).toBeLessThanOrEqual(460);
+  expect(headerBox!.y).toBeLessThan(580);
+  expect(rowBox!.y + rowBox!.height).toBeLessThanOrEqual(900);
 });
 
 test("a page with nothing new opens History on its newest version, with the conversation it came from", async ({ page: browser }) => {

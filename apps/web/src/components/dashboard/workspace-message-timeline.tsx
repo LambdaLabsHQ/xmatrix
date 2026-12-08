@@ -212,7 +212,9 @@ import { NornRequestCard, nornRequestMetadata, type NornCardLiveCursor } from ".
 import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { MessageMemoryEmbeds } from "./message-memory-embeds";
-import { selectLatestMessageMemoryEmbeds, type InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
+import type { InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
+import { FlowLinkedMemoryStrip, FlowTimelineMemoryHeader, useTimelineMemoryEmbeds } from "./flow-linked-memory";
+import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
@@ -507,6 +509,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   inPageMargin = false,
   compactLayout = false,
   mobileHeaderSlot,
+  documentHeaderSlot,
+  linkedMemoryPages,
   desktopDocumentFlow = false,
   draftChannelMode = false,
   suppressedClientMessageIds,
@@ -566,6 +570,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   inPageMargin?: boolean;
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
+  documentHeaderSlot?: ReactNode;
+  linkedMemoryPages?: readonly ConversationPage[];
   desktopDocumentFlow?: boolean;
   /** True while drafting a brand-new conversation inside this unified channel surface. */
   draftChannelMode?: boolean;
@@ -621,21 +627,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const pageEditsByMessage = useMessagePageEdits(
     channel?.id ?? null, token, visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids ?? NO_IDS : NO_IDS,
   );
-  const inlineMemoryEmbedsByMessage = useMemo(() => {
-    if (inPageMargin || !channel?.id) return new Map<string, readonly InlineMemoryEmbedTarget[]>();
-    return selectLatestMessageMemoryEmbeds(
-      timeline.map((item) => {
-        const key = item.messageId || item.id;
-        const edits = pageEditsByMessage.get(key);
-        return {
-          id: key,
-          body: item.body,
-          recalled: Boolean(item.recalledAt),
-          editedPageIds: edits?.map((edit) => edit.pageId),
-        };
-      }),
-    );
-  }, [channel?.id, inPageMargin, pageEditsByMessage, timeline]);
+  const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment } = useTimelineMemoryEmbeds({
+    channelId: channel?.id ?? null,
+    inPageMargin,
+    timeline,
+    pageEditsByMessage,
+    linkedMemoryPages,
+  });
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
   const timelineById = useMemo(
@@ -1861,9 +1859,15 @@ export const MessageTimeline = memo(function MessageTimeline({
           />
         </div>
       )}
+      <FlowTimelineMemoryHeader
+        documentHeaderSlot={documentHeaderSlot}
+        channelId={channel?.id ?? null}
+        headerEntries={linkedMemoryAssignment.headerEntries}
+        canWriteFlow={isJoined}
+      />
       </div>
     </div>
-  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps]);
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -2224,6 +2228,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
           pageEdits={pageEditsByMessage.get(messageKey)}
           memoryEmbeds={inlineMemoryEmbedsByMessage.get(messageKey)}
+          linkedMemory={linkedMemoryAssignment.byMessageId.get(messageKey)}
           agentStops={stopsByMessage.get(messageKey) ?? NO_STOPS}
           stopReceiptsLoaded={isStopCommand(message) ? agentLaunchQuery.data !== undefined || agentLaunchQuery.isError : true}
           invocationRejections={invocationRejectionsByMessage.get(messageKey) ?? NO_REJECTIONS}
@@ -3046,6 +3051,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                 {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
+                    {(documentHeaderSlot || linkedMemoryAssignment.headerEntries.length > 0) && (
+                      <div className={cn(TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+                        <FlowTimelineMemoryHeader
+                          documentHeaderSlot={documentHeaderSlot}
+                          channelId={channel.id}
+                          headerEntries={linkedMemoryAssignment.headerEntries}
+                          canWriteFlow={isJoined}
+                        />
+                      </div>
+                    )}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
                     {tailAttentionElement}
                     {tailTriggerElement}
@@ -3205,6 +3220,7 @@ const MessageRow = memo(function MessageRow({
   agentLaunches,
   pageEdits,
   memoryEmbeds,
+  linkedMemory,
   agentStops = NO_STOPS,
   stopReceiptsLoaded = false,
   invocationRejections,
@@ -3279,6 +3295,7 @@ const MessageRow = memo(function MessageRow({
   agentLaunches: readonly SerializedAgentLaunch[];
   pageEdits?: readonly PageMessageEdit[];
   memoryEmbeds?: readonly InlineMemoryEmbedTarget[];
+  linkedMemory?: readonly ConversationPage[];
   agentStops?: readonly SerializedAgentStop[];
   stopReceiptsLoaded?: boolean;
   invocationRejections?: readonly SerializedAgentInvocationRejection[];
@@ -4876,6 +4893,7 @@ const MessageRow = memo(function MessageRow({
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {memoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={memoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
+        {linkedMemory?.length && !recalled && channel ? <FlowLinkedMemoryStrip entries={linkedMemory} channelId={channel.id} messageId={message.messageId} canWriteFlow={isJoined} /> : null}
         {!recalled && proofSummary && !foldsDiscussionHead && (
           <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
         )}
