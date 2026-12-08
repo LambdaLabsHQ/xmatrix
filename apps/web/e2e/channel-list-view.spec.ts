@@ -172,8 +172,13 @@ test("the desktop column unifies Flow above Memory with no legacy Channels accor
   await expect(flowHeader).toContainText("Flow");
   await expect(memoryHeader).toContainText("Memory");
   await expect(page.locator(".app-sidebar button[aria-expanded]").filter({ hasText: "Channels" })).toHaveCount(0);
-  const [flowBox, rowBox] = await Promise.all([flowHeader.boundingBox(), firstRow.boundingBox()]);
+  const [flowBox, rowBox, memoryBox] = await Promise.all([
+    flowHeader.boundingBox(),
+    firstRow.boundingBox(),
+    memoryHeader.boundingBox(),
+  ]);
   expect(Math.abs(flowBox!.y + flowBox!.height - rowBox!.y), "Flow band sits flush on its first row").toBeLessThanOrEqual(0.5);
+  expect(Math.abs(rowBox!.y + rowBox!.height - memoryBox!.y), "last Flow row meets the Memory band with no wood gutter").toBeLessThanOrEqual(0.5);
 });
 
 function visibleChannelRowIds(page: Page) {
