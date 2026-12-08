@@ -1987,7 +1987,7 @@ fn should_clear_stale_antigravity_background_tasks(
 ) -> bool {
     if marker.pid != pid
         || !is_antigravity_run_marker(agent_preset_id, marker)
-        || !marker.background_tasks.is_some_and(|count| count > 0)
+        || marker.background_tasks.is_none_or(|count| count == 0)
         || !runtime_daemon_idle_sleep::is_resting_phase(&marker.phase)
     {
         return false;
@@ -2046,7 +2046,7 @@ fn reconcile_stale_antigravity_background_tasks(
     let Some(marker) = read_daemon_run_status_marker(Some(status_path)) else {
         return false;
     };
-    if marker.pid != pid || !marker.background_tasks.is_some_and(|count| count > 0) {
+    if marker.pid != pid || marker.background_tasks.is_none_or(|count| count == 0) {
         return false;
     }
     let brain_dir = crate::runtime_waiting::antigravity_brain_dir();
