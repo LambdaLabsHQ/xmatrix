@@ -9,6 +9,8 @@ import {
 import {
   DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES,
   PageBlockShardStore,
+  concatByteChunks,
+  splitBytesIntoChunks,
   type BlockShardManifest,
   type BlockShardPersistDelta,
   type ExternalBlockEditInput,
@@ -58,6 +60,9 @@ export const PAGE_MESSAGE_SYNC = 0;
 export const PAGE_MESSAGE_AWARENESS = 1;
 /** Server → client JSON notices: committed revisions, errors. */
 export const PAGE_MESSAGE_NOTICE = 2;
+/** WebSocket close code when the server rebuilt a fresh Y.Doc lineage and clients must remount a fresh Y.Doc. */
+export const PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE = 4009;
+const PAGE_SESSION_META_MAP = "__xmatrix_meta";
 
 export interface PageSessionPrincipal {
   kind: "user" | "agent";
@@ -148,6 +153,10 @@ export interface PageSessionState {
   outputs?: StoredPageOutputReceipt[];
   /** Document fingerprints last read by live co-writer Runs, so socket reconnects do not re-ask over unchanged text. */
   coWriters?: SeenCoWriter[];
+  /** Number of `docChunk:0..N-1` records storing the whole-page Yjs state when it exceeds the inline limit. */
+  docChunkCount?: number;
+  /** Monotonic CRDT lineage epoch; changes only when the live `Y.Doc` is rebuilt without prior Yjs state. */
+  docEpoch?: string;
   /** Phase 3b-2 per-block `Y.Doc` sharding state (present when `block:<id>` keys are persisted). */
   shardMode?: "blocks";
   blockManifest?: BlockShardManifest;
@@ -171,15 +180,23 @@ export interface PageSessionPorts {
   loadRevision(principal: PageSessionPrincipal, revision: number): Promise<string>;
   /** Commits a revision; returns the committed revision and the page head. */
   commit(principal: PageSessionPrincipal, input: PageCommitInput): Promise<PageSessionCommit>;
-  persist(state: PageSessionState, shardDelta?: BlockShardPersistDelta): Promise<void>;
+  persist(
+    state: PageSessionState,
+    shardDelta?: BlockShardPersistDelta,
+    docChunks?: readonly Uint8Array[],
+  ): Promise<void>;
+  /** Load chunked whole-page Yjs state (`docChunk:0..count-1`). Returns `null` if any chunk is missing. */
+  loadDocChunks?(count: number): Promise<Uint8Array[] | null>;
   /** Load persisted per-block `Y.Doc` shards by `blockId` (Phase 3b-2). */
   loadShards?(blockIds: readonly string[]): Promise<ReadonlyMap<string, PersistedBlockShard>>;
   /** Whether Phase 3b-2 per-block `Y.Doc` sharding is enabled for this Space. */
   blockShardsEnabled?(): boolean;
-  /** Threshold above which sharded sessions omit the monolithic whole-page `update` from `"state"`. */
+  /** Threshold above which whole-page `update` is chunked (or omitted when no chunk store is wired). */
   monolithicUpdateLimitBytes?: number;
   send(connectionId: string, data: Uint8Array): void;
   broadcast(data: Uint8Array, exceptConnectionId?: string): void;
+  /** Close a connection cleanly (e.g. code 4009 on CRDT lineage reset). */
+  closeConnection?(connectionId: string, code: number, reason: string): void;
   /** A person typed. Wake co-writers that are not on the page; do not wait on it. */
   wakeCoWriters?(): void;
   /** Space-wide `norn 1 lib` catalog readable by `principal`, with this page's text overridden. */
@@ -332,6 +349,57 @@ export function setPageFragmentMarkdown(fragment: Y.XmlFragment, markdown: strin
     from: absolutePositionToRelativePosition(Math.min(first, pos), fragment, meta.mapping) };
 }
 
+function decodeDocStateVector(doc: Y.Doc): Map<number, number> {
+  return Y.decodeStateVector(Y.encodeStateVector(doc));
+}
+
+function hasPositiveClock(sv: ReadonlyMap<number, number>): boolean {
+  for (const clock of sv.values()) {
+    if (clock > 0) return true;
+  }
+  return false;
+}
+
+function stateVectorsShareClient(
+  clientSv: ReadonlyMap<number, number>,
+  serverSv: ReadonlyMap<number, number>,
+): boolean {
+  for (const [clientId, clock] of clientSv) {
+    if (clock > 0 && (serverSv.get(clientId) ?? 0) > 0) return true;
+  }
+  return false;
+}
+
+function updateMatchesServerLineage(
+  update: Uint8Array,
+  serverSv: ReadonlyMap<number, number>,
+): "empty" | "shared" | "foreign" {
+  const decoded = Y.decodeUpdate(update);
+  if (decoded.structs.length === 0 && decoded.ds.clients.size === 0) return "empty";
+  for (const clientId of decoded.ds.clients.keys()) {
+    if ((serverSv.get(clientId) ?? 0) > 0) return "shared";
+  }
+  for (const struct of decoded.structs) {
+    if ((serverSv.get(struct.id.client) ?? 0) > 0) return "shared";
+    const item = struct as {
+      origin?: { client: number } | null;
+      rightOrigin?: { client: number } | null;
+      parent?: { client?: number } | string | null;
+    };
+    if (item.origin && (serverSv.get(item.origin.client) ?? 0) > 0) return "shared";
+    if (item.rightOrigin && (serverSv.get(item.rightOrigin.client) ?? 0) > 0) return "shared";
+    if (
+      item.parent
+      && typeof item.parent === "object"
+      && typeof item.parent.client === "number"
+      && (serverSv.get(item.parent.client) ?? 0) > 0
+    ) {
+      return "shared";
+    }
+  }
+  return "foreign";
+}
+
 export class PageSession {
   readonly doc = new Y.Doc();
   readonly fragment = this.doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
@@ -339,6 +407,9 @@ export class PageSession {
   private base: PageHead | null = null;
   private readonly connections = new Map<string, PageSessionConnection>();
   private readonly connectionClients = new Map<string, Set<number>>();
+  private readonly connectionLineage = new Map<string, "pending" | "verified" | "rejected">();
+  private currentDocEpoch = "";
+  private rebuiltLineage = false;
   private readonly editors = new Map<string, PendingEditor>();
   private editSeq = 0;
   private agentClocks = new Map<number, number>();
@@ -433,9 +504,47 @@ export class PageSession {
 
   get loaded(): boolean { return this.base !== null; }
   get headRevision(): number | null { return this.base?.revision ?? null; }
+  get docEpoch(): string { return this.currentDocEpoch; }
+  get rebuiltFromMarkdown(): boolean { return this.rebuiltLineage; }
   get blockShardMode(): boolean { return this.shardingActive; }
   get blockShardOrder(): readonly string[] { return this.blockShards.blockOrder; }
   getBlockShardBody(blockId: string): string | null { return this.blockShards.getShardBody(blockId); }
+
+  private stampDocEpoch(epoch: string): void {
+    this.currentDocEpoch = epoch;
+    const meta = this.doc.getMap<string>(PAGE_SESSION_META_MAP);
+    if (meta.get("docEpoch") !== epoch) {
+      this.doc.transact(() => { meta.set("docEpoch", epoch); }, "load");
+    }
+  }
+
+  private restorePersistedUpdate(update: Uint8Array, persistedEpoch?: string): void {
+    Y.applyUpdate(this.doc, update, "load");
+    this.currentDocEpoch = persistedEpoch
+      || this.doc.getMap<string>(PAGE_SESSION_META_MAP).get("docEpoch")
+      || crypto.randomUUID();
+    this.rebuiltLineage = false;
+  }
+
+  private rebuildDocFromMarkdown(markdown: string): void {
+    setPageFragmentMarkdown(this.fragment, markdown, "load");
+    this.stampDocEpoch(crypto.randomUUID());
+    this.rebuiltLineage = true;
+  }
+
+  private rejectForeignLineage(connectionId: string): void {
+    this.connectionLineage.set(connectionId, "rejected");
+    this.ports.send(connectionId, encodeNotice({
+      type: "session-reset",
+      reason: "crdt_lineage_mismatch",
+      ...(this.currentDocEpoch ? { docEpoch: this.currentDocEpoch } : {}),
+    }));
+    this.ports.closeConnection?.(
+      connectionId,
+      PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+      "Page session lineage reset",
+    );
+  }
 
   private wantsBlockShards(storageMode?: "legacy" | "blocks"): boolean {
     return storageMode === "blocks" && this.ports.blockShardsEnabled?.() === true;
@@ -504,19 +613,30 @@ export class PageSession {
         this.outputReceipts.restore(persisted.outputs ?? []);
         let needsPersist = false;
         let restoredFromShards = false;
+        let persistedUpdate: Uint8Array | null = null;
+        if (persisted.update.byteLength > 0) {
+          persistedUpdate = persisted.update;
+        } else if ((persisted.docChunkCount ?? 0) > 0 && this.ports.loadDocChunks) {
+          const chunks = await this.ports.loadDocChunks(persisted.docChunkCount!);
+          if (chunks && chunks.length === persisted.docChunkCount) {
+            const combined = concatByteChunks(chunks);
+            if (combined.byteLength > 0) persistedUpdate = combined;
+          }
+        }
         if (persisted.shardMode === "blocks" && persisted.blockManifest) {
           const manifest = persisted.blockManifest;
           const loadedShards = await this.ports.loadShards?.(manifest.order);
           restoredFromShards = Boolean(
             loadedShards && this.blockShards.restoreFromPersisted(manifest, loadedShards),
           );
-          if (persisted.update.byteLength > 0) {
-            Y.applyUpdate(this.doc, persisted.update, "load");
+          if (persistedUpdate) {
+            this.restorePersistedUpdate(persistedUpdate, persisted.docEpoch);
           } else if (restoredFromShards) {
-            setPageFragmentMarkdown(this.fragment, this.blockShards.reassembleMarkdown(), "load");
+            this.rebuildDocFromMarkdown(this.blockShards.reassembleMarkdown());
+            needsPersist = true;
           } else {
             const freshHead = this.canonical(await this.ports.loadHead(principal));
-            setPageFragmentMarkdown(this.fragment, freshHead.body, "load");
+            this.rebuildDocFromMarkdown(freshHead.body);
             if (this.wantsBlockShards(freshHead.storageMode) && freshHead.blocks) {
               this.blockShards.seedFromBlocks(freshHead.blocks);
               restoredFromShards = true;
@@ -526,7 +646,7 @@ export class PageSession {
           }
           if (this.wantsBlockShards(persisted.base.storageMode) && restoredFromShards) {
             this.shardingActive = true;
-            if (persisted.update.byteLength > 0) {
+            if (persistedUpdate) {
               const live = this.markdown();
               if (live !== this.blockShards.reassembleMarkdown()) {
                 this.blockShards.syncFromWholeMarkdown(live, "load");
@@ -540,7 +660,14 @@ export class PageSession {
             needsPersist = true;
           }
         } else {
-          Y.applyUpdate(this.doc, persisted.update, "load");
+          if (persistedUpdate) {
+            this.restorePersistedUpdate(persistedUpdate, persisted.docEpoch);
+          } else {
+            const freshHead = this.canonical(await this.ports.loadHead(principal));
+            this.rebuildDocFromMarkdown(freshHead.body);
+            persisted = { ...persisted, base: freshHead };
+            needsPersist = true;
+          }
           if (this.wantsBlockShards(persisted.base.storageMode)) {
             const freshHead = this.canonical(await this.ports.loadHead(principal));
             if (freshHead.storageMode === "blocks" && freshHead.blocks) {
@@ -608,6 +735,8 @@ export class PageSession {
       // its markdown, the head, was read from it.
       if (seed) Y.applyUpdate(this.doc, seed, "load");
       else setPageFragmentMarkdown(this.fragment, head.body, "load");
+      this.rebuiltLineage = false;
+      this.stampDocEpoch(crypto.randomUUID());
       this.setHead(head);
       if (this.wantsBlockShards(head.storageMode) && head.blocks) {
         this.blockShards.seedFromBlocks(head.blocks);
@@ -635,14 +764,27 @@ export class PageSession {
       ...(this.base.storageMode ? { storageMode: this.base.storageMode } : {}),
     };
     const rawUpdate = Y.encodeStateAsUpdate(this.doc);
+    const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
+    const docEpoch = this.currentDocEpoch || (this.currentDocEpoch = crypto.randomUUID());
+    let update = rawUpdate;
+    let docChunks: Uint8Array[] | undefined;
+    if (rawUpdate.byteLength > limit) {
+      if (this.ports.loadDocChunks) {
+        docChunks = splitBytesIntoChunks(rawUpdate);
+        update = new Uint8Array(0);
+      } else if (this.shardingActive) {
+        update = new Uint8Array(0);
+      }
+    }
+    const docChunkFields = docChunks ? { docChunkCount: docChunks.length } : {};
     if (this.shardingActive) {
-      const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
       const shardDelta = this.blockShards.takePersistDelta();
-      const update = rawUpdate.byteLength <= limit ? rawUpdate : new Uint8Array(0);
       await this.ports.persist(
         {
           base: baseSummary,
           update,
+          ...docChunkFields,
+          docEpoch,
           editors: [...this.editors.values()],
           editSeq: this.editSeq,
           agents: [...this.resting.values()],
@@ -652,6 +794,7 @@ export class PageSession {
           blockManifest: shardDelta.manifest,
         },
         shardDelta,
+        docChunks,
       );
       return;
     }
@@ -665,7 +808,9 @@ export class PageSession {
     await this.ports.persist(
       {
         base: baseSummary,
-        update: rawUpdate,
+        update,
+        ...docChunkFields,
+        docEpoch,
         editors: [...this.editors.values()],
         editSeq: this.editSeq,
         agents: [...this.resting.values()],
@@ -673,6 +818,7 @@ export class PageSession {
         coWriters: [...this.seenCoWriters.values()],
       },
       cleanupDelta,
+      docChunks,
     );
   }
 
@@ -791,6 +937,13 @@ export class PageSession {
       writer.start(this.canCoWrite(connection), options.resumed === true || unchangedReconnect);
       return;
     }
+    if (options.resumed === true && this.rebuiltLineage) {
+      // A hibernated replica from before a markdown rebuild holds a foreign Y.Doc lineage;
+      // syncing it would merge two disjoint copies of the entire page. Force a clean reset.
+      this.rejectForeignLineage(connection.id);
+      return;
+    }
+    this.connectionLineage.set(connection.id, options.resumed === true ? "verified" : "pending");
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
     syncProtocol.writeSyncStep1(encoder, this.doc);
@@ -804,8 +957,12 @@ export class PageSession {
       encoding.writeVarUint8Array(aware, awarenessProtocol.encodeAwarenessUpdate(this.awareness, states));
       this.ports.send(connection.id, encoding.toUint8Array(aware));
     }
-    this.ports.send(connection.id, encodeNotice({ type: "session", headRevision: this.base?.revision ?? null,
-      canEdit: connection.canEdit }));
+    this.ports.send(connection.id, encodeNotice({
+      type: "session",
+      headRevision: this.base?.revision ?? null,
+      canEdit: connection.canEdit,
+      ...(this.currentDocEpoch ? { docEpoch: this.currentDocEpoch } : {}),
+    }));
   }
 
   disconnect(connectionId: string): void {
@@ -828,6 +985,7 @@ export class PageSession {
     this.connections.delete(connectionId);
     this.sourceOutputs.delete(connectionId);
     this.connectionClients.delete(connectionId);
+    this.connectionLineage.delete(connectionId);
     if (owned?.size) awarenessProtocol.removeAwarenessStates(this.awareness, [...owned], "close");
   }
 
@@ -867,8 +1025,43 @@ export class PageSession {
       return;
     }
     if (type === PAGE_MESSAGE_SYNC) {
+      const lineage = this.connectionLineage.get(connectionId) ?? "pending";
+      if (lineage === "rejected") return;
       const subtype = decoding.peekVarUint(decoder);
       if (!connection.canEdit && subtype !== syncProtocol.messageYjsSyncStep1) return;
+      if (lineage === "pending") {
+        const inspect = decoding.createDecoder(data);
+        decoding.readVarUint(inspect);
+        const inspectSubtype = decoding.readVarUint(inspect);
+        if (inspectSubtype === syncProtocol.messageYjsSyncStep1) {
+          const clientSv = Y.decodeStateVector(decoding.readVarUint8Array(inspect));
+          if (hasPositiveClock(clientSv) && this.fragment.length > 0) {
+            const serverSv = decodeDocStateVector(this.doc);
+            if (!stateVectorsShareClient(clientSv, serverSv)) {
+              this.rejectForeignLineage(connectionId);
+              return;
+            }
+          }
+          this.connectionLineage.set(connectionId, "verified");
+        } else if (
+          inspectSubtype === syncProtocol.messageYjsSyncStep2
+          || inspectSubtype === syncProtocol.messageYjsUpdate
+        ) {
+          const update = decoding.readVarUint8Array(inspect);
+          if (this.fragment.length > 0) {
+            const match = updateMatchesServerLineage(update, decodeDocStateVector(this.doc));
+            if (match === "foreign") {
+              this.rejectForeignLineage(connectionId);
+              return;
+            }
+            if (match === "shared") {
+              this.connectionLineage.set(connectionId, "verified");
+            }
+          } else {
+            this.connectionLineage.set(connectionId, "verified");
+          }
+        }
+      }
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
       syncProtocol.readSyncMessage(decoder, encoder, this.doc, connectionId);

@@ -13,6 +13,7 @@ import type { Env } from "./types";
 import { isPageSessionBlockShardsEnabled, pageRepositoryOptions } from "./page-blocks-flag";
 import {
   BLOCK_SHARD_STORAGE_PREFIX,
+  DOC_UPDATE_CHUNK_STORAGE_PREFIX,
   type BlockShardPersistDelta,
   type PersistedBlockShard,
 } from "./page-block-shards";
@@ -93,6 +94,54 @@ async function loadBlockShardsFromStorage(
     for (const id of slice) {
       const record = loaded.get(`${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
       if (record) out.set(id, record);
+    }
+  }
+  return out;
+}
+
+async function writeDocUpdateChunks(
+  storage: DurableObjectStorage,
+  chunks: readonly Uint8Array[],
+): Promise<void> {
+  for (let i = 0; i < chunks.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const batch: Record<string, Uint8Array> = {};
+    for (let j = i; j < Math.min(i + DO_STORAGE_BATCH_LIMIT, chunks.length); j++) {
+      batch[`${DOC_UPDATE_CHUNK_STORAGE_PREFIX}${j}`] = chunks[j]!;
+    }
+    await storage.put(batch);
+  }
+}
+
+async function deleteSurplusDocUpdateChunks(
+  storage: DurableObjectStorage,
+  fromIndex: number,
+  previousCount: number,
+): Promise<void> {
+  if (previousCount <= fromIndex) return;
+  const keys: string[] = [];
+  for (let i = fromIndex; i < previousCount; i++) {
+    keys.push(`${DOC_UPDATE_CHUNK_STORAGE_PREFIX}${i}`);
+  }
+  for (let i = 0; i < keys.length; i += DO_STORAGE_BATCH_LIMIT) {
+    await storage.delete(keys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
+  }
+}
+
+async function loadDocUpdateChunksFromStorage(
+  storage: DurableObjectStorage,
+  count: number,
+): Promise<Uint8Array[] | null> {
+  if (!Number.isInteger(count) || count <= 0) return null;
+  const out: Uint8Array[] = [];
+  for (let i = 0; i < count; i += DO_STORAGE_BATCH_LIMIT) {
+    const end = Math.min(i + DO_STORAGE_BATCH_LIMIT, count);
+    const keys: string[] = [];
+    for (let j = i; j < end; j++) keys.push(`${DOC_UPDATE_CHUNK_STORAGE_PREFIX}${j}`);
+    const loaded = await storage.get<Uint8Array>(keys);
+    for (let j = i; j < end; j++) {
+      const chunk = loaded.get(`${DOC_UPDATE_CHUNK_STORAGE_PREFIX}${j}`);
+      if (!(chunk instanceof Uint8Array)) return null;
+      out.push(chunk);
     }
   }
   return out;
@@ -192,6 +241,7 @@ export class RelayPageSession extends DurableObject<Env> {
   private spaceId: string | null = null;
   private pageId: string | null = null;
   private rehydrated: Promise<void> | null = null;
+  private persistedDocChunkCount = 0;
   private summaryStarting: Promise<void> | null = null;
   /** Co-writers already told to join, until their socket is here. One tell, not one per keystroke. */
   private readonly waking = new Set<string>();
@@ -299,9 +349,14 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       blockShardsEnabled: () => Boolean(this.spaceId && isPageSessionBlockShardsEnabled(this.env, this.spaceId)),
       loadShards: (blockIds) => loadBlockShardsFromStorage(this.ctx.storage, blockIds),
-      persist: async (state, shardDelta) => {
+      loadDocChunks: (count) => loadDocUpdateChunksFromStorage(this.ctx.storage, count),
+      persist: async (state, shardDelta, docChunks) => {
+        const nextChunkCount = docChunks?.length ?? 0;
+        if (docChunks && nextChunkCount > 0) await writeDocUpdateChunks(this.ctx.storage, docChunks);
         if (shardDelta) await persistBlockShardDelta(this.ctx.storage, shardDelta);
         await this.ctx.storage.put("state", state);
+        await deleteSurplusDocUpdateChunks(this.ctx.storage, nextChunkCount, this.persistedDocChunkCount);
+        this.persistedDocChunkCount = nextChunkCount;
       },
       send: (connectionId, data) => {
         for (const socket of this.ctx.getWebSockets()) {
@@ -316,6 +371,13 @@ export class RelayPageSession extends DurableObject<Env> {
           // A co-writer is told what it needs in its turns, not every keystroke.
           if (attachment?.connectionId === except || attachment?.coWriter) continue;
           try { socket.send(data); } catch { /* closed */ }
+        }
+      },
+      closeConnection: (connectionId, code, reason) => {
+        for (const socket of this.ctx.getWebSockets()) {
+          if ((socket.deserializeAttachment() as Attachment | null)?.connectionId === connectionId) {
+            try { socket.close(code, reason); } catch { /* closed */ }
+          }
         }
       },
       wakeCoWriters: () => this.onPeopleTyped(),
@@ -358,6 +420,7 @@ export class RelayPageSession extends DurableObject<Env> {
         const first = (sockets[0]?.deserializeAttachment() as Attachment | null) ?? null;
         if (first) this.bind(first.spaceId, first.pageId);
         const persisted = await this.ctx.storage.get<PageSessionState>("state");
+        this.persistedDocChunkCount = persisted?.docChunkCount ?? 0;
         const loader = first?.principal ?? principal;
         if (loader && (persisted || sockets.length)) await this.session.ensureLoaded(loader, persisted ?? null);
         for (const socket of sockets) {
