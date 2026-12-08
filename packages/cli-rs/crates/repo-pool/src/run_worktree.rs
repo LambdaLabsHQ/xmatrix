@@ -1255,21 +1255,6 @@ pub(crate) async fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<
     command_output("git", args, repo_pool::git_command(cwd, args), timeout).await
 }
 
-/// The branch namespace a cross-machine handoff may push to. Anything else is
-/// refused, so a handoff can never overwrite a branch someone works on.
-pub fn valid_handoff_branch(branch: &str) -> bool {
-    branch.strip_prefix("xmatrix/handoff/").is_some_and(|name| {
-        !name.is_empty()
-            && name.len() <= 120
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-            && !name.contains("..")
-            && !name.ends_with('.')
-            && !name.ends_with(".lock")
-    })
-}
-
 /// Everything a stopped Run's checkout holds, committed or not, as one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffWork {
@@ -1343,24 +1328,6 @@ pub async fn capture_handoff_work(cwd: &Path, label: &str) -> Result<HandoffWork
         commit: commit.trim().to_string(),
         dirty: true,
     })
-}
-
-/// Push a captured commit to `branch` on `origin`. The namespace is ours and
-/// the name is per handoff, so a retry of the same handoff may move it.
-pub async fn push_handoff_work(cwd: &Path, commit: &str, branch: &str) -> Result<(), String> {
-    if !valid_handoff_branch(branch) {
-        return Err(format!(
-            "handoff branch {branch:?} is outside xmatrix/handoff/"
-        ));
-    }
-    let refspec = format!("+{commit}:refs/heads/{branch}");
-    git(
-        cwd,
-        &["push", "--no-verify", "origin", refspec.as_str()],
-        GIT_HANDOFF_TIMEOUT,
-    )
-    .await
-    .map(|_| ())
 }
 
 /// Metadata describing a captured handoff git bundle for one repository checkout.
@@ -2786,28 +2753,12 @@ mod tests {
         (remote, checkout)
     }
 
-    #[test]
-    fn handoff_branches_stay_in_their_namespace() {
-        assert!(valid_handoff_branch("xmatrix/handoff/abc-123_x.y"));
-        for branch in [
-            "main",
-            "xmatrix/handoff/",
-            "xmatrix/handoff/a/b",
-            "xmatrix/handoff/a..b",
-            "xmatrix/handoff/a.lock",
-            "xmatrix/handoff/a b",
-            "refs/heads/xmatrix/handoff/a",
-        ] {
-            assert!(!valid_handoff_branch(branch), "{branch}");
-        }
-    }
-
     #[tokio::test]
-    async fn handoff_carries_uncommitted_and_untracked_work_without_touching_the_checkout() {
+    async fn handoff_captures_uncommitted_and_untracked_work_without_touching_the_checkout() {
         if !test_git::available() {
             return;
         }
-        let (remote, checkout) = handoff_fixture("handoff-dirty");
+        let (_remote, checkout) = handoff_fixture("handoff-dirty");
         // An unpushed commit, a tracked edit, a staged new file, an untracked
         // file and an ignored build output.
         std::fs::write(checkout.join("committed.txt"), "local commit\n").unwrap();
@@ -2828,9 +2779,6 @@ mod tests {
         assert!(work.dirty);
         assert_eq!(work.base, head_before);
         assert_ne!(work.commit, work.base);
-        push_handoff_work(&checkout, &work.commit, "xmatrix/handoff/t1")
-            .await
-            .expect("push");
 
         // The checkout, its index and its HEAD are exactly as the Run left them.
         assert_eq!(
@@ -2838,9 +2786,7 @@ mod tests {
             status_before
         );
         assert_eq!(git_output(&checkout, &["rev-parse", "HEAD"]), head_before);
-        // The remote branch holds every piece of work and nothing ignored.
-        let branch = "refs/heads/xmatrix/handoff/t1";
-        assert_eq!(git_output(&remote, &["rev-parse", branch]), work.commit);
+        // The captured commit holds every piece of work and nothing ignored.
         for (path, body) in [
             ("README.md", "edited"),
             ("staged.txt", "staged"),
@@ -2848,45 +2794,46 @@ mod tests {
             ("committed.txt", "local commit"),
         ] {
             assert_eq!(
-                git_output(&remote, &["show", &format!("{branch}:{path}")]),
+                git_output(&checkout, &["show", &format!("{}:{path}", work.commit)]),
                 body
             );
         }
         assert!(
             test_git::command()
                 .arg("-C")
-                .arg(&remote)
-                .args(["cat-file", "-e", &format!("{branch}:target/out.bin")])
+                .arg(&checkout)
+                .args(["cat-file", "-e", &format!("{}:target/out.bin", work.commit)])
                 .status()
                 .map(|status| !status.success())
                 .unwrap()
         );
         assert_eq!(
-            git_output(&remote, &["log", "-1", "--format=%an <%ae>", branch]),
+            git_output(&checkout, &["log", "-1", "--format=%an <%ae>", &work.commit]),
             "xMatrix <handoff@xmatrix.sh>"
         );
         assert_eq!(
-            git_output(&remote, &["rev-parse", &format!("{branch}^")]),
+            git_output(&checkout, &["rev-parse", &format!("{}^", work.commit)]),
             head_before
         );
 
-        // A retried export of the same handoff moves its own branch.
+        // Re-capturing after further edits produces a fresh commit snapshot.
         std::fs::write(checkout.join("untracked.txt"), "later\n").unwrap();
         let again = capture_handoff_work(&checkout, "@claude:3")
             .await
             .expect("capture again");
-        push_handoff_work(&checkout, &again.commit, "xmatrix/handoff/t1")
-            .await
-            .expect("push again");
-        assert_eq!(git_output(&remote, &["rev-parse", branch]), again.commit);
+        assert_ne!(again.commit, work.commit);
+        assert_eq!(
+            git_output(&checkout, &["show", &format!("{}:untracked.txt", again.commit)]),
+            "later"
+        );
     }
 
     #[tokio::test]
-    async fn a_clean_checkout_hands_off_its_head_and_a_foreign_branch_is_refused() {
+    async fn a_clean_checkout_captures_its_head_without_synthetic_commit() {
         if !test_git::available() {
             return;
         }
-        let (remote, checkout) = handoff_fixture("handoff-clean");
+        let (_remote, checkout) = handoff_fixture("handoff-clean");
         std::fs::write(checkout.join("ahead.txt"), "ahead\n").unwrap();
         test_git::run(&checkout, &["add", "ahead.txt"]);
         test_git::run(&checkout, &["commit", "--quiet", "-m", "ahead"]);
@@ -2902,19 +2849,6 @@ mod tests {
                 dirty: false
             }
         );
-        push_handoff_work(&checkout, &work.commit, "xmatrix/handoff/t2")
-            .await
-            .expect("push");
-        assert_eq!(
-            git_output(&remote, &["rev-parse", "refs/heads/xmatrix/handoff/t2"]),
-            head
-        );
-        assert!(
-            push_handoff_work(&checkout, &work.commit, "main")
-                .await
-                .is_err()
-        );
-        assert_ne!(git_output(&remote, &["rev-parse", "refs/heads/main"]), head);
     }
 
     #[tokio::test]

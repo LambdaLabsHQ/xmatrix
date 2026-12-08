@@ -2724,7 +2724,6 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
             relay,
             command_results,
             request_broker,
-            auth_broker,
             handoff_p2p,
             ..
         } = runtime.clone();
@@ -2840,7 +2839,6 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                             request,
                             result,
                             export_source,
-                            auth_broker.as_ref(),
                             &handoff_p2p,
                             &machine_id,
                         )
