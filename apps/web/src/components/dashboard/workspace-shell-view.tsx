@@ -17,7 +17,7 @@ import type {
 } from "@/lib/desktop/bridge";
 
 import {
-  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
+  useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -274,6 +274,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     channelReadCountsBaselineReady,
     selectedChannelId,
     selectedChannelCreating,
+    warmChannels,
     setSelectedChannelId,
     forgetDeletedChannel,
     selectedPageId,
@@ -393,6 +394,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     cachedCatalogChannels,
     composerDraftAtom,
   } = model;
+  // Keep main-thread channel switching under 1 frame (< 10 ms): paint the
+  // header + MessageTimeline synchronously, and defer the heavy secondary
+  // surfaces (ChannelDetails rail and ConversationPageCards) by 1 React
+  // deferred commit so React yields to the browser paint first.
+  const deferredDetailsChannel = useDeferredValue(selectedChannel);
+  const deferredDetailsTimeline = useDeferredValue(timeline);
+  const deferredDetailsRenderableHistory = useDeferredValue(renderableHistory);
   const workingCursorContextValue = useMemo(
     () => ({
       store: model.channelLive.presence,
@@ -2364,6 +2372,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onSelectMember={selectSearchMember}
       onChangeView={changeSearchView}
       onCancel={cancelSearch}
+      onWarmChannels={warmChannels}
     />
   );
 
@@ -2456,9 +2465,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ) : undefined}
         />
       )}
-      {!companion && !isDraftSurface && selectedChannel && token && (
-        <ConversationPageCards spaceId={selectedChannel.spaceId} conversationId={selectedChannel.id} token={token}
-          conversationName={selectedChannel.name ?? null} onOpenPage={openPage}
+      {!companion && !isDraftSurface && deferredDetailsChannel && token && (
+        <ConversationPageCards spaceId={deferredDetailsChannel.spaceId} conversationId={deferredDetailsChannel.id} token={token}
+          conversationName={deferredDetailsChannel.name ?? null} onOpenPage={openPage}
           excludePageId={placement === "beside-page" ? selectedPageId : null} />
       )}
       {!companion && !isDraftSurface && selectedChannel && token && (
@@ -2601,15 +2610,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
       />
     )}
-    {!companion && !isDraftSurface && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && <ChannelDetails
-      channel={selectedChannel}
+    {!companion && !isDraftSurface && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
+      channel={deferredDetailsChannel}
       space={currentSpace}
       workspaces={projects}
       token={token}
-      connectorRevision={latestChannelConnectorStateMessageId(renderableHistory)}
+      connectorRevision={latestChannelConnectorStateMessageId(deferredDetailsRenderableHistory)}
       currentUserMemberId={humanMemberId}
       currentUserId={user.id}
-      timeline={timeline}
+      timeline={deferredDetailsTimeline}
       timelineScrollRef={timelineScrollRef}
       events={events}
       stoppingAgentInstanceIds={stoppingAgentInstanceIds}
@@ -2623,10 +2632,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
       onPrefillCommand={canUseSelectedChannel ? handleDocumentPrefillCommand : undefined}
       onManageApps={manageSelectedApps}
-      onRenameChannel={currentSpace && selectedChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
-      renamingChannel={renamingChannelId === selectedChannel?.id}
-      onVisibilityChange={currentSpace && selectedChannel && (selectedChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
-      updatingVisibility={updatingChannelVisibilityId === selectedChannel?.id}
+      onRenameChannel={currentSpace && deferredDetailsChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
+      renamingChannel={renamingChannelId === deferredDetailsChannel.id}
+      onVisibilityChange={currentSpace && deferredDetailsChannel && (deferredDetailsChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
+      updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
       onOpenPage={openPageAt}
@@ -2636,8 +2645,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       canEditCollaborators={canUseSelectedChannel}
       collaboratorMachines={machines}
       webPages={ownWebPages}
-      channelCreating={selectedChannelCreating}
-      hasOlderMessages={!isDraftSurface && historyRenderAuthorized && hasOlderMessages}
+      channelCreating={deferredDetailsChannel.id === selectedChannel?.id ? selectedChannelCreating : false}
+      hasOlderMessages={!isDraftSurface && historyRenderAuthorized && deferredDetailsChannel.id === selectedChannel?.id && hasOlderMessages}
     />}
   </div>
     );
@@ -2856,6 +2865,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 onSelectSpace={selectSidebarSpace}
                 onCopyChannelLink={copySidebarChannelLink}
                 onSelect={selectSidebarChannel}
+                onDisplayedChannelsChange={warmChannels}
                 create={flowSidebarCreate}
                 memorySection={
                   !isMobileViewport && (view === "messages" || view === "pages") ? (

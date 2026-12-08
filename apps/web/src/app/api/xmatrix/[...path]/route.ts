@@ -135,6 +135,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/page", { GET: { streamResponse: true } }, picked(HUB_ROUTES.channel_catalog_page, ["spaceId", "view", "filter", "scopeChannelId", "query", "cursor", "includeCounts", "countsOnly"])],
   ["channels/resolve", { POST: { streamResponse: true } }, HUB_ROUTES.channel_catalog_resolve],
   ["channels/open", { POST: { streamResponse: true } }, HUB_ROUTES.channel_open],
+  ["channels/tails", { POST: { streamResponse: true } }, HUB_ROUTES.channel_tails],
   ["channels/:channelId", PaD, (p) => HUB_ROUTES.channel(p.channelId)],
   ["channels/:channelId/agent-launches/query", P, (p) => HUB_ROUTES.channel_agent_launches(p.channelId)],
   ["channels/:channelId/agent-routing/plan", P, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/agent-routing/plan`],

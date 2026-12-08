@@ -201,12 +201,13 @@ export async function openChannelBootstrap(
     readonly historyLimit?: number;
     readonly order?: "sequence" | "position";
     readonly afterSequence?: number;
+    readonly ifContentRevision?: number;
     readonly beforePosition?: string;
     readonly beforeMessageId?: string;
     readonly includeOpenBundle?: boolean;
     readonly includeOutline?: boolean;
   },
-): Promise<{ history: Record<string, unknown>; openBundle?: ChannelOpenBundle | null }> {
+): Promise<{ history: Record<string, unknown>; unchanged?: boolean; openBundle?: ChannelOpenBundle | null }> {
   const principal = { kind: "user" as const, id: input.actorUserId };
   const parallelReads = input.includeOpenBundle !== false
     ? startChannelOpenParallelReads(env, {
@@ -215,16 +216,41 @@ export async function openChannelBootstrap(
       includeOutline: input.includeOutline,
     })
     : null;
-  const history = await channelMessageHistory(env, {
-    channelId: input.channelId,
-    principal,
-    ...(input.historyLimit !== undefined ? { limit: input.historyLimit } : {}),
-    ...(input.order !== undefined ? { order: input.order } : {}),
-    ...(input.afterSequence !== undefined ? { afterSequence: input.afterSequence } : {}),
-    ...(input.beforePosition !== undefined ? { beforePosition: input.beforePosition } : {}),
-    ...(input.beforeMessageId !== undefined ? { beforeMessageId: input.beforeMessageId } : {}),
-  });
-  if (!parallelReads) return { history };
+  let history: Record<string, unknown>;
+  let unchanged: boolean | undefined;
+  if (input.ifContentRevision !== undefined && input.afterSequence !== undefined) {
+    const delta = await channelMessageHistory(env, {
+      channelId: input.channelId,
+      principal,
+      limit: input.historyLimit ?? 50,
+      order: "sequence",
+      afterSequence: input.afterSequence,
+    });
+    const rev = (delta.contentAuthority as { contentRevision?: unknown } | undefined)?.contentRevision;
+    if (rev === input.ifContentRevision && delta.hasMore === false) {
+      history = delta;
+      unchanged = true;
+    } else {
+      history = await channelMessageHistory(env, {
+        channelId: input.channelId,
+        principal,
+        ...(input.historyLimit !== undefined ? { limit: input.historyLimit } : {}),
+        order: "position",
+      });
+      unchanged = false;
+    }
+  } else {
+    history = await channelMessageHistory(env, {
+      channelId: input.channelId,
+      principal,
+      ...(input.historyLimit !== undefined ? { limit: input.historyLimit } : {}),
+      ...(input.order !== undefined ? { order: input.order } : {}),
+      ...(input.afterSequence !== undefined ? { afterSequence: input.afterSequence } : {}),
+      ...(input.beforePosition !== undefined ? { beforePosition: input.beforePosition } : {}),
+      ...(input.beforeMessageId !== undefined ? { beforeMessageId: input.beforeMessageId } : {}),
+    });
+  }
+  if (!parallelReads) return { history, ...(unchanged !== undefined ? { unchanged } : {}) };
   const historyMessages = Array.isArray(history.messages)
     ? history.messages as Pick<ChannelMessage, "messageId" | "from" | "metadata">[]
     : [];
@@ -234,5 +260,5 @@ export async function openChannelBootstrap(
     historyMessages,
     parallelReads,
   });
-  return { history, openBundle };
+  return { history, ...(unchanged !== undefined ? { unchanged } : {}), openBundle };
 }

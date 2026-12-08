@@ -9,6 +9,7 @@ import {
   PostgresBlockEvaluationTraceRepository,
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
+  readBatchChannelHistoryTails,
   SpaceControlError,
   type AuthorityDatabase,
   type DingTalkEffectAuthority,
@@ -50,6 +51,7 @@ import { productMessageSenderPresentation } from "./message-sender-presentation"
 import { compactMessageBodyPreview } from "./message-body-preview";
 import { canonicalizeAttachmentRefsByList } from "./channel-block-attachment-refs";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { stablePostgresCacheKey } from "./postgres-cache-key";
 import {
   postgresRetryAfterSeconds, postgresTransactionConflict, retryablePostgresFailure, TRANSACTION_CONFLICT,
 } from "./postgres-error-classification";
@@ -293,7 +295,7 @@ export function openPostgresMessageRequestScope(
   const recoveryDatabase = dependencies.database ?? database(env);
   const requestDatabase = recoveryDatabase.openSession();
   const isolateCacheKey = !dependencies.database
-    ? env.RELAY_POSTGRES?.connectionString?.trim() || undefined
+    ? stablePostgresCacheKey(env.RELAY_POSTGRES, env.RELAY_POSTGRES_SHARD_ID)
     : undefined;
   return {
     database: requestDatabase,
@@ -796,13 +798,17 @@ export async function postgresMessageAppend(
   }
 }
 
+const MAX_ISOLATE_CACHE_BUCKETS = 16;
 const channelRouteHintsByDirectory = new Map<string, SettledCache<string, PostgresMessagePlacement>>();
 
 function directoryChannelRouteHints(env: Env): SettledCache<string, PostgresMessagePlacement> | null {
-  const key = env.RELAY_POSTGRES?.connectionString?.trim();
+  const key = stablePostgresCacheKey(env.RELAY_POSTGRES, env.RELAY_POSTGRES_SHARD_ID);
   if (!key) return null;
   let cache = channelRouteHintsByDirectory.get(key);
   if (!cache) {
+    if (channelRouteHintsByDirectory.size >= MAX_ISOLATE_CACHE_BUCKETS) {
+      channelRouteHintsByDirectory.clear();
+    }
     cache = new SettledCache(CHANNEL_SPACE_HINT_MAX_ENTRIES);
     channelRouteHintsByDirectory.set(key, cache);
   }
@@ -906,10 +912,13 @@ function channelSpaceHints(
   db: object,
 ): SettledCache<string, CachedChannelSpacePlacement> {
   const connectionKey = dependencies.isolateCacheKey
-    ?? (!dependencies.database ? env.RELAY_POSTGRES?.connectionString?.trim() : undefined);
+    ?? (!dependencies.database ? stablePostgresCacheKey(env.RELAY_POSTGRES, env.RELAY_POSTGRES_SHARD_ID) : undefined);
   if (connectionKey) {
     let cache = channelSpaceHintsByDirectory.get(connectionKey);
     if (!cache) {
+      if (channelSpaceHintsByDirectory.size >= MAX_ISOLATE_CACHE_BUCKETS) {
+        channelSpaceHintsByDirectory.clear();
+      }
       cache = new SettledCache(CHANNEL_SPACE_HINT_MAX_ENTRIES);
       channelSpaceHintsByDirectory.set(connectionKey, cache);
     }
@@ -1032,6 +1041,66 @@ export async function postgresMessageHistory(
       canCompleteWithoutLongLivedProjection: true,
     },
   };
+}
+
+const BATCH_TAILS_TOTAL_BYTE_BUDGET = 3 * 1024 * 1024;
+
+/**
+ * Batch-reads the newest tail window for up to 32 Channels in one Space in a
+ * single PostgreSQL `single_read` round trip. Enforces a bounded total response
+ * byte budget so one oversized Channel never blocks warming the rest.
+ */
+export interface PostgresBatchChannelHistoryTail {
+  channelId: string;
+  messages: Record<string, unknown>[];
+  hasMore: boolean;
+  historyHeadSequence: number;
+  contentAuthority: { protocolVersion: 1; contentRevision: number };
+}
+
+export async function postgresBatchChannelHistoryTails(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly channelIds: readonly string[];
+    readonly limit?: number;
+    readonly principal: AuthorityPrincipal;
+  },
+  dependencies: { database?: AuthorityDatabase } = {},
+): Promise<{ tails: PostgresBatchChannelHistoryTail[] }> {
+  const actor = principal(input.principal);
+  const authorityDatabase = dependencies.database ?? database(env);
+  const result = await readBatchChannelHistoryTails(authorityDatabase, {
+    requestId: `message-batch-tails:${crypto.randomUUID()}`,
+    spaceId: input.spaceId,
+    channelIds: input.channelIds,
+    limit: input.limit,
+    principal: actor,
+  });
+  const tails: PostgresBatchChannelHistoryTail[] = [];
+  let totalBytes = 0;
+  for (const tail of result.tails) {
+    const decoded = tail.messages.map(postgresProductMessage);
+    const kept: Record<string, unknown>[] = [];
+    // Walk newest-first so if budget truncates a large Channel, we keep its newest tail.
+    for (let i = decoded.length - 1; i >= 0; i -= 1) {
+      const entry = decoded[i]!;
+      const bytes = utf8ByteLength(JSON.stringify(entry)) + 256;
+      if (totalBytes + bytes > BATCH_TAILS_TOTAL_BYTE_BUDGET) break;
+      kept.push(entry);
+      totalBytes += bytes;
+    }
+    kept.reverse();
+    if (decoded.length > 0 && kept.length === 0) break;
+    tails.push({
+      channelId: tail.channelId,
+      messages: kept,
+      hasMore: tail.hasMore || kept.length < decoded.length,
+      historyHeadSequence: tail.historyHeadSequence,
+      contentAuthority: { protocolVersion: 1, contentRevision: tail.contentRevision },
+    });
+  }
+  return { tails };
 }
 
 /**

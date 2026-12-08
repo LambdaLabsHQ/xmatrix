@@ -38,6 +38,7 @@ const channelScopedMessageAuthorities = [
   "first-message-launch-choice.ts",
   "message-asks.ts",
   "message-attention-wait.ts",
+  "message-batch-tails.ts",
   "message-choice-source.ts",
   "message-control.ts",
   "message-document-patch.ts",
