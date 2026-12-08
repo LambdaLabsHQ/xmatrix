@@ -171,11 +171,14 @@ function pages(env: Env): PostgresPageRepository {
 }
 
 /**
- * A commit the Space's plan refuses: an Agent's when the month's credits are
- * gone, anyone's when a Free Space has used its allowance or a past-due Space
- * is read-only.
+ * A commit the Space answers without a server fault: plan refusals (Agent
+ * credits gone, Free allowance used, past-due read-only) and a page over its
+ * markdown size. Pending edits stay for a later commit; CaptureConsole must
+ * not open a Hub issue (HUB-FW).
  */
-const PLAN_REFUSALS = new Set(["credits_exhausted", "payment_required", "billing_grace_read_only"]);
+const COMMIT_REFUSALS = new Set([
+  "credits_exhausted", "payment_required", "billing_grace_read_only", "page_body_too_large",
+]);
 
 /** The summary being written for this page, so a second one does not start beside it. */
 type SummaryExecution = { requestId: string; revision: number; startedAt: number; ended?: true };
@@ -288,7 +291,7 @@ export class RelayPageSession extends DurableObject<Env> {
             throw new PageSessionConflict(Number(error.detail?.headRevision ?? 0), String(error.detail?.body ?? ""));
           }
           // Pending text stays in the session for the next commit the Space's plan admits.
-          if (error instanceof PageControlError && PLAN_REFUSALS.has(error.code)) {
+          if (error instanceof PageControlError && COMMIT_REFUSALS.has(error.code)) {
             ports.broadcast(encodeNotice({ type: "error", code: error.code }));
           }
           throw error;
@@ -873,7 +876,11 @@ export class RelayPageSession extends DurableObject<Env> {
     try {
       await this.session.commit();
     } catch (error) {
-      captureServerErrorDiagnostic("page.session.commit", error, { pageId: this.pageId ?? undefined });
+      // Answered client refusals (plan / page size) keep edits pending; only unexpected
+      // failures are Hub defects worth reporting (HUB-FW).
+      if (!(error instanceof PageControlError && error.status < 500)) {
+        captureServerErrorDiagnostic("page.session.commit", error, { pageId: this.pageId ?? undefined });
+      }
     }
     // The event that committed waits for the programs and facts the revision changed.
     await Promise.all([this.programsSyncing, this.factsSyncing]);
