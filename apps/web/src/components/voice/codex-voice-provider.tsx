@@ -32,9 +32,12 @@ import {
   type VoiceSessionTransport,
   type VoiceTranscriptEntry,
 } from "./codex-voice-client";
-import { CodexVoiceDock, type VoiceUiState } from "./codex-voice-dock";
 import { CodexVoiceFirstRunDialog } from "./codex-voice-first-run-dialog";
-import { formatCodexVoiceLabel, shouldPromptForFirstVoice } from "./codex-voice-protocol";
+import {
+  formatCodexVoiceLabel,
+  shouldPromptForFirstVoice,
+  type VoiceUiState,
+} from "./codex-voice-protocol";
 import {
   createVoiceSessionSlot,
   type VoiceLaunchTicket,
@@ -90,9 +93,21 @@ export interface CodexVoiceContextValue {
   spaceId: string;
   uiState: VoiceUiState;
   availability: CodexVoiceAvailability | null;
+  detail: string | null;
+  lastAction: string | null;
+  surfaceLabel: string | null;
+  microphoneLevel: number | null;
+  transcripts: readonly VoiceTranscriptEntry[];
+  activeWatches: readonly SpaceVoiceWatchSummary[];
+  pendingSend: PendingVoiceSend | null;
+  sendingPending: boolean;
   refreshAvailability: () => Promise<CodexVoiceAvailability | null>;
   startVoice: () => Promise<boolean>;
   stopVoice: () => Promise<void>;
+  toggleMute: () => void;
+  clearWatches: () => void;
+  confirmPendingSend: () => Promise<void>;
+  cancelPendingSend: () => void;
 }
 
 const CodexVoiceContext = createContext<CodexVoiceContextValue | null>(null);
@@ -156,7 +171,6 @@ export function CodexVoiceProvider({
   const [pendingSend, setPendingSend] = useState<PendingVoiceSend | null>(null);
   const [sendingPending, setSendingPending] = useState(false);
   const [activeWatches, setActiveWatches] = useState<SpaceVoiceWatchSummary[]>([]);
-  const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
 
   const slotRef = useRef<VoiceSessionSlot<VoiceSessionTransport> | null>(null);
@@ -1023,17 +1037,16 @@ export function CodexVoiceProvider({
     );
   }, [pendingSend]);
 
-  const contextValue = useMemo<CodexVoiceContextValue>(
-    () => ({
-      spaceId,
-      uiState,
-      availability,
-      refreshAvailability,
-      startVoice,
-      stopVoice,
-    }),
-    [availability, refreshAvailability, spaceId, startVoice, stopVoice, uiState],
-  );
+  const toggleMute = useCallback(() => {
+    slotRef.current?.current()?.setMuted(uiState !== "muted");
+  }, [uiState]);
+
+  const clearWatches = useCallback(() => {
+    const res = watcherRef.current?.removeWatch("all");
+    if (res && res.removed.length > 0) {
+      setLastAction("Stopped watching");
+    }
+  }, []);
 
   const surfaceLabel =
     activeSurface.kind === "page"
@@ -1041,6 +1054,49 @@ export function CodexVoiceProvider({
       : activeSurface.kind === "channel"
         ? `#${activeSurface.title}`
         : spaceName;
+
+  const contextValue = useMemo<CodexVoiceContextValue>(
+    () => ({
+      spaceId,
+      uiState,
+      availability,
+      detail,
+      lastAction,
+      surfaceLabel,
+      microphoneLevel,
+      transcripts,
+      activeWatches,
+      pendingSend,
+      sendingPending,
+      refreshAvailability,
+      startVoice,
+      stopVoice,
+      toggleMute,
+      clearWatches,
+      confirmPendingSend,
+      cancelPendingSend,
+    }),
+    [
+      activeWatches,
+      availability,
+      cancelPendingSend,
+      clearWatches,
+      confirmPendingSend,
+      detail,
+      lastAction,
+      microphoneLevel,
+      pendingSend,
+      refreshAvailability,
+      sendingPending,
+      spaceId,
+      startVoice,
+      stopVoice,
+      surfaceLabel,
+      toggleMute,
+      transcripts,
+      uiState,
+    ],
+  );
 
   return (
     <CodexVoiceContext.Provider value={contextValue}>
@@ -1054,29 +1110,6 @@ export function CodexVoiceProvider({
         machineName={firstRunMachine?.machineName ?? ""}
         onCancel={() => setFirstRunMachine(null)}
         onConfirm={confirmFirstRunVoice}
-      />
-      <CodexVoiceDock
-        uiState={uiState}
-        detail={detail}
-        lastAction={lastAction}
-        surfaceLabel={surfaceLabel}
-        microphoneLevel={microphoneLevel}
-        transcripts={transcripts}
-        transcriptOpen={transcriptOpen}
-        pendingSend={pendingSend}
-        sendingPending={sendingPending}
-        activeWatches={activeWatches}
-        onClearWatches={() => {
-          const res = watcherRef.current?.removeWatch("all");
-          if (res && res.removed.length > 0) {
-            setLastAction("Stopped watching");
-          }
-        }}
-        onConfirmPendingSend={() => void confirmPendingSend()}
-        onCancelPendingSend={cancelPendingSend}
-        onToggleTranscript={() => setTranscriptOpen((open) => !open)}
-        onToggleMute={() => slotRef.current?.current()?.setMuted(uiState !== "muted")}
-        onStop={() => void stopVoice()}
       />
     </CodexVoiceContext.Provider>
   );

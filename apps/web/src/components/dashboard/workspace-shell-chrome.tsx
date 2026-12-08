@@ -454,27 +454,39 @@ export const MobileTabDock = memo(function MobileTabDock({
 });
 
 /**
- * The global search entry for destinations without a conversation header: the
- * same bare magnifier a conversation header ends with, at the window's top right.
+ * The global top-right control cluster for destinations without a conversation
+ * header: Space-level live voice (when not already mounted in a page header)
+ * plus the bare search magnifier in the 52px top band.
  */
-export function GlobalSearchBar({ searching, onOpenSearch }: {
+export function GlobalSearchBar({
+  searching,
+  onOpenSearch,
+  spaceId,
+  showVoice = false,
+}: {
   searching: boolean;
   onOpenSearch: () => void;
+  spaceId?: string | null;
+  showVoice?: boolean;
 }) {
   const shortcut = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘F" : "Ctrl+F";
-  const iconRef = useRef<HTMLButtonElement | null>(null);
-  useGlobalSearchClearance(iconRef);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useGlobalSearchClearance(barRef);
   return (
-    <div className="app-global-bar hidden md:flex">
+    <div ref={barRef} className="app-global-bar hidden items-center gap-1 md:flex">
+      {showVoice && spaceId && !searching && (
+        <div className="pointer-events-auto [-webkit-app-region:no-drag]">
+          <CodexVoiceControl spaceId={spaceId} />
+        </div>
+      )}
       <button
-        ref={iconRef}
         type="button"
         title={`Search (${shortcut})`}
         aria-label="Search"
         onClick={onOpenSearch}
         data-search-anchor=""
         className={cn(
-          "app-global-search flex size-8 items-center justify-center text-muted-foreground hover:text-foreground",
+          "app-global-search flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
           searching && "invisible"
         )}
       >
@@ -884,6 +896,13 @@ export function TopWorkspaceBar({
             containerKind="page"
             containerId={page.id}
             containerTitle={page.title}
+          />
+        )}
+        {!ghost && showVoice && !companion && !conversationOpen && !pageOpen && !composingOpen && currentSpaceId && (
+          <CodexVoiceControl
+            variant="mobile-topbar"
+            spaceId={currentSpaceId}
+            onlyWhenEngaged
           />
         )}
         {composingOpen && !companion && onAttachDraftFiles && (
