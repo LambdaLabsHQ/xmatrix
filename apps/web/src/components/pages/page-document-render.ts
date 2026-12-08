@@ -40,7 +40,14 @@ const serializer = serializerOf(pageSchema);
 let diffSerializer: DOMSerializer | null = null;
 
 /** Draws a document into `target`, each of its top-level blocks one child, as the editor draws a page. */
-function draw(doc: DocNode, by: DOMSerializer, target: HTMLElement, references?: PageReferenceTargets, mediaUrl?: PageMediaUrl) {
+function draw(
+  doc: DocNode,
+  by: DOMSerializer,
+  target: HTMLElement,
+  references?: PageReferenceTargets,
+  mediaUrl?: PageMediaUrl,
+  options?: { readonly deferCodeHighlight?: boolean },
+) {
   target.replaceChildren(by.serializeFragment(doc.content, { document: target.ownerDocument }));
   // An empty line holds a line's height in the editor, which gives it a trailing break.
   for (const block of target.querySelectorAll("p, h1, h2, h3, h4, h5, h6")) {
@@ -53,7 +60,13 @@ function draw(doc: DocNode, by: DOMSerializer, target: HTMLElement, references?:
     if (media) image.replaceWith(media);
   }
   markShortCells(target);
-  highlightDrawnCode(target);
+  if (options?.deferCodeHighlight && typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      if (target.isConnected) highlightDrawnCode(target);
+    });
+  } else {
+    highlightDrawnCode(target);
+  }
   if (references) drawPageReferences(target, references);
 }
 
@@ -68,10 +81,15 @@ export function renderPageDiff(diff: DocNode, target: HTMLElement, references?: 
 }
 
 /** Draws the markdown into `target`; returns each section's heading by the id the editor gives it. */
-export function renderPageDocument(markdown: string, target: HTMLElement, references?: PageReferenceTargets,
-  mediaUrl?: PageMediaUrl): Map<string, Element> {
-  const doc = markdownToPageDoc(markdown);
-  draw(doc, serializer, target, references, mediaUrl);
+export function renderPageDocument(
+  markdown: string,
+  target: HTMLElement,
+  references?: PageReferenceTargets,
+  mediaUrl?: PageMediaUrl,
+  options?: { readonly deferCodeHighlight?: boolean; readonly parsedDoc?: DocNode | null },
+): Map<string, Element> {
+  const doc = options?.parsedDoc ?? markdownToPageDoc(markdown);
+  draw(doc, serializer, target, references, mediaUrl, options);
   // The document's top-level nodes are the target's children, in order.
   const childAt = new Map<number, number>();
   doc.forEach((_node, offset, index) => childAt.set(offset, index));
