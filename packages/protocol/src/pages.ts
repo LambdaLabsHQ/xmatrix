@@ -763,7 +763,7 @@ export interface PageProgramStatus {
   name: string;
   /** The conversation the program works in; absent before its first run. */
   channelId?: string;
-  state: "running" | "completed" | "failed" | "not_started";
+  state: "running" | "draining" | "completed" | "failed" | "not_started";
   /** Why the block as written does not run. */
   problem?: string;
   /** How its program ended: the result, or why it stopped. */

@@ -193,9 +193,18 @@ test("a program this build cannot check is left as it is and tried again, and ca
   assert.deepEqual([deferred.write, deferred.result.status], [{ retryAtMs: 60_000 + 5 * 60_000 }, "running"]);
   assert.match(deferred.result.refusal, /does not check on this build/u);
   assert.match(nornStep({ requestId: open.requestId, epoch: open.epoch, reply: { typed: "yes" } })(newer).result.refusal, /does not check on this build/u);
-  // A stop reads no text: the program ends and its request is called off.
-  const stopped = nornStep()({ ...newer, stopReason: "Removed from its page" });
+  // A force stop reads no text: the program ends and its request is called off.
+  const stopped = nornStep()({ ...structuredClone(newer), stopReason: "Stopped in the conversation" });
   assert.deepEqual([stopped.write.state, stopped.write.ledger.requests[open.requestId].reply], ["failed", { tag: "Cancelled" }]);
+  // Removing from page also reads no text: it drains the delivered in-flight request, then ends once answered.
+  const draining = nornStep()({ ...structuredClone(newer), stopReason: "Removed from its page" });
+  assert.deepEqual([draining.write.state, draining.write.stopReason, draining.write.ledger.requests[open.requestId].reply],
+    ["running", "Removed from its page", null]);
+  const drained = nornStep({ requestId: open.requestId, epoch: open.epoch, reply: { typed: "yes" } })({
+    ...structuredClone(newer), stopReason: "Removed from its page", ledger: draining.write.ledger,
+  });
+  assert.deepEqual([drained.write.state, drained.write.ledger.requests[open.requestId].reply.tag, drained.write.ledger.ended.error],
+    ["failed", "Answered", "Removed from its page"]);
 });
 
 test("a deadline is the ledger's: the program's next due time is the request's", () => {
@@ -1429,5 +1438,97 @@ routine(~every=1d, ~from=1970-01-02T00:00Z, ~who=@auto(~repo="acme/app"), ~other
   });
   assert.equal(sFallback.result.status, "running");
   assert.equal(sFallback.write.requests.filter(r => sFallback.write.ledger.requests[r.requestId].reply === null).length, 1);
+});
+
+test("removing a norn run block drains in-flight requests without dispatching subsequent steps, next rounds, or retries", () => {
+  const REMOVED = "Removed from its page";
+
+  // 1. Multi-step Agent workflow: removing mid-flight keeps the delivered request open, records its answer,
+  //    then ends without opening step 2.
+  const twoSteps = program(`let a = run(@cursor, "Inspect and clean up")->wait?\nrun(@claude, "Follow up", ~about=a)->wait`);
+  const [step1] = twoSteps.step().open;
+  const drain1 = twoSteps.step(undefined, { stopReason: REMOVED });
+  assert.deepEqual([drain1.result.status, drain1.write.stopReason, drain1.open.length, drain1.write.waits.length],
+    ["running", REMOVED, 1, 0]);
+  const done1 = twoSteps.step({ requestId: step1.requestId, epoch: step1.epoch, reply: { typed: "cleaned up" } }, { stopReason: REMOVED });
+  assert.deepEqual([done1.result.status, done1.result.refusal, done1.write.stopReason, done1.open.length],
+    ["failed", undefined, undefined, 0]);
+  assert.equal(twoSteps.state.ledger.requests[step1.requestId].reply.tag, "Answered");
+  assert.equal(Object.keys(twoSteps.state.ledger.requests).length, 1, "step 2 must never be dispatched during drain");
+  assert.equal(twoSteps.state.ledger.ended.error, REMOVED);
+
+  // 2. Timeout (~by) on an in-flight person request inside a switch fallback: closes as NoReply at ~by and ends
+  //    without entering the fallback branch.
+  const withFallback = program(`switch ask(@Daniel, "Approve?", ~by=1h)->wait {
+  | NoReply => run(@claude, "Fallback")->wait
+  | Refused(_) => run(@claude, "Fallback refused")->wait
+  | other => other
+}`);
+  const [personReq] = withFallback.step().open;
+  const byMs = withFallback.state.ledger.requests[personReq.requestId].by;
+  const drain2 = withFallback.step(undefined, { stopReason: REMOVED });
+  assert.deepEqual([drain2.result.status, drain2.write.nextDueMs, drain2.write.stopReason], ["running", byMs, REMOVED]);
+  const expired = withFallback.step(undefined, { stopReason: REMOVED, nowMs: byMs });
+  assert.deepEqual([expired.result.status, expired.open.length, withFallback.state.ledger.requests[personReq.requestId].reply],
+    ["failed", 0, { tag: "NoReply" }]);
+  assert.equal(Object.keys(withFallback.state.ledger.requests).length, 1, "switch fallback must not dispatch during drain");
+
+  // 3. Routine: removing while a round is in-flight lets the round finish and does NOT schedule or start the next round.
+  const DAY = 86_400_000;
+  const routineProg = program(`open Std\nroutine(~every=1d, ~from=1970-01-02T00:00Z, ~who=@codex, ~otherwise=@claude, "Daily check")`);
+  assert.equal(routineProg.step().open.length, 0);
+  const [round1] = routineProg.step(undefined, { nowMs: DAY }).open;
+  const drainRoutine = routineProg.step(undefined, { stopReason: REMOVED, nowMs: DAY + 1_000 });
+  assert.equal(drainRoutine.result.status, "running");
+  // Even if the Agent crashes (brokeOff) while draining, do NOT hand on to a new Instance and do NOT fall back to ~otherwise.
+  routineProg.state.requests[0].abandoned = true;
+  routineProg.state.requests[0].brokeOff = true;
+  const crashedDuringDrain = routineProg.step(undefined, { stopReason: REMOVED, nowMs: DAY + 2_000 });
+  assert.deepEqual([crashedDuringDrain.result.status, crashedDuringDrain.open.length, routineProg.state.ledger.requests[round1.requestId].reply.tag],
+    ["failed", 0, "Broke"]);
+  assert.equal(routineProg.state.ledger.requests[round1.requestId].epoch, round1.epoch, "draining must not respawn a new epoch");
+  assert.equal(Object.keys(routineProg.state.ledger.requests).length, 1, "~otherwise fallback must not dispatch during drain");
+  assert.equal(crashedDuringDrain.write.nextDueMs, null);
+
+  // 4. Idle wait (no in-flight requests) or undelivered request stops immediately on removal.
+  const idle = program(`after(1h)->wait\nsay(@Daniel, "ping")`);
+  assert.equal(idle.step().result.status, "running");
+  const idleStopped = idle.step(undefined, { stopReason: REMOVED });
+  assert.deepEqual([idleStopped.result.status, idle.state.ledger.ended.error], ["failed", REMOVED]);
+
+  const undelivered = program(`run(@codex, "Not delivered yet")->wait`);
+  const [notDelivered] = undelivered.step().open;
+  undelivered.state.requests[0].delivered = false;
+  const undeliveredStopped = undelivered.step(undefined, { stopReason: REMOVED });
+  assert.deepEqual([undeliveredStopped.result.status, undelivered.state.ledger.requests[notDelivered.requestId].reply],
+    ["failed", { tag: "Cancelled" }]);
+
+  // 5. Parallel requests + restoring the block during drain seamlessly resumes normal execution.
+  const parallel = program(`open Std
+ignore(all([run(@claude, "Part A"), run(@codex, "Part B")]))
+run(@cursor, "Combine")->wait`);
+  const openBoth = parallel.step().open;
+  assert.equal(openBoth.length, 2);
+  const [partA, partB] = openBoth;
+  assert.equal(parallel.step(undefined, { stopReason: REMOVED }).result.status, "running");
+  // Part A finishes while draining -> Part B keeps draining active, Combine is not dispatched yet.
+  const afterA = parallel.step({ requestId: partA.requestId, epoch: partA.epoch, reply: { typed: "done A" } }, { stopReason: REMOVED });
+  assert.deepEqual([afterA.result.status, afterA.write.stopReason, afterA.open.length], ["running", REMOVED, 1]);
+  // Block is restored before Part B finishes -> draining cancelled, normal execution continues through Combine.
+  const restored = parallel.step(undefined, { stopReason: null });
+  assert.deepEqual([restored.result.status, restored.write.stopReason, restored.open.length], ["running", undefined, 1]);
+  const afterB = parallel.step({ requestId: partB.requestId, epoch: partB.epoch, reply: { typed: "done B" } });
+  assert.deepEqual(afterB.open.map(r => r.holder), ["@cursor"]);
+  const combined = parallel.step({ requestId: afterB.open[0].requestId, epoch: afterB.open[0].epoch, reply: { typed: "all done" } });
+  assert.equal(combined.result.status, "completed");
+
+  // 6. Force-stop paths (authority left Space, channel stop, whole page deleted) still immediately cancel in-flight work.
+  for (const reason of ["The program's author left the Space", "Stopped in the conversation", "Removed with its page"]) {
+    const forced = program(`run(@codex, "In flight")->wait`);
+    const [req] = forced.step().open;
+    const ended = forced.step(undefined, { stopReason: reason });
+    assert.deepEqual([ended.result.status, forced.state.ledger.ended.error, forced.state.ledger.requests[req.requestId].reply],
+      ["failed", reason, { tag: "Cancelled" }]);
+  }
 });
 
