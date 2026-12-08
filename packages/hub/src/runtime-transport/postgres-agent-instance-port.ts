@@ -281,6 +281,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
             ...(typeof command.status === "string" ? { status: command.status } : {}),
             ...(command.ordering ? { ordering: command.ordering as {
               expectedVersion: number; runId: string; presenceSequence: number } } : {}),
+            ...(typeof command.observeQuota === "boolean" ? { observeQuota: command.observeQuota } : {}),
             at: String(command.at) }).then(({ quotaWaitsReadyFor, ...recorded }) => {
             // The Instance's own reading cleared a refused summon's wait.
             if (quotaWaitsReadyFor) {
@@ -524,12 +525,20 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         const output = await this.dependencies.signals.publish(session, message);
         const presentation = mergeAgentInstancePresentation(session.presentation, message);
         const status = isLiveAgentStatus(message.status) ? message.status : session.run.instanceStatus;
+        const incomingUsage = Object.prototype.hasOwnProperty.call(message, "usage") ? message.usage : undefined;
+        // Only frames that carry a fresh `provider_api` reading can update
+        // account quota; status/activity/token-only frames skip quota binding
+        // and pool-lock contention (HUB-FN / HUB-C9 / HUB-CE / HUB-FP).
+        const observeQuota = Boolean(
+          incomingUsage && typeof incomingUsage === "object" && incomingUsage.quotaSource === "provider_api",
+        );
         await this.persistInstancePresentation(
           session,
           presentation,
           Object.prototype.hasOwnProperty.call(message, "models"),
           Object.prototype.hasOwnProperty.call(message, "parameters"),
           status,
+          observeQuota,
         );
         await this.recordResting(session, presenceRests(status, presentation?.runtimeState),
           presentation?.runtimeState?.updatedAtMillis);
@@ -573,6 +582,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     catalogReported = false,
     parametersReported = false,
     status?: string,
+    observeQuota = true,
   ): Promise<void> {
     if (!this.dependencies.atomicInstanceConnect) return;
     const instanceId = session.run.instanceId;
@@ -613,6 +623,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       presentation: snapshot,
       ...(liveStatus ? { status: liveStatus } : {}),
       ...(ordering ? { ordering } : {}),
+      ...(observeQuota ? {} : { observeQuota: false }),
       at,
     });
     // A refused report wrote nothing: the next one tries the same content again.
@@ -634,7 +645,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   }
 
   async reproject(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
-    await this.persistInstancePresentation(session, session.presentation, false, false, session.run.instanceStatus);
+    // Only machine reachability changed; cached usage must not trigger
+    // quota-binding reads or registration quota pool locks across every live socket.
+    await this.persistInstancePresentation(session, session.presentation, false, false, session.run.instanceStatus, false);
   }
 
   async disconnected(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
