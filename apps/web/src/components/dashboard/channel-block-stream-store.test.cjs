@@ -174,16 +174,17 @@ test("in-place edit stream overlays existing block, bridges commit ahead of upda
 test("in-place edit on unversioned v1 history row holds v2 persisted body ahead of channel_message_updated (zero flash back to v1)", () => {
   const { store, drain } = createSyncStore();
   store.focus("ch-1");
-  // Initial v1 block committed without entityVersion on the history row.
-  store.receive(stateFrame("m-v1", 0, 1, "streaming", { body: "v1 draft", from: agentFrom }));
-  drain();
-  store.committed({
+  const unversionedV1 = {
     messageId: "m-v1",
     channelId: "ch-1",
     body: "v1 draft",
     from: agentFrom,
     sentAt: "2026-12-07T12:00:00.000Z",
-  });
+  };
+  // Initial v1 block committed without entityVersion on the history row.
+  store.receive(stateFrame("m-v1", 0, 1, "streaming", { body: "v1 draft", from: agentFrom }));
+  drain();
+  store.committed(unversionedV1);
   assert.equal(resolveBlockStreamView(store.entry("m-v1"), undefined), undefined);
 
   // Subsequent in-place edit streams (1, 1) -> (1, 2) and persists (2, 0) ahead of channel_message_updated.
@@ -191,13 +192,7 @@ test("in-place edit on unversioned v1 history row holds v2 persisted body ahead 
   drain();
 
   // Mid-stream stale unversioned history reconciliation (v1 without editedAt) must NEVER forge v2 or kill the active (1, 1) stream.
-  store.reconcileHistory("ch-1", [{
-    messageId: "m-v1",
-    channelId: "ch-1",
-    body: "v1 draft",
-    from: agentFrom,
-    sentAt: "2026-12-07T12:00:00.000Z",
-  }]);
+  store.reconcileHistory("ch-1", [unversionedV1]);
   assert.deepEqual(resolveBlockStreamView(store.entry("m-v1"), undefined), {
     text: "v2 ",
     streaming: true,
@@ -214,13 +209,7 @@ test("in-place edit on unversioned v1 history row holds v2 persisted body ahead 
   });
 
   // Stale unversioned history reconciliation (v1 without editedAt) must NOT clear the pending v2 overlay.
-  store.reconcileHistory("ch-1", [{
-    messageId: "m-v1",
-    channelId: "ch-1",
-    body: "v1 draft",
-    from: agentFrom,
-    sentAt: "2026-12-07T12:00:00.000Z",
-  }]);
+  store.reconcileHistory("ch-1", [unversionedV1]);
   assert.deepEqual(resolveBlockStreamView(store.entry("m-v1"), undefined), {
     text: "v2 final",
     streaming: false,
@@ -228,11 +217,8 @@ test("in-place edit on unversioned v1 history row holds v2 persisted body ahead 
 
   // Once channel_message_updated delivers v2, overlay yields seamlessly to history.
   store.committed({
-    messageId: "m-v1",
-    channelId: "ch-1",
+    ...unversionedV1,
     body: "v2 final",
-    from: agentFrom,
-    sentAt: "2026-12-07T12:00:00.000Z",
     editedAt: "2026-12-07T12:00:05.000Z",
     entityVersion: 2,
   });
