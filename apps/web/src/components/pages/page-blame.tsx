@@ -158,24 +158,42 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
   useEffect(() => {
     const box = frame.current;
     if (!box || blocks.length === 0) return;
-    const onMove = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest('[data-testid="block-author-gutter"]')) {
+    let rafId = 0;
+    let pendingPoint: { readonly left: number; readonly top: number; readonly target: EventTarget | null } | null = null;
+    const flushHover = () => {
+      rafId = 0;
+      const point = pendingPoint;
+      pendingPoint = null;
+      if (!point || view.isDestroyed) return;
+      if (point.target instanceof Element && point.target.closest('[data-testid="block-author-gutter"]')) {
         return;
       }
-      if (!(event.target instanceof Node) || !view.dom.contains(event.target)) {
+      if (!(point.target instanceof Node) || !view.dom.contains(point.target)) {
         setHoveredPos(null);
         return;
       }
-      const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+      const at = view.posAtCoords({ left: point.left, top: point.top });
       if (!at) return;
       const $pos = view.state.doc.resolve(at.pos);
       const topLevelPos = $pos.depth >= 1 ? $pos.before(1) : null;
       setHoveredPos((prev) => (prev === topLevelPos ? prev : topLevelPos));
     };
-    const onLeave = () => setHoveredPos(null);
-    box.addEventListener("mousemove", onMove);
+    const onMove = (event: MouseEvent) => {
+      pendingPoint = { left: event.clientX, top: event.clientY, target: event.target };
+      if (!rafId) rafId = window.requestAnimationFrame(flushHover);
+    };
+    const onLeave = () => {
+      pendingPoint = null;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      setHoveredPos(null);
+    };
+    box.addEventListener("mousemove", onMove, { passive: true });
     box.addEventListener("mouseleave", onLeave);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       box.removeEventListener("mousemove", onMove);
       box.removeEventListener("mouseleave", onLeave);
     };

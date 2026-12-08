@@ -58,11 +58,16 @@ export class PageLiveSession {
   /** Left while being made: it closes once what was written since has reached the made page. */
   private leaving = false;
   private destroyed = false;
+  private parked: boolean;
+  private accessRevoked = false;
+  private user: { id?: string; name: string; color: string };
   /** The page's document (docs/design/pages-live-document.md §4.1), which the editor binds. */
   readonly fragment = this.doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
   readonly awareness = new awarenessProtocol.Awareness(this.doc);
   canEdit = false;
   synced = false;
+  connected = false;
+  headRevision: number | null = null;
   private token: string;
   /** Sockets whose Hub answers the text heartbeat, from the ticket it issued. */
   private readonly heartbeatSockets = new WeakSet<WebSocket>();
@@ -75,6 +80,11 @@ export class PageLiveSession {
     token: string;
     user: { id?: string; name: string; color: string };
     /**
+     * When true, opens and syncs the document silently without publishing local
+     * awareness until `resume()` is called (used by `DocumentSessionPool` hover prewarm).
+     */
+    startParked?: boolean;
+    /**
      * For a new page: makes it from this document as it stands (its Yjs state), when this person
      * first writes on it. Like copy-on-write, nothing is kept until then.
      */
@@ -82,6 +92,8 @@ export class PageLiveSession {
   }) {
     this.token = input.token;
     this.pageId = input.pageId;
+    this.user = input.user;
+    this.parked = Boolean(input.startParked);
     // A new page starts directly as a materialized h1 document (not a <p> that later
     // morphs into <h1> via setNodeMarkup) so there is only ONE state from frame 0
     // and zero DOM node replacement mid-typing. Seeded with origin === this so an
@@ -94,7 +106,11 @@ export class PageLiveSession {
         this.fragment.insert(0, [title]);
       }, this);
     }
-    this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
+    if (this.parked) {
+      this.awareness.setLocalState(null);
+    } else {
+      this.awareness.setLocalStateField("user", { ...this.user, kind: "user" });
+    }
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === this) return;
       this.send(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
@@ -106,6 +122,7 @@ export class PageLiveSession {
       "update",
       ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
         if (origin === this) return;
+        if (this.parked && origin !== "park") return;
         const changed = [...added, ...updated, ...removed];
         this.send(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed)));
       },
@@ -114,14 +131,18 @@ export class PageLiveSession {
       open: () => this.open(),
       onOpen: (socket) => {
         this.reached = true;
+        this.connected = true;
         socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-        socket.send(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])));
+        if (!this.parked) {
+          socket.send(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])));
+        }
         this.emit({ type: "status", connected: true });
       },
       onMessage: (_socket, event) => {
         if (event.data instanceof ArrayBuffer) this.receive(new Uint8Array(event.data));
       },
       onDown: () => {
+        this.connected = false;
         this.synced = false;
         awarenessProtocol.removeAwarenessStates(
           this.awareness,
@@ -133,6 +154,7 @@ export class PageLiveSession {
       onClose: (event) => {
         // Access revoked (4003) or the page removed (4004): there is nothing to reconnect to.
         if (event.code !== 4003 && event.code !== 4004) return "reconnect";
+        this.accessRevoked = true;
         this.emit({ type: "access", canRead: false });
         return "stop";
       },
@@ -153,6 +175,41 @@ export class PageLiveSession {
    */
   get underway(): boolean {
     return !this.reached;
+  }
+
+  get isParked(): boolean {
+    return this.parked;
+  }
+
+  /** True while this session is healthy and eligible to stay parked in `DocumentSessionPool`. */
+  canPark(): boolean {
+    return !this.destroyed
+      && !this.leaving
+      && !this.accessRevoked
+      && this.pageId !== null
+      && this.making === null
+      && !this.madeHandoffPending;
+  }
+
+  /**
+   * Parks this session in the warm pool: clears local presence so collaborators never
+   * see a ghost cursor while keeping the synced `Y.Doc` and hibernatable socket alive.
+   */
+  park(): void {
+    if (this.destroyed || this.parked) return;
+    this.parked = true;
+    awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "park");
+  }
+
+  /** Resumes a parked or prewarmed session for an active editor and publishes local awareness. */
+  resume(user?: { id?: string; name: string; color: string }): void {
+    if (this.destroyed) return;
+    if (user) this.user = user;
+    this.parked = false;
+    this.awareness.setLocalState({
+      ...this.awareness.getLocalState(),
+      user: { ...this.user, kind: "user" },
+    });
   }
 
   /**
@@ -224,6 +281,7 @@ export class PageLiveSession {
       throw new Error("page_server_outdated");
     }
     this.canEdit = session.canEdit;
+    this.emit({ type: "access", canEdit: session.canEdit });
     const socket = new WebSocket(hubSocketUrl(session.socketPath), session.protocol);
     socket.binaryType = "arraybuffer";
     if (session.heartbeat === PAGE_SESSION_PING) this.heartbeatSockets.add(socket);
@@ -250,8 +308,17 @@ export class PageLiveSession {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), this);
     } else if (type === MESSAGE_NOTICE) {
       const notice = JSON.parse(decoding.readVarString(decoder)) as PageSessionNotice;
-      if (notice.type === "session") this.canEdit = notice.canEdit;
-      if (notice.type === "access" && typeof notice.canEdit === "boolean") this.canEdit = notice.canEdit;
+      if (notice.type === "session") {
+        this.canEdit = notice.canEdit;
+        this.headRevision = notice.headRevision;
+      }
+      if (notice.type === "committed") {
+        this.headRevision = notice.headRevision;
+      }
+      if (notice.type === "access") {
+        if (typeof notice.canEdit === "boolean") this.canEdit = notice.canEdit;
+        if (notice.canRead === false) this.accessRevoked = true;
+      }
       this.emit(notice);
     }
   }

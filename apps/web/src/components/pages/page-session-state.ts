@@ -31,14 +31,24 @@ export type PageSessionView = Readonly<{
   notice: string | null;
 }>;
 
-export const initialPageSession = (pending: boolean): PageSessionView => ({
-  synced: pending,
+export interface InitialLiveSessionSnapshot {
+  readonly synced: boolean;
+  readonly connected: boolean;
+  readonly canEdit: boolean;
+  readonly headRevision: number | null;
+}
+
+export const initialPageSession = (
+  pending: boolean,
+  live?: InitialLiveSessionSnapshot | null,
+): PageSessionView => ({
+  synced: pending || Boolean(live?.synced),
   editorReady: false,
-  connected: false,
+  connected: Boolean(live?.connected),
   edited: false,
   offline: false,
-  canEdit: pending,
-  headRevision: null,
+  canEdit: pending || Boolean(live?.canEdit),
+  headRevision: live?.headRevision ?? null,
   notice: null,
 });
 
