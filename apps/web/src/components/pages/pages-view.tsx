@@ -98,11 +98,13 @@ import { appAddressOrigin } from "@/lib/app-address";
 import {
   initialPageSession, isPageSessionDrawn, projectPageViewport, stepPageSession, type PageSessionView,
 } from "./page-session-state";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { DocumentSurface } from "@/components/document/document-surface";
+import { LazyDocumentEditor } from "@/components/document/lazy-document-editor";
 import {
   hydrateCachedPageDocument, pageDocumentQuery, pageLinksQuery, preloadPageChunks, usePageAgents, usePageTree,
 } from "./page-tree-panel";
 
-const PageEditor = dynamic(() => import("./page-editor").then((m) => m.PageEditor), { ssr: false, loading: () => null });
 const PageDocumentStatic = dynamic(() => import("./page-document-static").then((m) => m.PageDocumentStatic), { ssr: false, loading: () => null });
 
 const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness"];
@@ -238,6 +240,23 @@ function PagesView({
   const [sessionState, setSessionState] = useState<PageSessionView>(() => initialPageSession(pending));
   const { editorReady, connected, offline, canEdit, headRevision, notice } = sessionState;
   const drawn = isPageSessionDrawn(sessionState);
+  const documentSessionPool = useDocumentSessionPool();
+  const [pendingClickCaret, setPendingClickCaret] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly seq: number;
+  } | null>(null);
+  const pendingClickCaretSeqRef = useRef(0);
+  const capturePreviewClick = useCallback((coords: { readonly left: number; readonly top: number }) => {
+    pendingClickCaretSeqRef.current += 1;
+    setPendingClickCaret({ left: coords.left, top: coords.top, seq: pendingClickCaretSeqRef.current });
+  }, []);
+  const clearPendingClickCaret = useCallback((seq: number) => {
+    setPendingClickCaret((current) => (current?.seq === seq ? null : current));
+  }, []);
+  useEffect(() => {
+    setPendingClickCaret(null);
+  }, [pageId, pending]);
   const setNotice = useCallback((next: string | null) => setSessionState((s) => stepPageSession(s, { type: "notice", notice: next })), []);
   const invalidateTree = useCallback(() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree") }), [queryClient]);
   const answerProgramOpenCard = useCallback<AnswerPageProgramCard>(async ({ channelId, requestRef, outcome, text }) => {
@@ -391,19 +410,29 @@ function PagesView({
     madeSession.current = null;
     const kept = made && made.pageId === pageId ? made : null;
     if (made && !kept) made.destroy();
-    const live = kept ?? new PageLiveSession({
-      spaceId, pageId, token: tokenRef.current,
-      user: { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) },
-      ...(pending ? {
-        make: (doc: Uint8Array) => make.current(doc).catch((cause: unknown) => {
-          setNotice(userErrorMessage(cause, "Couldn't create the page"));
-          throw cause;
-        }),
-      } : {}),
-    });
+    const sessionUser = { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) };
+    const acquiredFromPool = !kept && !pending && pageId !== null && Boolean(documentSessionPool);
+    const live = kept ?? (acquiredFromPool
+      ? documentSessionPool!.pool.acquire({
+          spaceId,
+          pageId: pageId!,
+          userId,
+          token: tokenRef.current,
+          user: sessionUser,
+        }).session
+      : new PageLiveSession({
+          spaceId, pageId, token: tokenRef.current,
+          user: sessionUser,
+          ...(pending ? {
+            make: (doc: Uint8Array) => make.current(doc).catch((cause: unknown) => {
+              setNotice(userErrorMessage(cause, "Couldn't create the page"));
+              throw cause;
+            }),
+          } : {}),
+        }));
     if (!kept) {
       setSession(live);
-      setSessionState(initialPageSession(pending));
+      setSessionState(initialPageSession(pending, live));
     }
     const off = live.on((event) => {
       setSessionState((s) => stepPageSession(s, event, live.underway));
@@ -420,12 +449,16 @@ function PagesView({
     return () => {
       off();
       if (madeSession.current === live) return;
-      live.destroy();
+      if (documentSessionPool && live.pageId !== null) {
+        documentSessionPool.pool.release(spaceId, live.pageId, live);
+      } else {
+        live.destroy();
+      }
       setSession(null);
       setSessionState(initialPageSession(false));
       setChangesOpen(false);
     };
-  }, [spaceId, pageId, pending, hasToken, userId, userName, queryClient, setNotice]);
+  }, [spaceId, pageId, pending, hasToken, userId, userName, queryClient, setNotice, documentSessionPool]);
 
   useEffect(() => () => {
     const made = madeSession.current;
@@ -1253,6 +1286,7 @@ function PagesView({
   const hasChildren = pages.some((i) => i.parentPageId === pageId);
   const removePage = async () => {
     if (!page) return;
+    documentSessionPool?.evictDocument(page.pageId);
     await pageApi.remove(spaceId, page.pageId, token);
     queryClient.setQueryData<PageSummary[]>(xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]),
       (cur) => cur?.filter((i) => i.pageId !== page.pageId));
@@ -1271,51 +1305,136 @@ function PagesView({
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
   const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
 
+  const previewCanEdit = canEdit || Boolean(document.data?.canEdit);
+
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="pages-view">
-      <PageFind scope={articleElement} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <PageHeader
-          spaceId={spaceId}
-          page={page}
-          pages={pages}
-          title={currentPageTitle}
-          pending={pending}
-          phone={phone}
-          mode={mode}
-          canEdit={canEdit}
-          drawn={drawn}
-          offline={offline}
-          slowToConnect={slowToConnect}
-          connected={connected}
-          visitFresh={visit.fresh}
-          lastEdit={lastEdit}
-          changeCount={changeList.length}
-          conversationCount={conversations.length}
-          hasUnreadConversations={conversations.some((i) => i.unread > 0)}
-          shareOpen={dialog === "share"}
-          docked={docked}
-          detailsExpanded={pageDetailsExpanded}
-          backToLabel={backToLabel}
-          historyBar={historyBar}
-          onReturnToMessage={backTo ? () => onReturnToMessage!(backTo) : undefined}
-          onSelectPage={onSelectPage}
-          onRenameTitle={canEdit && !pending ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
-          onInsertMedia={canEdit && drawn ? () => insertMediaRef.current?.() : undefined}
-          onToggleChanges={() => setChangesOpen((o) => !o)}
-          onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
-          onOpenHistory={openHistory}
-          onReplay={() => { openHistory(); history.setReplay({ step: 0, pos: 0, clock: "" }); }}
-          onToggleShare={(anchor) => {
-            setShareAnchor(anchor);
-            setDialog((o) => (o === "share" ? null : "share"));
-          }}
-          onRequestDelete={() => setDialog("delete")}
-          onToggleDetails={() => {
-            if (canDockPageDetails) toggleDesktopDetails();
-            else setOverlayDetailsOpen((open) => !open);
-          }}
-        />
+    <DocumentSurface
+      className="relative overflow-hidden"
+      testId="pages-view"
+      header={
+        <>
+          <PageFind scope={articleElement} />
+          <PageHeader
+            spaceId={spaceId}
+            page={page}
+            pages={pages}
+            title={currentPageTitle}
+            pending={pending}
+            phone={phone}
+            mode={mode}
+            canEdit={canEdit}
+            drawn={drawn}
+            offline={offline}
+            slowToConnect={slowToConnect}
+            connected={connected}
+            visitFresh={visit.fresh}
+            lastEdit={lastEdit}
+            changeCount={changeList.length}
+            conversationCount={conversations.length}
+            hasUnreadConversations={conversations.some((i) => i.unread > 0)}
+            shareOpen={dialog === "share"}
+            docked={docked}
+            detailsExpanded={pageDetailsExpanded}
+            backToLabel={backToLabel}
+            historyBar={historyBar}
+            onReturnToMessage={backTo ? () => onReturnToMessage!(backTo) : undefined}
+            onSelectPage={onSelectPage}
+            onRenameTitle={canEdit && !pending ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
+            onInsertMedia={canEdit && drawn ? () => insertMediaRef.current?.() : undefined}
+            onToggleChanges={() => setChangesOpen((o) => !o)}
+            onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
+            onOpenHistory={openHistory}
+            onReplay={() => { openHistory(); history.setReplay({ step: 0, pos: 0, clock: "" }); }}
+            onToggleShare={(anchor) => {
+              setShareAnchor(anchor);
+              setDialog((o) => (o === "share" ? null : "share"));
+            }}
+            onRequestDelete={() => setDialog("delete")}
+            onToggleDetails={() => {
+              if (canDockPageDetails) toggleDesktopDetails();
+              else setOverlayDetailsOpen((open) => !open);
+            }}
+          />
+        </>
+      }
+      detailsDrawer={
+        <>
+          {mode === "history" && page && roomy && (
+            <aside
+              aria-label="Version history"
+              className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+            >
+              <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-[var(--app-band,3.25rem)]">
+                {history.replay ? <div className="sticky top-0"><PageRewindColumn history={history} /></div> : historyRail}
+              </div>
+            </aside>
+          )}
+          {!page && !pending && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
+            <ChannelDetailsSkeleton />
+          )}
+          {showPageDetailsDrawer && page && (
+            <PageDetailsDrawer
+              pageTitle={currentPageTitle}
+              headRevision={page.headRevision}
+              summaryExcerpt={pageSummaryExcerpt}
+              lastEdit={lastEdit}
+              conversationCount={conversations.length}
+              conversations={conversations}
+              canResolve={canEdit}
+              resolvingLinkIds={resolvingLinkIds}
+              outlineEntries={pageOutlineEntries}
+              activeOutlineId={activePageOutlineId}
+              onSelectOutlineEntry={handleSelectPageOutlineEntry}
+              getOutlineEntryLink={getPageOutlineEntryLink}
+              collaborators={pageCollaborators}
+              onJumpToCollaborator={jumpToCollaborator}
+              onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
+              onOpenConversation={openConversation}
+              onResolveConversation={(linkId) => void resolveDiscussion(linkId)}
+              onForceResolveConversation={(linkId) => void forceResolveDiscussion(linkId)}
+              overlayOpen={showPageDetailsOverlay}
+              onCloseOverlay={() => setOverlayDetailsOpen(false)}
+            />
+          )}
+        </>
+      }
+      asidePane={docked && renderConversation?.("dock")}
+      overlays={
+        <>
+          {sessionChanges && mode === "page" && (
+            <>
+              <PageUndoNotice notice={undoNotice} changes={sessionChanges} onShowChanges={() => setChangesOpen(true)} />
+              <PageDialog open={changesOpen} onClose={() => setChangesOpen(false)} id="page-session-changes-title" title="Changes since you opened">
+                <PageSessionChangesList list={changeList} changes={sessionChanges} />
+              </PageDialog>
+            </>
+          )}
+          {page && (
+            <>
+              <DeletePageDialog open={dialog === "delete"} title={page.title} hasChildren={hasChildren} onClose={() => setDialog(null)} onDelete={removePage} />
+              <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
+                canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
+                onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
+                readers={spaceId && publicUrl && (
+                  <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId} token={token}
+                    admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
+                    publicLink={`${appAddressOrigin()}${publicUrl}`} published={Boolean(page.publishedAt)}
+                    onChanged={invalidateTree} />
+                )} />
+              <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>
+                <ConversationList conversations={conversations} blocks={blocks} onOpen={openConversation}
+                  focusBlockId={listSection?.blockId ?? null}
+                  {...(canEdit ? {
+                    onResolve: (linkId: string) => void resolveDiscussion(linkId),
+                    resolvingLinkIds,
+                    onForceResolve: (linkId: string) => void forceResolveDiscussion(linkId),
+                  } : {})} />
+              </PageDialog>
+            </>
+          )}
+        </>
+      }
+    >
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-5 pb-6 lg:px-12"}>
@@ -1363,7 +1482,14 @@ function PagesView({
                   )}
                   {!drawn && document.data && (
                     <div className="min-h-[50vh]">
-                      <PageDocumentStatic body={document.data.body} testId="page-preview" references={references} mediaUrl={mediaUrl} />
+                      <PageDocumentStatic
+                        body={document.data.body}
+                        testId="page-preview"
+                        references={references}
+                        mediaUrl={mediaUrl}
+                        canEdit={previewCanEdit}
+                        onClickProse={capturePreviewClick}
+                      />
                     </div>
                   )}
                   {!pending && !drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
@@ -1371,7 +1497,9 @@ function PagesView({
                   )}
                   <div className={drawn ? undefined : "hidden"}>
                     {session && (
-                      <PageEditor key={session.doc.guid} session={session} canEdit={canEdit} writeOn={writeOn}
+                      <LazyDocumentEditor key={session.doc.guid} session={session} canEdit={canEdit} visible={drawn}
+                        pendingCaret={pendingClickCaret} onPendingCaretApplied={clearPendingClickCaret}
+                        writeOn={writeOn}
                         {...(coWriter ? { placeholder: onboardingCopy.coWrite.firstLine(coWriter) } : {})}
                         onReady={() => setSessionState((s) => stepPageSession(s, { type: "editor-ready" }))}
                         suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
@@ -1421,77 +1549,7 @@ function PagesView({
             </div>
           </article>
         </div>
-      </div>
-      {mode === "history" && page && roomy && (
-        <aside
-          aria-label="Version history"
-          className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
-        >
-          <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-[var(--app-band,3.25rem)]">
-            {history.replay ? <div className="sticky top-0"><PageRewindColumn history={history} /></div> : historyRail}
-          </div>
-        </aside>
-      )}
-      {!page && !pending && canDockPageDetails && desktopDetailsOpen && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID && (tree.isLoading || document.isLoading) && (
-        <ChannelDetailsSkeleton />
-      )}
-      {showPageDetailsDrawer && page && (
-        <PageDetailsDrawer
-          pageTitle={currentPageTitle}
-          headRevision={page.headRevision}
-          summaryExcerpt={pageSummaryExcerpt}
-          lastEdit={lastEdit}
-          conversationCount={conversations.length}
-          conversations={conversations}
-          canResolve={canEdit}
-          resolvingLinkIds={resolvingLinkIds}
-          outlineEntries={pageOutlineEntries}
-          activeOutlineId={activePageOutlineId}
-          onSelectOutlineEntry={handleSelectPageOutlineEntry}
-          getOutlineEntryLink={getPageOutlineEntryLink}
-          collaborators={pageCollaborators}
-          onJumpToCollaborator={jumpToCollaborator}
-          onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
-          onOpenConversation={openConversation}
-          onResolveConversation={(linkId) => void resolveDiscussion(linkId)}
-          onForceResolveConversation={(linkId) => void forceResolveDiscussion(linkId)}
-          overlayOpen={showPageDetailsOverlay}
-          onCloseOverlay={() => setOverlayDetailsOpen(false)}
-        />
-      )}
-      {docked && renderConversation?.("dock")}
-      {sessionChanges && mode === "page" && (
-        <>
-          <PageUndoNotice notice={undoNotice} changes={sessionChanges} onShowChanges={() => setChangesOpen(true)} />
-          <PageDialog open={changesOpen} onClose={() => setChangesOpen(false)} id="page-session-changes-title" title="Changes since you opened">
-            <PageSessionChangesList list={changeList} changes={sessionChanges} />
-          </PageDialog>
-        </>
-      )}
-      {page && (
-        <>
-          <DeletePageDialog open={dialog === "delete"} title={page.title} hasChildren={hasChildren} onClose={() => setDialog(null)} onDelete={removePage} />
-          <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
-            canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
-            onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
-            readers={spaceId && publicUrl && (
-              <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId} token={token}
-                admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
-                publicLink={`${appAddressOrigin()}${publicUrl}`} published={Boolean(page.publishedAt)}
-                onChanged={invalidateTree} />
-            )} />
-          <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>
-            <ConversationList conversations={conversations} blocks={blocks} onOpen={openConversation}
-              focusBlockId={listSection?.blockId ?? null}
-              {...(canEdit ? {
-                onResolve: (linkId: string) => void resolveDiscussion(linkId),
-                resolvingLinkIds,
-                onForceResolve: (linkId: string) => void forceResolveDiscussion(linkId),
-              } : {})} />
-          </PageDialog>
-        </>
-      )}
-    </div>
+    </DocumentSurface>
   );
 }
 

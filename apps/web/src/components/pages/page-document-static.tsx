@@ -15,9 +15,23 @@ import type { PageReferenceTargets } from "./page-reference-chips";
  * Read only: a task's box does not tick here. `onAnchorOffsets` hears where the page and its sections stand,
  * as the editor reports them, so what the margin holds stands beside its section before the editor is drawn.
  */
-export function PageDocumentStatic({ body, testId, references, mediaUrl, onAnchorOffsets }: {
-  body: string; testId?: string; references?: PageReferenceTargets; mediaUrl?: PageMediaUrl;
+export function PageDocumentStatic({
+  body,
+  testId,
+  references,
+  mediaUrl,
+  onAnchorOffsets,
+  canEdit = false,
+  onClickProse,
+}: {
+  body: string;
+  testId?: string;
+  references?: PageReferenceTargets;
+  mediaUrl?: PageMediaUrl;
   onAnchorOffsets?: (offsets: Map<string, number>) => void;
+  canEdit?: boolean;
+  /** Captures a click during cold preview before the live editor swaps in, so edit intent is never dropped. */
+  onClickProse?: (coords: { readonly left: number; readonly top: number }) => void;
 }) {
   const host = useRef<HTMLDivElement | null>(null);
   const anchorsChange = useRef(onAnchorOffsets);
@@ -44,7 +58,25 @@ export function PageDocumentStatic({ body, testId, references, mediaUrl, onAncho
     return () => observer.disconnect();
   }, [body, references, mediaUrl]);
   return (
-    <div ref={host} className="ProseMirror page-document" data-editable="false" translate="no" data-testid={testId}
-      onClick={(event) => { if ((event.target as HTMLElement).tagName === "INPUT") event.preventDefault(); }} />
+    <div
+      ref={host}
+      className={`ProseMirror page-document${canEdit ? " [@media(hover:hover)]:cursor-text" : ""}`}
+      data-editable="false"
+      data-coeditable-preview={canEdit ? "true" : undefined}
+      translate="no"
+      data-testid={testId}
+      onClick={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.tagName === "INPUT") {
+          event.preventDefault();
+          return;
+        }
+        if (!canEdit || !onClickProse || event.button !== 0) return;
+        if (target?.closest("a[href], button, input, textarea, select, summary, [role='button']")) return;
+        const selection = event.currentTarget.ownerDocument.getSelection();
+        if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
+        onClickProse({ left: event.clientX, top: event.clientY });
+      }}
+    />
   );
 }

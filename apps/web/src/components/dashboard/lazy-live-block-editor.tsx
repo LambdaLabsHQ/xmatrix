@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useSyncExternalStore, type ComponentType } from "react";
+import {
+  createSyncComponentLoader,
+  useLoadedSyncComponent,
+  useSyncComponentReady,
+} from "@/components/document/sync-component-loader";
 import type {
   LiveBlockCaretTarget,
   LiveBlockCommitMeta,
@@ -19,43 +23,10 @@ export type {
 
 type LiveBlockEditorModule = typeof import("./live-block-editor");
 
-function createLiveBlockChunkLoader() {
-  let loaded: ComponentType<LiveBlockEditorProps> | null = null;
-  let pending: Promise<LiveBlockEditorModule> | null = null;
-  const listeners = new Set<() => void>();
-
-  return {
-    preload(): Promise<LiveBlockEditorModule> {
-      if (!pending) {
-        pending = import("./live-block-editor")
-          .then((mod) => {
-            loaded = mod.LiveBlockEditor;
-            for (const listener of listeners) listener();
-            return mod;
-          })
-          .catch((error) => {
-            pending = null;
-            throw error;
-          });
-      }
-      return pending;
-    },
-    subscribe(listener: () => void): () => void {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    isReady(): boolean {
-      return loaded !== null;
-    },
-    getComponent(): ComponentType<LiveBlockEditorProps> | null {
-      return loaded;
-    },
-  };
-}
-
-const liveBlockChunkLoader = createLiveBlockChunkLoader();
+const liveBlockChunkLoader = createSyncComponentLoader<LiveBlockEditorModule, LiveBlockEditorProps>(
+  () => import("./live-block-editor"),
+  (mod) => mod.LiveBlockEditor,
+);
 
 /** Begins fetching the ProseMirror/Yjs live block editor chunk ahead of first interaction. */
 export function preloadLiveBlockEditor(): Promise<LiveBlockEditorModule> {
@@ -69,19 +40,7 @@ export function preloadLiveBlockEditor(): Promise<LiveBlockEditorModule> {
  * while the editor chunk is still loading.
  */
 export function useLiveBlockEditorReady(): boolean {
-  return useSyncExternalStore(
-    liveBlockChunkLoader.subscribe,
-    liveBlockChunkLoader.isReady,
-    () => false,
-  );
-}
-
-function useLiveBlockEditorComponent(): ComponentType<LiveBlockEditorProps> | null {
-  return useSyncExternalStore(
-    liveBlockChunkLoader.subscribe,
-    liveBlockChunkLoader.getComponent,
-    () => null,
-  );
+  return useSyncComponentReady(liveBlockChunkLoader);
 }
 
 /**
@@ -89,12 +48,7 @@ function useLiveBlockEditorComponent(): ComponentType<LiveBlockEditorProps> | nu
  * / `next/dynamic` placeholder frame once the chunk is ready.
  */
 export function LazyLiveBlockEditor(props: LiveBlockEditorProps) {
-  const Loaded = useLiveBlockEditorComponent();
-  useEffect(() => {
-    if (!Loaded) {
-      void preloadLiveBlockEditor();
-    }
-  }, [Loaded]);
+  const Loaded = useLoadedSyncComponent(liveBlockChunkLoader);
 
   if (!Loaded) {
     return (

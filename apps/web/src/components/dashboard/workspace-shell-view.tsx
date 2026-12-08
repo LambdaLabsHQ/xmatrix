@@ -83,6 +83,7 @@ import { channelReferences, MessageReferenceCatalogProvider, type ChannelReferen
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
 import { sameValue } from "../../lib/same-value";
 import { ManageSecretsProvider } from "./secret-request-card";
+import { DocumentSessionPoolProvider } from "@/components/document/document-session-context";
 import { CodexVoiceProvider } from "@/components/voice/codex-voice-provider";
 import type { VoiceActiveSurface } from "@/components/voice/space-voice-context";
 import { machinesInSpace, spaceChannelIdSet } from "./space-scoped-tool-content";
@@ -2771,6 +2772,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <MessageReferenceCatalogProvider catalog={messageReferenceCatalog}>
     <MachineLinkProvider links={machineLinks}>
     <ManageSecretsProvider value={manageSecrets}>
+    <DocumentSessionPoolProvider
+      spaceId={currentSpaceId}
+      userId={user.id}
+      userName={user.name || user.email || ""}
+      token={token}
+    >
     <CodexVoiceProvider
       spaceId={currentSpaceId ?? ""}
       spaceName={currentSpace?.name ?? "Space"}
@@ -3146,6 +3153,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       />
     </div>
     </CodexVoiceProvider>
+    </DocumentSessionPoolProvider>
     </ManageSecretsProvider>
     </MachineLinkProvider>
     </MessageReferenceCatalogProvider>

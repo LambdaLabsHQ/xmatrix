@@ -22,6 +22,8 @@ import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
 import { NEW_PAGE_ID, type PageCreation } from "./page-creation";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { preloadDocumentEditor } from "@/components/document/lazy-document-editor";
 import { PageTreeRow } from "./page-tree-row";
 import { usePageRowDrag } from "./page-tree-drag";
 import { pageTreeAfterDrop, type PageDrop } from "./page-tree-move";
@@ -118,7 +120,7 @@ export function pageLinksQuery(userId: string | null, spaceId: string, pageId: s
 }
 
 export function preloadPageChunks() {
-  void import("./page-editor").catch(() => undefined);
+  void preloadDocumentEditor().catch(() => undefined);
   void import("./page-document-static").catch(() => undefined);
 }
 
@@ -159,9 +161,11 @@ function PageDiscussionCount({ open, unread }: { open: number; unread: number })
   );
 }
 
-function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect, onPrefetch, onCreateChild, drag, compact = false, linkedPageIds }: {
+function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect, onPrefetch, onPointerDownPage, onPointerLeavePage, onCreateChild, drag, compact = false, linkedPageIds }: {
   page: PageSummary; childrenOf: Map<string | null, PageSummary[]>; activity: PageTreeActivities | undefined; depth: number;
   selectedPageId: string | null; onSelect: (pageId: string) => void; onPrefetch: (pageId: string) => void;
+  onPointerDownPage?: (pageId: string) => void;
+  onPointerLeavePage?: (pageId: string) => void;
   onCreateChild?: (pageId: string) => void; drag: ReturnType<typeof usePageRowDrag>;
   compact?: boolean; linkedPageIds?: ReadonlySet<string>;
 }) {
@@ -211,6 +215,10 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
           {...drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID)}
           onClick={() => onSelect(page.pageId)}
           onPointerEnter={() => onPrefetch(page.pageId)}
+          onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
+          onPointerDown={(event) => {
+            if (event.button === 0) onPointerDownPage?.(page.pageId);
+          }}
           onFocus={() => onPrefetch(page.pageId)}
         >
           {compact ? (
@@ -276,7 +284,9 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
         <ul>
           {children.map((child) => (
             <TreeNode key={child.pageId} page={child} childrenOf={childrenOf} activity={activity} depth={depth + 1}
-              selectedPageId={selectedPageId} onSelect={onSelect} onPrefetch={onPrefetch} onCreateChild={onCreateChild} drag={drag}
+              selectedPageId={selectedPageId} onSelect={onSelect} onPrefetch={onPrefetch}
+              onPointerDownPage={onPointerDownPage} onPointerLeavePage={onPointerLeavePage}
+              onCreateChild={onCreateChild} drag={drag}
               compact={compact} linkedPageIds={linkedPageIds} />
           ))}
         </ul>
@@ -434,15 +444,28 @@ export function PageTreePanel({
   const activity = usePageAgents(spaceId, token, { live: paneActive }).data;
   const queryClient = useQueryClient();
   const userId = useAuth().user?.id ?? null;
+  const documentSessionPool = useDocumentSessionPool();
 
   const prefetch = useCallback((pageId: string) => {
     preloadPageChunks();
     if (!spaceId) return;
+    if (pageId !== NEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID) {
+      documentSessionPool?.prewarmDocument(pageId);
+    }
     const summary = tree.data?.find((page) => page.pageId === pageId);
     void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
     void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token));
     void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
-  }, [queryClient, spaceId, token, tree.data, userId]);
+  }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId]);
+
+  const prewarmImmediate = useCallback((pageId: string) => {
+    if (!spaceId || pageId === NEW_PAGE_ID || pageId === OVERVIEW_PAGE_ID) return;
+    documentSessionPool?.prewarmDocument(pageId, { immediate: true });
+  }, [documentSessionPool, spaceId]);
+
+  const cancelHoverPrewarm = useCallback((pageId: string) => {
+    documentSessionPool?.cancelPrewarm(pageId);
+  }, [documentSessionPool]);
 
   const prefetchLimit = layout === "phone" ? PHONE_PREFETCHED_PAGES : PREFETCHED_PAGES;
   const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
@@ -519,6 +542,7 @@ export function PageTreePanel({
       <ul>{roots.map((page) => (
         <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
           selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
+          onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
           onCreateChild={(pageId) => void creation.create(pageId)} drag={drag}
           compact={embedded} linkedPageIds={linkedPageIds} />
       ))}</ul>

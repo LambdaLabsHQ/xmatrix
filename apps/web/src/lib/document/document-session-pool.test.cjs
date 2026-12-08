@@ -1,0 +1,169 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+require("../../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const { DocumentSessionPool } = require("./document-session-pool.ts");
+
+const USER = { id: "u-1", name: "Daniel", color: "#123456" };
+
+function makeFakeSession(input) {
+  const listeners = new Set();
+  return {
+    input,
+    spaceId: input.spaceId,
+    pageId: input.pageId,
+    token: input.token,
+    user: input.user,
+    parked: Boolean(input.startParked),
+    destroyed: false,
+    synced: true,
+    connected: true,
+    canEdit: true,
+    headRevision: 7,
+    parkCalls: 0,
+    resumeCalls: 0,
+    setTokenCalls: [],
+    healthy: true,
+    canPark() {
+      return this.healthy && !this.destroyed;
+    },
+    park() {
+      this.parked = true;
+      this.parkCalls += 1;
+    },
+    resume(nextUser) {
+      this.parked = false;
+      if (nextUser) this.user = nextUser;
+      this.resumeCalls += 1;
+    },
+    setToken(nextToken) {
+      this.token = nextToken;
+      this.setTokenCalls.push(nextToken);
+    },
+    destroy() {
+      this.destroyed = true;
+    },
+    on(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    emit(event) {
+      for (const listener of Array.from(listeners)) listener(event);
+    },
+  };
+}
+
+function createTestPool(overrides = {}) {
+  const created = [];
+  const pool = new DocumentSessionPool({
+    maxParked: 4,
+    idleTtlMs: 60_000,
+    ...overrides,
+    createSession: (input) => {
+      const session = makeFakeSession(input);
+      created.push(session);
+      return session;
+    },
+  });
+  const docInput = (pageId, token = "tok-1", spaceId = "s-1") => ({
+    spaceId,
+    pageId,
+    userId: "u-1",
+    token,
+    user: USER,
+  });
+  return { pool, created, docInput };
+}
+
+test("prewarm starts parked and acquire reuses warm session with resume", () => {
+  const { pool, created, docInput } = createTestPool();
+
+  pool.prewarm(docInput("p-1"));
+  assert.equal(created.length, 1);
+  assert.equal(created[0].parked, true);
+  assert.equal(pool.parkedSize, 1);
+  assert.equal(pool.activeSize, 0);
+
+  const acquired = pool.acquire(docInput("p-1"));
+  assert.equal(acquired.reused, true);
+  assert.equal(acquired.session, created[0]);
+  assert.equal(created[0].parked, false);
+  assert.equal(created[0].resumeCalls, 1);
+  assert.equal(pool.parkedSize, 0);
+  assert.equal(pool.activeSize, 1);
+
+  pool.release("s-1", "p-1", acquired.session);
+  assert.equal(created[0].parkCalls, 1);
+  assert.equal(created[0].destroyed, false);
+  assert.equal(pool.parkedSize, 1);
+  assert.equal(pool.activeSize, 0);
+
+  const reacquired = pool.acquire(docInput("p-1"));
+  assert.equal(reacquired.reused, true);
+  assert.equal(reacquired.session, created[0]);
+  assert.equal(created[0].resumeCalls, 2);
+
+  pool.destroyAll();
+  assert.equal(pool.parkedSize, 0);
+});
+
+test("LRU eviction destroys oldest parked document when exceeding maxParked", () => {
+  const { pool, created, docInput } = createTestPool({ maxParked: 2 });
+
+  pool.prewarm(docInput("p-1"));
+  pool.prewarm(docInput("p-2"));
+  // Touch p-1 so p-2 becomes the LRU victim
+  pool.prewarm(docInput("p-1"));
+  pool.prewarm(docInput("p-3"));
+
+  assert.equal(pool.parkedSize, 2);
+  assert.equal(created[0].destroyed, false, "p-1 was touched and stays warm");
+  assert.equal(created[1].destroyed, true, "p-2 was evicted as LRU");
+  assert.equal(created[2].destroyed, false, "p-3 stays warm");
+
+  pool.destroyAll();
+});
+
+test("token rotation updates sessions in place while Space or user change clears pool", () => {
+  const { pool, created, docInput } = createTestPool();
+
+  pool.prewarm(docInput("p-1", "tok-1"));
+  pool.setScope("s-1", "u-1", "tok-2");
+  assert.equal(pool.parkedSize, 1);
+  assert.equal(created[0].destroyed, false);
+  assert.deepEqual(created[0].setTokenCalls, ["tok-2"]);
+
+  // Switching Space destroys parked sessions
+  pool.setScope("s-2", "u-1", "tok-2");
+  assert.equal(pool.parkedSize, 0);
+  assert.equal(created[0].destroyed, true);
+
+  pool.destroyAll();
+});
+
+test("access revocation and explicit evict remove and destroy parked session", () => {
+  const { pool, created, docInput } = createTestPool();
+
+  pool.prewarm(docInput("p-1"));
+  pool.prewarm(docInput("p-2"));
+
+  created[0].emit({ type: "access", canRead: false });
+  assert.equal(created[0].destroyed, true);
+  assert.equal(pool.parkedSize, 1);
+
+  pool.evict("s-1", "p-2");
+  assert.equal(created[1].destroyed, true);
+  assert.equal(pool.parkedSize, 0);
+
+  pool.destroyAll();
+});
+
+test("idle TTL evicts untouched parked sessions automatically", async () => {
+  const { pool, created, docInput } = createTestPool({ idleTtlMs: 1_000 });
+  pool.prewarm(docInput("p-1"));
+  assert.equal(pool.parkedSize, 1);
+  await new Promise((resolve) => setTimeout(resolve, 1_050));
+  assert.equal(pool.parkedSize, 0);
+  assert.equal(created[0].destroyed, true);
+});
