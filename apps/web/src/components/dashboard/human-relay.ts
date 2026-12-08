@@ -524,6 +524,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // chips of the messages shown re-read their records. Nothing polls.
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {
             void queryClient.invalidateQueries({ queryKey: ["agent-launches", message.event.channelId] });
+            const eventSpaceId = realtimeChannels.get(message.event.channelId)?.spaceId ??
+              channelsRef.current.find((channel) => channel.id === message.event.channelId)?.spaceId;
+            publishSpaceLiveEvent({
+              kind: "channel_invocations_changed",
+              ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
+              channelId: message.event.channelId,
+              at: Date.now(),
+            });
           }
           if (message.event.type === "channel_evaluation_trace_updated" && message.event.channelId) {
             const rawTrace = message.event.metadata?.trace;

@@ -38,6 +38,7 @@ export interface SpaceVoiceDirectiveEnv {
   onOpenChannel: (channelId: string) => void;
   onOpenVoiceChannel?: () => { ok: boolean; label: string };
   onDelegateToAgent?: (task: string) => Promise<{ dispatched: boolean; summary: string }>;
+  onRestrictedContextRead?: () => void;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
   watcher?: SpaceVoiceWatcher | null;
 }
@@ -61,6 +62,7 @@ export async function ensureSpaceVoicePages(
       parentPageId: p.parentPageId,
       title: p.title,
       position: p.position,
+      accessMode: p.accessMode,
     }));
     env.onPagesLoaded?.(loaded);
     return loaded;
@@ -77,6 +79,9 @@ export async function readPageForVoice(
 ): Promise<string> {
   try {
     const { page: doc } = await pageApi.read(env.spaceId, page.pageId, env.token);
+    if (page.accessMode === "restricted" || doc.accessMode === "restricted") {
+      env.onRestrictedContextRead?.();
+    }
     const blocks = formatPageContentForVoice({
       pageId: page.pageId,
       pageTitle: doc.title || page.title,
@@ -98,6 +103,9 @@ export async function readChannelForVoice(
   tokenBudget = TOOL_TOKEN_BUDGET,
 ): Promise<string> {
   try {
+    if (channel.mode === "closed") {
+      env.onRestrictedContextRead?.();
+    }
     const messages = await fetchVoiceChannelHistory(channel.id, env.token, limit);
     const blocks = formatChannelContentForVoice({
       channelId: channel.id,
@@ -136,6 +144,7 @@ export async function executeSpaceVoiceDirectives(
           parentPageId: p.parentPageId,
           title: p.title,
           position: p.position,
+          accessMode: p.accessMode,
         }));
         env.onPagesLoaded?.([...pages]);
       } catch {

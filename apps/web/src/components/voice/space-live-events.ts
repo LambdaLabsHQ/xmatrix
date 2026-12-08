@@ -50,6 +50,12 @@ export type SpaceLiveEvent =
       agentName?: string;
       status: string;
       at: number;
+    }
+  | {
+      kind: "channel_invocations_changed";
+      spaceId?: string;
+      channelId: string;
+      at: number;
     };
 
 export type SpaceLiveEventListener = (event: SpaceLiveEvent) => void;

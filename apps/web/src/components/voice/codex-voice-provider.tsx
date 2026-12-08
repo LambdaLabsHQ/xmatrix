@@ -19,6 +19,7 @@ import type {
   CodexVoicePreference,
 } from "@xmatrix/protocol";
 import { createConversation } from "@/components/dashboard/start-conversation";
+import { readChannelInvocations } from "@/components/dashboard/channel-invocations";
 import { useAuth, useAuthToken } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import {
@@ -206,6 +207,7 @@ export function CodexVoiceProvider({
   const fetchedPagesRef = useRef<VoiceSpacePageSummary[]>([]);
   const watcherRef = useRef<SpaceVoiceWatcher | null>(null);
   const voiceChannelBridgeRef = useRef<VoiceSessionChannelBridge | null>(null);
+  const restrictedContextTouchedRef = useRef<boolean>(false);
 
   const normalizedMessages = useMemo(
     () => normalizeChannelMessagesForVoice(activeChannelMessages),
@@ -276,6 +278,7 @@ export function CodexVoiceProvider({
     watcherRef.current = null;
     voiceChannelBridgeRef.current?.dispose();
     voiceChannelBridgeRef.current = null;
+    restrictedContextTouchedRef.current = false;
     focusedBlockIdRef.current = undefined;
     lastViewportDigestRef.current = "";
     lastSurfaceKeyRef.current = "";
@@ -397,6 +400,9 @@ export function CodexVoiceProvider({
         const res = await bridge.delegateTask(task, liveRef.current.activeSurface);
         return { dispatched: res.dispatched, summary: res.summary };
       },
+      onRestrictedContextRead: () => {
+        restrictedContextTouchedRef.current = true;
+      },
       onPagesLoaded: (loaded) => {
         fetchedPagesRef.current = loaded;
       },
@@ -433,6 +439,10 @@ export function CodexVoiceProvider({
     viewportRef.current = vpKind ? createViewportController(vpKind) : null;
     focusedBlockIdRef.current = undefined;
 
+    if (activeSurface.isRestricted) {
+      restrictedContextTouchedRef.current = true;
+    }
+
     const surfaceKey = `${surfaceKind}:${surfaceId}`;
     const switchedSurface = Boolean(lastSurfaceKeyRef.current && lastSurfaceKeyRef.current !== surfaceKey);
     lastSurfaceKeyRef.current = surfaceKey;
@@ -460,6 +470,9 @@ export function CodexVoiceProvider({
         const SWITCH_BUDGET = { tokenBudget: 2_200, maxItemChars: 5_200 };
         if (surfaceKind === "page") {
           void pageApi.read(spaceId, surfaceId, activeToken).then(({ page: doc }) => {
+            if (doc.accessMode === "restricted") {
+              restrictedContextTouchedRef.current = true;
+            }
             pushFormattedBlocks(formatPageContentForVoice({
               pageId: surfaceId,
               pageTitle: doc.title || surfaceTitle,
@@ -744,6 +757,7 @@ export function CodexVoiceProvider({
                     parentPageId: p.parentPageId,
                     title: p.title,
                     position: p.position,
+                    accessMode: p.accessMode,
                   }));
                   fetchedPagesRef.current = loadedPages;
                 })
@@ -760,6 +774,9 @@ export function CodexVoiceProvider({
             ? pageApi
                 .read(current.spaceId, current.activeSurface.id, current.token, undefined, startupAbort.signal)
                 .then(({ page: doc }) => {
+                  if (doc.accessMode === "restricted") {
+                    restrictedContextTouchedRef.current = true;
+                  }
                   startupPageMarkdown = doc.body ?? null;
                 })
                 .catch(() => {})
@@ -945,6 +962,10 @@ export function CodexVoiceProvider({
           },
         },
       });
+      if (current.activeSurface.isRestricted) {
+        restrictedContextTouchedRef.current = true;
+      }
+
       const channelBridge = new VoiceSessionChannelBridge({
         spaceId: current.spaceId,
         spaceName: current.spaceName,
@@ -954,6 +975,8 @@ export function CodexVoiceProvider({
         voiceMachineName: machine.machineName,
         getRegistrations: () => liveRef.current.agentRegistrations,
         getActiveSurface: () => liveRef.current.activeSurface,
+        canRecordPublicTranscript: () =>
+          !restrictedContextTouchedRef.current && !liveRef.current.activeSurface.isRestricted,
         createChannel: async ({ spaceId: targetSpaceId, memberName, body, requestKey }) => {
           const activeToken = liveRef.current.token;
           if (!activeToken) throw new Error("Voice session is no longer authenticated.");
@@ -983,6 +1006,20 @@ export function CodexVoiceProvider({
           const activeToken = liveRef.current.token;
           if (!activeToken) return [];
           return fetchVoiceChannelHistory(channelId, activeToken, limit, signal);
+        },
+        fetchFinalReplyMessageId: async (channelId, sourceMessageId, signal) => {
+          const activeToken = liveRef.current.token;
+          if (!activeToken) return null;
+          const page = await readChannelInvocations(
+            channelId,
+            activeToken,
+            [sourceMessageId],
+            signal ?? new AbortController().signal,
+          );
+          const match = (page.executions ?? []).find(
+            (exec) => exec.sourceMessageId === sourceMessageId && exec.finalReply?.messageId,
+          );
+          return match?.finalReply?.messageId ?? null;
         },
         onChannelReady: (ch) => {
           if (slot.isCurrentSession(session)) {

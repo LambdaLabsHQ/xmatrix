@@ -13,6 +13,7 @@ export interface VoiceSpacePageSummary {
   parentPageId?: string | null;
   title: string;
   position?: string;
+  accessMode?: "open" | "restricted";
 }
 
 export interface VoiceSpaceChannelSummary {
@@ -20,6 +21,7 @@ export interface VoiceSpaceChannelSummary {
   name: string;
   topic?: string | null;
   summary?: string | null;
+  mode?: "open" | "closed";
 }
 
 export interface VoiceChannelMessageEntry {
@@ -37,9 +39,9 @@ export interface VoiceChannelMessageEntry {
 }
 
 export type VoiceActiveSurface =
-  | { kind: "channel"; id: string; title: string }
-  | { kind: "page"; id: string; title: string }
-  | { kind: "space"; id: string; title: string };
+  | { kind: "channel"; id: string; title: string; isRestricted?: boolean }
+  | { kind: "page"; id: string; title: string; isRestricted?: boolean }
+  | { kind: "space"; id: string; title: string; isRestricted?: boolean };
 
 /** Codex Realtime v3 caps initialItems at 128 items / 8,192 estimated tokens. */
 export const SPACE_VOICE_INITIAL_TOKEN_BUDGET = 6_200;

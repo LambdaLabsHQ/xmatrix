@@ -15,15 +15,16 @@ import type {
  * Keeps voice completely decoupled from bespoke per-action Space tools:
  * - Lazily creates one regular `open` Channel on the first spoken turn or task
  *   delegation (no clutter on accidental mic clicks).
- * - Persists all spoken dialogue by patching one living transcript block in
- *   place without `notifyAgents`, so chitchat never wakes or spams the Agent.
+ * - Persists spoken dialogue into one living transcript block via `launch: false`
+ *   and silent `PATCH` (no `notifyAgents`) strictly when no restricted Page or
+ *   closed Channel context is in scope (P0#2 privacy boundary).
  * - Routes any Space read/write/action request verbatim into the Voice Channel
- *   to a real xMatrix Agent Run (`launch: true`), which natively owns full
- *   `xmatrix` CLI capabilities (create channels, create/edit/move Pages,
- *   search Space, summon peers, connectors, repos, Norn confirmation cards).
- * - Watches live WebSocket events + `instance_records` turn-completion signals
- *   (with a bounded safety-net poll) and delivers concise conclusions back for
- *   proactive voice playback.
+ *   to a real xMatrix Agent Run: first task launches with the resolved `@agent`
+ *   summon (`start`), and follow-up tasks send plain messages (`steer`) so an
+ *   active turn merges the follow-up instead of getting interrupted by `@instance`.
+ * - Speaks ONLY authoritative finalized replies (`execution.finalReply.messageId`
+ *   or post-idle non-progress messages) and Norn confirmation cards, NEVER
+ *   speaking intermediate progress blocks while the Agent is still `busy`.
  */
 
 export interface VoiceSessionChannelInfo {
@@ -62,6 +63,12 @@ export interface VoiceSessionChannelBridgeConfig {
   voiceMachineName?: string | null;
   getRegistrations?: () => readonly AgentRegistrationSummary[];
   getActiveSurface: () => VoiceActiveSurface;
+  /**
+   * P0#2 privacy gate: returns false whenever the voice session has loaded
+   * restricted Page or closed Channel context, preventing spoken transcripts
+   * derived from restricted material from being written into an open Channel.
+   */
+  canRecordPublicTranscript?: () => boolean;
   createChannel: (input: {
     spaceId: string;
     memberName: string;
@@ -83,20 +90,28 @@ export interface VoiceSessionChannelBridgeConfig {
     limit: number,
     signal?: AbortSignal,
   ) => Promise<VoiceChannelMessageEntry[]>;
+  /**
+   * Authoritative execution receipt lookup (`execution.finalReply.messageId`)
+   * from the Channel's invocation records so Voice speaks only the true final
+   * reply block for the dispatched task.
+   */
+  fetchFinalReplyMessageId?: (
+    channelId: string,
+    sourceMessageId: string,
+    signal?: AbortSignal,
+  ) => Promise<string | null>;
   onChannelReady?: (channel: VoiceSessionChannelInfo) => void;
   onStatusLabel?: (label: string) => void;
   onAgentReply: (payload: VoiceAgentReplyPayload) => void;
   onAgentQuestion: (payload: VoiceAgentQuestionPayload) => void;
   idleFlushMs?: number;
   replySettleMs?: number;
-  progressSettleMs?: number;
   pollIntervalMs?: number;
   maxBusyPollMs?: number;
 }
 
 const DEFAULT_IDLE_FLUSH_MS = 250;
 const DEFAULT_REPLY_SETTLE_MS = 4_500;
-const DEFAULT_PROGRESS_SETTLE_MS = 22_000;
 const DEFAULT_POLL_INTERVAL_MS = 6_000;
 const DEFAULT_MAX_BUSY_POLL_MS = 180_000;
 const MAX_TRANSCRIPT_BLOCK_CHARS = 12_000;
@@ -164,30 +179,6 @@ export function selectVoiceBackingAgentSummon(input: {
   return "@auto";
 }
 
-/** Formats an observed live Agent Instance handle (e.g. `@codex:1`) for follow-up routing. */
-export function formatVoiceAgentInstanceMention(input: {
-  agentName?: string | null;
-  instanceId?: string | null;
-  channelInstanceId?: string | null;
-}): string | null {
-  const rawChannelInstance = input.channelInstanceId?.trim();
-  if (rawChannelInstance) {
-    const clean = rawChannelInstance.replace(/^[@＠]+/u, "");
-    if (/^[a-zA-Z0-9_-]+:\d+$/u.test(clean)) {
-      return `@${clean}`;
-    }
-  }
-  const agentName = input.agentName?.trim().replace(/^[@＠]+/u, "");
-  const instanceId = input.instanceId?.trim();
-  if (agentName && instanceId) {
-    const ordinalMatch = /:(\d+)$/u.exec(instanceId);
-    if (ordinalMatch && /^[a-zA-Z0-9_-]+$/u.test(agentName)) {
-      return `@${agentName}:${ordinalMatch[1]}`;
-    }
-  }
-  return null;
-}
-
 /** Formats spoken conversation turns into one clean living Markdown transcript block. */
 export function formatVoiceTranscriptBlock(
   turns: readonly VoiceTranscriptTurn[],
@@ -225,8 +216,11 @@ export function formatVoiceChannelTaskBody(input: {
   activeSurface: VoiceActiveSurface;
   task: string;
 }): string {
-  const surfaceContext =
-    input.activeSurface.kind === "page"
+  const surfaceContext = input.activeSurface.isRestricted
+    ? input.activeSurface.kind === "page"
+      ? "Restricted Page (verify access via xmatrix)"
+      : "Private Channel (verify access via xmatrix)"
+    : input.activeSurface.kind === "page"
       ? `Page "${input.activeSurface.title}" (page:${input.activeSurface.id})`
       : input.activeSurface.kind === "channel"
         ? `Channel #${input.activeSurface.title} (channel:${input.activeSurface.id})`
@@ -281,7 +275,6 @@ export class VoiceSessionChannelBridge {
   private readonly config: VoiceSessionChannelBridgeConfig;
   private readonly idleFlushMs: number;
   private readonly replySettleMs: number;
-  private readonly progressSettleMs: number;
   private readonly pollIntervalMs: number;
   private readonly maxBusyPollMs: number;
 
@@ -293,15 +286,16 @@ export class VoiceSessionChannelBridge {
   private writeChain: Promise<void> = Promise.resolve();
 
   private agentLaunched = false;
-  private observedAgentHandle: string | null = null;
   private agentInstanceBusy = false;
   private awaitingReply = false;
   private busySinceAt = 0;
+  private lastDispatchedTaskMessageId: string | null = null;
   private lastTaskKey = "";
   private lastTaskAt = 0;
 
   private readonly ownMessageIds = new Set<string>();
   private readonly announcedSnapshots = new Map<string, string>();
+  private readonly observedAgentMessages = new Map<string, { author: string; body: string }>();
   private pendingCandidate: {
     messageId: string;
     author: string;
@@ -310,6 +304,7 @@ export class VoiceSessionChannelBridge {
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollInFlight = false;
+  private receiptCheckInFlight = false;
   private readonly abortController = new AbortController();
   private disposed = false;
 
@@ -317,7 +312,6 @@ export class VoiceSessionChannelBridge {
     this.config = config;
     this.idleFlushMs = config.idleFlushMs ?? DEFAULT_IDLE_FLUSH_MS;
     this.replySettleMs = config.replySettleMs ?? DEFAULT_REPLY_SETTLE_MS;
-    this.progressSettleMs = config.progressSettleMs ?? DEFAULT_PROGRESS_SETTLE_MS;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxBusyPollMs = config.maxBusyPollMs ?? DEFAULT_MAX_BUSY_POLL_MS;
     this.createRequestKey =
@@ -335,6 +329,10 @@ export class VoiceSessionChannelBridge {
     if (!this.channel || !trimmed || this.channel.name === trimmed) return;
     this.channel = { ...this.channel, name: trimmed };
     this.config.onChannelReady?.({ ...this.channel });
+  }
+
+  private isPublicTranscriptAllowed(): boolean {
+    return this.config.canRecordPublicTranscript ? this.config.canRecordPublicTranscript() : true;
   }
 
   private enqueueWrite<T>(op: () => Promise<T>): Promise<T> {
@@ -400,12 +398,16 @@ export class VoiceSessionChannelBridge {
    * Lazily records a spoken user or assistant turn into the Voice Channel's
    * living transcript block. Uses `launch: false` for the initial block and
    * silent `PATCH`es afterward so pure chitchat never wakes the backing Agent.
+   * Skips writing to the open Voice Channel whenever restricted/closed context
+   * is active (P0#2 privacy boundary).
    */
   recordTranscript(role: "user" | "assistant", rawText: string): Promise<void> {
     const text = rawText.replace(/\s+/gu, " ").trim();
-    if (!text || this.disposed) return Promise.resolve();
+    if (!text || this.disposed || !this.isPublicTranscriptAllowed()) {
+      return Promise.resolve();
+    }
     return this.enqueueWrite(async () => {
-      if (this.disposed) return;
+      if (this.disposed || !this.isPublicTranscriptAllowed()) return;
       this.transcriptTurns.push({ role, text });
       try {
         await this.flushTranscriptLocked(text);
@@ -417,7 +419,9 @@ export class VoiceSessionChannelBridge {
 
   /**
    * Delegates a natural-language task directly to the real xMatrix Agent Run
-   * in this session's open Voice Channel (`launch: true`).
+   * in this session's open Voice Channel. The first delegation includes the
+   * resolved `@agent` summon (`start`); subsequent delegations send plain
+   * follow-up messages so active runs merge/steer instead of interrupting.
    */
   delegateTask(
     rawTask: string,
@@ -444,9 +448,10 @@ export class VoiceSessionChannelBridge {
         return { dispatched: false, channel: this.getChannel(), summary: "" };
       }
       try {
-        // Always establish the living transcript block with `launch: false` BEFORE
-        // launching any Agent so future transcript patches never wake the Agent.
-        if (!this.transcriptMessageId) {
+        // Establish the living transcript block with `launch: false` BEFORE
+        // launching any Agent (when public transcripts are allowed) so future
+        // transcript patches never wake the Agent.
+        if (!this.transcriptMessageId && this.isPublicTranscriptAllowed()) {
           if (this.transcriptTurns.length === 0) {
             this.transcriptTurns.push({ role: "user", text: task });
           }
@@ -468,16 +473,14 @@ export class VoiceSessionChannelBridge {
           };
         }
 
-        const summon = this.observedAgentHandle
-          ? this.observedAgentHandle
-          : !this.agentLaunched
-            ? selectVoiceBackingAgentSummon({
-                registrations: this.config.getRegistrations?.(),
-                userId: this.config.userId,
-                voiceMachineId: this.config.voiceMachineId,
-                voiceMachineName: this.config.voiceMachineName,
-              })
-            : null;
+        const summon = !this.agentLaunched
+          ? selectVoiceBackingAgentSummon({
+              registrations: this.config.getRegistrations?.(),
+              userId: this.config.userId,
+              voiceMachineId: this.config.voiceMachineId,
+              voiceMachineName: this.config.voiceMachineName,
+            })
+          : null;
 
         const body = formatVoiceChannelTaskBody({
           summon,
@@ -493,10 +496,12 @@ export class VoiceSessionChannelBridge {
         });
         if (posted.messageId) {
           this.ownMessageIds.add(posted.messageId);
+          this.lastDispatchedTaskMessageId = posted.messageId;
         }
         this.agentLaunched = true;
         this.awaitingReply = true;
         this.busySinceAt = Date.now();
+        this.clearPendingCandidate();
         this.startSafetyPoll();
         this.config.onStatusLabel?.(`Thinking: Voice Agent working in #${channel.name}…`);
 
@@ -520,19 +525,24 @@ export class VoiceSessionChannelBridge {
   handleLiveEvent(event: SpaceLiveEvent): void {
     if (this.disposed || !this.channel) return;
 
+    if (event.kind === "channel_invocations_changed") {
+      if (event.channelId !== this.channel.id) return;
+      void this.checkAuthoritativeFinalReply();
+      return;
+    }
+
     if (event.kind === "agent_instance_state") {
       if (event.channelId !== this.channel.id) return;
-      const handle = formatVoiceAgentInstanceMention({
-        agentName: event.agentName,
-        instanceId: event.instanceId,
-        channelInstanceId: event.channelInstanceId,
-      });
-      if (handle) this.observedAgentHandle = handle;
-
       const isBusy = event.status === "busy" || event.status === "starting";
       this.agentInstanceBusy = isBusy;
-      if (!isBusy && this.pendingCandidate) {
-        this.scheduleFlush(this.idleFlushMs);
+      if (isBusy) {
+        // Cancel any pending fallback flush while the Agent is actively running.
+        if (this.settleTimer) {
+          clearTimeout(this.settleTimer);
+          this.settleTimer = null;
+        }
+      } else {
+        void this.handleAgentBecameIdle();
       }
       return;
     }
@@ -543,6 +553,57 @@ export class VoiceSessionChannelBridge {
       this.syncChannelName(event.channelName);
     }
     this.observeChannelMessage(event.message, event.isOwnMessage);
+  }
+
+  private async handleAgentBecameIdle(): Promise<void> {
+    if (this.disposed || !this.channel) return;
+    const resolvedByReceipt = await this.checkAuthoritativeFinalReply();
+    if (resolvedByReceipt || this.disposed || this.agentInstanceBusy) return;
+    if (this.pendingCandidate && !looksLikeInProgressAgentBlock(this.pendingCandidate.body)) {
+      this.scheduleFlush(this.idleFlushMs);
+    }
+  }
+
+  private async checkAuthoritativeFinalReply(): Promise<boolean> {
+    if (
+      this.disposed ||
+      !this.channel ||
+      !this.lastDispatchedTaskMessageId ||
+      !this.config.fetchFinalReplyMessageId ||
+      this.receiptCheckInFlight
+    ) {
+      return false;
+    }
+    this.receiptCheckInFlight = true;
+    const channelId = this.channel.id;
+    const taskMessageId = this.lastDispatchedTaskMessageId;
+    try {
+      const finalMessageId = await this.config.fetchFinalReplyMessageId(
+        channelId,
+        taskMessageId,
+        this.abortController.signal,
+      );
+      if (this.disposed || !finalMessageId || !this.channel || this.channel.id !== channelId) {
+        return false;
+      }
+      let message = this.observedAgentMessages.get(finalMessageId);
+      if (!message) {
+        const history = await this.config.fetchHistory(channelId, 16, this.abortController.signal);
+        if (this.disposed) return false;
+        const found = history.find((entry) => entry.id === finalMessageId && !entry.isActivity);
+        if (found && found.body.trim()) {
+          message = { author: found.author || "Agent", body: found.body.trim() };
+          this.observedAgentMessages.set(finalMessageId, message);
+        }
+      }
+      if (!message) return false;
+      this.announceAgentReply(finalMessageId, message.author, message.body);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.receiptCheckInFlight = false;
+    }
   }
 
   private observeChannelMessage(
@@ -579,33 +640,47 @@ export class VoiceSessionChannelBridge {
 
     if (message.kind !== "agent") return;
 
-    const handle = formatVoiceAgentInstanceMention({
-      agentName: message.agentName ?? message.author,
-      instanceId: message.instanceId,
+    this.observedAgentMessages.set(message.id, {
+      author: message.author || "Agent",
+      body,
     });
-    if (handle) this.observedAgentHandle = handle;
 
     if (this.announcedSnapshots.get(message.id) === body) return;
 
+    const looksInProgress = looksLikeInProgressAgentBlock(body);
     this.pendingCandidate = {
       messageId: message.id,
       author: message.author || "Agent",
       body,
     };
 
-    const looksInProgress = looksLikeInProgressAgentBlock(body);
-    if (looksInProgress || this.agentInstanceBusy) {
+    // Never arm a fallback speech timer while the Agent is actively busy or
+    // writing an explicit progress block; only update the quiet status pill.
+    if (this.agentInstanceBusy || looksInProgress) {
+      if (this.settleTimer) {
+        clearTimeout(this.settleTimer);
+        this.settleTimer = null;
+      }
       this.config.onStatusLabel?.(summarizeProgressLine(body));
+      return;
     }
 
-    const delayMs =
-      !this.agentInstanceBusy && !looksInProgress
-        ? this.replySettleMs
-        : this.progressSettleMs;
-    this.scheduleFlush(delayMs);
+    // When authoritative invocation receipts are available, check them first;
+    // otherwise settle cleanly after replySettleMs.
+    if (this.config.fetchFinalReplyMessageId && this.lastDispatchedTaskMessageId) {
+      void this.checkAuthoritativeFinalReply().then((resolved) => {
+        if (!resolved && !this.disposed && !this.agentInstanceBusy && this.pendingCandidate) {
+          this.scheduleFlush(this.replySettleMs);
+        }
+      });
+      return;
+    }
+
+    this.scheduleFlush(this.replySettleMs);
   }
 
   private scheduleFlush(delayMs: number): void {
+    if (this.agentInstanceBusy) return;
     if (this.settleTimer) clearTimeout(this.settleTimer);
     this.settleTimer = setTimeout(() => {
       this.settleTimer = null;
@@ -622,26 +697,32 @@ export class VoiceSessionChannelBridge {
   }
 
   private flushPendingCandidate(): void {
-    if (this.disposed || !this.channel || !this.pendingCandidate) return;
-    const candidate = this.pendingCandidate;
-    this.pendingCandidate = null;
-
-    if (this.announcedSnapshots.get(candidate.messageId) === candidate.body) {
+    if (this.disposed || !this.channel || !this.pendingCandidate || this.agentInstanceBusy) {
       return;
     }
-    this.announcedSnapshots.set(candidate.messageId, candidate.body);
+    const candidate = this.pendingCandidate;
+    if (looksLikeInProgressAgentBlock(candidate.body)) return;
+    this.pendingCandidate = null;
+    this.announceAgentReply(candidate.messageId, candidate.author, candidate.body);
+  }
+
+  private announceAgentReply(messageId: string, author: string, body: string): void {
+    if (this.disposed || !this.channel) return;
+    if (this.announcedSnapshots.get(messageId) === body) return;
+    this.announcedSnapshots.set(messageId, body);
+    this.clearPendingCandidate();
     this.awaitingReply = false;
     this.stopSafetyPoll();
     this.config.onStatusLabel?.(`Replied in #${this.channel.name}`);
 
-    const spokenText = formatAgentReplyForSpeech(candidate.body);
+    const spokenText = formatAgentReplyForSpeech(body);
     if (!spokenText) return;
     this.config.onAgentReply({
       channelId: this.channel.id,
       channelName: this.channel.name,
-      messageId: candidate.messageId,
-      agentLabel: candidate.author,
-      rawBody: candidate.body,
+      messageId,
+      agentLabel: author,
+      rawBody: body,
       spokenText,
     });
   }
@@ -671,6 +752,9 @@ export class VoiceSessionChannelBridge {
     }
     this.pollInFlight = true;
     try {
+      const resolvedByReceipt = await this.checkAuthoritativeFinalReply();
+      if (resolvedByReceipt || this.disposed) return;
+
       const messages = await this.config.fetchHistory(
         this.channel.id,
         16,
