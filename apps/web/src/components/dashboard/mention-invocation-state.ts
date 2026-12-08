@@ -658,10 +658,121 @@ export type InteractionSegment<Target = unknown> =
   | { presentationRef: "mention.v1"; text: string; target: Target; token?: string }
   | { presentationRef: "interrupt.v1"; text: string; interrupts: readonly CommandResultInterrupt[] };
 
+export interface MessageLaunchMatches {
+  /** Launch matched to an unbound summon starting at this exact offset in the source text. */
+  readonly launchByStart: ReadonlyMap<number, SerializedAgentLaunch>;
+  /** Rejection matched to an unbound summon starting at this exact offset in the source text. */
+  readonly rejectionByStart: ReadonlyMap<number, SerializedAgentInvocationRejection>;
+  /** Launch IDs claimed by bound `:N` declarations in the source text. */
+  readonly boundLaunchIds: ReadonlySet<string>;
+}
+
+/**
+ * Pure whole-message matcher binding launches and rejections 1-to-1 across all
+ * operational bound (`@agent:N`) and unbound (`@agent` / `@auto`) summons in
+ * `sourceBody`. Keeps bound `:N` launches from leaking onto unbound mentions in
+ * other paragraphs, and prevents a single rejection from painting multiple
+ * identical mentions as failed.
+ */
+export function matchMessageLaunches(
+  sourceBody: string,
+  launches: readonly SerializedAgentLaunch[],
+  rejections: readonly SerializedAgentInvocationRejection[],
+  allowed: (start: number) => boolean = () => true,
+): MessageLaunchMatches {
+  const boundLaunchIds = new Set<string>();
+  const launchByStart = new Map<number, SerializedAgentLaunch>();
+  const rejectionByStart = new Map<number, SerializedAgentInvocationRejection>();
+  if (!sourceBody || (!launches.length && !rejections.length)) {
+    return { launchByStart, rejectionByStart, boundLaunchIds };
+  }
+  const claimedSpans: Array<{ start: number; end: number }> = [];
+  for (const m of parseHandoffInstanceMentions(sourceBody)) {
+    if (allowed(m.start)) claimedSpans.push({ start: m.start, end: m.end });
+  }
+  for (const m of parseRebornInstanceMentions(sourceBody)) {
+    if (allowed(m.start)) claimedSpans.push({ start: m.start, end: m.end });
+  }
+  if (launches.length) {
+    for (const decl of parseBoundCollaboratorDeclarations(sourceBody)) {
+      if (!allowed(decl.start)) continue;
+      if (claimedSpans.some((span) => decl.start < span.end && decl.end > span.start)) continue;
+      const launch = launches
+        .filter((item) => launchInstanceOrdinal(item) === decl.ordinal)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+      if (!launch) continue;
+      boundLaunchIds.add(launch.launchId);
+      claimedSpans.push({ start: decl.start, end: decl.end });
+    }
+  }
+  const unboundMentions = parseAutoLaunchMentions(sourceBody).filter(
+    (mention) =>
+      allowed(mention.start) &&
+      !claimedSpans.some((span) => mention.start < span.end && mention.end > span.start),
+  );
+  if (unboundMentions.length === 0) {
+    return { launchByStart, rejectionByStart, boundLaunchIds };
+  }
+  const mentionCounts = new Map<string, number>();
+  for (const mention of unboundMentions) {
+    mentionCounts.set(mention.text, (mentionCounts.get(mention.text) ?? 0) + 1);
+  }
+  const availableLaunches = launches.filter((item) => !boundLaunchIds.has(item.launchId));
+  const usedLaunchIds = new Set<string>();
+  const unmatchedByText = new Map<string, AutoLaunchMention[]>();
+  for (const mention of unboundMentions) {
+    const remaining = availableLaunches.filter((item) => !usedLaunchIds.has(item.launchId));
+    const exactLaunches = remaining.filter((item) => item.sourceMention === mention.text);
+    const matchedLaunches = exactLaunches.length > 0
+      ? exactLaunches
+      : remaining.filter((item) =>
+          (mention.tags.harness && item.targetHarness?.toLowerCase() === mention.tags.harness.toLowerCase())
+          || (unboundMentions.length === 1 && remaining.length === 1),
+        );
+    const isDuplicateText = (mentionCounts.get(mention.text) ?? 0) > 1;
+    const launch = matchedLaunches
+      .sort((a, b) => (isDuplicateText
+        ? a.createdAt.localeCompare(b.createdAt)
+        : b.createdAt.localeCompare(a.createdAt)))[0];
+    if (launch) {
+      usedLaunchIds.add(launch.launchId);
+      launchByStart.set(mention.start, launch);
+    } else {
+      const bucket = unmatchedByText.get(mention.text) ?? [];
+      bucket.push(mention);
+      unmatchedByText.set(mention.text, bucket);
+    }
+  }
+  if (rejections.length > 0 && unmatchedByText.size > 0) {
+    const rejectionsByText = new Map<string, SerializedAgentInvocationRejection[]>();
+    for (const rejection of rejections) {
+      const bucket = rejectionsByText.get(rejection.sourceMention) ?? [];
+      bucket.push(rejection);
+      rejectionsByText.set(rejection.sourceMention, bucket);
+    }
+    for (const [text, mentions] of unmatchedByText) {
+      const matchingRejections = rejectionsByText.get(text);
+      if (!matchingRejections?.length) continue;
+      // When fewer rejections than remaining identical mentions exist (e.g. an edit
+      // added a trailing summon that failed while an earlier one had no launch),
+      // bind the trailing occurrences 1-to-1 instead of marking every occurrence failed.
+      const startIndex = Math.max(0, mentions.length - matchingRejections.length);
+      for (let i = 0; i < matchingRejections.length && startIndex + i < mentions.length; i += 1) {
+        rejectionByStart.set(mentions[startIndex + i]!.start, matchingRejections[i]!);
+      }
+    }
+  }
+  return { launchByStart, rejectionByStart, boundLaunchIds };
+}
+
 export interface InteractionRecords<Target> {
   continuations?: readonly SerializedAgentContinuation[];
   rejections?: readonly SerializedAgentInvocationRejection[];
   launches?: readonly SerializedAgentLaunch[];
+  /** Whole-message precomputed 1-to-1 launch/rejection matches across paragraphs. */
+  launchMatches?: MessageLaunchMatches;
+  /** Maps a run-relative start offset to the absolute `sourceBody` offset for `launchMatches`. */
+  sourceOffset?: (start: number) => number | undefined;
   /** The message's own stop command, when this run is that command's text. */
   stop?: { invocation: AgentStopInvocation; receipts: readonly SerializedAgentStop[] };
   /** The message's own non-destructive turn interrupt command (`@target:interrupt`). */
@@ -768,30 +879,43 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
   }
   if (records.nornInstanceAddress) claim(records.nornInstanceAddress,
     { presentationRef: "norn-instance.v1", text: records.nornInstanceAddress });
+  const spliceSpans = <S extends { readonly start: number; readonly end: number }>(
+    run: string,
+    spans: readonly S[],
+    build: (span: S) => Segment | undefined,
+  ): Segment[] => {
+    const out: Segment[] = [];
+    let cursor = 0;
+    for (const span of spans) {
+      const built = build(span);
+      if (!built) continue;
+      if (span.start > cursor) out.push(plain(run.slice(cursor, span.start)));
+      out.push(built);
+      cursor = span.end;
+    }
+    if (cursor < run.length) out.push(plain(run.slice(cursor)));
+    return out;
+  };
   const rejections = records.rejections ?? [];
-  segments = refine(segments, (run, offset) => splitMentionRejections(run,
-    rejections.filter(item => !errorCodeStartsWith(item.code, "routing_")), start => allowed(start + offset))
-    .map(part => part.kind === "rejection" ? { presentationRef: "launch.v1", text: part.text, rejection: part.rejection }
-      : plain(part.text)));
-  const claimedLaunchIds = new Set<string>();
+  const launchMatches = records.launchMatches ?? matchMessageLaunches(text, records.launches ?? [], rejections, allowed);
+  const resolveSourceOffset = records.launchMatches && records.sourceOffset
+    ? records.sourceOffset
+    : (start: number) => start;
+  const claimedBoundIds = new Set<string>();
   segments = refine(segments, (run, offset) => {
     const boundDecls = parseBoundCollaboratorDeclarations(run);
     if (boundDecls.length === 0) return [plain(run)];
-    const out: Segment[] = [];
-    let cursor = 0;
-    for (const decl of boundDecls) {
-      if (!allowed(decl.start + offset)) continue;
-      const matchingLaunches = (records.launches ?? [])
-        .filter((item) => !claimedLaunchIds.has(item.launchId) && launchInstanceOrdinal(item) === decl.ordinal)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      const launch = matchingLaunches[0];
+    return spliceSpans(run, boundDecls, (decl) => {
+      if (!allowed(decl.start + offset)) return undefined;
+      const launch = (records.launches ?? [])
+        .filter((item) => !claimedBoundIds.has(item.launchId) && launchInstanceOrdinal(item) === decl.ordinal)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
       // Outside a birthplace block (no matching launch), a bare `@agent:N` stays
       // an ordinary mention. When explicit launch conditions (`machine:`, `model:`, …)
       // are attached, keep highlighting the bound declaration as a summon chip even
       // while launch records are refetching or unavailable.
-      if (!launch && (decl.parsed.conditions.length === 0 || Boolean(decl.parsed.error))) continue;
-      if (launch) claimedLaunchIds.add(launch.launchId);
-      if (decl.start > cursor) out.push(plain(run.slice(cursor, decl.start)));
+      if (!launch && (decl.parsed.conditions.length === 0 || Boolean(decl.parsed.error))) return undefined;
+      if (launch) claimedBoundIds.add(launch.launchId);
       const mention: AutoLaunchMention = {
         start: decl.start,
         end: decl.end,
@@ -803,44 +927,34 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
         conditions: decl.parsed.conditions,
         ...(decl.parsed.error ? { error: decl.parsed.error } : {}),
       };
-      out.push({
+      return {
         presentationRef: "launch.v1",
         text: run.slice(decl.start, decl.end),
         mention,
         ...(launch ? { launch } : {}),
         boundOrdinal: decl.ordinal,
-      });
-      cursor = decl.end;
-    }
-    if (cursor < run.length) out.push(plain(run.slice(cursor)));
-    return out;
+      };
+    });
   });
-  segments = refine(segments, (run, offset) => {
-    const out: Segment[] = [];
-    let cursor = 0;
-    const parsedMentions = parseAutoLaunchMentions(run);
-    const availableLaunches = records.launches?.filter((item) => !claimedLaunchIds.has(item.launchId)) ?? [];
-    for (const mention of parsedMentions) {
-      if (!allowed(mention.start + offset)) continue;
-      const rejection = rejections.find(item => item.sourceMention === mention.text);
-      if (mention.error && !rejection) continue;
-      if (mention.start > cursor) out.push(plain(run.slice(cursor, mention.start)));
-      const exactLaunches = availableLaunches.filter(item => item.sourceMention === mention.text);
-      const matchedLaunches = exactLaunches.length > 0
-        ? exactLaunches
-        : availableLaunches.filter(item =>
-            (mention.tags.harness && item.targetHarness?.toLowerCase() === mention.tags.harness.toLowerCase())
-            || (parsedMentions.length === 1 && availableLaunches.length === 1),
-          );
-      const launch = matchedLaunches
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-      out.push({ presentationRef: "launch.v1", text: run.slice(mention.start, mention.end), mention,
-        ...(launch ? { launch } : rejection ? { rejection } : {}) });
-      cursor = mention.end;
-    }
-    if (cursor < run.length) out.push(plain(run.slice(cursor)));
-    return out;
-  });
+  segments = refine(segments, (run, offset) =>
+    spliceSpans(run, parseAutoLaunchMentions(run), (mention) => {
+      if (!allowed(mention.start + offset)) return undefined;
+      const absStart = resolveSourceOffset(mention.start + offset);
+      const launch = absStart !== undefined ? launchMatches.launchByStart.get(absStart) : undefined;
+      const rejection = absStart !== undefined ? launchMatches.rejectionByStart.get(absStart) : undefined;
+      if (mention.error && !rejection) return undefined;
+      return {
+        presentationRef: "launch.v1",
+        text: run.slice(mention.start, mention.end),
+        mention,
+        ...(launch ? { launch } : rejection ? { rejection } : {}),
+      };
+    }),
+  );
+  segments = refine(segments, (run, offset) => splitMentionRejections(run,
+    rejections.filter(item => !errorCodeStartsWith(item.code, "routing_")), start => allowed(start + offset))
+    .map(part => part.kind === "rejection" ? { presentationRef: "launch.v1", text: part.text, rejection: part.rejection }
+      : plain(part.text)));
   const mentions = records.mentions;
   if (mentions) {
     segments = refine(segments, (run, offset) => {
