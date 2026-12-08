@@ -62,3 +62,52 @@ test("subscribers hear which Channel changed, and nothing for an unchanged write
   book.delete();
   assert.deepEqual(heard, ["a", "a", "b", null]);
 });
+
+test("olderPositionCursor tracks contiguous order=position pages, ignores isolated live/jump inserts, and resets on warmup replacement", () => {
+  const book = createHistoryBook({ maxMessages: 4, maxChannels: 2, maxAgeMs: 10_000 }, () => 0);
+  book.pin("c");
+
+  // 1. Authoritative initial `order=position` page (#50..#52) establishes the boundary at #50.
+  const tail = [row("c", 50), row("c", 51), row("c", 52)];
+  book.set("c", tail, true, 0, {
+    olderPositionCursor: { beforePosition: "0000000000000000050", beforeMessageId: "c-50" },
+  });
+  assert.deepEqual(book.get("c").olderPositionCursor, {
+    beforePosition: "0000000000000000050",
+    beforeMessageId: "c-50",
+  });
+
+  // 2. Live WS or afterSequence delivers #60 inserted `under:#41` (position 0000000000000000041v < 50).
+  //    The row merges at document front, but olderPositionCursor MUST stay at #50 so #42..#49 are not skipped!
+  const midInsert = { ...row("c", 60), position: "0000000000000000041v" };
+  book.merge("c", [midInsert], true);
+  assert.equal(book.messages("c")[0].messageId, "c-60");
+  assert.deepEqual(book.get("c").olderPositionCursor, {
+    beforePosition: "0000000000000000050",
+    beforeMessageId: "c-50",
+  });
+
+  // 3. Authoritative older `order=position` page extends the boundary downward to #41.
+  book.merge("c", [row("c", 41), row("c", 49)], false, {
+    olderPositionCursor: { beforePosition: "0000000000000000041", beforeMessageId: "c-41" },
+  });
+  assert.deepEqual(book.get("c").olderPositionCursor, {
+    beforePosition: "0000000000000000041",
+    beforeMessageId: "c-41",
+  });
+
+  // 4. Warmup replacement discarding #41..#91 in favor of #92..#94 resets the boundary to #92.
+  book.set("c", [row("c", 92), row("c", 93), row("c", 94)], true, 0, {
+    olderPositionCursor: { beforePosition: "0000000000000000092", beforeMessageId: "c-92" },
+    resetOlderPositionCursor: true,
+  });
+  assert.deepEqual(book.get("c").olderPositionCursor, {
+    beforePosition: "0000000000000000092",
+    beforeMessageId: "c-92",
+  });
+
+  // 5. Sequence-trimmed disk cache (no server cursor) stays cursor-less even after unpinned compaction.
+  book.pin(null);
+  book.set("disk", rows("disk", 1, 2, 3, 4, 5), true, 0);
+  assert.equal(book.get("disk").olderPositionCursor, undefined);
+});

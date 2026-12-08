@@ -87,15 +87,16 @@ function timeline({ userAgent = DESKTOP } = {}) {
   };
   let querySelectorAllCount = 0;
   const row = { id: "message:reader", lastElementChild: content, children: [], hasAttribute: () => false };
+  let mounted = true;
   const { root, listeners } = listenedRoot({
     scrollTop: 0,
     children: [row],
-    ownerDocument: { getElementById: (id) => id === row.id ? row : null },
-    contains: (element) => element === row,
+    ownerDocument: { getElementById: (id) => (mounted && id === row.id ? row : null) },
+    contains: (element) => mounted && element === row,
     getBoundingClientRect: () => ({ top: rootTop, bottom: rootTop + 600 }),
     querySelectorAll: () => {
       querySelectorAllCount += 1;
-      return [row];
+      return mounted ? [row] : [];
     },
   });
   const exports = {};
@@ -123,7 +124,9 @@ function timeline({ userAgent = DESKTOP } = {}) {
   const anchor = exports.useTimelineReadingAnchor(root);
   return {
     anchor,
-    start() { const key = {}; anchor.snapshot(key); anchor.apply(key); },
+    start(options) { const key = {}; anchor.snapshot(key); anchor.apply(key, options); },
+    setMounted(value) { mounted = value; },
+    setRowId(nextId) { row.id = nextId; },
     input() { listeners.get("wheel")?.({ type: "wheel" }); flushInput(); },
     resize() { for (const observer of observers) if (observer.connected) observer.callback(); },
     scrollDrift() { contentTop += 1; listeners.get("scroll")?.(); },
@@ -322,6 +325,18 @@ test("a finger on the timeline holds the page until it lifts and the scroll stop
   assert.equal(await settled(view.rest), false);
   view.clock.advance(2_250);
   assert.equal(await settled(view.rest), true);
+});
+
+test("aborting timelineScrollRest resolves immediately and cleans up listeners even while touching", async () => {
+  const { exports } = loadScrollRest(IPHONE);
+  const { root, listeners, emit } = listenedRoot({});
+  const controller = new AbortController();
+  const rest = exports.timelineScrollRest(root, controller.signal);
+  emit("touchstart");
+  assert.equal(await settled(rest), false);
+  controller.abort();
+  assert.equal(await settled(rest), true);
+  assert.equal(listeners.size, 0);
 });
 
 test("continuous reading mode compensates repeated multi-block growth above the viewport to 0px drift", () => {
@@ -600,4 +615,40 @@ test("prepend anchor never mistakes Virtuoso prepend scrollBy for downward reade
     assert.equal(view.scrollTop(), 12_228, `marginBeforeInput=${marginBeforeInput}`);
     assert.equal(view.textTop(), 100, `marginBeforeInput=${marginBeforeInput}`);
   }
+});
+
+test("prepend anchor resolves renamed folded row id and invokes onMissingAnchor once if unmounted before initial correction", () => {
+  const renamed = timeline({ userAgent: DESKTOP });
+  const key = {};
+  renamed.anchor.snapshot(key);
+  renamed.setRowId("message:fold-pr:org/repo#42");
+  renamed.growAbove(2_400);
+  renamed.anchor.apply(key, {
+    resolveRowId: (id) => (id === "message:reader" ? "message:fold-pr:org/repo#42" : id),
+  });
+  renamed.resize();
+  assert.equal(renamed.scrollTop(), 2_400);
+  assert.equal(renamed.textTop(), 100);
+
+  const unmounted = timeline({ userAgent: DESKTOP });
+  const missingCalls = [];
+  const key2 = {};
+  unmounted.anchor.snapshot(key2);
+  unmounted.setMounted(false);
+  unmounted.anchor.apply(key2, {
+    onMissingAnchor: (rowId, offset) => {
+      missingCalls.push({ rowId, offset });
+      // Simulate Virtuoso scrolling back to the anchor row and remounting it.
+      unmounted.setMounted(true);
+      unmounted.growAbove(3_000);
+    },
+  });
+  unmounted.resize();
+  assert.deepEqual(missingCalls, [{ rowId: "message:reader", offset: 100 }]);
+  assert.equal(unmounted.active(), true);
+  // Once remounted, the next layout pass pins the anchor cleanly without calling onMissingAnchor again.
+  unmounted.resize();
+  assert.equal(unmounted.scrollTop(), 3_000);
+  assert.equal(unmounted.textTop(), 100);
+  assert.equal(missingCalls.length, 1);
 });

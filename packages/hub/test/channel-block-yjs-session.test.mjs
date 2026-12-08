@@ -283,14 +283,17 @@ test("two humans concurrently edit the same block via Yjs CRDT with zero charact
   assert.equal(bob.awareness.getStates().has(alice.doc.clientID), false);
   assert.equal(h.session.loaded, true);
 
-  // Bob disconnects clean -> Y.Doc + storage reclaimed completely.
+  // Bob disconnects clean -> in-memory Y.Doc hibernates while persisted CRDT snapshot stays intact for future reconnects.
   await h.session.disconnect(bob.id);
   h.peers.delete(bob.id);
   alice.destroy();
   bob.destroy();
   assert.equal(h.session.loaded, false);
-  assert.equal(h.clearCount, 1);
-  assert.equal(h.persisted, null);
+  assert.equal(h.clearCount, 0, "ordinary disconnect hibernates CRDT snapshot instead of clearing ancestry");
+  assert.ok(h.persisted, "persisted CRDT snapshot stays available for reconnects");
+  assert.equal(h.persisted.committedBody, expected);
+  assert.equal(h.persisted.entityVersion, 3);
+  assert.equal(h.persisted.dirty, false);
 });
 
 test("external Agent PATCH merges live into active Y.Doc without overwriting uncommitted human edits", async () => {
@@ -342,7 +345,7 @@ test("external Agent PATCH merges live into active Y.Doc without overwriting unc
   );
   assert.equal(h.session.hasPendingEdits, true);
 
-  // When Alice disconnects as the last editor, the merged dirty state auto-flushes to DB and reclaims memory!
+  // When Alice disconnects as the last editor, the merged dirty state auto-flushes to DB, persists CRDT snapshot, and hibernates!
   await h.session.disconnect(alice.id);
   h.peers.delete(alice.id);
   assert.equal(h.commits.length, 1);
@@ -352,7 +355,9 @@ test("external Agent PATCH merges live into active Y.Doc without overwriting unc
   );
   assert.equal(h.commits[0].notifyAgents, true);
   assert.equal(h.session.loaded, false);
-  assert.equal(h.clearCount, 1);
+  assert.equal(h.clearCount, 0, "ordinary disconnect preserves persisted CRDT ancestry across hibernation");
+  assert.equal(h.persisted?.committedBody, "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.");
+  assert.equal(h.persisted?.dirty, false);
 
   // Subsequent external edit short-circuits with session_inactive and zero DB load.
   const inactive = await h.session.applyExternalEdit({
@@ -724,7 +729,9 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
     await h2.session.receive(daniel2.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
     assert.equal(h2.commits.length, 1);
     assert.equal(h2.commits[0].baseBody, "当前 web/hub");
-    assert.equal(h2.commits[0].body, full);
+    // A pause lands the prose; the new summon stays held in place in the live document until it lands.
+    assert.equal(h2.commits[0].body, "当前 web/hub 加载异常慢");
+    assert.equal(h2.session.currentMarkdown(), full);
 
     // 3) Same sole editor correcting words locally while an earlier HTTP PATCH with different wording syncs
     //    keeps the live editor's text cleanly with zero `[Concurrent edit by Daniel]` injection.
@@ -750,7 +757,7 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
   }
 });
 
-function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", persistedState = null }) {
+function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", persistedState = null, connected = true }) {
   const storageMap = new Map([["channelBlockIdentity", { channelId, blockId }]]);
   if (persistedState) storageMap.set("channelBlockState", persistedState);
   let scheduledAlarm = null;
@@ -773,6 +780,7 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
     storage: {
       get: async (key) => storageMap.get(key),
       put: async (key, value) => { storageMap.set(key, value); },
+      delete: async (key) => { storageMap.delete(key); },
       getAlarm: async () => scheduledAlarm,
       setAlarm: async (at) => { scheduledAlarm = at; },
       deleteAlarm: async () => {
@@ -781,19 +789,20 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
       },
       deleteAll: async () => { storageMap.clear(); },
     },
-    getWebSockets: () => [fakeSocket],
+    getWebSockets: () => (connected ? [fakeSocket] : []),
   };
   return {
     host: new ChannelBlockDoHost(fakeCtx, {}),
     attachment,
     fakeSocket,
+    storageMap,
     get scheduledAlarm() { return scheduledAlarm; },
     get deleteAlarmCalls() { return deleteAlarmCalls; },
     get closedCode() { return closedCode; },
   };
 }
 
-test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async () => {
+test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async (t) => {
   const seedDoc = new Y.Doc();
   const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
   const seedNode = markdownToPageDoc("不是命令");
@@ -814,9 +823,8 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
   const peer = makeYjsPeer("conn-1", attachment.principal);
   Y.applyUpdate(peer.doc, initialUpdate, "server");
 
-  const origNow = Date.now;
   let fakeNow = 1_700_000_000_000;
-  Date.now = () => fakeNow;
+  t.mock.method(Date, "now", () => fakeNow);
   try {
     // First edit arms the idle commit alarm at T0 + CHANNEL_BLOCK_IDLE_COMMIT_MS.
     const edit1 = peer.mutate((_doc, frag) => {
@@ -863,7 +871,6 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
     assert.equal(fixture.scheduledAlarm, null, "clean session must cancel stale idle commit alarm");
     assert.ok(fixture.deleteAlarmCalls >= 1);
   } finally {
-    Date.now = origNow;
     await host.onSocketClose(fakeSocket);
     peer.destroy();
     seedDoc.destroy();
@@ -933,4 +940,485 @@ test("ChannelBlockDoHost closes stale pre-upgrade hibernated sockets if persiste
     4010,
     "stale hibernated socket without persisted Y.Doc must be closed for clean epoch reset",
   );
+});
+
+test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify flush and broadcasts committed before persist settles", async () => {
+  const order = [];
+  let releasePersist;
+  const h = createHarness({ initialBody: "Initial spec", initialVersion: 1 });
+  const origPersist = h.session["ports"].persist;
+  h.session["ports"].persist = async (state) => {
+    order.push("persist_start");
+    if (releasePersist) await releasePersist;
+    await origPersist(state);
+    order.push("persist_end");
+  };
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    const editFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, " + fast diff");
+    });
+    await h.session.receive(daniel.id, editFrame);
+
+    // 1) Silent flush persists new body without waking Agents.
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].notifyAgents, false);
+    assert.equal(h.commits[0].diffPreviousBody, undefined);
+
+    // 2) Subsequent notify flush must carry diffPreviousBody = "Initial spec" so Agents get the real diff,
+    //    and broadcast `committed` before waiting on persist().
+    order.length = 0;
+    let resolvePersist;
+    releasePersist = new Promise((resolve) => { resolvePersist = resolve; });
+    const noticesBefore = daniel.notices.length;
+    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+      daniel.notices.length,
+      noticesBefore + 1,
+      "committed notice must reach clients before DO persistSnapshot completes",
+    );
+    assert.equal(daniel.notices.at(-1)?.type, "committed");
+    resolvePersist();
+    await flushPromise;
+
+    assert.equal(h.commits.length, 2);
+    assert.equal(h.commits[1].notifyAgents, true);
+    assert.equal(h.commits[1].body, "Initial spec + fast diff");
+    assert.equal(h.commits[1].diffPreviousBody, "Initial spec");
+  } finally {
+    await h.session.disconnect(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession pause flush lands prose live and holds the summon being edited in place", async () => {
+  const h = createHarness({ initialBody: "@antigravity machine:srv-demo model:opus fix", initialVersion: 2 });
+  const editor = makeYjsPeer("c-editor", { id: "u-editor", label: "Editor" });
+  await h.join(editor);
+  const daniel = editor;
+  try {
+    const frame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      const at = text.toString().indexOf("opus");
+      text.delete(at, "opus".length);
+      text.insert(at, "sonnet");
+      text.insert(text.length, " the login bug");
+    });
+    await h.session.receive(daniel.id, frame);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:sonnet fix the login bug");
+    // The prose changed, so an idle flush has something to land.
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    assert.equal(h.commits.at(-1).body, "@antigravity machine:srv-demo model:opus fix the login bug");
+    // The edited summon is still held in the live document, waiting to land.
+    assert.equal(h.session.hasPendingEdits, true);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:sonnet fix the login bug");
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "shortcut" }));
+    assert.equal(h.commits.at(-1).body, "@antigravity machine:srv-demo model:sonnet fix the login bug");
+    assert.equal(h.session.hasPendingEdits, false);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession defers idle auto-flush while editing an agent collaboration declaration and suppresses notify on incomplete disconnect", async () => {
+  const h = createHarness({
+    initialBody: "@antigravity machine:srv-demo model:claude-opus-5-5",
+    initialVersion: 1,
+  });
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // User backspaces model value leaving incomplete `model:`
+    const incompleteFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      const cur = text.toString();
+      text.delete(cur.indexOf("claude-opus-5-5"), "claude-opus-5-5".length);
+    });
+    await h.session.receive(daniel.id, incompleteFrame);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:");
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+    assert.equal(h.session.hasIncompleteDeclaration(), true);
+
+    // User finishes typing complete new model -> the summon is still held in place for the idle alarm until it lands
+    const completeFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, "gemini-4-neon");
+    });
+    await h.session.receive(daniel.id, completeFrame);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:gemini-4-neon");
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+    assert.equal(h.session.hasIncompleteDeclaration(), false);
+
+    // Non-explicit blur flush holds unlanded declarative commands in draft (only explicit `shortcut` lands them).
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+    assert.equal(h.commits.length, 0);
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+
+    // Explicit shortcut flush (`Enter` / `⌘↵`) commits atomically with notifyAgents: true.
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "shortcut" }));
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].body, "@antigravity machine:srv-demo model:gemini-4-neon");
+    assert.equal(h.commits[0].notifyAgents, true);
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+
+    // Editing into an incomplete declaration alongside prose and disconnecting persists ONLY the prose while holding the unlanded command.
+    const abandonedFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      const cur = text.toString();
+      text.delete(cur.indexOf("gemini-4-neon"), "gemini-4-neon".length);
+      text.insert(text.length, " 补充说明");
+    });
+    await h.session.receive(daniel.id, abandonedFrame);
+    assert.equal(h.session.hasIncompleteDeclaration(), true);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    daniel.destroy();
+  }
+  assert.equal(h.commits.length, 2);
+  assert.equal(h.commits[1].body, "@antigravity machine:srv-demo model:gemini-4-neon 补充说明");
+  assert.equal(h.commits[1].notifyAgents, false);
+});
+
+test("ChannelBlockSession non-shortcut flush preserves unlanded live edits even when commitBlock returns a normalized persistedBody", async () => {
+  const h = createHarness({
+    initialBody: "@antigravity machine:srv-demo model:opus old text",
+    initialVersion: 2,
+    onCommit: async (input) => ({
+      entityVersion: 3,
+      editedAt: "2026-12-06T12:00:00.000Z",
+      body: `${input.body} (server note)`,
+    }),
+  });
+  const peer = makeYjsPeer("c-hold", { id: "u-hold", label: "Daniel" });
+  await h.join(peer);
+  try {
+    const update = peer.mutate((_doc, frag) => {
+      const node = frag.get(0).get(0);
+      const next = node.toString().replace("model:opus", "model:sonnet") + " + new prose";
+      node.delete(0, node.length);
+      node.insert(0, next);
+    });
+    await h.session.receive(peer.id, update);
+    await h.session.flush({ notifyAgents: true, reason: "pause" });
+    assert.match(h.session.currentMarkdown(), /model:sonnet/);
+    assert.match(h.session.currentMarkdown(), /\+ new prose/);
+    assert.match(h.session.currentMarkdown(), /\(server note\)/);
+  } finally {
+    await h.session.disconnect(peer.id);
+    peer.destroy();
+  }
+});
+
+test("ChannelBlockDoHost sync updates or clears dormant persisted snapshot with zero sockets so stale text cannot revive", async () => {
+  const seedDoc = new Y.Doc();
+  updateYFragment(seedDoc, seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT), markdownToPageDoc("旧消息"), {
+    mapping: new Map(),
+    isOMark: new Map(),
+  });
+  const fixture = createDoHostFixture({
+    channelId: "chan-dormant",
+    blockId: "blk-dormant",
+    connected: false,
+    persistedState: {
+      update: Y.encodeStateAsUpdate(seedDoc),
+      committedBody: "旧消息",
+      entityVersion: 1,
+      dirty: false,
+    },
+  });
+  const response = await fixture.host.onRequest(new Request("https://do.internal/internal/channel-block/sync", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      channelId: "chan-dormant",
+      blockId: "blk-dormant",
+      entityVersion: 2,
+      body: "新消息",
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+    }),
+  }));
+  assert.equal(response.status, 200);
+  const json = await response.json();
+  assert.equal(json.applied, true);
+  assert.equal(json.body, "新消息");
+  const persisted = fixture.storageMap.get("channelBlockState");
+  assert.ok(persisted, "dormant DO preserves compacted CRDT snapshot across hibernation");
+  assert.equal(persisted.committedBody, "新消息", "dormant CRDT snapshot advances to latest external body so stale text cannot revive");
+  assert.equal(persisted.entityVersion, 2);
+  assert.equal(persisted.dirty, false);
+  seedDoc.destroy();
+});
+
+test("ChannelBlockSession never flushes unresolved client attachment UUIDs and reconciles them cleanly on external HTTP commit", async () => {
+  const initialBody = "本频道此前规划的所有整改项至此已全部闭环。";
+  const uploadUuid = "869b08e2-87b2-408e-a70b-5396cfe21b0e";
+  const h = createHarness({ initialBody, initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-img", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // 1) User pastes an image into an Agent's block -> Y.Doc receives temporary/uploaded UUID.
+    const withUuid = `${initialBody}\n\n![image.png](attachment:${uploadUuid})`;
+    const pasteUpdate = daniel.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withUuid), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(daniel.id, pasteUpdate);
+    assert.equal(h.session.hasPendingEdits, true);
+    assert.equal(
+      h.session.shouldDeferIdleFlush(),
+      true,
+      "idle alarm must defer flushing while an unresolved client attachment UUID is in the Y.Doc",
+    );
+
+    // Explicit flush while unresolved UUID is present must also skip instead of writing raw UUID to Postgres.
+    const skippedFlush = await h.session.flush({ notifyAgents: true, reason: "pause" });
+    assert.equal(skippedFlush, null);
+    assert.equal(h.commits.length, 0);
+
+    // 2) User keeps typing while HTTP PATCH is in flight; HTTP PATCH lands canonical `attachment:1`.
+    const withTyping = `${withUuid}\n\n这个一直在文档末尾，其实还是违背了设计`;
+    const typeUpdate = daniel.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withTyping), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(daniel.id, typeUpdate);
+
+    const synced = await h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: `${initialBody}\n\n![image.png](attachment:1)`,
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+    });
+    assert.equal(synced.applied, true);
+    assert.equal(synced.hadConflict, false);
+    const expectedMerged = `${initialBody}\n\n![image.png](attachment:1)\n\n这个一直在文档末尾，其实还是违背了设计`;
+    assert.equal(synced.body, expectedMerged);
+    assert.equal(h.session.currentMarkdown(), expectedMerged);
+    assert.equal(readClientMarkdown(daniel.doc), expectedMerged);
+    assert.equal(h.session.currentMarkdown().includes("Concurrent edit"), false);
+    assert.equal(h.session.currentMarkdown().includes(uploadUuid), false);
+
+    // 3) Now that the UUID was reconciled to `attachment:1`, the trailing prose flushes cleanly.
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+    await h.session.flush({ notifyAgents: true, reason: "pause" });
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].body, expectedMerged);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+
+  // 4) Blur/close race: user pastes image and immediately closes editor while HTTP PATCH is in flight.
+  //    Socket disconnect must NOT flush raw `attachment:<uuid>` to PostgreSQL.
+  const h2 = createHarness({ initialBody, initialVersion: 1 });
+  const danielBlur = makeYjsPeer("c-daniel-blur", { id: "u-daniel", label: "Daniel" });
+  await h2.join(danielBlur);
+  const blurUpdate = danielBlur.mutate((doc, frag) => {
+    updateYFragment(doc, frag, markdownToPageDoc(`${initialBody}\n\n![image.png](attachment:${uploadUuid})`), {
+      mapping: new Map(),
+      isOMark: new Map(),
+    });
+  });
+  await h2.session.receive(danielBlur.id, blurUpdate);
+  await h2.session.disconnect(danielBlur.id);
+  h2.peers.delete(danielBlur.id);
+  danielBlur.destroy();
+  assert.equal(h2.commits.length, 0, "disconnect must never persist unresolved client attachment UUIDs");
+
+  // 5) Literal attachment examples inside code fences or inline code never block flushing.
+  const h3 = createHarness({ initialBody: "Docs", initialVersion: 1 });
+  const docsPeer = makeYjsPeer("c-docs", { id: "u-daniel", label: "Daniel" });
+  await h3.join(docsPeer);
+  try {
+    const withCodeExample = "Docs\n\nUse `![example.png](attachment:tmp-1)` in code.";
+    const codeUpdate = docsPeer.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withCodeExample), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h3.session.receive(docsPeer.id, codeUpdate);
+    assert.equal(h3.session.shouldDeferIdleFlush(), false);
+    await h3.session.flush({ notifyAgents: true, reason: "pause" });
+    assert.equal(h3.commits.length, 1);
+    assert.equal(h3.commits[0].body, withCodeExample);
+  } finally {
+    await h3.session.disconnect(docsPeer.id);
+    h3.peers.delete(docsPeer.id);
+    docsPeer.destroy();
+  }
+});
+
+test("ChannelBlockSession.submitExternalEdit single-writer path serializes behind flush, merges cleanly with zero conflict markers, and handles idle/active editors", async () => {
+  const h = createHarness({ initialBody: "Paragraph A original\n\nParagraph B", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // 1) Parked cursor (clean session): external Agent edit lands cleanly in Y.Doc.
+    const parkedReceipt = await h.session.submitExternalEdit({
+      incomingBody: "Paragraph A original\n\nParagraph B refined by Agent",
+      baseBody: "Paragraph A original\n\nParagraph B",
+      authorLabel: "claude:1",
+      commitExternal: async (convergedBody) => ({
+        entityVersion: 2,
+        body: convergedBody,
+        editedAt: "2026-12-07T08:30:00.000Z",
+      }),
+    });
+    assert.equal(parkedReceipt.body, "Paragraph A original\n\nParagraph B refined by Agent");
+    assert.equal(h.session.currentMarkdown(), "Paragraph A original\n\nParagraph B refined by Agent");
+    assert.equal(readClientMarkdown(daniel.doc), "Paragraph A original\n\nParagraph B refined by Agent");
+
+    // 2) Active dirty human typing in Paragraph A + overlapping Agent edit in Paragraph A & B:
+    //    Non-overlapping Paragraph B change lands, human's live typing in Paragraph A stays intact,
+    //    and ZERO conflict markers are ever injected!
+    const typing = replacePeerMarkdown(daniel, "Paragraph A edited by Daniel\n\nParagraph B refined by Agent");
+    await h.session.receive(daniel.id, typing);
+    assert.equal(h.session.hasPendingEdits, true);
+
+    const activeReceipt = await h.session.submitExternalEdit({
+      incomingBody: "Paragraph A rewritten by Agent\n\nParagraph B finalized by Agent",
+      baseBody: "Paragraph A original\n\nParagraph B refined by Agent",
+      authorLabel: "claude:1",
+      commitExternal: async (convergedBody) => ({
+        entityVersion: 3,
+        body: convergedBody,
+        editedAt: "2026-12-07T08:31:00.000Z",
+      }),
+    });
+    assert.equal(activeReceipt.body, "Paragraph A edited by Daniel\n\nParagraph B finalized by Agent");
+    assert.equal(activeReceipt.body.includes("Concurrent edit"), false);
+    assert.equal(h.session.currentMarkdown(), "Paragraph A edited by Daniel\n\nParagraph B finalized by Agent");
+    assert.equal(readClientMarkdown(daniel.doc), "Paragraph A edited by Daniel\n\nParagraph B finalized by Agent");
+    assert.equal(daniel.notices.at(-1)?.type, "external_sync");
+    assert.equal(daniel.notices.at(-1)?.hadConflict, false);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+
+  // 3) ChannelBlockDoHost /internal/channel-block/submit-edit fast-paths with { handled: false } when no live sockets exist.
+  const dormantFixture = createDoHostFixture({
+    channelId: "chan-fastpath",
+    blockId: "blk-fastpath",
+    connected: false,
+  });
+  const fastRes = await dormantFixture.host.onRequest(new Request("https://do.internal/internal/channel-block/submit-edit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      channelId: "chan-fastpath",
+      blockId: "blk-fastpath",
+      authorLabel: "claude:1",
+      command: { body: "Updated externally" },
+    }),
+  }));
+  assert.equal(fastRes.status, 200);
+  const fastJson = await fastRes.json();
+  assert.deepEqual(fastJson, { handled: false, reason: "no_live_editors" });
+});
+
+function replacePeerMarkdown(peer, markdown) {
+  return peer.mutate((doc, frag) => {
+    updateYFragment(doc, frag, markdownToPageDoc(markdown), { mapping: new Map(), isOMark: new Map() });
+  });
+}
+
+test("ChannelBlockSession.submitExternalEdit never lets a stale same-author REST PATCH truncate newer live Yjs typing", async () => {
+  const h = createHarness({ initialBody: "Initial note", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-sole", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // Daniel types a full sentence over Yjs while an earlier REST PATCH carrying only the prefix is still in flight.
+    const fullLiveSentence = "Initial note — channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3 full follow-up typed after pause";
+    await h.session.receive(daniel.id, replacePeerMarkdown(daniel, fullLiveSentence));
+    assert.equal(h.session.hasPendingEdits, true);
+
+    const receipt = await h.session.submitExternalEdit({
+      incomingBody: "Initial note — channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3",
+      baseBody: "Initial note",
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+      commitExternal: async (convergedBody) => ({
+        entityVersion: 2,
+        body: convergedBody,
+        editedAt: "2026-12-07T11:32:45.000Z",
+      }),
+    });
+
+    assert.equal(receipt.body, fullLiveSentence);
+    assert.equal(readClientMarkdown(daniel.doc), fullLiveSentence);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession.applyExternalEdit preserves a connected human's pending empty paragraph", async () => {
+  const h = createHarness({ initialBody: "Line one", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-empty-line", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // Human hits Enter at end of block and pauses before typing/dictating.
+    const enterUpdate = daniel.mutate((_doc, frag) => {
+      frag.insert(frag.length, [new Y.XmlElement("paragraph")]);
+    });
+    await h.session.receive(daniel.id, enterUpdate);
+
+    const outcome = await h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: "Line one updated by agent",
+      authorLabel: "claude:1",
+    });
+    assert.equal(outcome.applied, true);
+
+    const liveDoc = yXmlFragmentToProseMirrorRootNode(daniel.fragment, pageSchema);
+    assert.equal(liveDoc.childCount, 2, "human's waiting blank paragraph must not be swallowed");
+    assert.equal(liveDoc.child(0).textContent, "Line one updated by agent");
+    assert.equal(liveDoc.child(1).content.size, 0);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession.ensureLoaded hydrates directly from prefetchedHead without duplicate loadBlock PG reads", async () => {
+  let loadBlockCalls = 0;
+  const session = new ChannelBlockSession({
+    channelId: "ch-prefetch",
+    blockId: "blk-prefetch",
+    loadBlock: async () => {
+      loadBlockCalls += 1;
+      return { body: "Should not be called", entityVersion: 99 };
+    },
+    commitBlock: async ({ body }) => ({
+      entityVersion: 5,
+      editedAt: "2026-12-07T21:30:00.000Z",
+      body,
+    }),
+    send: () => {},
+    broadcast: () => {},
+    close: () => {},
+  });
+  try {
+    await session.ensureLoaded(
+      { id: "u-daniel", label: "Daniel" },
+      null,
+      { body: "Prefetched authoritative body", entityVersion: 4 },
+    );
+    assert.equal(loadBlockCalls, 0, "prefetchedHead must eliminate the duplicate Postgres read");
+    assert.equal(session.currentMarkdown(), "Prefetched authoritative body");
+    assert.equal(session.currentEntityVersion, 4);
+  } finally {
+    session.hibernate();
+  }
 });

@@ -1,0 +1,59 @@
+name: Save hosted Node checks caches
+description: >-
+  On ephemeral GitHub-hosted runners, trims and saves the script test pass
+  cache, Chrome extension React Compiler cache, and Turbo node cache back to
+  GitHub Actions cache without colliding on exact-SHA hits.
+inputs:
+  save-test-pass-cache:
+    description: Whether to save the content-addressed script test pass cache
+    required: false
+    default: "true"
+  turbo-cache-hit:
+    description: Exact-key hit flag from node-checks-caches-restore
+    required: false
+    default: ""
+  turbo-matched-key:
+    description: Matched key from node-checks-caches-restore
+    required: false
+    default: ""
+  chrome-extension-cache-hit:
+    description: Exact-key hit flag from node-checks-caches-restore
+    required: false
+    default: ""
+  chrome-extension-matched-key:
+    description: Matched key from node-checks-caches-restore
+    required: false
+    default: ""
+  test-pass-cache-hit:
+    description: Exact-key hit flag from node-checks-caches-restore
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Save content-addressed test pass cache
+      if: runner.environment == 'github-hosted' && inputs.save-test-pass-cache == 'true' && inputs.test-pass-cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/test-pass-cache
+        key: test-pass-cache-${{ runner.os }}-node-${{ github.sha }}
+    - name: Trim the Chrome extension React Compiler cache
+      if: runner.environment == 'github-hosted' && inputs.chrome-extension-cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.chrome-extension-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
+      shell: bash
+      run: node apps/chrome-extension/scripts/build-app-cache.mjs prune --max-mb 24
+    - name: Save the Chrome extension React Compiler cache
+      if: runner.environment == 'github-hosted' && inputs.chrome-extension-cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.chrome-extension-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/chrome-extension-build-app
+        key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+    - name: Trim the Turbo cache
+      if: runner.environment == 'github-hosted' && inputs.turbo-cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.turbo-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+      shell: bash
+      run: node scripts/turbo-cache.mjs prune --max-mb 64
+    - name: Save the Turbo cache
+      if: runner.environment == 'github-hosted' && inputs.turbo-cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.turbo-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/turbo
+        key: turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}

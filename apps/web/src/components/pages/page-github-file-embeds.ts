@@ -90,9 +90,12 @@ function drawFile(card: HTMLElement, body: HTMLElement, reference: GitHubFileRef
     : Object.assign(element("pre", "page-github-file-code"), { textContent: file.text });
   body.replaceChildren(content);
   if (file.truncated) body.append(note("Only the beginning is shown; open it on GitHub for the rest."));
-  // A long file starts folded; the reader unfolds it.
-  requestAnimationFrame(() => {
-    if (body.scrollHeight <= body.clientHeight + 1) return;
+  // A long file starts folded; the reader unfolds it. If the embed finished loading while
+  // the editor was still hidden (`clientHeight === 0`), wait until layout gives it height.
+  const maybeFold = (): boolean => {
+    if (!card.isConnected) return true;
+    if (body.clientHeight === 0) return false;
+    if (body.scrollHeight <= body.clientHeight + 1) return true;
     card.dataset.folded = "true";
     const unfold = element("button", "page-github-file-unfold", "Show all");
     unfold.type = "button";
@@ -101,6 +104,14 @@ function drawFile(card: HTMLElement, body: HTMLElement, reference: GitHubFileRef
       unfold.remove();
     });
     body.after(unfold);
+    return true;
+  };
+  requestAnimationFrame(() => {
+    if (maybeFold() || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (maybeFold()) observer.disconnect();
+    });
+    observer.observe(body);
   });
 }
 

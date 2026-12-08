@@ -5,10 +5,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import {
   workingPresenceActorKey,
   type FaceOf,
@@ -132,11 +135,26 @@ function escapeCssAttr(value: string): string {
     : value.replaceAll('"', '\\"');
 }
 
-function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
+export function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
   const escaped = escapeCssAttr(blockId);
   const el = document.getElementById(`message:${blockId}`)
     ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
   return el && scrollRoot.contains(el) ? el : null;
+}
+
+export function findCursorElement(
+  scrollRoot: HTMLElement,
+  blockId: string,
+  actorKey: string,
+): { readonly blockEl: HTMLElement | null; readonly caretEl: HTMLElement | null } {
+  const escapedActor = escapeCssAttr(actorKey);
+  const blockEl = findBlockElement(scrollRoot, blockId);
+  const caretEl = blockEl?.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
+  return {
+    blockEl,
+    caretEl: caretEl && scrollRoot.contains(caretEl) ? caretEl : null,
+  };
 }
 
 /**
@@ -149,12 +167,8 @@ function measureBlockCursorAnchorX(
   blockId: string,
   actorKey: string,
 ): number | undefined {
-  const escapedActor = escapeCssAttr(actorKey);
-  const blockEl = findBlockElement(scrollRoot, blockId);
-  const caretEl = blockEl
-    ? blockEl.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
-    : scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
-  if (!caretEl || !scrollRoot.contains(caretEl)) return undefined;
+  const { blockEl, caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
+  if (!caretEl) return undefined;
   const hostRow = blockEl?.querySelector<HTMLElement>(":scope > .app-message-row")
     ?? caretEl.closest<HTMLElement>(".app-message-row")
     ?? blockEl;
@@ -168,6 +182,19 @@ function measureBlockCursorAnchorX(
   return Math.max(0, Math.round(flagRect.left - contentLeft));
 }
 
+function measureActorCursorBounds(
+  scrollRoot: HTMLElement,
+  hostRect: DOMRect,
+  blockId: string,
+  actorKey: string,
+): BlockVerticalBounds | undefined {
+  const { caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
+  if (!caretEl) return undefined;
+  const rect = caretEl.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return undefined;
+  return { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
+}
+
 function measureBlockSide(
   scrollRoot: HTMLElement,
   hostRect: DOMRect,
@@ -175,6 +202,7 @@ function measureBlockSide(
   indexByBlockId: ReadonlyMap<string, number>,
   minVisibleIdx: number,
   maxVisibleIdx: number,
+  assumeUnloadedAbove = false,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
   const el = findBlockElement(scrollRoot, blockId);
   if (el) {
@@ -188,6 +216,11 @@ function measureBlockSide(
   if (idx !== undefined && maxVisibleIdx >= 0) {
     if (idx < minVisibleIdx) return { side: "above", bounds: { top: -100, bottom: -50 } };
     if (idx > maxVisibleIdx) return { side: "below", bounds: { top: hostRect.height + 50, bottom: hostRect.height + 100 } };
+  }
+  // When only the recent history window is loaded (`hasOlderMessages`), an existing blockId
+  // absent from `rows` belongs to older history above the viewport.
+  if (idx === undefined && assumeUnloadedAbove && maxVisibleIdx >= 0) {
+    return { side: "above", bounds: { top: -100, bottom: -50 } };
   }
   return { side: "inView" };
 }
@@ -218,7 +251,7 @@ function partitionSignature(part: WorkingCursorViewportPartition): string {
     .map((rec) => {
       const actorKey = workingPresenceActorKey(rec.actor);
       const x = Math.round(part.anchorXByActor?.get(actorKey) ?? 0);
-      return `${actorKey}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${x}`;
+      return `${actorKey}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.charOffset ?? ""}:${rec.charEnd ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${x}`;
     })
     .join(";");
   return [
@@ -238,14 +271,15 @@ export function useWorkingCursorViewportPartition(
   scrollRoot: HTMLElement | null,
   rows: readonly { id: string; messageId?: string }[],
   records: readonly WorkingPresenceRecord[],
-  options: { excludeUserId?: string } = {},
+  options: { excludeUserId?: string; hasOlderMessages?: boolean } = {},
 ): WorkingCursorViewportPartition {
   const [partition, setPartition] = useState<WorkingCursorViewportPartition>(NO_PARTITION);
   const excludeUserId = options.excludeUserId;
+  const hasOlderMessages = Boolean(options.hasOlderMessages);
   const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
   const cachedScrollRootRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (cachedScrollRootRef.current !== scrollRoot) {
       cachedScrollRootRef.current = scrollRoot;
       anchorCacheRef.current.clear();
@@ -271,6 +305,7 @@ export function useWorkingCursorViewportPartition(
       rafId = null;
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
+      const actorBounds = new Map<string, BlockVerticalBounds>();
       const seen = new Set<string>();
       const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
       const anchorXByActor = new Map<string, number>();
@@ -279,10 +314,21 @@ export function useWorkingCursorViewportPartition(
         if (!record.blockId) continue;
         if (!seen.has(record.blockId)) {
           seen.add(record.blockId);
-          const measured = measureBlockSide(scrollRoot, hostRect, record.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+          const assumeUnloadedAbove = hasOlderMessages && record.verb !== "writing";
+          const measured = measureBlockSide(
+            scrollRoot,
+            hostRect,
+            record.blockId,
+            indexByBlockId,
+            minVisibleIdx,
+            maxVisibleIdx,
+            assumeUnloadedAbove,
+          );
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
         const actorKey = workingPresenceActorKey(record.actor);
+        const exactCursorBounds = measureActorCursorBounds(scrollRoot, hostRect, record.blockId, actorKey);
+        if (exactCursorBounds) actorBounds.set(actorKey, exactCursorBounds);
         const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey);
         if (measuredX !== undefined) {
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
@@ -298,7 +344,7 @@ export function useWorkingCursorViewportPartition(
         }
       }
 
-      const base = partitionWorkingCursorsByViewport(relevant, bounds, 0, hostRect.height);
+      const base = partitionWorkingCursorsByViewport(relevant, bounds, 0, hostRect.height, actorBounds);
       const next: WorkingCursorViewportPartition = { ...base, anchorXByActor };
       if (AUTO_FOLLOW_WORKING_CURSOR) {
         const firstOffscreen = next.aboveBlockIds[0] ?? next.belowBlockIds[0];
@@ -325,7 +371,7 @@ export function useWorkingCursorViewportPartition(
       observer?.disconnect();
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
     };
-  }, [scrollRoot, rows, records, excludeUserId]);
+  }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages]);
 
   return partition;
 }

@@ -1,3 +1,4 @@
+import { nornAnswerGate } from "@xmatrix/core-mbt";
 import { HUB_ROUTES } from "@xmatrix/protocol";
 import type { Hono } from "hono";
 import { requireAgentRunChannelDelegation } from "./agent-run-channel-delegation";
@@ -49,7 +50,15 @@ export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
   }));
   app.post(HUB_ROUTES.norn_request_answer, c => jsonErrors(c, async () => {
     const run = (await requireAuth(c.req.raw, c.env)).agentRun;
-    if (!run?.instanceId) return c.json({ error: "A request is answered by the Agent Run that holds it" }, 403, NO_STORE);
+    const gate = nornAnswerGate({
+      holderIsRun: true,
+      callerIsRun: Boolean(run?.instanceId),
+      callerMatchesHolder: Boolean(run?.instanceId),
+      state: "open",
+    });
+    if (!gate.admitted || !run?.instanceId) {
+      return c.json({ error: "A request is answered by the Agent Run that holds it" }, gate.httpStatus, NO_STORE);
+    }
     await requireAgentRunChannelDelegation(c.env, run, []);
     const bytes = await readBoundedRequestBody(c.req.raw, 64 * 1024);
     let body: { requestRef?: unknown; outcome?: unknown; text?: unknown } | null = null;
@@ -169,8 +178,13 @@ export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: "Give the answer, or the reason you decline" }, 400, NO_STORE);
     }
     const answers = parseAnswersMap(body.answers);
+    let waitUntil: ((task: Promise<unknown>) => void) | undefined;
+    try {
+      const ctx = c.executionCtx;
+      waitUntil = (task) => ctx.waitUntil(task);
+    } catch { /* no ExecutionContext outside Workers */ }
     const result = await answerNornRequestAsPerson(c.env, { channelId, userId: auth.id,
-      requestRef, outcome, text: body.text.trim(), ...(answers ? { answers } : {}) });
+      requestRef, outcome, text: body.text.trim(), ...(answers ? { answers } : {}), ...(waitUntil ? { waitUntil } : {}) });
     return result ? c.json(result, 200, NO_STORE) : c.json({ error: "This request is not open for you" }, 404, NO_STORE);
   }));
   // A person revises an already-settled Norn question card in place and wakes the asking Agent (Phase 3B).

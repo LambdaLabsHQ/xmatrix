@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  channelAboutDue,
+  channelAboutEventForMessage,
   dispatchProductMessageLaunches,
   productMessageControlFinishesBeforeResponse,
   summonFirstMessageHarness,
@@ -61,7 +61,11 @@ test("a summon only a too-old program could take names it in the Channel", async
   // What is too old is named in the Channel too, not only on the mention's card.
   assert.equal(notices.length, 1);
   assert.match(notices[0].body, /^Agent launch failed: Cursor CLI on Laptop is 2025\.09\.12, too old/);
-  assert.equal(notices[0].metadata, undefined);
+  assert.deepEqual(notices[0].metadata, {
+    kind: "xmatrix.launch-rejection.v1",
+    code: "registration_harness_outdated",
+    sourceMention: "@cursor",
+  });
 });
 
 test("a mention its send did not launch posts no Channel notice; its card says why", async () => {
@@ -221,16 +225,13 @@ test("an Agent's harness shout launches through its derived registration selecti
   assert.deepEqual(calls, ["owner"], "the Agent's owner is the launch actor");
 });
 
-test("Channel About runs after the first message while unnamed and again on each fifth message", () => {
-  assert.deepEqual(channelAboutDue(1), { unnamedOnly: true });
-  assert.equal(channelAboutDue(2), undefined);
-  assert.equal(channelAboutDue(4), undefined);
-  assert.deepEqual(channelAboutDue(5), { unnamedOnly: false });
-  assert.equal(channelAboutDue(9), undefined);
-  assert.deepEqual(channelAboutDue(10), { unnamedOnly: false });
-  assert.deepEqual(channelAboutDue(100), { unnamedOnly: false });
-  assert.equal(channelAboutDue(101), undefined);
-  assert.equal(channelAboutDue(undefined), undefined);
+test("Channel About schedules semantic events for message #1, final Agent replies, and subsequent messages", () => {
+  assert.deepEqual(channelAboutEventForMessage(1), { kind: "first_message" });
+  assert.deepEqual(channelAboutEventForMessage(2, true), { kind: "final_turn" });
+  assert.deepEqual(channelAboutEventForMessage(2, false), { kind: "new_message" });
+  assert.deepEqual(channelAboutEventForMessage(5), { kind: "new_message" });
+  assert.equal(channelAboutEventForMessage(0), undefined);
+  assert.equal(channelAboutEventForMessage(undefined), undefined);
 });
 
 test("an unconfirmed launch names its diagnostic reference and stable code, never the exception text", async () => {
@@ -273,22 +274,27 @@ test("a registration refusal names its cause only when the authority's status ma
   assert.match(await noticeFor(new RegistrationAccessError("runtime_conflict", 409)), /could not be confirmed \(runtime_conflict\)/);
 });
 
-test("a mention-less first message asks whether a new conversation starts an Agent, from a Human or an Agent", async () => {
+test("a mention-less settled block in a zero-Agent Channel asks whether to auto-summon, while live-Agent Channels, half-finished drafts, and explicit summons skip", async () => {
   const base = { env: {}, channelId: "channel", messageId: "message",
     senderKind: "user", senderId: "human", actorUserId: "human", body: "fix the flaky login test", sequence: 1 };
   const asked = [];
   const dispatch = { registration: async () => ({ selectionCount: 0, prepared: [] }),
-    newConversation: async input => { asked.push(input.messageId); } };
+    newConversation: async input => { asked.push(input.messageId); },
+    welcome: async () => false };
   assert.equal(await dispatchProductMessageLaunches(base, dispatch), false);
   assert.deepEqual(asked, ["message"]);
-  await dispatchProductMessageLaunches({ ...base, sequence: 2 }, dispatch);
+  // Follow-up blocks in a zero-Agent Channel re-evaluate auto-summon; active-Agent Channels and deferred/image-only drafts skip.
+  await dispatchProductMessageLaunches({ ...base, messageId: "follow-up", sequence: 2 }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "has-agent", sequence: 2, workTarget: { mode: "live", targetInstanceId: "i1" } }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "deferred", skipFirstMessageAutoStart: true }, dispatch);
+  await dispatchProductMessageLaunches({ ...base, messageId: "image-only", body: "![shot.png](attachment:1)" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, body: "@auto fix the flaky login test" }, dispatch);
   await dispatchProductMessageLaunches(base, { ...dispatch, registration: async () => ({ selectionCount: 1, prepared: [] }) });
-  assert.deepEqual(asked, ["message"]);
-  // People and Agents are read alike; only an Agent's later messages stay unread.
+  assert.deepEqual(asked, ["message", "follow-up"]);
+  // People and Agents are read alike on sequence 1; an Agent's later messages stay unread.
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-first", senderKind: "agent" }, dispatch);
   await dispatchProductMessageLaunches({ ...base, messageId: "agent-later", senderKind: "agent", sequence: 2 }, dispatch);
-  assert.deepEqual(asked, ["message", "agent-first"]);
+  assert.deepEqual(asked, ["message", "follow-up", "agent-first"]);
   // A failed start is logged, never a Channel notice about a summon nobody wrote.
   const notices = [];
   assert.equal(await dispatchProductMessageLaunches(base, { ...dispatch, newConversation: async () => {
@@ -321,7 +327,7 @@ test("explicit controls and a nested handoff successor cannot allocate a second 
   }
 });
 
-test("a harness decided for a first message is summoned by an ordinary @ reply through the same pipeline", async () => {
+test("a harness decided for a zero-Agent block is summoned directly below it with editable declarative syntax", async () => {
   const appended = [];
   const committed = [];
   const summoned = [];
@@ -330,22 +336,30 @@ test("a harness decided for a first message is summoned by an ordinary @ reply t
     postCommit: async input => { committed.push(input); },
     summoned: async (_env, where) => { summoned.push({ ...where, afterDispatch: committed.length }); },
   };
-  const input = { env: {}, channelId: "channel", messageId: "first", actorUserId: "author", harness: "codex" };
+  const input = {
+    env: {},
+    channelId: "channel",
+    messageId: "first",
+    actorUserId: "author",
+    harness: "codex",
+    declaration: "@codex machine:Workstation model:gpt-5.4 effort:high repo:LambdaLabsHQ/xmatrix",
+  };
   await summonFirstMessageHarness(input, dependencies);
   const [{ command }] = appended;
   assert.equal(command.messageId, "xmatrix-summon:first");
-  assert.equal(command.body, "@codex");
+  assert.equal(command.body, "@codex machine:Workstation model:gpt-5.4 effort:high repo:LambdaLabsHQ/xmatrix");
   assert.equal(command.launch, true, "the append asks to launch, as a person's send does");
-  assert.equal(command.residual.replyToMessageId, "first");
-  assert.equal(command.xmatrixAuthor, true, "xMatrix is the author");
+  assert.equal(command.afterMessageId, "first", "lands directly below the user's input block");
+  assert.equal(command.xmatrixAuthor, undefined, "authored as the user so any collaborator can edit or delete it in place");
   assert.deepEqual(command.principal, { kind: "user", id: "author" }, "authorized as the first message's author");
   assert.deepEqual(committed.map(value => [value.messageId, value.body, value.senderKind, value.senderId, value.actorUserId]),
-    [["xmatrix-summon:first", "@codex", "system", "xmatrix", "author"]]);
+    [["xmatrix-summon:first", input.declaration, "user", "author", "author"]]);
   // Marked only once its dispatch returned; until then its coordinator retries it.
   assert.deepEqual(summoned, [{ channelId: "channel", messageId: "first", afterDispatch: 1 }]);
-  // A retry reuses the same message, so it appends and launches nothing new.
-  await summonFirstMessageHarness(input, dependencies);
+  // A retry without pre-computed declaration falls back to `@<harness>` with the same deterministic id.
+  await summonFirstMessageHarness({ env: {}, channelId: "channel", messageId: "first", actorUserId: "author", harness: "codex" }, dependencies);
   assert.equal(appended[1].command.messageId, command.messageId);
+  assert.equal(appended[1].command.body, "@codex");
   await assert.rejects(summonFirstMessageHarness(input, { ...dependencies,
     append: async () => new Response("{}", { status: 503 }) }), /append failed \(503\)/u);
   assert.equal(committed.length, 2, "nothing is interpreted when the append failed");

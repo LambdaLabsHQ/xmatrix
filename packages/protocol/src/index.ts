@@ -1,7 +1,7 @@
 export { agentFailureEvidence, safeAgentFailureDetail } from "./agent-failure-detail.js";
 export type { AgentFailureEvidence } from "./agent-failure-detail.js";
 export {
-  ACTIVE_RUN_STATUS_SQL, ACTIVE_RUN_STATUSES, ADDRESSABLE_AGENT_INSTANCE_RESTS, AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA, AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA, AGENT_INSTANCE_OFFLINE_REASONS, AGENT_INSTANCE_RESTS, AGENT_PRESETS, REFUSED_AGENT_HARNESSES, AGENT_RUNTIME_ISSUE_KINDS, AGENT_RUNTIME_NOTICE_SEVERITIES, AGENT_RUNTIME_WAITING_KINDS, AGENT_STATUSES, AGENT_TURN_FAILURE_LIFECYCLE_LAYER, AGENT_TURN_FAILURE_LIFECYCLE_REASON, AGENT_TURN_FAILURE_LIFECYCLE_STATUS, AGENT_USAGE_LIMIT_LIFECYCLE_REASON, AGENT_SIGNED_OUT_LIFECYCLE_REASON, agentAvatarUrlFromMetadata, agentAccessGrant, agentAccessModes, REGISTRATION_ACCESS_ASK_CAPABILITY, agentHarnessSpec, agentLaunchExecutable, agentPresetById, agentPresetForLauncher, refusedAgentHarness, refusedAgentHarnessMessage, agentTurnFailureNoticeBody, agentUsageLimitFromError, isAccountBillingRefusalError, isHarnessCredentialRefusalError, isScopedBillingRefusalError, boundAgentTurnFailureDetail, APP_SIGN_IN_FINISH_PATH, DEFAULT_HUB_URL, deriveHumanConnectionUrl, HUB_ROUTES, isActiveRunStatus, isAddressableAgentInstance, isAgentInstanceOfflineReason, isAgentInstanceRest, isAgentRuntimeIssueKind, isAgentRuntimeNoticeSeverity, isAgentRuntimeWaitingKind, isAgentStatus, isAgentTurnFailureLifecycle, isAgentUsageLimitLifecycle, isChannelResidentInstance, isLiveAgentStatus, isRunStatus, isSpaceSecretAccess, isTerminalRunStatus, LIVE_AGENT_STATUS_SQL, LIVE_AGENT_STATUSES, localLlmUsage, MENTION_COMMAND_COMPLETION_SCHEMA, normalizeAgentPresetRuntime, normalizeHubUrl, formatQuotaBalance, parseLlmQuotaAccount, parseQuotaObservedAt, quotaAccountBalance, parseSecretAccessRequestCard, parseSecretRequestCard, RUN_STATUSES, SECRET_ENV_NAME_PATTERN, SECRET_ACCESS_REQUEST_MAX, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND, SPACE_SECRET_ACCESS, TERMINAL_RUN_STATUS_SQL, TERMINAL_RUN_STATUSES, WEB_PROXY_ROUTES, withMachineSpawnHarness, withRegistrationQuota, withRoute,
+  ACTIVE_RUN_STATUS_SQL, ACTIVE_RUN_STATUSES, ADDRESSABLE_AGENT_INSTANCE_RESTS, AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA, AGENT_INSTANCE_OFFLINE_REASONS, AGENT_INSTANCE_RESTS, AGENT_PRESETS, REFUSED_AGENT_HARNESSES, AGENT_RUNTIME_ISSUE_KINDS, AGENT_RUNTIME_NOTICE_SEVERITIES, AGENT_RUNTIME_WAITING_KINDS, AGENT_STATUSES, AGENT_TURN_FAILURE_LIFECYCLE_LAYER, AGENT_TURN_FAILURE_LIFECYCLE_REASON, AGENT_TURN_FAILURE_LIFECYCLE_STATUS, AGENT_USAGE_LIMIT_LIFECYCLE_REASON, AGENT_SIGNED_OUT_LIFECYCLE_REASON, agentAvatarUrlFromMetadata, agentAccessGrant, agentAccessModes, REGISTRATION_ACCESS_ASK_CAPABILITY, agentHarnessSpec, agentLaunchExecutable, agentPresetById, agentPresetForLauncher, refusedAgentHarness, refusedAgentHarnessMessage, agentTurnFailureNoticeBody, agentUsageLimitFromError, isAccountBillingRefusalError, isHarnessCredentialRefusalError, isScopedBillingRefusalError, boundAgentTurnFailureDetail, APP_SIGN_IN_FINISH_PATH, DEFAULT_HUB_URL, deriveHumanConnectionUrl, HUB_ROUTES, isActiveRunStatus, isAddressableAgentInstance, isAgentInstanceOfflineReason, isAgentInstanceRest, isAgentRuntimeIssueKind, isAgentRuntimeNoticeSeverity, isAgentRuntimeWaitingKind, isAgentStatus, isAgentTurnFailureLifecycle, isAgentUsageLimitLifecycle, isChannelResidentInstance, isLiveAgentStatus, isRunStatus, isSpaceSecretAccess, isTerminalRunStatus, LIVE_AGENT_STATUS_SQL, LIVE_AGENT_STATUSES, localLlmUsage, MENTION_COMMAND_COMPLETION_SCHEMA, normalizeAgentPresetRuntime, normalizeHubUrl, formatQuotaBalance, parseLlmQuotaAccount, parseQuotaObservedAt, quotaAccountBalance, parseSecretAccessRequestCard, parseSecretRequestCard, RUN_STATUSES, SECRET_ENV_NAME_PATTERN, SECRET_ACCESS_REQUEST_MAX, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND, SPACE_SECRET_ACCESS, TERMINAL_RUN_STATUS_SQL, TERMINAL_RUN_STATUSES, WEB_PROXY_ROUTES, withMachineSpawnHarness, withRegistrationQuota, withRoute,
 } from "./authority.js";
 export type {
   ActiveRunStatus, AgentAccessGrant, AgentAccessMode, AgentGoalStatus, AgentHarnessSpec, AgentInstanceCommand, AgentInstanceCommandMode, AgentInstanceOfflineReason, AgentInstanceRest, AgentLifecycleLayer, AgentLifecycleReason, AgentLifecycleSnapshot, AgentLifecycleStatus, AgentLifetime, AgentModelInfo, AgentModelReasoningEffort, AgentPresentationSnapshot, AgentPreset, AgentPresetBackend, AgentPresetId, RefusedAgentHarness, AgentRuntimeExecutionEvidence, AgentRuntimeIssue, AgentRuntimeIssueKind, AgentRuntimeMessageSource, AgentRuntimeNotice, AgentRuntimeNoticeSeverity, AgentRuntimeState, AgentRuntimeWaiting, AgentRuntimeWaitingKind, AgentRuntimeWorkStatus, AgentSandboxMode, AgentSkill, AgentStatus, AgentStatusChip, AnnotationTarget, AnnotationTargetKind, AppConnectorCompletionDynamicSource, AppConnectorCompletionOption, AppConnectorCompletionResponse, AppConnectorConnectionStatus, AppConnectorExecutionStatus, AppConnectorRemedy, AppConnectorProviderId, AppConnectorProviderKind, AppConnectorProviderStatus, AuthProvider, AuthResponse, AuthUser, ChannelAgentMemberPresence, ChannelAppMention, ChannelAttachment, ChannelAttentionBroadcastScope, ChannelAttentionSnapshot, ChannelAttentionSnapshotSpace, ChannelAttentionSummary, ChannelAttentionTargetKind, ChannelAttentionTriggerKind, ChannelCatalogPage, ChannelCatalogPageCounts, ChannelCatalogPageFilter, ChannelCatalogPageRow, ChannelCatalogPageView, ChannelCatalogResolveResult, ChannelCatalogSyncMetadata, ChannelHumanMemberPresence, ChannelMemberPresence, ChannelMentionReadState, ChannelMentionReadStatus, ChannelMentionReadTargetKind, ChannelMessageNotification, ChannelMessageNotificationReason, ChannelMode, ChannelProjectionCacheAuthority, ChannelProjectionCacheManifest, ChannelProjectionCacheScope, ChannelReaction, ChannelReactionActor, ChannelReplyContext, ClientNetworkSample, ClientNetworkSampleKind, ClientNetworkSampleMode, ClientNetworkSampleResult, ClientNetworkState, CommandCompletionArgumentSchema, CommandCompletionDelimiter, CommandCompletionDynamicSource, CommandCompletionSchemaNode, EvalExpression, EvalExpressionKind, EvalLanguage, LaunchTargetRepo, LaunchTargetRepoStatus, LiveAgentStatus, LlmQuotaAccount, LlmQuotaUsage, LlmUsage, MachineRequestNoticeAcceptedMessage, MachineRequestNoticeMessage, MachineRequestRememberPolicy, MessageSender, ObservabilityEvent, ObservabilityEventType, RunStatus, SecretAccessRequestCard, SecretRequestCard, SerializedAgent, SerializedAgentInstance, SerializedAppConnectorChannelState, SerializedAppConnectorChannelSubscription, SerializedAppConnectorConnection, SerializedAppConnectorExecution, SerializedChannel, SerializedChannelCreatorAgent, SerializedMachineDaemon, SerializedSpace, SerializedSpaceInvite, SerializedWorkspace, SpaceLaunchPreviewRequest, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection, SpaceLaunchTargetsResponse, SpaceMember, SpaceMemberCreationPolicy, SpaceMemberPermissions, SpaceRole, SpaceSecretAccess, SpaceSecretEntry, TerminalRunStatus, TraceAccessDuration, TraceAccessGrant, TraceAccessStatus, TraceInstanceHistoryAvailability, UpsertAppConnectorConnectionRequest, WorkspaceRef, WorkspaceVisibility,
@@ -17,9 +17,14 @@ export * from "./conversation-name.js";
 export * from "./app-connector-manifests.js";
 export { GOOGLE_IDENTITY_SCOPES } from "./app-connector-event-manifests.js";
 export * from "./client-compatibility.js";
+export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
+export * from "./channel-document.js";
+export * from "./channel-document-address.js";
 export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";
+export * from "./block-stream.js";
+export * from "./block-evaluation-trace.js";
 export * from "./norn-request-card.js";
 export * from "./github-pull-request-fact.js";
 export * from "./github-workflow-run-fact.js";
@@ -81,6 +86,8 @@ export * from "./relay-v2/canonical-clone-cbor.js";
 export { canonicalJsonStringify } from "./relay-v2/canonical-json.js";
 
 export type {
+  ChannelOpenBundle,
+  HumanChannelOpenBundleMessage,
   HumanClientMessage,
   HumanChannelCatalogChangedMessage,
   HumanWorkspaceResourceChangedMessage,
@@ -207,8 +214,8 @@ export * from "./agent-registration-launch.js";
 export * from "./restricted-content-scope.js";
 export {
   GITHUB_FILE_REFERENCE_SCHEME, gitHubFileReferenceFrom, gitHubFileReferenceHref,
-  gitHubFileReferences, gitHubFileUrl, mergePagePreservingConflicts, mergePageText, mergePageWords,
-  type PageConflictMergeResult,
+  gitHubFileReferences, gitHubFileUrl, mergePageConverging, mergePageText, mergePageWords,
+  type PageConvergingMergeResult,
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
@@ -238,6 +245,7 @@ export {
 export type {
   InteractionGrammarMatch, InteractionGrammarRule, InteractionGrammarTerm,
 } from "./message-interaction-grammar.js";
+export * from "./channel-control-contract.js";
 export * from "./message-interaction.js";
 export * from "./message-interaction-registry.js";
 export * from "./message-interaction-targets.js";
@@ -253,7 +261,7 @@ export * from "./legacy-canonical-json.js";
 export * from "./field-validation.js";
 export * from "./desktop-bridge.js";
 export { diagnosticStackFrame, isDiagnosticCode, isDiagnosticId, parseDiagnosticEvent } from "./diagnostic-events.js";
-export { clientErrorReport } from "./error-report-contract.js";
+export { clientErrorReport, redactAppShellLocation } from "./error-report-contract.js";
 export type { DiagnosticEvent, DiagnosticEventSchema, DiagnosticField } from "./diagnostic-events.js";
 export * from "./read-bounded-stream.js";
 export * from "./settled-cache.js";
@@ -300,4 +308,20 @@ export * from "./channel-block-yjs.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
-export { pagePublishGateStatus, spaceMemberCreationDecision } from "@xmatrix/core-mbt";
+export {
+  commentAstRunMapRange,
+  commentPickNearestOccurrence,
+  commentSlotPlacementDecision,
+  crossSpaceGrantDecide,
+  crossSpaceGrantEffectiveStatus,
+  daemonSpawnOutcome,
+  instanceDeletionFence,
+  pageCommentTransition,
+  pagePublishGateStatus,
+  quotaRetryDecideChoice,
+  rebornReuseSessionKey,
+  spaceMemberCreationDecision,
+  startupFailureWakeGate,
+  tombstoneMutationGate,
+  unansweredStartVerdict,
+} from "@xmatrix/core-mbt";

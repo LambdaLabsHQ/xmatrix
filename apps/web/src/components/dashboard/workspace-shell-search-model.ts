@@ -1,6 +1,7 @@
 /**
  * Pure search / channel-tree model (no workspace UI view module imports).
  */
+import { commentBodyForPreview } from "./reduction-request";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { channelTitle } from "@/components/dashboard/channel-links";
 import { CHANNEL_READ_COUNTS_STORAGE_PREFIX } from "./workspace-shell-constants";
@@ -49,7 +50,7 @@ export function channelMatchesSearch(
     channel.id,
     channel.topic,
     channel.summary,
-    channel.lastMessage?.bodyPreview,
+    commentBodyForPreview(channel.lastMessage?.bodyPreview ?? ""),
     channel.lastMessage?.from?.label,
     metadataString(channel.metadata, "threadRootAuthor"),
     metadataString(channel.metadata, "threadRootPreview"),

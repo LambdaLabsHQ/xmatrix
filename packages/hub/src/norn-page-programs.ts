@@ -118,8 +118,13 @@ export async function syncPagePrograms(env: Env, input: { spaceId: string; pageI
   // A deleted conversation is cleared away over minutes, and its program's row with it: the program is gone at once.
   const deleted = await deletedBlocks(db, spaceId, pageId, [...new Set([...blocks, ...programs].map(item => item.name))]);
   for (const program of programs) {
-    if (program.state !== "running" || deleted.has(program.name) || blocks.some(block => block.name === program.name)) continue;
+    if (deleted.has(program.name) || blocks.some(block => block.name === program.name)) continue;
     await each(program.name, async () => {
+      if (program.state !== "running") {
+        const requestId = `norn-page-clear-end-wait:${program.programId}`;
+        await (await repository(program.channelId, requestId)).clearPageEndWaits({ requestId, channelId: program.channelId });
+        return;
+      }
       const requestId = `norn-page-remove:${program.programId}`;
       await (await repository(program.channelId, requestId)).remove({ requestId, channelId: program.channelId, programId: program.programId });
       await wakeAgentLaunchCoordinator(env, program.channelId, ["norn"]);
@@ -363,8 +368,19 @@ function programStatus(name: string, source: string, problem: string | undefined
     ? ledger.pinnedLibraries : undefined;
   const activeLibraries = pinned ?? (catalog && Object.keys(catalog.libraries).length ? catalog.libraries : undefined);
   const libraryProblems = pinned ? undefined : (catalog && Object.keys(catalog.problems).length ? catalog.problems : undefined);
+  const isLegacy = Boolean(program && ledger && (ledger.identityScheme ?? 1) <= 2);
+  const pinnedStd = program?.state === "running" && ledger && "pinnedStd" in ledger && typeof ledger.pinnedStd === "string"
+    ? ledger.pinnedStd : undefined;
+  const checkOpts = activeLibraries || libraryProblems || isLegacy || pinnedStd
+    ? {
+      ...(activeLibraries ? { libraries: activeLibraries } : {}),
+      ...(libraryProblems ? { libraryProblems } : {}),
+      ...(isLegacy ? { legacyKey: true } : {}),
+      ...(pinnedStd ? { stdSource: pinnedStd } : isLegacy ? { legacyStd: (ledger!.identityScheme ?? 1) === 1 ? "v1" as const : "v2" as const } : {}),
+    }
+    : undefined;
   const checked = problem === undefined
-    ? checkNornProgram(source, activeLibraries || libraryProblems ? { libraries: activeLibraries, libraryProblems } : undefined)
+    ? checkNornProgram(source, checkOpts)
     : { refusal: problem };
   const now = Date.now();
   const branches = buildBranchStatuses(ledger, pageTitles);

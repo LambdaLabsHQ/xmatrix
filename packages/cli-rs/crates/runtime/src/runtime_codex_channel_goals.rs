@@ -444,11 +444,11 @@ fn steered_turn_input(
 ) -> String {
     let mut input = if let Some((message_id, version)) = edited_spec {
         format!(
-            "[xMatrix spec evolved v{version}] Block {message_id} was edited in place while you were working. Treat the latest text below as the authoritative live specification and reconcile your work and reply in place (use `⟦doc patch:{message_id}⟧` or `⟦doc edit:{message_id}⟧` to update an existing block rather than appending a new log message).\n\n{message_text}"
+            "[xMatrix edit v{version}] Block {message_id} changed while you were working. Use the edit to understand what the author changed or asked. Reconcile the current task if it changed, and address questions about the edited passage at that block.\n\n{message_text}"
         )
     } else {
         format!(
-            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and asked a question or changed direction, update your cursor via `⟦status⟧…⟦/status⟧` or reconcile the relevant block in place via `⟦doc …⟧` (skip empty acknowledgments that only restate it). Then finish or adjust the work in progress as it asks.\n\n{message_text}"
+            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and asked a question or changed direction, update your living progress block in place via `⟦doc edit:self⟧` / `⟦doc patch:self⟧` or reconcile the relevant block via `⟦doc …⟧` (skip empty acknowledgments that only restate it; `⟦status⟧` alone is cursor-only). Then finish or adjust the work in progress as it asks.\n\n{message_text}"
         )
     };
     if let Some(instruction) = final_reply_instruction {

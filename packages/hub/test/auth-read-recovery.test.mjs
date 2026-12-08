@@ -3,7 +3,7 @@ import { Client } from "pg";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { integration, isolatedPostgres } from "../../db/test/postgres-database.fixture.mjs";
 import { verifyAuthToken } from "../src/auth.ts";
-import { getBetterAuthPublicKey } from "../src/auth-jwks-cache.ts";
+import { clearBetterAuthPublicKeyCache, getBetterAuthPublicKey } from "../src/auth-jwks-cache.ts";
 import { authDirectoryEmails, authUserByGitHubId, authHasGitHubAccount,
   authDirectoryAdminUsers } from "../src/auth-authority.ts";
 import { listSignedInSessions } from "../src/auth-sessions.ts";
@@ -19,7 +19,10 @@ integration("Auth reads recover one lost response and keep authentication failur
   const publicKey = JSON.stringify(await exportJWK(keys.publicKey));
   const env = { AUTH_AUTHORITY: "postgres", RELAY_POSTGRES_SHARD_ID: "shard-0",
     RELAY_POSTGRES: { connectionString: f.url.toString() }, HUB_URL: "https://auth.example.test" };
-  const freshEnv = () => ({ ...env, RELAY_POSTGRES: { ...env.RELAY_POSTGRES } });
+  const freshEnv = () => {
+    clearBetterAuthPublicKeyCache();
+    return { ...env, RELAY_POSTGRES: { ...env.RELAY_POSTGRES } };
+  };
   const token = await new SignJWT({ email: "recovery@example.test", auth_session_id: "session" })
     .setProtectedHeader({ alg: "ES256", kid: "key" }).setSubject("person")
     .setIssuer(env.HUB_URL).setAudience(env.HUB_URL).setIssuedAt().setExpirationTime("1h").sign(keys.privateKey);

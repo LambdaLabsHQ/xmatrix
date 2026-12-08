@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { HUB_ROUTES, type AuthResponse, withRoute } from "@xmatrix/protocol";
+import { accessTokenNeedsRefresh } from "@/lib/auth-session-policy";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import {
   NATIVE_ACCESS_COOKIE,
   NATIVE_PROVIDER_COOKIE,
   NATIVE_REFRESH_COOKIE,
+  TransientNativeSessionRefreshError,
   clearNativeSessionCookies,
   isCompleteAuthResponse,
   isTransientHubStatus,
@@ -23,25 +25,40 @@ export async function GET(request: Request) {
     return NextResponse.json({ session: null });
   }
 
-  const current = accessToken ? await loadUserFromAccessToken(accessToken) : null;
-  if (current && accessToken) {
-    return NextResponse.json({
-      session: sessionResponse({
-        token: accessToken,
-        refreshToken,
-        authProvider,
-        user: current.user,
-        hubUrl: current.hubUrl,
-        relayUrl: current.relayUrl,
-      }),
-    });
-  }
+  try {
+    // Skip the doomed GET /api/auth/me round trip when the cached access JWT is
+    // already expired or within its refresh window; refresh straight away instead.
+    const current = accessToken && !accessTokenNeedsRefresh(accessToken)
+      ? await loadUserFromAccessToken(accessToken)
+      : null;
+    if (current && accessToken) {
+      return NextResponse.json({
+        session: sessionResponse({
+          token: accessToken,
+          refreshToken,
+          authProvider,
+          user: current.user,
+          hubUrl: current.hubUrl,
+          relayUrl: current.relayUrl,
+        }),
+      });
+    }
 
-  const refreshed = await refreshNativeSession(refreshToken);
-  const response = NextResponse.json({ session: refreshed ? sessionResponse(refreshed) : null });
-  if (refreshed) setNativeSessionCookies(response.cookies, refreshed);
-  else clearNativeSessionCookies(response.cookies);
-  return response;
+    const refreshed = await refreshNativeSession(refreshToken);
+    const response = NextResponse.json({ session: refreshed ? sessionResponse(refreshed) : null });
+    if (refreshed) setNativeSessionCookies(response.cookies, refreshed);
+    else clearNativeSessionCookies(response.cookies);
+    return response;
+  } catch (error) {
+    if (error instanceof TransientNativeSessionRefreshError) {
+      console.warn("[auth] native session temporarily unavailable", error.message);
+      return NextResponse.json(
+        { error: error.message, code: "hub_unavailable" },
+        { status: 503, headers: { "cache-control": "no-store" } },
+      );
+    }
+    throw error;
+  }
 }
 
 export async function POST(request: Request) {
@@ -89,12 +106,12 @@ async function loadUserFromAccessToken(token: string): Promise<Omit<AuthResponse
       cache: "no-store",
     });
   } catch {
-    throw new Error("Native session verification is temporarily unavailable");
+    throw new TransientNativeSessionRefreshError("Native session verification is temporarily unavailable");
   }
 
   if (!response.ok) {
     if (isTransientHubStatus(response.status)) {
-      throw new Error("Native session verification is temporarily unavailable");
+      throw new TransientNativeSessionRefreshError("Native session verification is temporarily unavailable");
     }
     return null;
   }

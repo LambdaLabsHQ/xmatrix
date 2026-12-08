@@ -21,6 +21,13 @@ const PLATFORM_INTERNAL_MESSAGE = /^internal error; reference = [a-z0-9]+$/u;
 const HTTP_ROUTE_OPERATION =
   /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|\/|\/\.well-known\/[a-z-]+|\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*)(?:\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*))*)$/u;
 
+/** Cloudflare's stackless platform `internal error; reference = …` (HUB-FC/FH). */
+export function isPlatformInternalError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && PLATFORM_INTERNAL_MESSAGE.test(message);
+}
+
 /** Annotate once at the socket fetch boundary; the HTTP boundary still owns reporting. */
 export function recordSocketFetchFailure(error: unknown, cell: SocketFailure["cell"], started: number): void {
   if (!error || typeof error !== "object") return;
@@ -102,12 +109,29 @@ export function unexpectedRequestFailureContext(
   };
 }
 
-/** One original exception report; console capture alone loses the HTTP caller. */
+const DURABLE_OBJECT_CODE_UPDATE_RESET = /Durable Object reset because its code was updated/u;
+
+/** True only when a deploy evicted the Durable Object mid-call, never overload or storage failure. */
+export function durableObjectResetForCodeUpdate(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && DURABLE_OBJECT_CODE_UPDATE_RESET.test(message);
+}
+
+/**
+ * One original exception report; console capture alone loses the HTTP caller.
+ * A mid-call deploy reset (XMATRIX-HUB-BT) is expected like the scheduled-minute
+ * path (HUB-A0): still answer retryable 503, but warn only — do not open Sentry.
+ */
 export function reportDurableObjectUnavailable(error: unknown, context?: () => ErrorReportContext): void {
   const flags = error as { retryable?: unknown; overloaded?: unknown };
   const socket = error && typeof error === "object" ? socketFailures.get(error) : undefined;
   const evidence = { operation: safeOperation(context?.().operation) ?? "unavailable",
     retryable: flags.retryable === true, overloaded: flags.overloaded === true, ...(socket ? { socket } : {}) };
+  if (durableObjectResetForCodeUpdate(error)) {
+    console.warn("Durable Object reset because its code was updated", evidence);
+    return;
+  }
   reportError(error, { operation: "durable-object.unavailable",
     fingerprint: ["{{ default }}", "durable-object.unavailable", evidence.operation],
     ids: { durable_object_failure: JSON.stringify(evidence) } });

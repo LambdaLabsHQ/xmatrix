@@ -103,6 +103,9 @@ pub enum MarkedControl {
     },
     GoalSet,
     GoalClear,
+    CollaboratorsReconcile {
+        channel: Option<String>,
+    },
 }
 
 impl MarkedControl {
@@ -116,6 +119,7 @@ impl MarkedControl {
                 | Self::ChannelRename { .. }
                 | Self::PageRename { .. }
                 | Self::GoalSet
+                | Self::CollaboratorsReconcile { .. }
         )
     }
 
@@ -143,6 +147,7 @@ impl MarkedControl {
             Self::PageDelete { .. } => "page delete",
             Self::GoalSet => "goal set",
             Self::GoalClear => "goal clear",
+            Self::CollaboratorsReconcile { .. } => "collaborators reconcile",
         }
     }
 }
@@ -620,6 +625,29 @@ pub async fn execute_marked_control(
         MarkedControl::GoalSet | MarkedControl::GoalClear => {
             Err("goal actions are handled by the runtime inbox".into())
         }
+        MarkedControl::CollaboratorsReconcile { channel } => {
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let declaration = body.trim();
+            if declaration.is_empty() {
+                return Err("collaborator declaration is required".into());
+            }
+            let route = format!("/api/channels/{}/collaborators/reconcile", enc(target_channel));
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(json!({
+                    "declaration": declaration,
+                    "requestId": Uuid::new_v4().to_string(),
+                })),
+            )
+            .await?;
+            let count = answer["applied"]
+                .as_array()
+                .map(|items| items.len())
+                .unwrap_or(0);
+            Ok(format!("reconciled collaborators ({count} action(s))"))
+        }
     }
 }
 
@@ -637,6 +665,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_react_and_request_actions_hit_existing_hub_routes() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (hub_url, server) =
             crate::http_fixture::spawn_barrier_server(3, "application/json", |headers, body| {
                 if headers.starts_with("DELETE /api/channels/ch-1/messages/m-7?permanent=true ") {
@@ -679,6 +708,32 @@ mod tests {
         assert_eq!(deleted.unwrap(), "deleted message m-7");
         assert_eq!(reacted.unwrap(), "reacted 👍 on m-7");
         assert_eq!(cancelled.unwrap(), "cancelled request r1234567");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn collaborators_declaration_hits_reconcile_route() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, body| {
+                if headers.starts_with("POST /api/channels/ch-1/collaborators/reconcile ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["declaration"], "@claude:1 model:opus effort:high");
+                    return br#"{"ok":true,"applied":[]}"#.to_vec();
+                }
+                panic!("unexpected request: {headers}");
+            });
+        let collab_ctrl = MarkedControl::CollaboratorsReconcile { channel: None };
+        let collab = execute_marked_control(
+            &hub_url,
+            "run-token",
+            "ch-1",
+            author(),
+            &collab_ctrl,
+            "@claude:1 model:opus effort:high",
+        )
+        .await;
+        assert_eq!(collab.unwrap(), "reconciled collaborators (0 action(s))");
         server.join().unwrap();
     }
 }

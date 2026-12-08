@@ -2,7 +2,16 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { buildConversationRows, foldSummary, timelineItemWorkflowRun } = require("./conversation-activity-rows.ts");
+const {
+  buildConversationRows,
+  foldSummary,
+  timelineItemWorkflowRun,
+} = require("./conversation-activity-rows.ts");
+const {
+  PR_SLIP_DEFAULT_VISIBLE_TAIL,
+  prSlipCollapsedPrefixCount,
+  prSlipTailVisibleRowCount,
+} = require("@xmatrix/core-mbt");
 const { summarizeConnectorCalls } = require("./connector-calls-fold.ts");
 
 /**
@@ -102,71 +111,20 @@ test("a pull request is named by the latest title GitHub said, in later stretche
   assert.equal("title" in untitled[0].githubSlip[0], false, "a pull request GitHub has not named is its number");
 });
 
-test("a message right after its sender's own drops the header, until tags or time change", () => {
+test("contiguous blocks by the same author drop repeated chrome without chat-room 10-minute windows or retagged headers", () => {
   const first = said(yiming, "one", 0);
   const second = said(yiming, "two", 5);
   const late = said(yiming, "three", 20);
   const [a, b, c] = buildConversationRows([first, second, late]);
   assert.equal(a.continuation, undefined);
   assert.equal(b.continuation, true);
-  assert.equal(c.continuation, undefined, "more than ten minutes later");
+  assert.equal(c.continuation, true, "no 10-minute chat-bubble timeout splits same-author document blocks");
   const branch = (branchName, minute) => said(claude1, "x", minute, { senderGitBranch: branchName });
   const [, changed] = buildConversationRows([branch("main", 0), branch("feat/x", 1)]);
-  assert.equal(changed.continuation, undefined, "changed tags reappear");
-  assert.deepEqual(changed.retagged.keys, ["branch"], "the header names the tag that changed");
+  assert.equal(changed.continuation, true, "branch/model changes live in Collaborators, not retagged chat headers");
+  assert.equal(changed.retagged, undefined);
   const [, other] = buildConversationRows([said(claude1, "x", 0), said(claude2, "y", 1)]);
-  assert.equal(other.continuation, undefined, "another Instance of the same Agent");
-  const beforeMidnight = { ...said(yiming, "late", 0), sentAt: new Date(2026, 8, 27, 23, 59).toISOString() };
-  const afterMidnight = { ...said(yiming, "early", 0), sentAt: new Date(2026, 8, 28, 0, 1).toISOString() };
-  const [, nextDay] = buildConversationRows([beforeMidnight, afterMidnight]);
-  assert.equal(nextDay.continuation, undefined, "a new local day shows its dated header; there is no day divider");
-});
-
-test("a header back within a turn names the changed tags, across the sender's own fold", () => {
-  const chips = (effort) => [{ id: "Model", value: "opus" }, { id: "effort", value: effort }];
-  const rows = buildConversationRows([
-    said(claude1, "merging was my call", 30, { senderGitBranch: "paper-label-tags", senderStatusChips: chips("med") }),
-    pullRequest(claude1, 245, 30),
-    said(claude1, "effort is its own tag again", 31, { senderGitBranch: "split-effort-tag", senderStatusChips: chips("high") }),
-  ]);
-  assert.equal(rows.length, 3);
-  assert.equal(rows[2].continuation, undefined);
-  assert.equal(rows[2].retagged.previous, rows[0], "compared with the message above the fold");
-  assert.deepEqual(rows[2].retagged.keys, ["branch", "effort"]);
-  const [, sameTags] = buildConversationRows([said(claude1, "a", 0), pullRequest(claude1, 1, 1), said(claude1, "b", 2)]);
-  assert.equal(sameTags.retagged, undefined);
-  const [, , afterOther] = buildConversationRows([
-    said(claude1, "a", 0, { senderGitBranch: "x" }), said(yiming, "ok", 1), said(claude1, "b", 2, { senderGitBranch: "y" }),
-  ]);
-  assert.equal(afterOther.retagged, undefined, "someone else in between starts a fresh header");
-});
-
-test("resolving the same model from its raw id to its display name does not retag the header", () => {
-  const [, resolved] = buildConversationRows([
-    said(claude1, "first", 0, {
-      senderModelId: "claude-fable-5-2",
-      senderStatusChips: [{ id: "model", value: "claude-fable-5-2" }],
-    }),
-    said(claude1, "second", 1, {
-      senderModelId: "claude-fable-5-2",
-      senderStatusChips: [{ id: "model", value: "Fable 5.2" }],
-    }),
-  ]);
-  assert.equal(resolved.continuation, true);
-  assert.equal(resolved.retagged, undefined);
-
-  const [, switched] = buildConversationRows([
-    said(claude1, "first", 0, {
-      senderModelId: "claude-fable-5-2",
-      senderStatusChips: [{ id: "model", value: "Fable 5.2" }],
-    }),
-    said(claude1, "second", 1, {
-      senderModelId: "claude-sonnet-5-5",
-      senderStatusChips: [{ id: "model", value: "Sonnet 5.5" }],
-    }),
-  ]);
-  assert.equal(switched.continuation, undefined);
-  assert.deepEqual(switched.retagged.keys, ["model"]);
+  assert.equal(other.continuation, undefined, "another Instance of the same Agent starts a new author header");
 });
 
 test("a message on its way is grouped the way it will be once the server confirms it", () => {
@@ -321,20 +279,25 @@ test("a GitHub slip orders pull requests and workflow runs chronologically by ea
   );
 });
 
-test("a finished stretch of work stands as its own row", () => {
+test("execution work traces attach as block-level proof terms to their causal output block and never split GitHub slips", () => {
   const worked = said(claude1, "Worked for 38s · 2 actions", 3, {
     metadata: { xmatrixProvenance: "activity", xmatrixActivity: {
       kind: "work", startedAt: at(2), endedAt: at(3),
       steps: [{ tool: "Read", detail: "agent-work-dock.tsx", at: at(2) }, { tool: "Bash", at: at(3) }] } },
   });
   const rows = buildConversationRows([worked, said(claude1, "Done: the dock is slimmer.", 3)]);
-  assert.deepEqual(rows.map((row) => row.body), ["Worked for 38s · 2 actions", "Done: the dock is slimmer."]);
-  assert.equal(rows[0].folded, undefined, "its steps are read from its own metadata, not from folded entries");
-  assert.equal(rows[0].continuation, true, "the line names its Agent itself and stands under no header");
-  assert.equal(rows[1].continuation, undefined, "what the Agent says next carries its header: the line had none to continue");
+  assert.deepEqual(rows.map((row) => row.body), ["Done: the dock is slimmer."]);
+  assert.equal(rows[0].attachedWorkTraces.length, 1, "finished work attaches to the output block it produced");
+  assert.equal(rows[0].attachedWorkTraces[0].messageId, worked.messageId);
+
+  // Host-less timeline: standalone work trace stays visible without dropping data.
+  const loneWork = buildConversationRows([worked]);
+  assert.equal(loneWork.length, 1);
+  assert.equal(loneWork[0].messageId, worked.messageId);
+  assert.equal(loneWork[0].continuation, true);
 });
 
-test("an in-progress stretch of work is a headerless block like a finished one; replies still continue their sender", () => {
+test("in-progress work traces attach to the same-actor reply or trigger host without breaking continuation", () => {
   const spoke = said(claude1, "On it.", 3);
   const replying = said(claude1, "", 3, { writing: true });
   const working = said(claude1, "", 3, {
@@ -351,12 +314,115 @@ test("an in-progress stretch of work is a headerless block like a finished one; 
   });
   const afterWork = said(claude1, "Done.", 3);
   const rows = buildConversationRows([spoke, replying, working, afterWork]);
+  assert.equal(rows.length, 3);
   assert.equal(rows[1].continuation, true, "a reply being written continues its sender's message");
-  assert.equal(rows[2].continuation, true, "the live work block names its Agent itself and stands under no header");
-  assert.equal(rows[3].continuation, undefined, "what follows a live work block carries its header: the line had none to continue");
+  assert.equal(rows[2].body, "Done.");
+  assert.equal(rows[2].attachedWorkTraces.length, 1, "in-progress work attaches to its same-actor output block");
+  assert.equal(rows[2].attachedWorkTraces[0].messageId, working.messageId);
+
+  // When nothing follows an unrelated human prompt yet, an Agent's unanchored work does NOT
+  // falsely attach as provenance onto the human's block; consecutive same-actor unanchored
+  // traces fold into a single compact work row instead of stacking vertically.
+  const trigger = said(yiming, "Investigate CI", 1);
+  const pendingRows = buildConversationRows([trigger, working]);
+  assert.equal(pendingRows.length, 2);
+  assert.equal(pendingRows[0].messageId, trigger.messageId);
+  assert.equal(pendingRows[0].attachedWorkTraces, undefined);
+  assert.equal(pendingRows[1].messageId, working.messageId);
 });
 
-test("consecutive connector calls by the same sender fold into one expandable row, while single calls, fixes, and prose stay separate", () => {
+test("explicit subjectBlockId or same-actor legacy anchor routes multi-turn work back to the edited block across intervening PR slips", () => {
+  sequence = 0;
+  const spec = said(claude1, "Progress block #13 (edited in place across 5 turns)", 0);
+  const pr1 = pullRequest(claude1, 2749, 1);
+  const pr1Merged = githubFact(2749, 1, { event: "status", state: "merged", title: "Wave A" });
+  const daniel = said(yiming, "What is the status?", 6);
+  const makeTurn = (min, extra = {}) => said(claude1, `Worked for ${min}s`, min, {
+    ...extra,
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: at(min),
+        endedAt: at(min + 1),
+        steps: [{ tool: "Bash", detail: `check-${min}`, at: at(min) }],
+      },
+    },
+  });
+
+  // 5 turns emitted after intervening PRs, anchored via legacy afterMessageId to claude1's own block #13
+  const turns = [2, 3, 4, 5, 6].map((m) => makeTurn(m, { afterMessageId: spec.messageId }));
+  const rows = buildConversationRows([spec, pr1, pr1Merged, ...turns, daniel]);
+  assert.equal(rows.length, 3, "spec block + GitHub slip + Daniel's question; zero standalone work rows");
+  assert.equal(rows[0].messageId, spec.messageId);
+  assert.equal(rows[0].attachedWorkTraces.length, 5, "all 5 turns attach back to #13 instead of misattaching to PR slip or Daniel");
+  assert.equal(rows[1].attachedWorkTraces, undefined, "GitHub slip is not polluted with #13's edits");
+  assert.equal(rows[2].attachedWorkTraces, undefined, "Daniel's block is never polluted");
+
+  // 5 unanchored legacy work rows after an unrelated human message fold into 1 row, never 5 stacked rows.
+  const unanchoredTurns = [10, 11, 12, 13, 14].map((m) => makeTurn(m));
+  const unanchoredRows = buildConversationRows([daniel, ...unanchoredTurns]);
+  assert.equal(unanchoredRows.length, 2, "human message + 1 folded work row (never 5 stacked rows)");
+  assert.equal(unanchoredRows[0].attachedWorkTraces, undefined);
+  assert.equal(unanchoredRows[1].foldedWorkTraces.length, 5);
+});
+
+test("Trace Non-Interference: interleaved work traces never split a GitHub PR slip and folding always keeps the newest bottom entries visible", () => {
+  sequence = 0;
+  const spec = said(claude1, "CI target: ~1 minute.", 0);
+  const w1 = said(claude1, "Worked for 57m", 1, {
+    metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", startedAt: at(0), endedAt: at(57), steps: [] } },
+  });
+  const w2 = said(claude1, "Worked for 42s", 2, {
+    metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", startedAt: at(57), endedAt: at(58), steps: [] } },
+  });
+  const w3 = said(claude1, "Worked for 17s", 5, {
+    metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", startedAt: at(58), endedAt: at(59), steps: [] } },
+  });
+
+  const rows = buildConversationRows([
+    spec,
+    w1,
+    w2,
+    pullRequest(claude1, 2721, 3),
+    githubFact(2721, 3, { event: "status", state: "merged", title: "Wave 18" }),
+    pullRequest(claude1, 2724, 4),
+    githubFact(2724, 4, { event: "status", state: "merged", title: "Wave 19" }),
+    w3,
+    pullRequest(claude1, 2725, 6),
+    githubFact(2725, 6, { event: "status", state: "merged", title: "Wave 20" }),
+    pullRequest(claude1, 2727, 7),
+    githubFact(2727, 7, { event: "status", state: "merged", title: "Wave 21" }),
+    pullRequest(claude1, 2732, 8),
+    githubFact(2732, 8, { event: "status", state: "ci_running", title: "Wave 22" }),
+  ]);
+
+  assert.equal(rows.length, 2, "spec prose + ONE unified GitHub slip; zero standalone work rows");
+  assert.equal(rows[0].messageId, spec.messageId);
+  assert.equal(rows[1].githubSlip.length, 5, "all 5 PRs stay in ONE slip despite interleaved work traces");
+  assert.equal(rows[1].attachedWorkTraces.length, 3, "all 3 work traces attach to the fact slip as proof terms");
+
+  const entries = rows[1].githubSlip;
+  const collapsedCount = prSlipCollapsedPrefixCount(entries.length);
+  assert.equal(PR_SLIP_DEFAULT_VISIBLE_TAIL, 2);
+  assert.equal(collapsedCount, 3, "older 3 entries fold at top while newest 2 remain visible at bottom");
+  assert.deepEqual(entries.slice(0, collapsedCount).map((entry) => entry.ref.number), [2721, 2724, 2725]);
+  assert.deepEqual(entries.slice(collapsedCount).map((entry) => entry.ref.number), [2727, 2732]);
+  assert.equal(prSlipTailVisibleRowCount(entries.length, PR_SLIP_DEFAULT_VISIBLE_TAIL, false), 3, "1 collapsed top summary + 2 newest PRs");
+  assert.equal(prSlipTailVisibleRowCount(entries.length, PR_SLIP_DEFAULT_VISIBLE_TAIL, true), 5, "expanded shows all 5");
+
+  // Below threshold (<= 3 entries): never collapses a lone older entry, and preserves chronological order
+  // even when an older commit failed before a newer commit passed.
+  assert.equal(prSlipCollapsedPrefixCount(0), 0);
+  assert.equal(prSlipCollapsedPrefixCount(1), 0);
+  assert.equal(prSlipCollapsedPrefixCount(2), 0);
+  assert.equal(prSlipCollapsedPrefixCount(3), 0);
+  assert.equal(prSlipCollapsedPrefixCount(4), 2);
+  assert.equal(prSlipTailVisibleRowCount(3, 2, false), 3);
+  assert.equal(prSlipTailVisibleRowCount(4, 2, false), 3);
+});
+
+test("recorded read-only connector calls attach as block proof terms while non-read-only calls fold cleanly and fixes stay visible", () => {
   sequence = 0;
   const play = { author: "Google Play Console", kind: "app", id: "app:googleplay" };
   const gmail = { author: "Gmail", kind: "app", id: "app:gmail" };
@@ -378,18 +444,14 @@ test("consecutive connector calls by the same sender fold into one expandable ro
   const outro = said(claude1, "Found the bucket and installs report.", 3);
 
   const rows = buildConversationRows([intro, c1, r1, c2, r2, c3, r3, c4, r4, outro]);
-  assert.equal(rows.length, 3);
-  const [, group, tail] = rows;
-  assert.equal(group.id, `connector-calls:${c1.id}`);
-  assert.equal(group.continuation, true);
-  assert.equal(group.sequence, r4.sequence, "group sequence covers the latest folded command/receipt");
-  assert.equal(group.connectorCalls.length, 4);
-  assert.equal(group.folded.length, 4);
-  assert.deepEqual(group.connectorCalls.map((item) => item.messageId), [c1.messageId, c2.messageId, c3.messageId, c4.messageId]);
-  assert.deepEqual(group.connectorCalls[0].connectorResults, [r1]);
-  assert.equal(tail.continuation, true, "same-sender prose after the folded calls still continues the turn");
+  assert.equal(rows.length, 2, "recorded read-only connector calls attach to the output block as proof terms");
+  const [, tail] = rows;
+  assert.equal(tail.messageId, outro.messageId);
+  assert.equal(tail.attachedConnectorTraces.length, 4);
+  assert.deepEqual(tail.attachedConnectorTraces.map((item) => item.messageId), [c1.messageId, c2.messageId, c3.messageId, c4.messageId]);
+  assert.deepEqual(tail.attachedConnectorTraces[0].connectorResults, [r1]);
 
-  const multiSummary = summarizeConnectorCalls(group.connectorCalls);
+  const multiSummary = summarizeConnectorCalls(tail.attachedConnectorTraces);
   assert.equal(multiSummary.total, 4);
   assert.equal(multiSummary.completed, 3);
   assert.equal(multiSummary.failed, 1);
@@ -398,7 +460,7 @@ test("consecutive connector calls by the same sender fold into one expandable ro
   assert.equal(multiSummary.statusLabel, "1 failed");
   assert.equal(multiSummary.detailLabel, "Google Play Console, Gmail");
 
-  // Single-provider completed summary lists provider + unique actions.
+  // Host-less timeline of recorded read-only calls falls back cleanly to a folded group.
   const singleProvider = buildConversationRows([c1, r1, { ...c2, messageId: "m-ok-2", id: "message:m-ok-2" }, receipt(play, "m-ok-2", 1, "Store reports: completed; ok")]);
   assert.equal(singleProvider.length, 1);
   const singleSummary = summarizeConnectorCalls(singleProvider[0].connectorCalls);
@@ -414,16 +476,15 @@ test("consecutive connector calls by the same sender fold into one expandable ro
   assert.equal(pendingSummary.statusKind, "attention");
   assert.equal(pendingSummary.statusLabel, "1 running");
 
-  // A lone connector call stays unmerged.
+  // A lone host-less connector call stays unmerged.
   const lone = buildConversationRows([c1, r1]);
   assert.equal(lone.length, 1);
   assert.equal(lone[0].connectorCalls, undefined);
 
-  // Different senders do not merge into one group.
+  // Different senders do not merge into one group or misattribute traces across Agents.
   const otherSender = buildConversationRows([c1, r1, said(claude2, "@gmail:search:* foo", 1)]);
-  assert.equal(otherSender.length, 2);
-  assert.equal(otherSender[0].connectorCalls, undefined);
-  assert.equal(otherSender[1].connectorCalls, undefined);
+  assert.equal(otherSender.length, 2, "claude1's read-only call never misattaches to claude2's block");
+  assert.equal(otherSender[1].attachedConnectorTraces, undefined);
 
   // A command with a standalone fix receipt stays unmerged next to its SettingsCard.
   const cFix = said(claude1, "@googleplay:store_reports:sh.xmatrix.app kind=list", 2);
@@ -431,10 +492,10 @@ test("consecutive connector calls by the same sender fold into one expandable ro
     metadata: { xmatrixProvenance: "system_fact", xmatrixConnectorFixes: [{ providerId: "googleplay", actionId: "store_reports", remedy: { kind: "reconnect" } }] },
   });
   const withFix = buildConversationRows([c1, r1, cFix, rFix]);
-  assert.equal(withFix.length, 3);
-  assert.equal(withFix[0].connectorCalls, undefined);
-  assert.equal(withFix[1].messageId, cFix.messageId);
-  assert.equal(withFix[2].messageId, rFix.messageId);
+  assert.equal(withFix.length, 2, "cFix + rFix stay visible; read-only c1 attaches to cFix");
+  assert.equal(withFix[0].messageId, cFix.messageId);
+  assert.equal(withFix[0].attachedConnectorTraces.length, 1);
+  assert.equal(withFix[1].messageId, rFix.messageId);
 
   // A multi-line connector command with prose stays whole and is not folded.
   const withProse = buildConversationRows([

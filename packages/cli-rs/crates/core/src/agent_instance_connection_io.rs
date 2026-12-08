@@ -184,6 +184,7 @@ fn serialize_connect_message(
     join_channel: Option<AgentInstanceInlineJoinChannel>,
 ) -> Result<String> {
     let capabilities = (!current_capabilities.is_empty()).then_some(current_capabilities);
+    let client_version = crate::version::current();
     Ok(serde_json::to_string(&AgentInstanceConnectMessage {
         message_type: "agent_instance_connect",
         request_id: None,
@@ -192,7 +193,9 @@ fn serialize_connect_message(
         name,
         runtime: AgentInstanceRuntimeIdentity {
             kind: agent_type,
-            client_version: Some(crate::version::current().into()),
+            client_version: Some(client_version.into()),
+            release_channel: crate::protocol::infer_release_channel(client_version),
+            platform: crate::protocol::coarse_client_platform(),
             protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
             capabilities,
         },
@@ -220,6 +223,7 @@ struct AgentSessionIoHandles {
     registered_author: Arc<Mutex<Option<RegisteredAuthor>>>,
     channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
     live_output: Arc<Mutex<LiveOutputLink>>,
+    live_output_notify: Arc<Notify>,
 }
 
 struct HandshakeFailure {
@@ -630,6 +634,7 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
             if let AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms } = server_msg
             {
                 note_live_output_wanted(&ctx.live_output, ctx.generation_id, channel_id, for_ms);
+                ctx.live_output_notify.notify_waiters();
                 continue;
             }
             if let AgentInstanceServerMessage::ChannelMessageUpdated {
@@ -796,6 +801,7 @@ fn server_message_request_id(server_msg: &AgentInstanceServerMessage) -> Option<
         AgentInstanceServerMessage::ChannelMessageDispatched { request_id, .. } => {
             request_id.clone()
         }
+        AgentInstanceServerMessage::BlockStreamResult { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }

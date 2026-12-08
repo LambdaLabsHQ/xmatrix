@@ -1,13 +1,42 @@
+import {
+  channelEditImageLayoutMode,
+  tableCanScrollHorizontally,
+  tableClampScrollLeft,
+  tableRevealCaretScroll,
+  tableScrollWrapperTabIndex,
+} from "@xmatrix/core-mbt";
 import { parseMarkdown } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 import type { Node as DocNode } from "prosemirror-model";
-import type { EditorView, NodeView } from "prosemirror-view";
+import { Plugin, PluginKey } from "prosemirror-state";
+import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
+import {
+  MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS,
+  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
+  MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
+  MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS,
+  MESSAGE_MEDIA_UPLOAD_PILL_CLASS,
+  MESSAGE_MEDIA_UPLOAD_TRACK_CLASS,
+  MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS,
+  messageVideoAspectStyle,
+} from "./message-media-frame";
+
+export interface LiveBlockImageProgress {
+  readonly label: string;
+  readonly pct: number;
+  readonly measured: boolean;
+}
 
 export interface LiveBlockResolvedImage {
   readonly url?: string;
   readonly name?: string;
+  /** Same document frame for image tiles and video players. */
+  readonly kind?: "image" | "video";
+  readonly width?: number;
+  readonly height?: number;
   readonly removable?: boolean;
+  readonly progress?: LiveBlockImageProgress;
 }
 
 export interface LiveBlockImageResolver {
@@ -15,7 +44,15 @@ export interface LiveBlockImageResolver {
   readonly onRemove?: (src: string) => void;
 }
 
+export interface LiveBlockImageViewHandle {
+  readonly refresh: () => void;
+}
+
 const ATTACHMENT_SRC_PATTERN = /^attachment:([^\s()]+)$/u;
+const IMAGE_RING_RADIUS = 15;
+const IMAGE_RING_CIRCUMFERENCE = 2 * Math.PI * IMAGE_RING_RADIUS;
+const NATURAL_IMAGE_CLASS =
+  "group/img message-markdown-image relative mt-2 inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
 
 export function attachmentIdFromImageSrc(src: string): string | null {
   const match = ATTACHMENT_SRC_PATTERN.exec(src);
@@ -24,7 +61,7 @@ export function attachmentIdFromImageSrc(src: string): string | null {
 
 /**
  * Collects all `attachment:<id>` references currently present as ProseMirror
- * `image` nodes inside `doc`.
+ * `image` nodes inside `doc` (images and inlined videos share this path).
  */
 export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
   const ids = new Set<string>();
@@ -37,59 +74,175 @@ export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
   return ids;
 }
 
-class LiveBlockImageNodeView implements NodeView {
+class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   dom: HTMLElement;
   private node: DocNode;
   private view: EditorView;
   private getPos: () => number | undefined;
   private getResolver: () => LiveBlockImageResolver;
+  private registry?: Set<LiveBlockImageViewHandle>;
+  private mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
+  private lastUrl: string | undefined = undefined;
+  private lastFallbackText: string | undefined = undefined;
+  private overlayEl: HTMLDivElement | null = null;
+  private removeBtn: HTMLButtonElement | null = null;
+  private lastRemovable = false;
+  private lastFrame: "natural" | "image_tile" | "video" | null = null;
 
   constructor(
     node: DocNode,
     view: EditorView,
     getPos: () => number | undefined,
     getResolver: () => LiveBlockImageResolver,
+    registry?: Set<LiveBlockImageViewHandle>,
   ) {
     this.node = node;
     this.view = view;
     this.getPos = getPos;
     this.getResolver = getResolver;
+    this.registry = registry;
     this.dom = document.createElement("span");
-    this.dom.className = "group/img relative my-1 mr-2 inline-block max-w-[min(16rem,100%)] overflow-hidden rounded-lg align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
     this.dom.contentEditable = "false";
     this.dom.dataset.testid = "live-block-inline-image";
+    this.registry?.add(this);
+    this.render();
+  }
+
+  refresh(): void {
     this.render();
   }
 
   private render(): void {
-    this.dom.replaceChildren();
     const rawSrc = String(this.node.attrs.src ?? "");
     const rawAlt = String(this.node.attrs.alt ?? "");
     const isAttachment = ATTACHMENT_SRC_PATTERN.test(rawSrc);
     const resolver = this.getResolver();
     const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
+    const isVideo = isAttachment && resolved?.kind === "video";
+    const layoutMode = isVideo ? "video" : channelEditImageLayoutMode(isAttachment) === "natural" ? "natural" : "image_tile";
     const effectiveUrl = isAttachment ? resolved?.url : rawSrc;
-    const label = resolved?.name || rawAlt || "image";
+    const label = resolved?.name || rawAlt || (isVideo ? "video" : "image");
+    const progress = resolved?.progress;
+    const removable = Boolean(resolved?.removable);
     this.dom.dataset.attachmentSrc = rawSrc;
+    this.dom.dataset.testid = isVideo ? "live-block-inline-video" : "live-block-inline-image";
+    if (isVideo && progress) this.dom.dataset.testid = "live-block-upload-placeholder";
 
-    if (effectiveUrl) {
-      const img = document.createElement("img");
-      img.src = effectiveUrl;
-      img.alt = label;
-      img.draggable = false;
-      img.className = "block max-h-48 max-w-full rounded-lg object-cover";
-      this.dom.append(img);
+    if (this.lastFrame !== layoutMode) {
+      // Read/edit/paste share one frame: natural markdown images, 12rem tiles, or MessageVideoAttachment.
+      this.dom.className = layoutMode === "natural"
+        ? NATURAL_IMAGE_CLASS
+        : layoutMode === "video"
+          ? MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS
+          : MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS;
+      this.lastFrame = layoutMode;
+      this.lastUrl = undefined;
+      this.mediaEl = null;
+    }
+
+    if (layoutMode === "video") {
+      const aspect = messageVideoAspectStyle(resolved?.width, resolved?.height);
+      if (aspect) Object.assign(this.dom.style, aspect);
+      else this.dom.style.removeProperty("--message-video-aspect");
     } else {
+      this.dom.style.removeProperty("--message-video-aspect");
+    }
+
+    // Keep the same <img>/<video> mounted across progress ticks and pending→uploaded
+    // id handoff so the browser never flashes or re-decodes.
+    if (effectiveUrl) {
+      const needsMedia = !this.mediaEl
+        || this.lastUrl !== effectiveUrl
+        || (isVideo ? !(this.mediaEl instanceof HTMLVideoElement) : !(this.mediaEl instanceof HTMLImageElement));
+      if (needsMedia) {
+        this.dom.replaceChildren();
+        this.overlayEl = null;
+        this.removeBtn = null;
+        this.lastRemovable = false;
+        this.lastFallbackText = undefined;
+        if (isVideo) {
+          const video = document.createElement("video");
+          video.src = effectiveUrl;
+          video.controls = !progress;
+          video.playsInline = true;
+          video.preload = "metadata";
+          video.muted = Boolean(progress);
+          video.draggable = false;
+          video.className = "absolute inset-0 block h-full w-full bg-black object-contain";
+          if (label) video.setAttribute("aria-label", label);
+          this.dom.append(video);
+          this.mediaEl = video;
+        } else {
+          const img = document.createElement("img");
+          img.src = effectiveUrl;
+          img.alt = label;
+          img.draggable = false;
+          img.className = layoutMode === "natural"
+            ? "block max-h-[28rem] max-w-full object-contain"
+            : "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
+          this.dom.append(img);
+          this.mediaEl = img;
+        }
+        this.lastUrl = effectiveUrl;
+      } else if (this.mediaEl instanceof HTMLImageElement && this.mediaEl.alt !== label) {
+        this.mediaEl.alt = label;
+      } else if (this.mediaEl instanceof HTMLVideoElement) {
+        this.mediaEl.controls = !progress;
+        this.mediaEl.muted = Boolean(progress);
+      }
+    } else if (this.mediaEl || this.lastFallbackText !== label) {
+      this.dom.replaceChildren();
+      this.mediaEl = null;
+      this.overlayEl = null;
+      this.removeBtn = null;
+      this.lastRemovable = false;
+      this.lastUrl = undefined;
+      this.lastFallbackText = label;
       const fallback = document.createElement("span");
-      fallback.className = "inline-flex items-center gap-1.5 rounded-lg bg-muted px-2.5 py-1.5 text-xs text-muted-foreground";
+      fallback.dataset.testid = "live-block-media-placeholder";
+      fallback.className = isVideo
+        ? "absolute inset-0 flex items-center justify-center bg-black/80 px-2.5 text-center text-xs text-white/70"
+        : "flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
       fallback.textContent = label;
       this.dom.append(fallback);
     }
 
-    if (resolved?.removable) {
+    if (progress) {
+      if (!this.overlayEl) {
+        const overlay = document.createElement("div");
+        overlay.setAttribute("role", "progressbar");
+        overlay.setAttribute("aria-valuemin", "0");
+        overlay.setAttribute("aria-valuemax", "100");
+        overlay.dataset.testid = "live-block-uploading";
+        overlay.className = MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS;
+        this.dom.append(overlay);
+        this.overlayEl = overlay;
+      }
+      const pct = Math.max(0, Math.min(100, Math.round(progress.pct)));
+      this.overlayEl.setAttribute("aria-label", `${progress.label} ${label}`);
+      if (progress.measured) {
+        this.overlayEl.setAttribute("aria-valuenow", String(pct));
+      } else {
+        this.overlayEl.removeAttribute("aria-valuenow");
+      }
+      const dashOffset = IMAGE_RING_CIRCUMFERENCE * (1 - (progress.measured ? pct : 25) / 100);
+      const barWidth = progress.measured ? pct : 15;
+      this.overlayEl.innerHTML =
+        `<svg viewBox="0 0 36 36" class="size-8${progress.measured ? "" : " animate-spin"}" aria-hidden="true">` +
+        `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="3"/>` +
+        `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${IMAGE_RING_CIRCUMFERENCE}" stroke-dashoffset="${dashOffset}"/>` +
+        `</svg>` +
+        `<span class="${MESSAGE_MEDIA_UPLOAD_PILL_CLASS}">${progress.label}</span>` +
+        `<div class="${MESSAGE_MEDIA_UPLOAD_TRACK_CLASS}"><div class="${MESSAGE_MEDIA_UPLOAD_BAR_CLASS}" style="width:${barWidth}%"></div></div>`;
+    } else if (this.overlayEl) {
+      this.overlayEl.remove();
+      this.overlayEl = null;
+    }
+
+    if (removable && (!this.removeBtn || !this.lastRemovable)) {
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = "absolute right-1.5 top-1.5 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity hover:bg-black/85 group-hover/img:opacity-100 group-focus-within/img:opacity-100";
+      remove.className = `${MESSAGE_MEDIA_REMOVE_BUTTON_CLASS} opacity-0 group-hover/img:opacity-100 group-focus-within/img:opacity-100`;
       remove.setAttribute("aria-label", `Remove ${label}`);
       remove.innerHTML =
         '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
@@ -100,29 +253,38 @@ class LiveBlockImageNodeView implements NodeView {
       remove.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        const currentSrc = String(this.node.attrs.src ?? "");
         const pos = this.getPos();
         if (pos !== undefined && !this.view.isDestroyed) {
           this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize));
         }
-        this.getResolver().onRemove?.(rawSrc);
+        this.getResolver().onRemove?.(currentSrc);
       });
       this.dom.append(remove);
+      this.removeBtn = remove;
+      this.lastRemovable = true;
+    } else if (!removable && this.removeBtn) {
+      this.removeBtn.remove();
+      this.removeBtn = null;
+      this.lastRemovable = false;
+    } else if (this.removeBtn) {
+      this.removeBtn.setAttribute("aria-label", `Remove ${label}`);
     }
   }
 
   update(node: DocNode): boolean {
     if (node.type !== this.node.type) return false;
-    const sameAttrs = node.attrs.src === this.node.attrs.src
-      && node.attrs.alt === this.node.attrs.alt
-      && node.attrs.title === this.node.attrs.title;
     this.node = node;
-    if (!sameAttrs) {
-      this.render();
-    }
+    this.render();
     return true;
   }
 
+  destroy(): void {
+    this.registry?.delete(this);
+  }
+
   stopEvent(event: Event): boolean {
+    if (event.target instanceof HTMLVideoElement) return true;
     return event.target instanceof Element && Boolean(event.target.closest("button"));
   }
 
@@ -133,8 +295,9 @@ class LiveBlockImageNodeView implements NodeView {
 
 export function liveBlockImageView(
   getResolver: () => LiveBlockImageResolver,
+  registry?: Set<LiveBlockImageViewHandle>,
 ): (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView {
-  return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver);
+  return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver, registry);
 }
 
 class LiveBlockCodeBlockNodeView implements NodeView {
@@ -174,6 +337,183 @@ class LiveBlockCodeBlockNodeView implements NodeView {
 
 export function liveBlockCodeBlockView(): (node: DocNode) => NodeView {
   return (node) => new LiveBlockCodeBlockNodeView(node);
+}
+
+const PICTURE_ROW_KEY = new PluginKey<DecorationSet>("live-block-picture-row");
+
+/**
+ * Matches read-mode `pictureRow()` in `inline-pictures.tsx`: a paragraph whose
+ * inline children are exclusively `attachment:<n>` images (plus optional
+ * whitespace or hard breaks) renders as a horizontal `.message-picture-row`.
+ */
+export function isAttachmentPictureRowParagraph(node: DocNode): boolean {
+  if (node.type.name !== "paragraph" || node.childCount === 0) return false;
+  let pictures = 0;
+  for (let i = 0; i < node.childCount; i += 1) {
+    const child = node.child(i);
+    if (child.type.name === "image" && ATTACHMENT_SRC_PATTERN.test(String(child.attrs.src ?? ""))) {
+      pictures += 1;
+    } else if (child.type.name === "hard_break") {
+      continue;
+    } else if (child.isText && !(child.text ?? "").trim()) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  return pictures > 0;
+}
+
+function buildPictureRowDecorations(doc: DocNode): DecorationSet {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "paragraph") {
+      if (isAttachmentPictureRowParagraph(node)) {
+        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "message-picture-row" }));
+      }
+      return false;
+    }
+    return true;
+  });
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
+}
+
+export function liveBlockPictureRowDecorations(): Plugin {
+  return new Plugin<DecorationSet>({
+    key: PICTURE_ROW_KEY,
+    state: {
+      init: (_config, state) => buildPictureRowDecorations(state.doc),
+      apply: (tr, set, _old, state) => (tr.docChanged ? buildPictureRowDecorations(state.doc) : set),
+    },
+    props: {
+      decorations: (state) => PICTURE_ROW_KEY.getState(state) ?? DecorationSet.empty,
+    },
+  });
+}
+
+/**
+ * Channel/Page Markdown tables share one horizontal scrollport contract across
+ * Channel view mode, Channel `LiveBlockEditor`, Page live editor, Page static
+ * render/history/diff, and Public Page. Explicit `table-auto` + `overflow-visible`
+ * + `min-w-max` guarantees natural content-fitted columns and a real horizontal
+ * scrollport in both read and `contenteditable` edit modes (0px layout jump).
+ */
+export const MESSAGE_TABLE_SCROLL_CLASS_NAME =
+  "message-table-scroll mt-3 max-w-full min-w-0 w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0 [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]";
+
+export const MESSAGE_TABLE_CLASS_NAME =
+  "message-table table-auto w-full min-w-max overflow-visible border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:relative [&_:is(th,td)]:box-border [&_:is(th,td)]:align-top [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):is(.page-cell-short,[data-short-cell])]:whitespace-nowrap! [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0";
+
+export const TABLE_CARET_REVEAL_MARGIN_PX = 24;
+
+class LiveBlockTableNodeView implements NodeView {
+  dom: HTMLDivElement;
+  table: HTMLTableElement;
+  contentDOM: HTMLElement;
+
+  constructor() {
+    this.dom = document.createElement("div");
+    this.dom.className = MESSAGE_TABLE_SCROLL_CLASS_NAME;
+    // Inside `contenteditable` ProseMirror editors, MoonBit `tableScrollWrapperTabIndex(true)`
+    // omits `tabIndex` so the wrapper never steals focus away from the active caret/cell.
+    const tabIndex = tableScrollWrapperTabIndex(true);
+    if (tabIndex !== undefined) {
+      this.dom.tabIndex = tabIndex;
+    }
+    this.table = document.createElement("table");
+    this.table.className = MESSAGE_TABLE_CLASS_NAME;
+    const tbody = document.createElement("tbody");
+    this.table.append(tbody);
+    this.dom.append(this.table);
+    this.contentDOM = tbody;
+  }
+
+  update(node: DocNode): boolean {
+    return node.type.name === "table";
+  }
+
+  ignoreMutation(mutation: MutationRecord | { type: string; target: Node }): boolean {
+    return mutation.type === "attributes" && (mutation.target === this.dom || mutation.target === this.table);
+  }
+}
+
+export function liveBlockTableView(): (node: DocNode) => NodeView {
+  return () => new LiveBlockTableNodeView();
+}
+
+/** Captures current horizontal `scrollLeft` of every `.message-table-scroll` under `root`. */
+export function captureTableScrollOffsets(root: ParentNode | null | undefined): number[] {
+  if (!root) return [];
+  return Array.from(root.querySelectorAll<HTMLElement>(".message-table-scroll"), (el) => el.scrollLeft);
+}
+
+/** Restores captured horizontal `scrollLeft` offsets using the Z3-proved MoonBit clamp. */
+export function restoreTableScrollOffsets(
+  root: ParentNode | null | undefined,
+  offsets: readonly number[] | null | undefined,
+): void {
+  if (!root || !offsets || offsets.length === 0) return;
+  const scrollers = root.querySelectorAll<HTMLElement>(".message-table-scroll");
+  const count = Math.min(scrollers.length, offsets.length);
+  for (let i = 0; i < count; i += 1) {
+    const scroller = scrollers[i];
+    const desired = offsets[i];
+    if (!scroller || desired === undefined || desired <= 0) continue;
+    scroller.scrollLeft = tableClampScrollLeft(desired, scroller.scrollWidth, scroller.clientWidth);
+  }
+}
+
+/**
+ * Reveals the active ProseMirror caret inside an enclosing `.message-table-scroll`
+ * via MoonBit `tableRevealCaretScroll`. Strictly idempotent when the caret already
+ * sits inside the visible scrollport window, so user trackpad/wheel/touch scrolling
+ * is never fought or snapped back.
+ */
+export function revealCaretInHorizontalTable(view: EditorView): void {
+  if (view.isDestroyed || !view.hasFocus()) return;
+  try {
+    const head = view.state.selection.head;
+    const { node } = view.domAtPos(head);
+    const el = node instanceof HTMLElement ? node : node.parentElement;
+    const scroller = el?.closest<HTMLElement>(".message-table-scroll");
+    if (!scroller || !view.dom.contains(scroller)) return;
+    if (!tableCanScrollHorizontally(scroller.scrollWidth, scroller.clientWidth)) return;
+    const coords = view.coordsAtPos(head);
+    const rect = scroller.getBoundingClientRect();
+    const caretLeftInContent = scroller.scrollLeft + (coords.left - rect.left);
+    const caretRightInContent = scroller.scrollLeft + (coords.right - rect.left);
+    const nextScrollLeft = tableRevealCaretScroll({
+      scrollLeft: scroller.scrollLeft,
+      clientWidth: scroller.clientWidth,
+      scrollWidth: scroller.scrollWidth,
+      caretLeft: caretLeftInContent,
+      caretRight: Math.max(caretLeftInContent, caretRightInContent),
+      marginPx: TABLE_CARET_REVEAL_MARGIN_PX,
+    });
+    if (Math.abs(nextScrollLeft - scroller.scrollLeft) > 0.5) {
+      scroller.scrollLeft = nextScrollLeft;
+    }
+  } catch {
+    // Ignore transient selection positions during document mounts/updates.
+  }
+}
+
+/**
+ * Shared ProseMirror plugin (used by both Channel `LiveBlockEditor` and Page
+ * editor) that keeps the active caret horizontally visible inside wide tables
+ * whenever the user moves selection or edits inside a cell, without ever
+ * interfering with manual horizontal scrolling.
+ */
+export function tableHorizontalScrollPlugin(): Plugin {
+  return new Plugin({
+    view: () => ({
+      update(view, prevState) {
+        if (!view.hasFocus()) return;
+        if (view.state.doc === prevState.doc && view.state.selection.eq(prevState.selection)) return;
+        revealCaretInHorizontalTable(view);
+      },
+    }),
+  });
 }
 
 /**

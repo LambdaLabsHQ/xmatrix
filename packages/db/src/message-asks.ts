@@ -145,20 +145,35 @@ export class PostgresMessageAskRepository {
   }
 }
 
-/** Caller authorized history. No evidence means unknown. Only the author gets
- * an action, and a later recipient or settled decision removes it. */
-export async function readMessageAsks(tx: DatabaseTransaction, channelId: string, messageIds: readonly string[], actorUserId: string): Promise<SerializedMessageAsk[]> {
-  if (!messageIds.length) return [];
-  const rows = await tx.query<QueryResultRow>({ name: "message_ask_read_v3", text: `SELECT ask.message_id,
+export function messageAsksSelectSql(channelParam: string, messageIdsParam: string, actorParam: string): string {
+  return `SELECT ask.message_id,
       NOT (${RECEIVER_SQL}) AND NOT (${DECISION_OWNS_SQL}) AND NOT (${OTHER_STARTUP_SQL}) AND
-      ${channelCapabilityPredicate({ capability: "runtime_new_work", channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })}
+      ${channelCapabilityPredicate({ capability: "runtime_new_work", channelAlias: "c", principalKindSql: "'user'", principalIdSql: actorParam })}
       AS can_ask FROM data.message_asks ask
     JOIN data.messages m USING (space_id,channel_id,message_id) JOIN data.channels c USING (space_id,channel_id)
-    WHERE ask.channel_id=$1 AND ask.message_id=ANY($2::text[]) AND ask.author_user_id=$3 AND ask.commit_certified IS TRUE
-      AND m.author_kind='user' AND m.author_id=$3 AND ask.body_hash=m.body_hash
+    WHERE ask.channel_id=${channelParam} AND ask.message_id=ANY(${messageIdsParam}::text[]) AND ask.author_user_id=${actorParam} AND ask.commit_certified IS TRUE
+      AND m.author_kind='user' AND m.author_id=${actorParam} AND ask.body_hash=m.body_hash
       AND ask.input_version=COALESCE(m.invocation_input_version,m.entity_version)
       AND m.edited_at IS NULL AND m.recalled_at IS NULL AND m.deleted_at IS NULL
-      ORDER BY ask.message_id LIMIT 100`,
-  values: [channelId, messageIds, actorUserId], maxRows: 100 });
-  return rows.map(row => ({ channelId, messageId: String(row.message_id), state: "unaddressed", canAsk: row.can_ask === true }));
+      ORDER BY ask.message_id LIMIT 100`;
+}
+
+export function serializeMessageAsk(channelId: string, row: QueryResultRow): SerializedMessageAsk {
+  return { channelId, messageId: String(row.message_id), state: "unaddressed", canAsk: row.can_ask === true };
+}
+
+/**
+ * @testonly
+ * Caller authorized history. No evidence means unknown. Only the author gets
+ * an action, and a later recipient or settled decision removes it.
+ */
+export async function readMessageAsks(tx: DatabaseTransaction, channelId: string, messageIds: readonly string[], actorUserId: string): Promise<SerializedMessageAsk[]> {
+  if (!messageIds.length) return [];
+  const rows = await tx.query<QueryResultRow>({
+    name: "message_ask_read_v3",
+    text: messageAsksSelectSql("$1", "$2", "$3"),
+    values: [channelId, messageIds, actorUserId],
+    maxRows: 100,
+  });
+  return rows.map((row) => serializeMessageAsk(channelId, row));
 }

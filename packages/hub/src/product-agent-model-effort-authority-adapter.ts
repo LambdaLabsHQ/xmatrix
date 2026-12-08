@@ -2,13 +2,10 @@ import { plainRecord as record } from "@xmatrix/protocol";
 import type { ChannelSwitchContinuation } from "@xmatrix/protocol/connections/agent-instance";
 import {
   decideProductAgentSwitch,
-  orchestrateProductAgentControlCommands,
-  parseProductAgentControlCommands,
   RELAY_RUNTIME_AGENT_CONTROL_SWITCH_PATH,
   RELAY_RUNTIME_AGENT_SWITCH_CONTINUATION_PATH,
   type ProductAgentControlOutcome,
   type ProductAgentControlPort,
-  type ProductAgentControlResult,
 } from "./product-agent-model-effort";
 import { recordCommandResult } from "./command-result";
 import {
@@ -236,23 +233,4 @@ export function createProductAgentControlAuthorityPort(input: {
       if (!response.ok) throw new Error(`switch continuation failed (${response.status})`);
     },
   };
-}
-
-export async function dispatchProductAgentControlAfterAuthorityMessage(input: {
-  env: Env;
-  channelId: string;
-  messageId: string;
-  body: string;
-  actorUserId: string;
-}): Promise<ProductAgentControlResult[]> {
-  if (parseProductAgentControlCommands(input.body).length === 0) return [];
-  return orchestrateProductAgentControlCommands({
-    channelId: input.channelId,
-    body: input.body,
-    port: createProductAgentControlAuthorityPort({
-      env: input.env,
-      actorUserId: input.actorUserId,
-      sourceMessageId: input.messageId,
-    }),
-  });
 }

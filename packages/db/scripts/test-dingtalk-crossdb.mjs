@@ -1,29 +1,78 @@
-import {mkdtempSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
+import {availableParallelism,homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {execFileSync} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
 import {resolveTestPostgresTools} from '../../../scripts/test-postgres-tools.mjs';
+const execFileAsync=promisify(execFile);
 const root=fileURLToPath(new URL('../../../',import.meta.url)),tools=resolveTestPostgresTools();
 const directory=mkdtempSync(join(tmpdir(),'xmatrix-dtfx-')),started=[];
 function run(cmd,args,env={}) {return execFileSync(tools[cmd]??cmd,args,{cwd:root,env:{...process.env,...env},stdio:'inherit',timeout:300000});}
-const urls={};
-try {
-  for(const [side,port,shard] of [['source','25541','shard-0'],['target','25542','shard-1']]) {
-    const data=directory+'/'+side,admin='dt_cross_'+side,runtime=admin+'_runtime',socket=directory;
-    run('initdb',['-D',data,'-U',admin,'-A','trust','--no-locale','-E','UTF8','--no-sync']);
-    writeFileSync(data+'/postgresql.auto.conf',"max_prepared_transactions = 256\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n");
-    run('pg_ctl',['-D',data,'-l',directory+'/'+side+'.log','-o',`-k ${socket} -p ${port} -h ''`,'-w','start']);started.push(data);
-    run('createdb',['-h',socket,'-p',port,'-U',admin,admin]);
-    run('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`CREATE ROLE ${runtime} LOGIN`]);
+async function runAsync(cmd,args,env={}) {
+  const {stdout,stderr}=await execFileAsync(tools[cmd]??cmd,args,{cwd:root,env:{...process.env,...env},timeout:300000,maxBuffer:16*1024*1024});
+  if (stdout) process.stdout.write(stdout);
+  if (stderr) process.stderr.write(stderr);
+}
+const rawSeededDir=process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR||'';
+const seededDir=rawSeededDir.startsWith('~/')?join(homedir(),rawSeededDir.slice(2)):rawSeededDir;
+const hasSeededCluster=Boolean(seededDir)&&existsSync(join(seededDir,'PG_VERSION'));
+// On 4-vCPU hosted runners, hub-packages already runs parallel DB lanes beside
+// this runner, so keep 1 physical pair to avoid CPU thrashing; use 3 parallel
+// pairs on larger persistent runners (>=8 vCPUs) when a seed cluster is present.
+const pairCount=hasSeededCluster&&availableParallelism()>=8?3:1;
+
+async function bootClusterPair(pairIndex) {
+  const basePort=25541+pairIndex*2;
+  const pairDir=join(directory,`pair-${pairIndex}`);
+  mkdirSync(pairDir,{recursive:true,mode:0o700});
+  const urls={};
+  await Promise.all([['source',String(basePort),'shard-0'],['target',String(basePort+1),'shard-1']].map(async ([side,port,shard])=>{
+    const data=join(pairDir,side),admin='dt_cross_'+side,runtime=admin+'_runtime',socket=pairDir;
     const url=new URL(`postgresql://${admin}@localhost/${admin}`);url.searchParams.set('host',socket);url.searchParams.set('port',port);
-    run('node',['packages/db/scripts/migrate.mjs','apply','--allow-contract'],{DATABASE_URL:url.toString(),POSTGRES_RUNTIME_ROLE:runtime});
-    run('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`INSERT INTO control.postgres_shards(shard_id,state,capacity_class,created_at,updated_at) VALUES('${shard}','active','test',now(),now()); INSERT INTO control.postgres_local_identity(singleton,shard_id,created_at) VALUES(true,'${shard}',now());`]);
+    if (hasSeededCluster) {
+      mkdirSync(data,{recursive:true,mode:0o700});
+      await runAsync('cp',['-a',`${seededDir}/.`,`${data}/`]);
+      chmodSync(data,0o700);
+      writeFileSync(join(data,'postgresql.auto.conf'),"max_prepared_transactions = 256\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n");
+      await runAsync('pg_ctl',['-D',data,'-l',join(pairDir,`${side}.log`),'-o',`-k ${socket} -p ${port} -h ''`,'-w','start']);
+      started.push(data);
+      await runAsync('psql',['-h',socket,'-p',port,'-U','routing_repro','-d','postgres','-v','ON_ERROR_STOP=1',
+        '-c',`CREATE ROLE ${admin} SUPERUSER LOGIN; CREATE ROLE ${runtime} LOGIN IN ROLE routing_repro_runtime;`,
+        '-c',`CREATE DATABASE ${admin} TEMPLATE routing_repro_clean_template OWNER ${admin};`]);
+    } else {
+      await runAsync('initdb',['-D',data,'-U',admin,'-A','trust','--no-locale','-E','UTF8','--no-sync']);
+      writeFileSync(join(data,'postgresql.auto.conf'),"max_prepared_transactions = 256\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n");
+      await runAsync('pg_ctl',['-D',data,'-l',join(pairDir,`${side}.log`),'-o',`-k ${socket} -p ${port} -h ''`,'-w','start']);
+      started.push(data);
+      await runAsync('createdb',['-h',socket,'-p',port,'-U',admin,admin]);
+      await runAsync('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`CREATE ROLE ${runtime} LOGIN`]);
+      await runAsync('node',['packages/db/scripts/migrate.mjs','apply','--allow-contract'],{DATABASE_URL:url.toString(),POSTGRES_RUNTIME_ROLE:runtime});
+    }
+    await runAsync('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`INSERT INTO control.postgres_shards(shard_id,state,capacity_class,created_at,updated_at) VALUES('${shard}','active','test',now(),now()); INSERT INTO control.postgres_local_identity(singleton,shard_id,created_at) VALUES(true,'${shard}',now());`]);
     const rt=new URL(url);rt.username=runtime;
     urls[side]={url:url.toString(),runtimeUrl:rt.toString(),role:runtime,data,shard,admin};
-  }
-  writeFileSync(directory+'/servers.json',JSON.stringify(urls));
-  const env={XMATRIX_REQUIRE_POSTGRES_TEST:'true',XMATRIX_TEST_POSTGRES_URL:urls.source.url,XMATRIX_DINGTALK_CROSSDB_SERVERS:directory+'/servers.json'};
-  run('node',['--test','--test-reporter=tap','packages/db/test/dingtalk-crossdb-postgres.test.mjs'],env);
-  run('node',['--import','./packages/hub/node_modules/tsx/dist/loader.mjs','--import','./packages/hub/test/support/platform-preload.mjs','--test','--test-reporter=tap','packages/hub/test/connector-dingtalk-crossdb.test.mjs'],env);
-} finally {for(const data of started.reverse())run('pg_ctl',['-D',data,'-m','fast','-w','stop']);process.stdout.write('TWO_PHYSICAL_CLUSTERS='+directory+'\n');}
+  }));
+  const serversPath=join(pairDir,'servers.json');
+  writeFileSync(serversPath,JSON.stringify(urls));
+  return {pairIndex,urls,serversPath};
+}
+
+try {
+  const pairs=await Promise.all(Array.from({length:pairCount},(_,index)=>bootClusterPair(index)));
+  await Promise.all(pairs.map(async ({pairIndex,urls,serversPath})=>{
+    const env={
+      XMATRIX_REQUIRE_POSTGRES_TEST:'true',
+      XMATRIX_TEST_POSTGRES_URL:urls.source.url,
+      XMATRIX_DINGTALK_CROSSDB_SERVERS:serversPath,
+      XMATRIX_DINGTALK_CROSSDB_PART:`${pairIndex}/${pairCount}`,
+    };
+    await runAsync('node',['--test','--test-reporter=tap','packages/db/test/dingtalk-crossdb-postgres.test.mjs'],env);
+    if (pairIndex===pairCount-1) {
+      await runAsync('node',['--import','./packages/hub/node_modules/tsx/dist/loader.mjs','--import','./packages/hub/test/support/platform-preload.mjs','--test','--test-reporter=tap','packages/hub/test/connector-dingtalk-crossdb.test.mjs'],env);
+    }
+  }));
+} finally {
+  await Promise.allSettled(started.reverse().map(data=>runAsync('pg_ctl',['-D',data,'-m','fast','-w','stop']).catch(()=>run('pg_ctl',['-D',data,'-m','fast','-w','stop']))));
+  process.stdout.write('TWO_PHYSICAL_CLUSTERS='+directory+'\n');
+}

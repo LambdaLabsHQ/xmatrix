@@ -134,36 +134,6 @@ pub enum MachineWorktreeDisposition {
     Abandon,
 }
 
-/// A cross-machine handoff asks the stopping Run's daemon to carry its work:
-/// everything in its checkout, committed or not, is pushed to `branch` on the
-/// repository's remote so a successor elsewhere can continue from it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MachineHandoffExport {
-    pub branch: String,
-    /// The Channel whose Space's GitHub connection authorizes the push.
-    pub channel_id: String,
-}
-
-/// What became of a [`MachineHandoffExport`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MachineHandoffExportResult {
-    pub branch: String,
-    /// `pushed` or `failed`.
-    pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub commit: Option<String>,
-    /// The commit the checkout was on before its uncommitted work was added.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub base: Option<String>,
-    /// Whether uncommitted changes were captured in `commit`.
-    #[serde(default)]
-    pub dirty: bool,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub error: Option<String>,
-}
-
 /// A handoff stop's request for the source's conversation, so a successor
 /// of any harness or model can read what the predecessor saw and did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,8 +438,6 @@ pub enum MachineDaemonCommand {
         #[serde(default)]
         worktree_disposition: Option<MachineWorktreeDisposition>,
         #[serde(default)]
-        handoff_export: Option<MachineHandoffExport>,
-        #[serde(default)]
         handoff_context: Option<MachineHandoffContextRequest>,
         #[serde(default)]
         relay_lease: Option<MachineDaemonCommandLease>,
@@ -542,6 +510,10 @@ pub enum MachineDaemonCommand {
         instruction: String,
         input: String,
         #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
     /// The Hub decided a resting Run has been idle long enough to sleep. The
@@ -578,11 +550,19 @@ pub enum MachineDaemonCommand {
         #[serde(default)]
         instructions: Option<String>,
         #[serde(default)]
+        brain_instructions: Option<String>,
+        #[serde(default)]
         initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
+        #[serde(default)]
+        dynamic_tools: Option<Vec<MachineCodexVoiceDynamicTool>>,
         #[serde(default)]
         role: Option<String>,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        call_id: Option<String>,
+        #[serde(default)]
+        success: Option<bool>,
         #[serde(default)]
         after_seq: Option<u64>,
         #[serde(default)]
@@ -625,12 +605,22 @@ pub struct MachineCodexVoiceInitialItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MachineCodexVoiceDynamicTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineCodexVoiceEvent {
     pub seq: u64,
     pub kind: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tool: Option<String>,
 }
 
 /// The protocol's `CodexVoiceResult`: `ready` with WebRTC SDP answer,
@@ -965,8 +955,6 @@ pub enum MachineDaemonReport {
         cleanup_reason: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         error: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        handoff_export: Option<MachineHandoffExportResult>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         handoff_context: Option<MachineHandoffContext>,
         #[serde(skip_serializing_if = "Option::is_none", default)]

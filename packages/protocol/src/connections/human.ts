@@ -4,6 +4,7 @@ import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../b
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
 import type { LiveBlockDraftInput, LiveBlockDraftRecord } from "../live-block-draft.js";
+import type { ClientPlatform, ClientReleaseChannel } from "./client-metadata.js";
 import type {
   AgentLifecycleLayer,
   AgentLifecycleReason,
@@ -38,8 +39,11 @@ export interface HumanConnectMessage {
   device?: {
     client?: string;
     label?: string;
-    platform?: string;
+    /** Coarse platform hint (normalized by Hub to `macos | windows | linux | ios | android`). */
+    platform?: ClientPlatform | string;
     version?: string;
+    /** Coarse release track (`stable | beta | dev`), derived from `version` if omitted. */
+    releaseChannel?: ClientReleaseChannel;
     protocolVersion?: number;
     /**
      * Optional behaviours this client handles. `presence_digest`: Agent
@@ -90,7 +94,37 @@ export interface HumanFocusChannelMessage {
   historyLimit?: number;
   /** Read order for the initial history window: `"sequence"` (default) or `"position"`. */
   order?: "sequence" | "position";
+  /** When true, Hub streams a `channel_open_bundle` frame with traces/launches/page-edits/approvals right after `channel_history`. */
+  includeOpenBundle?: boolean;
+  /** Optional: include channel document outline entries inside `channel_open_bundle`. */
+  includeOutline?: boolean;
 }
+
+/** Sidecar datasets bundled for a newly focused/opened Channel to avoid per-Channel HTTP & CORS fanout. */
+export interface ChannelOpenBundle {
+  channelId: string;
+  spaceId: string;
+  evaluationTraces?: import("../block-evaluation-trace.js").BlockEvaluationTraceRecord[];
+  pendingCrossSpaceReads?: unknown[];
+  connectorActionRequests?: unknown[];
+  agentLaunches?: {
+    sourceMessageIds: string[];
+    page: import("../agent-launch.js").AgentInvocationQueryPage;
+  };
+  pageEdits?: {
+    messageIds: string[];
+    spaceId: string;
+    edits: unknown[];
+  };
+  outline?: {
+    entries: unknown[];
+  };
+}
+
+export type HumanChannelOpenBundleMessage = {
+  type: "channel_open_bundle";
+  requestId?: string;
+} & ChannelOpenBundle;
 
 /**
  * The web client's heartbeat. The Hub answers this exact frame with
@@ -288,7 +322,17 @@ export type HumanServerMessage =
   | { type: "pong"; requestId?: string; ts?: string }
   | { type: "auth_refreshed"; requestId?: string; ts: string }
   | { type: "user_subscribed"; requestId?: string; user: AuthUser }
-  | { type: "human_connected"; requestId?: string; user: AuthUser }
+  | {
+      type: "human_connected";
+      requestId?: string;
+      user: AuthUser;
+      /** Canonical xMatrix Hub release semver when known (e.g. `4.16.1-beta.343`). */
+      hubVersion?: string;
+      /** Hub release track (`stable | beta | dev`) for client-to-Hub alignment. */
+      hubReleaseChannel?: ClientReleaseChannel;
+      /** Feature capabilities advertised by this Hub for progressive rollout. */
+      hubCapabilities?: string[];
+    }
   | { type: "unregistered"; requestId?: string }
   | { type: "shutdown_requested"; reason?: string }
   | { type: "agent_list"; requestId?: string; agents: SerializedAgent[] }
@@ -299,6 +343,7 @@ export type HumanServerMessage =
   | HumanInstanceLiveMessage
   | HumanWorkingPresenceMessage
   | HumanLiveBlockDraftMessage
+  | import("../block-stream.js").HumanChannelBlockStateMessage
   | { type: "instance_records"; records: import("../instance-record.js").InstanceRecord[] }
   | HumanRegistrationQuotaMessage
   | {
@@ -369,7 +414,8 @@ export type HumanServerMessage =
       contentAuthority?: { protocolVersion: number; contentRevision: number };
       /** Channel head timeline sequence when this page was read, when known. */
       historyHeadSequence?: number;
-    };
+    }
+  | HumanChannelOpenBundleMessage;
 
 /** Strictly decode Authority-authored trace access invalidations on the Human socket. */
 export function parseHumanTraceAccessServerMessage(

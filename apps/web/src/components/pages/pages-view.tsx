@@ -1,20 +1,20 @@
 "use client";
 
 import {
-  automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, pageAuthorColor,
-  pageAuthorLabel, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
-  type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel, type PageAuthor,
+  automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
+  pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
+  resolveChannelSectionAddress, WEB_PROXY_ROUTES,
+  type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronLeft, History, ImagePlus, Lock, MessageSquare, Play, Share, Trash2, Undo2, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { noticeClass } from "@/components/ui/status-tone";
-import { actionClass } from "@/components/ui/action-tone";
 import { useAuth } from "@/lib/auth-context";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { postNornRequest } from "@/components/dashboard/norn-request-card";
@@ -23,39 +23,53 @@ import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
   pageApi, pageChildren,
-  type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
+  type PageComment, type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
 } from "@/lib/pages/page-client";
 import { PageLiveSession } from "@/lib/pages/page-live-session";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
+import { DESKTOP_DETAILS_DRAWER_CLASS_NAME, PAGE_COLUMN_CLASS_NAME } from "@/components/dashboard/row-frames";
+import {
+  projectPageOutlineEntries,
+  type DocumentOutlineEntry,
+  type OutlineHeadingSample,
+} from "@/components/dashboard/document-heading-outline-model";
+import { useDocumentOutlineScrollSpy } from "@/components/dashboard/use-document-outline-scrollspy";
+import {
+  readStoredDesktopChannelDetailsOpen,
+  scrollElementIntoContainerTop,
+  writeStoredDesktopChannelDetailsOpen,
+} from "@/components/dashboard/workspace-shell-helpers";
+import { PageDetailsDrawer } from "./page-details-drawer";
+import { PageHeader } from "./page-header";
+import {
+  buildPageCollaborators,
+  extractPageSummaryExcerpt,
+} from "./page-details-model";
 import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
-import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
 import { useRealtimeChannelsSelection } from "@/components/dashboard/realtime-channels";
-import { pagesViewPath } from "@/components/dashboard/workspace-shell-navigation";
+import { clearBrowserHash, pagesViewPath } from "@/components/dashboard/workspace-shell-navigation";
 import type {
-  CursorPresence, Discussion, HeadingActions, PageCompletion, PageSectionActions, SectionNote, SuggestionControl,
+  CursorPresence, Discussion, PageCompletion, PageSectionActions, SuggestionControl,
 } from "./page-editor";
+import type { PageInlineCommentHandlers } from "./page-inline-comments";
 import {
-  ConversationList, DeletePageDialog, PageChangeMark, PageDialog, PagePens, PageScrollMarks, ShareDialog,
-  type PresentPerson,
+  ConversationList, DeletePageDialog, PageChangeMark, PageDialog, ShareDialog,
 } from "./page-chrome";
-import { PageMargin, PageOffscreenCard } from "./page-margin";
 import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
-import { PagePhoneDock } from "./page-phone-dock";
 import { PageHistoryBar, PageHistoryDocument, PageHistoryRail, PageRewindColumn, PageRewindDock, usePageHistory } from "./page-history";
 import { PageReplayStage } from "./page-replay";
 import { usePageVisit } from "./page-visit";
 import type { SuggestionsReport } from "./page-suggestions";
 import { usePageSuggestions } from "./use-page-suggestions";
-import { PageWriteWith } from "./page-write-with";
 import { useOnboardingCopy } from "@/lib/onboarding-locale";
 import { usePageWriters } from "./page-writers";
 import {
-  listedAgents, marginConversations, sectionConversationCounts, withOpenConversation, type LiveConversation,
+  marginConversations, type LiveConversation,
 } from "./page-margin-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { OVERVIEW_PAGE_ID } from "./page-overview-model";
@@ -63,7 +77,13 @@ import { PageOverviewView, type PageOverviewProps } from "./page-overview";
 import { discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
 import { PageMigrationReview, usePageMigration } from "./page-migration-review";
-import { commentBody, commentTaker } from "./page-comment";
+import {
+  commentTaker,
+  formatPageCommentResolveMessage,
+  formatPageDiscussionResolveMessage,
+  formatPromotedPageCommentMessage,
+  selectPageDiscussionResolver,
+} from "./page-comment";
 import type { PageCommentComposerContext } from "./page-comment-box";
 import { instanceCall, pageInstances, type PageInstance } from "./page-instances";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, type PageCreation } from "./page-creation";
@@ -88,20 +108,16 @@ const PageDocumentStatic = dynamic(() => import("./page-document-static").then((
 const PAGE_REVISION_QUERIES = ["page-links", "page-programs", "page-awareness"];
 const REVISION_REFRESH_MS = 1_000;
 const CONNECTING_SAID_AFTER_MS = 2_000;
-const PEN_BOTTOM_ROOM = 110;
-const DESKTOP_PEN_BOTTOM_ROOM = 44;
+const SUGGESTION_BOTTOM_ROOM_PHONE = 110;
+const SUGGESTION_BOTTOM_ROOM_DESKTOP = 44;
 const CALLED_SHOWS_MS = 3 * 60_000;
-const MARGIN_ROOM_PX = 640 + 24 + 320;
-const CO_WRITER_DOING: Partial<Record<string, string>> = { thinking: "thinking", writing: "writing", waiting: "waiting for you" };
 const NO_MEMBERS: readonly SpaceMember[] = [];
 const NO_PAGES: PageSummary[] = [];
 
 type PageDialogState =
   | "share"
   | "delete"
-  | { kind: "conversations"; blockId: string | null }
-  | { kind: "write" }
-  | { kind: "agent"; key: string };
+  | { kind: "conversations"; blockId: string | null };
 
 const documentTitle = (blocks: PageDocBlock[], markdown: string | undefined): string | null =>
   blocks.length > 0 ? blocks.find((b) => b.depth === 1)?.title.trim() || null : pageTitleLine(markdown ?? "")?.title || null;
@@ -143,18 +159,6 @@ function usePresence(session: PageLiveSession | null): Array<{ clientId: number;
   return session ? states : [];
 }
 
-function useTicking(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useScopedEffect("visit", "page-ticking", (scope) => {
-    if (!active) return;
-    const sync = () => { if (!document.hidden) setNow(Date.now()); };
-    sync();
-    scope.interval(sync, 1000);
-    scope.listen(document, "visibilitychange", sync);
-  }, [active]);
-  return now;
-}
-
 function liveAgents(channel: LiveChannel | undefined): LiveConversation["agents"] {
   if (!channel?.presence) return undefined;
   return channelPresenceInstances(channel.presence).flatMap((instance) => {
@@ -165,14 +169,18 @@ function liveAgents(channel: LiveChannel | undefined): LiveConversation["agents"
   });
 }
 
-const briefDuration = (ms: number): string => {
-  const s = Math.max(0, Math.round(ms / 1000));
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m`;
-};
+function channelInstanceStatuses(channel: LiveChannel | undefined): Readonly<Record<string, string>> | undefined {
+  if (!channel?.presence) return undefined;
+  const statuses: Record<string, string> = {};
+  for (const instance of channel.presence.instances.values()) {
+    statuses[instance.id] = instance.status;
+  }
+  return statuses;
+}
 
 function PagesView({
   spaceId, token, selectedPageId, onSelectPage, onOpenSection, onPageDeleted, conversation, onSend, activeConversationId = null,
-  renderConversation, onConversationDockChange, onCloseConversation, onExpandConversation, onOpenConversation,
+  renderConversation, onConversationDockChange, onOpenConversation,
   onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop", onRegisterSectionTarget, onReturnToMessage,
   creation, members = NO_MEMBERS, commentComposer,
 }: {
@@ -187,10 +195,9 @@ function PagesView({
   conversation: (conversationId: string) => ChannelSnapshot | null;
   onSend: (channel: ChannelSnapshot, body: string) => Promise<string | null>;
   activeConversationId?: string | null;
-  renderConversation?: (placement: "margin" | "dock") => ReactNode;
+  renderConversation?: (placement: "dock") => ReactNode;
   onConversationDockChange?: (docked: boolean) => void;
   onCloseConversation?: () => void;
-  onExpandConversation?: (conversationId: string) => void;
   onOpenConversation: (conversationId: string, at?: { messageId: string; sequence?: number }) => void;
   onConversationIntent?: (conversationId: string) => void;
   onResolveConversation: (conversationId: string) => Promise<ChannelSnapshot | null>;
@@ -254,19 +261,42 @@ function PagesView({
   const [mode, setMode] = useState<"page" | "history">("page");
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
+  useEffect(() => {
+    setDesktopDetailsOpen(readStoredDesktopChannelDetailsOpen());
+  }, []);
+  const toggleDesktopDetails = useCallback(() => {
+    setDesktopDetailsOpen((open) => {
+      const next = !open;
+      writeStoredDesktopChannelDetailsOpen(next);
+      return next;
+    });
+  }, []);
+  const [overlayDetailsOpen, setOverlayDetailsOpen] = useState(false);
+  const [isDesktopDetailsViewport, setIsDesktopDetailsViewport] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1280px)");
+    const update = () => setIsDesktopDetailsViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    setOverlayDetailsOpen(false);
+  }, [page?.pageId, mode, isDesktopDetailsViewport]);
   const { list: changeList, notice: undoNotice } = useSessionChanges(sessionChanges);
   const [dialog, setDialog] = useState<PageDialogState | null>(null);
   const [shareAnchor, setShareAnchor] = useState<HTMLElement | null>(null);
   const closeShare = useCallback(() => setDialog((open) => (open === "share" ? null : open)), []);
   const [focused, setFocused] = useState<string | null>(null);
-  const [commentBox, setCommentBox] = useState<{ top: number; height: number } | null>(null);
   const conversationIntent = useRef(onConversationIntent);
   conversationIntent.current = onConversationIntent;
-  useEffect(() => { if (focused) conversationIntent.current?.(focused); }, [focused]);
+  useEffect(() => {
+    if (focused && !focused.startsWith("comment:")) conversationIntent.current?.(focused);
+  }, [focused]);
 
   const [anchorTops, setAnchorTops] = useState<ReadonlyMap<string, number>>(new Map());
-  const [previewTops, setPreviewTops] = useState<ReadonlyMap<string, number>>(new Map());
-  const [articleWidth, setArticleWidth] = useState(0);
   const observer = useRef<ResizeObserver | null>(null);
   const articleElement = useRef<HTMLElement | null>(null);
   const docColumn = useRef<HTMLDivElement | null>(null);
@@ -291,8 +321,7 @@ function PagesView({
     articleElement.current?.removeEventListener("scroll", readViewport);
     articleElement.current = article;
     if (!article) return;
-    observer.current = new ResizeObserver(([entry]) => {
-      setArticleWidth(entry?.contentRect.width ?? 0);
+    observer.current = new ResizeObserver(() => {
       readViewportNow();
     });
     observer.current.observe(article);
@@ -469,10 +498,32 @@ function PagesView({
   const referenceActions = useRef({ conversation, onOpenConversation, onOpenSection });
   referenceActions.current = { conversation, onOpenConversation, onOpenSection };
 
-  const discussions = useMemo<Discussion[]>(() => linkList.filter((l) => l.anchor && !l.resolvedAt).map((l) => ({
-    linkId: l.linkId, conversationId: l.conversationId, from: l.anchor!.from, to: l.anchor!.to,
-    name: conversationName(l.conversationId) ?? l.anchor!.quote,
-  })), [conversationName, linkList]);
+  const pageCommentsQueryKey = useMemo(
+    () => xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-comments", [spaceId, pageId]),
+    [pageId, spaceId, user?.id],
+  );
+  const pageCommentsQuery = useQuery({
+    queryKey: pageCommentsQueryKey,
+    enabled: Boolean(spaceId && pageId && !pending && token),
+    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
+    queryFn: ({ signal }) => pageApi.comments(spaceId!, pageId!, token, false, signal)
+      .then((result) => (Array.isArray(result?.comments) ? result.comments : []))
+      .catch(() => [] as PageComment[]),
+  });
+  const pageComments = useMemo(() => pageCommentsQuery.data ?? [], [pageCommentsQuery.data]);
+  const [promotingCommentIds, setPromotingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [resolvingCommentIds, setResolvingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const resolvingCommentIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    setPromotingCommentIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [pageId]);
+
+  const discussions = useMemo<Discussion[]>(() => (
+    linkList.filter((l) => l.anchor && !l.resolvedAt).map((l) => ({
+      linkId: l.linkId, conversationId: l.conversationId, from: l.anchor!.from, to: l.anchor!.to,
+      name: conversationName(l.conversationId) ?? l.anchor!.quote,
+    }))
+  ), [conversationName, linkList]);
   const readCard = useMemo(() => {
     const card = conversations.find((i) => i.conversationId === focused && i.anchor !== "page");
     return card ? { conversationId: card.conversationId, blockId: card.blockId } : null;
@@ -492,8 +543,9 @@ function PagesView({
     return who ? `Last edit by ${who} · ${when}` : `Last edit ${when}`;
   }, [awareness.data]);
 
-  const [follow, setFollow] = useState<{ blockId: string; seq: number } | null>(null);
-  const followBlock = (blockId: string) => setFollow((cur) => ({ blockId, seq: (cur?.seq ?? 0) + 1 }));
+  const [follow, setFollow] = useState<{ blockId: string; seq: number; align?: "center" | "start" } | null>(null);
+  const followBlock = (blockId: string, align?: "center" | "start") =>
+    setFollow((cur) => ({ blockId, seq: (cur?.seq ?? 0) + 1, ...(align ? { align } : {}) }));
   useEffect(() => {
     if (!pendingSection || pendingSection.pageId !== pageId || !blocks.some((b) => b.id === pendingSection.blockId)) return;
     setPendingSection(null);
@@ -501,19 +553,36 @@ function PagesView({
   }, [pendingSection, pageId, blocks]);
 
   const pageAgents = usePageAgents(spaceId, token);
-  const liveOnPage = useMemo(() => pageAgents.data?.agents.get(pageId ?? "") ?? [], [pageAgents.data, pageId]);
+  const rawLiveOnPage = useMemo(() => pageAgents.data?.agents.get(pageId ?? "") ?? [], [pageAgents.data, pageId]);
+  const pageAgentChannelIds = useMemo(
+    () => [...new Set(rawLiveOnPage.map((agent) => agent.conversationId))],
+    [rawLiveOnPage],
+  );
+  const pageAgentStatusesOf = useRealtimeChannelsSelection(pageAgentChannelIds, channelInstanceStatuses);
+  const liveOnPage = useMemo(
+    () =>
+      rawLiveOnPage.flatMap((agent) => {
+        const statuses = pageAgentStatusesOf(agent.conversationId);
+        if (!statuses) return [agent];
+        const liveStatus = statuses[agent.instanceId];
+        if (!liveStatus) return [agent];
+        if (!isLiveAgentStatus(liveStatus)) return [];
+        return liveStatus === agent.status ? [agent] : [{ ...agent, status: liveStatus }];
+      }),
+    [rawLiveOnPage, pageAgentStatusesOf],
+  );
   const writers = usePageWriters(spaceId, token, Boolean(page) && canEdit);
   const mentions = useMemo(() => pageMentions(
     members.map((m) => ({ name: m.name, handle: m.handle, imageUrl: avatarImageSrc(m.avatarUrl) })),
     writers.agents.map((a) => a.harness)), [members, writers.agents]);
   const references = useMemo<PageReferenceTargets>(() => ({
     pageTitle: (id) => tree.data?.find((i) => i.pageId === id)?.title ?? null,
-    channelName: (id) => referenceActions.current.conversation(id)?.name ?? null,
+    channelName: (id) => conversationName(id),
     openPage: (id, blockId) => referenceActions.current.onOpenSection(id, blockId),
     openChannel: (id) => referenceActions.current.onOpenConversation(id),
     mentions,
     instanceStatus: (cid, name) => liveOnPage.find((a) => a.conversationId === cid && a.name === name)?.status ?? null,
-  }), [liveOnPage, mentions, tree.data]);
+  }), [conversationName, liveOnPage, mentions, tree.data]);
 
   const onboardingCopy = useOnboardingCopy(spaceId, token, userId ?? undefined);
   const waiting = usePageSuggestions(spaceId, pageId, token, Boolean(page));
@@ -521,6 +590,7 @@ function PagesView({
   waitingRefetch.current = waiting.refetch;
   const suggestionControl = useRef<SuggestionControl | null>(null);
   const insertMediaRef = useRef<(() => void) | null>(null);
+  const renameTitleRef = useRef<((title: string) => void) | null>(null);
   const reviewed = useRef(0);
   useEffect(() => {
     if (!spaceId || !pageId || !canEdit || waiting.through === 0 || suggesting.through !== waiting.through
@@ -537,7 +607,6 @@ function PagesView({
     scope.timeout(() => setCalled(null), Math.max(0, activeCalled.at + CALLED_SHOWS_MS - Date.now()));
   }, [activeCalled]);
 
-  const staying = useMemo(() => liveOnPage.filter((a) => !presence.some(({ state }) => liveRunOf(state, [a]))), [liveOnPage, presence]);
   const cursorPresence = useCallback<CursorPresence>((raw) => {
     const p = raw as PagePresenceState;
     if (p.user?.kind !== "agent") return p.idle ? "idle" : "active";
@@ -553,31 +622,6 @@ function PagesView({
     return u.id ? { kind: "user", id: u.id, name: u.name } : { kind: "external", name: u.name };
   }, [liveOnPage]);
   const present = useMemo(() => presence.filter(({ state }) => cursorPresence(state) !== null), [cursorPresence, presence]);
-  const clock = useTicking(paneActive && present.some(({ state }) => state.user?.kind === "agent" && state.activity === "thinking"));
-
-  const atEdge = useMemo(() => [...new Set([
-    ...present.flatMap(({ state }) => (state.user?.kind === "agent" && state.user.conversationId ? [state.user.conversationId] : [])),
-    ...staying.map((a) => a.conversationId),
-  ])].sort().join("\n"), [present, staying]);
-
-  const sections = useMemo(() => {
-    const notes = new Map<string, SectionNote>();
-    const note = (blockId: string) => {
-      const existing = notes.get(blockId) ?? {};
-      notes.set(blockId, existing);
-      return existing;
-    };
-    const edge = new Set(atEdge.split("\n"));
-    for (const item of conversations) {
-      if (item.agents.length === 0 || edge.has(item.conversationId)) continue;
-      const working = (note(item.blockId).working ??= []);
-      for (const agent of item.agents) {
-        working.push({ name: agent.name, busy: agent.status === "busy", face: agent.face, conversation: { id: item.conversationId, name: item.name } });
-      }
-    }
-    for (const [blockId, count] of sectionConversationCounts(conversations)) note(blockId).conversations = count;
-    return notes;
-  }, [atEdge, conversations]);
 
   useScopedEffect("visit", "page-document-cache-hydrate", (scope) => {
     if (!spaceId || !pageId || !userId) return;
@@ -586,6 +630,92 @@ function PagesView({
     });
   }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
   const document = useQuery({ ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token), enabled: Boolean(spaceId && pageId && token) });
+  const pageOutlineEntries = useMemo(
+    () => (mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
+    [mode, blocks, document.data?.body],
+  );
+  const pageSummaryExcerpt = useMemo(
+    () => extractPageSummaryExcerpt(document.data?.body),
+    [document.data?.body],
+  );
+  const pageCollaborators = useMemo(
+    () => buildPageCollaborators({
+      present,
+      presentFace,
+      awarenessUpdates: (awareness.data?.blocks ?? [])
+        .map((block) => block.updated)
+        .filter((updated): updated is NonNullable<typeof updated> => updated !== null),
+      members,
+      currentUser: user ? { id: user.id, name: user.name } : null,
+    }),
+    [awareness.data?.blocks, members, present, presentFace, user],
+  );
+  const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
+  const measurePageOutlineHeadings = useCallback(
+    (container: HTMLElement): readonly OutlineHeadingSample[] => {
+      const root = docColumn.current;
+      if (!root) return [];
+      const containerTop = container.getBoundingClientRect().top;
+      const selector = drawn
+        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
+        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
+      const headingEls = root.querySelectorAll<HTMLElement>(selector);
+      const samples: OutlineHeadingSample[] = [];
+      for (const entry of pageOutlineEntries) {
+        if (typeof entry.headingIndexInDocument !== "number") continue;
+        const target = headingEls[entry.headingIndexInDocument];
+        if (!target) continue;
+        samples.push({ id: entry.id, topOffsetPx: target.getBoundingClientRect().top - containerTop });
+      }
+      return samples;
+    },
+    [drawn, pageOutlineEntries],
+  );
+  const { activeId: activePageOutlineId, notifyJumpToEntry: notifyPageOutlineJump } =
+    useDocumentOutlineScrollSpy({
+      entries: pageOutlineEntries,
+      getScrollContainer: getPageOutlineScrollContainer,
+      measureHeadings: measurePageOutlineHeadings,
+      resyncKey: `${pageId ?? ""}:${drawn ? "live" : "preview"}:${pageOutlineEntries.length}`,
+    });
+  const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
+    notifyPageOutlineJump(entry.id);
+    const root = docColumn.current;
+    if (root && typeof entry.headingIndexInDocument === "number") {
+      const selector = drawn
+        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
+        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
+      const target = root.querySelectorAll<HTMLElement>(selector)[entry.headingIndexInDocument];
+      if (target) {
+        if (articleElement.current) {
+          scrollElementIntoContainerTop(target, articleElement.current, { behavior: "smooth" });
+        } else {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        return;
+      }
+    }
+    if (drawn && entry.blockId) {
+      followBlock(entry.blockId, "start");
+    }
+  }, [drawn, notifyPageOutlineJump]);
+  const getPageOutlineEntryLink = useCallback((entry: DocumentOutlineEntry): string | null => {
+    if (!entry.sectionSlug || typeof window === "undefined") return null;
+    const base = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    return `${base}${formatChannelDocumentHash({
+      kind: "section",
+      slug: entry.sectionSlug,
+      occurrence: entry.sectionOccurrence ?? 0,
+    })}`;
+  }, []);
+  useEffect(() => {
+    if (!pageId || pageOutlineEntries.length === 0 || typeof window === "undefined") return;
+    const parsed = parseChannelDocumentHash(window.location.hash);
+    if (!parsed || parsed.kind !== "section") return;
+    const matched = resolveChannelSectionAddress(pageOutlineEntries, parsed);
+    clearBrowserHash();
+    if (matched) handleSelectPageOutlineEntry(matched);
+  }, [handleSelectPageOutlineEntry, pageId, pageOutlineEntries]);
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
@@ -604,20 +734,14 @@ function PagesView({
   const renamedInDocument = Boolean(page && named !== null && named !== page.title.trim());
   useEffect(() => { if (renamedInDocument) void invalidateTree(); }, [headRevision, invalidateTree, renamedInDocument]);
 
-  const roomy = !phone && articleWidth >= MARGIN_ROOM_PX;
-  const marginOn = roomy && mode === "page";
-  const openInMargin = Boolean(activeConversationId) && marginOn;
-  const docked = Boolean(activeConversationId) && !phone && !openInMargin;
+  const roomy = !phone && isDesktopDetailsViewport;
+  const docked = Boolean(activeConversationId) && !phone;
   useEffect(() => {
     onConversationDockChange?.(Boolean(spaceId && page && docked));
     return () => onConversationDockChange?.(false);
   }, [spaceId, page, docked, onConversationDockChange]);
 
   const coWriter = activeCalled && activeCalled.pageId === page?.pageId ? activeCalled.harness : liveOnPage[0]?.name;
-  const switchWriter = (name: string): string | undefined => {
-    const quiet = name.split(":")[0];
-    return ["claude", "codex", ...writers.agents.map((a) => a.harness)].find((h) => h !== quiet && writers.agents.some((a) => a.harness === h));
-  };
 
   const coWriteRef = useRef<((
     harness: string,
@@ -673,6 +797,53 @@ function PagesView({
     prevNeedsScrollViewportRef.current = needs;
   });
 
+  const [resolvingLinkIds, setResolvingLinkIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setResolvingLinkIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [pageId]);
+  useEffect(() => {
+    setResolvingLinkIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set(prev);
+      for (const linkId of prev) {
+        const entry = conversations.find((item) => item.linkId === linkId);
+        if (!entry || entry.resolved) {
+          next.delete(linkId);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [conversations]);
+
+  const inlineCommentActionsRef = useRef<{
+    onReply: PageInlineCommentHandlers["onReply"];
+    onResolve: PageInlineCommentHandlers["onResolve"];
+    onForceResolve: NonNullable<PageInlineCommentHandlers["onForceResolve"]>;
+    onPromote: PageInlineCommentHandlers["onPromote"];
+    onOpenPromoted: PageInlineCommentHandlers["onOpenPromoted"];
+  }>({
+    onReply: () => undefined,
+    onResolve: () => undefined,
+    onForceResolve: () => undefined,
+    onPromote: () => undefined,
+    onOpenPromoted: () => undefined,
+  });
+  const hasAiResolver = liveOnPage.length > 0;
+  const inlineCommentHandlers = useMemo<PageInlineCommentHandlers>(() => ({
+    comments: pageComments,
+    canResolve: canEdit,
+    resolvingCommentIds,
+    promotingCommentIds,
+    hasAiResolver,
+    onReply: (commentId, body) => inlineCommentActionsRef.current.onReply(commentId, body),
+    onResolve: (target) => inlineCommentActionsRef.current.onResolve(target),
+    onForceResolve: (commentId) => inlineCommentActionsRef.current.onForceResolve(commentId),
+    onPromote: (target) => inlineCommentActionsRef.current.onPromote(target),
+    onOpenPromoted: (conversationId) => inlineCommentActionsRef.current.onOpenPromoted(conversationId),
+  }), [canEdit, hasAiResolver, pageComments, promotingCommentIds, resolvingCommentIds]);
+
   if (!spaceId) return <div className="p-6 text-sm text-muted-foreground">Choose a Space to see its pages.</div>;
   if (canMigrate && tree.data && (!page || reviewing === spaceId)) {
     return (
@@ -694,10 +865,6 @@ function PagesView({
   const pageLink = () => `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
   const blockLink = (blockId: string) => `${pageLink()}#${blockId}`;
   const takerOf = (blockId: string) => commentTaker(liveOnPage, blockId, (id) => Boolean(conversation(id)));
-  const commentTakerFace: NonNullable<PageSectionActions["commentTaker"]> = (blockId) => {
-    const agent = takerOf(blockId);
-    return agent && listedAgents([agent])[0];
-  };
 
   const startDiscussion = (
     blockId: string,
@@ -727,22 +894,227 @@ function PagesView({
       .finally(() => setStartedLinks((cur) => cur.filter((l) => l.conversationId !== started)));
   };
 
-  const comment: NonNullable<PageSectionActions["comment"]> = async (blockId, anchor, { body: text, selections }) => {
-    const origins = [...new Set(awareness.data?.blocks.find((b) => b.blockId === blockId)?.updated?.conversationIds ?? [])];
-    const knownOrigins = origins.filter((id) => conversation(id));
-    const origin = knownOrigins.length === 1 ? knownOrigins[0] : origins.length === 1 ? origins[0] : undefined;
-    const { body, selections: picks, taker, conversationId } = commentBody(text, writers.agents.map((a) => a.harness),
-      takerOf(blockId) ?? commentTaker(liveOnPage, blockId, () => true), liveOnPage, origin, selections);
-    const target = taker?.conversationId ?? conversationId;
+  const updatePageCommentsCache = (targetPageId: string, updater: (current: PageComment[]) => PageComment[]) => {
+    const key = xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-comments", [spaceId, targetPageId]);
+    queryClient.setQueryData<PageComment[]>(key, (current) => updater(current ?? []));
+  };
+
+  const comment: NonNullable<PageSectionActions["comment"]> = async (blockId, anchor, { body: text }) => {
+    if (!page || !spaceId) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
     try {
-      const home = target ? conversation(target) ?? await onResolveConversation(target) : null;
-      if (target && !home) throw new UserFacingProblem("This conversation is no longer available.");
-      startDiscussion(blockId, anchor, { body, selections: picks ?? [], ...(home ? { existing: home } : {}) });
+      const targetPageId = pending && session ? await session.make() : page.pageId;
+      const { comment: created } = await pageApi.createComment(spaceId, targetPageId, token, {
+        blockId,
+        anchor: anchor ?? null,
+        body: trimmed,
+      });
+      updatePageCommentsCache(targetPageId, (current) => [
+        ...current.filter((item) => item.commentId !== created.commentId),
+        created,
+      ]);
+      void pageCommentsQuery.refetch();
     } catch (cause) {
       setNotice(userErrorMessage(cause, "Couldn't send the message"));
     }
   };
-  const resolveDiscussion = (linkId: string) => pageApi.resolveLink(spaceId, token, linkId, true).then(() => links.refetch(), (e: Error) => setNotice(e.message));
+
+  const replyPageComment = async (commentId: string, body: string) => {
+    if (!page || !spaceId) return;
+    try {
+      const { comment: updated } = await pageApi.replyComment(spaceId, page.pageId, commentId, token, { body });
+      updatePageCommentsCache(page.pageId, (current) => current.map((item) => item.commentId === updated.commentId ? updated : item));
+    } catch (cause) {
+      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      throw cause;
+    }
+  };
+
+  const promotePageComment = async (target: PageComment) => {
+    if (!page || !spaceId || promotingCommentIds.has(target.commentId)) return;
+    const decision = pageCommentTransition({
+      currentStatus: target.status,
+      action: "promote",
+      canEdit,
+      hasAiTarget: Boolean(takerOf(target.blockId)),
+      alreadyPromoted: Boolean(target.promotedConversationId),
+    });
+    if (!decision.createsChannel) {
+      if (target.promotedConversationId) openConversation(target.promotedConversationId);
+      return;
+    }
+    setPromotingCommentIds((prev) => new Set(prev).add(target.commentId));
+    try {
+      const sectionTitle = target.blockId ? blocks.find((b) => b.id === target.blockId)?.title ?? null : null;
+      const firstMessage = formatPromotedPageCommentMessage({
+        pageId: page.pageId,
+        pageTitle: page.title,
+        blockId: target.blockId || null,
+        sectionTitle,
+        pageHref: target.blockId ? blockLink(target.blockId) : pageLink(),
+        quote: target.anchor?.quote ?? null,
+        authorLabel: target.authorLabel,
+        body: target.body,
+        replies: target.replies,
+      });
+      const conversationId = await onDiscuss({
+        spaceId,
+        pageId: page.pageId,
+        blockId: target.blockId,
+        name: automaticConversationName(target.body),
+        restricted,
+        ...(target.anchor ? { anchor: target.anchor } : {}),
+        firstMessage,
+        open: true,
+      });
+      if (typeof conversationId === "string" && conversationId) {
+        const { comment: updated } = await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, {
+          promotedConversationId: conversationId,
+        });
+        updatePageCommentsCache(page.pageId, (current) => current.map((item) => item.commentId === updated.commentId ? updated : item));
+        void links.refetch();
+      }
+    } catch (cause) {
+      setNotice(userErrorMessage(cause, "That didn't work"));
+    } finally {
+      setPromotingCommentIds((prev) => {
+        if (!prev.has(target.commentId)) return prev;
+        const next = new Set(prev);
+        next.delete(target.commentId);
+        return next;
+      });
+    }
+  };
+
+  const forceResolvePageComment = async (commentId: string) => {
+    if (!page || !spaceId) return;
+    const existing = pageComments.find((item) => item.commentId === commentId);
+    const decision = pageCommentTransition({
+      currentStatus: existing?.status ?? "open",
+      action: "force_resolve",
+      canEdit,
+      hasAiTarget: Boolean(existing?.promotedConversationId),
+      alreadyPromoted: Boolean(existing?.promotedConversationId),
+    });
+    if (!decision.allowed) return;
+    try {
+      await pageApi.updateComment(spaceId, page.pageId, commentId, token, { status: decision.nextStatus });
+      updatePageCommentsCache(page.pageId, (current) => current.filter((item) => item.commentId !== commentId));
+    } catch (cause) {
+      setNotice(userErrorMessage(cause, "That didn't work"));
+    }
+  };
+
+  const resolvePageComment = async (target: PageComment) => {
+    if (!page || !spaceId || resolvingCommentIdsRef.current.has(target.commentId)) return;
+    const taker = takerOf(target.blockId);
+    const targetConversationId = target.promotedConversationId ?? taker?.conversationId ?? null;
+    const decision = pageCommentTransition({
+      currentStatus: target.status,
+      action: "resolve",
+      canEdit,
+      hasAiTarget: Boolean(targetConversationId),
+      alreadyPromoted: Boolean(target.promotedConversationId),
+    });
+    if (!decision.allowed) return;
+    resolvingCommentIdsRef.current.add(target.commentId);
+    setResolvingCommentIds((prev) => new Set(prev).add(target.commentId));
+    let transitionedToResolving = false;
+    try {
+      if (!decision.notifiesAi || !targetConversationId) {
+        await forceResolvePageComment(target.commentId);
+        return;
+      }
+      const home = conversation(targetConversationId) ?? await onResolveConversation(targetConversationId);
+      if (!home) {
+        await forceResolvePageComment(target.commentId);
+        return;
+      }
+      const { comment: resolvingComment } = await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, {
+        status: decision.nextStatus,
+      });
+      transitionedToResolving = true;
+      updatePageCommentsCache(page.pageId, (current) =>
+        current.map((item) => item.commentId === resolvingComment.commentId ? resolvingComment : item));
+      const instances = isLiveChannel(home) ? channelPresenceInstances(home.presence) : [];
+      const resolverAgentName = selectPageDiscussionResolver({
+        instances,
+        listedAgents: taker ? [{ name: taker.name, status: taker.status }] : [],
+      });
+      const message = formatPageCommentResolveMessage({
+        pageId: page.pageId,
+        blockId: target.blockId || null,
+        quote: target.anchor?.quote ?? null,
+        commentId: target.commentId,
+        body: target.body,
+        replies: target.replies,
+        resolverAgentName,
+      });
+      const sentId = await onSend(home, message);
+      if (!sentId) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
+    } catch (cause) {
+      if (transitionedToResolving) {
+        await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, { status: "open" })
+          .then(({ comment: reopened }) => {
+            updatePageCommentsCache(page.pageId, (current) =>
+              current.map((item) => item.commentId === reopened.commentId ? reopened : item));
+          })
+          .catch(() => {});
+      }
+      setNotice(userErrorMessage(cause, "That didn't work"));
+    } finally {
+      resolvingCommentIdsRef.current.delete(target.commentId);
+      setResolvingCommentIds((prev) => {
+        if (!prev.has(target.commentId)) return prev;
+        const next = new Set(prev);
+        next.delete(target.commentId);
+        return next;
+      });
+    }
+  };
+  const resolveDiscussion = async (linkId: string) => {
+    if (!page || resolvingLinkIds.has(linkId)) return;
+    const item = conversations.find((entry) => entry.linkId === linkId);
+    if (!item) {
+      await pageApi.resolveLink(spaceId, token, linkId, true).then(() => links.refetch(), (e: Error) => setNotice(e.message));
+      return;
+    }
+    setResolvingLinkIds((prev) => new Set(prev).add(linkId));
+    try {
+      const home = conversation(item.conversationId) ?? await onResolveConversation(item.conversationId);
+      if (!home) throw new UserFacingProblem("This conversation is no longer available.");
+      const instances = isLiveChannel(home) ? channelPresenceInstances(home.presence) : [];
+      const resolverAgentName = selectPageDiscussionResolver({ instances, listedAgents: item.agents });
+      const message = formatPageDiscussionResolveMessage({
+        pageId: page.pageId,
+        blockId: item.blockId || null,
+        quote: item.quote,
+        linkId,
+        resolverAgentName,
+      });
+      const sentId = await onSend(home, message);
+      if (!sentId) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
+    } catch (cause) {
+      setResolvingLinkIds((prev) => {
+        if (!prev.has(linkId)) return prev;
+        const next = new Set(prev);
+        next.delete(linkId);
+        return next;
+      });
+      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+    }
+  };
+  const forceResolveDiscussion = (linkId: string) =>
+    pageApi.resolveLink(spaceId, token, linkId, true).then(() => {
+      setResolvingLinkIds((prev) => {
+        if (!prev.has(linkId)) return prev;
+        const next = new Set(prev);
+        next.delete(linkId);
+        return next;
+      });
+      return links.refetch();
+    }, (e: Error) => setNotice(e.message));
 
   const coWrite = async (
     harness: string,
@@ -811,52 +1183,19 @@ function PagesView({
   callInstanceRef.current = callInstance;
 
   const openHistory = () => { visit.looked(); setMode("history"); };
-  const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment, commentTaker: commentTakerFace,
+  const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
-  const headingActions: HeadingActions = {
-    canEdit, showConversations: (blockId) => setDialog({ kind: "conversations", blockId }), phone,
-    ...(writers.favourite ? { write: { label: `Co-write with ${writers.favourite}`, run: (blockId: string) => void coWrite(writers.favourite!, blockId) } } : {}),
-  };
 
-  const whereDetail = (activity: string, blockId: string, cid: string | null | undefined) =>
-    [activity, blocks.find((b) => b.id === blockId)?.title, cid && conversationName(cid) ? `in ${conversationName(cid)}` : null].filter(Boolean).join(" · ");
-  const sectionAnchor = (blockId: string) => (blockId ? `block:${blockId}` : "page");
-  const coWriterDoing = (s: { activity?: string; since?: unknown; stalled?: unknown }) =>
-    s.stalled === true ? onboardingCopy.coWrite.quiet
-      : s.activity === "thinking" && typeof s.since === "number" ? onboardingCopy.coWrite.thinkingFor(Math.max(0, Math.round((clock - s.since) / 1000)))
-      : CO_WRITER_DOING[s.activity ?? ""]!;
-
-  const people: PresentPerson[] = [
-    ...present.map(({ clientId, state }) => {
-      const u = state.user!;
-      const isAgent = u.kind === "agent";
-      const hasDoing = isAgent && (CO_WRITER_DOING[state.activity ?? ""] || state.stalled === true);
-      return {
-        key: `client:${clientId}`, name: u.name, color: u.color, agent: isAgent, blockId: state.block ?? "",
-        face: presentFace(state), idle: cursorPresence(state) === "idle",
-        anchor: anchorTops.has(`client:${clientId}`) ? `client:${clientId}` : sectionAnchor(state.block ?? ""),
-        editing: state.activity === "editing" || state.activity === "writing" || state.activity === "thinking",
-        conversationId: u.conversationId ?? null,
-        ...(isAgent && state.activity === "writing" && u.conversationId && conversationName(u.conversationId) ? { from: conversationName(u.conversationId)! } : {}),
-        ...(hasDoing ? { doing: coWriterDoing(state) } : {}),
-        ...(isAgent && state.activity === "thinking" ? { thinking: true, ...(typeof state.since === "number" ? { brief: briefDuration(clock - state.since) } : {}) } : {}),
-        ...(isAgent && state.stalled === true ? { stalled: true } : {}),
-        undoable: isAgent && state.undo === true,
-        detail: [whereDetail(hasDoing ? coWriterDoing(state) : CO_WRITER_DOING[state.activity ?? ""] ?? state.activity ?? "viewing", state.block ?? "", u.conversationId), state.say].filter(Boolean).join(" — "),
-      };
-    }),
-    ...staying.map((a): PresentPerson => ({
-      key: `agent:${a.instanceId}:${a.conversationId}`, name: a.name, color: pageAuthorColor({ kind: "agent", id: a.instanceId }),
-      agent: true, face: { kind: "agent", name: a.name, harness: a.harness ?? null, id: a.instanceId },
-      blockId: a.blockId, idle: a.status !== "busy", anchor: sectionAnchor(a.blockId), editing: a.status === "busy",
-      conversationId: a.conversationId,
-      detail: whereDetail(a.status === "busy" ? `${a.activity}, working` : a.activity, a.blockId, a.conversationId),
-    })),
-  ];
-
-  const marginCards = withOpenConversation(conversations, openInMargin ? activeConversationId : null,
-    activeConversationId ? conversation(activeConversationId)?.name ?? null : null);
   const openConversation = (conversationId: string, at?: PageRevisionMoment) => {
+    if (conversationId.startsWith("comment:")) {
+      setFocused(conversationId);
+      const commentId = conversationId.slice("comment:".length);
+      if (typeof window !== "undefined") {
+        const card = window.document.querySelector<HTMLElement>(`[data-comment-id="${CSS.escape(commentId)}"]`);
+        card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+      return;
+    }
     setDialog(null);
     onOpenConversation(conversationId, at ? { messageId: at.messageId, sequence: at.sequence } : undefined);
   };
@@ -868,68 +1207,48 @@ function PagesView({
     }),
     head: headRevision,
   } : undefined;
-  const writingNow = (author: PageAuthor) => present.some(({ state }) => {
-    const u = state.user!;
-    return author.kind === "user" ? u.kind !== "agent" && u.id === author.id && state.activity === "editing"
-      : u.kind === "agent" && (state.activity === "writing" || state.activity === "thinking") && (liveRunOf(state, liveOnPage)?.name ?? u.name) === author.label;
-  });
 
   const article = articleElement.current;
   const articleRect = article ? article.getBoundingClientRect() : null;
   const columnRect = docColumn.current ? docColumn.current.getBoundingClientRect() : null;
   const baseColumnTop = article && articleRect && columnRect ? columnRect.top - articleRect.top + article.scrollTop : null;
   const scrollToContent = (top: number) => articleElement.current?.scrollTo({ top: Math.max(0, top - articleElement.current.clientHeight / 3), behavior: "smooth" });
-  const jumpTo = (person: PresentPerson) => {
-    const top = anchorTops.get(person.anchor);
-    if (baseColumnTop === null || top === undefined || !articleElement.current) return followBlock(person.blockId);
-    scrollToContent(baseColumnTop + top);
+  const jumpToCollaborator = (key: string) => {
+    const matched = present.find(({ state }) => {
+      const u = state.user;
+      if (!u) return false;
+      const kind = u.kind === "agent" ? "agent" : "user";
+      return `${kind}:${(u.id || u.name).trim().toLowerCase()}` === key;
+    });
+    if (!matched) return;
+    const top = anchorTops.get(`client:${matched.clientId}`);
+    if (baseColumnTop !== null && top !== undefined && articleElement.current) {
+      scrollToContent(baseColumnTop + top);
+      return;
+    }
+    if (matched.state.block) followBlock(matched.state.block);
   };
 
   const suggestedBy = suggesting.count > 0 && suggesting.author ? suggesting.author : null;
-  needsScrollViewportRef.current = Boolean(suggestedBy || people.length > 0 || (marginOn && marginCards.length > 0));
-  const { suggestionMark, edgePens, marginWriters, editors, marginView, marginEnd, edgeOffscreen, scrollMarks } = projectPageViewport({
-    active: mode === "page", drawn, marginOn, openInMargin,
-    bottomRoom: phone ? PEN_BOTTOM_ROOM : DESKTOP_PEN_BOTTOM_ROOM,
-    suggestedBy, people, marginCards, anchorTops, previewTops, viewport,
+  needsScrollViewportRef.current = Boolean(suggestedBy);
+  const { suggestionMark } = projectPageViewport({
+    active: mode === "page",
+    drawn,
+    bottomRoom: phone ? SUGGESTION_BOTTOM_ROOM_PHONE : SUGGESTION_BOTTOM_ROOM_DESKTOP,
+    suggestedBy,
+    anchorTops,
+    viewport,
     columnTop: baseColumnTop,
-    paddingTop: article ? parseFloat(getComputedStyle(article).paddingTop) || 0 : 0,
-    scrollHeight: article?.scrollHeight || 1,
-    conversationName,
   });
 
-  const penRoom = !phone && articleRect && columnRect ? articleRect.right - columnRect.right : 0;
-  const caller = phone && mode === "page" && drawn && canEdit && !people.some((p) => p.agent && !p.idle)
-    ? (() => {
-      const harness = activeCalled && activeCalled.pageId === pageId ? activeCalled.harness : writers.agents[0]?.harness;
-      return harness ? { agent: { name: harness, face: { kind: "agent" as const, name: harness, harness } }, starting: Boolean(activeCalled && activeCalled.pageId === pageId) } : null;
-    })() : null;
-
-  const tapped = dialog && typeof dialog === "object" && dialog.kind === "agent" ? people.find((p) => p.key === dialog.key) ?? null : null;
-  const agentControls = (person: PresentPerson) => {
-    const cid = person.conversationId;
-    const instead = person.stalled ? switchWriter(person.name) : undefined;
-    return {
-      stop: page && cid && canEdit ? () => {
-        setDialog(null);
-        void pageApi.endCoWriting(spaceId, page.pageId, token, cid).catch((e: unknown) => setNotice(userErrorMessage(e, "Couldn't stop the Agent")));
-      } : null,
-      undo: page && cid && person.undoable && canEdit ? () => {
-        setDialog(null);
-        void pageApi.undoCoWriting(spaceId, page.pageId, token, cid)
-          .then(({ outcome }) => { if (outcome === "changed") setNotice("Someone changed it since, so it stays"); })
-          .catch((e: unknown) => setNotice(userErrorMessage(e, "Couldn't undo the Agent's change")));
-      } : null,
-      switchTo: page && instead ? {
-        label: onboardingCopy.coWrite.switchTo(instead),
-        run: () => {
-          setDialog(null);
-          if (cid && canEdit) void pageApi.endCoWriting(spaceId, page.pageId, token, cid).catch(() => {});
-          void coWrite(instead, null);
-        },
-      } : null,
-    };
+  inlineCommentActionsRef.current = {
+    onReply: replyPageComment,
+    onResolve: resolvePageComment,
+    onForceResolve: forceResolvePageComment,
+    onPromote: promotePageComment,
+    onOpenPromoted: openConversation,
   };
-  const tappedControls = tapped ? agentControls(tapped) : null;
+
   const listSection = dialog && typeof dialog === "object" && dialog.kind === "conversations" ? dialog : null;
   const hasChildren = pages.some((i) => i.parentPageId === pageId);
   const removePage = async () => {
@@ -944,109 +1263,63 @@ function PagesView({
 
   const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
-  const controls = (
-    <>
-      {!phone && !pending && page && (
-        <CodexVoiceControl
-          spaceId={spaceId}
-          containerKind="page"
-          containerId={page.pageId}
-          containerTitle={pageTitleLine(document.data?.body ?? "")?.title || page.title || "Page"}
-        />
-      )}
-      {mode === "page" && canEdit && drawn && (
-        <Button variant="ghost" size="sm" data-testid="page-insert-media" aria-label="Insert photo or video"
-          title="Insert photo or video" onClick={() => insertMediaRef.current?.()}>
-          <ImagePlus />{!phone && " Media"}
-        </Button>
-      )}
-      {mode === "page" && drawn && changeList.length > 0 && (
-        <Button variant="ghost" size="sm" aria-pressed={changesOpen} title="Changes since you opened this page" onClick={() => setChangesOpen((o) => !o)}>
-          <Undo2 /> Changes
-        </Button>
-      )}
-      {!pending && (
-        <>
-          <Button variant="ghost" size="sm" onClick={() => setDialog({ kind: "conversations", blockId: null })}
-            aria-label={`All conversations, ${conversations.length}`} title="All conversations about this page">
-            <MessageSquare /> {conversations.length}
-            {conversations.some((i) => i.unread > 0) && <span aria-label="Unread conversations" className="size-1.5 rounded-full bg-destructive" />}
-          </Button>
-          <Button variant="ghost" size="sm" title={lastEdit ?? "Version history"}
-            aria-label={`Version history${visit.fresh ? ", changed since your last visit" : ""}`} onClick={openHistory}>
-            <History /> History
-            {visit.fresh && <span className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]" data-testid="page-history-new" />}
-          </Button>
-          {visit.fresh && (
-            <Button variant="secondary" size="sm" data-testid="page-replay" onClick={() => { openHistory(); history.setReplay({ step: 0, pos: 0, clock: "" }); }}>
-              <Play /> Replay while you were away
-            </Button>
-          )}
-          <Button variant="ghost" size="sm" aria-expanded={dialog === "share"} onClick={(e) => {
-            setShareAnchor(e.currentTarget);
-            setDialog((o) => (o === "share" ? null : "share"));
-          }}>
-            <Share /> Share
-          </Button>
-          {canEdit && (
-            <Button variant="ghost" size="sm" title="Delete page" aria-label="Delete page" onClick={() => setDialog("delete")}><Trash2 /></Button>
-          )}
-        </>
-      )}
-    </>
-  );
-
+  const canDockPageDetails = !phone && mode === "page" && !docked && isDesktopDetailsViewport;
+  const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !canDockPageDetails && overlayDetailsOpen;
+  const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
+  const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
+  const currentPageTitle = page ? (named || page.title || "Page") : "Page";
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
-  const back = backTo ? (
-    <button
-      type="button"
-      className="app-page-back mr-auto inline-flex h-[28px] max-w-[18rem] items-center gap-[4px] rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pl-[7px] pr-[12px] text-[13px] font-semibold hover:bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)] [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_svg]:size-[16px] [&_svg]:flex-none"
-      data-testid="page-back-to-message"
-      onClick={() => onReturnToMessage!(backTo)}
-    >
-      <ChevronLeft aria-hidden="true" />
-      <span>{conversationName(backTo.channelId) ?? "Back to the conversation"}</span>
-    </button>
-  ) : <span className="mr-auto" />;
-  const column = cn("mx-auto max-w-3xl", roomy && "max-w-[calc(48rem+21.5rem)]");
+  const backToLabel = backTo ? (conversationName(backTo.channelId) ?? "Back to the conversation") : null;
 
   return (
-    <div className={cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden", marginOn && "pages-margin-on")} data-testid="pages-view">
+    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="pages-view">
       <PageFind scope={articleElement} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {!phone && (
-          <div className="app-page-band shrink-0 px-6 lg:px-12">
-            <header className={cn(column, "app-band-header flex flex-wrap items-center gap-1.5")} data-testid="page-controls">
-              {mode === "history" ? historyBar : (
-                <>
-                  {back}
-                  <span className="mr-1 inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="page-save-state">
-                    {offline ? "Offline · your changes sync when you reconnect"
-                      : !pending && slowToConnect ? "Connecting…"
-                      : connected && !canEdit ? <><Lock className="size-3" aria-hidden="true" />Read-only</> : null}
-                  </span>
-                  {controls}
-                </>
-              )}
-            </header>
-          </div>
-        )}
+        <PageHeader
+          spaceId={spaceId}
+          page={page}
+          pages={pages}
+          title={currentPageTitle}
+          pending={pending}
+          phone={phone}
+          mode={mode}
+          canEdit={canEdit}
+          drawn={drawn}
+          offline={offline}
+          slowToConnect={slowToConnect}
+          connected={connected}
+          visitFresh={visit.fresh}
+          lastEdit={lastEdit}
+          changeCount={changeList.length}
+          conversationCount={conversations.length}
+          hasUnreadConversations={conversations.some((i) => i.unread > 0)}
+          shareOpen={dialog === "share"}
+          docked={docked}
+          detailsExpanded={pageDetailsExpanded}
+          backToLabel={backToLabel}
+          historyBar={historyBar}
+          onReturnToMessage={backTo ? () => onReturnToMessage!(backTo) : undefined}
+          onSelectPage={onSelectPage}
+          onRenameTitle={canEdit && !pending ? (nextTitle) => renameTitleRef.current?.(nextTitle) : undefined}
+          onInsertMedia={canEdit && drawn ? () => insertMediaRef.current?.() : undefined}
+          onToggleChanges={() => setChangesOpen((o) => !o)}
+          onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
+          onOpenHistory={openHistory}
+          onReplay={() => { openHistory(); history.setReplay({ step: 0, pos: 0, clock: "" }); }}
+          onToggleShare={(anchor) => {
+            setShareAnchor(anchor);
+            setDialog((o) => (o === "share" ? null : "share"));
+          }}
+          onRequestDelete={() => setDialog("delete")}
+          onToggleDetails={() => {
+            if (canDockPageDetails) toggleDesktopDetails();
+            else setOverlayDetailsOpen((open) => !open);
+          }}
+        />
         <div className="relative flex min-h-0 min-w-0 flex-1">
-          <PageScrollMarks marks={scrollMarks} onJump={scrollToContent}
-            viewport={{ start: viewport.top / (article?.scrollHeight || 1), size: viewport.height / (article?.scrollHeight || 1) }} />
-          {(["above", "below"] as const).map((side) => edgeOffscreen[side].length > 0 && (
-            <div key={side} className={cn("pointer-events-none absolute right-6 z-20 w-[min(18rem,calc(100%-3rem))] lg:right-12", side === "above" ? "top-2" : "bottom-3")}>
-              <PageOffscreenCard side={side} entries={edgeOffscreen[side]} onJump={scrollToContent} />
-            </div>
-          ))}
-          <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6"
-            : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-4 pb-6 lg:px-12"}>
-            <div className={column}>
-              {phone && (
-                <div className="-mr-2 flex flex-wrap items-center justify-end gap-1 pb-3" data-testid="page-controls">
-                  {mode === "history" ? historyBar : <>{backTo && back}{controls}</>}
-                </div>
-              )}
+          <article ref={measureArticle} className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-3 pb-6"
+            : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-5 pb-6 lg:px-12"}>
+            <div className={PAGE_COLUMN_CLASS_NAME}>
               {notice && <p className={noticeClass("attention", "mb-3 rounded-md px-3 py-2 text-sm")}>{notice}</p>}
               {migration.data?.state === "proposed" && (
                 <p className={noticeClass("secondary", "mb-3 flex items-center gap-2 rounded-md px-3 py-2 text-sm")} data-testid="page-migration-notice">
@@ -1056,7 +1329,7 @@ function PagesView({
               )}
               {mode === "history" && page ? (
                 <div className={cn("flex gap-6", phone && history.news.length > 0 && "pb-28")}>
-                  <div className="page-byline-room relative min-w-0 max-w-3xl flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
+                  <div className="relative min-w-0 flex-1">
                     {!roomy && !history.replay && historyRail}
                     {history.replay && history.revisions.find((r) => r.revision === history.since) ? (
                       <PageReplayStage spaceId={spaceId} pageId={page.pageId} token={token}
@@ -1067,143 +1340,133 @@ function PagesView({
                         onDone={() => { history.setReplay(null); history.choose("since"); }} />
                     ) : <PageHistoryDocument history={history} references={references} mediaUrl={mediaUrl} />}
                   </div>
-                  {roomy && history.replay && <aside className="w-80 shrink-0"><div className="sticky top-4 pt-12"><PageRewindColumn history={history} /></div></aside>}
                   {!roomy && history.replay && <PageRewindColumn history={history} compact />}
                   {phone && <PageRewindDock history={history} />}
-                  {roomy && !history.replay && <aside className="w-80 shrink-0"><div className="sticky top-4 max-h-[calc(100dvh-8rem)] overflow-y-auto">{historyRail}</div></aside>}
                 </div>
               ) : (
-                <div className="flex gap-6">
-                  <div ref={docColumn} className={cn("relative min-w-0 max-w-3xl flex-1", !pending && "page-byline-room [&_.page-document>h1:first-of-type]:mb-[46px]")}>
-                    <PagePens pens={edgePens} room={penRoom} onJump={jumpTo} onOpen={(p) => setDialog({ kind: "agent", key: p.key })} />
-                    {suggestionMark && suggestedBy && (
-                      <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"
-                        label={`${suggestedBy} suggests this change, ${suggesting.current + 1} of ${suggesting.count}`}>
-                        {suggestionMark.away && waiting.face && (
-                          <button type="button" className="page-change-face grid size-8 place-items-center rounded-full" aria-label={`${suggestedBy}, show its change`}
-                            title={`${suggestedBy} suggests · ${suggesting.current + 1} of ${suggesting.count}`}
-                            onClick={() => suggestionControl.current?.step(0)}>
-                            <Face of={waiting.face} size="sm" shape="circle" glass={false} className="pointer-events-none rounded-full" />
-                          </button>
-                        )}
-                        <button type="button" onClick={() => suggestionControl.current?.take()} aria-label="Take this change"
-                          title={phone ? "Accept" : "Accept (Tab)"} className="page-change-button is-primary grid size-8 place-items-center rounded-full [-webkit-tap-highlight-color:transparent] active:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"><Check className="size-4" /></button>
-                        <button type="button" onClick={() => suggestionControl.current?.leave()} aria-label="Leave this change"
-                          title={phone ? "Skip" : "Skip (Esc)"} className="page-change-button grid size-8 place-items-center rounded-full text-muted-foreground [-webkit-tap-highlight-color:transparent] active:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"><X className="size-4" /></button>
-                      </PageChangeMark>
+                <div ref={docColumn} className="relative min-w-0">
+                  {suggestionMark && suggestedBy && (
+                    <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"
+                      label={`${suggestedBy} suggests this change, ${suggesting.current + 1} of ${suggesting.count}`}>
+                      {suggestionMark.away && waiting.face && (
+                        <button type="button" className="page-change-face grid size-8 place-items-center rounded-full" aria-label={`${suggestedBy}, show its change`}
+                          title={`${suggestedBy} suggests · ${suggesting.current + 1} of ${suggesting.count}`}
+                          onClick={() => suggestionControl.current?.step(0)}>
+                          <Face of={waiting.face} size="sm" shape="circle" glass={false} className="pointer-events-none rounded-full" />
+                        </button>
+                      )}
+                      <button type="button" onClick={() => suggestionControl.current?.take()} aria-label="Take this change"
+                        title={phone ? "Accept" : "Accept (Tab)"} className="page-change-button is-primary grid size-8 place-items-center rounded-full [-webkit-tap-highlight-color:transparent] active:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"><Check className="size-4" /></button>
+                      <button type="button" onClick={() => suggestionControl.current?.leave()} aria-label="Leave this change"
+                        title={phone ? "Skip" : "Skip (Esc)"} className="page-change-button grid size-8 place-items-center rounded-full text-muted-foreground [-webkit-tap-highlight-color:transparent] active:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"><X className="size-4" /></button>
+                    </PageChangeMark>
+                  )}
+                  {!drawn && document.data && (
+                    <div className="min-h-[50vh]">
+                      <PageDocumentStatic body={document.data.body} testId="page-preview" references={references} mediaUrl={mediaUrl} />
+                    </div>
+                  )}
+                  {!pending && !drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
+                    <PageDocumentSkeleton label="Loading page" />
+                  )}
+                  <div className={drawn ? undefined : "hidden"}>
+                    {session && (
+                      <PageEditor key={session.doc.guid} session={session} canEdit={canEdit} writeOn={writeOn}
+                        {...(coWriter ? { placeholder: onboardingCopy.coWrite.firstLine(coWriter) } : {})}
+                        onReady={() => setSessionState((s) => stepPageSession(s, { type: "editor-ready" }))}
+                        suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
+                        suggestionControl={suggestionControl} actions={sectionActions}
+                        onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
+                        follow={follow} onOpenConversation={openConversation} discussions={discussions}
+                        programs={programsByName} onProgramsPresent={setHasProgram} onAnswerOpenCard={answerProgramOpenCard} references={references} completion={completion}
+                        summons={pageSummons} focusedConversationId={activeConversationId ?? focused} readCard={readCard}
+                        onFocusConversation={setFocused} inlineComments={inlineCommentHandlers}
+                        onAnchorOffsets={setAnchorTops} cursorPresence={cursorPresence}
+                        cursorFace={(state) => {
+                          const p = state as PagePresenceState;
+                          return p.user ? presentFace(p) : null;
+                        }}
+                        readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia}
+                        insertMediaRef={insertMediaRef} renameTitleRef={renameTitleRef} onChanges={setSessionChanges}
+                        blame={blame} />
                     )}
-                    {!drawn && document.data && (
-                      <div className="min-h-[50vh]">
-                        <PageDocumentStatic body={document.data.body} testId="page-preview" references={references} mediaUrl={mediaUrl} onAnchorOffsets={setPreviewTops} />
+                    {pending && drawn && (
+                      <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-page-starters">
+                        {writers.agents.slice(0, 4).map((agent) => (
+                          <button
+                            key={agent.harness}
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => void coWrite(agent.harness, null)}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                          >
+                            <Face
+                              of={{ kind: "agent", name: agent.harness, harness: agent.harness }}
+                              size="xs"
+                              shape="circle"
+                              glass={false}
+                              className="size-4! pointer-events-none rounded-full"
+                            />
+                            <span>Co-write with @{agent.harness}</span>
+                          </button>
+                        ))}
+                        <span className="ml-auto text-[11px] text-muted-foreground/70">
+                          Type to create · @ to summon · / to insert media
+                        </span>
                       </div>
                     )}
-                    {!pending && !drawn && !document.data && !document.isError && (tree.isLoading || document.isLoading || Boolean(page)) && (
-                      <PageDocumentSkeleton label="Loading page" />
-                    )}
-                    <div className={drawn ? undefined : "hidden"}>
-                      {session && (
-                        <PageEditor key={session.doc.guid} session={session} canEdit={canEdit} writeOn={writeOn}
-                          {...(coWriter ? { placeholder: onboardingCopy.coWrite.firstLine(coWriter) } : {})}
-                          onReady={() => setSessionState((s) => stepPageSession(s, { type: "editor-ready" }))}
-                          commentInMargin={marginOn} onCommentBox={setCommentBox}
-                          suggestions={drawn ? waiting.suggestions : null} onSuggestions={setSuggesting}
-                          suggestionControl={suggestionControl} actions={sectionActions} headingActions={headingActions} sections={sections}
-                          onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
-                          follow={follow} onOpenConversation={openConversation} discussions={discussions}
-                          programs={programsByName} onProgramsPresent={setHasProgram} onAnswerOpenCard={answerProgramOpenCard} references={references} completion={completion}
-                          summons={pageSummons} focusedConversationId={activeConversationId ?? focused} readCard={readCard}
-                          onFocusConversation={setFocused} onAnchorOffsets={setAnchorTops} cursorPresence={cursorPresence}
-                          cursorFace={(state) => {
-                            const p = state as PagePresenceState;
-                            return p.user ? presentFace(p) : null;
-                          }}
-                          readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia} insertMediaRef={insertMediaRef} onChanges={setSessionChanges}
-                          blame={blame} writing={writingNow} />
-                      )}
-                      {pending && drawn && (
-                        <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-page-starters">
-                          {writers.agents.slice(0, 4).map((agent) => (
-                            <button
-                              key={agent.harness}
-                              type="button"
-                              onMouseDown={(event) => event.preventDefault()}
-                              onClick={() => void coWrite(agent.harness, null)}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                            >
-                              <Face
-                                of={{ kind: "agent", name: agent.harness, harness: agent.harness }}
-                                size="xs"
-                                shape="circle"
-                                glass={false}
-                                className="size-4! pointer-events-none rounded-full"
-                              />
-                              <span>Co-write with @{agent.harness}</span>
-                            </button>
-                          ))}
-                          <span className="ml-auto text-[11px] text-muted-foreground/70">
-                            Type to create · @ to summon · / to insert media
-                          </span>
-                        </div>
-                      )}
-                    </div>
                   </div>
-                  {marginOn && (
-                    <aside className="w-80 shrink-0">
-                      {changesOpen && sessionChanges ? (
-                        <div className="sticky top-4">
-                          <PageSessionChangesList list={changeList} changes={sessionChanges} onClose={() => setChangesOpen(false)} />
-                        </div>
-                      ) : (drawn || openInMargin || (document.data && links.data)) && (
-                        <PageMargin conversations={marginCards} tops={drawn ? anchorTops : previewTops} focusedId={focused} canResolve={canEdit}
-                          writers={marginWriters} editors={editors} view={marginView} end={marginEnd}
-                          onJump={(top) => { if (baseColumnTop !== null) scrollToContent(baseColumnTop + top); }}
-                          onWriter={(w) => setDialog({ kind: "agent", key: w.key })}
-                          writerActions={(person) => {
-                            const c = agentControls(person);
-                            return (
-                              <>
-                                {c.switchTo && <button type="button" onClick={c.switchTo.run} className={actionClass({ variant: "primary", size: "sm" })}>{c.switchTo.label}</button>}
-                                {c.undo && <button type="button" onClick={c.undo} className={actionClass({ variant: "secondary", size: "sm" })}>Undo</button>}
-                                {c.stop && <button type="button" onClick={c.stop} className={actionClass({ variant: "secondary", size: "sm" })}>Stop</button>}
-                              </>
-                            );
-                          }}
-                          openId={openInMargin ? activeConversationId : null} draft={drawn ? commentBox : null}
-                          {...(renderConversation ? { renderOpen: () => renderConversation("margin") } : {})}
-                          {...(onCloseConversation ? { onClose: onCloseConversation } : {})}
-                          {...(onExpandConversation ? { onExpand: onExpandConversation } : {})}
-                          onOpen={openConversation} onResolve={(linkId) => void resolveDiscussion(linkId)} onFocus={setFocused} />
-                      )}
-                    </aside>
-                  )}
                 </div>
               )}
             </div>
           </article>
         </div>
       </div>
-      {phone && mode === "page" && drawn && (
-        <PagePhoneDock caller={caller?.agent ?? null} starting={caller?.starting ?? false} onCall={() => setDialog({ kind: "write" })} />
+      {mode === "history" && page && roomy && (
+        <aside
+          aria-label="Version history"
+          className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+        >
+          <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-[var(--app-band,3.25rem)]">
+            {history.replay ? <div className="sticky top-0"><PageRewindColumn history={history} /></div> : historyRail}
+          </div>
+        </aside>
+      )}
+      {showPageDetailsDrawer && page && (
+        <PageDetailsDrawer
+          pageTitle={currentPageTitle}
+          headRevision={page.headRevision}
+          summaryExcerpt={pageSummaryExcerpt}
+          lastEdit={lastEdit}
+          conversationCount={conversations.length}
+          conversations={conversations}
+          canResolve={canEdit}
+          resolvingLinkIds={resolvingLinkIds}
+          outlineEntries={pageOutlineEntries}
+          activeOutlineId={activePageOutlineId}
+          onSelectOutlineEntry={handleSelectPageOutlineEntry}
+          getOutlineEntryLink={getPageOutlineEntryLink}
+          collaborators={pageCollaborators}
+          onJumpToCollaborator={jumpToCollaborator}
+          onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
+          onOpenConversation={openConversation}
+          onResolveConversation={(linkId) => void resolveDiscussion(linkId)}
+          onForceResolveConversation={(linkId) => void forceResolveDiscussion(linkId)}
+          overlayOpen={showPageDetailsOverlay}
+          onCloseOverlay={() => setOverlayDetailsOpen(false)}
+        />
       )}
       {docked && renderConversation?.("dock")}
       {sessionChanges && mode === "page" && (
         <>
           <PageUndoNotice notice={undoNotice} changes={sessionChanges} onShowChanges={() => setChangesOpen(true)} />
-          <PageDialog open={changesOpen && !marginOn} onClose={() => setChangesOpen(false)} id="page-session-changes-title" title="Changes since you opened">
+          <PageDialog open={changesOpen} onClose={() => setChangesOpen(false)} id="page-session-changes-title" title="Changes since you opened">
             <PageSessionChangesList list={changeList} changes={sessionChanges} />
           </PageDialog>
         </>
       )}
       {page && (
         <>
-          {((dialog && typeof dialog === "object" && dialog.kind === "write") || tapped) && (
-            <PageWriteWith agents={writers.agents} onClose={() => setDialog(null)}
-              working={tapped ? { name: tapped.name, face: tapped.face, doing: tapped.detail } : null}
-              onStart={(harness) => { setDialog(null); void coWrite(harness, null); }}
-              {...(tappedControls?.switchTo ? { switchTo: tappedControls.switchTo } : {})}
-              onOpenConversation={tapped?.conversationId ? () => { setDialog(null); openConversation(tapped.conversationId!); } : null}
-              onStop={tappedControls?.stop ?? null} onUndo={tappedControls?.undo ?? null} />
-          )}
           <DeletePageDialog open={dialog === "delete"} title={page.title} hasChildren={hasChildren} onClose={() => setDialog(null)} onDelete={removePage} />
           <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
             canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
@@ -1217,7 +1480,11 @@ function PagesView({
           <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>
             <ConversationList conversations={conversations} blocks={blocks} onOpen={openConversation}
               focusBlockId={listSection?.blockId ?? null}
-              {...(canEdit ? { onResolve: (linkId: string) => void resolveDiscussion(linkId) } : {})} />
+              {...(canEdit ? {
+                onResolve: (linkId: string) => void resolveDiscussion(linkId),
+                resolvingLinkIds,
+                onForceResolve: (linkId: string) => void forceResolveDiscussion(linkId),
+              } : {})} />
           </PageDialog>
         </>
       )}
@@ -1262,8 +1529,15 @@ function PagesOverview({ spaceId, pages, overview, page }: {
   useScopedEffect("visit", "pages-overview-escape", (scope) => {
     if (!docked || !onCloseConversation) return;
     scope.listen(window, "keydown", (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable], [role='dialog'], [role='menu']")) return;
+      if (event.key !== "Escape") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, [role='dialog'], [role='menu'], [data-live-block-completion-popover], .app-mention-suggestions")) return;
+      const liveEditor = target?.closest("[data-live-block-editor]");
+      if (liveEditor) {
+        if ((liveEditor.textContent ?? "").trim().length > 0) return;
+      } else if (event.defaultPrevented || target?.closest("[contenteditable]")) {
+        return;
+      }
       onCloseConversation();
     });
   }, [docked, onCloseConversation]);

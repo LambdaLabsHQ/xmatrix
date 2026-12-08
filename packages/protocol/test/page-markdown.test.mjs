@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 
-import { gitHubFileReferenceFrom, gitHubFileReferenceHref, gitHubFileReferences, gitHubFileUrl, mergePagePreservingConflicts, mergePageText, mergePageWords, pageBlockAt, pageBlocks, pageChangeGist, pageChangedBlocks, pageHeadingSlug, pageOutline, pageRemovedSections, pageSection, parseGitHubFileReference, replacePageSection } from "../dist/index.js";
+import { gitHubFileReferenceFrom, gitHubFileReferenceHref, gitHubFileReferences, gitHubFileUrl, mergePageConverging, mergePageText, mergePageWords, pageBlockAt, pageBlocks, pageChangeGist, pageChangedBlocks, pageHeadingSlug, pageOutline, pageRemovedSections, pageSection, parseGitHubFileReference, replacePageSection } from "../dist/index.js";
 
 const page = `Intro line
 # Relay Storage
@@ -194,34 +196,94 @@ test("monotonic continuations converge cleanly without emitting Concurrent edit 
   // Exact regression: continued typing arriving with stale baseBody converges cleanly in both orders.
   assert.deepEqual(mergePageWords(base, mid, full), { ok: true, text: full });
   assert.deepEqual(mergePageWords(base, full, mid), { ok: true, text: full });
-  assert.deepEqual(mergePagePreservingConflicts(base, mid, full, "Daniel"), { text: full, conflicts: 0 });
-  assert.deepEqual(mergePagePreservingConflicts(base, full, mid, "Daniel"), { text: full, conflicts: 0 });
+  assert.deepEqual(mergePageConverging(base, mid, full, "theirs"), { text: full, overlaps: 0 });
+  assert.deepEqual(mergePageConverging(base, full, mid, "theirs"), { text: full, overlaps: 0 });
   assert.deepEqual(mergePageWords(base, mid, full, "ours"), { ok: true, text: full },
     "prefer mode must not duplicate shared prefix continuation");
 
   // Mid-word auto-commit continuation, multi-line continuation, anchored mid-sentence insertion, and monotonic backspace.
-  assert.deepEqual(mergePagePreservingConflicts("当前\n", "当前 web/h\n", "当前 web/hub 加载异常慢\n", "Daniel"),
-    { text: "当前 web/hub 加载异常慢\n", conflicts: 0 });
-  assert.deepEqual(mergePagePreservingConflicts("当前\n", "当前 web/hub\n", "当前 web/hub\n\n加载异常慢 @antigravity\n", "Daniel"),
-    { text: "当前 web/hub\n\n加载异常慢 @antigravity\n", conflicts: 0 });
-  assert.deepEqual(mergePagePreservingConflicts("当前\n", "当前 web/hub 异常慢\n", "当前 web/hub 加载异常慢 @antigravity\n", "Daniel"),
-    { text: "当前 web/hub 加载异常慢 @antigravity\n", conflicts: 0 });
-  assert.deepEqual(mergePagePreservingConflicts("当前 webhub\n", "当前 webh\n", "当前 w\n", "Daniel"),
-    { text: "当前 w\n", conflicts: 0 });
-  assert.deepEqual(mergePagePreservingConflicts("web/hub\n", "当前 web/hub\n", "现在 当前 web/hub\n", "Daniel"),
-    { text: "现在 当前 web/hub\n", conflicts: 0 });
+  assert.deepEqual(mergePageConverging("当前\n", "当前 web/h\n", "当前 web/hub 加载异常慢\n", "theirs"),
+    { text: "当前 web/hub 加载异常慢\n", overlaps: 0 });
+  assert.deepEqual(mergePageConverging("当前\n", "当前 web/hub\n", "当前 web/hub\n\n加载异常慢 @antigravity\n", "theirs"),
+    { text: "当前 web/hub\n\n加载异常慢 @antigravity\n", overlaps: 0 });
+  assert.deepEqual(mergePageConverging("当前\n", "当前 web/hub 异常慢\n", "当前 web/hub 加载异常慢 @antigravity\n", "theirs"),
+    { text: "当前 web/hub 加载异常慢 @antigravity\n", overlaps: 0 });
+  assert.deepEqual(mergePageConverging("当前 webhub\n", "当前 webh\n", "当前 w\n", "theirs"),
+    { text: "当前 w\n", overlaps: 0 });
+  assert.deepEqual(mergePageConverging("web/hub\n", "当前 web/hub\n", "现在 当前 web/hub\n", "theirs"),
+    { text: "现在 当前 web/hub\n", overlaps: 0 });
 
-  // Genuinely diverging edits, deletion-vs-extension, and surrogate-pair emojis still conflict safely.
-  const keepBaseVsReplace = mergePagePreservingConflicts("Status: in progress\n", "Status: shipped\n", "Status: in progress and shipped\n", "Alex");
-  assert.equal(keepBaseVsReplace.conflicts, 1);
-  assert.match(keepBaseVsReplace.text, /Concurrent edit by Alex/u);
+  // Genuinely diverging edits, deletion-vs-extension, and surrogate-pair emojis converge cleanly
+  // with ZERO `[Concurrent edit ...]` markers injected into document prose.
+  const keepBaseVsReplace = mergePageConverging("Status: in progress\n", "Status: shipped\n", "Status: in progress and shipped\n", "ours");
+  assert.equal(keepBaseVsReplace.overlaps, 1);
+  assert.equal(keepBaseVsReplace.text, "Status: shipped and shipped\n");
+  assert.doesNotMatch(keepBaseVsReplace.text, /Concurrent edit/u);
 
-  const deleteVsExtend = mergePagePreservingConflicts("Shipped\n", "\n", "Shipped later\n", "Alex");
-  assert.equal(deleteVsExtend.conflicts, 1);
+  const deleteVsExtend = mergePageConverging("Shipped\n", "\n", "Shipped later\n", "ours");
+  assert.equal(deleteVsExtend.overlaps, 1);
+  assert.equal(deleteVsExtend.text, "\n");
+  assert.doesNotMatch(deleteVsExtend.text, /Concurrent edit|removed this block/u);
 
-  const emojiDiverge = mergePagePreservingConflicts("当前 😀\n", "当前 🚀\n", "当前 🔥\n", "Alex");
-  assert.equal(emojiDiverge.conflicts, 1);
-  assert.equal(emojiDiverge.text.includes("🚀") && emojiDiverge.text.includes("🔥"), true);
+  const deleteVsExtendIncoming = mergePageConverging("Shipped\n", "Shipped later\n", "\n", "theirs");
+  assert.equal(deleteVsExtendIncoming.overlaps, 1);
+  assert.equal(deleteVsExtendIncoming.text, "\n");
+  assert.doesNotMatch(deleteVsExtendIncoming.text, /Concurrent edit|removed this block/u);
+
+  const cjkDeletionAndRewrite = mergePageConverging(
+    "旧段落内容\n\n优化方案\n",
+    "旧段落内容补充\n\n优化缓存\n",
+    "优化缓存的话，我们是不是可以进一步降低成本，提高加价来提高利润，同时对客户价格还下降\n",
+    "theirs",
+  );
+  assert.doesNotMatch(cjkDeletionAndRewrite.text, /Concurrent edit|removed this block/u);
+  assert.match(cjkDeletionAndRewrite.text, /优化缓存的话，我们是不是可以进一步降低成本/u);
+
+  const emojiDiverge = mergePageConverging("当前 😀\n", "当前 🚀\n", "当前 🔥\n", "theirs");
+  assert.equal(emojiDiverge.overlaps, 1);
+  assert.equal(emojiDiverge.text, "当前 🔥\n");
+  assert.doesNotMatch(emojiDiverge.text, /Concurrent edit/u);
+
+  // Overlapping word replacement resolves deterministically to prefer without conflict banners.
+  const replaced = mergePageConverging("Status: in progress\n", "Status: shipped\n", "Status: blocked\n", "theirs");
+  assert.equal(replaced.overlaps, 1);
+  assert.equal(replaced.text, "Status: blocked\n");
+  assert.doesNotMatch(replaced.text, /Concurrent edit/u);
+
+  // Fenced code blocks stay balanced on overlapping edits.
+  const fenceMerge = mergePageConverging(
+    "```ts\nconst a = 1;\n```\n",
+    "```ts\nconst a = 2;\n```\n",
+    "```ts\nconst a = 3;\n```\n",
+    "theirs",
+  );
+  assert.equal((fenceMerge.text.match(/^```/gmu) ?? []).length % 2, 0);
+  assert.doesNotMatch(fenceMerge.text, /Concurrent edit/u);
+});
+
+test("static invariant: no runtime source in protocol, hub, or web can emit Concurrent edit markers", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../../..");
+  const roots = [
+    path.join(repoRoot, "packages/protocol/src"),
+    path.join(repoRoot, "packages/hub/src"),
+    path.join(repoRoot, "apps/web/src"),
+  ];
+  const forbidden = /["'`](?:[^"'`]*\[Concurrent edit\b|[^"'`]*Concurrent edit by\b|[^"'`]*removed this block\])/u;
+  const offenders = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (/\.(?:ts|tsx|js|mjs|cjs)$/u.test(entry) && !entry.includes(".test.")) {
+        const text = readFileSync(full, "utf8");
+        if (forbidden.test(text)) offenders.push(path.relative(repoRoot, full));
+      }
+    }
+  };
+  for (const root of roots) walk(root);
+  assert.deepEqual(offenders, [], `Forbidden conflict marker literals found in: ${offenders.join(", ")}`);
 });
 
 test("an edit reads as the lines it touched, words marked where they stand", async () => {

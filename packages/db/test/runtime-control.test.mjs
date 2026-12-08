@@ -217,8 +217,22 @@ test("the first Agent reply is recorded once against its exact Launch", async ()
     ["channel-1", "run-1", "2026-09-04T00:00:01.250Z"]);
 });
 
+function launchEnvelope(overrides = {}) {
+  return [{
+    authorized: true,
+    launches: [],
+    outcomes: [],
+    continuations: [],
+    executions: [],
+    targets: [],
+    launch_choices: [],
+    asks: [],
+    stops: [],
+    ...overrides,
+  }];
+}
+
 test("Agent Launch history remains readable after its Channel is archived", async () => {
-  const archivedChannel = { ...channel, archived_at: "2026-09-13T09:47:24.026Z" };
   const launch = {
     launch_id: "launch-archived", channel_id: "channel-1", trigger_id: "message-1", target_name: "Alpha", target_runtime: "codex",
     target_metadata_json: {}, launch_kind: "agent_mention_spawn", run_id: "run-1",
@@ -226,8 +240,7 @@ test("Agent Launch history remains readable after its Channel is archived", asyn
     created_at: "2026-09-13T08:35:24.705Z", updated_at: "2026-09-13T08:35:25.705Z",
   };
   const db = database((query) => placedChannel(query) ?? (
-    query.name === "channel_capability_runtime_history_read_v3" ? [archivedChannel]
-        : query.name === "runtime_agent_launches_query_v5" ? [launch] : []));
+    query.name === "runtime_agent_launches_envelope_v1" ? launchEnvelope({ launches: [launch] }) : []));
 
   const value = await new PostgresRuntimeRepository(db).queryAgentLaunches({
     requestId: "archived-launch-history", channelId: "channel-1",
@@ -235,10 +248,10 @@ test("Agent Launch history remains readable after its Channel is archived", asyn
   });
 
   assert.equal(value.launches[0].launchId, "launch-archived");
-  const authorization = db.calls.find((call) =>
-    call.name === "channel_capability_runtime_history_read_v3");
-  assert.ok(authorization);
-  assert.doesNotMatch(authorization.text, /archived_at IS NULL/u);
+  const envelopeQuery = db.calls.find((call) =>
+    call.name === "runtime_agent_launches_envelope_v1");
+  assert.ok(envelopeQuery);
+  assert.doesNotMatch(envelopeQuery.text, /archived_at IS NULL/u);
 });
 
 function connectedLaunch() {
@@ -312,8 +325,7 @@ test("Runtime reads route Run IDs into the placed physical shard", async () => {
 
 /** Answers the reads Agent Launch history makes for channel-1 of space-1. */
 function agentLaunchReads(query) {
-  return placedChannel(query) ?? (query.name === "channel_capability_runtime_history_read_v3"
-    ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 4 }] : []);
+  return placedChannel(query) ?? (query.name === "runtime_agent_launches_envelope_v1" ? launchEnvelope() : []);
 }
 
 test("a lost connection reading Agent Launch history replays the read once on a fresh session", async () => {
@@ -718,7 +730,12 @@ test(`routing rejection ${rejectionCode} binds publication, replays once, and ne
     if (query.name === 'space_placement_resolve_v1') return [activePlacementRow()];
     if (['channel_capability_runtime_new_work_v3', 'channel_capability_runtime_history_read_v3'].includes(query.name)) return allowed ? [channel] : [];
     if (query.name === 'runtime_initial_message_source_v7') return published ? [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 1 }] : [];
-    if (query.name === 'runtime_invocation_rejections_v5') return saved ? [{ ...saved, command_id: 'routing-preflight:message', created_at: '2026-09-22T18:00:00Z', expires_at: '2026-09-23T18:00:00Z' }] : [];
+    if (query.name === 'runtime_agent_launches_envelope_v1') {
+      return launchEnvelope({
+        authorized: allowed,
+        outcomes: saved ? [{ ...saved, command_id: 'routing-preflight:message', created_at: '2026-09-22T18:00:00Z', expires_at: '2026-09-23T18:00:00Z' }] : [],
+      });
+    }
     if (query.name === 'runtime_replay_read_v1') return saved ? [saved] : [];
     if (query.name === 'runtime_replay_upsert_v1') saved = { command_kind: query.values[3], request_digest: query.values[4], result_json: JSON.parse(query.values[5]) };
     return [];
@@ -776,11 +793,13 @@ test('resting-wake rejections store targetRef and commandPrefix separately and q
     if (query.name === 'runtime_replay_upsert_v1') {
       saved = { command_id: query.values[2], command_kind: query.values[3], request_digest: query.values[4], result_json: JSON.parse(query.values[5]) };
     }
-    if (query.name === 'runtime_invocation_rejections_v5') {
-      queriedCommandIds = query.values[1];
-      return saved && queriedCommandIds.includes(saved.command_id)
-        ? [{ ...saved, created_at: '2026-12-03T12:00:02Z', expires_at: '2026-12-04T12:00:02Z' }]
-        : [];
+    if (query.name === 'runtime_agent_launches_envelope_v1') {
+      queriedCommandIds = query.values[10];
+      return launchEnvelope({
+        outcomes: saved && queriedCommandIds.includes(saved.command_id)
+          ? [{ ...saved, created_at: '2026-12-03T12:00:02Z', expires_at: '2026-12-04T12:00:02Z' }]
+          : [],
+      });
     }
     return [];
   });
@@ -955,30 +974,42 @@ test("Instance quota persistence uses its Run binding and leaves no per-Instance
   assert.equal(write.values[4], "owner");
 });
 
+/** Shared presentation write fixture for HUB-FD / HUB-FP recovery cases. */
+function presentationWriteInput(requestId) {
+  return {
+    requestId, actorUserId: "owner", spaceId: "space-1", instanceId: "instance-1",
+    at: new Date().toISOString(), presentation: { model: "m", usage: { totalTokens: 7 } },
+  };
+}
+
+/** Placement + presentation write, with optional write/binding hooks for recovery cases. */
+function presentationWriteDatabase({ onWrite, onBinding } = {}) {
+  return database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      if (onWrite) return onWrite();
+      return [{ instance_id: "instance-1", run_id: "bound-run" }];
+    }
+    if (query.name === "runtime_instance_quota_binding_v1") {
+      if (onBinding) return onBinding();
+      return [{ owner_user_id: "owner", machine_id: "bound-machine", harness: "claude" }];
+    }
+    return [];
+  });
+}
+
 // HUB-FD: recordInstancePresentation hit 55P03 lock timeout on runtime_instance_presentation_v6
 // with no lock-timeout replay; its database-only write must replay once on 55P03 (and bound at 2
 // attempts), never replay non-55P03 answered errors, and run its quota-binding read as single_read.
 test("recordInstancePresentation replays once on 55P03 lock timeout and uses single_read for quota binding (HUB-FD)", async () => {
-  const input = {
-    requestId: "pres-retry",
-    actorUserId: "owner",
-    spaceId: "space-1",
-    instanceId: "instance-1",
-    at: new Date().toISOString(),
-    presentation: { model: "m", usage: { totalTokens: 7 } },
-  };
+  const input = presentationWriteInput("pres-retry");
   let attempts = 0;
-  const recovering = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_instance_presentation_v6") {
+  const recovering = presentationWriteDatabase({
+    onWrite: () => {
       attempts += 1;
       if (attempts === 1) throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
       return [{ instance_id: "instance-1", run_id: "bound-run" }];
-    }
-    if (query.name === "runtime_instance_quota_binding_v1") {
-      return [{ owner_user_id: "owner", machine_id: "bound-machine", harness: "claude" }];
-    }
-    return [];
+    },
   });
   const ok = await new PostgresRuntimeRepository(recovering).recordInstancePresentation(input);
   assert.equal(ok.recorded, true);
@@ -987,28 +1018,70 @@ test("recordInstancePresentation replays once on 55P03 lock timeout and uses sin
   assert.equal(quotaContext?.statement, "single_read");
 
   let exhaustedAttempts = 0;
-  const exhausted = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_instance_presentation_v6") {
+  const exhausted = presentationWriteDatabase({
+    onWrite: () => {
       exhaustedAttempts += 1;
       throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
-    }
-    return [];
+    },
   });
   await assert.rejects(() => new PostgresRuntimeRepository(exhausted).recordInstancePresentation(input),
     error => error.code === "55P03");
   assert.equal(exhaustedAttempts, 2, "55P03 replay is bounded to one retry");
 
   let rejectedAttempts = 0;
-  const answered = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
-    if (query.name === "runtime_instance_presentation_v6") {
+  const answered = presentationWriteDatabase({
+    onWrite: () => {
       rejectedAttempts += 1;
       throw Object.assign(new Error("check violation"), { code: "23514" });
-    }
-    return [];
+    },
   });
   await assert.rejects(() => new PostgresRuntimeRepository(answered).recordInstancePresentation(input),
     error => error.code === "23514");
   assert.equal(rejectedAttempts, 1, "answered non-55P03 errors are never replayed");
+});
+
+// HUB-FP / HUB-CE: presentation write already committed; a lost wire or answered
+// 53300 on the lock-free quota-binding single_read must still answer recorded,
+// without a registration — never undo the write. SQL defects still surface.
+test("recordInstancePresentation keeps a committed write when quota-binding meets an outage (HUB-FP)", async () => {
+  const input = presentationWriteInput("pres-quota-outage");
+  const terminated = presentationWriteDatabase({
+    onBinding: () => { throw new Error("Connection terminated unexpectedly"); },
+  });
+  const soft = await new PostgresRuntimeRepository(terminated).recordInstancePresentation(input);
+  assert.equal(soft.recorded, true);
+  assert.equal(soft.registration, undefined);
+  assert.ok(terminated.calls.some(entry => entry.name === "runtime_instance_presentation_v6"));
+  assert.ok(terminated.calls.some(entry => entry.context?.operation === "runtime.instance.quota-binding"));
+
+  const capacity = presentationWriteDatabase({
+    onBinding: () => {
+      throw Object.assign(new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"),
+        { code: "53300" });
+    },
+  });
+  const softCapacity = await new PostgresRuntimeRepository(capacity).recordInstancePresentation(input);
+  assert.equal(softCapacity.recorded, true);
+  assert.equal(softCapacity.registration, undefined);
+
+  const defect = presentationWriteDatabase({
+    onBinding: () => { throw Object.assign(new Error("check violation"), { code: "23514" }); },
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(defect).recordInstancePresentation(input),
+    error => error.code === "23514");
+});
+
+// HUB-C9 / HUB-CE / HUB-FN: machine reachability reprojection and non-quota presence
+// writes pass observeQuota: false so cached usage never fires redundant quota-binding
+// reads or registration quota pool locks.
+test("recordInstancePresentation skips quota-binding read when observeQuota is false (HUB-CE)", async () => {
+  const db = presentationWriteDatabase();
+  const result = await new PostgresRuntimeRepository(db).recordInstancePresentation({
+    ...presentationWriteInput("pres-skip-quota"),
+    observeQuota: false,
+  });
+  assert.equal(result.recorded, true);
+  assert.equal(result.registration, undefined);
+  assert.ok(db.calls.some(entry => entry.name === "runtime_instance_presentation_v6"));
+  assert.equal(db.calls.some(entry => entry.name === "runtime_instance_quota_binding_v1"), false);
 });

@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import {
+  selectionBarVerticalPlacement,
+  selectionToolbarCapabilities,
+} from "@xmatrix/core-mbt";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
   BetweenHorizontalEnd, BetweenVerticalEnd, Code2, Columns3, FileCode2, ImagePlus, Rows3, Trash2, Heading1, Heading2, Heading3, Link2,
-  FileText, Hash, List, ListChecks, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Table,
-  Bold, Italic, Strikethrough,
+  FileText, Hash, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, Table,
 } from "lucide-react";
 import { toggleMark } from "prosemirror-commands";
 import type { Node as DocNode, ResolvedPos } from "prosemirror-model";
@@ -17,7 +20,7 @@ import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  staticFace, type AgentInvocationSelection, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
+  staticFace, type AgentInvocationSelection, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
 import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "@/components/dashboard/composer-completion";
@@ -31,7 +34,13 @@ import {
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
-import { isDeferrableImeDecorationTransaction, minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import {
+  isDeferrableImeDecorationTransaction,
+  isLiveBlockImeInputEvent,
+  isLiveBlockImeKeyEvent,
+  LIVE_BLOCK_IME_SETTLE_MS,
+  minimalTextPatch,
+} from "@/components/dashboard/live-block-editor-helpers";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
@@ -40,11 +49,11 @@ import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
 } from "@/components/dashboard/reference-complete";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { programsKey, type AnswerPageProgramCard } from "./page-program-chips";
-import { PageFactsStrip } from "./page-facts-strip";
 import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
@@ -52,20 +61,25 @@ import {
   insertPageMediaFiles, PAGE_MEDIA_ACCEPT, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
 } from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
-import { PageCommentBox, type PageCommentComposerContext, type PageCommentText } from "./page-comment-box";
-import type { MarginAgent } from "./page-margin-model";
-import { PageAuthorGutterLayer, PageBlameLayer, PageByline, type PageBlameSource } from "./page-blame";
-import { SectionAgentsInPage } from "./page-section-agents";
+import type { PageCommentComposerContext, PageCommentText } from "./page-comment-box";
+import { PageAuthorGutterLayer, type PageBlameSource } from "./page-blame";
 import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-mention-summons";
 import type { PageSessionChanges } from "./page-session-changes";
 import {
   addColumnAfter, addRowAfter, anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, deleteColumn, deleteRow, deleteTable, discussionsKey,
-  editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, scrollToSection,
-  sectionsKey, selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
-  type HeadingActions, type ReadCard, type SectionNote,
+  editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
+  selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
+  type ReadCard,
 } from "./page-editor-setup";
+import {
+  pageInlineCommentsKey,
+  pageInlineCommentsPlugin,
+  usePageInlineComments,
+  type PageInlineCommentDraft,
+  type PageInlineCommentHandlers,
+} from "./page-inline-comments";
 import { insertReference, triggersKey, type PageTrigger } from "./page-triggers";
-import type { WriteAgent } from "./page-write-with";
+import type { WriteAgent } from "./page-writers";
 import { instanceMention, type PageInstance } from "./page-instances";
 import {
   currentSuggestionTop, leaveSuggestion, pageSuggestions, showSuggestions, stepSuggestion, suggestionsKey,
@@ -74,7 +88,7 @@ import {
 
 /** The page's own controls over the suggestions laid over it. */
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
-export type { CursorPresence, Discussion, HeadingActions, SectionNote };
+export type { CursorPresence, Discussion };
 
 /**
  * The page, edited as a document (docs/design/pages-live-document.md §4):
@@ -83,55 +97,49 @@ export type { CursorPresence, Discussion, HeadingActions, SectionNote };
  * markdown for Agents, revisions and git.
  */
 
-/**
- * What a selected passage offers; the page view owns the action. Only Discuss: what acts on the whole
- * section (copying its link, who changed it) is the heading's, and asking an Agent is mentioning it in
- * the discussion.
- */
 export interface PageSectionActions {
   /** A conversation about the section; from a selection, anchored to that text. */
   discuss?: (blockId: string, anchor?: PassageAnchor) => void;
-  /**
-   * A comment on a passage (§4.2): a discussion of the passage whose first message is the comment, which an
-   * Agent takes and answers there and in the page.
-   */
+  /** An in-place comment anchored directly on a Page passage. */
   comment?: (blockId: string, anchor: PassageAnchor, comment: PageCommentText) => void;
-  /** The Agent at work on the page that takes a comment on the block, shown under the box. */
-  commentTaker?: (blockId: string) => MarginAgent | undefined;
-  /** What the comment box completes from, as a conversation's composer does. */
+  /** What the inline `@` composer completes from. */
   commentComposer?: PageCommentComposerContext;
 }
 
 type PassageAnchor = { quote: string; from: unknown; to: unknown };
-
-/** A comment being written on a passage, in the box under it. */
-interface CommentDraft { blockId: string; anchor: PassageAnchor; left: number; top: number; text: string }
 
 interface Toolbar {
   kind: BlockKind;
   link: string | null;
   empty: boolean;
   focused: boolean;
+  composing: boolean;
+  whollyInCodeBlock: boolean;
+  hasInlineCodeMark: boolean;
+  quoteLen: number;
   /** The selection is in a table, which shows its row and column controls. */
   inTable: boolean;
   trigger: PageTrigger | null;
   /** The marks the selection carries anywhere, which its button then takes off, as the shortcut does. */
-  marks: Record<FormatMark, boolean>;
+  marks: Record<SelectionFormatMark, boolean>;
 }
-
-type FormatMark = "strong" | "em" | "code" | "strike";
 
 function readToolbar(view: EditorView): Toolbar {
   const { state } = view;
-  const { from, to } = state.selection;
-  const has = (mark: FormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+  const { from, to, empty } = state.selection;
+  const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+  const selCtx = readEditorSelectionContext(state);
   return {
     marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
     kind: blockKind(state),
     link: linkAt(state),
-    empty: state.selection.empty,
+    empty,
     inTable: isInTable(state),
     focused: view.hasFocus(),
+    composing: view.composing,
+    whollyInCodeBlock: selCtx.whollyInCodeBlock,
+    hasInlineCodeMark: selCtx.hasInlineCodeMark,
+    quoteLen: selCtx.quoteLen,
     trigger: triggersKey.getState(state) ?? null,
   };
 }
@@ -379,17 +387,15 @@ function activeTextblockSnapshot(state: EditorState): {
   return { blockStart, text, start, end: start };
 }
 
-export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, sections, follow, writeOn,
-  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, headingActions, focusedConversationId = null, readCard = null,
-  onFocusConversation,
-  onAnchorOffsets, cursorPresence, cursorFace, onReady, commentInMargin = false, onCommentBox,
+export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, follow, writeOn,
+  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
+  onFocusConversation, inlineComments,
+  onAnchorOffsets, cursorPresence, cursorFace, onReady,
   suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, insertMediaRef, onChanges, blame, writing, summons }: {
+  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons }: {
   session: PageLiveSession;
-  /** Who wrote what, shown where the reader rests or selects and under the title; without it the page does not say. */
+  /** Who wrote what, revealed on hover in the left margin gutter. */
   blame?: PageBlameSource;
-  /** Whether one of the page's authors is changing it now. */
-  writing?: (author: PageAuthor) => boolean;
   /** What an empty page asks for instead of its title: someone co-writing it asks for its first line. */
   placeholder?: string;
   canEdit: boolean;
@@ -397,17 +403,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   /** The page's sections, whenever they change. */
   onBlocks?: (blocks: PageDocBlock[]) => void;
   actions?: PageSectionActions;
-  /** The page has a margin beside it: the comment box stands there, level with its passage, as a comment card does. */
-  commentInMargin?: boolean;
-  /**
-   * Where the comment box stands in the margin, from the top of the editor, and how tall it is; null when it is
-   * closed or under its passage. The margin makes room for it, so it never lies over a card or an open thread.
-   */
-  onCommentBox?: (box: { top: number; height: number } | null) => void;
-  /** Who is on each section and when it last changed, drawn beside it. */
-  sections?: Map<string, SectionNote>;
   /** A section to bring into view; a new `seq` follows again. */
-  follow?: { blockId: string; seq: number } | null;
+  follow?: { blockId: string; seq: number; align?: "center" | "start" } | null;
   /** Each new value puts the writer's caret at the end of the text, to go on writing there. */
   writeOn?: number;
   onOpenConversation?: (conversationId: string) => void;
@@ -418,17 +415,14 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   onProgramsPresent?: (present: boolean) => void;
   /** Answers an open Norn request card rendered inline under a `norn run` block. */
   onAnswerOpenCard?: AnswerPageProgramCard;
-  /** What a heading offers: its conversations, and on a phone a menu to write it with an Agent. */
-  headingActions?: HeadingActions;
-  /** The conversation whose passage is marked, because its card is being read. */
+  /** The conversation or comment whose passage is highlighted as focused. */
   focusedConversationId?: string | null;
-  /** The card being read in the margin: the section it is about is marked when it has no passage to mark. */
+  /** The conversation whose section is marked when its passage is gone. */
   readCard?: ReadCard | null;
-  onFocusConversation?: (conversationId: string) => void;
-  /**
-   * Where the margin's anchors are, from the top of the editor, whenever the
-   * document or its layout moves them (pages-live-document.md §4.4).
-   */
+  onFocusConversation?: (conversationId: string | null) => void;
+  /** Inline persisted Page comments rendered directly below their anchored visual line. */
+  inlineComments?: PageInlineCommentHandlers;
+  /** Where anchors are from the top of the editor (used for suggestions & collaborator jump). */
   onAnchorOffsets?: (offsets: Map<string, number>) => void;
   /** Which others' carets show, and which of them are idle; carets are drawn again when it changes. */
   cursorPresence?: CursorPresence;
@@ -458,6 +452,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   uploadMedia?: UploadPageMedia;
   /** Imperative handle for toolbar buttons to open the inline photo/video picker at the caret or trailing paragraph. */
   insertMediaRef?: MutableRefObject<(() => void) | null>;
+  /** Imperative handle for the sticky PageHeader to rename the document's leading `# H1` in Yjs. */
+  renameTitleRef?: MutableRefObject<((title: string) => void) | null>;
 }) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
@@ -514,6 +510,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     view.current?.dispatch(view.current.state.tr.setMeta("placeholder", placeholder));
   }, [placeholder]);
   const editable = useRef(canEdit);
+  const imeBusyRef = useRef(false);
+  const lastAppliedEditableRef = useRef<boolean | null>(null);
+  const pendingEditableSyncRef = useRef<boolean | null>(null);
   editable.current = canEdit;
   const blockChange = useRef(onBlockChange);
   blockChange.current = onBlockChange;
@@ -527,8 +526,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   answerOpenCard.current = onAnswerOpenCard;
   const focusConversation = useRef(onFocusConversation);
   focusConversation.current = onFocusConversation;
-  const heading = useRef<HeadingActions>(headingActions ?? { canEdit });
-  heading.current = headingActions ?? { canEdit };
   const ready = useRef(onReady);
   ready.current = onReady;
   const readFile = useRef(readGitHubFile);
@@ -546,6 +543,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         const element = document.createElement("span");
         element.className = "page-mention-summon";
         element.contentEditable = "false";
+        // Opening the summon popover leaves the editor's selection outside the `@mention`,
+        // otherwise ProseMirror's mousedown moves the caret into the raw mention and unmounts the chip.
+        element.addEventListener("mousedown", (event) => event.preventDefault());
         summonChips.set(element, mountSummonChip(element, summon.id));
         return element;
       } } : null;
@@ -599,33 +599,11 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [deliverPickedMedia, mediaPickerOwnerId, session.doc.guid]);
   const passageActions = useRef(actions);
   passageActions.current = actions;
-  const inMargin = useRef(commentInMargin);
-  inMargin.current = commentInMargin;
-  const [commentDraft, setCommentDraftState] = useState<CommentDraft | null>(null);
-  const draftRef = useRef<CommentDraft | null>(null);
-  const commentBox = useRef<HTMLDivElement | null>(null);
-  const commentBoxChange = useRef(onCommentBox);
-  commentBoxChange.current = onCommentBox;
-  const commentTop = commentDraft && commentInMargin ? commentDraft.top : null;
-  // The box grows as it is typed in; each height it takes is the room the margin keeps for it.
-  useLayoutEffect(() => {
-    const node = commentBox.current;
-    if (commentTop === null || !node) {
-      commentBoxChange.current?.(null);
-      return;
-    }
-    const report = () => commentBoxChange.current?.({ top: commentTop, height: node.offsetHeight });
-    report();
-    const observer = new ResizeObserver(report);
-    observer.observe(node);
-    return () => {
-      observer.disconnect();
-      commentBoxChange.current?.(null);
-    };
-  }, [commentTop]);
+  const [commentDraft, setCommentDraftState] = useState<PageInlineCommentDraft | null>(null);
+  const draftRef = useRef<PageInlineCommentDraft | null>(null);
   /** A comment closed before it was sent, by its passage's text. */
   const unsent = useRef<{ quote: string; text: string } | null>(null);
-  const setCommentDraft = useCallback((next: CommentDraft | null) => {
+  const setCommentDraft = useCallback((next: PageInlineCommentDraft | null) => {
     draftRef.current = next;
     setCommentDraftState(next);
   }, []);
@@ -675,7 +653,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const activeBlockRef = useRef<{ blockStart: number; text: string; start: number; end: number } | null>(null);
   const [blockDraftText, setBlockDraftText] = useState("");
   const pageFieldRef = useRef<ComposerField | null>(null);
-  const applyPageBlockDraft = useCallback((nextText: string) => {
+  const applyPageBlockDraft = useCallback((nextText: string, nextCursor?: number) => {
     const current = view.current;
     const snap = activeBlockRef.current;
     if (!current || current.isDestroyed || !snap) return;
@@ -685,15 +663,19 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     const from = latest.blockStart + patch.start;
     const to = latest.blockStart + patch.oldEnd;
     const tr = current.state.tr.insertText(patch.insert, from, to);
+    if (nextCursor !== undefined) {
+      const targetPos = Math.max(latest.blockStart, Math.min(latest.blockStart + nextCursor, tr.doc.content.size));
+      tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+    }
     current.dispatch(tr);
     current.focus();
   }, []);
   const pageComposerContext = actions?.commentComposer;
   const pageComposerCompletion = useComposerCompletion({
     draft: blockDraftText,
-    onDraftChange: (next) => {
+    onDraftChange: (next, nextCursor) => {
       setBlockDraftText(next);
-      applyPageBlockDraft(next);
+      applyPageBlockDraft(next, nextCursor);
     },
     onInvocationSelect: (next, selected) => {
       setBlockDraftText(next);
@@ -712,10 +694,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         mentionText: selected.text,
         selection: selected,
       });
-    },
-    onReferenceSelect: (next) => {
-      setBlockDraftText(next);
-      applyPageBlockDraft(next);
     },
     channel: null,
     space: pageComposerContext?.space ?? null,
@@ -749,33 +727,22 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     current.focus();
   }, []);
 
-  /** Opens the comment box under the selection, or, with `caretBlock`, under the caret's paragraph. */
+  /** Opens the inline comment box directly below the selection (or caret's paragraph). */
   const openComment = useCallback((current: EditorView, caretBlock: boolean) => {
-    if (!passageActions.current?.comment || !frame.current) return false;
+    if (!passageActions.current?.comment) return false;
     const { selection } = current.state;
-    if (selection.$from.parent.type.spec.code) return false;
     const anchor = selectionAnchor(current.state, session.fragment)
       ?? (caretBlock ? caretBlockAnchor(current.state, session.fragment) : null);
     if (!anchor) return false;
-    const [from, to] = selection.empty ? [selection.$from.start(), selection.$from.end()] : [selection.from, selection.to];
-    const box = frame.current.getBoundingClientRect();
-    const start = current.coordsAtPos(from, 1);
-    const end = current.coordsAtPos(to, -1);
-    // In the margin, level with the passage's first line; else under its last line, from where it starts when it
-    // is one line, else from the text's edge.
-    const oneLine = Math.abs(start.top - end.top) < 4;
-    const left = Math.max(0, Math.min(oneLine ? start.left - box.left - 10 : 0, box.width - 448));
-    const top = inMargin.current ? start.top - box.top - 8 : end.bottom - box.top + 6;
+    const from = selection.empty ? selection.$from.start() : selection.from;
     const text = unsent.current?.quote === anchor.quote ? unsent.current.text : "";
-    setCommentDraft({ blockId: pageDocBlockAt(current.state.doc, from), anchor, left, top, text });
-    current.dispatch(current.state.tr.setMeta(discussionsKey, { draft: { from: anchor.from, to: anchor.to } }));
+    setCommentDraft({ blockId: pageDocBlockAt(current.state.doc, from), anchor, text });
     return true;
   }, [session, setCommentDraft]);
 
   /**
-   * Closes the box. Sent (`collapse`) or left for somewhere else (`away`), the passage is no longer selected, so
-   * what is typed next does not replace it; left, the focus stays where the reader went. A comment closed unsent
-   * is kept for the passage.
+   * Closes the inline comment box. Sent (`collapse`) or left for somewhere else (`away`),
+   * the passage is no longer selected so typing next does not replace it.
    */
   const closeComment = useCallback(({ collapse = false, away = false } = {}) => {
     const draft = draftRef.current;
@@ -783,12 +750,41 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     unsent.current = !collapse && draft.text.trim() ? { quote: draft.anchor.quote, text: draft.text } : null;
     setCommentDraft(null);
     const current = view.current;
-    if (!current) return;
-    const tr = current.state.tr.setMeta(discussionsKey, { draft: null });
-    if (collapse || away) tr.setSelection(TextSelection.create(tr.doc, current.state.selection.to));
-    current.dispatch(tr);
+    if (!current || current.isDestroyed) return;
+    if (collapse || away) {
+      current.dispatch(current.state.tr.setSelection(TextSelection.create(current.state.doc, current.state.selection.to)));
+    }
     if (!away) current.focus();
   }, [setCommentDraft]);
+
+  const handleDraftText = useCallback((text: string) => {
+    const draft = draftRef.current;
+    if (draft) setCommentDraft({ ...draft, text });
+  }, [setCommentDraft]);
+  const handleDraftSend = useCallback((comment: PageCommentText) => {
+    const draft = draftRef.current;
+    if (!draft) return;
+    passageActions.current?.comment?.(draft.blockId, draft.anchor, comment);
+    closeComment({ collapse: true });
+  }, [closeComment]);
+  const handleDraftClose = useCallback((away?: boolean) => {
+    closeComment({ away });
+  }, [closeComment]);
+
+  const inlineCommentState = usePageInlineComments({
+    view: drawn?.view ?? null,
+    doc: drawn?.doc ?? null,
+    fragment: session.fragment,
+    handlers: inlineComments,
+    draft: commentDraft,
+    focusedConversationId,
+    onFocusConversation,
+    onDraftText: handleDraftText,
+    onDraftSend: handleDraftSend,
+    onDraftClose: handleDraftClose,
+  });
+  const inlineCommentDecorationsRef = useRef(inlineCommentState.getDecorations);
+  inlineCommentDecorationsRef.current = inlineCommentState.getDecorations;
 
   const sessionChanges = useRef(onChanges);
   sessionChanges.current = onChanges;
@@ -835,11 +831,29 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       blocksChange.current?.(blocks);
     };
     let imeComposing = false;
+    let imeSettling = false;
     let imeFlushTimer: number | null = null;
+    let imeKeyGraceTimer: number | null = null;
+    const isPageImeBusy = (view: EditorView) => imeComposing || imeSettling || imeKeyGraceTimer !== null || (!view.isDestroyed && view.composing);
     const deferredImeMetas = new Map<unknown, unknown>();
     const flushDeferredImeMetas = () => {
       imeFlushTimer = null;
-      if (editor.isDestroyed || imeComposing || editor.composing) return;
+      if (editor.isDestroyed || imeComposing) return;
+      if (editor.composing) {
+        imeFlushTimer = window.setTimeout(flushDeferredImeMetas, LIVE_BLOCK_IME_SETTLE_MS);
+        return;
+      }
+      imeSettling = false;
+      imeBusyRef.current = false;
+      if (pendingEditableSyncRef.current !== null && !editor.isDestroyed) {
+        const nextEditable = pendingEditableSyncRef.current;
+        pendingEditableSyncRef.current = null;
+        if (lastAppliedEditableRef.current !== nextEditable) {
+          lastAppliedEditableRef.current = nextEditable;
+          editor.setProps({ editable: () => nextEditable });
+          editor.dom.dataset.editable = nextEditable ? "true" : "false";
+        }
+      }
       if (deferredImeMetas.size > 0) {
         let tr = editor.state.tr;
         for (const [key, value] of deferredImeMetas) {
@@ -853,6 +867,26 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         else pageComposerCompletionRef.current.setCursor(-1);
       }
     };
+    const enterPageImeComposition = () => {
+      imeComposing = true;
+      imeSettling = false;
+      imeBusyRef.current = true;
+      if (imeFlushTimer !== null) {
+        window.clearTimeout(imeFlushTimer);
+        imeFlushTimer = null;
+      }
+      if (imeKeyGraceTimer !== null) {
+        window.clearTimeout(imeKeyGraceTimer);
+        imeKeyGraceTimer = null;
+      }
+    };
+    const schedulePageImeSettle = () => {
+      imeComposing = false;
+      imeSettling = true;
+      imeBusyRef.current = true;
+      if (imeFlushTimer !== null) window.clearTimeout(imeFlushTimer);
+      imeFlushTimer = window.setTimeout(flushDeferredImeMetas, LIVE_BLOCK_IME_SETTLE_MS);
+    };
 
     const editor = new EditorView(host.current, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
@@ -864,7 +898,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         onProgramsPresent: (present) => programsPresent.current?.(present),
         onAnswerOpenCard: (input) => answerOpenCard.current?.(input) ?? Promise.resolve(undefined),
         focusConversation: (conversationId) => focusConversation.current?.(conversationId),
-        headingActions: () => heading.current,
         cursorPresence: () => presenceOf.current,
         cursorAppearance: () => cursorAppearanceRef.current,
         readGitHubFile: () => readFile.current,
@@ -872,6 +905,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         uploadMedia: () => media.current.upload,
         localMedia,
         onMediaFailure: setMediaFailure,
+        extraPlugins: [pageInlineCommentsPlugin(() => inlineCommentDecorationsRef.current)],
       }), pageSuggestions(() => suggestionReport.current)] }),
       nodeViews: nodeViews(() => media.current.url
         ? { url: media.current.url, local: (file) => localMedia.get(file) } : undefined),
@@ -883,9 +917,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         if (this.isDestroyed) return;
         // Remote readers, presence ticks, and overlay refreshes mutate decoration DOM inside
         // contenteditable and abort active CJK IME composition; defer until compositionend.
-        if (isDeferrableImeDecorationTransaction(tr, imeComposing || this.composing)) {
+        if (isDeferrableImeDecorationTransaction(tr, isPageImeBusy(this))) {
           const deferrableKeys: readonly unknown[] = [
-            yCursorPluginKey, discussionsKey, programsKey, referencesKey, sectionsKey, "placeholder",
+            yCursorPluginKey, discussionsKey, pageInlineCommentsKey, programsKey, referencesKey, suggestionsKey, "placeholder",
           ];
           let captured = false;
           for (const key of deferrableKeys) {
@@ -903,7 +937,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         }
         if (tr.docChanged) {
           readBlocks(this);
-          setDrawn({ view: this, doc: this.state.doc });
+          const nextDoc = this.state.doc;
+          startTransition(() => setDrawn({ view: this, doc: nextDoc }));
         }
         const next = readToolbar(this);
         if (triggerKey(next.trigger) !== triggerKey(menu.current.trigger)) {
@@ -914,29 +949,71 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         const blockSnap = activeTextblockSnapshot(this.state);
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
-        setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-        if (!imeComposing && !this.composing && pageFieldRef.current) {
-          if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
-          else pageComposerCompletionRef.current.setCursor(-1);
+        const syncComposer = () => {
+          setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
+          if (!isPageImeBusy(this) && pageFieldRef.current) {
+            if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+            else pageComposerCompletionRef.current.setCursor(-1);
+          }
+        };
+        if (nextBlockText.includes("@") || pageComposerCompletionRef.current.isCompletionOpen) {
+          syncComposer();
+        } else {
+          startTransition(syncComposer);
         }
-        // Metadata-only transactions do not move the selection menu. Document and selection changes
-        // still render it, even when its controls match, to update its position.
-        if (tr.docChanged || tr.selectionSet || tr.storedMarksSet || !sameValue(shownToolbar.current, next)) showToolbar(next);
+        // Metadata-only transactions do not move the selection menu. Reposition on document/selection
+        // changes only when an inline surface (selection bar, table tools, or trigger menu) is active.
+        const needsReposition = !next.empty || next.inTable || Boolean(next.trigger);
+        if ((needsReposition && (tr.docChanged || tr.selectionSet || tr.storedMarksSet)) || !sameValue(shownToolbar.current, next)) {
+          showToolbar(next);
+        }
         measure();
       },
       handleDOMEvents: {
-        compositionstart: () => {
-          imeComposing = true;
-          if (imeFlushTimer !== null) {
-            window.clearTimeout(imeFlushTimer);
-            imeFlushTimer = null;
+        keydown: (_view, event) => {
+          const keyEvt = event as KeyboardEvent;
+          if (isLiveBlockImeKeyEvent(keyEvt)) {
+            if (keyEvt.isComposing) {
+              enterPageImeComposition();
+            } else {
+              imeBusyRef.current = true;
+              if (imeKeyGraceTimer !== null) window.clearTimeout(imeKeyGraceTimer);
+              imeKeyGraceTimer = window.setTimeout(() => {
+                imeKeyGraceTimer = null;
+                if (!imeComposing && !imeSettling) {
+                  imeBusyRef.current = false;
+                  flushDeferredImeMetas();
+                }
+              }, LIVE_BLOCK_IME_SETTLE_MS);
+            }
           }
           return false;
         },
+        beforeinput: (_view, event) => {
+          if (isLiveBlockImeInputEvent(event as InputEvent)) {
+            enterPageImeComposition();
+          }
+          return false;
+        },
+        input: (_view, event) => {
+          const input = event as InputEvent;
+          if (isLiveBlockImeInputEvent(input)) {
+            enterPageImeComposition();
+          } else if (imeComposing && !editor.composing) {
+            schedulePageImeSettle();
+          }
+          return false;
+        },
+        compositionstart: () => {
+          enterPageImeComposition();
+          return false;
+        },
+        compositionupdate: () => {
+          enterPageImeComposition();
+          return false;
+        },
         compositionend: () => {
-          imeComposing = false;
-          if (imeFlushTimer !== null) window.clearTimeout(imeFlushTimer);
-          imeFlushTimer = window.setTimeout(flushDeferredImeMetas, 40);
+          schedulePageImeSettle();
           return false;
         },
         focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused)); return false; },
@@ -959,6 +1036,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       },
     });
     view.current = editor;
+    lastAppliedEditableRef.current = editable.current;
+    pendingEditableSyncRef.current = null;
+    imeBusyRef.current = false;
     const adapter: ComposerField = {
       element: editor.dom,
       get value() {
@@ -1010,6 +1090,12 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         window.clearTimeout(imeFlushTimer);
         imeFlushTimer = null;
       }
+      if (imeKeyGraceTimer !== null) {
+        window.clearTimeout(imeKeyGraceTimer);
+        imeKeyGraceTimer = null;
+      }
+      imeBusyRef.current = false;
+      pendingEditableSyncRef.current = null;
       deferredImeMetas.clear();
       resized.disconnect();
       session.awareness.off("change", measure);
@@ -1025,13 +1111,25 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [session]);
 
   useEffect(() => {
-    const current = view.current;
-    // What a heading offers depends on whether this person can edit; the notes are drawn again when it changes.
-    if (current && sections) current.dispatch(current.state.tr.setMeta(sectionsKey, new Map(sections)));
-  }, [sections, canEdit]);
+    if (!renameTitleRef) return;
+    renameTitleRef.current = canEdit
+      ? (nextTitle: string) => {
+          const current = view.current;
+          const trimmed = nextTitle.trim();
+          if (!current || current.isDestroyed || !trimmed) return;
+          const first = current.state.doc.firstChild;
+          const titleNode = pageSchema.text(trimmed);
+          const tr = first && first.type === pageSchema.nodes.heading && first.attrs.level === 1
+            ? current.state.tr.replaceWith(1, 1 + first.content.size, titleNode)
+            : current.state.tr.insert(0, pageSchema.nodes.heading.create({ level: 1 }, titleNode));
+          current.dispatch(tr);
+        }
+      : null;
+    return () => { renameTitleRef.current = null; };
+  }, [canEdit, renameTitleRef]);
 
   useEffect(() => {
-    if (view.current && follow) scrollToSection(view.current, follow.blockId);
+    if (view.current && follow) scrollToSection(view.current, follow.blockId, follow.align);
   }, [follow]);
   useEffect(() => {
     const current = view.current;
@@ -1042,8 +1140,12 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
 
   const suggestionReport = useRef(onSuggestions);
   suggestionReport.current = onSuggestions;
+  const prevSuggestionsEmptyRef = useRef(true);
   useEffect(() => {
-    if (view.current) showSuggestions(view.current, suggestions ?? []);
+    const list = suggestions ?? [];
+    if (list.length === 0 && prevSuggestionsEmptyRef.current) return;
+    prevSuggestionsEmptyRef.current = list.length === 0;
+    if (view.current) showSuggestions(view.current, list);
   }, [suggestions, session]);
   useEffect(() => {
     if (!suggestionControl) return;
@@ -1061,12 +1163,20 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     if (current) current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
   }, [cursorPresence, cursorFace]);
 
+  const prevDiscussionsEmptyRef = useRef(true);
   useEffect(() => {
+    const isEmpty = !discussions || discussions.length === 0;
+    if (isEmpty && prevDiscussionsEmptyRef.current) return;
+    prevDiscussionsEmptyRef.current = isEmpty;
     const current = view.current;
     if (current && discussions) current.dispatch(current.state.tr.setMeta(discussionsKey, { discussions }));
   }, [discussions]);
 
+  const prevProgramsEmptyRef = useRef(true);
   useEffect(() => {
+    const isEmpty = !programs || programs.size === 0;
+    if (isEmpty && prevProgramsEmptyRef.current) return;
+    prevProgramsEmptyRef.current = isEmpty;
     const current = view.current;
     if (current && programs) current.dispatch(current.state.tr.setMeta(programsKey, programs));
   }, [programs]);
@@ -1111,9 +1221,15 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [openMediaPicker]);
 
   useEffect(() => {
-    // `editable` is read on every update; this makes the view re-read it now.
+    // `editable` is read on every update; skip redundant setProps and defer during IME so
+    // `NEW_PAGE_ID -> pageId` materialization never toggles contenteditable mid-composition.
     const current = view.current;
-    if (!current) return;
+    if (!current || lastAppliedEditableRef.current === canEdit) return;
+    if (imeBusyRef.current || current.composing) {
+      pendingEditableSyncRef.current = canEdit;
+      return;
+    }
+    lastAppliedEditableRef.current = canEdit;
     current.setProps({ editable: () => canEdit });
     current.dom.dataset.editable = canEdit ? "true" : "false";
   }, [canEdit]);
@@ -1122,8 +1238,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const place = (pos: number) => {
     if (!current || !frame.current) return null;
     const box = frame.current.getBoundingClientRect();
-    const at = current.coordsAtPos(pos);
-    return { left: at.left - box.left, top: at.top - box.top, bottom: at.bottom - box.top };
+    const at = readEditorSelectionViewportCoords(current, pos);
+    if (!at) return null;
+    return { left: at.left - box.left, top: at.top - box.top, bottom: at.bottom - box.top, viewportTop: at.top };
   };
   const placeTable = ($pos: ResolvedPos) => {
     if (!current || !frame.current) return null;
@@ -1139,8 +1256,21 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   };
   const section = current ? pageDocBlockAt(current.state.doc, current.state.selection.from) : "";
   const selectionActions = Boolean(actions?.discuss || actions?.comment);
-  const selectionMenu = toolbar && !toolbar.empty && toolbar.focused && current && toolbar.kind !== "code"
-    && (selectionActions || canEdit) && !commentDraft ? place(current.state.selection.from) : null;
+  const selectionCaps = toolbar && current
+    ? selectionToolbarCapabilities({
+        hasNonEmptySelection: !toolbar.empty,
+        hasFocus: toolbar.focused,
+        isComposing: toolbar.composing,
+        hasActiveDraft: Boolean(commentDraft) || linkDraft !== null,
+        whollyInCodeBlock: toolbar.whollyInCodeBlock,
+        hasInlineCodeMark: toolbar.hasInlineCodeMark,
+        canEdit,
+        canComment: selectionActions,
+        quoteLen: toolbar.quoteLen,
+        minCommentQuoteLen: 1,
+      })
+    : null;
+  const selectionMenu = selectionCaps?.showToolbar && current ? place(current.state.selection.from) : null;
   const tableAt = toolbar?.inTable && current ? placeTable(current.state.selection.$from) : null;
   const linkAtPos = linkDraft !== null && current ? place(current.state.selection.from) : null;
   const fileAtPos = fileDraft !== null && current ? place(current.state.selection.from) : null;
@@ -1206,8 +1336,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
           }}
         />
       )}
-      <SectionAgentsInPage />
       {summons && <PageMentionSummons summons={summons} />}
+      {inlineCommentState.portals}
       {/* Surfaces are slips of the page's paper (PaperPopover); the wrappers place them. */}
       {/* Over the page, above the table: taking room in the page would move the text under the pointer. */}
       {canEdit && toolbar?.inTable && tableAt && (
@@ -1273,22 +1403,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
             onClick={() => setMediaFailure(null)}>Dismiss</button>
         </div>
       )}
-      <PageFactsStrip
-        doc={drawn?.doc ?? null}
-        canEdit={canEdit}
-        onFocusFact={(pos, editable) => {
-          const editor = view.current;
-          if (!editor) return;
-          const target = Math.min(pos + 1, editor.state.doc.content.size);
-          if (editable) {
-            editor.dispatch(editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(target))).scrollIntoView());
-            editor.focus();
-          } else {
-            const dom = editor.nodeDOM(pos);
-            if (dom instanceof HTMLElement) dom.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        }}
-      />
       <div ref={host} className="min-h-[50vh]" />
       <LocalHumanEditorCursor
         view={drawn?.view ?? null}
@@ -1299,63 +1413,76 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         face={localCursorIdentity.face}
         hasPlaceholder={Boolean(placeholder && (!drawn || drawn.doc.textContent.length === 0))}
         editable={canEdit}
-        hideFlag={Boolean(selectionMenu)}
+        hideFlag={Boolean(selectionMenu && selectionCaps?.hideLocalCursorFlag)}
       />
-      {selectionMenu && (
-        <div className="absolute z-20 -translate-y-full"
-          style={{ left: Math.max(0, selectionMenu.left - 8), top: selectionMenu.top - 6 }}>
-        <PaperPopover role="toolbar" aria-label="Selection" data-testid="page-selection-menu"
-          className="flex items-center">
-          {/* Formatting, for whoever may edit: each mark's button sets it on the selection, or takes it off. */}
-          {canEdit && toolbar && (
-            <>
-              {([["strong", "Bold", <Bold key="b" />], ["em", "Italic", <Italic key="i" />], ["code", "Code", <Code2 key="c" />]] as const)
-                .map(([mark, label, icon]) => (
-                  <ToolButton key={mark} label={label} active={toolbar.marks[mark]}
-                    onRun={() => run(toggleMark(pageSchema.marks[mark]))}>{icon}</ToolButton>
-                ))}
-              <ToolButton label="Link" active={Boolean(toolbar.link)} onRun={() => setLinkDraft(toolbar.link ?? "")}>
-                <Link2 />
-              </ToolButton>
-              <ToolButton label="Strikethrough" active={toolbar.marks.strike}
-                onRun={() => run(toggleMark(pageSchema.marks.strike))}><Strikethrough /></ToolButton>
-              {selectionActions && <span aria-hidden className="app-paper-popover-divider self-stretch w-px bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]" />}
-            </>
-          )}
-          {actions?.comment ? (
-            <button type="button" onMouseDown={(event) => event.preventDefault()}
-              onClick={() => { if (current) openComment(current, false); }}
-              className="flex items-center gap-1.5 px-3 text-sm [&_svg]:size-4">
-              <MessageSquare /> Comment
-            </button>
-          ) : actions?.discuss && (
-            <button type="button" onMouseDown={(event) => event.preventDefault()}
-              onClick={() => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined
-                : undefined)}
-              className="flex items-center gap-1.5 px-3 text-sm [&_svg]:size-4">
-              <MessageSquare /> Discuss
-            </button>
-          )}
-        </PaperPopover>
-        </div>
-      )}
-      {commentDraft && (
-        <div ref={commentBox} className={commentInMargin ? "absolute z-30 w-80" : "absolute z-30 w-[28rem] max-w-full"}
-          style={{ left: commentInMargin ? "calc(100% + 1.5rem)" : commentDraft.left, top: commentDraft.top }}>
-          <PageCommentBox text={commentDraft.text} taker={actions?.commentTaker?.(commentDraft.blockId)}
-            context={actions?.commentComposer}
-            onText={(text) => setCommentDraft({ ...commentDraft, text })}
-            onClose={(away) => closeComment({ away })}
-            onSend={(comment) => {
-              actions?.comment?.(commentDraft.blockId, commentDraft.anchor, comment);
-              closeComment({ collapse: true });
-            }} />
-        </div>
-      )}
-      {blame && <PageBlameLayer view={view} frame={frame} source={blame} inMargin={commentInMargin} />}
+      {selectionMenu && selectionCaps && (() => {
+        const formatting = selectionCaps.showFormatting && toolbar
+          ? {
+              marks: toolbar.marks,
+              link: toolbar.link,
+              onToggleMark: (mark: SelectionFormatMark) => run(toggleMark(pageSchema.marks[mark])),
+              onOpenLink: () => setLinkDraft(toolbar.link ?? ""),
+            }
+          : null;
+        const primaryAction = selectionCaps.showComment
+          ? (actions?.comment
+              ? {
+                  label: "Comment",
+                  onClick: () => { if (current) openComment(current, false); },
+                }
+              : actions?.discuss
+                ? {
+                    label: "Discuss",
+                    onClick: () => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined : undefined),
+                  }
+                : null)
+          : null;
+        const isCoarseMobile = typeof window !== "undefined"
+          && typeof window.matchMedia === "function"
+          && (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches);
+        if (isCoarseMobile && primaryAction && current && typeof document !== "undefined") {
+          const selectedText = current.state.doc.textBetween(current.state.selection.from, current.state.selection.to, " ").replace(/\s+/gu, " ").trim();
+          const vv = window.visualViewport;
+          const bottomInset = vv ? Math.max(0, Math.round(window.innerHeight - (vv.offsetTop + vv.height))) : 0;
+          return createPortal(
+            <div
+              data-popover-mode="mobile-dock"
+              style={{
+                position: "fixed",
+                left: "50%",
+                bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomInset + 16}px)`,
+                transform: "translateX(-50%)",
+              }}
+              className="z-50"
+            >
+              <SelectionToolbarPopover
+                testId="page-selection-menu"
+                primaryAction={primaryAction}
+                mobileQuote={selectedText}
+              />
+            </div>,
+            document.body,
+          );
+        }
+        const vertical = selectionBarVerticalPlacement({
+          selectionTopViewport: selectionMenu.viewportTop,
+          selectionTopLocal: selectionMenu.top,
+          selectionBottomLocal: selectionMenu.bottom,
+          clearancePx: 56,
+          gapPx: 6,
+        });
+        return (
+          <div className={vertical.placeBelow ? "absolute z-20" : "absolute z-20 -translate-y-full"}
+            style={{ left: Math.max(0, selectionMenu.left - 8), top: vertical.topPx }}>
+            <SelectionToolbarPopover
+              testId="page-selection-menu"
+              formatting={formatting}
+              primaryAction={primaryAction}
+            />
+          </div>
+        );
+      })()}
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
-      {blame && drawn && <PageByline view={drawn.view} doc={drawn.doc} frame={frame} source={blame}
-        writing={writing ?? (() => false)} />}
       {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (() => {
         const popover = (
           <div

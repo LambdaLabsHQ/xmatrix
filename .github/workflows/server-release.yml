@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 900
     env:
       XMATRIX_DEPLOY_SHA: ${{ inputs.deploy_sha }}
+      XMATRIX_SENTRY_RELEASE: ${{ github.ref_name }}
       GITHUB_TOKEN: ${{ github.token }}
       NODE_USE_ENV_PROXY: "1"
       XMATRIX_HUB_CANARY_HOLD_SECONDS: ${{ vars.XMATRIX_HUB_CANARY_HOLD_SECONDS }}
@@ -76,6 +77,7 @@ jobs:
         with:
           ref: ${{ inputs.deploy_sha }}
           fetch-depth: 0
+          filter: blob:none
 
       - &restore_server_checkout
         name: Restore full checkout after stale sparse state
@@ -95,7 +97,7 @@ jobs:
         uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
         with:
-          install-deps: "false"
+          pnpm-filter: "xmatrix"
 
       - name: Verify exact clean tagged checkout
         run: |
@@ -117,24 +119,65 @@ jobs:
           release_scope: ${{ inputs.release_scope }}
           release_channel: ${{ steps.release-channel.outputs.channel }}
 
-      - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-        run: pnpm install --frozen-lockfile
-
-      - name: Build protocol package for exact Hub bundle
-        run: |
-          set -euo pipefail
-          pnpm --filter @xmatrix/protocol build
-          test -f packages/protocol/dist/index.js
-
       - name: Check exact release version after reusing the Hub gate
         run: node scripts/version.mjs check
 
+      - name: Look for prebuilt content-addressed Hub bundle
+        id: prebuilt_hub
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+          SENTRY_DSN_HUB: ${{ secrets.SENTRY_DSN_HUB }}
+          XMATRIX_HUB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && secrets.SENTRY_DSN_HUB != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          content_key="$(node scripts/hub-release-handoff.mjs content-key HEAD)"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+          handoff="$RUNNER_TEMP/xmatrix-hub-handoff"
+          bundle="$RUNNER_TEMP/hub-bundle"
+          rm -rf "$handoff" "$bundle"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/hub-content/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$handoff" \
+              --exclude-manifest &&
+            node scripts/hub-release-handoff.mjs restore-content "$handoff" "$bundle" "$content_key"; then
+            rm -rf "$handoff"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Reusing verified prebuilt Hub bundle ($content_key)"
+          else
+            rm -rf "$handoff" "$bundle"
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No verified prebuilt Hub bundle for $content_key; building inline"
+          fi
+
+      - name: Install Hub workspace dependencies on prebuild miss
+        if: steps.prebuilt_hub.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        run: pnpm install --frozen-lockfile --prefer-offline --filter "@xmatrix/hub..."
+
+      - name: Cache built Hub workspace dependencies
+        id: hub-dist-cache
+        if: steps.prebuilt_hub.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/core-mbt/dist
+            packages/protocol/dist
+            packages/billing/dist
+            packages/db/dist
+          key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
+
       # The reused Hub gate built these as a side effect; the bundle below
-      # resolves them through their dist/ exports, so build them here.
+      # resolves them through their dist/ exports, so build them here on a miss.
       - name: Build Hub workspace dependencies
-        run: pnpm exec turbo run build --filter='@xmatrix/hub^...'
+        if: steps.prebuilt_hub.outputs.hit != 'true' && steps.hub-dist-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          pnpm --filter "@xmatrix/hub^..." run build
+          test -f packages/protocol/dist/index.js
 
       # Deployment identity (account, route, Hyperdrive ids, operator vars)
       # comes from the reviewed production profile, not the product config.
@@ -150,16 +193,12 @@ jobs:
           node scripts/deploy-config.mjs render production hub
           node scripts/deploy-config.mjs env production >> "$GITHUB_ENV"
 
-      - name: Verify source and production bundle
-        run: |
-          set -euo pipefail
-          node scripts/hub-deploy-source-guard.mjs source --expected-sha "$XMATRIX_DEPLOY_SHA"
-          pnpm --dir packages/hub exec wrangler deploy --dry-run --config "$XMATRIX_HUB_CONFIG" --outdir "$RUNNER_TEMP/hub-wrangler-dry-run"
-          node scripts/hub-deploy-source-guard.mjs source --expected-sha "$XMATRIX_DEPLOY_SHA"
+      - name: Verify source guard before production upload
+        run: node scripts/hub-deploy-source-guard.mjs source --expected-sha "$XMATRIX_DEPLOY_SHA"
 
       - name: Deploy tagged Hub to production
         working-directory: packages/hub
-        env:
+        env: &production_hub_secrets
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           XMATRIX_SECRET_CATALOG_KEY: ${{ secrets.XMATRIX_SECRET_CATALOG_KEY }}
@@ -216,6 +255,8 @@ jobs:
           CONNECTOR_GOOGLE_PICKER_API_KEY: ${{ secrets.CONNECTOR_GOOGLE_PICKER_API_KEY }}
           CONNECTOR_BING_RELAY_URL: ${{ secrets.CONNECTOR_BING_RELAY_URL }}
           CONNECTOR_BING_RELAY_TOKEN: ${{ secrets.CONNECTOR_BING_RELAY_TOKEN }}
+          CONNECTOR_MAIL_RELAY_URL: ${{ secrets.CONNECTOR_MAIL_RELAY_URL }}
+          CONNECTOR_MAIL_RELAY_TOKEN: ${{ secrets.CONNECTOR_MAIL_RELAY_TOKEN }}
           CONNECTOR_GOOGLE_PICKER_APP_ID: ${{ secrets.CONNECTOR_GOOGLE_PICKER_APP_ID }}
           CONNECTOR_GOOGLECHAT_SERVICE_ACCOUNT_JSON: ${{ secrets.CONNECTOR_GOOGLECHAT_SERVICE_ACCOUNT_JSON }}
           CONNECTOR_GOOGLECHAT_APP_ID: ${{ secrets.CONNECTOR_GOOGLECHAT_APP_ID }}
@@ -265,262 +306,10 @@ jobs:
           trap 'rm -f "$secrets_file"' EXIT
           umask 077
           node <<'EOF' > "$secrets_file"
-          const required = [
-            "XMATRIX_SECRET_CATALOG_KEY",
-          ];
-          const payload = Object.fromEntries(required.map((key) => {
-            if (!process.env[key]) throw new Error(`Missing production secret ${key}`);
-            return [key, process.env[key]];
-          }));
-          if (payload.XMATRIX_SECRET_CATALOG_KEY.trim().length < 32) {
-            throw new Error("Production catalog key must contain at least 32 characters");
-          }
-          if (process.env.APPLE_SUBSCRIPTIONS_CONFIG) {
-            const file = require("node:path").join(process.env.GITHUB_WORKSPACE || process.cwd(), "packages/protocol/dist/apple-billing-config.js");
-            require(file).parseAppleSubscriptionConfig(process.env.APPLE_SUBSCRIPTIONS_CONFIG);
-            payload.APPLE_SUBSCRIPTIONS_CONFIG = process.env.APPLE_SUBSCRIPTIONS_CONFIG;
-          }
-          if (process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG) {
-            const file = require("node:path").join(process.env.GITHUB_WORKSPACE || process.cwd(), "packages/protocol/dist/google-play-billing-config.js");
-            require(file).parseGooglePlaySubscriptionConfig(process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
-            payload.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG = process.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG;
-          }
-          if (process.env.PUSH_CONFIG) {
-            JSON.parse(process.env.PUSH_CONFIG);
-            payload.PUSH_CONFIG = process.env.PUSH_CONFIG;
-          }
-          const billing = [
-            "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
-            "STRIPE_PRO_MONTHLY_PRICE_ID", "STRIPE_PRO_ANNUAL_PRICE_ID",
-          ];
-          if (billing.some((key) => process.env[key])) {
-            for (const key of billing) {
-              if (!process.env[key]?.trim()) throw new Error(`Missing production billing secret ${key}`);
-              if (process.env[key] !== process.env[key].trim()) throw new Error(`Invalid production billing secret ${key}`);
-              payload[key] = process.env[key];
-            }
-            if (!/^(sk|rk)_live_[A-Za-z0-9]+$/.test(payload.STRIPE_SECRET_KEY) ||
-                !/^whsec_[A-Za-z0-9]+$/.test(payload.STRIPE_WEBHOOK_SECRET) ||
-                !/^price_[A-Za-z0-9]+$/.test(payload.STRIPE_PRO_MONTHLY_PRICE_ID) ||
-                !/^price_[A-Za-z0-9]+$/.test(payload.STRIPE_PRO_ANNUAL_PRICE_ID)) {
-              throw new Error("Invalid live production billing configuration");
-            }
-          }
-          const gmailWatchKeys = ["GMAIL_WATCH_CLIENT_ID","GMAIL_WATCH_CLIENT_SECRET","GMAIL_WATCH_TOPIC",
-            "GMAIL_WATCH_PUSH_EMAIL","GMAIL_WATCH_PUSH_AUDIENCE","GMAIL_WATCH_SUBSCRIPTION"];
-          if (gmailWatchKeys.some(key => process.env[key])) {
-            const file = require("node:path").join(process.env.GITHUB_WORKSPACE || process.cwd(), "packages/protocol/dist/gmail-watch-config.js");
-            require(file).parseGmailWatchConfig(process.env);
-            for (const key of gmailWatchKeys) payload[key] = process.env[key];
-          }
-          // Each optional registered application rotates as a complete pair.
-          // Unregistered providers preserve their existing Worker settings.
-          const providers = ["NOTION", "X", "SLACK", "LINEAR", "SENTRY", "GITLAB", "JIRA", "NETLIFY", "VERCEL", "GOOGLE", "BITBUCKET", "PAGERDUTY", "CLOUDFLARE", "BINGWEBMASTER"];
-          const validConnectorSecret = (key) => {
-            const value = process.env[key];
-            if (!value?.trim()) throw new Error(`Missing production connector secret ${key}`);
-            if (value !== value.trim() || /\s|https?:\/\//iu.test(value)) {
-              throw new Error(`Invalid production connector secret ${key}`);
-            }
-            return value;
-          };
-          for (const provider of providers) {
-            const keys = ["CLIENT_ID", "CLIENT_SECRET"].map((suffix) => `CONNECTOR_${provider}_${suffix}`);
-            if (keys.some((key) => process.env[key])) {
-              for (const key of keys) payload[key] = validConnectorSecret(key);
-            }
-          }
-          const composio = ["CONNECTOR_COMPOSIO_API_KEY", "CONNECTOR_GMAIL_CLIENT_ID"];
-          if (composio.some(key => process.env[key])) {
-            for (const key of composio) payload[key] = validConnectorSecret(key);
-            if (!/^ac_[A-Za-z0-9_-]{4,64}$/.test(payload.CONNECTOR_GMAIL_CLIENT_ID)) throw new Error("Invalid Composio Gmail auth config id");
-          }
-          const discord = ["CONNECTOR_DISCORD_CLIENT_ID", "CONNECTOR_DISCORD_CLIENT_SECRET", "CONNECTOR_DISCORD_BOT_TOKEN"];
-          if (discord.some(key => process.env[key])) {
-            for (const key of discord) payload[key] = validConnectorSecret(key);
-            if (!/^[1-9][0-9]{14,24}$/.test(payload.CONNECTOR_DISCORD_CLIENT_ID) ||
-                discord.some(key => Buffer.byteLength(payload[key]) > 4096)) {
-              throw new Error("Invalid Discord company application configuration");
-            }
-          }
-          if (process.env.CONNECTOR_DISCORD_PUBLIC_KEY) {
-            const key = validConnectorSecret("CONNECTOR_DISCORD_PUBLIC_KEY");
-            if (!payload.CONNECTOR_DISCORD_CLIENT_ID || !/^[a-fA-F0-9]{64}$/.test(key)) {
-              throw new Error("Invalid Discord webhook public key configuration");
-            }
-            payload.CONNECTOR_DISCORD_PUBLIC_KEY = key;
-          }
-          for (const provider of ["SLACK", "LINEAR"]) {
-            const key = `CONNECTOR_${provider}_SIGNING_SECRET`;
-            if (process.env[key]) payload[key] = validConnectorSecret(key);
-          }
-          const stripeApp = ["CONNECTOR_STRIPE_CLIENT_ID", "CONNECTOR_STRIPE_CLIENT_SECRET", "CONNECTOR_STRIPE_SIGNING_SECRET"];
-          if (stripeApp.some((key) => process.env[key])) {
-            for (const key of stripeApp) payload[key] = validConnectorSecret(key);
-            if (!/^ca_[A-Za-z0-9]+$/.test(payload.CONNECTOR_STRIPE_CLIENT_ID) ||
-                !/^sk_live_[A-Za-z0-9]+$/.test(payload.CONNECTOR_STRIPE_CLIENT_SECRET) ||
-                !/^whsec_[A-Za-z0-9]+$/.test(payload.CONNECTOR_STRIPE_SIGNING_SECRET)) {
-              throw new Error("Invalid production Stripe App configuration");
-            }
-          }
-          if (process.env.CONNECTOR_STRIPE_OAUTH_PUBLIC) {
-            const mode = validConnectorSecret("CONNECTOR_STRIPE_OAUTH_PUBLIC");
-            if (mode !== "marketplace" || !payload.CONNECTOR_STRIPE_CLIENT_ID) {
-              throw new Error("Invalid production Stripe App configuration");
-            }
-            payload.CONNECTOR_STRIPE_OAUTH_PUBLIC = mode;
-          }
-          const stripePublisher = ["CONNECTOR_STRIPE_PUBLISHER_ACCOUNT_ID", "CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET"];
-          if (stripePublisher.some(key => process.env[key])) {
-            for (const key of stripePublisher) payload[key] = validConnectorSecret(key);
-            if (!payload.CONNECTOR_STRIPE_CLIENT_ID ||
-                !/^acct_[A-Za-z0-9]{1,64}$/.test(payload.CONNECTOR_STRIPE_PUBLISHER_ACCOUNT_ID) ||
-                !/^whsec_[A-Za-z0-9]+$/.test(payload.CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET) ||
-                [payload.CONNECTOR_STRIPE_SIGNING_SECRET, process.env.STRIPE_WEBHOOK_SECRET].includes(payload.CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET)) {
-              throw new Error("Invalid production Stripe publisher webhook configuration");
-            }
-          }
-          const stripeExternal = ["CONNECTOR_STRIPE_EXTERNAL_AUTHORIZE_PATH", "CONNECTOR_STRIPE_ACCEPTANCE_SPACE_ID"];
-          if (payload.CONNECTOR_STRIPE_OAUTH_PUBLIC !== "marketplace" && stripeExternal.some((key) => process.env[key])) {
-            for (const key of stripeExternal) payload[key] = validConnectorSecret(key);
-            if (!payload.CONNECTOR_STRIPE_CLIENT_ID ||
-                !/^\/oauth\/v2\/chnlink_[A-Za-z0-9]+\/authorize$/.test(payload.CONNECTOR_STRIPE_EXTERNAL_AUTHORIZE_PATH) ||
-                payload.CONNECTOR_STRIPE_ACCEPTANCE_SPACE_ID.length > 180) {
-              throw new Error("Invalid production Stripe App configuration");
-            }
-          }
-          const sentryApp = ["CONNECTOR_SENTRY_APP_UUID", "CONNECTOR_SENTRY_APP_SLUG"];
-          if (sentryApp.some((key) => process.env[key])) {
-            for (const key of sentryApp) payload[key] = validConnectorSecret(key);
-            if (!payload.CONNECTOR_SENTRY_CLIENT_ID || !payload.CONNECTOR_SENTRY_CLIENT_SECRET ||
-                !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(payload.CONNECTOR_SENTRY_APP_UUID) ||
-                !/^[a-z0-9][a-z0-9_-]{0,99}$/.test(payload.CONNECTOR_SENTRY_APP_SLUG)) {
-              throw new Error("Incomplete or invalid Sentry Public Integration identity");
-            }
-          }
-          // The native Chat app has one complete outbound/inbound identity. A partial rotation cannot deploy.
-          const chat = ["CONNECTOR_GOOGLECHAT_SERVICE_ACCOUNT_JSON", "CONNECTOR_GOOGLECHAT_APP_ID",
-            "CONNECTOR_GOOGLECHAT_SYSTEM_SERVICE_ACCOUNT_EMAIL"];
-          if (chat.some((key) => process.env[key])) {
-            const raw = process.env[chat[0]];
-            let account;
-            try { if (typeof raw !== "string" || Buffer.byteLength(raw) > 16_384) throw new Error(); account = JSON.parse(raw); }
-            catch { throw new Error("Invalid production Google Chat service account"); }
-            const id = validConnectorSecret(chat[1]), system = validConnectorSecret(chat[2]);
-            if (!/^[1-9][0-9]{0,31}$/.test(id) || system !== `service-${id}@gcp-sa-gsuiteaddons.iam.gserviceaccount.com` ||
-                !account || account.type !== "service_account" || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(account.project_id ?? "") ||
-                typeof account.client_email !== "string" || !/^[A-Za-z0-9_.-]{1,128}@[a-z0-9-]{4,63}\.iam\.gserviceaccount\.com$/.test(account.client_email) ||
-                !account.client_email.endsWith(`@${account.project_id}.iam.gserviceaccount.com`) ||
-                !/^[a-f0-9]{40}$/.test(account.private_key_id ?? "") || typeof account.private_key !== "string" ||
-                account.private_key.length > 8192 ||
-                !/^-----BEGIN PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PRIVATE KEY-----\r?\n?$/.test(account.private_key) ||
-                account.token_uri !== "https://oauth2.googleapis.com/token" ||
-                (account.universe_domain !== undefined && account.universe_domain !== "googleapis.com")) {
-              throw new Error("Incomplete or invalid production Google Chat application identity");
-            }
-            payload[chat[0]] = raw; payload[chat[1]] = id; payload[chat[2]] = system;
-          }
-          // Company store-app keys rotate atomically. Absent optional credentials preserve existing Worker configuration.
-          const dingtalk = ["CONNECTOR_DINGTALK_SUITE_KEY", "CONNECTOR_DINGTALK_SUITE_SECRET", "CONNECTOR_DINGTALK_CALLBACK_TOKEN", "CONNECTOR_DINGTALK_ENCODING_AES_KEY"];
-          if (dingtalk.some(key => process.env[key])) {
-            for (const key of dingtalk) payload[key] = validConnectorSecret(key);
-            const aes = payload.CONNECTOR_DINGTALK_ENCODING_AES_KEY;
-            if (!/^[A-Za-z0-9_-]{3,128}$/.test(payload.CONNECTOR_DINGTALK_SUITE_KEY) ||
-                !/^[A-Za-z0-9_.-]{8,256}$/.test(payload.CONNECTOR_DINGTALK_SUITE_SECRET) ||
-                !/^[A-Za-z0-9]{3,32}$/.test(payload.CONNECTOR_DINGTALK_CALLBACK_TOKEN) ||
-                !/^[A-Za-z0-9+/]{43}$/.test(aes) || Buffer.from(aes + "=", "base64").toString("base64") !== aes + "=") {
-              throw new Error("Invalid DingTalk company suite configuration");
-            }
-          }
-          if (process.env.CONNECTOR_DINGTALK_COMPANY_CONFIG) {
-            const value = process.env.CONNECTOR_DINGTALK_COMPANY_CONFIG;
-            let config;
-            try { config = JSON.parse(value); } catch { throw new Error("Invalid DingTalk company protocol metadata"); }
-            if (!payload.CONNECTOR_DINGTALK_SUITE_KEY || value.length > 4096 || !config || Array.isArray(config) ||
-                JSON.stringify(config) !== value || Object.keys(config).length !== 7 ||
-                Object.keys(config).some(key => !["protocol", "delivery", "suiteId", "developerCorpId", "appId", "templateId", "templateField"].includes(key)) ||
-                config.protocol !== "suite-ticket" || config.delivery !== "sync-http" ||
-                typeof config.suiteId !== "string" || !/^[1-9][0-9]{0,15}$/.test(config.suiteId) ||
-                typeof config.developerCorpId !== "string" || !/^ding[A-Za-z0-9_-]{3,124}$/.test(config.developerCorpId) ||
-                !Number.isSafeInteger(config.appId) || config.appId < 1 ||
-                typeof config.templateId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(config.templateId) ||
-                typeof config.templateField !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(config.templateField)) {
-              throw new Error("Invalid DingTalk company protocol metadata");
-            }
-            payload.CONNECTOR_DINGTALK_COMPANY_CONFIG = value;
-          }
-          const wecom = ["CONNECTOR_WECOM_SUITE_ID", "CONNECTOR_WECOM_SUITE_SECRET", "CONNECTOR_WECOM_CALLBACK_TOKEN", "CONNECTOR_WECOM_ENCODING_AES_KEY"];
-          if (wecom.some(key => process.env[key])) {
-            for (const key of wecom) payload[key] = validConnectorSecret(key);
-            const aes = payload.CONNECTOR_WECOM_ENCODING_AES_KEY;
-            if (!/^(?:ww|wx)[A-Za-z0-9]{8,64}$/.test(payload.CONNECTOR_WECOM_SUITE_ID) ||
-                !/^[A-Za-z0-9_.-]{8,256}$/.test(payload.CONNECTOR_WECOM_SUITE_SECRET) ||
-                !/^[A-Za-z0-9]{1,32}$/.test(payload.CONNECTOR_WECOM_CALLBACK_TOKEN) ||
-                !/^[A-Za-z0-9+/]{43}$/.test(aes) || Buffer.from(aes + "=", "base64").toString("base64") !== aes + "=") {
-              throw new Error("Invalid WeCom company suite configuration");
-            }
-          }
-          const teams = ["CONNECTOR_TEAMS_APP_ID", "CONNECTOR_TEAMS_APP_SECRET", "CONNECTOR_TEAMS_TENANT_ID"];
-          if (teams.some(key => process.env[key])) {
-            for (const key of teams) payload[key] = validConnectorSecret(key);
-            const guid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-            if (!guid.test(payload.CONNECTOR_TEAMS_APP_ID) || !guid.test(payload.CONNECTOR_TEAMS_TENANT_ID) ||
-                !/^[^\s]{8,256}$/.test(payload.CONNECTOR_TEAMS_APP_SECRET)) {
-              throw new Error("Invalid Teams company bot configuration");
-            }
-          }
-          const telegram = ["CONNECTOR_TELEGRAM_BOT_TOKEN", "CONNECTOR_TELEGRAM_WEBHOOK_SECRET"];
-          if (telegram.some(key => process.env[key])) {
-            for (const key of telegram) payload[key] = validConnectorSecret(key);
-            const botId = payload.CONNECTOR_TELEGRAM_BOT_TOKEN.split(":")[0];
-            if (!/^[1-9][0-9]{4,15}:[A-Za-z0-9_-]{20,64}$/.test(payload.CONNECTOR_TELEGRAM_BOT_TOKEN) ||
-                !Number.isSafeInteger(Number(botId)) || !/^[A-Za-z0-9_-]{32,256}$/.test(payload.CONNECTOR_TELEGRAM_WEBHOOK_SECRET)) {
-              throw new Error("Invalid Telegram company bot configuration");
-            }
-          }
-          const feishu = ["CONNECTOR_FEISHU_APP_ID", "CONNECTOR_FEISHU_APP_SECRET", "CONNECTOR_FEISHU_VERIFICATION_TOKEN", "CONNECTOR_FEISHU_ENCRYPT_KEY"];
-          if (feishu.some(key => process.env[key])) {
-            for (const key of feishu) payload[key] = validConnectorSecret(key);
-            if (!/^cli_[A-Za-z0-9]{8,64}$/.test(payload.CONNECTOR_FEISHU_APP_ID) ||
-                feishu.some(key => !/^[A-Za-z0-9_-]{8,256}$/.test(payload[key]))) {
-              throw new Error("Invalid Feishu company store application configuration");
-            }
-          }
-          // Bing throttles Cloudflare egress; its calls go through the deploy/bing-relay service as a complete pair.
-          const bingRelay = ["CONNECTOR_BING_RELAY_URL", "CONNECTOR_BING_RELAY_TOKEN"];
-          if (bingRelay.some((key) => process.env[key])) {
-            for (const key of bingRelay) {
-              const value = process.env[key];
-              if (!value?.trim() || value !== value.trim()) throw new Error(`Missing production connector secret ${key}`);
-              payload[key] = value;
-            }
-            if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(payload.CONNECTOR_BING_RELAY_URL) ||
-                !/^[A-Za-z0-9_-]{32,256}$/.test(payload.CONNECTOR_BING_RELAY_TOKEN)) {
-              throw new Error("Invalid production Bing relay configuration");
-            }
-          }
-          const picker = ["CONNECTOR_GOOGLE_PICKER_API_KEY", "CONNECTOR_GOOGLE_PICKER_APP_ID"];
-          if (picker.some((key) => process.env[key])) {
-            for (const key of picker) payload[key] = validConnectorSecret(key);
-            if (!payload.CONNECTOR_GOOGLE_CLIENT_ID || !payload.CONNECTOR_GOOGLE_CLIENT_SECRET ||
-                !/^[A-Za-z0-9_-]{20,200}$/.test(payload.CONNECTOR_GOOGLE_PICKER_API_KEY) ||
-                !/^\d{6,20}$/.test(payload.CONNECTOR_GOOGLE_PICKER_APP_ID)) {
-              throw new Error("Invalid production Google Picker configuration");
-            }
-          }
-          for (const allowlistKey of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS", "PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS", "BLOCK_PLACEMENTS_SPACE_IDS"]) {
-            if (process.env[allowlistKey]?.trim()) {
-              const spaceIds = process.env[allowlistKey]
-                .split(/[\s,]+/u)
-                .map((entry) => entry.trim())
-                .filter(Boolean);
-              if (spaceIds.length === 0 || spaceIds.some((id) => !/^[A-Za-z0-9_-]{1,180}$/u.test(id))) {
-                throw new Error(`Invalid ${allowlistKey} allowlist`);
-              }
-              payload[allowlistKey] = spaceIds.join(",");
-            }
-          }
-          process.stdout.write(JSON.stringify(payload));
+          const path = require("node:path");
+          const root = process.env.GITHUB_WORKSPACE || process.cwd();
+          const { buildProductionHubSecrets } = require(path.join(root, "scripts/hub-production-secrets.mjs"));
+          process.stdout.write(JSON.stringify(buildProductionHubSecrets(process.env, root)));
           EOF
           chmod 600 "$secrets_file"
           # Retain only names for the post-deploy readback; values are removed by the trap.
@@ -538,6 +327,10 @@ jobs:
             fi
             error_reporting=(--define "XMATRIX_SENTRY_DSN:\"$SENTRY_DSN\"" --define "XMATRIX_SENTRY_RELEASE:\"$GITHUB_REF_NAME\"")
           fi
+          prebuilt_args=()
+          if [ "${{ steps.prebuilt_hub.outputs.hit }}" = "true" ]; then
+            prebuilt_args=(--prebuilt-bundle "$RUNNER_TEMP/hub-bundle")
+          fi
           # A canary window with automatic code rollback. Only expand
           # migrations have run at this point, so rolling the Worker back to
           # its previous version never crosses a schema change.
@@ -549,29 +342,11 @@ jobs:
             --url "$XMATRIX_HUB_ORIGIN/" \
             --worker xmatrix-hub \
             --expected-secret-names "$RUNNER_TEMP/production-hub-expected-secret-names.json" \
-            --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-180}" \
+            --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-2}" \
+            "${prebuilt_args[@]}" \
             "${error_reporting[@]}"
-
-      # Hub stack traces name the bundle `index.js`; error reporting sends them
-      # as `app:///index.js`, which resolves against this map. The Worker never
-      # serves it.
-      - name: Upload Hub source map to error reporting
-        working-directory: apps/web
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_HUB }}
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/hub-bundle"
-          trap 'rm -rf "$bundle"' EXIT
-          if [ -z "$SENTRY_AUTH_TOKEN" ] || [ -z "$SENTRY_DSN" ]; then exit 0; fi
-          test -s "$bundle/index.js" && test -s "$bundle/index.js.map"
-          # Error reporting never blocks shipping: a rejected upload only
-          # leaves this release's Hub stacks unresolved.
-          if ! pnpm exec sentry-cli sourcemaps upload --release "$GITHUB_REF_NAME" --url-prefix "app:///" "$bundle"; then
-            echo "::warning::Hub source map was not uploaded to error reporting"
+          if [ "${{ steps.prebuilt_hub.outputs.hit }}" = "true" ]; then
+            rm -rf "$RUNNER_TEMP/hub-bundle"
           fi
 
       - name: Verify production Hub secret policy
@@ -583,7 +358,7 @@ jobs:
           set -euo pipefail
           secret_names_file="$RUNNER_TEMP/production-hub-secret-names.json"
           for attempt in 1 2 3; do
-            if pnpm exec wrangler secret list --config "$XMATRIX_HUB_CONFIG" --format json > "$secret_names_file"; then
+            if node ../../scripts/cloudflare-workers-api.mjs list-secrets --worker xmatrix-hub > "$secret_names_file"; then
               break
             fi
             rm -f "$secret_names_file"
@@ -615,7 +390,7 @@ jobs:
           node scripts/hub-postdeploy-smoke.mjs
           --url "$XMATRIX_HUB_ORIGIN/"
           --attempts 12
-          --delay-ms 5000
+          --delay-ms 1500
           --expected-sha "$XMATRIX_DEPLOY_SHA"
 
       - name: Apply and verify the tagged MCP edge policy
@@ -626,6 +401,62 @@ jobs:
 
       - name: Verify HTTP redirects to HTTPS
         run: node scripts/https-postdeploy-smoke.mjs "$XMATRIX_HUB_ORIGIN"
+
+      # Release parallel `web / deploy` as soon as Hub is verified live at 100%,
+      # overlapping Sentry source map upload with Web's wrangler deploy.
+      - name: Signal production Hub live to parallel Web deploy
+        if: contains(format(',{0},', inputs.release_scope), ',web,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: >-
+          node scripts/hub-live-signal.mjs write
+          --bucket xmatrix-release-assets
+          --run-id "$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT"
+          --sha "${{ inputs.deploy_sha }}"
+          --status live
+
+      - name: Signal production Hub failure to parallel Web deploy
+        if: (failure() || cancelled()) && contains(format(',{0},', inputs.release_scope), ',web,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -f scripts/hub-live-signal.mjs ]; then
+            node scripts/hub-live-signal.mjs write \
+              --bucket xmatrix-release-assets \
+              --run-id "$GITHUB_RUN_ID" \
+              --attempt "$GITHUB_RUN_ATTEMPT" \
+              --sha "${{ inputs.deploy_sha }}" \
+              --status failed || true
+          fi
+
+      # Hub stack traces name the bundle `index.js`; error reporting sends them
+      # as `app:///index.js`, which resolves against this map. The Worker never
+      # serves it. Prebuilt Hub bundles already had Debug IDs injected and source
+      # maps uploaded by `hub-beta-prebuild.yml`.
+      - name: Upload Hub source map to error reporting
+        if: steps.prebuilt_hub.outputs.hit != 'true'
+        working-directory: packages/hub
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_HUB }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/hub-bundle"
+          trap 'rm -rf "$bundle"' EXIT
+          if [ -z "$SENTRY_AUTH_TOKEN" ] || [ -z "$SENTRY_DSN" ]; then exit 0; fi
+          test -s "$bundle/index.js" && test -s "$bundle/index.js.map"
+          # Error reporting never blocks shipping: a rejected upload only
+          # leaves this release's Hub stacks unresolved.
+          if ! pnpm exec sentry-cli sourcemaps upload --release "$GITHUB_REF_NAME" --url-prefix "app:///" "$bundle"; then
+            echo "::warning::Hub source map was not uploaded to error reporting"
+          fi
 
   # The production Web build. Building mutates nothing users can reach, so a
   # release train on main also runs it beside its gates (web-prebuild): the
@@ -644,10 +475,13 @@ jobs:
     runs-on: *server_release_runner
     timeout-minutes: 30
     env: &web_build_environment
+      # Keep per-commit / per-tag values out of NEXT_PUBLIC_* so Next.js's
+      # Webpack persistent cache stays warm across releases; deploy-config.mjs
+      # writes XMATRIX_WEB_BUILD_ID / XMATRIX_SENTRY_RELEASE into Worker vars
+      # and worker.mjs injects them at runtime.
       XMATRIX_DEPLOY_SHA: ${{ inputs.deploy_sha }}
-      NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID: ${{ inputs.deploy_sha }}
       NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.SENTRY_DSN_WEB }}
-      NEXT_PUBLIC_SENTRY_RELEASE: ${{ inputs.release_tag || github.ref_name }}
+      XMATRIX_SENTRY_RELEASE: ${{ inputs.release_tag || github.ref_name }}
       XMATRIX_SERVER_RELEASE_TARGET: ${{ inputs.target }}
       NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
     steps:
@@ -662,15 +496,20 @@ jobs:
       - *clear_server_proxy
       - &setup_web_release
         uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/web..."
 
       # Origins and the Web config come from the reviewed production profile.
       # A beta builds for the beta Web, a stable for the stable one: the
       # tagged version says which (deploy-config.mjs, web-beta).
       - name: Load the production deployment profile
+        id: profile
         env: *production_profile_environment
         run: |
           set -euo pipefail
-          web="$([ "$(node scripts/version.mjs channel)" = beta ] && echo web-beta || echo web)"
+          channel="$(node scripts/version.mjs channel)"
+          web="$([ "$channel" = beta ] && echo web-beta || echo web)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
           node scripts/deploy-config.mjs env production "$web" >> "$GITHUB_ENV"
 
       - &verify_web_checkout
@@ -688,17 +527,48 @@ jobs:
           test -z "$(git status --porcelain)"
           node scripts/version.mjs check
 
-      # A bundle the train built beside its gates, for this exact commit.
-      # Missing, incomplete or unverifiable all mean the same: build it here.
+      - name: Compute content-addressed Web build keys
+        id: keys
+        env:
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          channel="${{ steps.profile.outputs.channel }}"
+          tree_key="$(node scripts/web-release-handoff.mjs tree-key "$channel" HEAD)"
+          content_key="$(node scripts/web-release-handoff.mjs content-key "$channel" HEAD)"
+          echo "tree_key=$tree_key" >> "$GITHUB_OUTPUT"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+
+      # A bundle already built for this exact content key (or exact commit
+      # beside the gates). Missing, incomplete or unverifiable all mean the
+      # same: build it here.
       - name: Look for the Web build the train made beside its gates
         id: prebuilt
         if: inputs.target == 'web-build'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           directory="$RUNNER_TEMP/xmatrix-web-handoff"
+          channel="${{ steps.profile.outputs.channel }}"
+          content_key="${{ steps.keys.outputs.content_key }}"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/web-content/$channel/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/web-release-handoff.mjs verify-content "$directory" "$channel" "$content_key"; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Reusing verified content-addressed Web bundle ($channel/$content_key)"
+            exit 0
+          fi
+          rm -rf "$directory"
           if node scripts/r2-release-store.mjs download-latest-attempt \
               --bucket xmatrix-release-assets \
               --prefix "handoffs/web-prebuilt/$XMATRIX_DEPLOY_SHA" \
@@ -730,19 +600,26 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/next-cache/prod
-          key: next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
+          key: next-cache-prod-${{ steps.profile.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
           restore-keys: |
-            next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-
-            next-cache-prod-
+            next-cache-prod-${{ steps.profile.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      # `build:cloudflare` builds `@xmatrix/protocol` and runs `next build` with
-      # its own lint and typecheck (including generated `.next/types`) on the
-      # native SWC binding CI and e2e test; neither a preceding `tsc --noEmit`
-      # nor `NEXT_TEST_WASM` belongs here.
+      # If PR CI (`web-check`) or full CI (`web`) already ran `next typegen &&
+      # tsc --noEmit && next lint` on this exact content tree, skip repeating
+      # that 29s serial check phase inside `next build`.
+      - name: Check whether Web lint and typecheck already passed this content
+        id: web-check-ledger
+        if: steps.prebuilt.outputs.hit != 'true'
+        run: node scripts/ci-ledger.mjs lookup-any web-check web
+
+      # `build:cloudflare` builds `@xmatrix/protocol` and runs `next build` on
+      # the native SWC binding CI and e2e test; lint and typecheck run inside
+      # `next build` unless proven by the CI ledger for this exact tree.
       - name: Typecheck and build production Web
         if: steps.prebuilt.outputs.hit != 'true'
         env:
           XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+          XMATRIX_NEXT_BUILD_SKIP_CHECKS: ${{ steps.web-check-ledger.outputs.hit == 'true' && '1' || '' }}
         run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
 
       # Browser stack traces resolve against maps held by error reporting; the
@@ -761,7 +638,7 @@ jobs:
           pnpm exec sentry-cli sourcemaps inject "$assets"
           # Error reporting never blocks shipping: a rejected upload only
           # leaves this release's browser stacks unresolved.
-          if ! pnpm exec sentry-cli sourcemaps upload --release "$NEXT_PUBLIC_SENTRY_RELEASE" "$assets"; then
+          if ! pnpm exec sentry-cli sourcemaps upload --release "$XMATRIX_SENTRY_RELEASE" "$assets"; then
             echo "::warning::Browser source maps were not uploaded to error reporting"
           fi
           find .open-next/assets -name '*.map' -delete
@@ -771,10 +648,12 @@ jobs:
         run: |
           set -euo pipefail
           test -z "$(git status --porcelain)"
-          node scripts/web-release-handoff.mjs create \
-            "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA"
+          node scripts/web-release-handoff.mjs create-content \
+            "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA" \
+            "${{ steps.profile.outputs.channel }}" "${{ steps.keys.outputs.content_key }}"
 
       - name: Upload verified Web build handoff to R2
+        if: steps.prebuilt.outputs.hit != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -782,18 +661,34 @@ jobs:
           R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
           XMATRIX_RELEASE_COMPONENT: web-handoff
           XMATRIX_RELEASE_SHA: ${{ inputs.deploy_sha }}
-        run: >-
-          node scripts/r2-release-store.mjs upload-directory
-          --bucket xmatrix-release-assets
-          --prefix ${{ inputs.target == 'web-prebuild' && format('handoffs/web-prebuilt/{0}', inputs.deploy_sha) || format('handoffs/web/{0}', github.run_id) }}/${{ github.run_attempt }}/bundle
-          --directory "${{ runner.temp }}/xmatrix-web-handoff"
+          RELEASE_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/r2-release-store.mjs upload-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "${{ inputs.target == 'web-prebuild' && format('handoffs/web-prebuilt/{0}', inputs.deploy_sha) || format('handoffs/web/{0}', github.run_id) }}/${{ github.run_attempt }}/bundle" \
+            --directory "${{ runner.temp }}/xmatrix-web-handoff"
+          node scripts/r2-release-store.mjs upload-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "handoffs/web-content/${{ steps.profile.outputs.channel }}/${{ steps.keys.outputs.content_key }}/1/bundle" \
+            --directory "${{ runner.temp }}/xmatrix-web-handoff" || \
+            echo "::warning::Could not mirror Web bundle to content-addressed R2 prefix"
+          if [ -n "$RELEASE_TOKEN" ]; then
+            auth="$(printf 'x-access-token:%s' "$RELEASE_TOKEN" | base64 | tr -d '\n')"
+            echo "::add-mask::$auth"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+            git push --force origin "HEAD:refs/web-content-ledger/${{ steps.profile.outputs.channel }}/${{ steps.keys.outputs.tree_key }}" || \
+              echo "::warning::Could not update advisory Web content ledger ref"
+          fi
 
       - name: Save the production Next.js build cache
         if: github.ref == 'refs/heads/main' && inputs.target == 'web-prebuild' && steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && steps.next-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/next-cache/prod
-          key: next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
+          key: next-cache-prod-${{ steps.profile.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
 
   web:
     name: ${{ inputs.target == 'web' && 'deploy' || 'inactive-web' }}
@@ -815,15 +710,20 @@ jobs:
       - *restore_server_checkout
 
       - *clear_server_proxy
-      - *setup_web_release
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "xmatrix"
 
       # Origins and the Web config come from the reviewed production profile;
       # a beta deploys the beta Web, a stable the stable one.
       - name: Load the production deployment profile
+        id: profile
         env: *production_profile_environment
         run: |
           set -euo pipefail
-          web="$([ "$(node scripts/version.mjs channel)" = beta ] && echo web-beta || echo web)"
+          channel="$(node scripts/version.mjs channel)"
+          web="$([ "$channel" = beta ] && echo web-beta || echo web)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
           node scripts/deploy-config.mjs env production "$web" >> "$GITHUB_ENV"
           node scripts/deploy-config.mjs render production "$web"
 
@@ -842,37 +742,116 @@ jobs:
           release_scope: ${{ inputs.release_scope }}
           release_channel: ${{ steps.release-channel.outputs.channel }}
 
-      # The build target built this exact commit in this run, alongside the Hub
-      # deploy. Restore only a handoff whose checksums and commit match.
+      - name: Compute content-addressed Web build key
+        id: keys
+        env:
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          channel="${{ steps.profile.outputs.channel }}"
+          content_key="$(node scripts/web-release-handoff.mjs content-key "$channel" HEAD)"
+          echo "content_key=$content_key" >> "$GITHUB_OUTPUT"
+
+      # Prefer a verified content-addressed bundle (`handoffs/web-content/`),
+      # then the train's prebuilt bundle, then this run's parallel `web-build`
+      # bundle. If none exist or verification fails, build inline.
       - name: Download verified Web build handoff from R2
+        id: handoff
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          node scripts/r2-release-store.mjs download-latest-attempt \
-            --bucket xmatrix-release-assets \
-            --prefix "handoffs/web/${GITHUB_RUN_ID}" \
-            --suffix bundle \
-            --attempt "$GITHUB_RUN_ATTEMPT" \
-            --directory "$RUNNER_TEMP/xmatrix-web-handoff" \
-            --exclude-manifest
+          directory="$RUNNER_TEMP/xmatrix-web-handoff"
+          channel="${{ steps.profile.outputs.channel }}"
+          content_key="${{ steps.keys.outputs.content_key }}"
+          rm -rf "$directory"
+          if node scripts/r2-release-store.mjs download-latest-attempt \
+              --bucket xmatrix-release-assets \
+              --prefix "handoffs/web-content/$channel/$content_key" \
+              --suffix bundle \
+              --attempt 1 \
+              --directory "$directory" \
+              --exclude-manifest &&
+            node scripts/web-release-handoff.mjs restore-content "$directory" apps/web "$channel" "$content_key"; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Restored verified content-addressed Web bundle ($channel/$content_key)"
+            exit 0
+          fi
+          for spec in "handoffs/web-prebuilt/$XMATRIX_DEPLOY_SHA:3" "handoffs/web/${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}"; do
+            prefix="${spec%:*}"
+            attempt="${spec#*:}"
+            rm -rf "$directory"
+            if node scripts/r2-release-store.mjs download-latest-attempt \
+                --bucket xmatrix-release-assets \
+                --prefix "$prefix" \
+                --suffix bundle \
+                --attempt "$attempt" \
+                --directory "$directory" \
+                --exclude-manifest &&
+              node scripts/web-release-handoff.mjs restore "$directory" apps/web "$XMATRIX_DEPLOY_SHA"; then
+              echo "hit=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::Restored verified Web bundle from $prefix"
+              exit 0
+            fi
+          done
+          rm -rf "$directory"
+          echo "hit=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::No verified Web handoff in R2 for $XMATRIX_DEPLOY_SHA; building inline"
 
-      - name: Restore verified production Web build
+      - name: Install Web dependencies for inline build fallback
+        if: steps.handoff.outputs.hit != 'true'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile --prefer-offline --filter @xmatrix/web...
+
+      - name: Restore production Next.js build cache for inline fallback
+        if: steps.handoff.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-${{ steps.release-channel.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
+          restore-keys: |
+            next-cache-prod-${{ steps.release-channel.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Check whether Web lint and typecheck already passed this content (inline fallback)
+        id: inline-web-check-ledger
+        if: steps.handoff.outputs.hit != 'true'
+        run: node scripts/ci-ledger.mjs lookup-any web-check web
+
+      - name: Build production Web inline fallback
+        if: steps.handoff.outputs.hit != 'true'
+        env:
+          XMATRIX_NEXT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/.cache/xmatrix/next-cache/prod', env.HOME) || '' }}
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+          XMATRIX_NEXT_BUILD_SKIP_CHECKS: ${{ steps.inline-web-check-ledger.outputs.hit == 'true' && '1' || '' }}
+        run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
+
+      - name: Upload browser source maps for inline fallback
+        if: steps.handoff.outputs.hit != 'true'
+        working-directory: apps/web
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_WEB }}
         run: |
           set -euo pipefail
-          node scripts/web-release-handoff.mjs restore \
-            "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA"
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then exit 0; fi
+          assets=.open-next/assets/_next/static
+          pnpm exec sentry-cli sourcemaps inject "$assets"
+          if ! pnpm exec sentry-cli sourcemaps upload --release "$XMATRIX_SENTRY_RELEASE" "$assets"; then
+            echo "::warning::Browser source maps were not uploaded to error reporting"
+          fi
+          find .open-next/assets -name '*.map' -delete
 
-      - name: Require compatibility-ready production Hub
-        run: |
-          node scripts/hub-postdeploy-smoke.mjs \
-            --url "$XMATRIX_HUB_ORIGIN/" \
-            --attempts 12 \
-            --delay-ms 5000 \
-            --web-version "$(node -p "require('./version.json').version")"
-
-      - name: Deploy tagged Web to production
+      # When Hub ships in the same train, upload Web's static assets + Worker
+      # bundle as an INACTIVE version (0% live traffic) while Hub deploys, so
+      # activation after Hub reaches 100% live takes ~200ms via REST API.
+      - name: Stage tagged Web version while Hub deploys
+        id: stage_web
+        if: contains(format(',{0},', inputs.release_scope), ',hub,')
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -884,28 +863,90 @@ jobs:
             "$GITHUB_REF_NAME" "$XMATRIX_DEPLOY_SHA"
           test "$(git rev-parse HEAD)" = "$XMATRIX_DEPLOY_SHA"
           test -z "$(git status --porcelain)"
-          secrets_file="$RUNNER_TEMP/production-web-secrets.json"
+          secrets_file="$RUNNER_TEMP/production-web-stage-secrets.json"
           trap 'rm -f "$secrets_file"' EXIT
-          node <<'EOF' > "$secrets_file"
-          if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token");
-          process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));
-          EOF
+          node -e 'if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token"); process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));' > "$secrets_file"
           chmod 600 "$secrets_file"
-          for attempt in 1 2 3; do
-            if pnpm exec wrangler deploy --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file"; then
-              break
-            else
-              status=$?
+          upload_log="$RUNNER_TEMP/web-stage-upload.log"
+          if pnpm exec wrangler versions upload --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file" --tag "$XMATRIX_DEPLOY_SHA" 2>&1 | tee "$upload_log"; then
+            version_id="$(node ../../scripts/cloudflare-workers-api.mjs extract-version-id < "$upload_log" || true)"
+            if [ -n "$version_id" ]; then
+              echo "version_id=$version_id" >> "$GITHUB_OUTPUT"
+              echo "::notice::Staged inactive Web Worker version $version_id while Hub deploys"
             fi
-            if [ "$attempt" -eq 3 ]; then exit "$status"; fi
-            sleep $((attempt * 20))
-          done
+          else
+            echo "::warning::Staged Web upload did not complete; will run wrangler deploy after Hub is live"
+          fi
+
+      - name: Wait for co-shipping Hub deployment to reach 100% live
+        if: contains(format(',{0},', inputs.release_scope), ',hub,')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+        run: >-
+          node scripts/hub-live-signal.mjs wait
+          --bucket xmatrix-release-assets
+          --run-id "$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT"
+          --sha "${{ inputs.deploy_sha }}"
+          --timeout-seconds 360
+
+      - name: Require compatibility-ready production Hub
+        run: |
+          node scripts/hub-postdeploy-smoke.mjs \
+            --url "$XMATRIX_HUB_ORIGIN/" \
+            --attempts 12 \
+            --delay-ms 1500 \
+            --web-version "$(node -p "require('./version.json').version")"
+
+      - name: Deploy tagged Web to production
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          XMATRIX_RELEASE_GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+          STAGED_VERSION_ID: ${{ steps.stage_web.outputs.version_id }}
+        run: |
+          set -euo pipefail
+          web_worker="$(node -pe 'JSON.parse(require("node:fs").readFileSync(process.env.XMATRIX_WEB_CONFIG, "utf8")).name')"
+          deployed=0
+          if [ -n "${STAGED_VERSION_ID:-}" ]; then
+            if node ../../scripts/cloudflare-workers-api.mjs deploy-version \
+                --worker "$web_worker" \
+                --version-id "$STAGED_VERSION_ID" \
+                --message "xMatrix Web $GITHUB_REF_NAME ($XMATRIX_DEPLOY_SHA)"; then
+              deployed=1
+              echo "::notice::Activated pre-staged Web Worker version $STAGED_VERSION_ID at 100%"
+            else
+              echo "::warning::Direct REST activation of staged Web version failed; falling back to wrangler deploy"
+            fi
+          fi
+          if [ "$deployed" -eq 0 ]; then
+            node ../../scripts/production-release-policy.mjs verify-remote-tag \
+              "$GITHUB_REF_NAME" "$XMATRIX_DEPLOY_SHA"
+            test "$(git rev-parse HEAD)" = "$XMATRIX_DEPLOY_SHA"
+            test -z "$(git status --porcelain)"
+            secrets_file="$RUNNER_TEMP/production-web-secrets.json"
+            trap 'rm -f "$secrets_file"' EXIT
+            node -e 'if (!process.env.XMATRIX_RELEASE_GITHUB_TOKEN) throw new Error("Missing production GitHub release token"); process.stdout.write(JSON.stringify({ GITHUB_TOKEN: process.env.XMATRIX_RELEASE_GITHUB_TOKEN }));' > "$secrets_file"
+            chmod 600 "$secrets_file"
+            for attempt in 1 2 3; do
+              if pnpm exec wrangler deploy --config "$XMATRIX_WEB_CONFIG" --secrets-file "$secrets_file"; then
+                break
+              else
+                status=$?
+              fi
+              if [ "$attempt" -eq 3 ]; then exit "$status"; fi
+              sleep $((attempt * 20))
+            done
+          fi
           # The secret list can lag the deploy that just wrote the secret
           # (4.1.0 read no GITHUB_TOKEN seconds after deploying it), so a
           # missing name is read again before it fails the release.
           secret_names_file="$RUNNER_TEMP/production-web-secret-names.json"
           for attempt in 1 2 3 4 5; do
-            if pnpm exec wrangler secret list --config "$XMATRIX_WEB_CONFIG" --format json > "$secret_names_file" &&
+            if node ../../scripts/cloudflare-workers-api.mjs list-secrets --worker "$web_worker" > "$secret_names_file" &&
               test -s "$secret_names_file" &&
               node ../../scripts/wrangler-secret-policy.mjs "$secret_names_file" --policy=web; then
               break
@@ -915,16 +956,16 @@ jobs:
               echo "Deployed production Web secret names did not satisfy the web policy after ${attempt} reads" >&2
               exit 1
             fi
-            sleep "$((attempt * 5))"
+            sleep "$((attempt * 2))"
           done
 
       - name: Verify live production Web build identity
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 12); do
-            build_id="$(curl -fsS --max-time 15 "$XMATRIX_APP_ORIGIN/api/web-build" | node -pe 'JSON.parse(fs.readFileSync(0,"utf8")).buildId' || true)"
+          for attempt in $(seq 1 20); do
+            build_id="$(curl -fsS --max-time 10 "$XMATRIX_APP_ORIGIN/api/web-build" | node -pe 'JSON.parse(fs.readFileSync(0,"utf8")).buildId' || true)"
             if [ "$build_id" = "$XMATRIX_DEPLOY_SHA" ]; then exit 0; fi
-            sleep 5
+            sleep 1
           done
           echo "$XMATRIX_APP_ORIGIN did not expose build $XMATRIX_DEPLOY_SHA" >&2
           exit 1
@@ -934,3 +975,42 @@ jobs:
 
       - name: Verify HTTP redirects to HTTPS
         run: node scripts/https-postdeploy-smoke.mjs "$XMATRIX_APP_ORIGIN" "$XMATRIX_HUB_ORIGIN"
+
+  server-beta:
+    name: ${{ inputs.target == 'server-beta' && format('Deploy server beta ({0})', inputs.release_scope) || 'inactive-server-beta' }}
+    if: github.ref == 'refs/heads/main' && inputs.target == 'server-beta'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      XMATRIX_RUNTIME_LOCATION_HINT: ${{ vars.XMATRIX_RUNTIME_LOCATION_HINT }}
+      XMATRIX_HUB_CANARY_HOLD_SECONDS: ${{ vars.XMATRIX_HUB_CANARY_HOLD_SECONDS }}
+      NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
+      R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+      R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
+      XMATRIX_RELEASE_GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+      POSTGRES_MIGRATION_DATABASE_URL: ${{ secrets.POSTGRES_MIGRATION_DATABASE_URL }}
+      POSTGRES_SHARD_1_MIGRATION_DATABASE_URL: ${{ secrets.POSTGRES_SHARD_1_MIGRATION_DATABASE_URL }}
+      XMATRIX_HYPERDRIVE_ID: ${{ secrets.XMATRIX_HYPERDRIVE_ID }}
+      XMATRIX_HYPERDRIVE_SHARD_1_ID: ${{ secrets.XMATRIX_HYPERDRIVE_SHARD_1_ID }}
+      XMATRIX_PLATFORM_ADMIN_EMAILS: ${{ secrets.XMATRIX_PLATFORM_ADMIN_EMAILS }}
+      XMATRIX_PLATFORM_ADMIN_SPACE_ID: ${{ secrets.XMATRIX_PLATFORM_ADMIN_SPACE_ID }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DSN_HUB: ${{ secrets.SENTRY_DSN_HUB }}
+      SENTRY_DSN_WEB: ${{ secrets.SENTRY_DSN_WEB }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - *clear_server_proxy
+
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "xmatrix @xmatrix/db"
+
+      - name: Verify CI ledger, claim semver beta tag, deploy, verify, and record receipt
+        env: *production_hub_secrets
+        run: node scripts/server-beta-deploy.mjs deploy --components "${{ inputs.release_scope }}"

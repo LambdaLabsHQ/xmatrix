@@ -248,7 +248,7 @@ async function ledgerExists(client) {
   return result.rows[0]?.ledger === "control.schema_migrations";
 }
 
-async function readLedger(client) {
+export async function readLedger(client) {
   if (!(await ledgerExists(client))) return [];
   const result = await client.query(`SELECT migration_id, checksum_sha256, phase,
     app_revision, execution_ms, applied_at
@@ -293,7 +293,7 @@ async function connect() {
   return client;
 }
 
-function printablePlan(manifest, pending) {
+export function printablePlan(manifest, pending) {
   return {
     manifest: manifest.map(({ id, phase, checksumSha256 }) => ({ id, phase, checksumSha256 })),
     pending: pending.map(({ id, phase }) => ({ id, phase })),
@@ -372,7 +372,7 @@ async function applyMigrationTransaction(
   }
 }
 
-async function convergeRuntimeAccessTransaction(client, runtimeRole) {
+export async function convergeRuntimeAccessTransaction(client, runtimeRole) {
   return withClientTransaction(client, async () => {
     await acquireMigrationLock(client);
     return convergeRuntimeAccess(client, runtimeRole);

@@ -537,6 +537,39 @@ impl TurnTimingReporter {
     }
 }
 
+/// Payload for `AgentInstanceConnectionClient::close_block_stream`.
+#[derive(Debug, Clone)]
+pub struct BlockStreamCloseRequest {
+    pub channel_id: String,
+    pub block_id: String,
+    pub final_body: Option<String>,
+    pub final_reply_execution_id: Option<String>,
+    pub launch: Option<bool>,
+    pub wait: Option<bool>,
+    pub notify_agents: Option<bool>,
+    pub read_through_sequence: Option<u64>,
+}
+
+/// Authoritative checkpoint receipt returned by the Hub on `block_stream_close`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockStreamCloseOutcome {
+    pub entity_version: Option<u64>,
+    pub sequence: Option<u64>,
+    pub body: Option<String>,
+    pub notice: Option<String>,
+}
+
+/// Distinguishes Hub business refusals (`ok: false`) from transient transport errors
+/// so the runtime can fall back to HTTP only when the socket dropped mid-stream.
+#[derive(Debug)]
+pub enum BlockStreamCloseError {
+    Refused {
+        code: Option<String>,
+        error: String,
+    },
+    Transport(CliError),
+}
+
 /// Who watches what this Instance writes, as its socket session knows it, and
 /// the numbering of the frames written for them. Both belong to one socket
 /// session: the Hub announces a current watch again when the Instance
@@ -680,6 +713,7 @@ pub struct AgentInstanceConnectionClient {
     /// The channel messages this process handed to its runtime, across reconnects.
     channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
     live_output: Arc<Mutex<LiveOutputLink>>,
+    live_output_notify: Arc<Notify>,
 }
 
 impl AgentInstanceConnectionClient {
@@ -741,6 +775,7 @@ impl AgentInstanceConnectionClient {
             last_channel_acks: Arc::new(Mutex::new(HashMap::new())),
             channel_deliveries: Arc::default(),
             live_output: Arc::default(),
+            live_output_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -909,6 +944,7 @@ impl AgentInstanceConnectionClient {
                 agent,
                 peers,
                 hub_capabilities,
+                ..
             } => {
                 store_hub_capabilities(&self.hub_capabilities, hub_capabilities);
                 (agent, peers)
@@ -986,6 +1022,7 @@ impl AgentInstanceConnectionClient {
             registered_author: self.registered_author.clone(),
             channel_deliveries: self.channel_deliveries.clone(),
             live_output: self.live_output.clone(),
+            live_output_notify: self.live_output_notify.clone(),
         }
     }
 
@@ -1226,6 +1263,7 @@ impl AgentInstanceConnectionClient {
                             agent,
                             peers,
                             hub_capabilities: advertised,
+                            ..
                         } => {
                             store_hub_capabilities(&hub_capabilities, advertised);
                             (agent, peers)
@@ -1757,6 +1795,12 @@ impl AgentInstanceConnectionClient {
         })
     }
 
+    /// Signaled immediately when the Hub announces `live_output_wanted`, so a
+    /// working runtime wakes at once instead of waiting for `UNWATCHED_POLL`.
+    pub fn live_output_wanted_notify(&self) -> Arc<Notify> {
+        self.live_output_notify.clone()
+    }
+
     /// Write one live output frame, numbered after the last one written on
     /// this socket session. Whether it was written: with no current watch of
     /// its Channel, no socket, or a writer without room to spare, the frame is
@@ -1801,6 +1845,78 @@ impl AgentInstanceConnectionClient {
             .read()
             .map(|capabilities| capabilities.iter().any(|value| value == frame_type))
             .unwrap_or(false)
+    }
+
+    /// Sends one ordered `block_stream_{open,delta,abort}` frame on the Agent WS
+    /// when the connected Hub advertises `block_stream_v1`.
+    pub fn send_block_stream_frame(&self, message: AgentInstanceClientMessage) -> bool {
+        if !self.hub_accepts(crate::protocol::BLOCK_STREAM_V1_CAPABILITY) {
+            return false;
+        }
+        self.send(message).is_ok()
+    }
+
+    /// Closes an active `block_stream_v1` stream on the same FIFO WS connection
+    /// and awaits the Hub's authoritative `block_stream_result` checkpoint receipt.
+    pub async fn close_block_stream(
+        &self,
+        req: BlockStreamCloseRequest,
+    ) -> std::result::Result<BlockStreamCloseOutcome, BlockStreamCloseError> {
+        if !self.hub_accepts(crate::protocol::BLOCK_STREAM_V1_CAPABILITY) {
+            return Err(BlockStreamCloseError::Transport(CliError::Relay(
+                "Hub does not advertise block_stream_v1".into(),
+            )));
+        }
+        let message = AgentInstanceClientMessage::BlockStreamClose {
+            request_id: String::new(),
+            channel_id: req.channel_id,
+            block_id: req.block_id,
+            final_body: req.final_body,
+            final_reply_execution_id: req.final_reply_execution_id,
+            launch: req.launch,
+            wait: req.wait,
+            notify_agents: req.notify_agents,
+            read_through_sequence: req.read_through_sequence,
+            attachments: None,
+            metadata: None,
+        };
+        let response = self
+            .request_with_timeout(message, 45_000)
+            .await
+            .map_err(BlockStreamCloseError::Transport)?;
+        match response {
+            AgentInstanceServerMessage::BlockStreamResult {
+                ok: true,
+                entity_version,
+                sequence,
+                body,
+                notice,
+                ..
+            } => Ok(BlockStreamCloseOutcome {
+                entity_version,
+                sequence,
+                body,
+                notice,
+            }),
+            AgentInstanceServerMessage::BlockStreamResult {
+                ok: false,
+                code,
+                error,
+                ..
+            } => Err(BlockStreamCloseError::Refused {
+                code,
+                error: error.unwrap_or_else(|| "Hub rejected block_stream_close".into()),
+            }),
+            AgentInstanceServerMessage::Error {
+                message, failure, ..
+            } => Err(BlockStreamCloseError::Refused {
+                code: failure.as_ref().map(|f| f.code.clone()),
+                error: agent_operation_error(message, failure).to_string(),
+            }),
+            _ => Err(BlockStreamCloseError::Transport(CliError::Relay(
+                "Unexpected block_stream_close response".into(),
+            ))),
+        }
     }
 
     async fn request(
@@ -1858,6 +1974,15 @@ impl AgentInstanceConnectionClient {
                 request_id: rid, ..
             } => *rid = Some(request_id.clone()),
             AgentInstanceClientMessage::PresenceUpdate {
+                request_id: rid, ..
+            } => *rid = Some(request_id.clone()),
+            AgentInstanceClientMessage::BlockStreamOpen {
+                request_id: rid, ..
+            } => *rid = Some(request_id.clone()),
+            AgentInstanceClientMessage::BlockStreamClose {
+                request_id: rid, ..
+            } => *rid = request_id.clone(),
+            AgentInstanceClientMessage::BlockStreamAbort {
                 request_id: rid, ..
             } => *rid = Some(request_id.clone()),
             _ => {}

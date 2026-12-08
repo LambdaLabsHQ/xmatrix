@@ -9,7 +9,8 @@
 //
 // Usage: node scripts/next-build-cache.mjs -- <command> [args...]
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -21,6 +22,47 @@ import { rootDir } from "./repository-paths.mjs";
 // webpack packs (~136 MiB zstd-compressed in Actions cache); 3 GiB leaves room
 // for incremental delta packs without false drops.
 const MAX_CACHE_BYTES = 3 * 1024 ** 3;
+
+const LOCKFILE_MARKER = ".xmatrix-lockfile-sha256";
+
+export function lockfileFingerprint(lockfilePath = path.join(rootDir, "pnpm-lock.yaml")) {
+  if (!existsSync(lockfilePath)) return null;
+  return createHash("sha256").update(readFileSync(lockfilePath)).digest("hex");
+}
+
+/**
+ * A restored Actions cache can come from an older lockfile via a bare
+ * `next-cache-` / `next-cache-prod-` restore-key. Webpack still recompiles
+ * cold against the new inputs (~115s observed vs ~24s same-lockfile warm),
+ * so discard the incompatible tree before the build instead of pretending
+ * the restore helped.
+ */
+export function discardIncompatibleNextBuildCache(cacheDir, {
+  expectedFingerprint = lockfileFingerprint(),
+  markerName = LOCKFILE_MARKER,
+} = {}) {
+  if (!cacheDir || !existsSync(cacheDir) || !expectedFingerprint) return false;
+  const markerPath = path.join(cacheDir, markerName);
+  // Pre-marker caches are kept once; the next successful save stamps them.
+  // Only a stamped mismatch (cross-lockfile restore) is discarded.
+  if (!existsSync(markerPath)) return false;
+  const actual = readFileSync(markerPath, "utf8").trim();
+  if (actual === expectedFingerprint) return false;
+  rmSync(cacheDir, { recursive: true, force: true });
+  console.log(
+    `[next-cache] dropped incompatible cache (lockfile ${actual.slice(0, 12)}… ≠ ${expectedFingerprint.slice(0, 12)}…)`,
+  );
+  return true;
+}
+
+export function writeNextBuildCacheLockfileMarker(cacheDir, {
+  fingerprint = lockfileFingerprint(),
+  markerName = LOCKFILE_MARKER,
+} = {}) {
+  if (!cacheDir || !fingerprint || !existsSync(cacheDir)) return false;
+  writeFileSync(path.join(cacheDir, markerName), `${fingerprint}\n`);
+  return true;
+}
 
 export function nextBuildCacheDir(env = process.env, home = os.homedir()) {
   if (env.XMATRIX_NEXT_CACHE_DIR) return env.XMATRIX_NEXT_CACHE_DIR;
@@ -77,7 +119,8 @@ export function runWithNextBuildCache(command, args, {
   run = (file, argv) => spawnSync(file, argv, { stdio: "inherit", shell: process.platform === "win32" }),
 } = {}) {
   if (cacheDir && existsSync(cacheDir) && !existsSync(appCacheDir)) {
-    if (move(cacheDir, appCacheDir)) console.log(`[next-cache] restored ${cacheDir}`);
+    discardIncompatibleNextBuildCache(cacheDir);
+    if (existsSync(cacheDir) && move(cacheDir, appCacheDir)) console.log(`[next-cache] restored ${cacheDir}`);
   }
   const result = run(command, args);
   if (cacheDir && existsSync(appCacheDir)) {
@@ -88,7 +131,13 @@ export function runWithNextBuildCache(command, args, {
     if (directoryBytes(appCacheDir) > maxBytes) {
       rmSync(appCacheDir, { recursive: true, force: true });
       console.log("[next-cache] cache exceeded its budget; dropped it");
+      if (process.env.GITHUB_ACTIONS === "true") {
+        console.log(
+          `::warning title=Next.js build cache dropped::Uncompressed cache exceeded ${(maxBytes / (1024 ** 3)).toFixed(1)} GiB budget and was dropped; subsequent builds will cold-compile until re-seeded.`
+        );
+      }
     } else if (move(appCacheDir, cacheDir)) {
+      writeNextBuildCacheLockfileMarker(cacheDir);
       console.log(`[next-cache] saved ${cacheDir}`);
     }
   }

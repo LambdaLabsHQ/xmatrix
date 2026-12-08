@@ -497,6 +497,7 @@ fn acp_mid_turn_abort_is_not_a_successful_completion() {
         usage: None,
         goal: None,
         model: None,
+        acp_recovery: None,
     };
     assert!(super::acp_turn_result_is_cancelled(&turn));
     assert_eq!(
@@ -1766,7 +1767,7 @@ async fn run_registration_fixture(
         }
     } else {
         protocol::AgentInstanceServerMessage::AgentInstanceConnected {
-            agent: test_serialized_agent("codex"), peers: vec![], hub_capabilities: None,
+            agent: test_serialized_agent("codex"), peers: vec![], hub_version: None, hub_release_channel: None, hub_capabilities: None,
         }
     };
     socket.send(tokio_tungstenite::tungstenite::Message::Text(
@@ -2293,7 +2294,7 @@ fn daemon_stop_results_preserve_exact_command_identity_and_failure_pid() {
         } else {
             Err(super::CliError::Launch("stop failed".into()))
         };
-        let report = serde_json::to_value(request.into_report(result, None, None, None)).unwrap();
+        let report = serde_json::to_value(request.into_report(result, None, None)).unwrap();
         for key in [
             "requestId",
             "runId",

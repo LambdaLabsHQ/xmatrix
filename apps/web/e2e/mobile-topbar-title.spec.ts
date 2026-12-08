@@ -16,8 +16,8 @@ const topbar = (page: import("@playwright/test").Page) => page.locator(".app-top
 
 test("a new conversation's content clears its pushed-screen title bar", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await page.getByRole("button", { name: "New conversation" }).tap();
-  await expect(topbar(page)).toContainText("New conversation");
+  await page.getByRole("button", { name: "New flow" }).tap();
+  await expect(topbar(page)).toContainText("New flow");
   const painted = await paintedMainTop(page);
   expect(painted.contentTop).toBeGreaterThanOrEqual(painted.titleBottom);
 });
@@ -31,7 +31,7 @@ test("every dock tab's topbar names only the Space, and the tab's + sits just ab
 
   const bar = topbar(page);
   const dock = page.getByRole("navigation", { name: "Primary" });
-  for (const [tab, create] of [["Channels", "New conversation"], ["Pages", "New page"], ["Agents", null],
+  for (const [tab, create] of [["Flow", "New flow"], ["Memory", "New memory"], ["Agents", null],
     ["More", null]] as const) {
     await dock.getByRole("button", { name: tab }).tap();
     await screenChangeLanded(page);
@@ -86,8 +86,8 @@ test("every dock tab's topbar names only the Space, and the tab's + sits just ab
     } else await expect(fab).toHaveCount(0);
   }
   /* No title plank between the bar and the list either. */
-  await dock.getByRole("button", { name: "Channels" }).tap();
-  await expect(page.locator(".app-mobile-channel-list-pane").getByText("Channels", { exact: true })).toHaveCount(0);
+  await dock.getByRole("button", { name: "Flow" }).tap();
+  await expect(page.locator(".app-mobile-channel-list-pane").getByText("Flow", { exact: true })).toHaveCount(0);
 });
 
 test("channel detail keeps the list bar's height, safe area and shadowless edge", async ({ page }) => {

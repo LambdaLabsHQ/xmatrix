@@ -172,3 +172,335 @@ test("Empty channel with unanchored active Agent renders in the single tail atte
   assert.equal(assignment.primaryWorkingCursor?.showCaret, false);
   assert.equal(assignment.primaryWorkingCursor?.verbText, "");
 });
+
+test("Folded children (githubSlip, autoFold PrLifecycleFoldRow, connectorCalls, connectorResults) and recalled rows keep active cursors placed on their rendered host block", () => {
+  const slipChildOld = makeRow("gh-commit-1", { senderKind: "app", author: "GitHub" });
+  const slipChildNew = makeRow("gh-branch-2", { senderKind: "app", author: "GitHub" });
+  const githubSlipRow = {
+    ...slipChildNew,
+    id: "pull:message:gh-commit-1",
+    folded: [slipChildOld, slipChildNew],
+    githubSlip: [{ kind: "workflow_run", item: slipChildNew }],
+  };
+  const prItem1 = makeRow("pr-ev-1", { senderKind: "app", author: "GitHub" });
+  const prItem2 = makeRow("pr-ev-2", { senderKind: "app", author: "GitHub" });
+  const autoFoldRow = {
+    ...prItem2,
+    id: "fold-pr:owner/repo#42",
+    folded: [prItem1, prItem2],
+    autoFold: {
+      kind: "pr_lifecycle",
+      id: "fold-pr:owner/repo#42",
+      collapsed: true,
+      needsAttention: false,
+      reviewState: "settled",
+      pendingReview: false,
+      ref: { repository: "owner/repo", number: 42, url: "https://github.com/owner/repo/pull/42" },
+      status: "merged",
+      statusLabel: "已合并",
+      latestItem: prItem2,
+      items: [prItem1, prItem2],
+    },
+  };
+  const call1 = makeRow("call-1");
+  const receipt2 = makeRow("receipt-2", { senderKind: "app", author: "Linear" });
+  const call2 = makeRow("call-2", { connectorResults: [receipt2] });
+  const connectorCallsRow = {
+    ...call1,
+    id: "connector-calls:message:call-1",
+    folded: [call1, call2],
+    connectorCalls: [call1, call2],
+  };
+  const recalledRow = makeRow("recalled-1", { recalledAt: "2026-12-03T20:05:00.000Z" });
+  const rows = [githubSlipRow, autoFoldRow, connectorCallsRow, recalledRow];
+
+  const projected = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-slip", name: "antigravity:4" }, blockId: "gh-commit-1", verb: "thinking", since: 1_000 },
+      { actor: { kind: "agent", id: "inst-fold", name: "claude:1" }, blockId: "pr-ev-1", verb: "tool", object: "Bash", since: 2_000 },
+      { actor: { kind: "agent", id: "inst-call", name: "codex:1" }, blockId: "receipt-2", verb: "thinking", since: 3_000 },
+      { actor: { kind: "agent", id: "inst-rec", name: "cursor:1" }, blockId: "recalled-1", verb: "thinking", since: 4_000 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-slip", "antigravity:4"),
+      makeOnlineInstance("inst-fold", "claude:1"),
+      makeOnlineInstance("inst-call", "codex:1"),
+      makeOnlineInstance("inst-rec", "cursor:1"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  // 1. Earlier folded item inside githubSlip maps to the rendered githubSlip row's canonical key.
+  assert.equal(countAgentPlacements(projected, "inst-slip"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("gh-branch-2")?.some((p) => p.instanceId === "inst-slip"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-slip")?.blockId, "gh-branch-2");
+
+  // 2. Folded PR lifecycle item maps to the rendered PrLifecycleFoldRow.
+  assert.equal(countAgentPlacements(projected, "inst-fold"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("pr-ev-2")?.some((p) => p.instanceId === "inst-fold"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-fold")?.blockId, "pr-ev-2");
+
+  // 3. Nested connector receipt inside ConnectorCallsFoldRow maps to the fold row.
+  assert.equal(countAgentPlacements(projected, "inst-call"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("call-1")?.some((p) => p.instanceId === "inst-call"), true);
+
+  // 4. Recalled row remaps to the preceding renderable host block (call-1) instead of vanishing.
+  assert.equal(countAgentPlacements(projected, "inst-rec"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("call-1")?.some((p) => p.instanceId === "inst-rec"), true);
+});
+
+test("Missing blockId falls back to latest host block when all history is loaded, but stays raw when older history is unloaded", () => {
+  const rows = [makeRow("msg-latest")];
+  const cursor = { actor: { kind: "agent", id: "inst-1", name: "antigravity:4" }, blockId: "older-or-filtered", verb: "thinking", since: 1_000 };
+  const projectWithOlderFlag = (hasOlderMessages) => projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [cursor],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:4")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages,
+  });
+
+  const allLoaded = projectWithOlderFlag(false);
+  assert.equal(countAgentPlacements(allLoaded, "inst-1"), 1);
+  assert.equal(allLoaded.agentCursorsByBlock.get("msg-latest")?.length, 1);
+  assert.equal(allLoaded.effectiveWorkingCursors[0]?.blockId, "msg-latest");
+
+  const hasOlder = projectWithOlderFlag(true);
+  assert.equal(countAgentPlacements(hasOlder, "inst-1"), 0);
+  assert.equal(hasOlder.effectiveWorkingCursors[0]?.blockId, "older-or-filtered");
+});
+
+test("Attached in-progress work trace on a host block feeds live cursor metadata and hides from proof bar while online", () => {
+  const liveTrace = makeRow("work-live-1", {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        inProgress: true,
+        startedAt: "2026-12-05T18:00:00.000Z",
+        endedAt: "2026-12-05T18:00:15.000Z",
+        steps: [{ tool: "Read", detail: "a.ts", at: "2026-12-05T18:00:05.000Z" }],
+      },
+    },
+  });
+  const doneTrace = makeRow("work-done-1", {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-05T17:58:00.000Z",
+        endedAt: "2026-12-05T17:59:00.000Z",
+        steps: [{ tool: "Bash", detail: "pnpm test", at: "2026-12-05T17:58:30.000Z" }],
+      },
+    },
+  });
+  const host = makeRow("host-1", { attachedWorkTraces: [doneTrace, liveTrace] });
+  const projected = projectChannelAttention({
+    foldedRows: [host],
+    workingCursors: [{ actor: { kind: "agent", id: "inst-1", name: "antigravity:4" }, blockId: "work-live-1", verb: "tool", since: 1_000 }],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:4")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-05T18:00:00.000Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.messageId, "work-live-1");
+  assert.equal(projected.agentCursorsByBlock.get("host-1")?.some((p) => p.instanceId === "inst-1"), true);
+  assert.deepEqual(projected.visibleRows[0].attachedWorkTraces.map((t) => t.messageId), ["work-done-1"]);
+});
+
+test("Loaded filtered/hosted blocks (inline comments, recalled rows) map to visible host blocks even when hasOlderMessages is true", () => {
+  const rows = [makeRow("msg-target"), makeRow("msg-latest")];
+  const projected = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-comment", name: "antigravity:2" }, blockId: "comment-1", verb: "thinking", since: 1_000 },
+      { actor: { kind: "agent", id: "inst-recalled", name: "codex:1" }, blockId: "recalled-loaded", verb: "thinking", since: 2_000 },
+      { actor: { kind: "agent", id: "inst-unloaded", name: "claude:1" }, blockId: "unloaded-older", verb: "thinking", since: 3_000 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-comment", "antigravity:2"),
+      makeOnlineInstance("inst-recalled", "codex:1"),
+      makeOnlineInstance("inst-unloaded", "claude:1"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages: true,
+    blockAliases: new Map([["comment-1", "msg-target"]]),
+    loadedMessageIds: new Set(["msg-target", "msg-latest", "comment-1", "recalled-loaded"]),
+  });
+
+  // Hosted inline comment maps cleanly to its target host block.
+  assert.equal(projected.agentCursorsByBlock.get("msg-target")?.some((p) => p.instanceId === "inst-comment"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-comment")?.blockId, "msg-target");
+
+  // Loaded-but-filtered block (e.g. recalled/recovered failure) anchors to a visible host block rather than ghosting as unloaded history.
+  assert.equal(projected.agentCursorsByBlock.get("msg-latest")?.some((p) => p.instanceId === "inst-recalled"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-recalled")?.blockId, "msg-latest");
+
+  // Truly unloaded older history block stays raw so offscreen jump can page older history.
+  assert.equal(countAgentPlacements(projected, "inst-unloaded"), 0);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-unloaded")?.blockId, "unloaded-older");
+});
+
+test("Ledger evaluation traces enforce cursor-only exclusivity while running, bind deterministically by subjectBlockId when settled, and isolate no-op traces", () => {
+  const hostA = makeRow("block-13");
+  const hostB = makeRow("block-32");
+
+  const runningTrace = {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    evaluationId: "eval-running",
+    subjectBlockId: "block-13",
+    actorInstanceId: "inst-1",
+    actorName: "antigravity:1",
+    status: "running",
+    turns: [{
+      turnId: "turn-live",
+      startedAt: "2026-12-06T10:00:00Z",
+      endedAt: "2026-12-06T10:00:12Z",
+      durationMs: 12_000,
+      steps: [{ tool: "Bash", detail: "pnpm test", at: "2026-12-06T10:00:05Z" }],
+      inProgress: true,
+    }],
+    totalDurationMs: 12_000,
+    actionCount: 1,
+    addedLines: 0,
+    removedLines: 0,
+    createdAt: "2026-12-06T10:00:00Z",
+    updatedAt: "2026-12-06T10:00:12Z",
+  };
+  const settledTrace = {
+    ...runningTrace,
+    evaluationId: "eval-settled",
+    status: "settled",
+    turns: [{
+      ...runningTrace.turns[0],
+      turnId: "turn-done",
+      inProgress: undefined,
+    }],
+  };
+  const noopTrace = {
+    ...settledTrace,
+    evaluationId: "eval-noop",
+    subjectBlockId: null,
+  };
+
+  const projected = projectChannelAttention({
+    foldedRows: [hostA, hostB],
+    workingCursors: [{
+      actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
+      verb: "tool",
+      blockId: "block-13",
+      since: "2026-12-06T10:00:00Z",
+    }],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:1")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    evaluationTraces: [runningTrace, settledTrace, noopTrace],
+  });
+
+  // Running ledger trace feeds live cursor popover metadata and stays cursor_only (not duplicated onto block badge).
+  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-06T10:00:00Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.activity.steps.length, 1);
+
+  // Only settled trace anchored to block-13 attaches to block-13; running & no-op traces never pollute blocks.
+  assert.deepEqual(
+    projected.visibleRows[0].ledgerEvaluationTraces?.map((t) => t.evaluationId),
+    ["eval-settled"],
+  );
+  assert.equal(projected.visibleRows[1].ledgerEvaluationTraces, undefined);
+});
+
+test("Unanchored legacy work traces (standalone or folded) and unanchored passive reading cursors never render at the document tail", () => {
+  const prose = makeRow("block-1");
+  const makeSettledWork = (id) => makeRow(id, {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "antigravity:3",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-06T20:00:00.000Z",
+        endedAt: "2026-12-06T20:01:00.000Z",
+        steps: [{ tool: "Bash", detail: "git status", at: "2026-12-06T20:00:10.000Z" }],
+      },
+    },
+  });
+  const unanchoredSingle = makeSettledWork("work-standalone");
+  const w1 = makeSettledWork("work-fold-1");
+  const w2 = makeSettledWork("work-fold-2");
+  const unanchoredFolded = {
+    ...w2,
+    id: "work-fold:message:work-fold-1",
+    folded: [w1, w2],
+    foldedWorkTraces: [w1, w2],
+  };
+
+  const projected = projectChannelAttention({
+    foldedRows: [prose, unanchoredSingle, unanchoredFolded],
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-1", name: "antigravity:3" }, verb: "reading", since: 1_000 },
+    ],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:3")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  // Zero unanchored legacy work rows remain in visibleRows (instance_popover_only -> never in document body/tail).
+  assert.deepEqual(projected.visibleRows.map((row) => row.messageId), ["block-1"]);
+  // Unanchored passive reading cursor does NOT yank onto the document tail block.
+  assert.equal(countAgentPlacements(projected, "inst-1"), 0);
+});
+
+test("Closing the last collaborator (rosterKnown=true, onlineInstances=[]) drops active and resting Agent cursors while preserving remote Humans", () => {
+  const prose = makeRow("block-1");
+  const workingCursors = [
+    { actor: { kind: "agent", id: "inst-closed", name: "claude:1" }, blockId: "block-1", verb: "idle", since: 1_000 },
+    { actor: { kind: "agent", id: "inst-closed-2", name: "codex:2" }, blockId: "block-1", verb: "thinking", since: 1_500 },
+    { actor: { kind: "user", id: "user-other", name: "Alice" }, blockId: "block-1", verb: "reading", since: 2_000 },
+  ];
+
+  // Authoritative empty roster after closing the last Agent collaborator: ZERO Agent cursors remain.
+  const closedAll = projectChannelAttention({
+    foldedRows: [prose],
+    workingCursors,
+    onlineInstances: [],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(closedAll, "inst-closed"), 0);
+  assert.equal(countAgentPlacements(closedAll, "inst-closed-2"), 0);
+  assert.deepEqual(
+    closedAll.effectiveWorkingCursors.map((r) => `${r.actor.kind}:${r.actor.id}`),
+    ["user:user-other"],
+  );
+
+  // Unhydrated channel before presence loads (rosterKnown=false): early authoritative cursors still show.
+  const coldLoad = projectChannelAttention({
+    foldedRows: [prose],
+    workingCursors,
+    onlineInstances: [],
+    rosterKnown: false,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+  assert.equal(countAgentPlacements(coldLoad, "inst-closed"), 1);
+  assert.equal(countAgentPlacements(coldLoad, "inst-closed-2"), 1);
+});

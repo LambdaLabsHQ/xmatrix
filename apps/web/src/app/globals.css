@@ -3,9 +3,8 @@
 @import "shadcn/tailwind.css";
 @import "./tokens.css";
 @import "./liquid-glass.css";
-@import "prosemirror-view/style/prosemirror.css";
-@import "prosemirror-gapcursor/style/gapcursor.css";
-@import "prosemirror-tables/style/tables.css";
+@import "prosemirror-view/style/prosemirror.css" layer(base);
+@import "prosemirror-gapcursor/style/gapcursor.css" layer(base);
 @import "./page-document.css";
 @import "./admin-paper.css";
 
@@ -321,8 +320,10 @@
 
   /* A nested list follows its item's text inline, so first:mt-0 would glue it
      to that text. Give it the same 4px an item has from its sibling, so a
-     child never sits farther from its parent than siblings sit apart. */
-  .xmatrix-app .rich-message li > :is(ul, ol) {
+     child never sits farther from its parent than siblings sit apart.
+     Task items wrap their content in `li > div`, so include that path too. */
+  .xmatrix-app .rich-message li > :is(ul, ol),
+  .xmatrix-app .rich-message li.task-list-item > div > :is(ul, ol) {
     margin-top: 0.25rem;
   }
 
@@ -370,7 +371,7 @@
     border-right: 0;
   }
 
-  .xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button) {
+  .xmatrix-app .app-rail button {
     border-radius: 999px;
   }
 
@@ -802,8 +803,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   .bg-popover,
   .bg-background,
   .app-agent-work-action-menu,
-  .message-image-attachment,
-  .composer-image-attachment,
   .rounded-lg.border,
   .rounded-md.border,
   section.border,
@@ -819,7 +818,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 /* `.app-tool-surface` is deliberately absent: it is the wooden board the tool
    pages' glass cards sit on, so blanking its fill here would undo the grain
    restored above. Main/timeline stay plain, because reading is calm. */
-.xmatrix-app :is(.app-main, .app-message-timeline, .app-topbar, .app-panel-header) {
+.xmatrix-app :is(.app-main, .app-message-timeline-frame, .app-message-timeline, .app-topbar, .app-panel-header) {
   background-color: transparent !important;
   border-color: transparent !important;
   -webkit-backdrop-filter: none !important;
@@ -893,8 +892,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   .bg-popover,
   .app-agent-instance-window,
   .app-agent-work-action-menu,
-  .message-image-attachment,
-  .composer-image-attachment,
   .rounded-lg.border,
   .rounded-md.border,
   section.border
@@ -912,8 +909,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   .bg-popover,
   .app-agent-instance-window,
   .app-agent-work-action-menu,
-  .message-image-attachment,
-  .composer-image-attachment,
   .rounded-lg.border,
   .rounded-md.border,
   section.border,
@@ -929,8 +924,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   .bg-popover,
   .app-agent-instance-window,
   .app-agent-work-action-menu,
-  .message-image-attachment,
-  .composer-image-attachment,
   .rounded-lg.border,
   .rounded-md.border,
   section.border,
@@ -953,17 +946,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   box-shadow: var(--app-glass-edge) !important;
   -webkit-mask-image: none !important;
   mask-image: none !important;
-}
-
-.xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button):hover,
-.xmatrix-app .app-sidebar .app-channel-row:hover,
-.xmatrix-app .app-sidebar .app-channel-row.app-channel-row-active,
-.xmatrix-app .app-sidebar .app-channel-row:focus-within {
-  background: var(--app-glass-fill-active) !important;
-  border-color: var(--app-glass-border-strong) !important;
-  -webkit-backdrop-filter: var(--app-glass-filter) !important;
-  backdrop-filter: var(--app-glass-filter) !important;
-  box-shadow: var(--app-glass-edge) !important;
 }
 
 .xmatrix-app .app-sidebar .app-channel-row > button:not([title]),
@@ -1080,8 +1062,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 
 .xmatrix-app .app-message-timeline :is(.shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-inner):not(
   .app-agent-work-card,
-  .bg-popover,
-  .message-image-attachment
+  .bg-popover
 ) {
   box-shadow: none !important;
 }
@@ -1377,23 +1358,6 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
    call site wrote. */
 .xmatrix-app .app-tool-surface button:not(.rounded-full):not(.app-segmented-tab) {
   border-radius: var(--app-action-radius) !important;
-}
-
-.xmatrix-app .app-tool-surface button:not(:disabled):not([role="switch"]):hover {
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 0.12),
-    0 8px 22px oklch(0 0 0 / 0.12);
-}
-
-.xmatrix-app .app-tool-surface .divide-y > div {
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 160ms ease;
-}
-
-.xmatrix-app .app-tool-surface .divide-y > div:hover {
-  transform: translateY(-1px);
 }
 
 .xmatrix-app .app-empty-state {
@@ -1889,6 +1853,9 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
        --mobile-content-inset instead. */
     /* 32px at 768px, growing to 40px at 1024px and wider. */
     --app-doc-inset: clamp(2rem, calc(2rem + (100vw - 768px) / 32), 2.5rem);
+    /* Adaptive desktop document column: 48rem floor plus side inset on compact
+       panes, scaling fluidly at 82% of the pane when widening or zooming out. */
+    --app-doc-column-max-width: max(calc(48rem + 2 * var(--app-doc-inset)), 82%);
     /* The rail's 44px avatar is centred in the band. */
     --app-rail-top: calc(var(--app-edge-top) + (var(--app-band) - 44px) / 2);
     padding-top: 0;
@@ -2543,7 +2510,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-bottom: calc(env(safe-area-inset-bottom) + 2.5rem);
   }
 
-  .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger) {
+  .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger):not(.app-mobile-collaborators-button) {
     width: 2.375rem !important;
     height: 2.375rem !important;
     border-radius: 0.875rem !important;
@@ -2937,7 +2904,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar:has(.app-mobile-search-icon) {
     --muted-foreground: oklch(0.38 0.04 60);
-    background: var(--background) !important;
+    background: var(--app-panel-paper, var(--background)) !important;
     color: oklch(0.2 0.04 58) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -3207,6 +3174,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > .app-mobile-topbar-back,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-share-button,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-attach-button,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button {
     width: 2.5rem !important;
     height: 2.5rem !important;
@@ -3224,6 +3193,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
      does: its 1.25rem mark sits centred in a 2.5rem button and is drawn a
      sixth of its box in from each side. */
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button:last-child,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button:last-child {
     margin-right: calc((1.25rem - 2.5rem) / 2 - 1.25rem / 6);
   }
@@ -3231,6 +3201,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > .app-mobile-topbar-back:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button:not([aria-pressed="true"]):active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-share-button:active,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-attach-button:active,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button:active,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-collaborators-button:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button:active {
     background: color-mix(in oklch, var(--muted) 72%, transparent) !important;
   }
@@ -4250,22 +4223,23 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
 }
 
 /* A card on the paper is a slip of tinted paper laid on the page, not a box
-   lifted off it: one flat block of colour with no edge and no shadow (user
-   2026-10-10: 做一个色块就可以了), its corners rounded like a notice's. It is
-   the paper labels' material at the size of a card. An ask that waits on the reader is
-   a slip the colour of the app's wood, thinned into the paper, with brass on
-   the line saying who asks; once answered it fades to the plain ink tint.
-   The tint is mixed into the paper rather than laid over it, so the dock's
-   block, which lies over the message stream, is the same opaque colour. */
+   lifted off it: one flat block of colour with no edge, no left rail, and no
+   shadow (user 2026-10-10: 做一个色块就可以了; 2026-12-04: no curved left
+   highlight arc). It is the paper labels' material at the size of a card. An
+   ask that waits on the reader is a slip the colour of the app's wood, thinned
+   into the paper, with brass on the line saying who asks; while an Agent
+   evaluates it the kicker takes the Agent's ink alongside its live cursor pill;
+   once answered it fades to the plain ink tint. The tint is mixed into the
+   paper rather than laid over it, so the dock's block, which lies over the
+   message stream, is the same opaque colour. */
 .xmatrix-app .app-ask-card {
   --app-ask-ink: var(--muted-foreground);
-  --app-ask-rail: color-mix(in oklch, var(--foreground) 14%, transparent);
   --app-ask-tint: color-mix(in oklch, var(--foreground) 3.5%, var(--app-panel-paper, oklch(0.976 0.005 85)));
   position: relative;
-  padding: 14px 16px 16px 18px;
+  padding: 14px 16px 16px;
   border-radius: 10px !important;
   background: var(--app-ask-tint);
-  box-shadow: inset 3px 0 0 0 var(--app-ask-rail);
+  box-shadow: none;
 }
 
 /* Paper all through (Daniel 2026-11-01: 纸面风格, no shadow): the card is a piece of the paper, so its
@@ -4296,7 +4270,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-
 .xmatrix-app .app-ask-card[data-ask-card="open"],
 .xmatrix-app .app-channel-approvals {
   --app-ask-ink: var(--m-ink-attention, var(--accent));
-  --app-ask-rail: var(--m-ink-attention, var(--accent));
   --app-ask-tint: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 35%, var(--app-panel-paper, oklch(0.976 0.005 85)));
 }
 
@@ -4346,13 +4319,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-paper-card .app-tool-lines in
   box-shadow: none !important;
 }
 
-/* Notices on the paper: plain white with the tone's rail, not glass. */
+/* Notices on the paper: flat tinted paper slip with no glass, shadow, or left rail. */
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice {
-  background: oklch(0.995 0.002 85) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   border-radius: 10px !important;
-  box-shadow: inset var(--m-notice-rail, 3px) 0 0 var(--app-notice-ink, transparent) !important;
+  box-shadow: none !important;
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice::before,

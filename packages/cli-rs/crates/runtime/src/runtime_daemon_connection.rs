@@ -370,6 +370,8 @@ async fn execute_leased_text_task(
         preset_id,
         instruction,
         input,
+        model,
+        effort,
         relay_lease,
     } = command
     else {
@@ -379,9 +381,15 @@ async fn execute_leased_text_task(
     let lease = relay_lease.as_ref()?;
     let _heartbeat =
         hold_owner_action_lease(hub_url, relay, &request_id, lease, "text task").await?;
-    let result =
-        crate::runtime_daemon_text_task::execute(&request_id, &preset_id, &instruction, &input)
-            .await;
+    let result = crate::runtime_daemon_text_task::execute(
+        &request_id,
+        &preset_id,
+        &instruction,
+        &input,
+        model.as_deref(),
+        effort.as_deref(),
+    )
+    .await;
     Some(MachineDaemonReport::MachineTextTaskResult {
         request_id,
         result,
@@ -2078,8 +2086,6 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     // The owner allows or stops reading a harness's sign-in for its quota
     // (`quota_access_on` / `quota_access_off`), and the inventory says which.
     "machine_harness_quota_access_v1",
-    // A stop may push the Run's whole checkout to a handoff branch.
-    "machine_handoff_export_v1",
     // Handoff workspaces are packed locally and transferred peer-to-peer with
     // ephemeral E2EE (X25519 + ChaCha20-Poly1305), never stored in Hub DB/GitHub.
     "machine_handoff_p2p_v1",
@@ -2438,7 +2444,6 @@ async fn run_daemon_connection(
                         let relay = relay.clone();
                         let run_registry = run_registry.clone();
                         let command_results = command_results.clone();
-                        let auth_broker = auth_broker.clone();
                         let handoff_p2p = handoff_p2p.clone();
                         let own_machine_id = machine_id.clone();
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
@@ -2497,7 +2502,6 @@ async fn run_daemon_connection(
                                 request,
                                 result,
                                 export_source,
-                                auth_broker.as_ref(),
                                 &handoff_p2p,
                                 &own_machine_id,
                             )
@@ -2614,24 +2618,34 @@ async fn run_daemon_connection(
                                     sdp_offer,
                                     voice,
                                     instructions,
+                                    brain_instructions,
                                     initial_items,
+                                    dynamic_tools,
                                     role,
                                     text,
+                                    call_id,
+                                    success,
                                     after_seq,
                                     wait_ms,
                                     relay_lease,
                                 } => {
                                     let result = crate::runtime_daemon_codex_voice::execute(
-                                        session_id,
-                                        action,
-                                        sdp_offer,
-                                        voice,
-                                        instructions,
-                                        initial_items,
-                                        role,
-                                        text,
-                                        after_seq,
-                                        wait_ms,
+                                        crate::runtime_daemon_codex_voice::CodexVoiceExecuteInput {
+                                            session_id,
+                                            action,
+                                            sdp_offer,
+                                            voice,
+                                            instructions,
+                                            brain_instructions,
+                                            initial_items,
+                                            dynamic_tools,
+                                            role,
+                                            text,
+                                            call_id,
+                                            success,
+                                            after_seq,
+                                            wait_ms,
+                                        },
                                     )
                                     .await;
                                     Some(MachineDaemonReport::MachineCodexVoiceResult {

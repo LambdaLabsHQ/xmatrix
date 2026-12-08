@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { connectorDatabase, integration } from "./postgres-database.fixture.mjs";
+import { connectorDatabase, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import {
   PostgresDingTalkInstallRepository,
   PostgresDingTalkCompanyRepository,
@@ -10,8 +10,8 @@ import {
 
 const changed = (error) => error.status === 409,
   corrupt = (error) => error.code === "secret_authority_corrupt";
-async function fixture(run) {
-  const { client, database, sql } = await connectorDatabase("dingtalk-company-boundary");
+async function fixture(run, targetUrl) {
+  const { client, database, sql } = await connectorDatabase("dingtalk-company-boundary", targetUrl);
   const spaces = Array.from({ length: 2 }, () => "dt-company-" + crypto.randomUUID());
   const app = {
     suiteKey: "suite" + crypto.randomUUID().replaceAll("-", ""),
@@ -361,25 +361,24 @@ integration(
 );
 integration(
   "DingTalk lifecycle maintenance removes expired private attempts while retaining current consent",
-  async () =>
-    fixture(async (f) => {
-      await f.prepare();
-      await f.prepare(1);
-      const { runLifecycleMaintenance, parseLifecycleOptions } = await import(
-        "../scripts/postgres-lifecycle-maintenance.mjs"
-      );
-      // connectorDatabase's direct client is distinct from the bounded command pool.
-      const { Client } = await import("pg");
-      const client = new Client({ connectionString: process.env.XMATRIX_TEST_POSTGRES_URL });
-      await client.connect();
-      // Serialize against concurrent lifecycle-maintenance tests sharing this database.
-      await client.query("SELECT pg_advisory_lock(728194)");
-      try {
+  async () => {
+    // Isolate from sibling parallel DB lanes whose DingTalk install writes sweep expired attempts globally.
+    const isolated = await isolatedPostgres("dingtalk_lifecycle");
+    try {
+      await fixture(async (f) => {
+        await f.prepare();
+        await f.prepare(1);
+        const { runLifecycleMaintenance, parseLifecycleOptions } = await import(
+          "../scripts/postgres-lifecycle-maintenance.mjs"
+        );
         await f.sql(
           "UPDATE data.app_dingtalk_company_attempts SET expires_at=clock_timestamp()-interval '1 second' WHERE space_id=$1",
           [f.spaces[0]],
         );
-        const result = await runLifecycleMaintenance(client, parseLifecycleOptions(["--batch-size=1", "--max-rows=1"]));
+        const result = await runLifecycleMaintenance(
+          isolated.client,
+          parseLifecycleOptions(["--batch-size=1", "--max-rows=1"]),
+        );
         assert.equal(result.deletedExpiredDingTalkCompanyAttempts, 1);
         const rows = (
           await f.sql("SELECT space_id FROM data.app_dingtalk_company_attempts WHERE space_id=ANY($1::text[])", [
@@ -390,11 +389,11 @@ integration(
           rows.map((r) => r.space_id),
           [f.spaces[1]],
         );
-      } finally {
-        await client.query("SELECT pg_advisory_unlock(728194)").catch(() => {});
-        await client.end();
-      }
-    }),
+      }, isolated.url.toString());
+    } finally {
+      await isolated.close();
+    }
+  },
 );
 
 integration("DingTalk queued pre-retirement scope cannot revive after bounded lifecycle fence cleanup", async () =>

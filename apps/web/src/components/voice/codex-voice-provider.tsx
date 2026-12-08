@@ -36,6 +36,11 @@ import { CodexVoiceDock, type VoiceUiState } from "./codex-voice-dock";
 import { CodexVoiceFirstRunDialog } from "./codex-voice-first-run-dialog";
 import { formatCodexVoiceLabel, shouldPromptForFirstVoice } from "./codex-voice-protocol";
 import {
+  createVoiceSessionSlot,
+  type VoiceLaunchTicket,
+  type VoiceSessionSlot,
+} from "./codex-voice-session-slot";
+import {
   buildSpaceVoiceInitialItems,
   createChannelSnapshotState,
   diffChannelMessages,
@@ -48,7 +53,16 @@ import {
   type VoiceSpaceChannelSummary,
   type VoiceSpacePageSummary,
 } from "./space-voice-context";
-import { executeSpaceVoiceDirectives, type PendingVoiceSend } from "./space-voice-directives";
+import {
+  executeSpaceVoiceDirectives,
+  type PendingVoiceSend,
+  type SpaceVoiceDirectiveEnv,
+} from "./space-voice-directives";
+import {
+  buildSpaceBrainInstructions,
+  executeSpaceVoiceToolCall,
+  SPACE_VOICE_DYNAMIC_TOOLS,
+} from "./space-voice-tools";
 import {
   buildVoiceSystemInstructions,
   captureViewportSnapshot,
@@ -65,6 +79,7 @@ import {
 } from "./viewport-bridge";
 
 const STARTUP_CONTEXT_TIMEOUT_MS = 2_500;
+const VOICE_BROADCAST_CHANNEL = "xmatrix-codex-voice";
 
 export interface CodexVoiceContextValue {
   spaceId: string;
@@ -138,7 +153,18 @@ export function CodexVoiceProvider({
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
 
-  const sessionRef = useRef<VoiceSessionTransport | null>(null);
+  const slotRef = useRef<VoiceSessionSlot<VoiceSessionTransport> | null>(null);
+  if (!slotRef.current) {
+    slotRef.current = createVoiceSessionSlot<VoiceSessionTransport>();
+  }
+  const tabIdRef = useRef<string | null>(null);
+  if (!tabIdRef.current) {
+    tabIdRef.current =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `tab-${Math.random().toString(36).slice(2)}`;
+  }
+  const broadcastRef = useRef<BroadcastChannel | null>(null);
   const viewportRef = useRef<ViewportController | null>(null);
   const focusedBlockIdRef = useRef<string | undefined>(undefined);
   const lastViewportDigestRef = useRef<string>("");
@@ -179,11 +205,11 @@ export function CodexVoiceProvider({
     onOpenChannel,
   };
 
-  const refreshAvailability = useCallback(async () => {
+  const refreshAvailability = useCallback(async (signal?: AbortSignal) => {
     if (!token || !spaceId) return null;
     try {
-      const next = await fetchCodexVoiceStatus(spaceId, token);
-      setAvailability(next);
+      const next = await fetchCodexVoiceStatus(spaceId, token, signal);
+      if (!signal?.aborted) setAvailability(next);
       return next;
     } catch {
       return null;
@@ -203,9 +229,7 @@ export function CodexVoiceProvider({
     return () => abort.abort();
   }, [spaceId, token]);
 
-  const stopVoice = useCallback(async () => {
-    const active = sessionRef.current;
-    sessionRef.current = null;
+  const resetSessionSurfaceState = useCallback(() => {
     viewportRef.current?.dispose();
     viewportRef.current = null;
     focusedBlockIdRef.current = undefined;
@@ -214,42 +238,85 @@ export function CodexVoiceProvider({
     loadedSurfacesRef.current.clear();
     channelDiffStateRef.current = null;
     pageTextSnapshotRef.current = null;
-    setUiState("idle");
-    setDetail(null);
     setLastAction(null);
     setPendingSend(null);
     setSendingPending(false);
-    if (active) await active.stop();
   }, []);
+
+  const stopVoice = useCallback(async (options?: { notifyRemote?: boolean; keepalive?: boolean }) => {
+    resetSessionSurfaceState();
+    setUiState("idle");
+    setDetail(null);
+    setMicrophoneLevel(null);
+    await slotRef.current?.stop(options);
+  }, [resetSessionSurfaceState]);
 
   // Only stop an active voice call when switching to a different Space or unmounting the app shell.
   const activeSpaceRef = useRef<string>(spaceId);
   useEffect(() => {
-    if (activeSpaceRef.current && activeSpaceRef.current !== spaceId && sessionRef.current) {
+    if (activeSpaceRef.current && activeSpaceRef.current !== spaceId && slotRef.current?.isBusy()) {
       void stopVoice();
     }
     activeSpaceRef.current = spaceId;
   }, [spaceId, stopVoice]);
 
   useEffect(() => {
+    const slot = slotRef.current;
     return () => {
       viewportRef.current?.dispose();
       viewportRef.current = null;
-      void sessionRef.current?.stop();
-      sessionRef.current = null;
+      void slot?.stop();
     };
+  }, []);
+
+  // Cross-tab single-live coordination: starting voice in one tab cleanly stops any other open tab.
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(VOICE_BROADCAST_CHANNEL);
+      broadcastRef.current = channel;
+      channel.onmessage = (event) => {
+        const data = event.data as { type?: string; tabId?: string } | null;
+        if (data?.type === "claim" && data.tabId && data.tabId !== tabIdRef.current) {
+          if (slotRef.current?.isBusy()) {
+            void stopVoice();
+          }
+        }
+      };
+    } catch {
+      channel = null;
+    }
+    return () => {
+      if (broadcastRef.current === channel) broadcastRef.current = null;
+      try {
+        channel?.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
+    };
+  }, [stopVoice]);
+
+  // Release mic/WebRTC and notify the daemon with keepalive if the tab refreshes or closes mid-call.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPageHide = () => {
+      if (slotRef.current?.isBusy()) {
+        void slotRef.current.stop({ keepalive: true });
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
   }, []);
 
   const appendTranscript = useCallback((entry: VoiceTranscriptEntry) => {
     setTranscripts((prev) => [...prev.slice(-19), entry]);
   }, []);
 
-  const runDirectives = useCallback(async (directives: readonly VoiceDirective[]) => {
+  const buildDirectiveEnv = useCallback((): SpaceVoiceDirectiveEnv | null => {
     const current = liveRef.current;
-    if (!current.token || directives.length === 0) {
-      return { executed: false, viewportMoved: false, replyParts: [] as string[] };
-    }
-    const result = await executeSpaceVoiceDirectives(directives, {
+    if (!current.token) return null;
+    return {
       spaceId: current.spaceId,
       spaceName: current.spaceName,
       token: current.token,
@@ -269,12 +336,20 @@ export function CodexVoiceProvider({
       onPagesLoaded: (loaded) => {
         fetchedPagesRef.current = loaded;
       },
-    });
+    };
+  }, []);
+
+  const runDirectives = useCallback(async (directives: readonly VoiceDirective[]) => {
+    const env = buildDirectiveEnv();
+    if (!env || directives.length === 0) {
+      return { executed: false, viewportMoved: false, replyParts: [] as string[] };
+    }
+    const result = await executeSpaceVoiceDirectives(directives, env);
     if (result.viewportMoved) {
       lastViewportActionAtRef.current = Date.now();
     }
     return result;
-  }, []);
+  }, [buildDirectiveEnv]);
 
   // Keep viewport controller, view-switch context, and live Page DOM diff synced while active.
   const isLive = uiState === "live" || uiState === "muted";
@@ -284,8 +359,9 @@ export function CodexVoiceProvider({
 
   useEffect(() => {
     if (!isLive) return;
-    const activeSession = sessionRef.current;
-    if (!activeSession) return;
+    const slot = slotRef.current;
+    const activeSession = slot?.current() ?? null;
+    if (!slot || !activeSession) return;
 
     const vpKind = toViewportKind(activeSurface);
     viewportRef.current?.dispose();
@@ -312,7 +388,7 @@ export function CodexVoiceProvider({
         loadedSurfacesRef.current.add(surfaceKey);
         const activeToken = liveRef.current.token;
         const pushFormattedBlocks = (blocks: readonly string[]) => {
-          if (sessionRef.current === activeSession && blocks.length > 0) {
+          if (slot.isCurrentSession(activeSession) && blocks.length > 0) {
             void activeSession.appendContext("developer", blocks.join("\n\n"));
           }
         };
@@ -332,7 +408,7 @@ export function CodexVoiceProvider({
             ? Promise.resolve(existing)
             : fetchVoiceChannelHistory(surfaceId, activeToken, 60);
           void loadMessages.then((msgs) => {
-            if (sessionRef.current !== activeSession) return;
+            if (!slot.isCurrentSession(activeSession)) return;
             channelDiffStateRef.current = createChannelSnapshotState(surfaceId, msgs);
             pushFormattedBlocks(formatChannelContentForVoice({
               channelId: surfaceId,
@@ -347,7 +423,7 @@ export function CodexVoiceProvider({
 
     let scrollDebounce: ReturnType<typeof setTimeout> | null = null;
     const pushViewportContext = () => {
-      if (sessionRef.current !== activeSession || !vpKind) return;
+      if (!slot.isCurrentSession(activeSession) || !vpKind) return;
       const snap = captureViewportSnapshot(vpKind, surfaceId, surfaceTitle);
       if (!snap) return;
       const formatted = formatViewportContext(snap);
@@ -371,7 +447,7 @@ export function CodexVoiceProvider({
     if (surfaceKind === "page" && scrollRoot) {
       pageTextSnapshotRef.current = { pageId: surfaceId, text: readActivePageDomText() };
       const flushPageDiff = () => {
-        if (sessionRef.current !== activeSession) return;
+        if (!slot.isCurrentSession(activeSession)) return;
         const nextText = readActivePageDomText();
         const prev = pageTextSnapshotRef.current;
         if (!prev || prev.pageId !== surfaceId) {
@@ -403,7 +479,7 @@ export function CodexVoiceProvider({
   // Live Channel message & in-place block edit diff stream while active.
   useEffect(() => {
     if (!isLive || surfaceKind !== "channel" || !activeChannelId) return;
-    const activeSession = sessionRef.current;
+    const activeSession = slotRef.current?.current() ?? null;
     if (!activeSession) return;
 
     const { nextState, diffText } = diffChannelMessages(
@@ -419,16 +495,29 @@ export function CodexVoiceProvider({
     }
   }, [activeChannelId, isLive, normalizedMessages, surfaceKind, surfaceTitle]);
 
-  const launchVoiceSession = useCallback(
+  const launchVoiceSessionWithTicket = useCallback(
     async (
+      ticket: VoiceLaunchTicket,
       machine: { machineId: string; machineName: string },
       selectedVoice: string | null,
     ) => {
+      const slot = slotRef.current;
       const current = liveRef.current;
-      if (!current.token) return;
-      await stopVoice();
+      if (!slot || !current.token || !slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+        return;
+      }
+
+      try {
+        broadcastRef.current?.postMessage({ type: "claim", tabId: tabIdRef.current });
+      } catch {
+        // Cross-tab BroadcastChannel is best-effort.
+      }
+
+      resetSessionSurfaceState();
       setTranscripts([]);
+
       const voiceSuffix = selectedVoice ? ` · ${formatCodexVoiceLabel(selectedVoice)}` : "";
+      setUiState("connecting");
       setDetail(`Connecting via ${machine.machineName}${voiceSuffix}…`);
 
       const vpKind = toViewportKind(current.activeSurface);
@@ -436,6 +525,8 @@ export function CodexVoiceProvider({
 
       // Load full Space directory & active surface content in parallel with a tight startup budget.
       const startupAbort = new AbortController();
+      const onTicketAbort = () => startupAbort.abort();
+      ticket.signal.addEventListener("abort", onTicketAbort, { once: true });
       const startupTimer = setTimeout(() => startupAbort.abort(), STARTUP_CONTEXT_TIMEOUT_MS);
       let loadedPages = [...current.pages];
       let startupChannelMessages = current.normalizedMessages;
@@ -474,12 +565,23 @@ export function CodexVoiceProvider({
         ]);
       } finally {
         clearTimeout(startupTimer);
+        ticket.signal.removeEventListener("abort", onTicketAbort);
+      }
+
+      if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+        viewportRef.current?.dispose();
+        viewportRef.current = null;
+        return;
       }
 
       const snapshot = vpKind
         ? captureViewportSnapshot(vpKind, current.activeSurface.id, current.activeSurface.title)
         : null;
       const instructions = buildVoiceSystemInstructions(snapshot, { spaceName: current.spaceName });
+      const brainInstructions = buildSpaceBrainInstructions({
+        spaceName: current.spaceName,
+        activeSurface: current.activeSurface,
+      });
       const initialItems = buildSpaceVoiceInitialItems({
         spaceName: current.spaceName,
         activeSurface: current.activeSurface,
@@ -506,9 +608,19 @@ export function CodexVoiceProvider({
         token: current.token,
         callbacks: {
           onStateChange(next, message) {
+            if (!slot.isCurrentSession(session)) return;
             if (next === "closed") {
+              slot.detachSession(session);
               setUiState("idle");
               setDetail(null);
+              setMicrophoneLevel(null);
+              return;
+            }
+            if (next === "error") {
+              slot.detachSession(session);
+              setUiState("error");
+              setDetail(message ?? "Voice connection failed");
+              setMicrophoneLevel(null);
               return;
             }
             setUiState(next);
@@ -521,15 +633,20 @@ export function CodexVoiceProvider({
                     : null),
             );
           },
-          onMicrophoneLevel: setMicrophoneLevel,
+          onMicrophoneLevel(level) {
+            if (!slot.isCurrentSession(session)) return;
+            setMicrophoneLevel(level);
+          },
           onTranscript(entry) {
+            if (!slot.isCurrentSession(session)) return;
             appendTranscript(entry);
             if (entry.role === "user" && Date.now() - lastViewportActionAtRef.current > 1_500) {
               const spokenCommand = parseUserViewportCommand(entry.text);
               if (spokenCommand) {
                 void runDirectives([spokenCommand]).then((res) => {
-                  if (!res.executed) return;
+                  if (!res.executed || !slot.isCurrentSession(session)) return;
                   setTimeout(() => {
+                    if (!slot.isCurrentSession(session)) return;
                     const active = liveRef.current.activeSurface;
                     const activeVpKind = toViewportKind(active);
                     if (!activeVpKind) return;
@@ -544,11 +661,12 @@ export function CodexVoiceProvider({
             }
           },
           onAssistantText(text) {
+            if (!slot.isCurrentSession(session)) return;
             if (Date.now() - lastViewportActionAtRef.current > 1_500) {
               const directives = parseVoiceDirectives(text);
               if (directives.length > 0) {
                 void runDirectives(directives).then((res) => {
-                  if (res.replyParts.length > 0) {
+                  if (res.replyParts.length > 0 && slot.isCurrentSession(session)) {
                     void session.appendContext("developer", res.replyParts.join("\n\n"));
                   }
                 });
@@ -559,7 +677,24 @@ export function CodexVoiceProvider({
               appendTranscript({ id: crypto.randomUUID(), role: "assistant", text: clean, at: Date.now() });
             }
           },
+          onToolCall(callId, tool, argumentsJson) {
+            if (!slot.isCurrentSession(session)) return;
+            const env = buildDirectiveEnv();
+            if (!env) {
+              void session.sendToolResult(callId, false, "Voice session is no longer authenticated.");
+              return;
+            }
+            void executeSpaceVoiceToolCall(tool, argumentsJson, env).then(({ success, text }) => {
+              if (!slot.isCurrentSession(session)) return;
+              void session.sendToolResult(callId, success, text);
+            });
+          },
+          onReasoning() {
+            if (!slot.isCurrentSession(session)) return;
+            setLastAction("Thinking across Space…");
+          },
           onDelegation(itemId, text) {
+            if (!slot.isCurrentSession(session)) return;
             const directives = parseDelegatedVoiceDirectives(text);
             const hasSpaceAction = directives.some(
               (d) =>
@@ -577,8 +712,10 @@ export function CodexVoiceProvider({
               : Promise.resolve({ executed: false, viewportMoved: false, replyParts: [] as string[] });
 
             void runPromise.then((res) => {
+              if (!slot.isCurrentSession(session)) return;
               const delayMs = res.viewportMoved ? 350 : 0;
               setTimeout(() => {
+                if (!slot.isCurrentSession(session)) return;
                 const parts = [...res.replyParts];
                 const active = liveRef.current.activeSurface;
                 const activeVpKind = toViewportKind(active);
@@ -597,59 +734,108 @@ export function CodexVoiceProvider({
           },
         },
       });
-      sessionRef.current = session;
+      if (!slot.attachSession(ticket.epoch, session)) {
+        await session.stop();
+        return;
+      }
       await session.start({
         instructions,
+        brainInstructions,
+        dynamicTools: SPACE_VOICE_DYNAMIC_TOOLS,
         ...(initialItems.length > 0 ? { initialItems } : {}),
         ...(selectedVoice ? { voice: selectedVoice } : {}),
       });
+      if (!slot.isCurrentEpoch(ticket.epoch)) {
+        await session.stop();
+      }
     },
-    [appendTranscript, runDirectives, stopVoice],
+    [appendTranscript, buildDirectiveEnv, resetSessionSurfaceState, runDirectives],
   );
 
   const startVoice = useCallback(async () => {
     if (!token || !spaceId) return false;
-    const current = availability?.available ? availability : await refreshAvailability();
-    if (!current || !current.available) {
-      return false;
-    }
-
-    let preferenceLoaded = voicePreferenceQuery.data !== undefined;
-    let selectedVoice = voicePreferenceQuery.data?.voice ?? null;
-    if (!preferenceLoaded && user?.id) {
-      try {
-        const fetched = await fetchCodexVoicePreference(token);
-        queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), fetched);
-        preferenceLoaded = true;
-        selectedVoice = fetched.voice;
-      } catch {
-        // Fail open when preference read fails so the user can still start voice.
-      }
-    }
-
-    if (shouldPromptForFirstVoice({ preferenceLoaded, preferredVoice: selectedVoice })) {
-      setFirstRunMachine({ machineId: current.machineId, machineName: current.machineName });
+    const slot = slotRef.current;
+    if (!slot) return false;
+    const ticket = slot.tryBeginLaunch();
+    if (!ticket) {
+      // Already connecting or live in this tab; never spawn a second concurrent session.
       return true;
     }
 
-    await launchVoiceSession({ machineId: current.machineId, machineName: current.machineName }, selectedVoice);
-    return true;
-  }, [availability, launchVoiceSession, queryClient, refreshAvailability, spaceId, token, user?.id, voicePreferenceQuery.data]);
+    setUiState("connecting");
+    setDetail("Connecting…");
+    try {
+      const current = availability?.available
+        ? availability
+        : await refreshAvailability(ticket.signal);
+      if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+        return true;
+      }
+      if (!current || !current.available) {
+        setUiState("idle");
+        setDetail(null);
+        return false;
+      }
+
+      let preferenceLoaded = voicePreferenceQuery.data !== undefined;
+      let selectedVoice = voicePreferenceQuery.data?.voice ?? null;
+      if (!preferenceLoaded && user?.id) {
+        try {
+          const fetched = await fetchCodexVoicePreference(token, ticket.signal);
+          if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+            return true;
+          }
+          queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), fetched);
+          preferenceLoaded = true;
+          selectedVoice = fetched.voice;
+        } catch {
+          if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
+            return true;
+          }
+          // Fail open when preference read fails so the user can still start voice.
+        }
+      }
+
+      if (shouldPromptForFirstVoice({ preferenceLoaded, preferredVoice: selectedVoice })) {
+        setUiState("idle");
+        setDetail(null);
+        setFirstRunMachine({ machineId: current.machineId, machineName: current.machineName });
+        return true;
+      }
+
+      await launchVoiceSessionWithTicket(
+        ticket,
+        { machineId: current.machineId, machineName: current.machineName },
+        selectedVoice,
+      );
+      return true;
+    } finally {
+      slot.finishLaunch(ticket.epoch);
+    }
+  }, [availability, launchVoiceSessionWithTicket, queryClient, refreshAvailability, spaceId, token, user?.id, voicePreferenceQuery.data]);
 
   const confirmFirstRunVoice = useCallback(
     (chosenVoice: string | null) => {
       const machine = firstRunMachine;
+      const slot = slotRef.current;
+      if (!machine || !slot) return;
+      const ticket = slot.tryBeginLaunch();
+      if (!ticket) {
+        setFirstRunMachine(null);
+        return;
+      }
       setFirstRunMachine(null);
-      if (!machine) return;
       if (chosenVoice && user?.id && token) {
         queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), {
           voice: chosenVoice,
         });
         saveVoicePreference.mutate(chosenVoice);
       }
-      void launchVoiceSession(machine, chosenVoice);
+      void launchVoiceSessionWithTicket(ticket, machine, chosenVoice).finally(() => {
+        slot.finishLaunch(ticket.epoch);
+      });
     },
-    [firstRunMachine, launchVoiceSession, queryClient, saveVoicePreference, token, user?.id],
+    [firstRunMachine, launchVoiceSessionWithTicket, queryClient, saveVoicePreference, token, user?.id],
   );
 
   const confirmPendingSend = useCallback(async () => {
@@ -666,7 +852,7 @@ export function CodexVoiceProvider({
       });
       setPendingSend(null);
       setLastAction(`Sent to #${draft.channelTitle}`);
-      void sessionRef.current?.appendContext(
+      void slotRef.current?.current()?.appendContext(
         "developer",
         `[User Confirmed] Posted message to #${draft.channelTitle}: ${draft.body}`,
       );
@@ -682,7 +868,7 @@ export function CodexVoiceProvider({
     setPendingSend(null);
     if (!draft) return;
     setLastAction("Cancelled pending message");
-    void sessionRef.current?.appendContext(
+    void slotRef.current?.current()?.appendContext(
       "developer",
       `[User Cancelled] Did not send staged message to #${draft.channelTitle}.`,
     );
@@ -733,7 +919,7 @@ export function CodexVoiceProvider({
         onConfirmPendingSend={() => void confirmPendingSend()}
         onCancelPendingSend={cancelPendingSend}
         onToggleTranscript={() => setTranscriptOpen((open) => !open)}
-        onToggleMute={() => sessionRef.current?.setMuted(uiState !== "muted")}
+        onToggleMute={() => slotRef.current?.current()?.setMuted(uiState !== "muted")}
         onStop={() => void stopVoice()}
       />
     </CodexVoiceContext.Provider>

@@ -3,6 +3,7 @@ import { Client } from "pg";
 import * as db from "@xmatrix/db";
 import * as protocol from "@xmatrix/protocol";
 import { retryablePostgresFailure } from "../../src/postgres-error-classification.ts";
+import { selectLightweightTextTaskOptions } from "../../src/channel-about-policy.ts";
 import { rankAutomaticTextTaskCandidates } from "../../src/registration-launch-choice.ts";
 
 import { loadCommonJsSourceModule } from "./commonjs-source-module.mjs";
@@ -37,6 +38,7 @@ export function textTaskImports(database, { targets, commands, issue = () => {},
       createPostgresAuthorityFleet: () => ({ directoryDatabase: database, physicalShards: [{ shardId: "shard-0", database }] }),
     };
     if (name === "./registration-launch-choice") return { rankAutomaticTextTaskCandidates };
+    if (name === "./channel-about-policy") return { selectLightweightTextTaskOptions };
     if (name === "./machines") return { machineDatabase: () => database,
       machineDaemonCommand: async (_env, command) => { commands.push(command); await issue(command); } };
     if (name === "./postgres-error-classification") return { retryablePostgresFailure };

@@ -1,4 +1,6 @@
 import {
+  defaultModelBackfillSource,
+  defaultModelCatalogIndex,
   routingClampObservedMs,
   routingQuotaVerdictState,
   routingResolveHeadroomBp,
@@ -102,6 +104,70 @@ export function routingModelWrittenName(option: RoutingModelOption, catalog: rea
   const own = (option.names ?? []).filter(name => !name.includes('"') &&
     catalog.filter(other => routingModelOptionNamed(other, name)).length === 1);
   return own.find(name => !/\s/u.test(name)) ?? own[0] ?? option.model;
+}
+
+/**
+ * Single owning resolver for a registration's runtime-default catalog row,
+ * backed by the Z3-proved `default_model_catalog_index` boundary in
+ * `@xmatrix/core-mbt`: authoritative `isDefault` ALWAYS beats `parameterModel`
+ * regardless of catalog order, and `parameterModel` never leaks when
+ * `allowParameterFallback` is false.
+ */
+export function routingDefaultCatalogRow(
+  catalog: readonly RoutingModelOption[] | undefined,
+  parameterModel: string | undefined,
+  options?: { readonly allowParameterFallback?: boolean },
+): RoutingModelOption | undefined {
+  const rows = catalog ?? [];
+  if (!rows.length) return undefined;
+  const explicitDefaultIndex = rows.findIndex(observed => observed.isDefault === true);
+  const paramModelIndex = parameterModel
+    ? rows.findIndex(observed => routingModelOptionNamed(observed, parameterModel))
+    : -1;
+  const index = defaultModelCatalogIndex({
+    explicitDefaultIndex,
+    paramModelIndex,
+    catalogLength: rows.length,
+    allowParamFallback: options?.allowParameterFallback ?? true,
+  });
+  return index >= 0 ? rows[index] : undefined;
+}
+
+/**
+ * Single owning resolver for launch birthplace/preview model backfill, backed
+ * by the Z3-proved `default_model_backfill_source` boundary in
+ * `@xmatrix/core-mbt`: on a multi-model harness without authoritative
+ * `isDefault`, a runtime-default launch NEVER fabricates `model:` from another
+ * instance's switched `parameterModel`.
+ */
+export function routingLaunchBackfillModel(input: {
+  readonly hasExplicitTag: boolean;
+  readonly useRuntimeDefault: boolean;
+  readonly writtenModel?: string;
+  readonly supportsNativeModel: boolean;
+  readonly catalog?: readonly RoutingModelOption[];
+  readonly parameterModel?: string;
+}): string | undefined {
+  const rows = input.catalog ?? [];
+  const authoritativeDefault = routingDefaultCatalogRow(rows, undefined, { allowParameterFallback: false });
+  const source = defaultModelBackfillSource({
+    hasExplicitTag: input.hasExplicitTag,
+    useRuntimeDefault: input.useRuntimeDefault,
+    hasWrittenModel: Boolean(input.writtenModel),
+    supportsNativeModel: input.supportsNativeModel,
+    hasAuthoritativeDefault: authoritativeDefault !== undefined,
+    catalogLength: rows.length,
+    hasParamModel: Boolean(input.parameterModel),
+  });
+  if (source === "written") return input.writtenModel;
+  if (source === "authoritative_default" && authoritativeDefault) {
+    return routingModelWrittenName(authoritativeDefault, rows);
+  }
+  if (source === "single_model_param") {
+    const singleRow = routingDefaultCatalogRow(rows, input.parameterModel, { allowParameterFallback: true });
+    return singleRow ? routingModelWrittenName(singleRow, rows) : input.parameterModel;
+  }
+  return undefined;
 }
 
 /**
@@ -561,16 +627,19 @@ export function clampRoutingQuotaObservedTime(observed: number, now: number): nu
   return routingClampObservedMs(observed, now, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS);
 }
 
-/** A provider reset as epoch milliseconds, NaN when it is not a time. */
+/** A provider reset as epoch milliseconds, NaN when it is not a time.
+ * Zero/negative epoch (e.g. proto3 zero Timestamp `1970-01-01T00:00:00Z` on
+ * an untouched Antigravity pool) means no reset is scheduled, not expired. */
 export function routingQuotaResetTime(value: unknown): number {
   if (typeof value !== "string" && typeof value !== "number") return NaN;
   const numeric = Number(value);
   if (String(value).trim() && Number.isFinite(numeric)) {
     // LlmQuotaUsage.resetAt uses provider Unix seconds; accept ISO timestamps
     // too, as supplied by other provider adapters.
-    return numeric * 1000;
+    return numeric > 0 ? numeric * 1000 : NaN;
   }
-  return typeof value === "string" ? Date.parse(value) : NaN;
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : NaN;
 }
 
 /** Whether a scoped window constrains the model of this catalog row. */

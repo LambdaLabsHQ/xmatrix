@@ -2,18 +2,28 @@ import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveR
 import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
+  diffBirthplaceSummonDelta,
   existingInstanceMentionScanner,
   filterOperationalMentions,
+  hasBirthplaceDeclarationCandidates,
+  isChannelResidentInstance,
   messagePublicationEvidence,
   parseMessageInteraction,
+  rewriteBirthplaceSummonExpression,
   selectionLaunchConditions,
   summonMentions,
+  SYSTEM_ANNOTATION_AUTHOR,
+  type BirthplaceLiveInstance,
+  type BlockEvaluationTraceRecord,
   type CommandResultInterrupt,
+  type ObservabilityEvent,
 } from "@xmatrix/protocol";
 import {
   dispatchRegistrationLaunchesAfterMessage,
   wakeRestingInstances,
   type MessageLaunchRejection,
+  type PreparedMessageLaunch,
+  type ResolvedBirthplaceLaunchConditions,
 } from "./registration-launch-dispatch";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
@@ -29,11 +39,19 @@ import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
+import { isSubstantiveChannelEdit } from "./channel-about-policy";
+import { scheduleChannelAbout } from "./channel-about-schedule";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
-import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channel-block-session-sync";
+import { blockSessionWriteRoute } from "@xmatrix/core-mbt";
+import {
+  closeLiveChannelBlockSession,
+  submitLiveChannelBlockExternalEdit,
+  syncLiveChannelBlockEdit,
+} from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { channelCatalogAttention } from "./spaces";
+import { runtimeRepository } from "./runtime";
 import {
   deliverToAudience,
   RUNTIME_CHANNEL_MESSAGE_URL,
@@ -49,23 +67,30 @@ import {
 import { sealMessageAttachments } from "./postgres-content-authority";
 import { messagePushNotifications, pageTitles, pushConfig, pushDevices, pushToPeople } from "./push/notify";
 import {
+  postgresApplyDocumentPatchBatch,
   postgresBlockHistory,
   postgresBlockUndo,
+  type PostgresDocumentPatchPlannedOperation,
   postgresMessageAcknowledge,
   postgresMessageAnnotations,
   postgresMessageAppend,
   postgresMessageErrorResponse,
   postgresMessageHistory,
+  postgresMessageOutline,
   postgresMessageLiveAgentPresence,
   postgresMessageLiveAudience,
   postgresMessageLiveDeliveryRouting,
+  postgresReadCollaborativeChannelBlock,
   postgresMessageLiveRecipientUserIds,
   postgresMessageMove,
   postgresMessageMoves,
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
+  postgresListChannelEvaluationTraces,
+  postgresUpsertChannelEvaluationTrace,
+  type ChannelEvaluationTraceUpsertInput,
   postgresMessageRoute,
-  postgresMessageUpdateGitHubFact,
+  postgresMessageUpdateAppFact,
   postgresMessageUpdateWorkActivity,
   postgresQuestionnaireState,
   postgresSettleQuestionnaire,
@@ -111,6 +136,7 @@ export type ChannelMessageCommand =
   | "delete-message"
   | "message-reaction"
   | "message-annotation"
+  | "document-comment-annotation"
   | "message-attachment"
   | "message-rich-reply-app-metadata";
 
@@ -135,31 +161,40 @@ async function broadcastMessageUpdateFrames(
     attentionTargetInstanceIds?: readonly string[];
     fallbackWakeOnZeroWork?: boolean;
     contentAuthority?: { protocolVersion: 1; contentRevision: number };
+    precomputedRouting?: LiveRouting;
   },
 ): Promise<string[]> {
   if (messages.length === 0) return [];
   try {
-    const audience = await postgresMessageLiveAudience(env, channelId, scope);
+    const finalRouting: LiveRouting = options?.precomputedRouting ?? await (async () => {
+      const audience = await postgresMessageLiveAudience(env, channelId, scope);
+      return {
+        recipientUserIds: audience.recipientUserIds,
+        recipientNotifications: [],
+        instanceOwnerUserIds: audience.instanceOwnerUserIds,
+      };
+    })();
     const woken = new Set<string>();
     const wakeAll = options?.wakeAllLiveAgents === true;
     const contentAuthority = options?.contentAuthority;
     const attentionTargets = options?.attentionTargetInstanceIds;
-    for (const raw of messages) {
+    for (let idx = 0; idx < messages.length; idx += 1) {
+      const raw = messages[idx]!;
       const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
         ...message } = raw;
       const delivery = await deliverChannelMessage(env, {
         ...message,
         deliveryKind: "update",
-        ...(messages.length === 1 && contentAuthority ? { contentAuthority } : {}),
+        ...(idx === messages.length - 1 && contentAuthority ? { contentAuthority } : {}),
         ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
         ...(!wakeAll && wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
           ? { wakeSubscriberInstanceIds }
           : {}),
         ...(attentionTargets !== undefined ? { attentionTargetInstanceIds: attentionTargets } : {}),
-      }, {
-        recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
-        instanceOwnerUserIds: audience.instanceOwnerUserIds,
-      }, undefined, { fallbackWakeOnZeroWork: options?.fallbackWakeOnZeroWork === true });
+      }, finalRouting, undefined, {
+        fallbackWakeOnZeroWork: options?.fallbackWakeOnZeroWork === true,
+        scope,
+      });
       for (const id of delivery.wokenInstanceIds) woken.add(id);
     }
     return [...woken];
@@ -393,6 +428,7 @@ export interface CommittedEditPostCommit {
   actorUserId: string;
   editedAt: string;
   launchRejections: MessageLaunchRejection[];
+  wokenInstanceCount: number;
 }
 
 const committedEditPostCommits = new WeakMap<object, CommittedEditPostCommit>();
@@ -426,6 +462,7 @@ export function selectEditRestingWakePlan(
     interaction.interrupt ||
     interaction.blockRevision ||
     interaction.controls.length > 0 ||
+    interaction.collaborators.wholeMessage ||
     interaction.reborn.length > 0 ||
     interaction.handoff.length > 0
   ) {
@@ -554,12 +591,58 @@ export async function channelMessageCommand(
   family: ChannelMessageCommand,
   input: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
+  const isTombstoneCommand = family === "delete-message" || family === "recall-message";
+  if (
+    family === "edit-message" &&
+    typeof input.messageId === "string" &&
+    typeof input.body === "string" &&
+    blockSessionWriteRoute({
+      hasLiveEditors: Boolean(env.RELAY_PAGE_SESSION),
+      skipYjsSync: input.skipYjsSync === true,
+      isTombstone: isTombstoneCommand,
+      hasExpectedVersion: input.expectedEntityVersion !== undefined,
+    }) === "route_through_do"
+  ) {
+    const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" && !Array.isArray(input.actorSnapshot)
+      ? input.actorSnapshot as Record<string, unknown>
+      : undefined;
+    const principal = input.principal && typeof input.principal === "object" && !Array.isArray(input.principal)
+      ? input.principal as { kind?: unknown; id?: unknown }
+      : undefined;
+    const authorLabel =
+      (typeof actorSnapshot?.label === "string" && actorSnapshot.label.trim()) ||
+      (typeof actorSnapshot?.agentName === "string" && actorSnapshot.agentName.trim()) ||
+      "external";
+    const authorId =
+      principal?.kind === "user" && typeof principal.id === "string" && principal.id
+        ? principal.id
+        : undefined;
+    const routed = await submitLiveChannelBlockExternalEdit(env, {
+      channelId,
+      blockId: input.messageId,
+      authorLabel,
+      ...(authorId ? { authorId } : {}),
+      command: input,
+    });
+    if (routed.handled) {
+      if ("error" in routed) {
+        throw new MessageAuthorityError(
+          routed.error.code,
+          routed.error.status,
+          routed.error.message,
+          routed.error.retryable === true,
+          typeof routed.error.detail === "string" ? routed.error.detail : undefined,
+        );
+      }
+      return routed.receipt;
+    }
+  }
   return withPostgresMessageRequestScope(env, async (scope) => {
     const command = family === "message-attachment" && input.action !== "remove"
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }
       : input;
     const result = await postgresMessageMutation(env, family, command, scope);
-    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, ...receipt } = result;
+    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, liveRouting, ...receipt } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
@@ -581,7 +664,12 @@ export async function channelMessageCommand(
           ? editedByRecord.instanceId.trim()
           : undefined;
       const editedBody = typeof edited.body === "string" ? edited.body : "";
-      const prevBody = typeof previousBody === "string" ? previousBody : "";
+      const storedPrevBody = typeof previousBody === "string" ? previousBody : "";
+      // Preserve the caller's last-notified body when a notify-only flush follows
+      // an earlier silent save so the waking Agent still receives the true diff.
+      const prevBody = storedPrevBody === editedBody && typeof input.diffPreviousBody === "string"
+        ? input.diffPreviousBody
+        : storedPrevBody;
       const editedBroadcastMessage =
         prevBody.length > 0 && prevBody !== editedBody
           ? { ...edited, previousBody: prevBody }
@@ -593,11 +681,11 @@ export async function channelMessageCommand(
       const editMentionScope = input.notifyAgents === true
         ? effectiveEditMentionScope(edited, prevBody)
         : undefined;
-      // An Agent editing with `notifyAgents: true` wakes peer live instances
-      // symmetrically while excluding itself to prevent self-wake recursion.
+      // Both Human and Agent unmentioned edits with `notifyAgents: true` use
+      // `wakeAllLiveAgents: true` directly without an extra presence DB round-trip;
+      // `agent-instance-port.ts` always excludes the editing Agent itself.
       const wakeAllOnEdit =
         input.notifyAgents === true &&
-        !editingAgentInstanceId &&
         editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
       let presence = input.notifyAgents === true && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
@@ -619,90 +707,156 @@ export async function channelMessageCommand(
           : editMentionScope?.hasExact
             ? wakeTargetIds
             : [];
+      const editPrecomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [editedBroadcastMessage], "Message edit", scope, wakeTargetIds,
         {
           wakeAllLiveAgents: wakeAllOnEdit,
           ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
           contentAuthority: contentAuthorityFromReceipt(receipt),
+          ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
         },
       );
-      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
-        if (!presence && (wokenInstanceIds.length === 0 || Boolean(editMentionScope?.hasBroadcast))) {
-          presence = await resolveEditPresence(env, channelId, scope);
-        }
-        const restingPlan = presence
-          ? selectEditRestingWakePlan(edited, presence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
-          : { mode: "none" as const };
-        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        const restingWokenIds = await wakeEditRestingInstances(env, {
-          channelId,
-          messageId: edited.messageId,
-          entityVersion,
-          body: editedBody,
-          plan: restingPlan,
-        });
-        for (const id of restingWokenIds) {
-          if (!wokenInstanceIds.includes(id)) wokenInstanceIds.push(id);
-        }
-      }
       const launchRejections: MessageLaunchRejection[] = [];
+      let presencePromise: Promise<typeof presence> | null = null;
+      const ensurePresence = () => {
+        if (presence !== undefined) return Promise.resolve(presence);
+        presencePromise ??= resolveEditPresence(env, channelId, scope).then((resolved) => {
+          presence = resolved;
+          return resolved;
+        });
+        return presencePromise;
+      };
+      const postWakeTasks: Promise<unknown>[] = [];
+      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
+        const editedMessageId = edited.messageId;
+        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
+        postWakeTasks.push((async () => {
+          const resolvedPresence = wokenInstanceIds.length === 0 || Boolean(editMentionScope?.hasBroadcast)
+            ? await ensurePresence()
+            : presence;
+          const restingPlan = resolvedPresence
+            ? selectEditRestingWakePlan(edited, resolvedPresence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
+            : { mode: "none" as const };
+          const restingWokenIds = await wakeEditRestingInstances(env, {
+            channelId,
+            messageId: editedMessageId,
+            entityVersion,
+            body: editedBody,
+            plan: restingPlan,
+          });
+          for (const id of restingWokenIds) {
+            if (!wokenInstanceIds.includes(id)) wokenInstanceIds.push(id);
+          }
+        })());
+      }
       // Only newly added summon texts may stage a launch. `invocationSelections`
       // alone still wakes peers via hasNewInstanceSummon, but re-dispatching every
       // selection at the new entityVersion would create duplicate Runs once the
       // source unique key is revision-scoped (XMATRIX-HUB-FG).
-      if (newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
+      // Also exclude birthplace summons whose attributes were mutated in place
+      // for a live born instance (handled by `reconcileBirthplaceSummonEditDelta`).
+      if (input.skipLaunchDispatch !== true && newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        const dispatched = await dispatchRegistrationLaunchesAfterMessage({
-          env,
-          channelId,
-          messageId: editedMessageId,
-          body: editedBody,
-          actorUserId,
-          sourceRevision: entityVersion,
-          allowedSummonTexts: newSummons,
-        }).catch((error: unknown) => {
-          captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+        postWakeTasks.push((async () => {
+          let launchableSummons = newSummons;
+          if (hasBirthplaceDeclarationCandidates(prevBody)) {
+            const born = await runtimeRepository(env).listBirthplaceInstances({
+              requestId: `edit-birthplace-check:${editedMessageId}:${entityVersion}`.slice(0, 200),
+              channelId,
+              sourceMessageId: editedMessageId,
+            }).catch(() => []);
+            if (born.length > 0) {
+              const resolvedPresence = await ensurePresence();
+              const liveById = new Map(
+                (resolvedPresence?.instanceRecords ?? [])
+                  .filter((record) => isChannelResidentInstance(record))
+                  .map((record) => [record.id, record] as const),
+              );
+              const liveBorn: BirthplaceLiveInstance[] = [];
+              for (const entry of born) {
+                const live = liveById.get(entry.instanceId);
+                if (!live || entry.ordinal === undefined) continue;
+                liveBorn.push({
+                  instanceId: entry.instanceId,
+                  ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
+                  agent: entry.agentName || live.label || "agent",
+                  ordinal: entry.ordinal,
+                });
+              }
+              if (liveBorn.length > 0) {
+                const { modifiedSummonTexts } = diffBirthplaceSummonDelta(prevBody, editedBody, liveBorn);
+                if (modifiedSummonTexts.length > 0) {
+                  const modifiedCounts = new Map<string, number>();
+                  for (const text of modifiedSummonTexts) {
+                    const key = text.trim().toLowerCase();
+                    if (key) modifiedCounts.set(key, (modifiedCounts.get(key) ?? 0) + 1);
+                  }
+                  launchableSummons = [];
+                  for (const summonText of newSummons) {
+                    const key = summonText.trim().toLowerCase();
+                    const skip = modifiedCounts.get(key) ?? 0;
+                    if (skip > 0) {
+                      modifiedCounts.set(key, skip - 1);
+                    } else {
+                      launchableSummons.push(summonText);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (launchableSummons.length > 0) {
+            const dispatched = await dispatchRegistrationLaunchesAfterMessage({
+              env,
+              channelId,
+              messageId: editedMessageId,
+              body: editedBody,
+              actorUserId,
+              sourceRevision: entityVersion,
+              allowedSummonTexts: launchableSummons,
+            }).catch((error: unknown) => {
+              captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+                channelId,
+                messageId: editedMessageId,
+              });
+              return undefined;
+            });
+            if (dispatched?.prepared?.length) {
+            await backfillBirthplaceLaunchConditionsFromPrepared({
+              env,
+              channelId,
+              messageId: editedMessageId,
+              actorUserId,
+              commandId: `edit:${editedMessageId}:v${entityVersion}`,
+              prepared: dispatched.prepared,
+            });
+          }
+          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+          }
+        })());
+      }
+      postWakeTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited));
+      const editedSequence = typeof edited.sequence === "number" ? edited.sequence : undefined;
+      if (isSubstantiveChannelEdit({ previousBody: storedPrevBody, nextBody: editedBody, sequence: editedSequence })) {
+        postWakeTasks.push(
+          scheduleChannelAbout(env, {
             channelId,
-            messageId: editedMessageId,
-          });
-          return undefined;
-        });
-        if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+            ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+            event: { kind: editedSequence === 1 ? "first_message_edit" : "edit" },
+          }).catch((error: unknown) => {
+            captureServerErrorDiagnostic("edit_message.channel_about_schedule", error, {
+              channelId,
+              ...(typeof edited.messageId === "string" ? { messageId: edited.messageId } : {}),
+            });
+          }),
+        );
       }
-      await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
-      if (
-        input.skipYjsSync !== true &&
-        typeof edited.messageId === "string" &&
-        typeof edited.entityVersion === "number" &&
-        typeof edited.body === "string"
-      ) {
-        const editedBy = edited.editedBy && typeof edited.editedBy === "object"
-          ? edited.editedBy as Record<string, unknown>
-          : undefined;
-        const from = edited.from && typeof edited.from === "object"
-          ? edited.from as Record<string, unknown>
-          : undefined;
-        const authorLabel =
-          (typeof editedBy?.label === "string" && editedBy.label) ||
-          (typeof from?.label === "string" && from.label) ||
-          (typeof from?.agentName === "string" && from.agentName) ||
-          "external";
-        const authorId =
-          actorUserId ||
-          (typeof editedBy?.userId === "string" && editedBy.userId) ||
-          (typeof from?.userId === "string" && from.userId) ||
-          undefined;
-        await syncLiveChannelBlockEdit(env, {
-          channelId,
-          blockId: edited.messageId,
-          entityVersion: edited.entityVersion,
-          body: edited.body,
-          authorLabel,
-          ...(authorId ? { authorId } : {}),
-        });
+      if (input.skipYjsSync !== true) {
+        postWakeTasks.push(syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId));
       }
+      if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
       if (input.notifyAgents === true) {
         const editReceipt = { ...receipt, body: editedBody, wokenInstanceIds };
         if (actorUserId && typeof edited.messageId === "string") {
@@ -715,6 +869,7 @@ export async function channelMessageCommand(
             actorUserId,
             editedAt: typeof edited.editedAt === "string" ? edited.editedAt : new Date().toISOString(),
             launchRejections,
+            wokenInstanceCount: wokenInstanceIds.length,
           });
         }
         return editReceipt;
@@ -751,6 +906,125 @@ export async function channelMessageCommand(
         });
       }
     }
+    return receipt;
+  });
+}
+
+function syncEditedChannelBlockToYjs(
+  env: Env,
+  channelId: string,
+  edited: Record<string, unknown>,
+  actorUserId?: string,
+): Promise<void> {
+  if (
+    typeof edited.messageId !== "string" ||
+    typeof edited.entityVersion !== "number" ||
+    typeof edited.body !== "string"
+  ) {
+    return Promise.resolve();
+  }
+  const editedBy = edited.editedBy && typeof edited.editedBy === "object"
+    ? edited.editedBy as Record<string, unknown>
+    : undefined;
+  const from = edited.from && typeof edited.from === "object"
+    ? edited.from as Record<string, unknown>
+    : undefined;
+  const authorLabel =
+    (typeof editedBy?.label === "string" && editedBy.label) ||
+    (typeof from?.label === "string" && from.label) ||
+    (typeof from?.agentName === "string" && from.agentName) ||
+    "external";
+  const authorId =
+    actorUserId ||
+    (typeof editedBy?.userId === "string" && editedBy.userId) ||
+    (typeof from?.userId === "string" && from.userId) ||
+    undefined;
+  return syncLiveChannelBlockEdit(env, {
+    channelId,
+    blockId: edited.messageId,
+    entityVersion: edited.entityVersion,
+    body: edited.body,
+    authorLabel,
+    ...(authorId ? { authorId } : {}),
+  });
+}
+
+export async function applyChannelDocumentPatchBatch(
+  env: Env,
+  channelId: string,
+  input: {
+    commandId?: string;
+    channelId: string;
+    operations: readonly PostgresDocumentPatchPlannedOperation[];
+    actorSnapshot?: Record<string, unknown>;
+    principal: AuthorityPrincipal;
+  },
+): Promise<Record<string, unknown>> {
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    const result = await postgresApplyDocumentPatchBatch(env, input, scope);
+    const { editedMessages, tombstoneMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
+    const edits = Array.isArray(editedMessages)
+      ? editedMessages as { message: Record<string, unknown>; previousBody: string }[]
+      : [];
+    const tombstones = Array.isArray(tombstoneMessages)
+      ? tombstoneMessages as Record<string, unknown>[]
+      : [];
+    const updateFrames: Record<string, unknown>[] = [
+      ...edits.map(({ message, previousBody }) => {
+        const body = typeof message.body === "string" ? message.body : "";
+        return previousBody.length > 0 && previousBody !== body
+          ? { ...message, previousBody }
+          : message;
+      }),
+      ...tombstones,
+    ];
+    const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
+    await broadcastMessageUpdateFrames(
+      env,
+      channelId,
+      updateFrames,
+      "Document patch",
+      scope,
+      undefined,
+      {
+        contentAuthority: contentAuthorityFromReceipt(receipt),
+        ...(precomputedRouting ? { precomputedRouting } : {}),
+      },
+    );
+    const actorUserId = input.principal.kind === "user" ? input.principal.id : undefined;
+    const postTasks: Promise<unknown>[] = [];
+    let substantivePatchEdit: "first_message_edit" | "edit" | undefined;
+    for (const { message, previousBody } of edits) {
+      postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, message));
+      postTasks.push(syncEditedChannelBlockToYjs(env, channelId, message, actorUserId));
+      const seq = typeof message.sequence === "number" ? message.sequence : undefined;
+      const body = typeof message.body === "string" ? message.body : "";
+      if (isSubstantiveChannelEdit({ previousBody, nextBody: body, sequence: seq })) {
+        substantivePatchEdit = seq === 1 ? "first_message_edit" : (substantivePatchEdit ?? "edit");
+      }
+    }
+    if (substantivePatchEdit) {
+      postTasks.push(
+        scheduleChannelAbout(env, {
+          channelId,
+          ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+          event: { kind: substantivePatchEdit },
+        }).catch((error: unknown) => {
+          captureServerErrorDiagnostic("document_patch.channel_about_schedule", error, { channelId });
+        }),
+      );
+    }
+    for (const tombstone of tombstones) {
+      postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, tombstone, "recalled", receipt.committedAt));
+      if (typeof tombstone.messageId === "string") {
+        postTasks.push(closeLiveChannelBlockSession(env, {
+          channelId,
+          blockId: tombstone.messageId,
+          reason: "recalled",
+        }));
+      }
+    }
+    if (postTasks.length > 0) await Promise.all(postTasks);
     return receipt;
   });
 }
@@ -863,6 +1137,67 @@ export async function updateChannelWorkActivity(
   });
 }
 
+async function publishChannelEvaluationTraceUpdate(
+  env: Env,
+  channelId: string,
+  trace: BlockEvaluationTraceRecord,
+): Promise<void> {
+  const recipientUserIds = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresMessageLiveRecipientUserIds(env, channelId, scope),
+  );
+  if (recipientUserIds.length === 0) return;
+  const event: ObservabilityEvent = {
+    id: crypto.randomUUID(),
+    type: "channel_evaluation_trace_updated",
+    workspaceUserId: SYSTEM_ANNOTATION_AUTHOR,
+    channelId,
+    metadata: { trace },
+    timestamp: trace.updatedAt,
+  };
+  await deliverToAudience({
+    env,
+    label: "Channel evaluation trace",
+    audience: { humans: recipientUserIds },
+    request: (share) => runtimeJsonRequest(RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL, {
+      recipientUserIds: [share.owner],
+      event,
+    }),
+  });
+}
+
+export async function upsertChannelEvaluationTrace(
+  env: Env,
+  channelId: string,
+  input: Omit<ChannelEvaluationTraceUpsertInput, "channelId">,
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<BlockEvaluationTraceRecord> {
+  const trace = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresUpsertChannelEvaluationTrace(env, { ...input, channelId }, scope),
+  );
+  const broadcast = publishChannelEvaluationTraceUpdate(env, channelId, trace).catch((error: unknown) => {
+    console.warn("Channel evaluation trace broadcast failed", {
+      channelId,
+      evaluationId: trace.evaluationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  if (scheduleBackground) scheduleBackground(broadcast);
+  else await broadcast;
+  return trace;
+}
+
+export async function channelEvaluationTraces(
+  env: Env,
+  input: { channelId: string; principal: AuthorityPrincipal; limit?: number },
+): Promise<BlockEvaluationTraceRecord[]> {
+  return withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresListChannelEvaluationTraces(env, input, scope),
+  );
+}
+
 export interface GitHubFactUpsertOutcome {
   body: string;
   appMetadata: Record<string, unknown>;
@@ -882,19 +1217,22 @@ function githubFactAttemptCommandId(commandId: string, attempt: number): string 
 }
 
 /**
- * Upsert a Channel's single in-place GitHub fact block (`app:github:pr:...`,
- * `app:github:commit:...`, or `app:github:run:...`). Appends on first sight,
- * edits in place on subsequent events, and on terminal transitions wakes ONLY
- * the explicitly subscribing live Instances (never waking peers in the Channel).
+ * Upsert a Channel's single in-place app fact block (`app:github:pr:...`,
+ * `app:vercel:fact:deployment:...`, `app:sentry:fact:issue:...`,
+ * `app:stripe:fact:object:...`, `app:appstoreconnect:fact:commerce:...`).
+ * Appends on first sight, edits in place on subsequent state transitions, and
+ * pushes live `deliveryKind: "update"` frames without duplicating log rows.
  */
-export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOutcome>(
+export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcome>(
   env: Env,
   input: {
     commandId: string;
     channelId: string;
     messageId: string;
+    appAuthorId: string;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
+    includeActivityProvenance?: boolean;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ): Promise<{
@@ -904,16 +1242,16 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
   outcome: TMerge;
   wokenLiveInstanceIds: string[];
 }> {
-  const { channelId, messageId, principal } = input;
+  const { channelId, messageId, appAuthorId, principal, includeActivityProvenance = true } = input;
   const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
   return withPostgresMessageRequestScope(env, async (scope) => {
     for (let attempt = 0; attempt < MAX_GITHUB_FACT_UPSERT_ATTEMPTS; attempt += 1) {
       const attemptCommandId = githubFactAttemptCommandId(input.commandId, attempt);
-      let updated: Awaited<ReturnType<typeof postgresMessageUpdateGitHubFact<TMerge>>> = null;
+      let updated: Awaited<ReturnType<typeof postgresMessageUpdateAppFact<TMerge>>> = null;
       try {
-        updated = await postgresMessageUpdateGitHubFact(env, {
+        updated = await postgresMessageUpdateAppFact(env, {
           commandId: attemptCommandId,
-          channelId, messageId, principal, merge: input.merge,
+          channelId, messageId, appAuthorId, principal, merge: input.merge,
         }, scope);
       } catch (error) {
         if (error instanceof MessageAuthorityError &&
@@ -927,8 +1265,6 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         if (updated.unchanged) {
           return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [] };
         }
-        // On a failure alert, the short alert reply block immediately following this
-        // edit wakes the subscribers once; avoid double-waking from the block edit too.
         const shouldWakeHere = Boolean(updated.outcome.terminal) && !updated.outcome.shouldAlertFailure;
         const wakeSubscribers = shouldWakeHere ? subscribers : [];
         const wakeAllLiveAgents = shouldWakeHere && subscribers.length === 0;
@@ -952,8 +1288,8 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
             });
             wokenLiveInstanceIds = delivery.wokenInstanceIds;
           } catch (error) {
-            console.warn("GitHub fact block live update failed", {
-              channelId, messageId, error: error instanceof Error ? error.message : String(error),
+            console.warn("App fact block live update failed", {
+              appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
             });
           }
         }
@@ -961,7 +1297,9 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
       }
 
       const outcome = input.merge(undefined);
-      const appMetadata = { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata };
+      const appMetadata = includeActivityProvenance
+        ? { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata }
+        : { ...outcome.appMetadata };
       let committed: Record<string, unknown>;
       try {
         committed = await appendChannelMessage(env, channelId, {
@@ -970,7 +1308,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
           channelId,
           body: outcome.body,
           principal,
-          appAuthorId: "github",
+          appAuthorId,
           residual: { appMetadata },
         });
       } catch (error) {
@@ -982,8 +1320,6 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         throw error;
       }
       const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
-      // Legacy pre-rollout relations (no recorded subscribers) keep legacy wake-all
-      // behavior on terminal delivery; non-terminal blocks stay context-only (`[]`).
       const wakeTargetFields = !shouldWakeInitial
         ? { wakeSubscriberInstanceIds: [] as string[] }
         : subscribers.length > 0
@@ -1004,7 +1340,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
             sequence,
             ...messagePublicationEvidence(committed),
             body: outcome.body,
-            from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? "github")),
+            from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? appAuthorId)),
             sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
             clientMessageId: messageId,
             metadata: appMetadata,
@@ -1016,15 +1352,30 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
           });
           wokenLiveInstanceIds = delivery.wokenInstanceIds;
         } catch (error) {
-          console.warn("GitHub fact block initial live delivery failed", {
-            channelId, messageId, error: error instanceof Error ? error.message : String(error),
+          console.warn("App fact block initial live delivery failed", {
+            appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
           });
         }
       }
       return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
     }
-    throw new MessageAuthorityError("message_version_conflict", 409, "GitHub fact block changed concurrently");
+    throw new MessageAuthorityError("message_version_conflict", 409, "App fact block changed concurrently");
   });
+}
+
+/** Upsert a Channel's single in-place GitHub fact block (`app:github:pr:...` / `commit:` / `run:`). */
+export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOutcome>(
+  env: Env,
+  input: {
+    commandId: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    subscriberInstanceIds?: readonly string[];
+    merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
+  },
+) {
+  return upsertChannelAppFact(env, { ...input, appAuthorId: "github", includeActivityProvenance: true });
 }
 
 export async function channelMessageAnnotations(
@@ -1210,17 +1561,21 @@ function collectDeliveryAgentResponse(
 
 async function openQuestionCardsAskedOfUser(
   env: Env,
-  input: { channelId: string; holderUserId: string },
+  input: {
+    channelId: string;
+    holderUserId: string;
+    scope?: Parameters<typeof postgresMessageLiveAudience>[2];
+  },
 ): Promise<Record<string, { requestRef: string; text: string }[]>> {
   const requestId = `norn-open-questions:${input.channelId}:${input.holderUserId}`.slice(0, 160);
   try {
-    const db = createPostgresAuthorityDatabase(env, {
+    const db = input.scope?.database ?? createPostgresAuthorityDatabase(env, {
       applicationName: "xmatrix-channel-open-questions",
       statementTimeoutMs: 2_000,
       transactionTimeoutMs: 4_000,
       lockTimeoutMs: 1_000,
     });
-    const route = await postgresMessageRoute(env, input.channelId, requestId, { database: db });
+    const route = input.scope?.placement ?? await postgresMessageRoute(env, input.channelId, requestId, { database: db });
     return await new PostgresNornProgramRepository(db, route).openQuestionCardsByAsker({
       requestId,
       channelId: input.channelId,
@@ -1236,7 +1591,10 @@ export async function deliverChannelMessage(
   payload: Omit<Record<string, unknown>, "recipientUserIds">,
   routing: LiveRouting,
   self?: RuntimeLiveDeliverySelf,
-  options?: { fallbackWakeOnZeroWork?: boolean },
+  options?: {
+    fallbackWakeOnZeroWork?: boolean;
+    scope?: Parameters<typeof postgresMessageLiveAudience>[2];
+  },
 ): Promise<{ interruptedInstances: Omit<CommandResultInterrupt, "at">[]; wokenInstanceIds: string[] }> {
   const notifications = new Map(routing.recipientNotifications.flatMap((entry) =>
     typeof entry.userId === "string" ? [[entry.userId, entry] as const] : []));
@@ -1261,8 +1619,16 @@ export async function deliverChannelMessage(
     else delete next.metadata;
     return next;
   })();
-  // When a human posts or edits prose in a Channel with live Agents, attach any open question
-  // cards each asking Instance has waiting on that human so answered cards close semantically.
+  const isUpdate = payload.deliveryKind === "update";
+  const collectWoken =
+    payload.wakeAllLiveAgents === true ||
+    (Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0);
+  const allowFallbackWake = isUpdate
+    ? options?.fallbackWakeOnZeroWork === true
+    : routing.workTarget?.mode === "live";
+  // When a human posts or edits prose in a Channel with live Agents that will wake,
+  // attach any open question cards each asking Instance has waiting on that human.
+  // Prefer the zero-RTT snapshot already fetched inside the commit transaction.
   const payloadFrom = payload.from && typeof payload.from === "object" && !Array.isArray(payload.from)
     ? payload.from as Record<string, unknown>
     : undefined;
@@ -1272,10 +1638,22 @@ export async function deliverChannelMessage(
       : typeof payloadFrom.id === "string" ? payloadFrom.id.trim() : "")
     : "";
   const channelIdStr = typeof payload.channelId === "string" ? payload.channelId.trim() : "";
-  const openQuestionsByInstance =
-    (audience.instanceOwners?.length ?? 0) > 0 && humanSenderId && channelIdStr && !payload.recalledAt && !payload.deletedAt
-      ? await openQuestionCardsAskedOfUser(env, { channelId: channelIdStr, holderUserId: humanSenderId })
-      : undefined;
+  const needsOpenQuestions =
+    (!isUpdate || collectWoken || allowFallbackWake) &&
+    (audience.instanceOwners?.length ?? 0) > 0 &&
+    Boolean(humanSenderId) &&
+    Boolean(channelIdStr) &&
+    !payload.recalledAt &&
+    !payload.deletedAt;
+  const openQuestionsByInstance = needsOpenQuestions
+    ? (routing.openQuestionsByInstance !== undefined
+        ? routing.openQuestionsByInstance
+        : await openQuestionCardsAskedOfUser(env, {
+            channelId: channelIdStr,
+            holderUserId: humanSenderId,
+            ...(options?.scope ? { scope: options.scope } : {}),
+          }))
+    : undefined;
   const hasOpenQuestions = Boolean(openQuestionsByInstance && Object.keys(openQuestionsByInstance).length > 0);
   const sink = {
     interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
@@ -1283,13 +1661,6 @@ export async function deliverChannelMessage(
     workDelivered: new Set<string>(),
     connected: new Map<string, LiveConnectedCandidate>(),
   };
-  const isUpdate = payload.deliveryKind === "update";
-  const collectWoken =
-    payload.wakeAllLiveAgents === true ||
-    (Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0);
-  const allowFallbackWake = isUpdate
-    ? options?.fallbackWakeOnZeroWork === true
-    : routing.workTarget?.mode === "live";
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
     request: (share) => {
@@ -1419,12 +1790,24 @@ export async function channelMessageHistory(
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageHistory(env, input, scope));
 }
 
+export async function channelMessageOutline(
+  env: Env,
+  input: {
+    channelId: string;
+    principal: AuthorityPrincipal;
+    limit?: number;
+  },
+) {
+  return withPostgresMessageRequestScope(env, (scope) => postgresMessageOutline(env, input, scope));
+}
+
 export async function acknowledgeChannelMessage(
   env: Env,
   channelId: string,
   input: Record<string, unknown>,
+  options?: { spaceId?: string },
 ): Promise<Record<string, unknown>> {
-  return postgresMessageAcknowledge(env, channelId, input);
+  return postgresMessageAcknowledge(env, channelId, input, options?.spaceId ? { spaceId: options.spaceId } : undefined);
 }
 
 export async function publishChannelLiveDelivery(
@@ -1517,12 +1900,13 @@ export async function markCardAnswered(
   channelId: string,
   messageId: string,
   userId: string,
+  options?: { spaceId?: string },
 ): Promise<void> {
   try {
     const result = await acknowledgeChannelMessage(env, channelId, {
       commandId: `product:acknowledge-message:${channelId}:${userId}:responded:${crypto.randomUUID()}`.slice(0, 200),
       channelId, principal: { kind: "user", id: userId }, sequence: 0, responded: true, respondedMessageId: messageId,
-    });
+    }, options);
     if (result.responded !== true) return;
     const attention = result.attention && typeof result.attention === "object" && !Array.isArray(result.attention)
       ? result.attention as import("@xmatrix/protocol").ChannelAttentionSummary : undefined;
@@ -1551,4 +1935,85 @@ export function scheduleChannelLiveDelivery(
     });
   });
   waitUntil(task);
+}
+
+/**
+ * Pure projection: materializes Jev-inferred launch parameters onto each bare
+ * summon expression in `body`, preserving every author-written condition and
+ * returning `null` when nothing needs to be backfilled.
+ */
+export function applyResolvedLaunchConditionsToBody(
+  body: string,
+  entries: readonly ResolvedBirthplaceLaunchConditions[],
+): string | null {
+  if (!body || entries.length === 0) return null;
+  let current = body;
+  let changed = false;
+  for (const entry of entries) {
+    if (!entry.agent && !entry.machine && !entry.model && !entry.effort && !entry.repo && !entry.pwd) continue;
+    const rewritten = rewriteBirthplaceSummonExpression(current, {
+      selectionIndex: entry.selectionIndex,
+      agentName: entry.agent,
+      mode: {
+        kind: "update",
+        agent: entry.agent,
+        ...(entry.machine ? { machine: entry.machine } : {}),
+        ...(entry.model ? { model: entry.model } : {}),
+        ...(entry.effort ? { effort: entry.effort } : {}),
+        ...(entry.repo ? { repo: entry.repo } : {}),
+        ...(entry.pwd ? { pwd: entry.pwd } : {}),
+      },
+    });
+    if (rewritten && rewritten !== current) {
+      current = rewritten;
+      changed = true;
+    }
+  }
+  return changed ? current : null;
+}
+
+/**
+ * Backfills Hub-inferred launch parameters (`agent`, `machine:`, `model:`,
+ * `effort:`, `repo:`/`pwd:`) into the birthplace message body as soon as a
+ * buffered summon commits and resolves, syncing live Yjs blocks with
+ * `notifyAgents: false` + `skipLaunchDispatch: true`.
+ */
+export async function backfillBirthplaceLaunchConditionsFromPrepared(input: {
+  readonly env: Env;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly actorUserId: string;
+  readonly commandId: string;
+  readonly prepared: readonly PreparedMessageLaunch[];
+}): Promise<boolean> {
+  const entries = input.prepared
+    .map((item) => item.resolvedConditions)
+    .filter((entry): entry is ResolvedBirthplaceLaunchConditions => Boolean(entry));
+  if (entries.length === 0) return false;
+  const principal = { kind: "user" as const, id: input.actorUserId };
+  const block = await postgresReadCollaborativeChannelBlock(input.env, {
+    channelId: input.channelId,
+    blockId: input.messageId,
+    principal,
+  }).catch(() => null);
+  if (!block) return false;
+  const nextBody = applyResolvedLaunchConditionsToBody(block.body, entries);
+  if (!nextBody) return false;
+  await channelMessageCommand(input.env, input.channelId, "edit-message", {
+    commandId: `launch-params-backfill:${input.commandId}`.slice(0, 200),
+    messageId: input.messageId,
+    channelId: input.channelId,
+    body: nextBody,
+    baseBody: block.body,
+    notifyAgents: false,
+    skipLaunchDispatch: true,
+    principal,
+  }).catch((error: unknown) => {
+    console.warn("Birthplace launch parameter backfill failed", {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  return true;
 }

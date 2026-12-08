@@ -11,6 +11,7 @@ import {
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "./postgres-authority-http";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import { boundedOccurrenceAt } from "./bounded-occurrence-time";
+import { retryablePostgresFailure } from "./postgres-error-classification";
 import { summonDecisionEvaluator } from "./summon-decision-content";
 import { meterJev, type JevFeature, type UsageCostEnv } from "./usage-cost-metering";
 import type { Env } from "./types";
@@ -100,19 +101,30 @@ export function jevPreviewEvaluator(env: RuntimeEnv, spaceId: string): RoutingEv
 export async function recordInstancePresentation(env: RuntimeEnv, input: {
   commandId: string; actorUserId: string; spaceId: string; instanceId: string;
   presentation: Record<string, unknown> | null; status?: string; at: string;
+  /** Whether this presentation write carries a fresh provider quota reading to observe (default true). */
+  observeQuota?: boolean;
   /** The reporting connection's revision; with it the write answers with the Instance's record. */
   ordering?: { expectedVersion: number; runId: string; presenceSequence: number };
 }) {
   const result = await runtimeRepository(env).recordInstancePresentation({
     actorUserId: input.actorUserId, requestId: input.commandId, spaceId: input.spaceId,
     instanceId: input.instanceId, presentation: input.presentation,
-    ...(input.status ? { status: input.status } : {}), ...input.ordering, at: input.at,
+    ...(input.status ? { status: input.status } : {}), ...input.ordering,
+    ...(input.observeQuota !== undefined ? { observeQuota: input.observeQuota } : {}), at: input.at,
   });
   // A reading with headroom may leave a refused summon's wait ready; the
-  // caller delivers it without holding up this report.
-  const quotaWaitsReady = result.registration
-    ? await observeRegistrationQuota(runtimeDirectory(env), result.registration, input.presentation?.usage, input.commandId)
-    : false;
+  // caller delivers it without holding up this report. HUB-C9: the presentation
+  // write already committed — a capacity/outage on this follow-up observe must
+  // not fail presence (next reading retries). Never pass the Error to console.
+  let quotaWaitsReady = false;
+  if (result.registration) {
+    try {
+      quotaWaitsReady = await observeRegistrationQuota(runtimeDirectory(env), result.registration,
+        input.presentation?.usage, input.commandId);
+    } catch (error) {
+      if (!retryablePostgresFailure(error)) throw error;
+    }
+  }
   return { instanceId: result.instanceId, recorded: result.recorded, ...(result.record ? { record: result.record } : {}),
     ...(quotaWaitsReady && result.registration ? { quotaWaitsReadyFor: result.registration.ownerUserId } : {}) };
 }

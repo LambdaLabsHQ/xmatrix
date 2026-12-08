@@ -28,8 +28,11 @@ const PUBLIC_CODES = new Set([
   "machine_daemon_stale_epoch",
 ]);
 // The authority already holds a fact under this command or message id. The
-// caller learns its id is taken; the Hub has not failed.
-const COMMITTED_IDENTITY_CONFLICT_CODES = new Set(["idempotency_conflict", "message_exists"]);
+// caller learns its id is taken; the Hub has not failed. Machine / lifecycle
+// control names the same fence `idempotency_mismatch` (XMATRIX-HUB-FE).
+const COMMITTED_IDENTITY_CONFLICT_CODES = new Set([
+  "idempotency_conflict", "idempotency_mismatch", "message_exists",
+]);
 // A frame that was still in flight on a Machine Daemon connection when the same
 // daemon connected again. Only a connect advances the epoch, so the authority's
 // fence did its job; the Hub has not failed.
@@ -302,6 +305,9 @@ const ORDINARY_CLIENT_FAILURES = new Set<keyof typeof CLIENT_FAILURES>([
   "human_auth_invalid", "human_rate_limited", "agent_run_credential_invalid",
   "agent_run_not_live", "agent_instance_not_live", "channel_activity_retired",
   "machine_quota_probe_stale",
+  // Live delivery or signal fanout after the socket was replaced/closed
+  // (XMATRIX-HUB-7P): the caller must reconnect; the Hub has not failed.
+  "agent_delivery_binding_stale",
 ]);
 
 /** Only an owning boundary may choose this finite code; no exception text is public copy. */

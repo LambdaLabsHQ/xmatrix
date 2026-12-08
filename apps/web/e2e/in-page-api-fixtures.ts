@@ -226,22 +226,76 @@ function installInterceptor({
 
       function pagedHistory(rule: Rule, url: URL) {
         const senderKind = url.searchParams.get("senderKind");
-        const messages = ((rule.responder.messages || []) as Array<{ sequence: number; from?: { kind?: string } }>)
+        type PagedMsg = { messageId?: string; sequence: number; position?: string; from?: { kind?: string } };
+        const effectivePos = (m: PagedMsg) =>
+          typeof m.position === "string" && m.position.length > 0
+            ? m.position
+            : String(m.sequence).padStart(19, "0");
+        const cmpPos = (a: PagedMsg, b: PagedMsg) => {
+          const pa = effectivePos(a);
+          const pb = effectivePos(b);
+          if (pa !== pb) return pa < pb ? -1 : 1;
+          const ia = a.messageId || "";
+          const ib = b.messageId || "";
+          return ia < ib ? -1 : ia > ib ? 1 : 0;
+        };
+        const messages = ((rule.responder.messages || []) as PagedMsg[])
           .filter((message) => !senderKind || message.from?.kind === senderKind);
         const limit = Number(url.searchParams.get("limit") || 10);
+        const order = url.searchParams.get("order");
         const beforeValue = url.searchParams.get("beforeSequence");
         const beforeSequence = beforeValue === null ? null : Number(beforeValue);
+        const afterValue = url.searchParams.get("afterSequence");
+        const afterSequence = afterValue === null ? null : Number(afterValue);
+        const beforePosition = url.searchParams.get("beforePosition");
+        const beforeMessageId = url.searchParams.get("beforeMessageId");
+        const historyHeadSequence = messages.reduce((max, m) => Math.max(max, m.sequence || 0), 0);
 
         if (rule.responder.mode === "sparse-head") {
-          const firstPage = (rule.responder.firstPage || []) as Array<{ sequence: number }>;
-          if (beforeSequence === null) {
-            return jsonResponse({ messages: firstPage, hasMore: true }, 200);
+          const firstPage = (rule.responder.firstPage || []) as PagedMsg[];
+          if (beforeSequence === null && beforePosition === null && afterSequence === null) {
+            return jsonResponse({ messages: firstPage, hasMore: true, historyHeadSequence }, 200);
+          }
+          if (beforePosition !== null) {
+            const ordered = [...messages].sort(cmpPos);
+            const eligible = ordered.filter((m) => {
+              const p = effectivePos(m);
+              if (p !== beforePosition) return p < beforePosition;
+              return beforeMessageId ? (m.messageId || "") < beforeMessageId : false;
+            });
+            return jsonResponse({ messages: eligible, hasMore: false, historyHeadSequence }, 200);
           }
           return jsonResponse(
             {
-              messages: messages.filter((message) => message.sequence < beforeSequence),
+              messages: messages.filter((message) => beforeSequence !== null && message.sequence < beforeSequence),
               hasMore: false,
+              historyHeadSequence,
             },
+            200
+          );
+        }
+
+        if (afterSequence !== null) {
+          const eligible = [...messages]
+            .filter((m) => m.sequence > afterSequence)
+            .sort((a, b) => a.sequence - b.sequence);
+          return jsonResponse(
+            { messages: eligible.slice(0, limit), hasMore: eligible.length > limit, historyHeadSequence },
+            200
+          );
+        }
+
+        if (order === "position" || beforePosition !== null) {
+          const ordered = [...messages].sort(cmpPos);
+          const eligible = beforePosition === null
+            ? ordered
+            : ordered.filter((m) => {
+                const p = effectivePos(m);
+                if (p !== beforePosition) return p < beforePosition;
+                return beforeMessageId ? (m.messageId || "") < beforeMessageId : false;
+              });
+          return jsonResponse(
+            { messages: eligible.slice(-limit), hasMore: eligible.length > limit, historyHeadSequence },
             200
           );
         }
@@ -251,7 +305,7 @@ function installInterceptor({
             ? messages
             : messages.filter((message) => message.sequence < beforeSequence);
         return jsonResponse(
-          { messages: eligible.slice(-limit), hasMore: eligible.length > limit },
+          { messages: eligible.slice(-limit), hasMore: eligible.length > limit, historyHeadSequence },
           200
         );
       }
@@ -775,8 +829,12 @@ export async function requestedBeforeSequences(
 ): Promise<Array<number | null>> {
   const urls = await fixtureRequests(page, id);
   return urls.map((url) => {
-    const value = new URL(url).searchParams.get("beforeSequence");
-    return value === null ? null : Number(value);
+    const params = new URL(url).searchParams;
+    const seqValue = params.get("beforeSequence");
+    if (seqValue !== null) return Number(seqValue);
+    const posValue = params.get("beforePosition");
+    if (posValue !== null && /^\d{19}$/u.test(posValue)) return Number(posValue);
+    return null;
   });
 }
 

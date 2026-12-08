@@ -701,14 +701,84 @@ function handleAcp(message) {
       // - `acp-steer-rejected` (strict single-flight ACP): rejects the concurrent
       //   `session/prompt` with a JSON-RPC error while completing the primary
       //   prompt cleanly.
+      // - `acp-steer-cancel-race` (Antigravity cancel-race after steer takeover):
+      //   joins the first steer (answering primary `end_turn`), then rejects a
+      //   second steer with `-32603` "running prompt is being cancelled" before
+      //   answering the active steer with `stopReason: "cancelled"`.
+      // - `acp-cancel-window` (Antigravity `session/cancel` teardown window):
+      //   holds cancellation open briefly after `session/cancel` and rejects
+      //   any `session/prompt` arriving during that window with `-32603`.
+      // - `acp-retry-cancelling` (primary `session/prompt` racing prior cancel):
+      //   rejects the first prompt with `-32603` "running prompt is being
+      //   cancelled", emits a stale update, then succeeds on retry.
+      // - `acp-steer-preempt-cancel` (Cursor-like preemptive cancel): answers
+      //   the primary prompt with `stopReason: "cancelled"` when a concurrent
+      //   steer arrives, then runs and completes the steer with `end_turn`.
       if (provider === "acp-steer" || provider === "acp-steer-goal"
-          || provider === "acp-steer-queue" || provider === "acp-steer-rejected") {
+          || provider === "acp-steer-queue" || provider === "acp-steer-rejected"
+          || provider === "acp-steer-preempt-cancel"
+          || provider === "acp-steer-cancel-race" || provider === "acp-cancel-window"
+          || provider === "acp-retry-cancelling") {
         const chunk = (text) => send({ jsonrpc: "2.0", method: "session/update", params: {
           sessionId: "acp-fixture-session",
           update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+        const sendCancellingReject = (id) => send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32603,
+            message: "Can't add this prompt to session acp-fixture-session: the running prompt is being cancelled; wait for it to finish, then send this prompt again",
+          },
+        });
+        if (provider === "acp-retry-cancelling") {
+          acpState.retryAttempts = (acpState.retryAttempts ?? 0) + 1;
+          if (acpState.retryAttempts === 1) {
+            sendCancellingReject(message.id);
+            setTimeout(() => chunk("stale-from-previous-turn;"), 20);
+            setTimeout(() => response({ id: "prior-cancelled-prompt" }, { stopReason: "cancelled" }), 45);
+          } else {
+            chunk("recovered-after-cancel");
+            response(message, { stopReason: "end_turn" });
+          }
+          break;
+        }
+        if (provider === "acp-cancel-window") {
+          if (acpState.activePromptId === undefined) {
+            acpState.activePromptId = message.id;
+            chunk("running;");
+          } else if (acpState.cancelling) {
+            sendCancellingReject(message.id);
+          } else {
+            response({ id: acpState.activePromptId }, { stopReason: "end_turn" });
+            acpState.activePromptId = message.id;
+          }
+          break;
+        }
+        if (provider === "acp-steer-cancel-race") {
+          if (acpState.steerFirstId === undefined) {
+            acpState.steerFirstId = message.id;
+            chunk("working;");
+          } else if (acpState.steerSecondId === undefined) {
+            acpState.steerSecondId = message.id;
+            response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
+            chunk("steered-once;");
+          } else {
+            sendCancellingReject(message.id);
+            setTimeout(() => response({ id: acpState.steerSecondId }, { stopReason: "cancelled" }), 40);
+          }
+          break;
+        }
         if (acpState.steerFirstId === undefined) {
           acpState.steerFirstId = message.id;
           chunk(provider === "acp-steer-rejected" ? "primary-" : "working;");
+          if (provider === "acp-steer-preempt-cancel") {
+            acpState.primaryTimer = setTimeout(() => {
+              if (acpState.steerFirstId === message.id) {
+                chunk("primary-done");
+                response(message, { stopReason: "end_turn" });
+              }
+            }, 220);
+          }
           break;
         }
         if (provider === "acp-steer-rejected") {
@@ -717,6 +787,17 @@ function handleAcp(message) {
             chunk("done");
             response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
           }, 50);
+          break;
+        }
+        if (provider === "acp-steer-preempt-cancel") {
+          clearTimeout(acpState.primaryTimer);
+          const cancelledId = acpState.steerFirstId;
+          acpState.steerFirstId = null;
+          response({ id: cancelledId }, { stopReason: "cancelled" });
+          setTimeout(() => {
+            chunk("preempted-steer-done");
+            response(message, { stopReason: "end_turn" });
+          }, 40);
           break;
         }
         const joined = message.params.prompt.map((block) => block.text ?? "").join("");
@@ -762,6 +843,15 @@ function handleAcp(message) {
       break;
     }
     case "session/cancel":
+      if (provider === "acp-cancel-window" && acpState.activePromptId !== undefined) {
+        const targetId = acpState.activePromptId;
+        acpState.cancelling = true;
+        setTimeout(() => {
+          acpState.cancelling = false;
+          acpState.activePromptId = undefined;
+          response({ id: targetId }, { stopReason: "cancelled" });
+        }, 120);
+      }
       break;
     default:
       if (message.id !== undefined) response(message, {});
@@ -812,6 +902,10 @@ const handlers = {
   "acp-steer-goal": handleAcp,
   "acp-steer-queue": handleAcp,
   "acp-steer-rejected": handleAcp,
+  "acp-steer-preempt-cancel": handleAcp,
+  "acp-steer-cancel-race": handleAcp,
+  "acp-cancel-window": handleAcp,
+  "acp-retry-cancelling": handleAcp,
 };
 
 if (!handlers[provider]) {

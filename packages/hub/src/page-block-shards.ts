@@ -1,3 +1,4 @@
+import { trimOuterChar } from "@xmatrix/core-mbt";
 import {
   planPageBlockDiff,
   type IncomingPageBlock,
@@ -5,7 +6,7 @@ import {
   type StoredPageBlock,
 } from "@xmatrix/db";
 import {
-  mergePagePreservingConflicts,
+  mergePageConverging,
   PAGE_DOCUMENT_FRAGMENT,
   reassemblePageMarkdownFromBlocks,
   splitPageMarkdownToBlocks,
@@ -16,6 +17,7 @@ import {
   markdownToPageDoc,
   pageDocToMarkdown,
   pageSchema,
+  preserveLiveEmptyParagraphs,
 } from "@xmatrix/protocol/page-document";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
@@ -94,7 +96,7 @@ interface LiveBlockShard {
 }
 
 export function normalizeBlockBody(body: string): string {
-  return body.replace(/\r\n?/gu, "\n").replace(/^\n+|\n+$/gu, "");
+  return trimOuterChar(body.replace(/\r\n?/gu, "\n"), "\n");
 }
 
 function fastBodyFingerprint(body: string): string {
@@ -111,12 +113,14 @@ function fastBodyFingerprint(body: string): string {
 export function writeShardFragment(fragment: Y.XmlFragment, body: string, origin: unknown): void {
   const doc = fragment.doc;
   if (!doc) return;
-  const target = markdownToPageDoc(body);
+  const rawTarget = markdownToPageDoc(body);
+  let target = rawTarget;
   if (fragment.length > 0) {
     const current = yXmlFragmentToProseMirrorRootNode(fragment, pageSchema);
-    if (normalizeBlockBody(pageDocToMarkdown(current)) === normalizeBlockBody(pageDocToMarkdown(target))) {
+    if (normalizeBlockBody(pageDocToMarkdown(current)) === normalizeBlockBody(pageDocToMarkdown(rawTarget))) {
       return;
     }
+    target = preserveLiveEmptyParagraphs(current, rawTarget);
   }
   const meta = { mapping: new Map(), isOMark: new Map() };
   doc.transact(() => updateYFragment(doc, fragment, target, meta), origin);
@@ -486,16 +490,14 @@ export class PageBlockShardStore {
     }
     const incomingBody = normalizeBlockBody(input.body);
     let mergedBody = incomingBody;
-    let hadConflict = false;
     if (shard.currentBody !== shard.baseBody) {
-      const merged = mergePagePreservingConflicts(
+      const merged = mergePageConverging(
         `${shard.baseBody}\n`,
         `${shard.currentBody}\n`,
         `${incomingBody}\n`,
-        input.authorLabel,
+        "ours",
       );
       mergedBody = normalizeBlockBody(merged.text);
-      hadConflict = merged.conflicts > 0;
     }
     writeShardFragment(shard.fragment, mergedBody, "external-block");
     shard.baseBody = incomingBody;
@@ -507,7 +509,7 @@ export class PageBlockShardStore {
     return {
       applied: true,
       mergedBody,
-      hadConflict,
+      hadConflict: false,
       wholeMarkdown: this.reassembleMarkdown(),
     };
   }

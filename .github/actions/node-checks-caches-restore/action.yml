@@ -1,0 +1,69 @@
+name: Restore hosted Node checks caches
+description: >-
+  On ephemeral GitHub-hosted runners, restores the shared Turbo node cache,
+  the Chrome extension React Compiler cache, and the content-addressed script
+  test pass cache with exact-SHA keys and prefix fallbacks.
+inputs:
+  include-node-checks:
+    description: Restore caches specific to the node-checks partition (Chrome extension and test-pass-cache)
+    required: false
+    default: "true"
+  prepare-turbo:
+    description: Normalize restored Turbo cache timestamps for LRU pruning
+    required: false
+    default: "true"
+  restore-test-pass-cache:
+    description: Restore or probe the content-addressed script test pass cache
+    required: false
+    default: "true"
+  test-pass-lookup-only:
+    description: Probe exact-SHA test-pass-cache presence without downloading entries (for full-tier runs)
+    required: false
+    default: "false"
+outputs:
+  turbo-cache-hit:
+    value: ${{ steps.turbo-cache.outputs.cache-hit }}
+  turbo-matched-key:
+    value: ${{ steps.turbo-cache.outputs.cache-matched-key }}
+  chrome-extension-cache-hit:
+    value: ${{ steps.chrome-extension-cache.outputs.cache-hit }}
+  chrome-extension-matched-key:
+    value: ${{ steps.chrome-extension-cache.outputs.cache-matched-key }}
+  test-pass-cache-hit:
+    value: ${{ steps.test-pass-cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Restore the Turbo cache
+      id: turbo-cache
+      if: runner.environment == 'github-hosted'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/turbo
+        key: turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+        restore-keys: |
+          turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+          turbo-${{ runner.os }}-node-
+    - name: Prepare the restored Turbo cache for LRU pruning
+      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true' && inputs.prepare-turbo == 'true' && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+      shell: bash
+      run: node scripts/turbo-cache.mjs prepare
+    - name: Restore the Chrome extension React Compiler cache
+      id: chrome-extension-cache
+      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/chrome-extension-build-app
+        key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+        restore-keys: |
+          chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-
+          chrome-extension-build-app-
+    - name: Restore content-addressed test pass cache
+      id: test-pass-cache
+      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true' && inputs.restore-test-pass-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/test-pass-cache
+        key: test-pass-cache-${{ runner.os }}-node-${{ github.sha }}
+        restore-keys: test-pass-cache-${{ runner.os }}-node-
+        lookup-only: ${{ inputs.test-pass-lookup-only == 'true' }}

@@ -3,8 +3,13 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
-  applyInstanceLive, commitLiveReply, expireLiveReplies, instanceLiveLabel, isInstanceLiveFrame, keepLiveInstances,
-  liveReplies, liveReplyText, nextLiveReplyExpiry, LIVE_REPLY_SETTLE_MS, LIVE_TEXT_MAX_CHARS, NO_INSTANCE_LIVE,
+  applyInstanceLive,
+  clearLiveWork,
+  instanceLiveLabel,
+  instanceLiveProgress,
+  isInstanceLiveFrame,
+  keepLiveInstances,
+  NO_INSTANCE_LIVE,
 } = require("./instance-live-state.ts");
 
 const { liveFrame: frame } = require("./instance-live-test-frame.cjs");
@@ -14,53 +19,20 @@ function after(frames, state = NO_INSTANCE_LIVE, at = 1_000) {
   return frames.reduce((held, next, index) => applyInstanceLive(held, frame(next), at + index), state);
 }
 
-test("a segment's text grows frame by frame", () => {
-  const state = after([{ seq: 1, append: "Hel" }, { seq: 2, append: "lo" }, { seq: 3 }]);
-  const entry = state.instances.get("instance-1");
-  assert.equal(entry.text, "Hello");
-  assert.equal(entry.seq, 3);
-  assert.equal(entry.clipped, undefined);
-});
-
-test("a new segment replaces the text", () => {
-  const state = after([{ seq: 1, append: "first" }, { seq: 2, segmentId: "segment-2", append: "second" }]);
-  assert.equal(state.instances.get("instance-1").text, "second");
-  assert.equal(state.instances.get("instance-1").segmentId, "segment-2");
-});
-
-test("a missed frame discards the held text and keeps what comes after", () => {
-  const state = after([{ seq: 1, append: "lost " }, { seq: 3, append: "kept" }, { seq: 4, append: " on" }]);
-  const entry = state.instances.get("instance-1");
-  assert.equal(entry.text, "kept on");
-  assert.equal(entry.clipped, true);
-});
-
-test("a count that starts again, as on a new connection, is a gap too", () => {
-  const state = after([{ seq: 7, append: "old" }, { seq: 1, append: "new" }]);
-  assert.equal(state.instances.get("instance-1").text, "new");
-  // A repeated frame is never appended twice.
-  assert.equal(after([{ seq: 1, append: "a" }, { seq: 1, append: "a" }]).instances.get("instance-1").text, "a");
-});
-
-test("a segment begun after a gap is marked as possibly missing its start; one begun in order is not", () => {
-  assert.equal(after([{ seq: 1 }, { seq: 5, segmentId: "segment-2", append: "x" }]).instances.get("instance-1").clipped, true);
-  assert.equal(after([{ seq: 1 }, { seq: 2, segmentId: "segment-2", append: "x" }]).instances.get("instance-1").clipped, undefined);
-});
-
-test("each Instance holds its own segment and its own count", () => {
+test("each Instance holds its own state and count", () => {
   const state = after([
-    { seq: 1, append: "one" },
+    { seq: 1, state: "writing" },
     { instanceId: "instance-2", seq: 40, segmentId: "other", state: "thinking" },
-    { seq: 2, append: " more" },
+    { seq: 2, state: "tool", toolName: "Read" },
   ]);
-  assert.equal(state.instances.get("instance-1").text, "one more");
+  assert.equal(state.instances.get("instance-1").state, "tool");
+  assert.equal(state.instances.get("instance-1").seq, 2);
   assert.equal(state.instances.get("instance-2").state, "thinking");
 });
 
-test("idle with no reply clears the Instance", () => {
-  const state = after([{ seq: 1, append: "local text" }, { seq: 2, state: "idle" }]);
+test("idle clears the Instance", () => {
+  const state = after([{ seq: 1, state: "thinking" }, { seq: 2, state: "idle" }]);
   assert.equal(state.instances.size, 0);
-  assert.deepEqual(liveReplies(state), []);
   // Idle for an Instance nothing is held for changes nothing.
   assert.equal(applyInstanceLive(NO_INSTANCE_LIVE, frame({ state: "idle" }), 1), NO_INSTANCE_LIVE);
 });
@@ -76,142 +48,44 @@ test("a tool shows its name, and only while the tool runs", () => {
   assert.equal(instanceLiveLabel(undefined), undefined);
 });
 
-test("a marked reply has a row from its first frame, with the text so far", () => {
+test("an Instance that left is dropped while live ones stay", () => {
   const state = after([
-    { seq: 1, replyMessageId: "reply-1", replyToMessageId: "asked-1", append: "On " },
-    { seq: 2, replyMessageId: "reply-1", replyToMessageId: "asked-1", append: "it." },
-  ], NO_INSTANCE_LIVE, 5_000);
-  assert.deepEqual(liveReplies(state), [{
-    replyMessageId: "reply-1", instanceId: "instance-1", channelId: "channel-1", replyToMessageId: "asked-1", since: 5_000,
-  }]);
-  assert.equal(liveReplyText(state, "reply-1"), "On it.");
-  assert.equal(liveReplyText(state, "another"), undefined);
-});
-
-test("text that stays local to the Run has no row", () => {
-  assert.deepEqual(liveReplies(after([{ seq: 1, append: "thinking aloud" }])), []);
-});
-
-test("a reply whose start was missed says so", () => {
-  const state = after([{ seq: 1, replyMessageId: "reply-1", append: "lost" }, { seq: 3, replyMessageId: "reply-1", append: "the rest" }]);
-  assert.equal(liveReplyText(state, "reply-1"), "…the rest");
-});
-
-test("an abandoned reply disappears", () => {
-  const writing = after([{ seq: 1, replyMessageId: "reply-1", append: "half a" }]);
-  const state = after([{ seq: 2, replyMessageId: "reply-1", replyAbandoned: true }], writing);
-  assert.equal(state.instances.size, 0);
-  assert.deepEqual(liveReplies(state), []);
-  // Named or not, the reply its Instance is writing is the one given up.
-  assert.deepEqual(liveReplies(after([{ seq: 2, replyAbandoned: true }], writing)), []);
-});
-
-test("a finished reply keeps its row until its message arrives", () => {
-  const closed = after([
-    { seq: 1, replyMessageId: "reply-1", append: "Done." },
-    { seq: 2, replyMessageId: "reply-1", state: "idle" },
-  ]);
-  assert.equal(liveReplyText(closed, "reply-1"), "Done.");
-  const committed = commitLiveReply(closed, "reply-1");
-  assert.deepEqual(liveReplies(committed), []);
-  assert.equal(committed.instances.size, 0);
-  // Any other message arriving changes nothing.
-  assert.equal(commitLiveReply(closed, "someone-elses"), closed);
-});
-
-test("an Instance that moves on leaves its reply waiting for its message, with no gap in the row", () => {
-  const state = after([
-    { seq: 1, replyMessageId: "reply-1", replyToMessageId: "asked-1", append: "Answer." },
-    { seq: 2, segmentId: "segment-2", append: "now some local text" },
-  ], NO_INSTANCE_LIVE, 2_000);
-  assert.equal(state.instances.get("instance-1").replyMessageId, undefined);
-  assert.deepEqual(liveReplies(state).map((reply) => [reply.replyMessageId, reply.replyToMessageId, reply.since]),
-    [["reply-1", "asked-1", 2_000]]);
-  assert.equal(liveReplyText(state, "reply-1"), "Answer.");
-  assert.deepEqual(liveReplies(commitLiveReply(state, "reply-1")), []);
-  assert.equal(commitLiveReply(state, "reply-1").instances.get("instance-1").text, "now some local text");
-});
-
-test("idle without the reply's id still leaves the reply waiting for its message", () => {
-  const state = after([{ seq: 1, replyMessageId: "reply-1", append: "Answer." }, { seq: 2, state: "idle" }]);
-  assert.equal(state.instances.size, 0);
-  assert.equal(liveReplyText(state, "reply-1"), "Answer.");
-});
-
-test("a reply refused after its Instance moved on disappears, and what the Instance writes now stays", () => {
-  const state = after([
-    { seq: 1, replyMessageId: "reply-1", append: "Refused answer." },
-    { seq: 2, segmentId: "segment-2", replyMessageId: "reply-2", append: "Next" },
-    { seq: 3, segmentId: "segment-2", replyMessageId: "reply-1", replyAbandoned: true },
-    { seq: 4, segmentId: "segment-2", replyMessageId: "reply-2", append: " answer." },
-  ]);
-  assert.deepEqual(liveReplies(state).map((reply) => reply.replyMessageId), ["reply-2"]);
-  assert.equal(liveReplyText(state, "reply-2"), "Next answer.");
-});
-
-test("a waiting reply nobody answers is given up after the settle time", () => {
-  const state = after([{ seq: 1, replyMessageId: "reply-1", append: "Lost." }, { seq: 2, state: "idle" }], NO_INSTANCE_LIVE, 1_000);
-  const until = nextLiveReplyExpiry(state);
-  assert.equal(until, 1_001 + LIVE_REPLY_SETTLE_MS);
-  assert.equal(expireLiveReplies(state, until - 1), state);
-  assert.deepEqual(liveReplies(expireLiveReplies(state, until)), []);
-  assert.equal(nextLiveReplyExpiry(NO_INSTANCE_LIVE), undefined);
-});
-
-test("two replies stand in the order they began", () => {
-  const state = after([
-    { instanceId: "instance-2", seq: 1, replyMessageId: "reply-b", append: "b" },
-    { seq: 1, replyMessageId: "reply-a", append: "a" },
-  ]);
-  assert.deepEqual(liveReplies(state).map((reply) => reply.replyMessageId), ["reply-b", "reply-a"]);
-});
-
-test("an Instance that left takes what it was writing with it, but not a reply already on its way", () => {
-  const state = after([
-    { seq: 1, replyMessageId: "reply-1", append: "Final." },
-    { seq: 2, state: "idle" },
-    { instanceId: "instance-2", seq: 1, replyMessageId: "reply-2", append: "cut off" },
+    { seq: 1, state: "thinking" },
+    { instanceId: "instance-2", seq: 1, state: "tool", toolName: "Bash" },
   ]);
   const kept = keepLiveInstances(state, new Set(["instance-1"]));
-  assert.deepEqual(liveReplies(kept).map((reply) => reply.replyMessageId), ["reply-1"]);
+  assert.deepEqual([...kept.instances.keys()], ["instance-1"]);
   assert.equal(keepLiveInstances(kept, new Set(["instance-1", "instance-9"])), kept);
 });
 
-test("a segment is held only up to its limit", () => {
-  const long = "x".repeat(4_000);
-  let state = NO_INSTANCE_LIVE;
-  for (let seq = 1; seq <= LIVE_TEXT_MAX_CHARS / 4_000 + 2; seq += 1) state = applyInstanceLive(state, frame({ seq, append: long }), seq);
-  assert.equal(state.instances.get("instance-1").text.length, LIVE_TEXT_MAX_CHARS);
-});
-
 test("a frame that is not what the protocol says is refused", () => {
-  assert.equal(isInstanceLiveFrame(frame({ append: "ok", toolName: "Bash", replyMessageId: "m", replyAbandoned: false })), true);
+  assert.equal(isInstanceLiveFrame(frame({ append: "ok", toolName: "Bash" })), true);
   for (const bad of [
     null, "instance_live", { type: "instance_live" },
     frame({ type: "instance_activity" }), frame({ instanceId: "" }), frame({ instanceId: 7 }), frame({ channelId: undefined }),
     frame({ seq: "1" }), frame({ seq: 1.5 }), frame({ segmentId: "" }), frame({ state: "sleeping" }), frame({ append: 5 }),
-    frame({ append: "x".repeat(4_001) }), frame({ toolName: {} }), frame({ replyMessageId: 1 }), frame({ replyToMessageId: [] }),
-    frame({ replyAbandoned: "yes" }),
+    frame({ append: "x".repeat(4_001) }), frame({ toolName: {} }),
   ]) assert.equal(isInstanceLiveFrame(bad), false, JSON.stringify(bad)?.slice(0, 80));
 });
-
-const { instanceLiveProgress } = require("./instance-live-state.ts");
 
 test("an Instance thinking or using tools reports live progress telemetry and steps", () => {
   const working = after([{ seq: 1, state: "thinking" }, { seq: 2, state: "tool", toolName: "Bash", toolDetail: "pnpm test" }]);
   const progress = instanceLiveProgress(working.instances.get("instance-1"));
-  assert.deepEqual(progress, { label: "Bash", detail: "pnpm test", actions: 1, since: 1_000,
-    steps: [{ tool: "Bash", detail: "pnpm test", at: 1_001 }] });
-  const replying = applyInstanceLive(working, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi" }), 1_010);
-  assert.equal(instanceLiveProgress(replying.instances.get("instance-1"))?.reply, "reply-1");
+  assert.deepEqual(progress, {
+    label: "Bash",
+    detail: "pnpm test",
+    actions: 1,
+    since: 1_000,
+    steps: [{ tool: "Bash", detail: "pnpm test", at: 1_001 }],
+  });
 });
 
-test("each tool begun counts once, however many frames it reports, and the count runs on through a reply", () => {
+test("each tool begun counts once, however many frames it reports, and the count runs on through writing", () => {
   const state = after([
     { seq: 1, state: "tool", toolName: "Read" }, { seq: 2, state: "tool", toolName: "Read" },
     { seq: 3, state: "thinking" }, { seq: 4, state: "tool", toolName: "Read" },
     { seq: 5, state: "tool", toolName: "Edit" },
-    { seq: 6, replyMessageId: "reply-1", append: "done" },
+    { seq: 6, state: "writing" },
   ]);
   assert.equal(state.instances.get("instance-1").actions, 3);
 });
@@ -235,7 +109,7 @@ test("a stretch keeps its steps in order, learns a step's target a frame late, a
     [["Read", "dock.tsx"], ["Bash", "pnpm test"], ["Bash", "pnpm typecheck"]],
   );
   assert.equal(state.instances.get("instance-1").actions, 3);
-  state = applyInstanceLive(commitLiveReply(state, "work-1"), frame({ seq: 7, state: "tool", toolName: "Edit", workMessageId: "work-2" }), 2_000);
+  state = applyInstanceLive(clearLiveWork(state, "work-1"), frame({ seq: 7, state: "tool", toolName: "Edit", workMessageId: "work-2" }), 2_000);
   assert.deepEqual(state.instances.get("instance-1").steps, [{ tool: "Edit", at: 2_000 }]);
 });
 
@@ -247,26 +121,24 @@ test("a tool summary is kept to one bounded line and only while a tool runs", ()
   assert.equal(next.instances.get("instance-1").toolDetail, undefined);
 });
 
-test("a stretch's message ends the stretch, keeps a reply being written, and the next name starts afresh", () => {
+test("a stretch's finalized message ends the stretch and late frames naming it do not restart it", () => {
   let state = after([
     { seq: 1, state: "tool", toolName: "Read", workMessageId: "work-1" },
     { seq: 2, state: "tool", toolName: "Edit", workMessageId: "work-1" },
   ]);
   assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.workMessageId, "work-1");
-  state = applyInstanceLive(state, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi", workMessageId: "work-1" }), 1_100);
-  state = commitLiveReply(state, "work-1");
+  state = clearLiveWork(state, "work-1", 1_100);
   const entry = state.instances.get("instance-1");
-  assert.equal(entry.replyMessageId, "reply-1");
-  assert.equal(entry.text, "Hi");
   assert.equal(entry.actions, 0);
   assert.equal(entry.workMessageId, undefined);
   // A late frame still naming the ended stretch does not begin it again.
-  state = applyInstanceLive(state, frame({ seq: 4, replyMessageId: "reply-1", append: "!", workMessageId: "work-1" }), 1_200);
+  state = applyInstanceLive(state, frame({ seq: 3, state: "writing", workMessageId: "work-1" }), 1_200);
   assert.equal(state.instances.get("instance-1").workMessageId, undefined);
-  state = commitLiveReply(state, "reply-1");
-  state = applyInstanceLive(state, frame({ seq: 5, state: "tool", toolName: "Bash", workMessageId: "work-2" }), 2_000);
+  state = applyInstanceLive(state, frame({ seq: 4, state: "tool", toolName: "Bash", workMessageId: "work-2" }), 2_000);
   assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.workMessageId, "work-2");
   assert.equal(state.instances.get("instance-1").actions, 1);
+  // An unrelated message id is a no-op.
+  assert.equal(clearLiveWork(state, "other-message"), state);
 });
 
 test("a frame whose tool summary or stretch name is not text is refused", () => {
@@ -300,19 +172,12 @@ test("a tool step learns its file diff live and clears toolDiff outside tool sta
   assert.equal(state.instances.get("instance-1").steps[0].diff, "@@ -1 +1 @@\n-old\n+new");
 });
 
-test("committing an interim reply while still active transitions back to thinking instead of dropping the work row", () => {
-  const writing = after([
-    { seq: 1, replyMessageId: "reply-ack", state: "writing", append: "On it." },
-  ]);
-  const committed = commitLiveReply(writing, "reply-ack");
-  assert.deepEqual(liveReplies(committed), []);
+test("committing an interim block transitions an active writer back to thinking", () => {
+  const writing = after([{ seq: 1, state: "writing" }]);
+  const committed = clearLiveWork(writing, "reply-ack", 1_500, "instance-1");
   const active = committed.instances.get("instance-1");
-  assert.ok(active, "active Instance stays tracked after an interim reply commits");
+  assert.ok(active);
   assert.equal(active.state, "thinking");
-  assert.equal(active.replyMessageId, undefined);
-  assert.equal(active.text, "");
+  assert.equal(active.anchorMessageId, "reply-ack");
   assert.equal(instanceLiveProgress(active)?.label, "Thinking");
-  // Once the turn actually ends, idle clears it cleanly.
-  const ended = applyInstanceLive(committed, frame({ seq: 2, state: "idle" }), 2_000);
-  assert.equal(ended.instances.size, 0);
 });

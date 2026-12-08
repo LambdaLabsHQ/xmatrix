@@ -202,3 +202,33 @@ for (const phase of ["creating", "created", "opened"]) {
   });
 
 }
+
+test("a new page starts directly as a materialized h1 document without triggering make until edited", async () => {
+  sockets.length = 0;
+  let makeCalls = 0;
+  const live = new PageLiveSession({
+    spaceId: "s",
+    pageId: null,
+    token: "t",
+    user: { name: "u", color: "#000" },
+    make: async () => {
+      makeCalls += 1;
+      return { pageId: "p-h1", seeded: true };
+    },
+  });
+  await settle();
+  assert.equal(makeCalls, 0, "initial empty h1 seed must not trigger make()");
+  assert.equal(live.fragment.length, 1, "starts with a materialized heading node from frame 0");
+  const first = live.fragment.get(0);
+  assert.equal(first.nodeName, "heading");
+  assert.equal(first.getAttribute("level"), 1);
+
+  // First real edit writes directly into that existing h1 and persists cleanly in background.
+  const Y = require("yjs");
+  first.insert(0, [new Y.XmlText("新页面")]);
+  await settle();
+  assert.equal(makeCalls, 1);
+  assert.equal(live.pageId, "p-h1");
+  assert.equal(sockets.length, 1);
+  live.destroy();
+});

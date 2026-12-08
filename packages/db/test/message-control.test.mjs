@@ -220,7 +220,7 @@ function historyPage(rows = [], meta = {}) {
 
 test("Message history reads the fenced page in one statement of the request session", async () => {
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_page_v5"
+    query.name === "message_history_sequence_tail_v6"
       ? historyPage([], { acknowledged_sequence: 4, content_revision: 9, history_head_sequence: 17 })
       : []
   ));
@@ -239,13 +239,13 @@ test("Message history reads the fenced page in one statement of the request sess
   assert.equal(db.sessionOpens, 1);
   assert.equal(db.sessionCloses, 1);
   assert.deepEqual(db.calls.filter((call) => call.name).map((call) => call.name),
-    ["space_placement_resolve_v1", "message_history_page_v5"],
+    ["space_placement_resolve_v1", "message_history_sequence_tail_v6"],
     "capability, page, Thread summaries and head counters share one statement");
-  const pageContext = db.calls[db.calls.findIndex((call) => call.name === "message_history_page_v5") - 1].context;
+  const pageContext = db.calls[db.calls.findIndex((call) => call.name === "message_history_sequence_tail_v6") - 1].context;
   assert.equal(pageContext.statement, "single_read");
   assert.deepEqual(pageContext.placement, { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
     "the single read carries the placement it must fence");
-  const page = db.calls.find((call) => call.name === "message_history_page_v5");
+  const page = db.calls.find((call) => call.name === "message_history_sequence_tail_v6");
   assert.match(page.text, /authorized_channel AS MATERIALIZED/u);
   assert.match(page.text, /thread_summaries AS MATERIALIZED/u,
     "each Thread's reply count runs once, not once per history row");
@@ -257,7 +257,7 @@ test("Message history reads the fenced page in one statement of the request sess
 
 test("Message history refuses a reader without the Channel capability and reads nothing further", async () => {
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_page_v5"
+    query.name === "message_history_sequence_tail_v6"
       ? [{ history_authorized: false, acknowledged_sequence: null, content_revision: null,
           history_head_sequence: null, message_id: null }]
       : []
@@ -267,7 +267,7 @@ test("Message history refuses a reader without the Channel capability and reads 
     principal: { kind: "user", id: "stranger" },
   }), (error) => error instanceof MessageAuthorityError && error.code === "channel_not_found");
   assert.deepEqual(db.calls.filter((call) => call.name).map((call) => call.name),
-    ["space_placement_resolve_v1", "message_history_page_v5"]);
+    ["space_placement_resolve_v1", "message_history_sequence_tail_v6"]);
   const empty = database((query) => placement(query) ?? []);
   await assert.rejects(new PostgresMessageRepository(empty).history({
     requestId: "history-no-row", spaceId: "space-1", channelId: "channel-1",
@@ -278,7 +278,7 @@ test("Message history refuses a reader without the Channel capability and reads 
 test("Message history uses a caller-resolved placement only while it is active", async () => {
   const resolvedPlacement = { spaceId: "space-1", shardId: "shard-2", placementEpoch: 5,
     state: "active", targetShardId: null, planClass: "shared" };
-  const db = database((query) => query.name === "message_history_page_v5" ? historyPage() : []);
+  const db = database((query) => query.name === "message_history_sequence_tail_v6" ? historyPage() : []);
   const input = { requestId: "history-placed", spaceId: "space-1", channelId: "channel-1",
     principal: { kind: "user", id: "user-1" }, resolvedPlacement };
   await new PostgresMessageRepository(db).history(input);
@@ -304,9 +304,10 @@ test("Message history accepts the protocol's initial afterSequence zero cursor",
     afterSequence: 0,
   });
 
-  const historyQuery = db.calls.find((call) => call.name === "message_history_page_v5");
+  const historyQuery = db.calls.find((call) => call.name === "message_history_sequence_after_v6");
   assert.deepEqual(historyQuery.values,
-    ["space-1", "channel-1", null, 0, null, 51, "agent", "instance-1", 50, "agent:instance-1", null]);
+    ["space-1", "channel-1", "agent", "instance-1", 50, 51, "agent:instance-1", 0]);
+  assert.match(historyQuery.text, /timeline_sequence > \$8::bigint/u);
   assert.match(historyQuery.text, /ORDER BY timeline_sequence ASC LIMIT \$6/u);
 });
 
@@ -314,7 +315,7 @@ test("Message history is a pure read, so an owner-scoped cross-Space read moves 
   // docs/cross-space-read-grants.md: a granted Agent reads history as its owner.
   // That is safe only while this read writes nothing a Human's own read would.
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_page_v5"
+    query.name === "message_history_sequence_tail_v6"
       ? historyPage([], { acknowledged_sequence: 3, content_revision: 1 })
       : []
   ));
@@ -340,12 +341,12 @@ test("Message history applies the protocol's before timestamp bound", async () =
     before: "2026-09-10T00:00:00.000Z",
   });
 
-  const historyQuery = db.calls.find((call) => call.name === "message_history_page_v5");
+  const historyQuery = db.calls.find((call) => call.name === "message_history_sequence_before_time_v6");
   assert.deepEqual(historyQuery.values, [
-    "space-1", "channel-1", null, null, "2026-09-10T00:00:00.000Z", 51,
-    "agent", "instance-1", 50, "agent:instance-1", null,
+    "space-1", "channel-1", "agent", "instance-1", 50, 51, "agent:instance-1",
+    "2026-09-10T00:00:00.000Z",
   ]);
-  assert.match(historyQuery.text, /sent_at < \$5/u);
+  assert.match(historyQuery.text, /sent_at < \$8::timestamptz/u);
 });
 
 test("Message history projects an authorized Thread summary without counting its root copy", async () => {
@@ -361,7 +362,7 @@ test("Message history projects an authorized Thread summary without counting its
     ...overrides,
   });
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_page_v5"
+    query.name === "message_history_sequence_tail_v6"
       ? historyPage([row({
           attachments_json: [{ id: "image-1", contentHash: "a".repeat(64) }],
           thread_channel_id: "thread-1", thread_updated_at: "2026-09-02T01:00:00.000Z", reply_count: 1,
@@ -382,16 +383,16 @@ test("Message history projects an authorized Thread summary without counting its
   assert.equal(result.messages[0].attachments[0].version, 5);
   assert.equal(result.messages[0].threadSummary.replyCount, 1);
   assert.deepEqual(result.messages[0].threadSummary.replies.map((reply) => reply.messageId), ["reply-1"]);
-  const page = db.calls.find((call) => call.name === "message_history_page_v5");
+  const page = db.calls.find((call) => call.name === "message_history_sequence_tail_v6");
   assert.match(page.text, /root_copy_message_id/u);
   assert.match(page.text, /ORDER BY reply.timeline_sequence DESC LIMIT 2/u);
   assert.match(page.text, /jsonb_agg\(to_jsonb\(reply_row\) ORDER BY reply_row.timeline_sequence\)/u);
-  assert.match(page.text, /FROM history_page shown\s+ORDER BY shown.timeline_sequence DESC LIMIT \$9/u,
+  assert.match(page.text, /FROM history_page shown\s+ORDER BY shown.timeline_sequence DESC LIMIT \$5/u,
     "summaries cover only the returned page, not its hasMore probe");
   assert.doesNotMatch(page.text, /author_kind NOT IN \('agent','app'\)/u);
   // Only the legacy attachment edge needed a further read; it is fenced like the page.
   assert.deepEqual(db.calls.filter((call) => call.name).map((call) => call.name),
-    ["space_placement_resolve_v1", "message_history_page_v5", "message_history_attachment_versions_v1"]);
+    ["space_placement_resolve_v1", "message_history_sequence_tail_v6", "message_history_attachment_versions_v1"]);
   const followUp = db.calls[db.calls.findIndex((call) => call.name === "message_history_attachment_versions_v1") - 1];
   assert.equal(followUp.context.statement, "single_read");
   assert.equal(followUp.context.placement.shardId, "shard-0");
@@ -813,7 +814,7 @@ test("Message append reauthorizes and commits every relational fact with one out
   assert.ok(appendSqlCount + 2 <= 12, `human message.append used ${appendSqlCount + 2} round trips (budget 12)`);
 });
 
-test("a Human stop command fences its Runs before the message's first write", async () => {
+test("retired imperative Human stop messages do not fence Runs on append", async () => {
   const append = async (input) => {
     const db = database((query) => placement(query) ?? (
       query.name === "message_append_preflight_v5"
@@ -835,31 +836,14 @@ test("a Human stop command fences its Runs before the message's first write", as
     return { db, result };
   };
 
-  const { db, result } = await append({ attentionBody: "/kill all" });
-  assert.equal(result.messageId, "message-1");
-  const fence = db.calls.findIndex((call) => call.name === "channel_stop_fence_v4");
-  assert.ok(fence >= 0);
-  assert.deepEqual([...db.calls[fence].values.slice(0, 3), ...db.calls[fence].values.slice(4)],
-    ["space-1", "channel-1", "user-1", null]);
-  assert.ok(fence < db.calls.findIndex((call) => call.name === "message_append_commit_facts_v6"),
-    "Run locks precede the append's writes, so an Agent append holding its Run cannot deadlock it");
-  assert.ok(db.calls.some((call) => call.name === "runtime_outbox_v1"));
-
-  // An exact address fences only the Run its message resolves to.
-  for (const attentionBody of ["@codex:1:stop", "/stop codex:1 wrong branch"]) {
-    const exact = await append({ attentionBody });
-    const call = exact.db.calls.find((query) => query.name === "channel_stop_fence_v4");
-    assert.deepEqual(call?.values.slice(4), ["run-1"], attentionBody);
-  }
-  // `@xMatrix:stop` addressed the retired management delegate; it fences nothing now.
-  for (const attentionBody of ["@xMatrix:stop", "please /kill all", "`/kill all`", "@codex:2:stop", "@codex:stop", "hello", undefined]) {
-    const ordinary = await append(attentionBody === undefined ? {} : { attentionBody });
-    assert.equal(ordinary.db.calls.some((call) => call.name === "channel_stop_fence_v4"), false,
-      String(attentionBody));
+  for (const attentionBody of ["/kill all", "@codex:1:stop", "/stop codex:1 wrong branch", "@xMatrix:stop", "please /kill all", "`/kill all`", "hello", undefined]) {
+    const { db, result } = await append(attentionBody === undefined ? {} : { attentionBody });
+    assert.equal(result.messageId, "message-1");
+    assert.equal(db.calls.some((call) => call.name === "channel_stop_fence_v4"), false, String(attentionBody));
   }
 });
 
-test("an Agent's stop command fences as its Run's owner before the message's first write", async () => {
+test("retired imperative Agent stop messages do not fence Runs on append", async () => {
   const append = async (attentionBody) => {
     const db = database((query) => placement(query) ?? (
       query.name === "message_append_agent_probe_v1"
@@ -887,13 +871,7 @@ test("an Agent's stop command fences as its Run's owner before the message's fir
     return db;
   };
 
-  const db = await append("/stop all verification");
-  const fence = db.calls.findIndex((call) => call.name === "channel_stop_fence_v4");
-  assert.ok(fence >= 0, "an Agent's stop takes effect when its message commits");
-  assert.deepEqual(db.calls[fence].values.slice(0, 3), ["space-1", "channel-1", "user-owner"],
-    "the stop acts with the Run owner's authority, never the Agent's");
-  assert.ok(fence < db.calls.findIndex((call) => call.name === "message_append_commit_facts_v6"));
-  for (const body of ["hello", "please /stop all", undefined]) {
+  for (const body of ["/stop all verification", "hello", "please /stop all", undefined]) {
     const ordinary = await append(body);
     assert.equal(ordinary.calls.some((call) => call.name === "channel_stop_fence_v4"), false,
       String(body));
@@ -1028,7 +1006,7 @@ test("Message tombstone binds the redaction scope inside its transaction", async
 entity_version: 1})]
         : query.name === "message_delete_update_v1"
           ? [{ message_id: "message-1" }]
-          : query.name === "message_mutation_content_revision_v2"
+          : query.name === "message_mutation_finalize_v1"
             ? [{ content_revision: "9" }]
             : []
   ));
@@ -1041,8 +1019,67 @@ commandId: "command-delete"}));
   const tombstone = db.calls.find((call) => call.name === "message_delete_update_v1");
   assert.match(tombstone.text, /payload_ref = \$8/u);
   assert.equal(tombstone.values[7], `redacted:${"2".repeat(64)}`);
-  const outbox = db.calls.find((call) => call.name === "message_mutation_outbox_v1");
-  assert.match(String(outbox.values[6]), /channel:channel-1/u);
+  const finalize = db.calls.find((call) => call.name === "message_mutation_finalize_v1");
+  assert.ok(finalize, "mutation ledger, outbox, content revision, and replay collapse into one round trip");
+  assert.match(String(finalize.values[10]), /channel:channel-1/u);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_ledger_v1"), false);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_outbox_v1"), false);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_content_revision_v2"), false);
+  assert.equal(db.calls.some((call) => call.name === "message_mutation_idempotency_write_v1"), false);
+});
+
+test("Message edit collapses finalize writes and copy-on-first-edit revisions to stay within connection round-trip budget", async () => {
+  const replies = {
+    message_mutation_candidate_lock_v1: [mutableMessageRow({ timeline_sequence: 4, entity_version: 1, payload_kind: "prose", payload_bundle_base64: "AA", recalled_at: null, sent_at: "2026-12-07T08:00:00.000Z" })],
+    message_edit_update_v1: [{ message_id: "message-1" }],
+    message_mutation_finalize_v1: [{ content_revision: "12" }],
+    // Production edit-message always includes live routing (postgres-message-authority.ts).
+    message_live_routing_v1: [{
+      recipient_count: "1",
+      recipient_user_ids: ["user-1"],
+      instance_owner_user_ids: [],
+      attention_summaries: [],
+      open_questions: [],
+    }],
+  };
+  const db = database((query) => placement(query) ?? (
+    query.name?.startsWith("channel_capability_message_")
+      ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
+      : (replies[query.name] ?? [])
+  ));
+  const result = await new PostgresMessageRepository(db).updatePrepared({
+    requestId: "req-edit-budget",
+    commandId: "cmd-edit-budget",
+    spaceId: "space-1",
+    channelId: "channel-1",
+    messageId: "message-1",
+    expectedEntityVersion: 1,
+    requestDigest: "1".repeat(64),
+    principal: { kind: "user", id: "user-1" },
+    editedAt: "2026-12-07T09:00:00.000Z",
+    prepared: preparedMessage(),
+    recordBlockRevision: true,
+    previousBody: "before",
+    nextBody: "after",
+    includeLiveRouting: true,
+  });
+  assert.equal(result.entityVersion, 2);
+  assert.equal(result.contentRevision, 12);
+  assert.deepEqual(result.liveRouting, {
+    recipientUserIds: ["user-1"],
+    recipientNotifications: [],
+    instanceOwnerUserIds: [],
+  });
+  const names = db.calls.map((call) => call.name);
+  assert.ok(names.includes("block_revision_insert_pair_v1"), "copy-on-first-edit inserts baseline and next revision in one statement");
+  assert.equal(names.includes("block_revision_insert_v1"), false);
+  assert.ok(names.includes("message_mutation_finalize_v1"));
+  assert.ok(names.includes("message_live_routing_v1"), "production edit-message reads live routing in the same transaction");
+  // Excluding placement resolution and unnamed BEGIN/COMMIT, the production copy-on-first-edit
+  // path is 9 named SQL queries (11 round trips total: 8 edit SQL + live routing + BEGIN/COMMIT).
+  const txQueries = names.filter((name) => Boolean(name) && name !== "space_placement_resolve_v1");
+  assert.equal(txQueries.length, 9, `expected 9 named SQL queries inside message.edit transaction, got ${txQueries.length}: ${txQueries.join(", ")}`);
+  assert.ok(txQueries.length + 2 <= 12, `production message.edit used ${txQueries.length + 2} round trips (budget 12)`);
 });
 
 test("Message reads hide the nonempty PostgreSQL redaction sentinel", async () => {
@@ -1301,7 +1338,7 @@ function messageCommandFields() {
 }
 
 function historyDatabase() {
-  return database(query => placement(query) ?? (query.name === "message_history_page_v5" ? historyPage() : []));
+  return database(query => placement(query) ?? (query.name?.startsWith("message_history_sequence_") ? historyPage() : []));
 }
 
 test("xMatrix's own messages never use a Space's writes", () => {
@@ -1314,4 +1351,112 @@ test("xMatrix's own messages never use a Space's writes", () => {
   assert.equal(isBillableMessage("user", "xmatrix.system.runtime-failure"), false);
   assert.equal(isBillableMessage("user", "xmatrix.onboarding.v1"), false);
   assert.equal(isBillableMessage("system", "xmatrix.message.text"), false);
+});
+
+test("applyDocumentPatchBatch locks targets in sorted messageId order inside one transaction and aborts before any update on conflict", async () => {
+  const lockedIds = [];
+  const updatedIds = [];
+  const makeRow = (id, seq, version) => ({
+    message_id: id,
+    channel_id: "channel-1",
+    timeline_sequence: seq,
+    position: null,
+    parent_message_id: null,
+    entity_version: version,
+    author_kind: "user",
+    author_id: "user-1",
+    message_kind: "xmatrix.message.text",
+    content_hash: "2".repeat(64),
+    payload_kind: "inline",
+    payload_ref: null,
+    reactions_json: [],
+    annotations_json: [],
+    attachments_json: [],
+    sent_at: "2026-12-06T00:00:00.000Z",
+    edited_at: null,
+    recalled_at: null,
+    deleted_at: null,
+    updated_at: "2026-12-06T00:00:00.000Z",
+    search_rank_sequence: seq,
+    codec_id: "canonical-clone-cbor-v1",
+    payload_schema_version: 1,
+    field_presence_base64: "AA",
+    payload_bundle_base64: "AA",
+    body_hash: "2".repeat(64),
+    sender_snapshot_digest: "3".repeat(64),
+    record_digest: "4".repeat(64),
+    record_encoded_bytes: 10,
+  });
+
+  const makeDb = (versions) => database((query) => {
+    const resolved = placement(query);
+    if (resolved) return resolved;
+    if (query.name === "message_mutation_idempotency_read_v1") return [];
+    if (query.name?.startsWith("channel_capability_message_")) return [{ authorized: true, mode: "open" }];
+    if (query.name === "message_mutation_candidate_lock_v1") {
+      const id = query.values[2];
+      lockedIds.push(id);
+      return [makeRow(id, id === "m-a" ? 1 : 2, versions[id])];
+    }
+    if (query.name === "message_edit_update_v1" || query.name === "message_recall_update_v1") {
+      const id = query.values[2];
+      updatedIds.push(id);
+      return [{ message_id: id }];
+    }
+    if (query.name === "message_mutation_content_revision_v2") return [{ content_revision: 5 }];
+    return [];
+  });
+
+  const batchArgs = (id, operations) => ({
+    requestId: `req-${id}`,
+    commandId: `cmd-${id}`,
+    requestDigest: "1".repeat(64),
+    spaceId: "space-1",
+    channelId: "channel-1",
+    principal: { kind: "user", id: "user-1" },
+    operations,
+  });
+
+  // Input intentionally supplies m-z before m-a; lock order must be sorted [m-a, m-z].
+  const dbOk = makeDb({ "m-a": 1, "m-z": 1 });
+  const repoOk = new PostgresMessageRepository(dbOk);
+  const committed = await repoOk.applyDocumentPatchBatch(batchArgs("batch-1", [
+    { kind: "edit", messageId: "m-z", expectedEntityVersion: 1, editedAt: "2026-12-06T01:00:00.000Z", prepared: preparedMessage() },
+    { kind: "recall", messageId: "m-a", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+  ]));
+  assert.deepEqual(lockedIds, ["m-a", "m-z"]);
+  assert.deepEqual(updatedIds, ["m-z", "m-a"]);
+  assert.equal(committed.operations.length, 2);
+  assert.equal(committed.contentRevision, 5);
+  assert.equal(
+    dbOk.calls.filter((call) => call.name === "message_mutation_content_revision_v2").length,
+    1,
+    "content_revision advances once for the whole atomic document patch",
+  );
+
+  // Version mismatch on second locked row aborts before ANY UPDATE runs.
+  lockedIds.length = 0;
+  updatedIds.length = 0;
+  const repoConflict = new PostgresMessageRepository(makeDb({ "m-a": 1, "m-z": 9 }));
+  await assert.rejects(
+    () => repoConflict.applyDocumentPatchBatch(batchArgs("batch-2", [
+      { kind: "edit", messageId: "m-a", expectedEntityVersion: 1, editedAt: "2026-12-06T01:00:00.000Z", prepared: preparedMessage() },
+      { kind: "recall", messageId: "m-z", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+    ])),
+    (err) => err instanceof MessageAuthorityError && err.code === "message_version_conflict",
+  );
+  assert.deepEqual(updatedIds, [], "no UPDATE may execute when any target fails optimistic version check");
+
+  // Duplicate target IDs and empty operations fail closed with 400 invalid_command.
+  await assert.rejects(
+    () => repoOk.applyDocumentPatchBatch(batchArgs("batch-empty", [])),
+    (err) => err instanceof MessageAuthorityError && err.code === "invalid_command",
+  );
+  await assert.rejects(
+    () => repoOk.applyDocumentPatchBatch(batchArgs("batch-dup", [
+      { kind: "recall", messageId: "m-a", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+      { kind: "recall", messageId: "m-a", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+    ])),
+    (err) => err instanceof MessageAuthorityError && err.code === "invalid_command",
+  );
 });

@@ -1,18 +1,40 @@
-import { readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
+import {
+  commentAstRunMapRange,
+  commentBlockSlotDecision,
+  commentInlineCodeRawSpan,
+  commentVisualLineSlotPos,
+  readingSelectionPhase,
+  selectionNormalizeSpan,
+} from "@xmatrix/core-mbt";
 
 /**
- * Pure helpers for rendering Google Docs-style remote collaborator text selections
- * on Channel prose blocks and Pages documents:
- * - Highlights ONLY when `selectionStart < selectionEnd` (active range selection).
- * - Uses a ~22% translucent tint of the collaborator's cursor color so foreground
- *   text remains 100% opaque and crisp.
- * - Normal typing / appending (`selectionStart === selectionEnd` or omitted) produces
- *   zero highlight nodes.
+ * HAST collaborative selection, reading-focus span selection, and in-flow
+ * comment slot injection for Channel prose blocks:
+ * - Highlights ONLY when `selectionStart < selectionEnd`.
+ * - Zero tag-skipping blacklists: inline `<code>`, fenced `<pre>`, and prose
+ *   all stay visible to selection & comment anchoring.
+ * - Uses Z3-proved `@xmatrix/core-mbt` primitives for AST run mapping, inline
+ *   code backtick stripping, and exact leaf-block comment slot ownership.
  */
 
 export const COLLABORATIVE_SELECTION_ALPHA = 0.22;
 /** Softer translucent tint for transient Agent reading ("思考框选") highlights. */
 export const READING_SELECTION_ALPHA = 0.15;
+/** Subtle translucent tint for unreduced cross-author human co-edit insertions. */
+export const COEDIT_TRACE_ALPHA = 0.12;
+/** Crisp author-colored underline alpha for unreduced cross-author human co-edit insertions. */
+export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
+/** Custom HAST element tag injected directly beneath a highlighted block for always-visible in-flow comments. */
+export const INLINE_COMMENT_SLOT_TAG = "xmatrix-comment-slot";
+
+/** Warm gold paper tint for text passages with an open inline comment. */
+export const REDUCTION_ANCHOR_ALPHA = 0.13;
+/** Slightly richer warm gold tint while composing a comment on the passage. */
+export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.23;
+/** Crisp warm gold underline alpha for open inline comment anchor passages. */
+export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.64;
+/** Google-Docs warm gold color for open inline comment highlights. */
+export const REDUCTION_ANCHOR_COLOR = "#f2b632";
 /** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
 export const READING_SELECTION_DURATION_MS = 6_000;
 /** Smooth fade-out tail (ms) at the end of the reading dwell window. */
@@ -25,8 +47,11 @@ export interface CollaborativeSelectionRange {
   readonly actorId?: string;
   readonly actorKind?: "agent" | "user";
   readonly label?: string;
-  /** `"reading"` uses the gentler 15% tint, `data-reading-selection="true"`, and smooth fade-out. */
-  readonly kind?: "selection" | "reading";
+  readonly kind?: "selection" | "reading" | "coedit" | "anchor";
+  /** For `"anchor"` ranges: comment message ID (or `"__draft__"`) attached to this span. */
+  readonly commentId?: string;
+  /** For `"anchor"` ranges: whether this comment popover is currently open/focused. */
+  readonly active?: boolean;
   /** True during the fade-out tail of a transient reading selection. */
   readonly fading?: boolean;
 }
@@ -52,8 +77,7 @@ export interface SelectionHastNode {
 
 /**
  * Slices a HAST text node while preserving `position.start/end.offset` when the node maps
- * 1:1 to raw Markdown offsets, keeping downstream `@mention` chip verification intact
- * across mid-block caret splits and reading/selection wrappers.
+ * 1:1 to raw Markdown offsets, keeping downstream `@mention` chip verification intact.
  */
 export function sliceHastTextNode<T extends SelectionHastNode>(
   node: T,
@@ -77,12 +101,7 @@ export function sliceHastTextNode<T extends SelectionHastNode>(
   return { type: "text", value } as T;
 }
 
-const SELECTION_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
-
-/**
- * Converts a collaborator's solid cursor color into a ~22% translucent selection
- * background fill while leaving foreground text opacity untouched.
- */
+/** Converts a collaborator's solid cursor color into a translucent selection fill. */
 export function collaborativeSelectionBackground(color: string, alpha = COLLABORATIVE_SELECTION_ALPHA): string {
   const trimmed = color.trim();
   const hex = trimmed.startsWith("#") ? trimmed.slice(1) : "";
@@ -102,11 +121,12 @@ export function collaborativeSelectionBackground(color: string, alpha = COLLABOR
   return `color-mix(in srgb, ${trimmed || "#888888"} ${pct}%, transparent)`;
 }
 
-/**
- * Normalizes a `[start, end)` selection range. Strictly returns `null` unless
- * `start < end` after clamping, ensuring collapsed carets and normal typing emit
- * zero text highlights.
- */
+export function commentAnchorStyle(color: string, active = false): string {
+  const background = collaborativeSelectionBackground(color, active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA);
+  const underline = collaborativeSelectionBackground(color, REDUCTION_ANCHOR_UNDERLINE_ALPHA);
+  return `background-color: ${background}; border-bottom: 1px solid ${underline}; border-radius: 2px;`;
+}
+
 export function normalizeSelectionRange(
   start: number | undefined,
   end: number | undefined,
@@ -115,10 +135,6 @@ export function normalizeSelectionRange(
   return selectionNormalizeSpan(start, end, maxLength);
 }
 
-/**
- * Resolves the lifecycle phase of a transient reading selection (`visible` -> `fading` -> `expired`)
- * over its `~6s` dwell window. Under reduced motion, skips the fade tail and clears cleanly at expiry.
- */
 export function resolveReadingSelectionPhase(
   elapsedMs: number,
   options?: {
@@ -135,106 +151,43 @@ export function resolveReadingSelectionPhase(
   );
 }
 
-const READING_MIN_CLAUSE_CHARS = 18;
 const READING_MAX_CLAUSE_CHARS = 72;
-const READING_SOFT_BREAK_PATTERN = /[。！？.!?;；\n]/u;
-const READING_CLAUSE_BREAK_PATTERN = /[，,：:、—–-]/u;
 
-function trimReadingSpan(text: string, rawStart: number, rawEnd: number): { readonly start: number; readonly end: number } | null {
+function trimReadingSpan(body: string, rawStart: number, rawEnd: number): { readonly start: number; readonly end: number } | null {
   let start = Math.max(0, rawStart);
-  let end = Math.min(text.length, rawEnd);
-  while (start < end && /[\s*`_~#>]/u.test(text[start]!)) start += 1;
-  while (end > start && /[\s*`_~]/u.test(text[end - 1]!)) end -= 1;
+  let end = Math.min(body.length, rawEnd);
+  while (start < end && /[\s*`_~#>]/u.test(body[start]!)) start += 1;
+  while (end > start && /[\s*`_~]/u.test(body[end - 1]!)) end -= 1;
   return start < end ? { start, end } : null;
 }
 
-function findNonCodeProseSpan(body: string): { readonly start: number; readonly end: number } | null {
-  let offset = 0;
-  let inFence = false;
-  for (const line of body.split("\n")) {
-    const lineStart = offset;
-    const lineEnd = lineStart + line.length;
-    offset = lineEnd + 1;
-    const trimmed = line.trim();
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || !trimmed || /^\|?[-:\s|]+\|?$/u.test(trimmed)) continue;
-    const prefixMatch = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/u.exec(line);
-    const contentStart = lineStart + (prefixMatch ? prefixMatch[0].length : 0);
-    const span = trimReadingSpan(body, contentStart, lineEnd);
-    if (span) return span;
-  }
-  return null;
-}
-
-function clampReadingClause(
+function boundReadingSpan(
   body: string,
-  clauseStart: number,
-  clauseEnd: number,
+  rawStart: number,
+  rawEnd: number,
   anchorStart?: number,
   anchorEnd?: number,
 ): { readonly start: number; readonly end: number } | null {
-  const trimmed = trimReadingSpan(body, clauseStart, clauseEnd);
+  const trimmed = trimReadingSpan(body, rawStart, rawEnd);
   if (!trimmed) return null;
-  let { start, end } = trimmed;
-
-  if (end - start <= READING_MAX_CLAUSE_CHARS) {
-    // Even within 72 chars, stop at the first complete sentence boundary past 18 chars.
-    for (let i = start + READING_MIN_CLAUSE_CHARS; i < end; i += 1) {
-      if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
-        const candidateEnd = i + 1;
-        if (anchorEnd === undefined || candidateEnd >= anchorEnd) {
-          end = candidateEnd;
-          break;
-        }
-      }
-    }
-    return trimReadingSpan(body, start, end);
-  }
-
-  // If anchored on a mention later in the line, center a crisp <=72 char window around it.
+  let start = trimmed.start;
+  const end = trimmed.end;
+  if (end - start <= READING_MAX_CLAUSE_CHARS) return trimmed;
   if (anchorStart !== undefined && anchorEnd !== undefined && anchorEnd - start > READING_MAX_CLAUSE_CHARS) {
     start = Math.max(start, anchorStart - 24);
-    while (start > trimmed.start && start < anchorStart && !/[\s，,。！？.!?;；]/u.test(body[start - 1]!)) {
-      start += 1;
-    }
   }
-
   const limit = Math.min(end, start + READING_MAX_CLAUSE_CHARS);
-  let cut = limit;
-  // Prefer a sentence or clause punctuation break between [start + 20, limit].
-  let bestPunct = -1;
-  for (let i = start + READING_MIN_CLAUSE_CHARS; i < limit; i += 1) {
-    const ch = body[i]!;
-    if (READING_SOFT_BREAK_PATTERN.test(ch)) {
-      if (anchorEnd === undefined || i + 1 >= anchorEnd) {
-        bestPunct = i + 1;
-        break;
-      }
-    } else if (READING_CLAUSE_BREAK_PATTERN.test(ch) && (anchorEnd === undefined || i >= anchorEnd)) {
-      bestPunct = i;
-    }
-  }
-  if (bestPunct > start) {
-    cut = bestPunct;
-  } else if (cut < end && /[A-Za-z0-9]/u.test(body[cut - 1]!) && /[A-Za-z0-9]/u.test(body[cut]!)) {
-    // Avoid slicing an ASCII word mid-token.
-    const prevSpace = body.lastIndexOf(" ", cut);
-    if (prevSpace >= start + READING_MIN_CLAUSE_CHARS && (anchorEnd === undefined || prevSpace >= anchorEnd)) {
-      cut = prevSpace;
-    }
-  }
+  const breakIdx = body.slice(start + 18, limit).search(/[。！？.!?;；]/u);
+  const cut = breakIdx >= 0 && (anchorEnd === undefined || start + 18 + breakIdx + 1 >= anchorEnd)
+    ? start + 18 + breakIdx + 1
+    : limit;
   return trimReadingSpan(body, start, cut);
 }
 
 /**
- * Extracts a restrained, human-like reading focus clause (~18–72 chars) from a block's
- * Markdown body for transient Agent `verb: "reading"` highlighting:
- * 1. Uses explicit `selectionStart < selectionEnd` when provided by the protocol.
- * 2. Otherwise prioritizes the sentence/clause containing `@actorName` (or base `@name`).
- * 3. Otherwise highlights the opening natural sentence/phrase (never plastering the whole block).
+ * Selects a restrained reading focus span (`<= 72` chars) for transient Agent
+ * `verb: "reading"` highlighting: explicit protocol range -> `@actor` mention
+ * line -> first non-fence prose line.
  */
 export function extractReadingFocusRange(
   body: string,
@@ -252,44 +205,37 @@ export function extractReadingFocusRange(
   const cleanActor = options?.actorName?.trim().replace(/^@+/, "");
   if (cleanActor) {
     const baseName = cleanActor.split(":")[0];
-    const needles = baseName && baseName !== cleanActor
-      ? [`@${cleanActor}`, `@${baseName}`]
-      : [`@${cleanActor}`];
+    const needles = baseName && baseName !== cleanActor ? [`@${cleanActor}`, `@${baseName}`] : [`@${cleanActor}`];
     const lowerBody = body.toLowerCase();
     for (const needle of needles) {
       const idx = lowerBody.indexOf(needle.toLowerCase());
       if (idx < 0) continue;
-      const mentionEnd = idx + needle.length;
-      let lineStart = body.lastIndexOf("\n", idx) + 1;
-      let lineEnd = body.indexOf("\n", mentionEnd);
-      if (lineEnd < 0) lineEnd = body.length;
-      // Narrow to the sentence containing the mention inside that line.
-      for (let i = idx - 1; i >= lineStart; i -= 1) {
-        if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
-          lineStart = i + 1;
-          break;
-        }
-      }
-      for (let i = mentionEnd; i < lineEnd; i += 1) {
-        if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
-          lineEnd = i + 1;
-          break;
-        }
-      }
-      const mentionSpan = clampReadingClause(body, lineStart, lineEnd, idx, mentionEnd);
-      if (mentionSpan) return mentionSpan;
+      const lineStart = body.lastIndexOf("\n", idx) + 1;
+      const nextNl = body.indexOf("\n", idx + needle.length);
+      const span = boundReadingSpan(body, lineStart, nextNl < 0 ? body.length : nextNl, idx, idx + needle.length);
+      if (span) return span;
     }
   }
 
-  const prose = findNonCodeProseSpan(body);
-  if (!prose) return null;
-  return clampReadingClause(body, prose.start, prose.end);
+  let offset = 0;
+  let inFence = false;
+  for (const line of body.split("\n")) {
+    const lineStart = offset;
+    const lineEnd = lineStart + line.length;
+    offset = lineEnd + 1;
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed || /^\|?[-:\s|]+\|?$/u.test(trimmed)) continue;
+    const prefixMatch = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/u.exec(line);
+    const span = boundReadingSpan(body, lineStart + (prefixMatch ? prefixMatch[0].length : 0), lineEnd);
+    if (span) return span;
+  }
+  return null;
 }
 
-/**
- * Extracts valid optional `selectionStart` / `selectionEnd` offsets from a live WS
- * presence or block-draft payload. Returns `undefined` for collapsed or absent ranges.
- */
 export function extractWorkingPresenceSelection(raw: unknown): NormalizedSelectionOffsets | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const candidate = raw as { selectionStart?: unknown; selectionEnd?: unknown };
@@ -297,27 +243,96 @@ export function extractWorkingPresenceSelection(raw: unknown): NormalizedSelecti
     return undefined;
   }
   const normalized = normalizeSelectionRange(candidate.selectionStart, candidate.selectionEnd);
-  if (!normalized) return undefined;
-  return { selectionStart: normalized.start, selectionEnd: normalized.end };
+  return normalized ? { selectionStart: normalized.start, selectionEnd: normalized.end } : undefined;
 }
 
-function collectVisibleText(node: SelectionHastNode, out: string[] = []): string {
+/** Collects all text across a HAST subtree with zero tag-skipping blacklists. */
+export function collectVisibleHastText(node: SelectionHastNode, out: string[] = []): string {
   if (!Array.isArray(node.children)) return "";
-  if (node.type === "element" && node.tagName && SELECTION_SKIP_TAGS.has(node.tagName)) return "";
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
       out.push(child.value);
     } else {
-      collectVisibleText(child, out);
+      collectVisibleHastText(child, out);
     }
   }
   return out.join("");
 }
 
+interface VisibleHastRun {
+  readonly renderedStart: number;
+  readonly renderedEnd: number;
+  readonly rawStart?: number;
+  readonly rawEnd?: number;
+}
+
+function countLeadingBackticks(rawSource: string | undefined, start: number, end: number): number {
+  if (!rawSource || start < 0 || end <= start || end > rawSource.length) return 1;
+  let ticks = 0;
+  while (start + ticks < end && rawSource[start + ticks] === "`") ticks += 1;
+  return ticks;
+}
+
+function collectVisibleRuns(
+  node: SelectionHastNode,
+  runs: VisibleHastRun[],
+  cursor: { offset: number },
+  rawSource?: string,
+  inheritedRaw?: { readonly start: number; readonly end: number },
+): void {
+  if (!Array.isArray(node.children)) return;
+  let nextInherited = inheritedRaw;
+  if (node.type === "element" && node.tagName === "code") {
+    const elStart = node.position?.start?.offset;
+    const elEnd = node.position?.end?.offset;
+    if (typeof elStart === "number" && typeof elEnd === "number" && elEnd > elStart) {
+      const inner = commentInlineCodeRawSpan(elStart, elEnd, countLeadingBackticks(rawSource, elStart, elEnd));
+      if (inner.valid) nextInherited = { start: inner.innerStart, end: inner.innerEnd };
+    }
+  }
+  for (const child of node.children) {
+    if (child.type === "text" && typeof child.value === "string") {
+      const renderedStart = cursor.offset;
+      const renderedEnd = renderedStart + child.value.length;
+      cursor.offset = renderedEnd;
+      const rawStart = child.position?.start?.offset ?? nextInherited?.start;
+      const rawEnd = child.position?.end?.offset ?? nextInherited?.end;
+      const hasRaw = typeof rawStart === "number" && typeof rawEnd === "number" && rawEnd >= rawStart;
+      runs.push({ renderedStart, renderedEnd, ...(hasRaw ? { rawStart, rawEnd } : {}) });
+    } else {
+      collectVisibleRuns(child, runs, cursor, rawSource, nextInherited);
+    }
+  }
+}
+
+function mapRawRangeFromAstRuns(
+  runs: readonly VisibleHastRun[],
+  rawStart: number,
+  rawEnd: number,
+): { readonly start: number; readonly end: number } | null {
+  let mappedStart = Number.POSITIVE_INFINITY;
+  let mappedEnd = -1;
+  for (const run of runs) {
+    if (run.rawStart === undefined || run.rawEnd === undefined) continue;
+    const mapped = commentAstRunMapRange({
+      rawStart,
+      rawEnd,
+      runRawStart: run.rawStart,
+      runRawEnd: run.rawEnd,
+      runRenderedStart: run.renderedStart,
+      runRenderedEnd: run.renderedEnd,
+    });
+    if (!mapped.hit) continue;
+    mappedStart = Math.min(mappedStart, mapped.start);
+    mappedEnd = Math.max(mappedEnd, mapped.end);
+  }
+  return Number.isFinite(mappedStart) && mappedEnd > mappedStart ? { start: mappedStart, end: mappedEnd } : null;
+}
+
 /**
- * Wraps every rendered text slice covered by one or more non-empty remote
- * collaborator selections in a translucent cursor-colored `<span>` while keeping
- * foreground text 100% opaque and leaving unselected or empty ranges untouched.
+ * Wraps every rendered text slice covered by one or more non-empty collaborator
+ * selections or comment anchors in a translucent `<span>` and injects in-flow
+ * `<xmatrix-comment-slot>` nodes directly beneath their exact owning blocks.
  */
 export function applyCollaborativeSelectionsToHast(
   tree: SelectionHastNode,
@@ -330,36 +345,65 @@ export function applyCollaborativeSelectionsToHast(
       rawStart: number,
       rawEnd: number,
     ) => { readonly start: number; readonly end: number };
+    /** Optional measured block-local visual line-end offsets keyed by commentId. */
+    readonly visualLineBreaks?: ReadonlyMap<string, number>;
   },
 ): boolean {
   if (selections.length === 0) return false;
-  const renderedText = collectVisibleText(tree);
+  const expectedAnchors: ExpectedCommentAnchor[] = [];
+  const seenAnchorIds = new Set<string>();
+  for (const selection of selections) {
+    if (selection.kind === "anchor" && selection.commentId && !seenAnchorIds.has(selection.commentId)) {
+      seenAnchorIds.add(selection.commentId);
+      const validRaw = normalizeSelectionRange(selection.start, selection.end);
+      expectedAnchors.push({
+        id: selection.commentId,
+        rawStart: validRaw ? validRaw.start : 0,
+        rawEnd: validRaw ? validRaw.end : 0,
+      });
+    }
+  }
+  const renderedText = collectVisibleHastText(tree);
   const totalRendered = renderedText.length;
-  if (totalRendered === 0) return false;
+  if (totalRendered === 0) {
+    if (expectedAnchors.length > 0) {
+      insertInlineCommentSlots(tree, expectedAnchors);
+      return true;
+    }
+    return false;
+  }
+
+  const visibleRuns: VisibleHastRun[] = [];
+  collectVisibleRuns(tree, visibleRuns, { offset: 0 }, options?.rawSource);
+  const hasAstPositions = visibleRuns.some((run) => run.rawStart !== undefined && run.rawEnd !== undefined);
 
   const mappedRanges: CollaborativeSelectionRange[] = [];
   for (const selection of selections) {
     const validRaw = normalizeSelectionRange(selection.start, selection.end);
     if (!validRaw) continue;
-    const mapped = options?.rawSource && options.mapRawRange
+    const astMapped = options?.rawSource && hasAstPositions
+      ? mapRawRangeFromAstRuns(visibleRuns, validRaw.start, validRaw.end)
+      : null;
+    const mapped = astMapped ?? (options?.rawSource && options.mapRawRange
       ? options.mapRawRange(options.rawSource, renderedText, validRaw.start, validRaw.end)
-      : validRaw;
+      : validRaw);
     const clamped = normalizeSelectionRange(mapped.start, mapped.end, totalRendered);
     if (!clamped) continue;
-    mappedRanges.push({
-      ...selection,
-      start: clamped.start,
-      end: clamped.end,
-    });
+    mappedRanges.push({ ...selection, start: clamped.start, end: clamped.end });
   }
-  if (mappedRanges.length === 0) return false;
+  if (mappedRanges.length === 0) {
+    if (expectedAnchors.length > 0) {
+      insertInlineCommentSlots(tree, expectedAnchors);
+      return true;
+    }
+    return false;
+  }
 
   let offset = 0;
   let highlighted = false;
 
   const visit = (node: SelectionHastNode) => {
     if (!Array.isArray(node.children)) return;
-    if (node.type === "element" && node.tagName && SELECTION_SKIP_TAGS.has(node.tagName)) return;
 
     const nextChildren: SelectionHastNode[] = [];
     for (const child of node.children) {
@@ -393,27 +437,44 @@ export function applyCollaborativeSelectionsToHast(
             nextChildren.push(sliceHastTextNode(child, text, localFrom, localTo));
             continue;
           }
-          // Layer translucent spans cleanly when multiple collaborators overlap; top-most wins metadata.
           let wrapped: SelectionHastNode = sliceHastTextNode(child, text, localFrom, localTo);
           for (const range of covering) {
             const isReading = range.kind === "reading";
+            const isCoEdit = range.kind === "coedit";
+            const isAnchor = range.kind === "anchor";
             const bg = isReading
               ? (range.fading ? "transparent" : collaborativeSelectionBackground(range.color, READING_SELECTION_ALPHA))
-              : collaborativeSelectionBackground(range.color);
+              : isCoEdit
+                ? collaborativeSelectionBackground(range.color, COEDIT_TRACE_ALPHA)
+                : collaborativeSelectionBackground(range.color);
             const style = isReading
               ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
-              : `background-color: ${bg}; border-radius: 2px;`;
+              : isCoEdit
+                ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
+                : isAnchor
+                  ? commentAnchorStyle(range.color, range.active)
+                  : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
               tagName: "span",
               properties: {
-                className: ["app-collaborative-selection"],
+                className: isCoEdit
+                  ? ["app-collaborative-selection", "app-coedit-inline-trace"]
+                  : isAnchor
+                    ? ["app-collaborative-selection", "app-reduction-anchor"]
+                    : ["app-collaborative-selection"],
                 dataCollaborativeSelection: "true",
                 ...(isReading ? { dataReadingSelection: "true" } : {}),
+                ...(isCoEdit ? { dataCoeditTrace: "true" } : {}),
+                ...(isAnchor ? { dataReductionAnchor: "true" } : {}),
+                ...(isAnchor && range.commentId ? { dataCommentId: range.commentId } : {}),
+                ...(isAnchor && range.active ? { dataCommentActive: "true" } : {}),
                 dataSelectionColor: range.color,
                 ...(range.actorId ? { dataSelectionActorId: range.actorId } : {}),
                 ...(range.actorKind ? { dataSelectionActorKind: range.actorKind } : {}),
                 ...(range.label ? { dataSelectionLabel: range.label } : {}),
+                ...(isCoEdit && range.label ? { title: `Edited by ${range.label}` } : {}),
+                ...(isAnchor && range.label ? { title: `${range.label} 的评论` } : {}),
                 style,
               },
               children: [wrapped],
@@ -432,5 +493,388 @@ export function applyCollaborativeSelectionsToHast(
   };
 
   visit(tree);
-  return highlighted;
+  if (expectedAnchors.length > 0) {
+    insertInlineCommentSlots(tree, expectedAnchors, options?.visualLineBreaks);
+  }
+  return highlighted || expectedAnchors.length > 0;
+}
+
+interface ExpectedCommentAnchor {
+  readonly id: string;
+  readonly rawStart: number;
+  readonly rawEnd: number;
+}
+
+const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
+const LIST_CONTAINERS = new Set(["ul", "ol"]);
+
+function collectCommentIds(node: SelectionHastNode, out: Set<string>, skipLists: boolean): void {
+  if (node.type === "element") {
+    if (skipLists && node.tagName && LIST_CONTAINERS.has(node.tagName)) return;
+    const id = node.properties?.dataCommentId;
+    if (typeof id === "string" && id) out.add(id);
+  }
+  if (!Array.isArray(node.children)) return;
+  for (const child of node.children) collectCommentIds(child, out, skipLists);
+}
+
+function collectAnchorEndOffsets(
+  node: SelectionHastNode,
+  cursor: { offset: number },
+  out: Map<string, number>,
+  skipLists: boolean,
+): void {
+  if (node.type === "text" && typeof node.value === "string") {
+    cursor.offset += node.value.length;
+    return;
+  }
+  if (node.type === "element" && skipLists && node.tagName && LIST_CONTAINERS.has(node.tagName)) {
+    return;
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      collectAnchorEndOffsets(child, cursor, out, skipLists);
+    }
+  }
+  if (node.type === "element") {
+    const id = node.properties?.dataCommentId;
+    if (typeof id === "string" && id) {
+      out.set(id, cursor.offset);
+    }
+  }
+}
+
+function hastVisibleLength(node: SelectionHastNode): number {
+  if (node.type === "text" && typeof node.value === "string") return node.value.length;
+  if (!Array.isArray(node.children)) return 0;
+  let total = 0;
+  for (const child of node.children) total += hastVisibleLength(child);
+  return total;
+}
+
+function splitHastNodesAtOffset(
+  nodes: readonly SelectionHastNode[],
+  cutOffset: number,
+): { readonly left: SelectionHastNode[]; readonly right: SelectionHastNode[] } {
+  const left: SelectionHastNode[] = [];
+  const right: SelectionHastNode[] = [];
+  let offset = 0;
+
+  for (const node of nodes) {
+    const len = hastVisibleLength(node);
+    if (len === 0) {
+      if (offset <= cutOffset) left.push(node);
+      else right.push(node);
+      continue;
+    }
+    const end = offset + len;
+    if (end <= cutOffset) {
+      left.push(node);
+    } else if (offset >= cutOffset) {
+      right.push(node);
+    } else if (node.type === "text" && typeof node.value === "string") {
+      const localCut = cutOffset - offset;
+      left.push(sliceHastTextNode(node, node.value, 0, localCut));
+      right.push(sliceHastTextNode(node, node.value, localCut, node.value.length));
+    } else if (Array.isArray(node.children)) {
+      const split = splitHastNodesAtOffset(node.children, cutOffset - offset);
+      if (split.left.length > 0) {
+        left.push({
+          ...node,
+          properties: node.properties ? { ...node.properties } : undefined,
+          children: split.left,
+        });
+      }
+      if (split.right.length > 0) {
+        right.push({
+          ...node,
+          properties: node.properties ? { ...node.properties } : undefined,
+          children: split.right,
+        });
+      }
+    } else {
+      left.push(node);
+    }
+    offset = end;
+  }
+
+  return { left, right };
+}
+
+function splitHastNodesAtOffsets(
+  nodes: readonly SelectionHastNode[],
+  sortedOffsets: readonly number[],
+): SelectionHastNode[][] {
+  const segments: SelectionHastNode[][] = [];
+  let remaining: readonly SelectionHastNode[] = nodes;
+  let consumed = 0;
+  for (const offset of sortedOffsets) {
+    const localCut = Math.max(0, offset - consumed);
+    const { left, right } = splitHastNodesAtOffset(remaining, localCut);
+    segments.push(left);
+    remaining = right;
+    consumed = offset;
+  }
+  segments.push([...remaining]);
+  return segments;
+}
+
+function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
+  return {
+    type: "element",
+    tagName: INLINE_COMMENT_SLOT_TAG,
+    properties: { dataCommentIds: ids.join(",") },
+    children: [],
+  };
+}
+
+function nodeRawBounds(node: SelectionHastNode): { readonly hasPos: boolean; readonly start: number; readonly end: number } {
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  if (typeof start === "number" && typeof end === "number" && end > start) {
+    return { hasPos: true, start, end };
+  }
+  return { hasPos: false, start: 0, end: 0 };
+}
+
+/**
+ * Injects `<xmatrix-comment-slot>` in-flow directly after the exact visual
+ * line (when `visualLineBreaks` marks a mid-paragraph/mid-item wrap) or block
+ * containing each comment passage. Uses Z3-proved `commentBlockSlotDecision`
+ * and `commentVisualLineSlotPos` so comments attach directly beneath the
+ * highlighted line without breaking sentences mid-line or drifting to block end.
+ */
+function insertInlineCommentSlots(
+  root: SelectionHastNode,
+  expectedAnchors: readonly ExpectedCommentAnchor[] = [],
+  visualLineBreaks?: ReadonlyMap<string, number>,
+): void {
+  const emitted = new Set<string>();
+  let splitGroupSeq = 0;
+
+  const claimMatchingAnchors = (
+    highlightedIds: ReadonlySet<string>,
+    blockNode: SelectionHastNode,
+  ): string[] => {
+    const bounds = nodeRawBounds(blockNode);
+    const fresh: string[] = [];
+    for (const anchor of expectedAnchors) {
+      if (emitted.has(anchor.id)) continue;
+      const decision = commentBlockSlotDecision({
+        anchorRawStart: anchor.rawStart,
+        anchorRawEnd: anchor.rawEnd,
+        blockHasHighlightedSpan: highlightedIds.has(anchor.id),
+        blockHasPos: bounds.hasPos,
+        blockRawStart: bounds.start,
+        blockRawEnd: bounds.end,
+      });
+      if (!decision.shouldEmit) continue;
+      emitted.add(anchor.id);
+      fresh.push(anchor.id);
+    }
+    for (const id of highlightedIds) {
+      if (emitted.has(id)) continue;
+      emitted.add(id);
+      fresh.push(id);
+    }
+    return fresh;
+  };
+
+  const partitionVisualLineSlots = (
+    fresh: readonly string[],
+    anchorEnds: ReadonlyMap<string, number>,
+    totalLen: number,
+  ): {
+    readonly splitBuckets: ReadonlyMap<number, string[]>;
+    readonly sortedOffsets: readonly number[];
+    readonly afterIds: readonly string[];
+  } => {
+    const splitBuckets = new Map<number, string[]>();
+    const afterIds: string[] = [];
+    for (const id of fresh) {
+      const measuredLineEnd = visualLineBreaks?.get(id);
+      const anchorEnd = anchorEnds.get(id);
+      const decision = commentVisualLineSlotPos({
+        canSplitBlock: measuredLineEnd !== undefined && anchorEnd !== undefined,
+        anchorEndPos: anchorEnd ?? 0,
+        lineEndPos: measuredLineEnd ?? totalLen,
+        blockEndPos: totalLen,
+        blockAfterPos: totalLen,
+      });
+      if (decision.splitInline) {
+        const list = splitBuckets.get(decision.slotPos);
+        if (list) list.push(id);
+        else splitBuckets.set(decision.slotPos, [id]);
+      } else {
+        afterIds.push(id);
+      }
+    }
+    const sortedOffsets = [...splitBuckets.keys()].sort((a, b) => a - b);
+    return { splitBuckets, sortedOffsets, afterIds };
+  };
+
+  const emitSplitSegments = (
+    nodes: readonly SelectionHastNode[],
+    splitBuckets: ReadonlyMap<number, string[]>,
+    sortedOffsets: readonly number[],
+    afterIds: readonly string[],
+    target: SelectionHastNode[],
+    emitSegment: (segmentChildren: SelectionHastNode[], index: number) => void,
+  ): void => {
+    const segments = splitHastNodesAtOffsets(nodes, sortedOffsets);
+    for (let i = 0; i < segments.length; i += 1) {
+      emitSegment(segments[i]!, i);
+      if (i < sortedOffsets.length) {
+        target.push(makeCommentSlotNode(splitBuckets.get(sortedOffsets[i]!)!));
+      }
+    }
+    if (afterIds.length > 0) {
+      target.push(makeCommentSlotNode(afterIds));
+    }
+  };
+
+  const emitBlockWithSlots = (
+    blockNode: SelectionHastNode,
+    fresh: readonly string[],
+    target: SelectionHastNode[],
+  ): void => {
+    if (fresh.length === 0) {
+      target.push(blockNode);
+      return;
+    }
+    const canSplitParagraph =
+      blockNode.type === "element"
+      && blockNode.tagName === "p"
+      && Array.isArray(blockNode.children)
+      && Boolean(visualLineBreaks && visualLineBreaks.size > 0);
+    if (!canSplitParagraph) {
+      target.push(blockNode);
+      target.push(makeCommentSlotNode(fresh));
+      return;
+    }
+
+    const cursor = { offset: 0 };
+    const anchorEnds = new Map<string, number>();
+    collectAnchorEndOffsets(blockNode, cursor, anchorEnds, false);
+    const { splitBuckets, sortedOffsets, afterIds } = partitionVisualLineSlots(fresh, anchorEnds, cursor.offset);
+
+    if (sortedOffsets.length === 0) {
+      target.push(blockNode);
+      if (afterIds.length > 0) target.push(makeCommentSlotNode(afterIds));
+      return;
+    }
+
+    const groupId = `g${splitGroupSeq++}`;
+    emitSplitSegments(blockNode.children!, splitBuckets, sortedOffsets, afterIds, target, (segmentChildren, i) => {
+      if (segmentChildren.length === 0) return;
+      target.push({
+        ...blockNode,
+        properties: {
+          ...blockNode.properties,
+          dataCommentSplitGroup: groupId,
+          dataCommentSplitPart: i === 0 ? "first" : "cont",
+        },
+        children: segmentChildren,
+      });
+    });
+  };
+
+  const emitTightListInlineWithSlots = (
+    inlineNodes: readonly SelectionHastNode[],
+    fresh: readonly string[],
+    target: SelectionHastNode[],
+  ): void => {
+    if (fresh.length === 0) {
+      target.push(...inlineNodes);
+      return;
+    }
+    if (!visualLineBreaks || visualLineBreaks.size === 0 || inlineNodes.length === 0) {
+      target.push(...inlineNodes);
+      target.push(makeCommentSlotNode(fresh));
+      return;
+    }
+
+    const cursor = { offset: 0 };
+    const anchorEnds = new Map<string, number>();
+    for (const inlineNode of inlineNodes) {
+      collectAnchorEndOffsets(inlineNode, cursor, anchorEnds, true);
+    }
+    const { splitBuckets, sortedOffsets, afterIds } = partitionVisualLineSlots(fresh, anchorEnds, cursor.offset);
+
+    if (sortedOffsets.length === 0) {
+      target.push(...inlineNodes);
+      if (afterIds.length > 0) target.push(makeCommentSlotNode(afterIds));
+      return;
+    }
+
+    emitSplitSegments(inlineNodes, splitBuckets, sortedOffsets, afterIds, target, (segmentChildren) => {
+      target.push(...segmentChildren);
+    });
+  };
+
+  const walk = (node: SelectionHastNode): void => {
+    if (!Array.isArray(node.children) || node.children.length === 0) return;
+
+    if (node.type === "element" && node.tagName === "li") {
+      const nextChildren: SelectionHastNode[] = [];
+      let insertedOwnSlot = false;
+      const ownIds = new Set<string>();
+      const ownInlineBuffer: SelectionHastNode[] = [];
+
+      const flushOwnInline = () => {
+        if (insertedOwnSlot) return;
+        const fresh = claimMatchingAnchors(ownIds, node);
+        emitTightListInlineWithSlots(ownInlineBuffer, fresh, nextChildren);
+        ownInlineBuffer.length = 0;
+        insertedOwnSlot = true;
+      };
+
+      for (const child of node.children) {
+        if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+          if (ownInlineBuffer.length > 0) {
+            nextChildren.push(...ownInlineBuffer);
+            ownInlineBuffer.length = 0;
+          }
+          const childIds = new Set<string>();
+          collectCommentIds(child, childIds, false);
+          const fresh = claimMatchingAnchors(childIds, child);
+          emitBlockWithSlots(child, fresh, nextChildren);
+          continue;
+        }
+        if (child.type === "element" && child.tagName && LIST_CONTAINERS.has(child.tagName)) {
+          flushOwnInline();
+          walk(child);
+          nextChildren.push(child);
+          continue;
+        }
+        collectCommentIds(child, ownIds, true);
+        walk(child);
+        if (insertedOwnSlot) nextChildren.push(child);
+        else ownInlineBuffer.push(child);
+      }
+      flushOwnInline();
+      node.children = nextChildren;
+      return;
+    }
+
+    const nextChildren: SelectionHastNode[] = [];
+    for (const child of node.children) {
+      if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+        const childIds = new Set<string>();
+        collectCommentIds(child, childIds, false);
+        const fresh = claimMatchingAnchors(childIds, child);
+        emitBlockWithSlots(child, fresh, nextChildren);
+        continue;
+      }
+      walk(child);
+      nextChildren.push(child);
+    }
+    node.children = nextChildren;
+  };
+
+  walk(root);
+  const missing = expectedAnchors.filter((anchor) => !emitted.has(anchor.id)).map((anchor) => anchor.id);
+  if (missing.length > 0 && Array.isArray(root.children)) {
+    root.children = [...root.children, makeCommentSlotNode(missing)];
+  }
 }

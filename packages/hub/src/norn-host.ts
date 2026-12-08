@@ -1,3 +1,4 @@
+import { nornBrokeHandoffGate, nornQuestionAskGate } from "@xmatrix/core-mbt";
 import {
   APP_CONNECTOR_PROVIDER_MANIFESTS, inferSelectedValuesFromAnswer, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS,
   nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, parseNornCardPresentation,
@@ -10,10 +11,11 @@ import {
   checkSource, diffProgramUpgrade, elaborate, hostSources, manifestEventForm, pinProgramDefinitions, readInterface, readLibrary,
   type Form, type Library, type ProgramPin, type ReportForm, type UpgradeDiff,
 } from "./vendor/norn/frontend/check/index";
-import { NORN_STD, NORN_STD_LEGACY_V1 } from "./vendor/norn/std";
+import { NORN_STD, NORN_STD_LEGACY_V1, NORN_STD_LEGACY_V2 } from "./vendor/norn/std";
 import { parse } from "./vendor/norn/frontend/parser";
 import { compile, type Code } from "./vendor/norn/runtime/code";
 import { checkFacts } from "./vendor/norn/runtime/facts";
+import { start } from "./vendor/norn/runtime/machine";
 import {
   delegate, deliverEvent, emptyLedger, evaluate, hold, holdKind, holdKindKey, migrateLedger, occur, preparedAction, previewEdit, reclaim, settle, stop, take, verifyMigration,
   type CloudEventInput, type Delegation, type EditPreview, type Ledger, type LedgerRequest, type MigrationReport, type MigrationResult,
@@ -375,19 +377,21 @@ const HOST = readInterface(NORN_HOST_INTERFACE, "xmatrix.norn");
 const SOURCES = hostSources(HOST);
 /** The standard library, for a program that writes `open Std`: `routine`, `decide`, `remind`, `followUp`, `schedule`, `all`, `race`, `quorum`. */
 const STD = readLibrary(NORN_STD, "std.norn", HOST);
+/** Legacy v2 standard library snapshot pinned for unmigrated v2 replay ledgers. */
+const STD_LEGACY_V2 = readLibrary(NORN_STD_LEGACY_V2, "std.norn", HOST, { legacyKey: true });
 /** Pre-edition-1 standard library snapshot pinned for legacy v1 ledgers so AST node IDs stay byte-for-byte identical. */
-const STD_LEGACY_V1 = readLibrary(NORN_STD_LEGACY_V1, "std.norn", HOST);
+const STD_LEGACY_V1 = readLibrary(NORN_STD_LEGACY_V1, "std.norn", HOST, { legacyKey: true });
 /** Built-in application libraries layered on `Events` and `Actions`: `GitHub`, `Gmail`, `X`. */
 const BUILTIN_LIBRARIES = loadBuiltinNornLibraries(HOST);
 
 function loadProgramLibraries(
   extra?: Readonly<Record<string, string>>,
   pinnedBuiltins?: Readonly<Record<string, string>>,
-  options?: { source?: string; libraryProblems?: Readonly<Record<string, string>>; seedNames?: Iterable<string> },
+  options?: { source?: string; libraryProblems?: Readonly<Record<string, string>>; seedNames?: Iterable<string>; legacyKey?: boolean },
 ): { libraries: Record<string, Library>; refusal?: string } {
   const libraries: Record<string, Library> = { ...BUILTIN_LIBRARIES };
   for (const [name, source] of Object.entries(pinnedBuiltins ?? {})) {
-    const lib = readLibrary(source, `${name}.norn`, HOST, { name });
+    const lib = readLibrary(source, `${name}.norn`, HOST, { name, ...(options?.legacyKey ? { legacyKey: true } : {}) });
     if (lib.ok) libraries[name] = lib;
   }
   let orderedEntries: Array<[string, string]>;
@@ -402,6 +406,7 @@ function loadProgramLibraries(
     const lib = readLibrary(source, `${name}.norn`, HOST, {
       name,
       libraries,
+      ...(options?.legacyKey ? { legacyKey: true } : {}),
     });
     const errors = lib.diagnostics.filter(d => d.severity === "error");
     if (!lib.ok || errors.length) {
@@ -424,12 +429,15 @@ export function checkNornProgram(
     libraryProblems?: Readonly<Record<string, string>>;
     pinnedBuiltins?: Readonly<Record<string, string>>;
     stdSource?: string;
-    legacyStd?: boolean;
+    legacyStd?: boolean | "v1" | "v2";
+    legacyKey?: boolean;
   },
 ): Checked {
+  const legacyKey = Boolean(options?.legacyKey || options?.legacyStd);
   const loaded = loadProgramLibraries(options?.libraries, options?.pinnedBuiltins, {
     source,
     libraryProblems: options?.libraryProblems,
+    legacyKey,
   });
   if (loaded.refusal) return { refusal: loaded.refusal };
   const checkWithStd = (stdLib: Library): Checked => {
@@ -438,6 +446,7 @@ export function checkNornProgram(
       std: stdLib,
       libraries: loaded.libraries,
       manifests: NORN_CONNECTOR_EVENT_MANIFESTS,
+      ...(legacyKey ? { legacyKey: true } : {}),
     });
     const errors = checked.diagnostics.filter(diagnostic => diagnostic.severity === "error");
     if (!checked.ok || !checked.program || errors.length) {
@@ -451,10 +460,16 @@ export function checkNornProgram(
     };
   };
   if (options?.stdSource) {
-    const pinnedStd = options.stdSource === NORN_STD ? STD : options.stdSource === NORN_STD_LEGACY_V1 ? STD_LEGACY_V1 : readLibrary(options.stdSource, "std.norn", HOST);
+    const pinnedStd = options.stdSource === NORN_STD ? STD
+      : options.stdSource === NORN_STD_LEGACY_V2 ? STD_LEGACY_V2
+      : options.stdSource === NORN_STD_LEGACY_V1 ? STD_LEGACY_V1
+      : readLibrary(options.stdSource, "std.norn", HOST, { legacyKey });
     return checkWithStd(pinnedStd);
   }
-  if (options?.legacyStd) {
+  if (options?.legacyStd === "v2") {
+    const legacyResult = checkWithStd(STD_LEGACY_V2);
+    if (!("refusal" in legacyResult)) return legacyResult;
+  } else if (options?.legacyStd) {
     const legacyResult = checkWithStd(STD_LEGACY_V1);
     if (!("refusal" in legacyResult)) return legacyResult;
   }
@@ -515,11 +530,18 @@ export function previewNornEdit(
     afterLibraryProblems?: Readonly<Record<string, string>>;
   },
 ): EditPreview | { refusal: string } {
-  const before = checkNornProgram(beforeSource, options?.beforeLibraries || options?.beforeLibraryProblems
-    ? { libraries: options?.beforeLibraries, libraryProblems: options?.beforeLibraryProblems } : undefined);
+  const isLegacy = (ledger.identityScheme ?? 1) <= 2;
+  const before = checkNornProgram(beforeSource, {
+    ...(options?.beforeLibraries || options?.beforeLibraryProblems
+      ? { libraries: options?.beforeLibraries, libraryProblems: options?.beforeLibraryProblems } : {}),
+    ...(isLegacy ? { legacyKey: true, legacyStd: (ledger.identityScheme ?? 1) === 1 ? "v1" : "v2" } : {}),
+  });
   if ("refusal" in before) return before;
-  const after = checkNornProgram(afterSource, options?.afterLibraries || options?.afterLibraryProblems
-    ? { libraries: options?.afterLibraries, libraryProblems: options?.afterLibraryProblems } : undefined);
+  const after = checkNornProgram(afterSource, {
+    ...(options?.afterLibraries || options?.afterLibraryProblems
+      ? { libraries: options?.afterLibraries, libraryProblems: options?.afterLibraryProblems } : {}),
+    ...(isLegacy ? { legacyKey: true, legacyStd: (ledger.identityScheme ?? 1) === 1 ? "v1" : "v2" } : {}),
+  });
   if ("refusal" in after) return after;
   return previewEdit(before.code, after.code, ledger, now);
 }
@@ -535,7 +557,7 @@ export function verifyNornLedgerMigration(
   steps: readonly MigrationStep[] = [],
   options?: { libraries?: Readonly<Record<string, string>>; legacyStd?: boolean },
 ): { migration: MigrationResult; report?: MigrationReport } | { refusal: string } {
-  const checked = checkNornProgram(source, { ...options, legacyStd: options?.legacyStd ?? ((legacyLedger.identityScheme ?? 1) === 1) });
+  const checked = checkNornProgram(source, { ...options, legacyKey: true, legacyStd: options?.legacyStd ?? ((legacyLedger.identityScheme ?? 1) === 1) });
   if ("refusal" in checked) return checked;
   const migration = migrateLedger(checked.code, legacyLedger, now);
   if (!migration.ok) return { migration };
@@ -668,17 +690,21 @@ const fence = (body: string): string => {
   return `${ticks}text\n${body}\n${ticks}`;
 };
 /** What a program may ask of the participant a request starts: where it runs and with what. */
-const CONDITIONS = ["repo", "pwd", "machine", "harness", "model", "effort"];
+const CONDITIONS = ["repo", "pwd", "machine", "harness", "model", "effort", "goal", "fast"];
+const PARAM_CONDITION = /^param\.[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/u;
 /**
- * The conditions a program put on its participant (`@auto(~repo="acme/app")`),
- * as a summon writes them (`repo:acme/app`), or why they cannot be written.
+ * The conditions a program put on its participant (`@auto(repo:acme/app)` or
+ * legacy `@auto(~repo="acme/app")`), as a summon writes them (`repo:acme/app`),
+ * or why they cannot be written.
  */
 function summonConditions(request: LedgerRequest): { words: string[]; refusal?: string } {
   const words: string[] = [];
   for (const [label, value] of Object.entries(request.conditions ?? {})) {
-    if (!CONDITIONS.includes(label)) return { words, refusal: `This host does not know the condition ~${label}; it knows ${CONDITIONS.map(each => `~${each}`).join(", ")}` };
-    if (!value || /["\n]/u.test(value)) return { words, refusal: `The condition ~${label} cannot be written in a summon` };
-    words.push(`${label}:${/\s/u.test(value) ? `"${value}"` : value}`);
+    if (!CONDITIONS.includes(label) && !PARAM_CONDITION.test(label)) {
+      return { words, refusal: `This host does not know the condition ${label}; it knows ${CONDITIONS.join(", ")}, param.<id>` };
+    }
+    if (!value || /[\n]/u.test(value)) return { words, refusal: `The condition ${label} cannot be written in a summon` };
+    words.push(`${label}:${/[\s"]/u.test(value) ? `"${value.replaceAll("\"", "\"\"")}"` : value}`);
   }
   return { words };
 }
@@ -1042,7 +1068,7 @@ export function nornQuestionSource(input: NornQuestion): { source: string } | { 
   const { prompt, options: richOptions } = normalizeQuestionOptions(input);
   const optionValues = richOptions.map(option => option.value);
   if (input.verb === "choose") {
-    if (richOptions.length < 2 || new Set(optionValues).size !== optionValues.length) {
+    if (!nornQuestionAskGate(input.verb, new Set(optionValues).size) || new Set(optionValues).size !== optionValues.length) {
       return { refusal: "Give two or more different options for choose" };
     }
   }
@@ -1163,6 +1189,25 @@ export function nornEndBody(ended: Ledger["ended"], onPage = false): string {
   return ended.error ? `${stopped}: ${ended.error}` : `${lost}: ${ended.result ? show(ended.result) : "failed"}`;
 }
 
+/**
+ * How a `norn-end:` message is posted: never with `launch: true`. An Answered
+ * payload can embed harness launcher tokens (`@agent` is cursor's launcher),
+ * and registration dispatch then fails because the end message is not a Norn
+ * delivery source (XMATRIX-HUB-FJ). A page end stays quiet; an Agent-authored
+ * program wakes that Instance alone; a Human-authored program stays quiet.
+ */
+export function nornEndDelivery(report: {
+  authorInstanceId?: string | null;
+}, page?: { waitsOn: string[] }): {
+  quiet?: true;
+  onlyInstanceId?: string;
+  waitsOn?: string[];
+} {
+  if (page) return { quiet: true, waitsOn: page.waitsOn };
+  if (report.authorInstanceId) return { onlyInstanceId: report.authorInstanceId };
+  return { quiet: true };
+}
+
 /** An answer as a reader takes it in: a report is its text, anything else is written as Norn writes it. */
 export const plainAnswer = (value: Value): string =>
   value.type === "record" && Object.keys(value.fields).length === 1 && value.fields.text?.type === "string" ? value.fields.text.value : show(value);
@@ -1239,6 +1284,8 @@ export interface NornPassResult {
   wakeChannels?: string[];
   /** `Holds.kind` keys (`"<source>:<Type>"`) the program holds (samples or listens to) after this pass. */
   holding?: string[];
+  /** Canonical settled Reply written to the ledger when this pass answered/refused a request directly. */
+  settledReply?: Reply;
 }
 /** A host-asserted fact update applied to the program's ledger via `hold(...)`. */
 export interface NornHoldUpdate {
@@ -1334,7 +1381,7 @@ export function nornStep(act?: NornAct,
       requestBranches?: Record<string, string>;
     };
     const now = Math.max(state.nowMs, ledger.startedAt);
-    const isV2 = (ledger.identityScheme ?? 1) === 2;
+    let scheme = ledger.identityScheme ?? 1;
     if (options?.replacePinnedLibraries) {
       const referenced = options.libraries ? selectReferencedLibraries(state.source, options.libraries) : {};
       if (Object.keys(referenced).length > 0) ledger.pinnedLibraries = referenced;
@@ -1343,11 +1390,66 @@ export function nornStep(act?: NornAct,
       const referenced = selectReferencedLibraries(state.source, options.libraries);
       if (Object.keys(referenced).length > 0) ledger.pinnedLibraries = referenced;
     }
-    if (isV2 && (options?.pinDependencies || !ledger.pinnedStd)) {
-      ledger.pinnedStd ??= NORN_STD;
+    const activeLibraries = options?.replacePinnedLibraries ? ledger.pinnedLibraries : (options?.libraries ?? ledger.pinnedLibraries);
+    // When a running v2 replay program is revised or adopts libraries while idle (no open non-spawn requests),
+    // and the new source checks cleanly without legacy ~key, upgrade it seamlessly to continuation snapshots (v3)
+    // carrying over its standing loop cursors so no past ticks replay.
+    if (options?.replacePinnedLibraries && scheme === 2 && state.stopReason === null
+      && Object.values(ledger.requests).every(r => r.reply !== null || r.verb === "spawn")) {
+      const v3Check = checkNornProgram(state.source, {
+        ...(activeLibraries && Object.keys(activeLibraries).length ? { libraries: activeLibraries } : {}),
+        ...(ledger.pinnedBuiltinLibraries ? { pinnedBuiltins: ledger.pinnedBuiltinLibraries } : {}),
+      });
+      if (!("refusal" in v3Check)) {
+        const carryover = Object.entries(ledger.entries)
+          .filter(([key]) => key.startsWith("loop:"))
+          .map(([, e]) => e.value as unknown as { lastTimerAt?: number | null; timerSpec?: string | null; sealedRounds?: number; sealedTimerInstants?: number[]; streams?: Record<string, number> })
+          .filter(v => v && typeof v === "object")
+          .map(v => ({
+            lastTimerAt: v.lastTimerAt ?? null,
+            timerSpec: v.timerSpec ?? null,
+            sealedRounds: v.sealedRounds ?? 0,
+            sealedTimerInstants: Array.isArray(v.sealedTimerInstants) ? [...v.sealedTimerInstants] : [],
+            streams: v.streams && typeof v.streams === "object" ? { ...v.streams } : {},
+          }));
+        for (const req of Object.values(ledger.requests)) {
+          if (req.reply === null && req.verb === "spawn") { req.reply = { tag: "Cancelled" }; req.settledAt = now; }
+        }
+        ledger.identityScheme = 3;
+        delete ledger.uniqueAddresses;
+        ledger.pinnedStd = NORN_STD;
+        ledger.pinnedBuiltinLibraries ??= { ...BUILTIN_NORN_LIBRARY_SOURCES };
+        // Seed continuation state so the new v3 pass starts with carried-over loop cursors and non-colliding request IDs.
+        const maxReqSeq = Object.keys(ledger.requests).length;
+        ledger.continuation = {
+          codeId: v3Check.code.id,
+          pinnedAst: v3Check.code.ast,
+          nextSeq: maxReqSeq,
+          nextLoopOrdinal: 0,
+          rootFiberId: "f0",
+          fibers: {
+            f0: {
+              id: "f0",
+              owner: { kind: "root" },
+              machine: start(v3Check.code, now),
+              scope: "root",
+              spawnOwner: null,
+              deadlines: [],
+              wait: null,
+              loops: [],
+            },
+          },
+          heldKinds: [],
+          ...(carryover.length ? { carryoverLoops: carryover } : {}),
+        };
+        scheme = 3;
+      }
+    }
+    const isLegacy = scheme <= 2;
+    if (scheme >= 2 && (options?.pinDependencies || !ledger.pinnedStd)) {
+      ledger.pinnedStd ??= scheme === 3 ? NORN_STD : NORN_STD_LEGACY_V2;
       ledger.pinnedBuiltinLibraries ??= { ...BUILTIN_NORN_LIBRARY_SOURCES };
     }
-    const activeLibraries = options?.replacePinnedLibraries ? ledger.pinnedLibraries : (options?.libraries ?? ledger.pinnedLibraries);
     if (options?.holds?.length && state.stopReason === null) {
       const branchChannels = Object.values(ledger.branchMeta ?? {}).map(b => b.channelId);
       const isSelfChannel = Boolean(
@@ -1393,9 +1495,11 @@ export function nornStep(act?: NornAct,
     const checked = checkNornProgram(state.source, {
       ...(activeLibraries && Object.keys(activeLibraries).length ? { libraries: activeLibraries } : {}),
       ...(ledger.pinnedBuiltinLibraries ? { pinnedBuiltins: ledger.pinnedBuiltinLibraries } : {}),
-      ...(ledger.pinnedStd ? { stdSource: ledger.pinnedStd } : { legacyStd: !isV2 }),
+      ...(isLegacy ? { legacyKey: true } : {}),
+      ...(ledger.pinnedStd ? { stdSource: ledger.pinnedStd } : { legacyStd: scheme === 1 ? "v1" : scheme === 2 ? "v2" : false }),
     });
     let refusal: string | undefined, returnedTo: string | undefined, nextDue: number | null = null, taken = false;
+    let settledReply: Reply | undefined;
     // What the program says is new to the ledger in the pass that says it, so it is collected here and nowhere else.
     const said: { to: string; text: string }[] = [];
     let waits: unknown[] = [];
@@ -1422,6 +1526,7 @@ export function nornStep(act?: NornAct,
           returnedTo = (ledger.delegations ?? []).slice(told).find(entry => entry.kind === "returned")?.to;
           if (returnedTo) taken = true;
           else if (!taken) refusal = ledger.evidence.at(-1)?.reason ?? "The answer was not taken";
+          else settledReply = reply;
         }
       } else if (act && asked && "delegateTo" in act) {
         refusal = delegationRefusal(asked, act.delegateTo) ?? delegate(ledger, asked.id, asked.holder, act.delegateTo, now,
@@ -1446,7 +1551,7 @@ export function nornStep(act?: NornAct,
         const handedOn = ledger.evidence.some(entry => entry.request === request.id && entry.reason === NORN_HANDED_ON_REASON);
         // Work that broke off (a turn that failed, a Run that never started) is not the Agent giving up: the request
         // goes once to a new Instance, as a new holding, which is delivered again. What the first one left is evidence.
-        if (!person && row.brokeOff && !handedOn) {
+        if (!person && row.brokeOff && nornBrokeHandoffGate(handedOn ? 1 : 0, false) === "hand_on_once") {
           ledger.evidence.push({ request: request.id, holder: request.holder, at: now, reason: NORN_HANDED_ON_REASON,
             reply: { tag: "Broke", reason: "The Agent's work on this request broke off without an answer" } });
           request.epoch++;
@@ -1465,6 +1570,7 @@ export function nornStep(act?: NornAct,
           if (validationError) {
             refusal = validationError.reason;
             taken = false;
+            settledReply = undefined;
           }
         }
         // The streams a plain wait is on, and those the program's loops take from while a handler works:
@@ -1608,6 +1714,7 @@ export function nornStep(act?: NornAct,
       ...(activeBranches.length ? { branches: activeBranches } : {}),
       ...(wakeSet.size ? { wakeChannels: [...wakeSet] } : {}),
       ...(latestHolding.length ? { holding: latestHolding } : {}),
+      ...(settledReply && refusal === undefined && !returnedTo ? { settledReply } : {}),
     } };
   };
 }

@@ -26,18 +26,15 @@ on|off|inherit` changes channel policy, not just one command's cwd.
 
 Send each operation as a message in its target channel using `xmatrix send`:
 
-| Intent | Message body |
+| Intent | Declarative form |
 |---|---|
 | Address an Instance | `@<agent>:<N>` |
 | Start a persistent Agent | `@auto repo:<owner/repo>` |
 | Start in a registered directory | `@auto pwd:"<working-dir>"` |
-| Restart with retained continuity | `@<agent>:<N>:reborn` |
-| Stop one Instance | `@<agent>:<N>:stop [reason]` (`:kill` is a synonym) |
-| Stop the channel's live Instances | `/stop all [reason]` (`/kill all` is a synonym) |
-| Transfer the checkout | `@<source>:<N>:handoff:@<successor>` |
+| Reconfigure, hand off, restart, or stop | Edit the Agent's birthplace declaration in place, update a `collaborators` declaration (`⟦doc collaborators⟧`), or use the Collaborators panel |
 
 The whole Channel message is the input; each `@` address is parsed from it.
-Any Agent can control Instance lifecycles in a Channel it can act in, its own and other Agents' alike: `@<agent-name>:<instance-number>:stop [reason]` stops one Instance, `:reborn` restarts it with its continuity, and `/stop all [reason]` stops every live Instance there. A finished turn leaves an Instance available for follow-up messages; an idle Instance sleeps and wakes on its next message.
+Instance lifecycles are controlled declaratively; imperative chat commands (`:stop`, `/stop all`, `:kill`, `:reborn`, `:handoff:`, `:interrupt`, `/model`, `/effort`, `/goal`) are retired and rejected before commit. A finished turn leaves an Instance available for follow-up messages; an idle Instance sleeps and wakes on its next message.
 The retired `:new` and `:once` launch
 suffixes are rejected, not translated. Quote paths with spaces, for example
 `@auto pwd:"C:\Projects\My App" Fix the failing test`. Double a literal

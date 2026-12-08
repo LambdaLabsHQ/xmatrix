@@ -226,6 +226,13 @@ export async function startNewConversation(page: Page) {
   return page.getByTestId("new-conversation");
 }
 
+export async function startMobileNewConversation(page: Page) {
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Flow" }).tap();
+  await page.getByRole("button", { name: "New flow" }).tap();
+  return page.getByTestId("new-conversation");
+}
+
 /** The workspace fixtures plus a page tree of these titles, each at the root, in order. */
 export async function installPageTreeStubs(page: Page, titles: string[]) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });

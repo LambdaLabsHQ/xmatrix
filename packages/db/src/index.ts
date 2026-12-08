@@ -1,4 +1,5 @@
 export {
+  capacityRejectedAtStart,
   createAuthorityDatabase,
   lostBeforeCommit,
   type AuthorityDatabaseOptions,
@@ -9,6 +10,15 @@ export {
   cloudflarePostgresStream,
   openCloudflarePostgresSockets,
 } from "./cloudflare-socket.js";
+export {
+  CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL,
+  CHANNEL_ABOUT_DUE_SQL,
+  clearChannelAboutSchedule,
+  deferChannelAboutSchedule,
+  readChannelAboutSchedule,
+  scheduleChannelAboutUpdate,
+  type ChannelAboutScheduleRow,
+} from "./channel-about-schedule.js";
 export {
   legacyChannelRouteUuidRanges,
   PostgresChannelCatalogRepository,
@@ -86,12 +96,20 @@ export {
 } from "./membership-directory.js";
 export {
   MessageAuthorityError,
+  MESSAGE_MUTATION_ACCESS,
   PostgresMessageRepository,
   type AppendPostgresMessage,
+  type MessageEditFamily,
+  type MessageMutationFamily,
   type ChannelLiveAudience,
   type MessageLiveRouting,
   type MessagePrincipal,
+  type MessageOutlineCandidate,
+  type MessageOutlineCandidatesInput,
   type MessageSearchCandidate,
+  type PostgresDocumentPatchBatchInput,
+  type PostgresDocumentPatchBatchResult,
+  type PostgresDocumentPatchOperation,
   type PostgresMessagePlacement,
   type PostgresMessageAgentRunIdentity,
   type PostgresMessageCollectionMutation,
@@ -101,6 +119,13 @@ export {
   type PostgresSenderSnapshotRepair,
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
+export {
+  PostgresBlockEvaluationTraceRepository,
+  mergeEvaluationTraceTurns,
+  upsertBlockEvaluationTraceInTx,
+  type UpsertBlockEvaluationTraceInput,
+  type ListBlockEvaluationTracesInput,
+} from "./block-evaluation-trace-control.js";
 export {
   resolveMessageWorkTarget,
   type MessageWorkTargetInput,
@@ -191,6 +216,7 @@ export {
 export {
   PostgresRuntimeRepository,
   RuntimeControlError,
+  type InstanceBirthplace,
 } from "./runtime-control.js";
 export {
   allocateInstanceOrdinals, instanceOrdinalFor, naturalInstanceOrdinal, NaturalKeyError, reserveNaturalKey,
@@ -370,7 +396,13 @@ export { PostgresAppActionRequestRepository, type AppActionRequestPayload,
   type XUploadReference, type XExecutingUpload, type XUploadOutcome } from "./app-action-request-control.js";
 export { PostgresGmailRoutingRepository, type GmailRoutingJob, type GmailRoutingSelection } from "./gmail-routing-control.js";
 
-export { databaseFailureEvidence, linkDatabaseFailures, parseDatabaseFailureEvidence } from "./database-failure-evidence.js";
+export {
+  databaseFailureEvidence,
+  databaseFailureExtras,
+  linkDatabaseFailures,
+  parseDatabaseFailureEvidence,
+  parseDatabaseFailureExtras,
+} from "./database-failure-evidence.js";
 
 export { PostgresMessageAskRepository, readMessageAsks } from "./message-asks.js";
 export { enqueueNornEventDeliveries, PostgresNornProgramRepository, readDeletedConversations, readHoldingNornPrograms, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, readWaitingNornPrograms, NORN_AUTHORITY_LEFT_SPACE, NORN_DELIVERY_PREFIX, NORN_REMOVED_FROM_PAGE, NORN_HANDED_ON_REASON, NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL,

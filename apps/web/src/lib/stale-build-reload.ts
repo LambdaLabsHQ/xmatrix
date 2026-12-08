@@ -1,4 +1,7 @@
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { currentWebBuildId } from "@/lib/web-release-meta";
+
+export { currentWebBuildId };
 
 export const STALE_BUILD_RELOAD_STORAGE_KEY = "xmatrix:stale-build-reload:v1";
 export const STALE_BUILD_RELOAD_COOLDOWN_MS = 60_000;
@@ -9,10 +12,6 @@ const WEB_BUILD_CHECK_TIMEOUT_MS = 5_000;
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 interface ReloadAttemptRecord { buildId: string; at: number }
-
-export function currentWebBuildId(): string {
-  return process.env.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID?.trim() || "";
-}
 
 function browserSessionStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
@@ -91,6 +90,13 @@ export interface WebBuildMonitorOptions {
   pollIntervalMs?: number;
   hiddenReloadDelayMs?: number;
   checkTimeoutMs?: number;
+  /**
+   * Check once as the page starts (default on). The app shell is served from
+   * the Service Worker cache first, so the first open after a deploy can run
+   * the build before it; caught at start, before anything is typed, the page
+   * reloads onto the live build right away.
+   */
+  checkOnStart?: boolean;
 }
 
 function handleSlot<H>(clear: (handle: H) => void) {
@@ -146,12 +152,8 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
     }, hiddenReloadDelayMs));
   };
 
-  const checkForUpdate = () => {
-    if (life.signal.aborted || updateReady || inFlight || isHidden() || !isOnline()) return;
-    const currentTime = now();
-    if (currentTime - lastCheckedAt < minCheckIntervalMs) return;
-    lastCheckedAt = currentTime;
-
+  // Asks for the live build once; when it is newer than this page, polling stops and `onNewer` decides.
+  const fetchLatest = (onNewer: () => void) => {
     const controller = new AbortController();
     inFlight = controller;
     const timeout = setTimer(() => controller.abort(), checkTimeoutMs);
@@ -160,7 +162,7 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
         if (life.signal.aborted || !latest || latest === buildId) return;
         updateReady = true;
         poll.clear();
-        if (isHidden()) scheduleHiddenReload();
+        onNewer();
       })
       .catch(() => undefined)
       .finally(() => {
@@ -169,12 +171,34 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
       });
   };
 
+  const checkForUpdate = () => {
+    if (life.signal.aborted || updateReady || inFlight || isHidden() || !isOnline()) return;
+    const currentTime = now();
+    if (currentTime - lastCheckedAt < minCheckIntervalMs) return;
+    lastCheckedAt = currentTime;
+
+    fetchLatest(() => {
+      if (isHidden()) scheduleHiddenReload();
+    });
+  };
+
   const unsubscribeVisibility = subscribeVisibility(() => {
     if (life.signal.aborted) return;
     if (isHidden()) scheduleHiddenReload();
     else { hiddenReload.clear(); checkForUpdate(); }
   });
   poll.set(setPeriodic(checkForUpdate, pollIntervalMs));
+
+  if (options.checkOnStart ?? true) {
+    fetchLatest(() => {
+      // A stale shell caught at start: nothing has been written yet, so move onto the live build now.
+      if (isOnline() && options.canReloadQuietly()) {
+        options.onBeforeReload?.();
+        if (tryReloadStaleBuild({ buildId, storage: options.storage, now: now(), reload: options.reload })) return;
+      }
+      if (isHidden()) scheduleHiddenReload();
+    });
+  }
 
   return () => {
     life.abort();

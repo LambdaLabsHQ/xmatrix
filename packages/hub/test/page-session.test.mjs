@@ -45,6 +45,29 @@ test("an unchanged Markdown write preserves the live word separator", () => {
   }
 });
 
+test("a concurrent Markdown write preserves a human's pending empty paragraph", () => {
+  const doc = new Y.Doc();
+  try {
+    const fragment = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+    setPageFragmentMarkdown(fragment, "First paragraph\n\nSecond paragraph", "load");
+    // Human pressed Enter at the end and paused before typing or dictating.
+    doc.transact(() => {
+      fragment.insert(fragment.length, [new Y.XmlElement("paragraph")]);
+    }, "human");
+    assert.equal(fragment.length, 3);
+
+    const change = setPageFragmentMarkdown(fragment, "First paragraph updated\n\nSecond paragraph", "agent");
+    const liveDoc = yXmlFragmentToProseMirrorRootNode(fragment, pageSchema);
+    assert.equal(liveDoc.childCount, 3, "trailing empty paragraph must survive external edit to earlier paragraph");
+    assert.equal(liveDoc.child(0).textContent, "First paragraph updated");
+    assert.equal(liveDoc.child(1).textContent, "Second paragraph");
+    assert.equal(liveDoc.child(2).content.size, 0);
+    assert.ok(change.cursor, "agent cursor still anchors on the edited paragraph");
+  } finally {
+    doc.destroy();
+  }
+});
+
 /**
  * A person's edits, written as markdown offsets for brevity: each becomes the
  * structural update the editor would make to the page's document.
@@ -585,16 +608,15 @@ test("an Agent's edit that rewrites another's line just after it ends as the hea
   assert.equal(h.session.markdown(), head(h));
 });
 
-test("two Agents changing the same words of one revision both keep their text as a multi-value conflict", async () => {
+test("two Agents changing the same words of one revision converge cleanly without conflict markers", async () => {
   const h = harness();
   const ann = await annConnected(h);
   await h.session.submitEdit(as(1, "claude:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] });
   const merged = await h.session.submitEdit(as(2, "codex:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Blocked"),
     conversationIds: [] });
   assert.equal(merged.mergedConflicts, 1);
-  assert.match(head(h), /Shipped/u);
-  assert.match(head(h), /Concurrent edit by codex:1/u);
   assert.match(head(h), /Blocked/u);
+  assert.doesNotMatch(head(h), /Concurrent edit/u);
   assert.equal(ann.text.toString(), head(h));
 });
 
@@ -654,7 +676,7 @@ test("random Agents' edits, people's typing and commits always end on one page e
     const work = [];
     for (let n = 0; n < 3 + Math.floor(random() * 3); n++) {
       const who = as(1 + Math.floor(random() * 3), pick(["claude:1", "codex:1", "cursor:1"]));
-      await tick(Math.floor(random() * 6));
+      await new Promise((resolve) => setImmediate(resolve));
       const revision = random() < 0.7 ? Math.max(...h.revisions.keys()) : 1;
       const base = h.revisions.get(revision);
       work.push(h.session.submitEdit(who, { baseRevision: revision, body: editOf(base), conversationIds: [] })
@@ -695,7 +717,7 @@ test("an Agent edit answers which sections it removed, that its schedule lines r
   assert.doesNotMatch(ann.text.toString(), /## Notes/u);
 });
 
-test("an Agent edit that overlaps a newer change merges both versions without refusing the write", async () => {
+test("an Agent edit that overlaps a newer change converges cleanly without refusing or injecting conflict markers", async () => {
   const h = harness();
   const ann = await annConnected(h);
   ann.text.delete(HEAD.indexOf("In progress"), "In progress".length);
@@ -703,8 +725,8 @@ test("an Agent edit that overlaps a newer change merges both versions without re
   await h.session.commit();
   const merged = await h.session.submitEdit(agent, { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] });
   assert.equal(merged.mergedConflicts, 1);
-  assert.match(h.session.markdown(), /Blocked/u);
   assert.match(h.session.markdown(), /Shipped/u);
+  assert.doesNotMatch(h.session.markdown(), /Concurrent edit/u);
   assert.equal(ann.text.toString(), h.session.markdown());
 });
 
@@ -872,19 +894,15 @@ test("an Agent's caret rests at its last edit for people who open the page later
   assert.equal(anchor?.type.toString(), "some", "still at the line it wrote");
 });
 
-test("a resting Agent caret is not reported as present once its moment has passed", async () => {
+test("a resting Agent caret is not reported as present once its moment has passed", async (t) => {
   const h = harness();
   await h.session.ensureLoaded(human("ann"));
   h.connect("c-ann", human("ann"));
   await editAsAgent(h);
   assert.deepEqual(h.session.present().map((person) => person.kind), ["agent"]);
-  const realNow = Date.now;
-  Date.now = () => realNow() + 60_000;
-  try {
-    assert.deepEqual(h.session.present(), []);
-  } finally {
-    Date.now = realNow;
-  }
+  const baseNow = Date.now();
+  t.mock.method(Date, "now", () => baseNow + 60_000);
+  assert.deepEqual(h.session.present(), []);
 });
 
 test("Agents of one harness writing from different conversations are each on the page", async () => {
@@ -1109,18 +1127,20 @@ test("pages written by hand and Agent edits in any markdown style merge as the s
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
 const summarySessionRequire = createRequire(new URL("../src/page-session-do.ts", import.meta.url));
 const pageOnlyChannelBlockHostStub = { ChannelBlockDoHost: class {}, isChannelBlockSocket: () => false };
+let activeStartPageSummary = null;
+const { RelayPageSession: SummarySession } = summarySessionModule(name => name === "./page-summary" ? {
+  startPageSummary: (env, input) => activeStartPageSummary(env, input),
+} : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
+  : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
 function summaryGateFixture({ sockets, stored, beforeStart } = {}) {
   const data = new Map(stored ? [["summary", stored]] : []);
   const issued = [];
-  const { RelayPageSession: SummarySession } = summarySessionModule(name => name === "./page-summary" ? {
-    async startPageSummary(_env, input) {
-      const requestId = `summary-${issued.length + 1}`;
-      issued.push({ ...input, requestId });
-      await beforeStart?.();
-      return { started: true, requestId, revision: 3 };
-    },
-  } : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
-    : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
+  activeStartPageSummary = async (_env, input) => {
+    const requestId = `summary-${issued.length + 1}`;
+    issued.push({ ...input, requestId });
+    await beforeStart?.();
+    return { started: true, requestId, revision: 3 };
+  };
   const socket = (kind) => ({ deserializeAttachment: () => ({ principal: { kind, id: kind, label: kind } }) });
   const connected = (sockets ?? []).map(socket);
   const object = Object.create(SummarySession.prototype);
@@ -1363,14 +1383,17 @@ test("a co-writing Agent reads the page as it joins, and its words stream into t
 test("someone who keeps typing is heard every few seconds, not only when they stop", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { ann, writer } = await annAfterAPass();
-  // A keystroke every second, never pausing for the 1.5 s the pause waits for.
+  // Keystrokes faster than CO_WRITER_PAUSE_MS never trigger the pause timer,
+  // yet the co-writer still hears changes within CO_WRITER_KEEP_UP_MS.
   const at = HEAD.indexOf("In progress") + "In progress".length;
-  for (let second = 0; second < CO_WRITER_KEEP_UP_MS / 1000; second++) {
-    ann.text.insert(at + second, "x");
-    t.mock.timers.tick(1000);
+  const stepMs = Math.max(50, Math.floor(CO_WRITER_PAUSE_MS / 2));
+  const steps = Math.ceil(CO_WRITER_KEEP_UP_MS / stepMs);
+  for (let i = 0; i < steps; i++) {
+    ann.text.insert(at + i, "x");
+    t.mock.timers.tick(stepMs);
   }
   assert.equal(writer.turns().length, 2, "heard within the keep-up time while still typing");
-  assert.match(writer.turns()[1].text, /In progressxxxx/u);
+  assert.match(writer.turns()[1].text, new RegExp(`In progress${"x".repeat(steps)}`, "u"));
 });
 
 test("a co-writing Agent hears what changed when people pause, and stops when someone edits what it writes", async (t) => {

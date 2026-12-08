@@ -53,11 +53,13 @@ jobs:
       tag: ${{ steps.identity.outputs.tag }}
       scope: ${{ steps.identity.outputs.scope }}
       channel: ${{ steps.identity.outputs.channel }}
+      web_content_hit: ${{ steps.web_content.outputs.hit || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
+          filter: blob:none
       - &restore_release_checkout
         name: Restore full checkout after stale sparse state
         shell: bash
@@ -73,6 +75,7 @@ jobs:
           test -f .github/actions/setup-pnpm-node/action.yml
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
         with:
           install-deps: "false"
 
@@ -120,24 +123,45 @@ jobs:
           # A runner-side "fetch failed" is retried rather than failing the job.
           retries: 3
           script: |
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              per_page: 100,
-            });
-            if (releases.some((release) => !release.draft && release.tag_name === process.env.CURRENT_TAG)) {
-              core.setFailed(`Production receipt ${process.env.CURRENT_TAG} already exists; use its authoritative run`);
-              return;
+            // Direct tag lookup avoids paginating 1000+ historical releases (~11s).
+            try {
+              const { data: existing } = await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag: process.env.CURRENT_TAG,
+              });
+              if (existing && !existing.draft) {
+                core.setFailed(`Production receipt ${process.env.CURRENT_TAG} already exists; use its authoritative run`);
+                return;
+              }
+            } catch (error) {
+              if (error?.status !== 404) throw error;
             }
             // Betas and stables share one ascending line: X.Y.Z-beta.N < X.Y.Z.
             const order = (tag) => {
               const match = /^xmatrix-v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/.exec(tag);
               return match && [match[1], match[2], match[3], match[4] ?? Infinity].map(Number);
             };
-            const latest = releases
+            const pickLatest = (releases) => releases
               .filter((release) => !release.draft && order(release.tag_name))
               .map((release) => ({ version: release.tag_name.slice("xmatrix-v".length), key: order(release.tag_name) }))
               .sort((a, b) => b.key[0] - a.key[0] || b.key[1] - a.key[1] || b.key[2] - a.key[2] || b.key[3] - a.key[3])[0];
+            // Releases are strictly monotonic; page 1 (newest 100) carries the current floor.
+            const { data: recent } = await github.rest.repos.listReleases({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+              page: 1,
+            });
+            let latest = pickLatest(recent);
+            if (!latest && recent.length === 100) {
+              const all = await github.paginate(github.rest.repos.listReleases, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100,
+              });
+              latest = pickLatest(all);
+            }
             core.setOutput("latest_version", latest?.version || "0.16.2");
 
       - name: Validate tag, versions, ancestry, cleanliness, and monotonicity
@@ -146,6 +170,20 @@ jobs:
         run: |
           node scripts/version.mjs check
           node scripts/production-release-policy.mjs validate-checkout "$GITHUB_REF_NAME"
+
+      # Advisory check (~200ms ls-remote, no secrets): if a content-addressed
+      # Web bundle for this exact tree + channel is already in R2, skip the
+      # `web-build` job so `web / deploy` starts immediately alongside `hub`.
+      # `web / deploy` independently recomputes the secret-bound `contentKey`
+      # and verifies SHA-256 digests before deploying (falling back inline on miss).
+      - id: web_content
+        name: Check whether a prebuilt content-addressed Web bundle exists
+        if: contains(format(',{0},', steps.identity.outputs.scope), ',web,')
+        env:
+          RELEASE_CHANNEL: ${{ steps.identity.outputs.channel }}
+          DEPLOY_SHA: ${{ steps.identity.outputs.deploy_sha }}
+          NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED: ${{ vars.NEXT_PUBLIC_BETTER_AUTH_GOOGLE_ENABLED }}
+        run: node scripts/web-release-handoff.mjs lookup-ledger "$RELEASE_CHANNEL" "$DEPLOY_SHA"
 
       - name: Require successful exact-SHA selected request evidence
         uses: actions/github-script@v7
@@ -169,14 +207,38 @@ jobs:
             }
             // Run discovery and job conclusions share one bounded evidence
             // window. A temporarily omitted current run is not a duplicate.
+            // HTTP 5xx and network failures are the same kind of omission:
+            // actions/github-script stops after three retries, which is
+            // shorter than this window (2026-12-04 runs 47237516765 and
+            // 47240502660 died on HTTP 502). A 4xx, a reported failure, or
+            // silence through the deadline still refuses the deploy.
             const evidenceDeadline = Date.now() + 10 * 60_000;
+            const transientGithub = (error) => {
+              const status = Number(error?.status ?? error?.response?.status);
+              if (status >= 500 && status < 600) return true;
+              if (status >= 400 && status < 500) return false;
+              return /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|network/i.test(String(error?.message ?? ""));
+            };
             const readEvidence = async (read, complete) => {
               let evidence = [];
+              let transportError = null;
               for (let attempt = 0; attempt < 120; attempt += 1) {
                 if (attempt) await new Promise((resolve) => setTimeout(resolve, 5000));
                 if (Date.now() >= evidenceDeadline) break;
-                evidence = await read();
+                try {
+                  evidence = await read();
+                  transportError = null;
+                } catch (error) {
+                  if (!transientGithub(error)) throw error;
+                  transportError = error;
+                  core.notice?.(`GitHub evidence read returned ${error.status ?? error.message}; retrying inside the evidence window`);
+                  continue;
+                }
                 if (complete(evidence)) break;
+              }
+              if (transportError && !complete(evidence)) {
+                core.setFailed(`Production evidence could not be read within the evidence window (${transportError.status ?? transportError.message}); retry its failed jobs`);
+                return null;
               }
               return evidence;
             };
@@ -200,7 +262,7 @@ jobs:
                   page,
                   cachebust: `runs-${process.env.GITHUB_RUN_ATTEMPT ?? 0}-${readNumber}-${page}`,
                   headers: { "Cache-Control": "no-cache" },
-                  request: { timeout: 10_000 },
+                  request: { retries: 0, timeout: 10_000 },
                 });
                 const batch = data.workflow_runs ?? [];
                 runs.push(...batch);
@@ -214,6 +276,7 @@ jobs:
               (runs) => runs.some((run) =>
                 run.event === "workflow_dispatch" && run.head_sha === process.env.DEPLOY_SHA && run.id <= context.runId),
             );
+            if (productionRuns === null) return;
             const authoritative = productionRuns
               .filter((run) => run.event === "workflow_dispatch" && run.head_sha === process.env.DEPLOY_SHA)
               .sort((left, right) => left.id - right.id)[0];
@@ -229,9 +292,15 @@ jobs:
               core.setFailed("request_run_id must identify the authorizing Production Release Request");
               return;
             }
-            const { data: requestRun } = await github.rest.actions.getWorkflowRun({
-              ...context.repo, run_id: Number(process.env.REQUEST_RUN_ID),
-            });
+            const requestRows = await readEvidence(async () => {
+              const { data } = await github.rest.actions.getWorkflowRun({
+                ...context.repo, run_id: Number(process.env.REQUEST_RUN_ID),
+                request: { retries: 0, timeout: 10_000 },
+              });
+              return [data];
+            }, (rows) => Array.isArray(rows) && rows.length === 1);
+            if (requestRows === null) return;
+            const requestRun = requestRows[0];
             if (requestRun.path !== ".github/workflows/production-release-request.yml" ||
                 requestRun.event !== "workflow_dispatch" ||
                 requestRun.head_branch !== "main") {
@@ -264,7 +333,7 @@ jobs:
               ...context.repo, run_id: requestRun.id, filter: "latest", per_page: 100,
               cachebust: `jobs-${process.env.GITHUB_RUN_ATTEMPT ?? 0}-${jobEvidenceReads += 1}`,
               headers: { "Cache-Control": "no-cache" },
-              request: { timeout: 10_000 },
+              request: { retries: 0, timeout: 10_000 },
             }), (evidence) => {
               const authorities = evidence.filter((job) => job.name === authorityName);
               const gates = ["plan", "gates"].map(name => evidence.find(job => job.name === name));
@@ -273,6 +342,7 @@ jobs:
                 (gates.every(job => job?.conclusion === "success") &&
                  authorities.length === 1 && authorities[0].status === "completed" && authorities[0].conclusion === "success");
             });
+            if (jobs === null) return;
             const authorities = jobs.filter((job) => job.name === authorityName);
             // The request's `gates` job passes only when every gate its scope
             // selects passed (ci.yml's aggregate and the iOS gate).
@@ -299,10 +369,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
       - *restore_release_checkout
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/db"
 
       - name: Require isolated production PostgreSQL credentials
         shell: bash
@@ -322,60 +394,20 @@ jobs:
             exit 1
           fi
 
-      - name: Plan and apply exact-tag expand migrations
+      - name: Plan, apply exact-tag expand migrations, and verify shards in parallel
         shell: bash
         working-directory: packages/db
         env:
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
           PRIMARY_DATABASE_URL: ${{ secrets.POSTGRES_MIGRATION_DATABASE_URL }}
           SHARD_1_DATABASE_URL: ${{ secrets.POSTGRES_SHARD_1_MIGRATION_DATABASE_URL }}
-        run: |
-          set -euo pipefail
-          DATABASE_URL="$PRIMARY_DATABASE_URL" POSTGRES_SHARD_ID=shard-0 \
-            node scripts/migrate.mjs plan --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-primary-plan.json"
-          DATABASE_URL="$SHARD_1_DATABASE_URL" POSTGRES_SHARD_ID=shard-1 \
-            node scripts/migrate.mjs plan --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-shard-1-plan.json"
-          DATABASE_URL="$PRIMARY_DATABASE_URL" POSTGRES_RUNTIME_ROLE=xmatrix_prod_runtime \
-            POSTGRES_SHARD_ID=shard-0 node scripts/migrate.mjs apply \
-            --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-primary-apply.json"
-          DATABASE_URL="$SHARD_1_DATABASE_URL" \
-            POSTGRES_RUNTIME_ROLE=xmatrix_prod_shard_1_runtime \
-            POSTGRES_SHARD_ID=shard-1 node scripts/migrate.mjs apply \
-            --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-shard-1-apply.json"
-
-      - name: Verify production PostgreSQL primary substrate and runtime access
-        shell: bash
-        working-directory: packages/db
-        env:
-          DATABASE_URL: ${{ secrets.POSTGRES_MIGRATION_DATABASE_URL }}
-          POSTGRES_RUNTIME_ROLE: xmatrix_prod_runtime
-          POSTGRES_SHARD_ID: shard-0
           POSTGRES_FLEET_SHARD_IDS: shard-0,shard-1
           POSTGRES_CAPACITY_CLASS: shared-single-node-v1
         run: |
           set -euo pipefail
-          pnpm substrate:verify | tee "$RUNNER_TEMP/production-postgres-primary-substrate.json"
-          node scripts/substrate.mjs runtime-access \
-            | tee "$RUNNER_TEMP/production-postgres-primary-runtime-access.json"
-
-      - name: Verify production PostgreSQL shard-1 substrate and runtime access
-        shell: bash
-        working-directory: packages/db
-        env:
-          DATABASE_URL: ${{ secrets.POSTGRES_SHARD_1_MIGRATION_DATABASE_URL }}
-          POSTGRES_RUNTIME_ROLE: xmatrix_prod_shard_1_runtime
-          POSTGRES_SHARD_ID: shard-1
-          POSTGRES_FLEET_SHARD_IDS: shard-0,shard-1
-          POSTGRES_CAPACITY_CLASS: shared-single-node-v1
-        run: |
-          set -euo pipefail
-          pnpm substrate:verify | tee "$RUNNER_TEMP/production-postgres-shard-1-substrate.json"
-          node scripts/substrate.mjs runtime-access \
-            | tee "$RUNNER_TEMP/production-postgres-shard-1-runtime-access.json"
+          node scripts/production-readiness.mjs \
+            --revision="$DEPLOY_SHA" \
+            --out-dir="$RUNNER_TEMP"
 
       - name: Verify pinned production Hyperdrive bindings and policy
         shell: bash
@@ -424,16 +456,17 @@ jobs:
       release_scope: ${{ needs.preflight.outputs.scope }}
     secrets: inherit
 
-  # Building the Web bundle mutates nothing users can reach, so it starts
-  # alongside the Hub deploy; only the deploy waits for Hub. It waits for
-  # PostgreSQL readiness like the Hub deploy, so a train blocked there keeps the
-  # exact preflight/PG-readiness shape production-release-recovery.yml proves.
+  # When Hub also ships in this train, build Web in parallel with PostgreSQL
+  # readiness and Hub deploy so both finish together. When Web ships without
+  # Hub, `web` consumes the train's `web-prebuilt` handoff directly (or falls
+  # back to building inline), avoiding a 45s redundant R2-to-R2 copy job.
   web-build:
-    needs: [preflight, verify-production-postgres]
+    needs: [preflight]
     if: >-
-      always() && needs.preflight.result == 'success' &&
-      (needs.verify-production-postgres.result == 'skipped' || needs.verify-production-postgres.result == 'success') &&
-      contains(format(',{0},', needs.preflight.outputs.scope), ',web,')
+      needs.preflight.result == 'success' &&
+      contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
+      contains(format(',{0},', needs.preflight.outputs.scope), ',hub,') &&
+      needs.preflight.outputs.web_content_hit != 'true'
     uses: ./.github/workflows/server-release.yml
     permissions:
       actions: read
@@ -445,13 +478,19 @@ jobs:
       release_scope: ${{ needs.preflight.outputs.scope }}
     secrets: inherit
 
+  # Starts alongside `hub / deploy` (after PG readiness and `web-build`) so
+  # checkout, Wrangler install, request re-verification, R2 bundle download,
+  # and staged `wrangler versions upload` overlap with Hub's deploy. When Hub
+  # ships in the same train, `web / deploy` waits on Hub's R2 live signal +
+  # live Hub compatibility smoke before activating traffic, so Web never
+  # mutates production ahead of Hub.
   web:
-    needs: [preflight, hub, web-build]
+    needs: [preflight, verify-production-postgres, web-build]
     if: >-
       always() && needs.preflight.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
-      (needs.hub.result == 'skipped' || needs.hub.result == 'success') &&
-      needs.web-build.result == 'success'
+      (needs.verify-production-postgres.result == 'skipped' || needs.verify-production-postgres.result == 'success') &&
+      (needs.web-build.result == 'success' || ((needs.preflight.outputs.web_content_hit == 'true' || !contains(format(',{0},', needs.preflight.outputs.scope), ',hub,')) && needs.web-build.result == 'skipped'))
     uses: ./.github/workflows/server-release.yml
     permissions:
       actions: read
@@ -493,6 +532,7 @@ jobs:
           test -f .github/actions/setup-pnpm-node/action.yml
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
         with:
           install-deps: "false"
       - name: Require live Hub admission for selected client version
@@ -529,6 +569,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    with:
+      version: ${{ needs.preflight.outputs.version }}
     secrets: inherit
 
   cli:
@@ -605,11 +647,12 @@ jobs:
     environment: production
     runs-on: *release_runner
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
+          fetch-depth: 1
       - &restore_release_checkout9
         name: Restore full checkout after stale sparse state
         shell: bash
@@ -621,8 +664,11 @@ jobs:
           git config --local --unset-all core.sparseCheckout || true
           git config --local --unset-all core.sparseCheckoutCone || true
           git read-tree -mu HEAD
-          test -f .github/actions/setup-pnpm-node/action.yml
+          test -f scripts/r2-release-store.mjs
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
+        with:
+          install-deps: "false"
       - name: Record successful ${{ needs.preflight.outputs.scope }} component deployment
         id: receipt
         uses: actions/github-script@v7
@@ -703,23 +749,6 @@ jobs:
             --bucket xmatrix-release-receipts \
             --prefix "production/${{ needs.preflight.outputs.tag }}/deployment" \
             --directory "$receipt_dir"
-
-  receipt:
-    name: selected train receipt
-    needs: [preflight, deployment-receipt]
-    if: always() && needs.preflight.result == 'success' && needs.deployment-receipt.result == 'success'
-    environment: production
-    runs-on: *release_runner
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.preflight.outputs.deploy_sha }}
-      - *restore_release_checkout9
-      - uses: ./.github/actions/setup-pnpm-node
-        with:
-          install-deps: "false"
       - name: Publish immutable selected release receipt
         env:
           GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN || github.token }}
@@ -742,14 +771,14 @@ jobs:
         run: node scripts/release-notes.mjs
 
   # Apple sends a sandbox TEST notification to the deployed Hub and reports its
-  # answer (docs/operations/ios-app-store-subscriptions.md). It runs after the
-  # receipts, which never wait on it: a failure here marks the run without
-  # withholding the receipt of a deployment that already happened.
+  # answer (docs/operations/ios-app-store-subscriptions.md). It runs in parallel
+  # with the receipts once Hub is live; receipts never wait on it, so a failure
+  # here marks the run without withholding the receipt or holding the train tail.
   app-store-notifications:
     name: App Store notifications reach the Hub
-    needs: [preflight, receipt]
+    needs: [preflight, hub]
     if: >-
-      always() && needs.receipt.result == 'success' &&
+      always() && needs.hub.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',hub,')
     environment: production
     runs-on: *release_runner
@@ -758,9 +787,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
+          fetch-depth: 1
           persist-credentials: false
       - *restore_release_checkout9
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/hub..."
       - name: Build the packages the check imports
         run: pnpm --filter @xmatrix/protocol build
       - name: Send Apple's TEST notification and read the Hub's answer

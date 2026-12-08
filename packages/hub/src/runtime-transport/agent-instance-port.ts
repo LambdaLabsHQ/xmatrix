@@ -12,12 +12,16 @@ import {
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
   crossChannelReplyRelay,
+  inferClientReleaseChannel,
   isLiveAgentStatus,
+  normalizeClientPlatform,
   routingModelEffortOptions,
   routingModelOptionNamed,
   routingModelOptions,
   sanitizeAgentInstancePresentation,
   type AgentStatus,
+  type ClientPlatform,
+  type ClientReleaseChannel,
   type LiveAgentStatus,
   type MessageSender,
 } from "@xmatrix/protocol";
@@ -26,7 +30,7 @@ import {
   AgentInstanceConnectionController,
   type AgentInstanceConnectionPort,
 } from "../connections/agent-instance/controller";
-import { RuntimeClientOperationError, type RuntimeFailureStage } from "./runtime-operation-failure";
+import { RuntimeClientOperationError, runtimeOperationFailure, type RuntimeFailureStage } from "./runtime-operation-failure";
 import {
   admissionGate,
   closedIfRefused,
@@ -35,7 +39,7 @@ import {
   RuntimeSocketRefused,
   type RuntimeSocketAdmit,
 } from "./runtime-socket-admission";
-import { RuntimeSocketState } from "./ordered-socket-dispatch";
+import { RuntimeSocketState, type OrderedSocketConcurrencyGate } from "./ordered-socket-dispatch";
 import {
   parseAgentInstanceHibernationAttachment,
   serializeAgentInstanceHibernationAttachment,
@@ -82,6 +86,40 @@ export const AGENT_INSTANCE_TURN_INTERRUPT_TIMEOUT_MS = 15_000;
 /** How long a switch addressed to an Instance that is still starting waits for its first report:
  * with the switch itself it stays inside the background budget the command is answered in. */
 export const AGENT_INSTANCE_STARTING_SWITCH_WAIT_MS = 15_000;
+/**
+ * Maximum concurrent machine-reachability reprojections per owner cell.
+ * Keeps a daemon disconnect/reconnect on a busy host from saturating
+ * PostgreSQL connection slots (`HUB-C9`/`CE`/`CJ`/`E5`/`EP`/`FP`/`9M`).
+ */
+export const REPROJECT_MACHINE_CONCURRENCY = 2;
+
+/** FIFO concurrency gate shared across sockets for machine-reachability reprojection. */
+class ConcurrencyGate implements OrderedSocketConcurrencyGate {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(private readonly limit: number) {}
+
+  acquire(): Promise<() => void> {
+    const grant = (): (() => void) => {
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const next = this.waiters.shift();
+        if (next) next();
+        else this.active -= 1;
+      };
+    };
+    if (this.active < this.limit) {
+      this.active += 1;
+      return Promise.resolve(grant());
+    }
+    return new Promise((resolve) => {
+      this.waiters.push(() => resolve(grant()));
+    });
+  }
+}
 
 export interface AgentInstanceRunPrincipal {
   ownerUserId: string;
@@ -134,6 +172,10 @@ export interface AgentInstanceRuntimeSession {
   connectedAt: string;
   lastSeenAt: string;
   clientVersion?: string;
+  /** Coarse normalized OS family (`macos | windows | linux | ios | android`), ephemeral only. */
+  clientPlatform?: ClientPlatform;
+  /** Coarse release track (`stable | beta | dev`), ephemeral only. */
+  clientReleaseChannel?: ClientReleaseChannel;
   clientProtocolVersion?: number;
   clientCapabilities?: string[];
   presentation?: AgentInstancePresentation;
@@ -217,6 +259,8 @@ export interface AgentInstanceSocketBackend {
   ): void | Promise<void>;
   /** How the cell tells whether a connection's machine can act on what it is sent. */
   observeMachineReachability?(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void;
+  /** Publishes monotonic `channel_block_state` frames emitted by the single-writer DO to Channel watchers. */
+  observeBlockStatePublisher?(publish: (frame: import("@xmatrix/protocol").HumanChannelBlockStateMessage) => void): void;
   /** Checkpoint a connection whose machine became reachable or not, at its current report count. */
   reproject?(session: Readonly<AgentInstanceRuntimeSession>): Promise<void>;
 }
@@ -251,6 +295,10 @@ export class AgentInstanceRuntimeTransport {
   private readonly terminalTraceInstanceOrder: string[] = [];
   /** Sockets whose persisted hibernation attachment changed on the last frame. */
   private readonly dirtyAttachments = new WeakSet<WebSocket>();
+  /** Bounds concurrent DB writes when a machine daemon flips reachability across many sockets. */
+  private readonly reprojectGate = new ConcurrencyGate(REPROJECT_MACHINE_CONCURRENCY);
+  /** Sockets that already have a queued machine-reachability checkpoint waiting to start. */
+  private readonly pendingReproject = new WeakSet<WebSocket>();
 
   constructor(
     backend: AgentInstanceSocketBackend,
@@ -367,19 +415,27 @@ export class AgentInstanceRuntimeTransport {
    * The machine hosting the selected connections became reachable or not;
    * nothing else about them changed. Each records that, in its socket's own
    * order with its other reports, as its next checkpoint, then shows it.
+   *
+   * Fanout across sockets is concurrency-bounded and coalesced while queued so
+   * a daemon flap on a host with many live Instances cannot trigger a
+   * PostgreSQL connection-slot storm (`HUB-C9`/`CE`/`CJ`/`E5`/`EP`/`FP`/`9M`).
    */
   reprojectMachine(selected: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
     for (const [ws, session] of this.sockets.entries()) {
-      if (!selected(session)) continue;
+      if (!selected(session) || this.pendingReproject.has(ws)) continue;
+      this.pendingReproject.add(ws);
       void this.sockets.ordered.enqueue(ws, "reproject_machine", async () => {
+        this.pendingReproject.delete(ws);
         if (this.sockets.get(ws) !== session) return;
         session.run.presenceSequence = (session.run.presenceSequence ?? 0) + 1;
         await this.backend.reproject?.(session);
         const attachment = this.hibernationAttachment(ws);
         if (attachment) ws.serializeAttachment?.(attachment);
         await this.onPresenceChange?.({ reason: "update", session });
-      }).catch((error: unknown) => {
-        console.error("Agent Instance machine reachability fanout failed", error);
+      }, true, this.reprojectGate).catch((error: unknown) => {
+        this.pendingReproject.delete(ws);
+        const failure = runtimeOperationFailure(error);
+        console.warn("Agent Instance machine reachability fanout failed", failure);
       });
     }
   }
@@ -825,7 +881,7 @@ export class AgentInstanceRuntimeTransport {
           status: "unsupported",
           instanceId,
           mentionTarget,
-          message: `@${mentionTarget} 当前 CLI 版本不支持中断本轮（可升级 CLI 或使用 /stop）。`,
+          message: `@${mentionTarget} 当前 CLI 版本不支持中断本轮（可升级 CLI 或在 Collaborators 面板停止该实例）。`,
         };
       }
       if (!this.backend.awaitControlResult) {
@@ -869,7 +925,7 @@ export class AgentInstanceRuntimeTransport {
           status: "error",
           instanceId,
           mentionTarget,
-          message: `@${mentionTarget} 仍在运行（15 秒内未完成中断结算，实例保持运行中，未转为 /stop）。`,
+          message: `@${mentionTarget} 仍在运行（15 秒内未完成中断结算，实例保持运行中，未自动停止）。`,
         };
       }
       const outcome = result.interruptOutcome ?? "error";
@@ -1045,6 +1101,11 @@ export class AgentInstanceRuntimeTransport {
           oldSocket.close(1000, "Replaced by authenticated reconnect");
         }
         const now = new Date().toISOString();
+        const clientPlatform = normalizeClientPlatform(message.runtime.platform);
+        const clientReleaseChannel = inferClientReleaseChannel(
+          message.runtime.clientVersion,
+          message.runtime.releaseChannel,
+        );
         failureStage = "relay.send_confirmation";
         this.sockets.establish(ws, {
           principal: authentication.principal,
@@ -1052,6 +1113,8 @@ export class AgentInstanceRuntimeTransport {
           connectedAt: now,
           lastSeenAt: now,
           clientVersion: message.runtime.clientVersion,
+          ...(clientPlatform ? { clientPlatform } : {}),
+          ...(clientReleaseChannel ? { clientReleaseChannel } : {}),
           clientProtocolVersion: message.runtime.protocolVersion,
           clientCapabilities: message.runtime.capabilities,
           ...(authentication.presentation ? { presentation: authentication.presentation } : {}),

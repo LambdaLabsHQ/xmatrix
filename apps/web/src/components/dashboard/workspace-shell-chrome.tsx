@@ -46,19 +46,17 @@ import {
   viewLabels,
 } from "./workspace-shell-navigation";
 
+import { buildMobileCollaboratorSummary } from "./channel-collaborators-model";
 import {
   channelOnlineAgentAvatarItems,
   formatMember,
   memberPresence,
-  memberPresenceSummary,
   spaceRoleFor,
-  visibleHumanChannelMembers,
 } from "./workspace-shell-recovered";
 import type { SpaceChannelCatalog } from "./use-channel-catalog-paging";
 
 import {
   memo,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -85,6 +83,7 @@ import {
   CircleHelp,
   Hash,
   History as HistoryIcon,
+  ImagePlus,
   MessagesSquare,
   SquareArrowOutUpRight,
   Lock,
@@ -106,6 +105,8 @@ import {
   Users,
 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 
 import {
@@ -201,11 +202,11 @@ export const WorkspaceRail = memo(function WorkspaceRail({
       </button>
       <BetaTag className="mt-2" />
       <div className="mt-5 flex flex-1 flex-col items-center gap-2">
-        <RailButton active={activeView === "pages"} icon={BookOpen} label="Pages" onClick={() => onChangeView("pages")} />
+        <RailButton active={activeView === "pages"} icon={BookOpen} label="Memory" onClick={() => onChangeView("pages")} />
         <RailButton
           active={conversations}
           icon={MessagesSquare}
-          label="Channels"
+          label="Flow"
           onClick={() => onChangeView("messages")}
         />
         {/* One destination for the Space's machines and the agents on them; its pulse runs while one works. */}
@@ -403,8 +404,8 @@ export const MobileTabDock = memo(function MobileTabDock({
 }) {
   if (hidden) return null;
   const items: Array<{ view: AppView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { view: "pages", label: "Pages", icon: BookOpen },
-    { view: "messages", label: "Channels", icon: MessagesSquare },
+    { view: "pages", label: "Memory", icon: BookOpen },
+    { view: "messages", label: "Flow", icon: MessagesSquare },
     { view: "status", label: "Agents", icon: statusLive ? StatusPulseIconLive : StatusPulseIcon },
     { view: "more", label: "More", icon: MoreHorizontal },
   ];
@@ -541,7 +542,7 @@ export function RailButton({
         disabled={disabled}
         onClick={onClick}
         className={cn(
-          "relative flex size-10 items-center justify-center rounded-md text-muted-foreground transition hover:bg-white/[0.06] hover:text-foreground disabled:cursor-default",
+          "relative flex size-10 items-center justify-center rounded-full text-muted-foreground transition hover:bg-white/[0.16] hover:text-foreground disabled:cursor-default",
           active && "text-foreground hover:text-foreground",
           className
         )}
@@ -560,41 +561,20 @@ export function RailButton({
   );
 }
 
-type MobileCollaboratorFace = {
-  readonly key: string;
-  readonly name: string;
-  readonly harness: string | null;
-  readonly id: string;
-};
-
-function mobileCollaboratorSummary(channel: LiveChannel | null): {
-  readonly total: number;
-  readonly faces: readonly MobileCollaboratorFace[];
-} {
-  if (!channel) return { total: 0, faces: [] };
-  const items = channelOnlineAgentAvatarItems(channel);
-  const faces = items.slice(0, 3).map((item) => {
-    const presence = memberPresence(channel, item.member);
-    const harness = presence.kind === "agent" ? presence.registration?.harness ?? null : null;
-    return {
-      key: item.key,
-      name: formatMember(channel, item.member),
-      harness,
-      id: item.instance.id,
-    };
-  });
-  return { total: items.length, faces };
-}
-
 export function TopWorkspaceBar({
   page = null,
   onClosePage,
   composing = false,
   onCloseComposing,
+  draftMode = "open",
+  draftModeDisabled = false,
+  onToggleDraftMode,
+  onAttachDraftFiles,
   channel,
   hasConversationHead = false,
   spaces,
   currentSpaceId,
+  currentUserId,
   view,
   onBack,
   onOpenMore,
@@ -628,10 +608,15 @@ export function TopWorkspaceBar({
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
+  draftMode?: "open" | "closed";
+  draftModeDisabled?: boolean;
+  onToggleDraftMode?: () => void;
+  onAttachDraftFiles?: (files: readonly File[]) => void;
   channel: ChannelSnapshot | null;
   hasConversationHead?: boolean;
   spaces: SerializedSpace[];
   currentSpaceId: string | null;
+  currentUserId?: string;
   view: AppView;
   onBack: () => void;
   onOpenMore: () => void;
@@ -645,6 +630,38 @@ export function TopWorkspaceBar({
 }) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [mobileToast, setMobileToast] = useState<string | null>(null);
+  const mobileToastTimerRef = useRef<number | null>(null);
+  const draftAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const [draftAttachOwnerId] = useState(() => `mobile-draft-attach:${crypto.randomUUID()}`);
+  const showMobileToast = (text: string) => {
+    setMobileToast(text);
+    if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
+    mobileToastTimerRef.current = window.setTimeout(() => {
+      mobileToastTimerRef.current = null;
+      setMobileToast(null);
+    }, 1600);
+  };
+  useEffect(() => () => {
+    if (mobileToastTimerRef.current !== null) window.clearTimeout(mobileToastTimerRef.current);
+  }, []);
+  const openDraftMediaPicker = () => {
+    if (!onAttachDraftFiles) return;
+    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
+      openNativeAttachmentPanel({
+        multiple: true,
+        origin: { ownerId: draftAttachOwnerId, draftRevision: 0, scope: "new-conversation" },
+        deliver: (files) => {
+          if (files && files.length > 0) onAttachDraftFiles(Array.from(files));
+        },
+      });
+      return;
+    }
+    draftAttachInputRef.current?.click();
+  };
+  const draftModeLabel = draftMode === "closed"
+    ? "Closed: only people you add can see it"
+    : "Open: everyone in the Space can see it";
   const { conversationOverPage, pageOpen, composingOpen, conversationOpen, showBack } = mobileBackState(view, {
     channel: Boolean(channel), page: Boolean(page), composing, conversationOverPage: Boolean(onClosePageConversation),
   });
@@ -656,13 +673,13 @@ export function TopWorkspaceBar({
     undefined,
     Boolean(conversationOpen && channel && onOpenChannelCollaborators && !companion),
   );
-  const mobileCollaborators = useMemo(
-    () => mobileCollaboratorSummary(liveMobileChannel),
-    [liveMobileChannel],
-  );
   const currentSpace = currentSpaceId
     ? spaces.find((space) => space.id === currentSpaceId) || null
     : null;
+  const mobileCollaborators = useMemo(
+    () => buildMobileCollaboratorSummary(liveMobileChannel, currentSpace, currentUserId),
+    [currentSpace, currentUserId, liveMobileChannel],
+  );
   const spaceName = currentSpace?.name || "Workspace";
   // A dock tab's own screen is named by the dock, which is right there, so the
   // bar names only the Space. A screen pushed from More still needs the bar
@@ -675,7 +692,7 @@ export function TopWorkspaceBar({
       : conversationOpen && channel
       ? channelTitle(channel)
       : composingOpen
-      ? "New conversation"
+      ? "New flow"
       : pageOpen && page
       ? page.title
       : tabRoot
@@ -864,6 +881,61 @@ export function TopWorkspaceBar({
             containerTitle={page.title}
           />
         )}
+        {composingOpen && !companion && onAttachDraftFiles && (
+          <>
+            <input
+              ref={draftAttachInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              data-testid="mobile-new-conversation-file-input"
+              onChange={(event) => {
+                const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
+                event.currentTarget.value = "";
+                if (picked.length > 0) onAttachDraftFiles(picked);
+              }}
+            />
+            <button
+              type="button"
+              title="Attach photo, video, or file"
+              aria-label="Attach photo or video"
+              data-testid="mobile-new-conversation-attach"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openDraftMediaPicker();
+              }}
+              className="app-mobile-draft-attach-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            >
+              <ImagePlus className="size-4" aria-hidden="true" />
+            </button>
+          </>
+        )}
+        {composingOpen && !companion && onToggleDraftMode && (
+          <button
+            type="button"
+            title={draftModeLabel}
+            aria-label={draftModeLabel}
+            aria-pressed={draftMode === "closed"}
+            disabled={draftModeDisabled}
+            data-testid="mobile-new-conversation-visibility"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              const nextClosed = draftMode !== "closed";
+              onToggleDraftMode();
+              showMobileToast(nextClosed ? "Private · only people you add" : "Open · everyone in Space");
+            }}
+            className={cn(
+              "app-mobile-draft-visibility-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-card/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-45 md:hidden",
+              draftMode === "closed" ? "text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {draftMode === "closed" ? <Lock className="size-4" aria-hidden="true" /> : <Hash className="size-4" aria-hidden="true" />}
+          </button>
+        )}
         {conversationOpen && channel && onShareChannel && !companion && (
           <button
             type="button"
@@ -876,6 +948,7 @@ export function TopWorkspaceBar({
                 try {
                   await onShareChannel();
                   setShareCopied(true);
+                  showMobileToast("Link copied");
                   window.setTimeout(() => setShareCopied(false), 1600);
                 } catch {
                   /* clipboard unavailable; leave the control idle */
@@ -898,15 +971,15 @@ export function TopWorkspaceBar({
               event.stopPropagation();
               onOpenChannelCollaborators();
             }}
-            className="app-mobile-collaborators-button relative z-10 inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            className="app-mobile-collaborators-button pointer-events-auto relative z-10 inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1.5 text-muted-foreground shadow-none touch-manipulation hover:bg-card/10 hover:text-foreground md:hidden"
           >
             {mobileCollaborators.faces.length > 0 ? (
               <>
                 <span className="flex items-center -space-x-1.5">
-                  {mobileCollaborators.faces.map((face) => (
+                  {mobileCollaborators.faces.map((item) => (
                     <Face
-                      key={face.key}
-                      of={{ kind: "agent", name: face.name, harness: face.harness, id: face.id }}
+                      key={item.key}
+                      of={item.face}
                       size="xs"
                       shape="circle"
                       showKindBadge={false}
@@ -949,13 +1022,13 @@ export function TopWorkspaceBar({
           </button>
         )}
       </div>
-      {shareCopied && typeof document !== "undefined" &&
+      {mobileToast && typeof document !== "undefined" &&
         createPortal(
           <div
             aria-live="polite"
             className="xmatrix-app pointer-events-none fixed bottom-5 left-1/2 z-[var(--z-toast)] -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-2 text-sm font-medium text-popover-foreground shadow-xl md:hidden"
           >
-            Link copied
+            {mobileToast}
           </div>,
           document.body
         )}
@@ -1018,9 +1091,10 @@ export function MobileChannelSummaryPlaque({
                 type="button"
                 title={section ? `${page.title} › ${section.title}` : page.title}
                 onClick={() => onOpenPage(pageId)}
-                className="app-mobile-channel-page-chip flex h-7 max-w-[13rem] shrink-0 items-center gap-1.5 text-[13px] font-semibold active:opacity-60"
+                className="app-mobile-channel-page-chip flex min-h-[32px] max-w-[15rem] shrink-0 items-center gap-1.5 text-[13px] font-semibold active:opacity-60"
               >
-                <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+                <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="shrink-0 text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Memory ·</span>
                 <span className="truncate">{page.title}</span>
               </button>
             ))}
@@ -1261,7 +1335,7 @@ export const DesktopUpdateRestartDialog = memo(function DesktopUpdateRestartDial
   );
 });
 
-const channelTitleIconClassName = "flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50";
+const channelTitleIconClassName = "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50";
 
 /** The channel's own glyph: # when public, a lock when private. Whoever may
  * change visibility clicks it to switch; everyone else reads it. */
@@ -1436,12 +1510,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   const channelSpace = channel
     ? spaces.find((space) => space.id === channel.spaceId) || null
     : null;
-  const humanPresenceLabel = useCallback((live: ChannelSnapshot | null) => {
-    if (!live) return null;
-    const summary = memberPresenceSummary(live, channelSpace);
-    return `${summary.online}/${summary.total}`;
-  }, [channelSpace]);
-  const presenceLabel = useRealtimeChannelValue(channel, humanPresenceLabel);
   const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
@@ -1560,7 +1628,7 @@ export const ChannelHeader = memo(function ChannelHeader({
                 aria-label={`Rename #${channelTitle(channel)}`}
                 onClick={startRename}
                 disabled={renaming}
-                className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
+                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
               >
                 {renaming ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Pencil className="size-4" />}
               </button>
@@ -1590,22 +1658,17 @@ export const ChannelHeader = memo(function ChannelHeader({
           data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
           onClick={onToggleMembers}
           className={cn(
-            "relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
+            "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
             detailsOpen && "text-foreground"
           )}
         >
           {detailsOpen
             ? <PanelRightClose className="size-4" aria-hidden="true" />
             : <PanelRightOpen className="size-4" aria-hidden="true" />}
-          {presenceLabel !== null
-            ? presenceLabel
-            : channel
-              ? visibleHumanChannelMembers(channel, channelSpace).length
-              : 0}
           {agentAttentionCount > 0 && (
             <span
               aria-hidden="true"
-              className={statusInkClass("attention", "size-2 shrink-0 rounded-full bg-current")}
+              className={statusInkClass("attention", "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-current")}
             />
           )}
         </button>

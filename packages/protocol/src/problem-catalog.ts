@@ -262,12 +262,6 @@ export function lifecycleRefusalWords(kind: LifecycleKind, code: string, locale:
     other: otherHandoff(values.source, values.successor) });
 }
 
-/** The Channel text: the English row, its code at the end for CLI and Agent readers. */
-export function lifecycleRefusalText(kind: LifecycleKind, code: string, values: { source: string; successor?: string }): string {
-  const words = lifecycleRefusalWords(kind, code, "en", values);
-  return [words.title + ".", words.explanation, ...words.steps].filter(Boolean).join(" ") + ` [${code}]`;
-}
-
 /** A refusal note's code: recorded beside it, or the one its older fixed sentence carried. */
 export function lifecycleRefusalCode(note: { code?: string; body: string } | undefined): string | undefined {
   if (note?.code) return note.code;

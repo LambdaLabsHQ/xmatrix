@@ -5,7 +5,7 @@ import { withCurrentSignupSource } from "@/lib/signup-source";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
 import {
   loadBetterAuthSession,
   isTransientAuthSessionError,
@@ -39,6 +39,9 @@ import { XMatrixQueryProvider } from "./query/query-provider";
 import { clearPersistedDraftBook } from "@/components/dashboard/composer-draft-algebra";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
+import { hubReadResponse } from "@/lib/query/hub-read";
+import { configureDiagnosticsConsent, refreshDiagnosticsConsent } from "@/lib/diagnostics-preference";
+import { isSignedInAppRoute } from "@/lib/error-noise";
 import {
   announceEmbedAccount,
   announceEmbedSignOut,
@@ -300,6 +303,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     faceDirectory.setAccount(state.user?.id ?? null);
   }, [state.user?.id]);
 
+  // Own diagnostics consent transport above route error boundaries so a crash in
+  // WorkspaceShellView (or root layout) never clears consent before AppFailureScreen
+  // reports it. Explicitly cleared when the session ends or the user signs out.
+  const diagnosticsAccountId = state.session?.access_token ? (state.user?.id ?? null) : null;
+  useEffect(() => {
+    if (!diagnosticsAccountId) {
+      configureDiagnosticsConsent(null);
+      return;
+    }
+    const initialToken = stateRef.current.session?.access_token ?? null;
+    const currentToken = () => stateRef.current.session?.access_token ?? initialToken;
+    configureDiagnosticsConsent({
+      async read(build, signal) {
+        const token = currentToken();
+        if (!token) throw new Error("Diagnostics consent read requires a session");
+        const query = `?build=${build}`;
+        const response = await hubReadResponse({
+          hubPath: `${HUB_ROUTES.me_diagnostics}${query}`,
+          webUrl: `${WEB_PROXY_ROUTES.me_diagnostics}${query}`,
+          token,
+          signal,
+        });
+        if (!response.ok) throw new Error(`Diagnostics consent read failed (${response.status})`);
+        return response.json();
+      },
+      async write(choice) {
+        const token = currentToken();
+        if (!token) throw new Error("Sign in to change diagnostics");
+        await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.me_diagnostics, token, method: "PUT", body: { choice } });
+      },
+    });
+    const pathname = typeof window === "undefined" ? "" : window.location.pathname;
+    if (
+      isSignedInAppRoute(pathname)
+      || pathname === "/workspace"
+      || pathname.startsWith("/workspace/")
+      || Boolean(extensionEmbedParent())
+    ) {
+      void refreshDiagnosticsConsent();
+    }
+  }, [diagnosticsAccountId]);
+
   const signInWithOtp = async (email: string) => {
     await sendBetterAuthOtp(email);
   };
@@ -373,6 +418,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const destination = logoutDestination(options?.redirectTo);
     // Recorded first: the person is leaving this account, whatever the sign-out below answers.
     rememberAppSignOut();
+    configureDiagnosticsConsent(null);
     clearPersistedDraftBook(state.user?.id);
     faceDirectory.clear();
     if (mockAuthState) {

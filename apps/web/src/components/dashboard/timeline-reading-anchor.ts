@@ -464,19 +464,27 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     pendingRef.current = anchor ? { key, anchor } : null;
   }, [root]);
 
-  const apply = useCallback((key: unknown) => {
+  const apply = useCallback((
+    key: unknown,
+    options?: {
+      resolveRowId?: (rowId: string) => string;
+      onMissingAnchor?: (rowId: string, offset: number) => void;
+    },
+  ) => {
     const pending = pendingRef.current;
     pendingRef.current = null;
     if (!root || !pending || pending.key !== key) return;
     stopReadingStabilizer();
     clearActiveAnchor();
 
-    const { rowId } = pending.anchor;
+    const rowId = options?.resolveRowId ? options.resolveRowId(pending.anchor.rowId) : pending.anchor.rowId;
+    const onMissingAnchor = options?.onMissingAnchor;
     let { offset } = pending.anchor;
     const startedAt = performance.now();
     let lastActivityAt = startedAt;
     let lastInputAt = startedAt;
     let corrected = false;
+    let missingAnchorNotified = false;
     let scrollingUp = false;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -591,6 +599,11 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       const top = anchorTop();
       if (top === null) {
+        if (!corrected && !missingAnchorNotified && onMissingAnchor) {
+          missingAnchorNotified = true;
+          onMissingAnchor(rowId, offset);
+          return;
+        }
         release();
         return;
       }

@@ -602,7 +602,7 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
     "Seed block 2",
   );
 
-  const live = createLiveEmitter(send, inst, "seg-caret");
+  const live = createLiveEmitter(send, inst, "seg-caret", agent);
 
   // Helper verifies the caret is literally the last visible element in the message body and sits on the final line.
   const inspectCaretTail = async (rowLocator: ReturnType<typeof page.locator>) => rowLocator.evaluate((row) => {
@@ -862,12 +862,15 @@ function createLiveEmitter(
   send: (frame: Record<string, unknown>) => void,
   inst: { id: string; label: string },
   segmentId: string,
+  agent?: { id: string; name: string; email: string },
 ) {
   let seq = 0;
   const since = Date.now();
+  const blockLiveRev = new Map<string, number>();
   return (fields: Record<string, unknown>) => {
     const state = (fields.state as string | undefined) ?? "writing";
-    const blockId = (fields.replyMessageId as string | undefined) ?? (fields.anchorMessageId as string | undefined);
+    const replyBlockId = fields.replyMessageId as string | undefined;
+    const blockId = replyBlockId ?? (fields.anchorMessageId as string | undefined);
     send({
       type: "working_presence",
       channelId: E2E_CHANNEL.id,
@@ -878,6 +881,34 @@ function createLiveEmitter(
         since,
       },
     });
+    if (replyBlockId && typeof fields.append === "string") {
+      const prev = blockLiveRev.get(replyBlockId) ?? 0;
+      const next = prev + 1;
+      blockLiveRev.set(replyBlockId, next);
+      send({
+        type: "channel_block_state",
+        channelId: E2E_CHANNEL.id,
+        blockId: replyBlockId,
+        entityVersion: 0,
+        liveRev: next,
+        status: "streaming",
+        ...(prev === 0
+          ? {
+              body: fields.append,
+              from: {
+                kind: "agent",
+                label: agent?.name ?? inst.label,
+                userId: "e2e-user",
+                email: agent?.email ?? "",
+                identityId: agent?.id ?? inst.id,
+                instanceId: inst.id,
+                channelInstanceId: "1",
+                instanceLabel: inst.label,
+              },
+            }
+          : { baseLiveRev: prev, append: fields.append }),
+      });
+    }
     send({
       type: "instance_live",
       instanceId: inst.id,
@@ -932,7 +963,7 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   const send = await openWorkingAgentsSpace(page, space, history, "Paragraph three stays completely untouched.");
 
   // 1. Streaming multi-paragraph reply preserves settled paragraph 1 DOM node identity across tail updates.
-  const live = createLiveEmitter(send, inst, "seg-inc");
+  const live = createLiveEmitter(send, inst, "seg-inc", agent);
 
   live({ replyMessageId: "stream-inc-1", append: "Settled first paragraph.\n\nSecond paragraph starts" });
   const streamRow = page.locator('[data-timeline-row-id="message:stream-inc-1"]');
@@ -1002,7 +1033,7 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   expect(diffCaretCheck.p2HasCaret).toBe(false);
 });
 
-test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged human-above rail, folded live work, and CJK/Latin vertical alignment", async ({ page }) => {
+test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure offscreen cursor rail (no static human-above), folded live work, and CJK/Latin vertical alignment", async ({ page }) => {
   const space = workingAgentsSpace(3, "solidunify", { focusedInstances: 3 });
   const a0 = space.agents[0]!;
   const a1 = space.agents[1]!;
@@ -1107,13 +1138,12 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     state: "thinking",
   });
 
-  // 1. Unified top off-viewport rail holds BOTH merged `timeline-human-above` (`↑ Daniel`) AND off-viewport working Agent as pure solid-color flags.
+  // 1. Unified top off-viewport rail shows ONLY live off-viewport cursors (never static `timeline-human-above` history jumps).
   const aboveEdge = page.getByTestId("working-cursor-edge-above");
   await expect(aboveEdge).toBeVisible();
-  const humanPill = aboveEdge.getByTestId("timeline-human-above");
-  await expect(humanPill).toBeVisible();
-  await expect(humanPill).toContainText("E2E Tester");
-  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(2);
+  await expect(page.getByTestId("timeline-human-above")).toHaveCount(0);
+  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(aboveEdge).toContainText(i1.label);
   await expect(page.locator(".app-work-fold")).toHaveCount(0);
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
   await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
@@ -1221,11 +1251,12 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     });
   }
 
-  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, unified solid-color top rail, zero horizontal overflow.
+  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, unified solid-color top rail (live cursors only), zero horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
   await expect(aboveEdge).toBeVisible();
-  await expect(aboveEdge.getByTestId("timeline-human-above")).toBeVisible();
+  await expect(page.getByTestId("timeline-human-above")).toHaveCount(0);
+  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(page.locator(".app-work-fold")).toHaveCount(0);
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(mobileOverflow).toBe(false);
@@ -1771,22 +1802,21 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(actorCarets).toHaveCount(1);
   await expect(page.locator(`[id="message:${block1Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
 
-  const emitStreamReply = (replyMessageId: string, segmentId: string, seq: number, append: string) => {
+  const emitStreamReply = (replyMessageId: string, _segmentId: string, _seq: number, body: string) => {
     send({
       type: "working_presence",
       channelId: E2E_CHANNEL.id,
       record: { actor: { kind: "agent", id: inst.id, name: inst.label }, blockId: replyMessageId, verb: "writing", since: Date.now() },
     });
     send({
-      type: "instance_live",
+      type: "channel_block_state",
       channelId: E2E_CHANNEL.id,
-      instanceId: inst.id,
-      actorName: inst.label,
-      seq,
-      segmentId,
-      state: "writing",
-      replyMessageId,
-      append,
+      blockId: replyMessageId,
+      entityVersion: 0,
+      liveRev: 1,
+      status: "streaming",
+      body,
+      from: agentSender,
     });
   };
 
@@ -1833,4 +1863,124 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(page.locator(`[id="message:reply-live-1"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
   await expect(page.locator(`[id="message:${block2Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
   await expect(actorCarets).toHaveCount(1);
+});
+
+test("clicking an offscreen cursor pill scrolls directly to the cursor inside a tall block and resolves hosted-comment/filtered targets when hasMore is true", async ({ page }) => {
+  const space = workingAgentsSpace(2, "tall-jump", { focusedInstances: 2 });
+  const tallAgent = space.agents[0]!.instances[0]!;
+  const commentAgent = space.agents[1]!.instances[0]!;
+  const longDiffLines = Array.from({ length: 70 }, (_, idx) => (
+    idx % 2 === 0
+      ? `-test("case ${idx}: old cargo fetch timeout retries downloaded crates")`
+      : `+test("case ${idx}: cargo dependency fetch hitting process timeout retries")`
+  )).join("\n");
+  const tallBody = `Tall diff summary paragraph with enough context to exceed the viewport height.\n\n\`\`\`diff\n${longDiffLines}\n\`\`\`\n\nTail marker line at the bottom of the tall diff block.`;
+  const baseHistory = channelHistory(16, "tall-jump", (row) => {
+    if (row === 3) return "Anchored target paragraph containing the exact quoted phrase for inline comment review.";
+    if (row === 6) return tallBody;
+    return `Section ${row}: ${"Follow-up context paragraph. ".repeat(14)}`;
+  });
+  const targetForComment = baseHistory[2]!;
+  const tallRow = baseHistory[5]!;
+  const hostedCommentId = "tall-jump-hosted-comment";
+  const hostedComment = {
+    messageId: hostedCommentId,
+    channelId: E2E_CHANNEL.id,
+    sequence: 17,
+    body: [
+      "```comment",
+      `target: ${targetForComment.messageId}`,
+      "quote: exact quoted phrase",
+      "status: open",
+      "```",
+      "Please inspect this quoted phrase.",
+    ].join("\n"),
+    sentAt: new Date(Date.parse(baseHistory[baseHistory.length - 1]!.sentAt) + 1_000).toISOString(),
+    from: E2E_USER_SENDER,
+    reactions: [],
+    annotations: [],
+    attachments: [],
+  };
+  const history = [...baseHistory, hostedComment];
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Section 16:", { hasMore: true });
+
+  // 1. Place tallAgent on the tall diff block (whose rendered cursor sits at the bottom of the ~1600px block)
+  // and commentAgent on the hosted inline comment (filtered out of standalone rows while hasMore=true).
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: tallAgent.id, name: tallAgent.label },
+      blockId: tallRow.messageId,
+      verb: "thinking",
+      since: Date.now() - 29_000,
+    },
+  });
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: commentAgent.id, name: commentAgent.label },
+      blockId: hostedCommentId,
+      verb: "thinking",
+      since: Date.now() - 15_000,
+    },
+  });
+
+  const aboveRail = page.getByTestId("working-cursor-edge-above");
+  const commentPill = aboveRail.locator(`[data-offscreen-actor="agent:${commentAgent.id}"]`);
+  await expect(commentPill).toBeVisible();
+
+  // Clicking the hosted-comment agent pill must jump cleanly to the target host block instead of no-oping.
+  await commentPill.click();
+  const commentTargetCaret = page.locator(`[id="message:${targetForComment.messageId}"] [data-cursor-actor-key="agent:${commentAgent.id}"]`);
+  await expect(commentTargetCaret).toBeVisible();
+  await expectInTimelineViewport(commentTargetCaret);
+
+  // 2. Scroll to the TOP of the tall diff block so the tall block itself is partially on screen,
+  // while tallAgent's cursor at the bottom of that same tall block sits offscreen below.
+  const scrollRoot = page.locator(".app-message-timeline");
+  await page.locator(`[id="message:${tallRow.messageId}"]`).scrollIntoViewIfNeeded();
+  await scrollRoot.evaluate((root, id) => {
+    const row = document.getElementById(`message:${id}`);
+    if (!row) return;
+    const rowRect = row.getBoundingClientRect();
+    const rootRect = root.getBoundingClientRect();
+    root.scrollTop += rowRect.top - rootRect.top;
+  }, tallRow.messageId);
+
+  const belowRail = page.getByTestId("working-cursor-edge-below");
+  const tallBelowPill = belowRail.locator(`[data-offscreen-actor="agent:${tallAgent.id}"]`);
+  await expect(tallBelowPill).toBeVisible();
+
+  // Clicking the offscreen pill must scroll directly to tallAgent's cursor at the bottom of the tall block
+  // rather than stopping at the tall block's center or returning early.
+  await tallBelowPill.click();
+  const tallCaret = page.locator(`[id="message:${tallRow.messageId}"] [data-cursor-actor-key="agent:${tallAgent.id}"]`);
+  await expect(tallCaret).toBeVisible();
+  await expectInTimelineViewport(tallCaret);
+  await expect(tallBelowPill).toHaveCount(0);
+
+  // 3. Character-exact working_presence (`charOffset`): moving tallAgent's cursor to the FIRST paragraph
+  // of the same tall block places the caret at that character (near the top, offscreen above while we sit at the bottom),
+  // and clicking the top offscreen pill scrolls directly back up to that exact character position.
+  const introAnchorText = "Tall diff summary paragraph";
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: tallAgent.id, name: tallAgent.label },
+      blockId: tallRow.messageId,
+      charOffset: introAnchorText.length,
+      charEnd: introAnchorText.length,
+      verb: "editing",
+      since: Date.now() - 5_000,
+    },
+  });
+  const tallAbovePill = aboveRail.locator(`[data-offscreen-actor="agent:${tallAgent.id}"]`);
+  await expect(tallAbovePill).toBeVisible();
+  await tallAbovePill.click();
+  await expectInTimelineViewport(tallCaret);
+  await expect(tallAbovePill).toHaveCount(0);
 });

@@ -1,0 +1,459 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const { createBrowserErrorReporting, isSignedInAppRoute } = require("./browser-error-reporting.ts");
+
+const SENTINEL = "SENTINEL private channel message text";
+
+function createFakeEventTarget() {
+  const listeners = new Map();
+  return {
+    listeners,
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${Boolean(capture)}`;
+      if (!listeners.has(key)) listeners.set(key, new Set());
+      listeners.get(key).add(fn);
+    },
+    removeEventListener(type, fn, capture = false) {
+      listeners.get(`${type}:${Boolean(capture)}`)?.delete(fn);
+    },
+    emit(type, event, capture = false) {
+      for (const fn of Array.from(listeners.get(`${type}:${Boolean(capture)}`) ?? [])) {
+        fn(event);
+      }
+    },
+  };
+}
+
+function createFakeSentry({ eventId = "abcdef0123456789abcdef0123456789" } = {}) {
+  const state = { initOptions: null, captured: [] };
+  const sdk = {
+    init(options) {
+      state.initOptions = options;
+    },
+    captureException(error, hint) {
+      state.captured.push({ error, hint });
+      return eventId;
+    },
+  };
+  return { state, module: sdk };
+}
+
+function createSignedInReporting(overrides = {}) {
+  return createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    isSignedInRoute: () => true,
+    maySendNow: async () => true,
+    target: createFakeEventTarget(),
+    ...overrides,
+  });
+}
+
+test("isSignedInAppRoute matches only /app and /app/*", () => {
+  assert.equal(isSignedInAppRoute("/app"), true);
+  assert.equal(isSignedInAppRoute("/app/space-1/channels/chan-2"), true);
+  assert.equal(isSignedInAppRoute("/"), false);
+  assert.equal(isSignedInAppRoute("/privacy"), false);
+  assert.equal(isSignedInAppRoute("/apple"), false);
+});
+
+test("reportScreenRenderError reports route and global crashes via browser Sentry with privacy-scrubbed beforeSend", async () => {
+  const target = createFakeEventTarget();
+  const sentry = createFakeSentry({ eventId: "11112222333344445555666677778888" });
+  let fallbackCalls = 0;
+  let loadCalls = 0;
+
+  const reporting = createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    release: () => "xmatrix-v4.16.1-beta.423",
+    isSignedInRoute: () => true,
+    maySendNow: async () => true,
+    target,
+    loadSentry: async () => {
+      loadCalls += 1;
+      return sentry.module;
+    },
+    reportFallbackDefect: async () => {
+      fallbackCalls += 1;
+      return "fallback-ref";
+    },
+  });
+
+  const error = Object.assign(new TypeError(SENTINEL), { digest: "NEXT_DIGEST_42" });
+  error.stack = `TypeError: ${SENTINEL}\n    at renderChannel (https://xmatrix.sh/_next/static/chunks/app/page.js:12:34)`;
+
+  // Simulate React StrictMode double-invocation with the same Error instance.
+  const [ref1, ref2] = await Promise.all([
+    reporting.reportScreenRenderError(error, { boundary: "route" }),
+    reporting.reportScreenRenderError(error, { boundary: "route" }),
+  ]);
+  assert.equal(ref1, "11112222333344445555666677778888");
+  assert.equal(ref2, "11112222333344445555666677778888");
+  assert.equal(loadCalls, 1);
+  assert.equal(fallbackCalls, 0);
+  assert.equal(sentry.state.captured.length, 1);
+
+  const captured = sentry.state.captured[0];
+  assert.equal(captured.error, error);
+  assert.deepEqual(captured.hint.mechanism, { type: "react.error_boundary", handled: true });
+  assert.deepEqual(captured.hint.captureContext.tags, { operation: "screen.route_error" });
+  assert.equal(captured.hint.captureContext.extra.boundary, "route");
+  assert.equal(captured.hint.captureContext.extra.hasDigest, true);
+  assert.equal(captured.hint.captureContext.extra.digest, "NEXT_DIGEST_42");
+  assert.equal(captured.hint.captureContext.extra.script, "https://xmatrix.sh/_next/static/chunks/app/page.js");
+  assert.ok(!JSON.stringify(captured.hint).includes("SENTINEL"));
+
+  // Verify beforeSend preserves tags, mechanism, extra, debug_meta and strips error message text.
+  const processed = await sentry.state.initOptions.beforeSend({
+    event_id: ref1,
+    platform: "javascript",
+    level: "error",
+    release: "xmatrix-v4.16.1-beta.423",
+    debug_meta: { images: [{ type: "sourcemap", code_file: "https://xmatrix.sh/_next/static/chunks/app/page.js", debug_id: "dbg-1" }] },
+    tags: { component: "web", ...captured.hint.captureContext.tags },
+    extra: { ...captured.hint.captureContext.extra },
+    exception: {
+      values: [{
+        type: "TypeError",
+        value: SENTINEL,
+        mechanism: captured.hint.mechanism,
+        stacktrace: {
+          frames: [{
+            filename: "https://xmatrix.sh/_next/static/chunks/app/page.js",
+            function: "renderChannel",
+            lineno: 12,
+            colno: 34,
+          }],
+        },
+      }],
+    },
+  }, { originalException: error });
+
+  assert.ok(processed);
+  assert.ok(!JSON.stringify(processed).includes("SENTINEL"));
+  assert.deepEqual(processed.tags, { component: "web", operation: "screen.route_error" });
+  assert.equal(processed.exception.values[0].mechanism.type, "react.error_boundary");
+  assert.equal(processed.exception.values[0].mechanism.handled, true);
+  assert.equal(processed.extra.boundary, "route");
+  assert.equal(processed.extra.digest, "NEXT_DIGEST_42");
+  assert.equal(processed.debug_meta.images[0].debug_id, "dbg-1");
+
+  // Global error boundary tags operation as screen.global_error.
+  const globalErr = new RangeError("global crash");
+  await reporting.reportScreenRenderError(globalErr, { boundary: "global" });
+  assert.equal(sentry.state.captured.length, 2);
+  assert.deepEqual(sentry.state.captured[1].hint.captureContext.tags, { operation: "screen.global_error" });
+  assert.equal(sentry.state.captured[1].hint.captureContext.extra.boundary, "global");
+});
+
+test("reportScreenRenderError skips stale builds, browser notices, and unconsented sessions", async () => {
+  const target = createFakeEventTarget();
+  let loadCalls = 0;
+  let fallbackCalls = 0;
+  let allowed = false;
+
+  const reporting = createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    isSignedInRoute: () => true,
+    maySendNow: async () => allowed,
+    target,
+    loadSentry: async () => {
+      loadCalls += 1;
+      return createFakeSentry().module;
+    },
+    reportFallbackDefect: async () => {
+      fallbackCalls += 1;
+      return "fallback-ref";
+    },
+  });
+
+  const stale = Object.assign(new Error("Loading chunk 925 failed."), { name: "ChunkLoadError" });
+  assert.equal(await reporting.reportScreenRenderError(stale), null);
+  assert.equal(await reporting.reportScreenRenderError(new Error("ResizeObserver loop limit exceeded")), null);
+
+  const realCrash = new TypeError("boom");
+  assert.equal(await reporting.reportScreenRenderError(realCrash), null);
+  assert.equal(loadCalls, 0);
+  assert.equal(fallbackCalls, 0);
+
+  // If consent becomes allowed later, the same Error can be reported without stale dedupe.
+  allowed = true;
+  assert.equal(await reporting.reportScreenRenderError(realCrash), "abcdef0123456789abcdef0123456789");
+  assert.equal(loadCalls, 1);
+});
+
+test("reportScreenRenderError falls back to /api/client-defects outside /app or when browser Sentry fails to load", async () => {
+  const target = createFakeEventTarget();
+  let sentryLoads = 0;
+  const fallbackErrors = [];
+
+  const nonApp = createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    isSignedInRoute: () => false,
+    maySendNow: async () => true,
+    target,
+    loadSentry: async () => {
+      sentryLoads += 1;
+      return createFakeSentry().module;
+    },
+    reportFallbackDefect: async (error) => {
+      fallbackErrors.push(error);
+      return "worker-ref-non-app";
+    },
+  });
+
+  const nonAppErr = new Error("billing crash");
+  assert.equal(await nonApp.reportScreenRenderError(nonAppErr), "worker-ref-non-app");
+  assert.equal(sentryLoads, 0, "non-/app routes never load @sentry/browser");
+  assert.deepEqual(fallbackErrors, [nonAppErr]);
+
+  const brokenSentry = createSignedInReporting({
+    loadSentry: async () => {
+      throw new Error("chunk blocked");
+    },
+    reportFallbackDefect: async (error) => {
+      fallbackErrors.push(error);
+      return "worker-ref-fallback";
+    },
+  });
+
+  const appErr = new TypeError("editor crash");
+  assert.equal(await brokenSentry.reportScreenRenderError(appErr), "worker-ref-fallback");
+  assert.equal(fallbackErrors.at(-1), appErr);
+});
+
+test("init buffers early boot errors on /app before consent resolves and drains them once enabled", async () => {
+  const target = createFakeEventTarget();
+  const sentry = createFakeSentry();
+  const subscribers = new Set();
+  let enabled = false;
+  let idleCallback = null;
+  let loadCalls = 0;
+
+  const reporting = createBrowserErrorReporting({
+    dsn: "https://key@o1.ingest.us.sentry.io/2",
+    isSignedInRoute: () => true,
+    isEnabled: () => enabled,
+    maySendNow: async () => enabled,
+    subscribePreference: (fn) => {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    },
+    target,
+    scheduleIdle: (cb) => {
+      idleCallback = cb;
+    },
+    loadSentry: async () => {
+      loadCalls += 1;
+      return sentry.module;
+    },
+  });
+
+  reporting.init();
+  assert.equal(loadCalls, 0, "does not load Sentry while consent is pending");
+  assert.equal(idleCallback, null);
+
+  // Uncaught errors during boot before /api/me/diagnostics returns are held locally.
+  const earlyErr = new TypeError("boot failure");
+  const earlyRej = new DOMException("timed out", "TimeoutError");
+  target.emit("error", { error: earlyErr, filename: "https://xmatrix.sh/_next/static/chunks/app.js", lineno: 7, colno: 2 });
+  target.emit("unhandledrejection", { reason: earlyRej });
+  assert.equal(loadCalls, 0);
+
+  // Consent resolves as enabled -> schedules idle load -> drains buffered errors.
+  enabled = true;
+  for (const fn of subscribers) fn();
+  assert.equal(typeof idleCallback, "function");
+  idleCallback();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(loadCalls, 1);
+  assert.equal(sentry.state.captured.length, 2);
+  assert.equal(sentry.state.captured[0].error, earlyErr);
+  assert.deepEqual(sentry.state.captured[0].hint.mechanism, { type: "onerror", handled: false });
+  assert.equal(sentry.state.captured[1].error, earlyRej);
+  assert.deepEqual(sentry.state.captured[1].hint.mechanism, { type: "onunhandledrejection", handled: false });
+});
+
+test("Dedupe integration bypasses explicit react.error_boundary reports while still deduping global errors", async () => {
+  const { dedupeIntegration } = require("@sentry/browser");
+  const sentry = createFakeSentry();
+  const reporting = createSignedInReporting({
+    loadSentry: async () => sentry.module,
+  });
+
+  await reporting.ensureBrowserSentry();
+  const wrapped = sentry.state.initOptions.integrations([
+    { name: "Breadcrumbs" },
+    { name: "Console" },
+    dedupeIntegration(),
+    { name: "GlobalHandlers" },
+  ]);
+  assert.deepEqual(wrapped.map((i) => i.name), ["Dedupe", "GlobalHandlers"]);
+  const dedupe = wrapped.find((i) => i.name === "Dedupe");
+
+  const makeBoundaryEvent = (id) => ({
+    event_id: id,
+    exception: {
+      values: [{
+        type: "ReferenceError",
+        value: "Cannot access 'view' before initialization",
+        mechanism: { type: "react.error_boundary", handled: true },
+        stacktrace: { frames: [{ filename: "live-block-editor.tsx", function: "isImeBusy", lineno: 1240, colno: 25 }] },
+      }],
+    },
+  });
+
+  // First and repeated identical screen crashes in the same tab (e.g. after "Try again") must both pass through.
+  assert.equal(dedupe.processEvent(makeBoundaryEvent("evt-1"), {}, {})?.event_id, "evt-1");
+  assert.equal(dedupe.processEvent(makeBoundaryEvent("evt-2"), {}, {})?.event_id, "evt-2");
+
+  // Non-boundary global errors still deduplicate consecutively.
+  const makeGlobalEvent = (id) => ({
+    event_id: id,
+    exception: {
+      values: [{
+        type: "TypeError",
+        value: "noisy loop",
+        mechanism: { type: "onerror", handled: false },
+        stacktrace: { frames: [{ filename: "app.js", function: "tick", lineno: 10, colno: 5 }] },
+      }],
+    },
+  });
+  assert.equal(dedupe.processEvent(makeGlobalEvent("g-1"), {}, {})?.event_id, "g-1");
+  assert.equal(dedupe.processEvent(makeGlobalEvent("g-2"), {}, {}), null);
+});
+
+test("reportScreenRenderError verifies delivery, falls back on transport/silent drop, and honors policy drops", async () => {
+  const createDeliverySentry = (behavior) => {
+    let seq = 0;
+    const hooks = new Map();
+    const initState = { options: null };
+    const emit = (name, ...args) => {
+      for (const fn of hooks.get(name) ?? []) fn(...args);
+    };
+    let inFlight = Promise.resolve();
+    const client = {
+      on(name, fn) {
+        if (!hooks.has(name)) hooks.set(name, new Set());
+        hooks.get(name).add(fn);
+        return () => hooks.get(name)?.delete(fn);
+      },
+    };
+    const sdk = {
+      init(options) {
+        initState.options = options;
+      },
+      getClient() {
+        return client;
+      },
+      captureException(error, hint) {
+        seq += 1;
+        const eventId = `evt0000000000000000000000000000${seq}`.slice(0, 32);
+        const mode = behavior(error, eventId, hint);
+        if (mode === "silent-drop") return eventId;
+        const event = {
+          event_id: eventId,
+          platform: "javascript",
+          level: "error",
+          tags: { component: "web", ...hint?.captureContext?.tags },
+          extra: { ...hint?.captureContext?.extra },
+          exception: {
+            values: [{
+              type: error.name,
+              value: error.message,
+              mechanism: hint?.mechanism,
+              stacktrace: { frames: [{ filename: "https://xmatrix.sh/_next/static/chunks/app.js", function: "render", lineno: 1, colno: 1 }] },
+            }],
+          },
+        };
+        inFlight = Promise.resolve(initState.options.beforeSend(event, { originalException: error })).then((processed) => {
+          if (!processed) return;
+          if (mode === "ok") emit("afterSendEvent", processed, { statusCode: 200 });
+          else if (mode === "blocked") emit("afterSendEvent", processed, {});
+          else if (mode === "rate-limited") emit("afterSendEvent", processed, { statusCode: 429 });
+        });
+        return eventId;
+      },
+      async flush() {
+        await inFlight;
+        return true;
+      },
+    };
+    return { module: sdk, initState, emit };
+  };
+
+  let maySend = true;
+  let fallbackCount = 0;
+  let mode = "ok";
+  const delivery = createDeliverySentry(() => mode);
+  const reporting = createSignedInReporting({
+    maySendNow: async () => maySend,
+    deliveryTimeoutMs: 200,
+    loadSentry: async () => delivery.module,
+    reportFallbackDefect: async () => {
+      fallbackCount += 1;
+      return `worker-fallback-${fallbackCount}`;
+    },
+  });
+
+  // 1. Confirmed 200 delivery returns Sentry eventId without calling fallback.
+  mode = "ok";
+  const refOk = await reporting.reportScreenRenderError(new ReferenceError("tdz"));
+  assert.equal(refOk, "evt00000000000000000000000000001");
+  assert.equal(fallbackCount, 0);
+
+  // 2. Transport blocked (adblocker/network error -> empty sendResponse) falls back to /api/client-defects.
+  mode = "blocked";
+  const refBlocked = await reporting.reportScreenRenderError(new ReferenceError("blocked"));
+  assert.equal(refBlocked, "worker-fallback-1");
+  assert.equal(fallbackCount, 1);
+
+  // 3. Non-2xx response (429) falls back to /api/client-defects.
+  mode = "rate-limited";
+  const ref429 = await reporting.reportScreenRenderError(new ReferenceError("rate-limited"));
+  assert.equal(ref429, "worker-fallback-2");
+  assert.equal(fallbackCount, 2);
+
+  // 4. Silent SDK drop (e.g. event processor dropped before beforeSend) falls back instead of showing a phantom id.
+  mode = "silent-drop";
+  const refDropped = await reporting.reportScreenRenderError(new ReferenceError("silent-drop"));
+  assert.equal(refDropped, "worker-fallback-3");
+  assert.equal(fallbackCount, 3);
+
+  // 5. Consent turned off during beforeSend (policy drop) returns null and never bypasses consent via fallback.
+  mode = "ok";
+  let calls = 0;
+  const policyReporting = createSignedInReporting({
+    maySendNow: async () => {
+      calls += 1;
+      return calls === 1;
+    },
+    deliveryTimeoutMs: 200,
+    loadSentry: async () => createDeliverySentry(() => "ok").module,
+    reportFallbackDefect: async () => {
+      fallbackCount += 1;
+      return "should-not-run";
+    },
+  });
+  assert.equal(await policyReporting.reportScreenRenderError(new TypeError("revoked mid-flight")), null);
+  assert.equal(fallbackCount, 3);
+
+  // 6. If GlobalHandlers already captured & delivered the exact same Error instance, reuse its real eventId.
+  const sharedErr = new TypeError("already captured by window.onerror");
+  const priorEvent = {
+    event_id: "99998888777766665555444433332222",
+    platform: "javascript",
+    level: "error",
+    exception: { values: [{ type: "TypeError", value: sharedErr.message }] },
+  };
+  const processedPrior = await delivery.initState.options.beforeSend(priorEvent, { originalException: sharedErr });
+  assert.ok(processedPrior);
+  delivery.emit("afterSendEvent", processedPrior, { statusCode: 200 });
+  mode = "silent-drop";
+  const reusedRef = await reporting.reportScreenRenderError(sharedErr);
+  assert.equal(reusedRef, "99998888777766665555444433332222");
+  assert.equal(fallbackCount, 3);
+});

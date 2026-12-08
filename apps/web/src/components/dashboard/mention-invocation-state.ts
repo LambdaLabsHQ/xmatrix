@@ -1,4 +1,4 @@
-import { agentPresetForLauncher, cleanRuntimeOperationFailure, errorCodeStartsWith, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureCopy, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type ProblemLocale, type SerializedAgentLaunch, type SerializedAgentStop,
+import { agentPresetForLauncher, cleanRuntimeOperationFailure, errorCodeStartsWith, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseBoundCollaboratorDeclarations, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureCopy, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type ProblemLocale, type SerializedAgentLaunch, type SerializedAgentStop,
   type SerializedAgentMessageExecution, type SerializedAgentInvocationRejection, type SerializedAgentContinuation, type AgentLaunchActivity, type AgentStopInvocation, type AgentInterruptInvocation,
   type AutoLaunchCondition, type AutoLaunchMention, type AutoLaunchTags, type AgentControlInvocation, type AgentControlOutcomeRecord,
   agentControlHandoffStatement, parseRebornInstanceMentions, parseHandoffInstanceMentions, type FaceOf } from "@xmatrix/protocol";
@@ -175,6 +175,12 @@ export function summonView(launch: SerializedAgentLaunch, records: readonly Seri
     // A machine that is only restarting is moments away: its wait keeps moving.
     queued: launch.daemonOffline && !launch.machineReconnecting, unavailable,
   }), executionId: execution?.executionId };
+}
+
+/** Positive Channel-local ordinal (`:N`) parsed from a launch's `instanceId` (`<channelId>:<N>`). */
+function launchInstanceOrdinal(launch: Pick<SerializedAgentLaunch, "instanceId">): number | undefined {
+  const match = /:([1-9]\d{0,8})$/u.exec(launch.instanceId?.trim() ?? "");
+  return match ? Number(match[1]) : undefined;
 }
 
 function launchExecution(launch: SerializedAgentLaunch, records: readonly SerializedAgentMessageExecution[]) {
@@ -641,7 +647,7 @@ export type InteractionSegment<Target = unknown> =
   | { presentationRef: "handoff.v1" | "reborn.v1"; text: string; record: SerializedAgentContinuation }
   | { presentationRef: "handoff.v1"; text: string; written: WrittenHandoff }
   | { presentationRef: "launch.v1"; text: string; mention?: AutoLaunchMention;
-    launch?: SerializedAgentLaunch; rejection?: SerializedAgentInvocationRejection }
+    launch?: SerializedAgentLaunch; rejection?: SerializedAgentInvocationRejection; boundOrdinal?: number }
   | { presentationRef: "stop.v1"; text: string; invocation: AgentStopInvocation; receipts: readonly SerializedAgentStop[] }
   | { presentationRef: "turn-interrupt.v1"; text: string; invocation: AgentInterruptInvocation }
   | { presentationRef: "runtime-control.v1"; text: string; invocation: AgentControlInvocation;
@@ -767,15 +773,64 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     rejections.filter(item => !errorCodeStartsWith(item.code, "routing_")), start => allowed(start + offset))
     .map(part => part.kind === "rejection" ? { presentationRef: "launch.v1", text: part.text, rejection: part.rejection }
       : plain(part.text)));
+  const claimedLaunchIds = new Set<string>();
+  if (records.launches?.length) {
+    segments = refine(segments, (run, offset) => {
+      const boundDecls = parseBoundCollaboratorDeclarations(run);
+      if (boundDecls.length === 0) return [plain(run)];
+      const out: Segment[] = [];
+      let cursor = 0;
+      for (const decl of boundDecls) {
+        if (!allowed(decl.start + offset)) continue;
+        const matchingLaunches = records.launches!
+          .filter((item) => launchInstanceOrdinal(item) === decl.ordinal)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const launch = matchingLaunches[0];
+        if (!launch) continue;
+        claimedLaunchIds.add(launch.launchId);
+        if (decl.start > cursor) out.push(plain(run.slice(cursor, decl.start)));
+        const mention: AutoLaunchMention = {
+          start: decl.start,
+          end: decl.end,
+          text: decl.text,
+          tags: {
+            ...decl.parsed.tags,
+            ...(decl.parsed.tags.harness ? {} : { harness: decl.agent }),
+          },
+          conditions: decl.parsed.conditions,
+          ...(decl.parsed.error ? { error: decl.parsed.error } : {}),
+        };
+        out.push({
+          presentationRef: "launch.v1",
+          text: run.slice(decl.start, decl.end),
+          mention,
+          launch,
+          boundOrdinal: decl.ordinal,
+        });
+        cursor = decl.end;
+      }
+      if (cursor < run.length) out.push(plain(run.slice(cursor)));
+      return out;
+    });
+  }
   segments = refine(segments, (run, offset) => {
     const out: Segment[] = [];
     let cursor = 0;
-    for (const mention of parseAutoLaunchMentions(run)) {
+    const parsedMentions = parseAutoLaunchMentions(run);
+    const availableLaunches = records.launches?.filter((item) => !claimedLaunchIds.has(item.launchId)) ?? [];
+    for (const mention of parsedMentions) {
       if (!allowed(mention.start + offset)) continue;
       const rejection = rejections.find(item => item.sourceMention === mention.text);
       if (mention.error && !rejection) continue;
       if (mention.start > cursor) out.push(plain(run.slice(cursor, mention.start)));
-      const launch = records.launches?.filter(item => item.sourceMention === mention.text)
+      const exactLaunches = availableLaunches.filter(item => item.sourceMention === mention.text);
+      const matchedLaunches = exactLaunches.length > 0
+        ? exactLaunches
+        : availableLaunches.filter(item =>
+            (mention.tags.harness && item.targetHarness?.toLowerCase() === mention.tags.harness.toLowerCase())
+            || (parsedMentions.length === 1 && availableLaunches.length === 1),
+          );
+      const launch = matchedLaunches
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
       out.push({ presentationRef: "launch.v1", text: run.slice(mention.start, mention.end), mention,
         ...(launch ? { launch } : rejection ? { rejection } : {}) });

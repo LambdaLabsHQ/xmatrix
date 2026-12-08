@@ -38,25 +38,26 @@ const stubPageCreate = (page: Page) => fixtureJson(page, "page-create", /\/api\/
   { page: { pageId: "p-new", parentPageId: null, title: "Untitled", position: "Z", accessMode: "open", headRevision: 1,
     agentSuggestOnly: false, canEdit: true, updatedAt: "2026-09-27T12:00:00.000Z" } }, { method: "POST" });
 
-test("the conversation list leads with New conversation, lit while the draft is open", async ({ page }) => {
+test("the unified Flow + Memory sidebar leads with New flow, lit while the draft is open", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
   const create = page.locator(".app-sidebar .app-list-create");
   await expect(create).toBeVisible();
-  await expect(create).toHaveAccessibleName("New conversation");
-  await expect(create).toHaveAttribute("title", /^New conversation \((⌘N|Ctrl\+N)\)$/u);
+  await expect(create).toHaveAccessibleName("New flow");
+  await expect(create).toHaveAttribute("title", /^New flow \((⌘N|Ctrl\+N)\)$/u);
   // The phone's + stays a phone control, and nothing floats over the conversation.
   await expect(page.locator(".app-mobile-create-fab")).toBeHidden();
   await expect(page.locator(".app-main .app-list-create")).toHaveCount(0);
 
-  // It sits above the rows, a square full-width row, not wood or glass.
+  // Unified sidebar shows Flow header above rows and Memory tree directly below.
+  await expect(page.getByTestId("flow-section-header")).toHaveText("Flow");
+  await expect(page.getByTestId("memory-section-header")).toContainText("Memory");
   const heading = page.locator(".app-sidebar .app-list-section-heading").first();
   const row = page.locator(".app-sidebar .app-channel-row").first();
   const [createBox, headingBox, rowBox] = await Promise.all([create.boundingBox(), heading.boundingBox(),
     row.boundingBox()]);
   expect(createBox && headingBox && rowBox).toBeTruthy();
-  // Directly above them: the +, then the first section's name, then its first row, with no gaps.
-  expect(headingBox!.y - (createBox!.y + createBox!.height)).toBeCloseTo(0, 0);
+  expect(headingBox!.y).toBeGreaterThanOrEqual(createBox!.y + createBox!.height);
   expect(rowBox!.y - (headingBox!.y + headingBox!.height)).toBeCloseTo(0, 0);
   const paint = await create.evaluate((button) => {
     const style = getComputedStyle(button);
@@ -83,27 +84,19 @@ test("the conversation list leads with New conversation, lit while the draft is 
   await expect(create).toHaveClass(/app-list-create-active/u);
 });
 
-test("the page tree leads with New page, and Ctrl+N there makes a page", async ({ page }) => {
+test("the unified sidebar exposes New memory inline and Ctrl+N in Memory view makes a memory page", async ({ page }) => {
   await installPageTreeStubs(page, ["Home"]);
   await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/pages`, { waitUntil: "domcontentloaded" });
   await page.locator(".app-sidebar").getByText("Home", { exact: true }).click();
   await expect(page.locator(".app-page-article")).toBeVisible();
 
-  const create = page.locator(".app-sidebar .app-list-create");
-  await expect(create).toBeVisible();
-  await expect(create).toHaveAccessibleName("New page");
+  const memoryCreate = page.getByTestId("memory-section-header").getByRole("button", { name: "New memory" });
+  await expect(memoryCreate).toBeVisible();
   await expect(page.locator(".app-main .app-list-create")).toHaveCount(0);
-  const heading = page.locator(".app-sidebar .app-list-section-heading", { hasText: "All pages" });
-  const row = page.locator(".app-sidebar .app-page-row").first();
   const overview = page.locator(".app-sidebar").getByTestId("page-overview-entry");
-  const [createBox, overviewBox, headingBox, rowBox] = await Promise.all([create.boundingBox(), overview.boundingBox(),
-    heading.boundingBox(), row.boundingBox()]);
-  expect(createBox!.height).toBeCloseTo(rowBox!.height, 0);
-  await expectCentredWithShortcut(create);
-  // The + leads straight into the Overview's entry, and that into All pages and its first page.
-  expect(overviewBox!.y - (createBox!.y + createBox!.height)).toBeCloseTo(0, 0);
-  expect(headingBox!.y - (overviewBox!.y + overviewBox!.height)).toBeCloseTo(0, 0);
-  expect(rowBox!.y - (headingBox!.y + headingBox!.height)).toBeCloseTo(0, 0);
+  const row = page.locator(".app-sidebar .app-page-row").first();
+  await expect(overview).toBeVisible();
+  await expect(row).toBeVisible();
 
   // Ctrl+N opens an untitled page at once, as Notion does, as any page opens; it is named on the page.
   await stubPageCreate(page);
@@ -122,8 +115,8 @@ test("the page tree leads with New page, and Ctrl+N there makes a page", async (
   await page.keyboard.press("Control+n");
   await expect(page.getByTestId("page-editor").locator(".page-document")).toBeFocused();
   await expect(page.getByTestId("page-title")).toHaveAttribute("data-placeholder", "Untitled");
-  // Its header has nothing until then: no Co-write (an Agent is called with @ in the text), no History or Share.
-  await expect(page.getByTestId("page-controls").getByRole("button")).toHaveCount(0);
+  // Its header has no Co-write, History, or Share until the page is materialized.
+  await expect(page.getByTestId("page-controls").getByRole("button", { name: /History|Share|Co-write/u })).toHaveCount(0);
   await page.keyboard.type("Plans");
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "page-create")).length).toBe(1);

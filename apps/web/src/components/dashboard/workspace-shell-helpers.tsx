@@ -1,5 +1,5 @@
 "use client";
-import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, type AgentInvocationSelection } from "@xmatrix/protocol";
+import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, parseChannelDocumentHash, type AgentInvocationSelection } from "@xmatrix/protocol";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import type { UnsentMessageAction } from "./message-unsent-notice";
@@ -151,8 +151,6 @@ export type OutgoingMessage = {
   body: string;
   invocationSelections?: ComposerSendSnapshot["invocationSelections"];
   launch?: boolean;
-  /** In-flight Jev launch decision handed over from the composer (sent-launch-decision.ts). */
-  pendingLaunch?: ComposerSendSnapshot["pendingLaunch"];
   attachments: ChannelAttachment[];
   /** Files sent still uploading; the message is appended once they land (sent-upload.ts). */
   uploads?: SentUpload[];
@@ -567,10 +565,9 @@ export function isTimelineNearBottom(scrollContainer: HTMLDivElement): boolean {
   );
 }
 
-/* The row a `#message:` hash addresses, or null. Scrolling and verifying must
-   resolve through this one function: a hash has both a raw and a
-   percent-decoded candidate, and resolving twice risks scrolling one element
-   and then checking the other. */
+/* The row a document hash (`#doc:`, `#doc:…:h<n>`, or legacy `#message:`) addresses, or null.
+   Scrolling and verifying must resolve through this one function so raw and
+   percent-decoded ids never disagree. */
 export function resolveTimelineAnchor(
   hash: string,
   scrollContainer: HTMLElement | null,
@@ -578,10 +575,15 @@ export function resolveTimelineAnchor(
   const rawAnchorId = hash.startsWith("#") ? hash.slice(1) : hash;
   if (!rawAnchorId) return null;
 
-  const anchorIds = [rawAnchorId];
+  const anchorIds: string[] = [];
+  const parsed = parseChannelDocumentHash(hash);
+  if (parsed && parsed.kind !== "section") {
+    anchorIds.push(`message:${parsed.blockId}`);
+  }
+  if (!anchorIds.includes(rawAnchorId)) anchorIds.push(rawAnchorId);
   try {
     const decodedAnchorId = decodeURIComponent(rawAnchorId);
-    if (decodedAnchorId !== rawAnchorId) anchorIds.push(decodedAnchorId);
+    if (!anchorIds.includes(decodedAnchorId)) anchorIds.push(decodedAnchorId);
   } catch {
     // Keep the raw hash when it is not percent encoded.
   }
@@ -635,6 +637,66 @@ export function timelineRowIsSettled(
   return offset < 0 ? scrollContainer.scrollTop <= 0 : scrollContainer.scrollTop >= maxScroll - 1;
 }
 
+/** Breathing room left above a TOC heading aligned to the top of a scroll viewport. */
+export const TIMELINE_HEADING_TOP_OFFSET_PX = 16;
+
+/** A target scrolled to the top has landed when its top edge sits at the
+ * container's top inset (within a small tolerance), or when the container
+ * cannot scroll any closer to placing it there. */
+export function timelineElementIsAtTop(
+  element: HTMLElement | null,
+  scrollContainer: HTMLElement | null,
+  topOffsetPx = TIMELINE_HEADING_TOP_OFFSET_PX,
+  tolerancePx = 8,
+): boolean {
+  if (!element || !scrollContainer || !scrollContainer.contains(element)) return false;
+  const containerBox = scrollContainer.getBoundingClientRect();
+  const rowBox = element.getBoundingClientRect();
+  const offset = rowBox.top - (containerBox.top + topOffsetPx);
+  if (Math.abs(offset) <= tolerancePx) return true;
+  const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+  return offset < 0 ? scrollContainer.scrollTop <= 1 : scrollContainer.scrollTop >= maxScroll - 1;
+}
+
+function scrollContainerToDesiredElementTop(
+  scrollContainer: HTMLElement,
+  elementTop: number,
+  desiredTop: number,
+  behavior?: ScrollBehavior,
+): void {
+  const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+  const nextScrollTop = Math.max(0, Math.min(maxScroll, scrollContainer.scrollTop + (elementTop - desiredTop)));
+  if (Math.abs(nextScrollTop - scrollContainer.scrollTop) < 0.5) return;
+  if (behavior === "smooth" && typeof scrollContainer.scrollTo === "function") {
+    scrollContainer.scrollTo({ top: nextScrollTop, behavior: "smooth" });
+    return;
+  }
+  scrollContainer.scrollTop = nextScrollTop;
+}
+
+/** Scrolls `scrollContainer` directly so `element` is centred inside its viewport. */
+export function scrollElementIntoContainerCenter(
+  element: HTMLElement,
+  scrollContainer: HTMLElement,
+): void {
+  const containerBox = scrollContainer.getBoundingClientRect();
+  const elementBox = element.getBoundingClientRect();
+  const desiredTop = containerBox.top + (containerBox.height - elementBox.height) / 2;
+  scrollContainerToDesiredElementTop(scrollContainer, elementBox.top, desiredTop);
+}
+
+/** Scrolls `scrollContainer` so `element`'s top edge sits at the top of its viewport. */
+export function scrollElementIntoContainerTop(
+  element: HTMLElement,
+  scrollContainer: HTMLElement,
+  options?: { readonly topOffsetPx?: number; readonly behavior?: ScrollBehavior },
+): void {
+  const topOffsetPx = options?.topOffsetPx ?? TIMELINE_HEADING_TOP_OFFSET_PX;
+  const containerBox = scrollContainer.getBoundingClientRect();
+  const elementBox = element.getBoundingClientRect();
+  scrollContainerToDesiredElementTop(scrollContainer, elementBox.top, containerBox.top + topOffsetPx, options?.behavior);
+}
+
 export function useStableCallback<T extends (...args: never[]) => unknown>(callback: T): T {
   const callbackRef = useRef(callback);
   useLayoutEffect(() => {
@@ -681,13 +743,10 @@ export type MessageRowProps = {
       baseBody?: string;
       attachments?: readonly ChannelAttachment[];
       selections?: readonly AgentInvocationSelection[];
+      attachmentsOnly?: boolean;
     },
   ) => void | Promise<void>;
   onRecall: (message: TimelineItem) => void;
-  onUndoBlock?: (
-    message: TimelineItem,
-    options?: { targetRevision?: number; expectedEntityVersion?: number },
-  ) => Promise<void>;
   onUnsentAction: (message: TimelineItem, action: UnsentMessageAction) => void;
   onOpenThread: (message: TimelineItem) => void;
   onMentionSender: (message: TimelineItem) => void;
@@ -702,7 +761,7 @@ export function canMentionMessageSender(message: TimelineItem): boolean {
   return !message.recalledAt && (message.senderKind === "agent" || message.senderKind === "user");
 }
 
-export function rebornBodyForMessageSender(message: TimelineItem, status?: string): string | null {
+export function rebornTargetForMessageSender(message: TimelineItem, status?: string): string | null {
   if (message.senderKind !== "agent" || message.reservedSystemAgent || message.recalledAt) {
     return null;
   }
@@ -718,11 +777,11 @@ export function rebornBodyForMessageSender(message: TimelineItem, status?: strin
   if (!/^[1-9]\d*$/.test(ordinal)) return null;
   const name = mention.slice(0, separator).trim();
   if (!name || name.toLowerCase() === "xmatrix") return null;
-  return `@${name}:${ordinal}:reborn`;
+  return `${name}:${ordinal}`;
 }
 
 export function canRebornMessageSender(message: TimelineItem, status?: string): boolean {
-  return Boolean(rebornBodyForMessageSender(message, status));
+  return Boolean(rebornTargetForMessageSender(message, status));
 }
 
 /**

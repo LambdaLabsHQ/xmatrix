@@ -4,14 +4,21 @@
  * editable when the instance advertises a typed command whose argument comes
  * from a catalog the instance also reports — `argumentSource` is the protocol's
  * own statement of "this command picks from that list", and that is the whole
- * rule. Clicking the tag prefills the visible command (`@agent:1 /model `) into
- * the composer draft so the reader chooses via existing completion and sends
- * explicitly with Enter — never a hidden mini-form.
+ * rule. Selecting a value updates the collaborator declaratively via Hub
+ * reconciliation rather than emitting an imperative chat command.
  *
  * Kept apart from the component so a test can run it rather than read it.
  */
 
-import { agentModelLabel, type SerializedAgentInstance } from "@xmatrix/protocol";
+import {
+  agentModelLabel,
+  channelPresenceInstances,
+  collaboratorFactsFromInstances,
+  formatCollaboratorDeclaration,
+  type CollaboratorMachineInfo,
+  type LiveChannel,
+  type SerializedAgentInstance,
+} from "@xmatrix/protocol";
 
 import { advertisedInstanceCommands, instanceEffortOptions } from "./mention-complete";
 
@@ -88,19 +95,41 @@ export function agentInstanceTagEdits(
 }
 
 /**
- * Visible command prefix prefilled into the channel composer draft when a
- * reader clicks an editable tag (`@agent:1 /model ` or `@agent:1 /effort `).
- * The trailing space opens existing completion immediately; the reader still
- * chooses and presses Enter to send.
+ * Builds the declarative collaborator declaration text that updates a single
+ * live instance's `model` or `effort` attribute in place — reconciled via
+ * `POST /api/channels/:channelId/collaborators/reconcile` (which updates the
+ * live instance AND rewrites its birthplace expression in the document, with
+ * zero imperative `/model` or `/effort` chat commands).
  */
-export function agentInstanceTagPrefillCommand(
-  mention: string,
-  edit: Pick<AgentInstanceTagEdit, "token">,
-): string | undefined {
-  const target = mention.trim().replace(/^@+/u, "");
-  const token = edit.token.trim();
-  if (!target || !token) return undefined;
-  return `@${target} ${token} `;
+export function buildCollaboratorAttributeUpdateDeclaration(input: {
+  channel: LiveChannel;
+  instance: Pick<SerializedAgentInstance, "id" | "channelInstanceId">;
+  chipId: "model" | "effort";
+  value: string;
+  machines?: readonly CollaboratorMachineInfo[];
+}): string | null {
+  const nextValue = input.value.trim();
+  if (!nextValue) return null;
+  const currentFacts = collaboratorFactsFromInstances(
+    channelPresenceInstances(input.channel.presence),
+    input.machines,
+  );
+  const rawOrdinal = input.instance.channelInstanceId?.trim();
+  const ordinal = rawOrdinal && /^[1-9]\d*$/u.test(rawOrdinal) ? Number(rawOrdinal) : undefined;
+  let matched = false;
+  const nextFacts = currentFacts.map((fact) => {
+    const isTarget =
+      (fact.instanceId && fact.instanceId === input.instance.id) ||
+      (ordinal !== undefined && fact.ordinal === ordinal);
+    if (!isTarget) return fact;
+    matched = true;
+    return {
+      ...fact,
+      [input.chipId]: nextValue,
+    };
+  });
+  if (!matched) return null;
+  return formatCollaboratorDeclaration(nextFacts);
 }
 
 /**

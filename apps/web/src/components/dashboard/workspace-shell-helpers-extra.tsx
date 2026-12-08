@@ -1,5 +1,6 @@
 "use client";
 
+import { commentBodyForPreview } from "./reduction-request";
 import type {
   WorkspaceSearchResult,
 } from "./workspace-shell-search-model";
@@ -440,8 +441,9 @@ export function buildWorkspaceSearchResults({
   for (const channel of channels) {
     const last = channel.lastMessage;
     if (!last?.messageId || seenMessages.has(last.messageId)) continue;
+    const preview = commentBodyForPreview(last.bodyPreview ?? "");
     const searchable = normalizeChannelSearchText([
-      last.bodyPreview,
+      preview,
       last.from?.label,
     ].filter(Boolean).join(" "));
     if (!searchable.includes(normalizedQuery)) continue;
@@ -449,7 +451,7 @@ export function buildWorkspaceSearchResults({
     push({
       id: `message:${last.messageId}`,
       kind: "message",
-      title: (last.bodyPreview || "").trim() || "Message",
+      title: preview.trim() || "Message",
       subtitle: `${last.from?.label || "Someone"} in #${channelTitle(channel)} - ${formatDateTime(last.sentAt)}`,
       channelId: channel.id,
       messageId: last.messageId,
@@ -460,8 +462,9 @@ export function buildWorkspaceSearchResults({
     if (seenMessages.has(message.messageId)) continue;
     const channel = channelById.get(message.channelId);
     const attachmentNames = (message.attachments ?? []).map((attachment) => attachment.name);
+    const body = commentBodyForPreview(message.body);
     const searchable = normalizeChannelSearchText([
-      message.body,
+      body,
       message.from.label,
       message.from.email,
       ...attachmentNames,
@@ -472,7 +475,7 @@ export function buildWorkspaceSearchResults({
     push({
       id: `message:${message.messageId}`,
       kind: "message",
-      title: message.body.trim() || attachmentNames.find((name) => name.trim()) || "Attachment",
+      title: body.trim() || attachmentNames.find((name) => name.trim()) || "Attachment",
       subtitle: `${message.from.label} in #${channel ? channelTitle(channel) : shortId(message.channelId)} - ${formatDateTime(message.sentAt)}`,
       channelId: message.channelId,
       messageId: message.messageId,

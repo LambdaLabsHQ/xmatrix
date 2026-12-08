@@ -82,6 +82,18 @@ export class PageLiveSession {
   }) {
     this.token = input.token;
     this.pageId = input.pageId;
+    // A new page starts directly as a materialized h1 document (not a <p> that later
+    // morphs into <h1> via setNodeMarkup) so there is only ONE state from frame 0
+    // and zero DOM node replacement mid-typing. Seeded with origin === this so an
+    // untouched page never triggers `make()`.
+    if (this.pageId === null && this.fragment.length === 0) {
+      this.doc.transact(() => {
+        const title = new Y.XmlElement("heading");
+        // y-prosemirror stores numeric node attrs directly on Y.XmlElement (its .d.ts only types string).
+        (title as unknown as { setAttribute(name: string, value: unknown): void }).setAttribute("level", 1);
+        this.fragment.insert(0, [title]);
+      }, this);
+    }
     this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === this) return;

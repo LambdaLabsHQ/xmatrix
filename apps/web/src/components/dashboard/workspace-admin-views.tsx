@@ -82,7 +82,7 @@ import {
 
 import { cn } from "@/lib/utils";
 
-import { errorFromResponse, xmatrixApiRequest, requireResponseOk, xmatrixRawResponse, unexpectedResponse, requireJson } from "@/lib/query/api-client";
+import { errorFromResponse, xmatrixApiRequest, requireResponseOk, xmatrixRawResponse, unexpectedResponse, requireJson, withAttemptTimeout } from "@/lib/query/api-client";
 import { hubReadResponse, xmatrixHubRead } from "@/lib/query/hub-read";
 
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
@@ -508,56 +508,21 @@ export type ChannelHistoryPage = {
   messages: ChannelMessage[];
   hasMore: boolean;
   contentRevision?: number;
+  openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
 };
 
-/** A read on a connection the OS dropped (iOS resume) must fail and retry, not hang. */
-const CHANNEL_HISTORY_FETCH_TIMEOUT_MS = 20_000;
+type RawChannelHistoryResponse = {
+  messages?: ChannelMessage[];
+  hasMore?: unknown;
+  contentAuthority?: unknown;
+  historyHeadSequence?: unknown;
+};
 
-export async function fetchChannelHistory(
-  token: string,
+function parseChannelHistoryPayload(
   channelId: string,
-  options: {
-    limit: number;
-    before?: string;
-    beforeSequence?: number;
-    afterSequence?: number;
-    /** Only what this kind of sender wrote. */
-    senderKind?: "user" | "agent" | "app";
-    signal?: AbortSignal;
-  }
-): Promise<ChannelHistoryPage> {
-  const params = new URLSearchParams({ limit: String(options.limit) });
-  if (options.senderKind) params.set("senderKind", options.senderKind);
-  if (options.beforeSequence !== undefined) {
-    params.set("beforeSequence", String(options.beforeSequence));
-  }
-  if (options.before) params.set("before", options.before);
-  if (options.afterSequence !== undefined) {
-    params.set("afterSequence", String(options.afterSequence));
-  }
-  if (
-    options.beforeSequence === undefined &&
-    options.afterSequence === undefined &&
-    !options.before
-  ) {
-    params.set("order", "position");
-  }
-  // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
-  const res = await hubReadResponse({
-    hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,
-    webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${params.toString()}`,
-    token,
-    signal: options.signal
-      ? AbortSignal.any([options.signal, AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS)])
-      : AbortSignal.timeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS),
-  });
-  if (!res.ok) throw await errorFromResponse(res);
-  const data = (await res.json()) as {
-    messages?: ChannelMessage[];
-    hasMore?: unknown;
-    contentAuthority?: unknown;
-    historyHeadSequence?: unknown;
-  };
+  data: RawChannelHistoryResponse,
+  openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null,
+): ChannelHistoryPage {
   if (typeof data.hasMore !== "boolean") {
     throw new Error("Channel history response is missing pagination coverage");
   }
@@ -575,7 +540,107 @@ export async function fetchChannelHistory(
     ...(typeof data.historyHeadSequence === "number" &&
       Number.isSafeInteger(data.historyHeadSequence) && data.historyHeadSequence >= 0
       ? { historyHeadSequence: data.historyHeadSequence } : {}),
+    ...(openBundle ? { openBundle } : {}),
   };
+}
+
+/** A read on a connection the OS dropped (iOS resume) must fail and retry, not hang. */
+const CHANNEL_HISTORY_FETCH_TIMEOUT_MS = 20_000;
+
+export async function fetchChannelHistory(
+  token: string,
+  channelId: string,
+  options: {
+    limit: number;
+    before?: string;
+    beforeSequence?: number;
+    afterSequence?: number;
+    beforePosition?: string;
+    beforeMessageId?: string;
+    /** Only what this kind of sender wrote. */
+    senderKind?: "user" | "agent" | "app";
+    /** When true, request sidecar data alongside the initial history page on the static `/api/channels/open` URL. */
+    includeOpenBundle?: boolean;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }
+): Promise<ChannelHistoryPage> {
+  const timeoutMs = options.timeoutMs ?? CHANNEL_HISTORY_FETCH_TIMEOUT_MS;
+  return withAttemptTimeout(timeoutMs, options.signal, async (signal) => {
+    const canUseStaticOpen =
+      !options.senderKind &&
+      options.before === undefined &&
+      options.beforeSequence === undefined &&
+      options.limit >= 1 &&
+      options.limit <= 50;
+
+    if (canUseStaticOpen) {
+      const order = options.beforePosition !== undefined
+        ? "position" as const
+        : options.afterSequence === undefined
+          ? "position" as const
+          : "sequence" as const;
+      const openRes = await hubReadResponse({
+        hubPath: HUB_ROUTES.channel_open,
+        webUrl: WEB_PROXY_ROUTES.channel_open,
+        method: "POST",
+        body: {
+          channelId,
+          historyLimit: options.limit,
+          order,
+          ...(options.afterSequence !== undefined ? { afterSequence: options.afterSequence } : {}),
+          ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
+          ...(options.beforeMessageId ? { beforeMessageId: options.beforeMessageId } : {}),
+          includeOpenBundle: options.includeOpenBundle === true,
+        },
+        token,
+        signal,
+      });
+      if (openRes.ok) {
+        const payload = await requireJson<{
+          history?: RawChannelHistoryResponse;
+          openBundle?: import("@xmatrix/protocol").ChannelOpenBundle | null;
+        }>(openRes, signal);
+        if (payload.history && typeof payload.history.hasMore === "boolean") {
+          return parseChannelHistoryPayload(channelId, payload.history, payload.openBundle);
+        }
+      } else if (openRes.status !== 404 && openRes.status !== 405) {
+        throw await errorFromResponse(openRes);
+      }
+    }
+
+    const params = new URLSearchParams({ limit: String(options.limit) });
+    if (options.senderKind) params.set("senderKind", options.senderKind);
+    if (options.beforePosition !== undefined) {
+      params.set("beforePosition", options.beforePosition);
+      if (options.beforeMessageId) params.set("beforeMessageId", options.beforeMessageId);
+      params.set("order", "position");
+    } else {
+      if (options.beforeSequence !== undefined) {
+        params.set("beforeSequence", String(options.beforeSequence));
+      }
+      if (options.before) params.set("before", options.before);
+      if (options.afterSequence !== undefined) {
+        params.set("afterSequence", String(options.afterSequence));
+      }
+      if (
+        options.beforeSequence === undefined &&
+        options.afterSequence === undefined &&
+        !options.before
+      ) {
+        params.set("order", "position");
+      }
+    }
+    // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
+    const res = await hubReadResponse({
+      hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,
+      webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${params.toString()}`,
+      token,
+      signal,
+    });
+    const data = await requireJson<RawChannelHistoryResponse>(res, signal);
+    return parseChannelHistoryPayload(channelId, data);
+  });
 }
 
 /**
@@ -612,14 +677,12 @@ export async function syncChannelReadCursor(
   /** The reader has dealt with the mentions waiting on them here without replying. */
   responded = false,
 ): Promise<ChannelReadStateUpdate | undefined> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_read(channelId), {
+  const res = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_read(channelId),
+    webUrl: WEB_PROXY_ROUTES.channel_read(channelId),
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(responded ? { sequence, responded } : { sequence }),
-    cache: "no-store",
+    body: responded ? { sequence, responded } : { sequence },
+    token,
   });
 
   if (!res.ok) return undefined;
@@ -677,19 +740,17 @@ export async function updateChannelMessage(
   body: string,
   options?: { notifyAgents?: boolean; baseBody?: string; invocationSelections?: unknown },
 ): Promise<ChannelMessage> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
+  const res = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_message(channelId, messageId),
+    webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
+    token,
     method: "PATCH",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
+    body: {
       body,
       ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
       ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
-    }),
-    cache: "no-store",
+    },
   });
 
   return requireMessageResponse(res);
@@ -703,25 +764,6 @@ export async function recallChannelMessage(
   const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-  });
-
-  return requireMessageResponse(res);
-}
-
-export async function undoChannelMessage(
-  token: string,
-  channelId: string,
-  messageId: string,
-  options?: { targetRevision?: number; expectedEntityVersion?: number },
-): Promise<ChannelMessage> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message_undo(channelId, messageId), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(options ?? {}),
     cache: "no-store",
   });
 

@@ -208,24 +208,7 @@ fn private_payload(body: &Value) -> Result<Value> {
         .cloned()
         .ok_or_else(|| failure("Invalid send payload"))?;
     if body.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "body"
-                | "clientMessageId"
-                | "senderAgentId"
-                | "senderAgentName"
-                | "senderAgentInstanceId"
-                | "senderRunId"
-                | "senderExecutionKey"
-                | "attachments"
-                | "finalReplyExecutionId"
-                | "replyToMessageId"
-                | "afterMessageId"
-                | "underMessageId"
-                | "awaitsResponse"
-                | "readThroughSequence"
-                | "launch"
-        )
+        !xmatrix_cli_channel::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str())
     }) {
         return Err(failure("Journaled send contains unsupported fields"));
     }

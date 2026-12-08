@@ -6,7 +6,9 @@ import {
   WEB_PROXY_ROUTES, withRoute, type PublicPage,
 } from "@xmatrix/protocol";
 import { BrandMark } from "@/components/shared/brand-mark";
+import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { isShortCell, SHORT_CELL_CLASS } from "@/components/pages/page-table-cells";
+import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import type { PublicPagePresent } from "@/lib/pages/public-page";
@@ -83,7 +85,14 @@ const publicPageComponents: Components = {
     // eslint-disable-next-line @next/next/no-img-element -- markdown images are arbitrary, not next/image assets.
     : <img src={src} alt={alt ?? ""} title={title} />,
   a: ({ href, children, ...props }) => <a href={href} {...withoutNode(props)}>{children}</a>,
-  table: (props) => <div className="page-table-scroll"><table {...withoutNode(props)} /></div>,
+  table: (props) => (
+    <div
+      className={`page-table-scroll ${MESSAGE_TABLE_SCROLL_CLASS_NAME}`}
+      tabIndex={tableScrollWrapperTabIndex(false)}
+    >
+      <table {...withoutNode(props)} className={MESSAGE_TABLE_CLASS_NAME} />
+    </div>
+  ),
   td: cell("td"),
   th: cell("th"),
 };
@@ -104,7 +113,7 @@ export const PUBLIC_PAGE_BAR_CLASS =
   "public-page-bar sticky top-0 z-10 flex h-[52px] items-center justify-between gap-4 bg-[linear-gradient(var(--app-panel-paper)_70%,transparent)] pr-[14px] pl-4";
 export const PUBLIC_PAGE_BRAND_CLASS = "public-page-brand shrink-0 gap-[6px]";
 export const PUBLIC_PAGE_SHEET_CLASS =
-  "public-page-sheet mx-auto max-w-[calc(900px+96px)] px-12 pt-[72px] pb-[120px] max-md:px-6 max-md:pt-7 max-md:pb-20";
+  "public-page-sheet mx-auto w-full max-w-[var(--app-public-page-column-max-width)] px-12 pt-[72px] pb-[120px] max-md:px-6 max-md:pt-7 max-md:pb-20";
 export const PUBLIC_PAGE_TITLE_CLASS =
   "public-page-title text-[40px] leading-[1.2] font-extrabold tracking-[-0.01em] text-balance max-md:text-[30px]";
 

@@ -129,6 +129,15 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } =
       };
       return [{ message_id: currentRow.message_id }];
     }
+    if (spec.name === "message_attachment_collection_update_v1") {
+      currentRow = {
+        ...currentRow,
+        attachments_json: JSON.parse(spec.values[3]),
+        entity_version: spec.values[4],
+        updated_at: spec.values[5],
+      };
+      return [{ message_id: currentRow.message_id }];
+    }
     if (spec.name === "message_recall_update_v1" || spec.name === "message_delete_update_v1") {
       currentRow = {
         ...currentRow,
@@ -423,6 +432,74 @@ test("Channel-authorized Agent collaboratively edits and removes Human and peer-
   assert.equal(recalled.entityVersion, 2);
   assert.ok(getRecallRow().recalled_at);
   assert.ok(recallRevisions.length > 0, "cross-author recall forces block_revisions audit snapshot");
+
+  // 4. Human co-editing an Agent prose block can attach a pasted image (coedit access).
+  const agentAttachRow = await makeStoredBlock({
+    messageId: "msg-agent-attach-1",
+    authorKind: "agent",
+    authorId: "agent:owner-1:antigravity",
+    body: "Agent prose block",
+    senderSnapshot: { kind: "agent", agentId: "agent:owner-1:antigravity", agentName: "antigravity", label: "antigravity:2" },
+  });
+  const { db: attachDb, getRow: getAttachRow } = makeEditDb(agentAttachRow);
+  const attached = await postgresMessageMutation(
+    ENV_BASE,
+    "message-attachment",
+    {
+      commandId: "cmd-human-coedit-attach",
+      channelId: "ch-1",
+      messageId: agentAttachRow.message_id,
+      expectedEntityVersion: 1,
+      actorUserId: "user-daniel",
+      principal: { kind: "user", id: "user-daniel" },
+      sealedAttachments: [{
+        id: "att-1",
+        name: "screenshot.png",
+        mimeType: "image/png",
+        size: 1234,
+        contentHash: "a".repeat(64),
+        objectKey: "private-r2/test/att-1",
+      }],
+    },
+    { ...scope, database: attachDb },
+  );
+  assert.equal(attached.attachments?.length, 1);
+  assert.equal(attached.attachments?.[0]?.id, "att-1");
+  assert.equal(getAttachRow().entity_version, 2);
+
+  // 5. Attaching to a non-prose system block still fails closed under coedit.
+  const systemAttachRow = await makeStoredBlock({
+    messageId: "msg-system-attach-1",
+    authorKind: "system",
+    authorId: "system",
+    body: "System event",
+    senderSnapshot: { kind: "system", label: "System" },
+  });
+  const { db: sysAttachDb } = makeEditDb(systemAttachRow);
+  await assert.rejects(
+    postgresMessageMutation(
+      ENV_BASE,
+      "message-attachment",
+      {
+        commandId: "cmd-human-system-attach",
+        channelId: "ch-1",
+        messageId: systemAttachRow.message_id,
+        expectedEntityVersion: 1,
+        actorUserId: "user-daniel",
+        principal: { kind: "user", id: "user-daniel" },
+        sealedAttachments: [{
+          id: "att-2",
+          name: "blocked.png",
+          mimeType: "image/png",
+          size: 1234,
+          contentHash: "b".repeat(64),
+          objectKey: "private-r2/test/att-2",
+        }],
+      },
+      { ...scope, database: sysAttachDb },
+    ),
+    (err) => err?.status === 409 && err?.code === "message_not_editable",
+  );
 });
 
 test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted Agent(s) when notifyAgents: true", async () => {
@@ -880,15 +957,16 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   assert.equal(merged.entityVersion, 3);
   assert.equal(merged.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 refined by Agent");
 
-  // Caller supplying an older baseBody against an already-committed edit also preserves both sides.
+  // Caller supplying an older baseBody against an already-committed edit converges cleanly without conflict markers.
   const overlapping = await runEdit({
     commandId: "cmd-basebody-merge-2",
     baseBody: "Line 1 edited by Daniel\n\nLine 2 original",
     body: "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
   });
   assert.equal(overlapping.entityVersion, 4);
-  assert.match(overlapping.editedMessage.body, /Line 2 refined by Agent/u);
-  assert.match(overlapping.editedMessage.body, /Line 2 rewritten by Daniel/u);
+  assert.equal(overlapping.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel");
+  assert.equal(overlapping.editedMessage.body.includes("Concurrent edit"), false);
+  assert.equal(overlapping.editedMessage.body.includes("removed this block"), false);
 
   // Monotonic continuation arriving with a stale baseBody converges cleanly without a blockquote conflict marker.
   await runEdit({ commandId: "cmd-continuation-seed-3", body: "当前 web/hub" });
@@ -911,6 +989,19 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
     (error) => error instanceof MessageAuthorityError && error.code === "message_version_conflict" && error.status === 409,
   );
 
+  const runDanielEditOn = (database, messageId, fields) => postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      channelId: "ch-1",
+      messageId,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+      ...fields,
+    },
+    { ...editOpts, database },
+  );
+
   // Sole-author rewrites on the author's own block never emit `[Concurrent edit by ...]`
   // even when a non-monotonic edit (e.g. voice-dictation correction) arrives with a stale baseBody.
   const ownRow = await makeStoredBlock({
@@ -922,22 +1013,39 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   });
   const { db: ownDb } = makeEditDb(ownRow);
   const corrected = "怎么还会有冲突呢？那正确的东西就是不会有任何冲突";
-  const selfRewrite = await postgresMessageMutation(
-    ENV_BASE,
-    "edit-message",
-    {
-      commandId: "cmd-own-rewrite-1",
-      channelId: "ch-1",
-      messageId: ownRow.message_id,
-      baseBody: "怎么还会有冲突呢？",
-      body: corrected,
-      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
-      principal: { kind: "user", id: "user-daniel" },
-    },
-    { ...editOpts, database: ownDb },
-  );
+  const selfRewrite = await runDanielEditOn(ownDb, ownRow.message_id, {
+    commandId: "cmd-own-rewrite-1",
+    baseBody: "怎么还会有冲突呢？",
+    body: corrected,
+  });
   assert.equal(selfRewrite.editedMessage.body, corrected);
   assert.equal(selfRewrite.editedMessage.body.includes("Concurrent edit"), false);
+
+  // Cross-author co-edit regression (Daniel editing an Agent's block across rapid edits + deletion with stale baseBody)
+  // NEVER emits `[Concurrent edit by Daniel]` or `[Concurrent edit by Daniel removed this block]`.
+  const agentBlock = await makeStoredBlock({
+    messageId: "msg-agent-coedit-cjk",
+    authorKind: "agent",
+    authorId: "agent:owner:antigravity",
+    body: "旧结论段落\n\n优化缓存方案",
+    senderSnapshot: { kind: "agent", label: "antigravity:1", instanceId: "ch-1:1" },
+  });
+  const { db: coeditDb } = makeEditDb(agentBlock);
+  const firstCoedit = await runDanielEditOn(coeditDb, agentBlock.message_id, {
+    commandId: "cmd-agent-coedit-1",
+    baseBody: "旧结论段落\n\n优化缓存方案",
+    body: "旧结论段落补充\n\n优化缓存的话，我们可以降低成本",
+  });
+  assert.equal(firstCoedit.entityVersion, 2);
+  const finalCoeditBody = "优化缓存的话，我们是不是可以进一步降低成本，提高加价来提高利润，同时对客户价格还下降";
+  const secondCoedit = await runDanielEditOn(coeditDb, agentBlock.message_id, {
+    commandId: "cmd-agent-coedit-2",
+    baseBody: "旧结论段落\n\n优化缓存方案",
+    body: finalCoeditBody,
+  });
+  assert.equal(secondCoedit.editedMessage.body, finalCoeditBody);
+  assert.equal(secondCoedit.editedMessage.body.includes("Concurrent edit"), false);
+  assert.equal(secondCoedit.editedMessage.body.includes("removed this block"), false);
 });
 
 test("channelMessage carries bounded previousBody on edits and selectEditNotifyInstanceIds excludes self-wake", () => {
@@ -980,4 +1088,104 @@ test("channelMessage carries bounded previousBody on edits and selectEditNotifyI
     { previousBody: "Old spec", excludeInstanceId: "ch-1:8" },
   );
   assert.deepEqual(woken, ["ch-1:9"]);
+});
+
+test("edit-message reads liveRouting and openQuestionsByInstance inside its commit transaction with zero extra DB round trips", async () => {
+  const row = await makeStoredBlock({
+    authorKind: "user",
+    authorId: "user-daniel",
+    body: "Before fast edit",
+    senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  });
+  const queries = [];
+  const base = makeEditDb(row, { isAdmin: false });
+  const routingRow = {
+    recipient_count: "2",
+    recipient_user_ids: ["user-daniel", "user-peer"],
+    instance_owner_user_ids: ["user-daniel"],
+    attention_summaries: [],
+    open_questions: [{ request_ref: "q-42", asker_instance_id: "ch-1:1", text: "Ship fast?" }],
+  };
+  const wrappedDb = {
+    ...base.db,
+    transaction: async (meta, fn) => base.db.transaction(meta, (tx) => fn({
+      ...tx,
+      query: async (spec) => {
+        queries.push(spec.name);
+        if (spec.name === "message_live_routing_v1") return [routingRow];
+        return tx.query(spec);
+      },
+    })),
+  };
+
+  const result = await postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      commandId: "cmd-single-tx-routing",
+      channelId: "ch-1",
+      messageId: row.message_id,
+      expectedEntityVersion: 1,
+      body: "After fast edit",
+      notifyAgents: true,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+    },
+    { database: wrappedDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+  );
+
+  assert.deepEqual(result.liveRouting, {
+    recipientUserIds: ["user-daniel", "user-peer"],
+    recipientNotifications: [],
+    instanceOwnerUserIds: ["user-daniel"],
+    openQuestionsByInstance: {
+      "ch-1:1": [{ requestRef: "q-42", text: "Ship fast?" }],
+    },
+  });
+  assert.equal(queries.filter((name) => name === "message_live_routing_v1").length, 1);
+  assert.equal(queries.includes("norn_open_question_cards_by_asker_v1"), false);
+});
+
+test("edit-message canonicalizes attachment UUIDs against committed attachments without Concurrent edit conflict and returns attachments", async () => {
+  const uploadUuid = "869b08e2-87b2-408e-a70b-5396cfe21b0e";
+  const originalBody = "本频道此前规划的所有整改项至此已全部闭环。";
+  const row = await makeStoredBlock({
+    messageId: "msg-agent-attachment-merge",
+    body: `${originalBody}\n\n![image.png](attachment:${uploadUuid})`,
+    appMetadata: {
+      xmatrixLastEditedBy: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    },
+  });
+  row.attachments_json = [
+    {
+      id: uploadUuid,
+      name: "image.png",
+      mimeType: "image/png",
+      size: 34814,
+      mediaId: "media-1",
+    },
+  ];
+  const { db } = makeEditDb(row);
+  const canonicalBody = `${originalBody}\n\n![image.png](attachment:1)`;
+  const editInput = {
+    commandId: "cmd-attachment-canonical-merge",
+    channelId: "ch-1",
+    messageId: row.message_id,
+    baseBody: originalBody,
+    body: canonicalBody,
+    principal: { kind: "user", id: "user-daniel" },
+    actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  };
+  const result = await postgresMessageMutation(ENV_BASE, "edit-message", editInput, {
+    database: db,
+    spaceId: "sp-1",
+    placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 },
+  });
+
+  assert.equal(result.editedMessage.body, canonicalBody);
+  assert.equal(result.editedMessage.body.includes("Concurrent edit"), false);
+  assert.equal(result.editedMessage.body.includes(uploadUuid), false);
+  assert.equal(Array.isArray(result.attachments), true);
+  assert.equal(result.attachments.length, 1);
+  assert.equal(result.attachments[0].id, uploadUuid);
 });

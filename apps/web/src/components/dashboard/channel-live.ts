@@ -3,6 +3,7 @@ import type {
   HumanUpdateLiveBlockDraftMessage,
   HumanUpdateWorkingPresenceMessage,
 } from "@xmatrix/protocol/connections/human";
+import { createChannelBlockStreamStore } from "./channel-block-stream-store";
 import { createChannelLiveWatch, type ChannelLiveWatchOptions } from "./channel-live-watch";
 import { createInstanceLiveStore, type InstanceLiveStoreOptions } from "./instance-live-store";
 import { createLiveBlockDraftStore } from "./live-block-draft-state";
@@ -13,11 +14,13 @@ const SOCKET_OPEN = 1;
 /**
  * Live output and unified working-cursor presence of the Channel on screen,
  * for one workspace shell: the watch that asks the Hub for it, the live-text
- * store, and the working-cursor presence store. All follow the same three facts
- * (the socket's focus, the page's visibility, the Channel's live Instances).
+ * store, the unified `block_stream_v1` lattice store, and the working-cursor
+ * presence store. All follow the same three facts (the socket's focus, the
+ * page's visibility, the Channel's live Instances).
  */
 export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiveStoreOptions = {}) {
   const store = createInstanceLiveStore(options);
+  const blockStream = createChannelBlockStreamStore({ schedule: options.schedule, now: options.now });
   const presence = createWorkingCursorStore({ now: options.now });
   const drafts = createLiveBlockDraftStore({ now: options.now });
   const watch = createChannelLiveWatch(options);
@@ -26,6 +29,7 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
 
   return {
     store,
+    blockStream,
     presence,
     drafts,
     /** `user_focus_channel` was just sent on this socket. */
@@ -33,6 +37,7 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
       activeSocket = socket;
       activeChannelId = channelId;
       store.focus(channelId);
+      blockStream.focus(channelId);
       presence.focus(channelId);
       drafts.focus(channelId);
       watch.focused(socket, channelId);
@@ -42,15 +47,21 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
       activeSocket = null;
       activeChannelId = null;
       store.clear();
+      blockStream.clear();
       presence.clear();
       drafts.clear();
       watch.socketDown();
     },
     visible: watch.visible,
     rewatch: watch.rewatch,
-    instances(channelId: string | null, ids: ReadonlySet<string>, names?: ReadonlyMap<string, string>): void {
-      store.instances(channelId, ids);
-      presence.instances(channelId, ids, names);
+    instances(
+      channelId: string | null,
+      ids: ReadonlySet<string>,
+      names?: ReadonlyMap<string, string>,
+      rosterKnown = true,
+    ): void {
+      store.instances(channelId, ids, rosterKnown);
+      presence.instances(channelId, ids, names, rosterKnown);
       watch.instances(channelId, ids);
     },
     /** Reports this person's working cursor on the focused Channel (Hub stamps `actor`). */

@@ -48,6 +48,8 @@ type ComposerFieldHostElement = HTMLElement & {
   };
 };
 
+const resolvedVisibilityRoots = new WeakSet<HTMLElement>();
+
 /** @testonly */
 export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
   if (host.parentElement === slot) return;
@@ -63,11 +65,17 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
   const movable = slot as HTMLElement & { moveBefore?: (node: Node, before: Node | null) => void };
   if (movable.moveBefore && host.isConnected && slot.isConnected) {
     // The virtual list drops its `invisible` class in the same commit that
-    // mounts these slots. Resolve the slot's visibility before moving a live
-    // row into it: landing `moveBefore` inside an ancestor whose cached
-    // style is still `visibility: hidden` makes Chromium drop `:hover` for a
-    // frame, flashing the row highlight and restarting the hover bar's fade.
-    void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
+    // mounts these slots. Resolve the ancestor list's style ONCE per microtask
+    // commit instead of interleaved per row (eliminating N× forced style/layout
+    // thrash while still preventing Chromium from dropping `:hover` on moveBefore).
+    const root = (slot.closest?.("[data-virtuoso-scroller], .app-message-surface") as HTMLElement | null) ?? slot;
+    if (!resolvedVisibilityRoots.has(root)) {
+      resolvedVisibilityRoots.add(root);
+      void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
+      const clear = () => { resolvedVisibilityRoots.delete(root); };
+      if (typeof queueMicrotask === "function") queueMicrotask(clear);
+      else void Promise.resolve().then(clear);
+    }
     movable.moveBefore(host, null);
     refreshMediaControlsAfterMove(host);
   } else {

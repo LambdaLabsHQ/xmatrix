@@ -97,26 +97,6 @@ pub struct EditMessageOptions<'a> {
     pub notify_agents: bool,
 }
 
-/// Edit an existing Channel message in place (`⟦say edit:<messageId>⟧`).
-pub async fn edit_marked_reply(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    body: &str,
-) -> std::result::Result<(), String> {
-    edit_marked_reply_with_options(
-        hub_url,
-        token,
-        channel_id,
-        message_id,
-        body,
-        EditMessageOptions::default(),
-    )
-    .await
-    .map(|_| ())
-}
-
 /// Edit an existing Channel message in place with optional 3-way merge base and
 /// peer-wake (`notifyAgents`) semantics, returning the committed body when the
 /// Hub echoes it back.
@@ -210,6 +190,31 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_payload_carries_base_body_and_notify_agents_when_present() {
+        let payload = serde_json::Value::Object(super::super::edit_message_payload(
+            "updated body",
+            EditMessageOptions {
+                base_body: Some("old body"),
+                notify_agents: true,
+            },
+        ));
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "body": "updated body",
+                "baseBody": "old body",
+                "notifyAgents": true,
+            })
+        );
+
+        let bare = serde_json::Value::Object(super::super::edit_message_payload(
+            "plain",
+            EditMessageOptions::default(),
+        ));
+        assert_eq!(bare, serde_json::json!({ "body": "plain" }));
+    }
+
+    #[test]
     fn a_marked_reply_with_launch_wait_and_attachments_carries_them_on_the_payload() {
         let attachment_path = PathBuf::from("/tmp/diagram.png");
         let reply = MarkedReply {
@@ -288,9 +293,16 @@ mod tests {
         .expect_err("missing attachment must fail locally");
         assert!(err.contains("Cannot read"), "unexpected error: {err}");
 
-        let empty_edit = edit_marked_reply("http://127.0.0.1:1", "token", "channel-1", "m-1", "  ")
-            .await
-            .expect_err("empty edit must fail locally");
+        let empty_edit = edit_marked_reply_with_options(
+            "http://127.0.0.1:1",
+            "token",
+            "channel-1",
+            "m-1",
+            "  ",
+            EditMessageOptions::default(),
+        )
+        .await
+        .expect_err("empty edit must fail locally");
         assert!(empty_edit.contains("body is required"), "{empty_edit}");
     }
 }

@@ -6,25 +6,25 @@ import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
 
 export const MENTION_CHIP_CLASS =
-  "app-mention-chip group/mention inline py-0 px-[0.3em] rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal box-decoration-clone";
+  "app-mention-chip group/mention inline py-0 px-[0.3em] rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal box-decoration-clone";
 export const MENTION_CHIP_SELF_CLASS =
   "app-mention-chip-self bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]";
 export const MENTION_CHIP_AVATAR_CLASS =
   "app-mention-chip-avatar relative inline-block size-[0.95em] mr-[0.2em] align-[-0.11em]";
 export const MENTION_CHIP_AVATAR_FACE_CLASS =
   "app-mention-chip-avatar-face absolute inset-0 inline-flex size-full items-center justify-center rounded-full overflow-hidden bg-[color-mix(in_oklab,var(--primary)_24%,var(--card))] shadow-[0_0_0_1.5px_transparent] [&_img]:size-full [&_img]:rounded-full has-[.app-mention-chip-mark]:bg-white has-[.app-mention-chip-mark]:shadow-none has-[.app-mention-chip-mark]:outline-none [&_img.app-mention-chip-mark]:rounded-none group-data-[read-state=unread]/mention:shadow-[0_0_0_1.25px_color-mix(in_oklab,oklch(0.64_0.12_235)_70%,transparent)] group-data-[read-state=unknown]/mention:outline group-data-[read-state=unknown]/mention:outline-dashed group-data-[read-state=unknown]/mention:outline-[color-mix(in_oklab,var(--muted-foreground)_46%,transparent)] group-data-[read-state=unknown]/mention:outline-offset-[1px]";
-export const MENTION_CHIP_INITIAL_CLASS =
+const MENTION_CHIP_INITIAL_CLASS =
   "app-mention-chip-initial text-[0.62em] font-black leading-none text-primary-foreground";
 export const MENTION_CHIP_LABEL_CLASS =
   "app-mention-chip-label min-w-0 [overflow-wrap:anywhere]";
 export const MENTION_INVOCATION_CLASS =
-  "app-mention-chip group/mention app-mention-invocation [--invocation-color:var(--primary)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)] inline-flex items-baseline align-baseline whitespace-normal box-decoration-clone rounded-[7px] px-[.35em] py-0 mx-[.08em] max-w-full border-0 [font:inherit] leading-[1.2] font-semibold text-start cursor-pointer text-foreground bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)] transition-colors duration-160 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--invocation-color)_20%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--invocation-color)_20%,transparent)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px] has-[.app-summon-condition]:inline [&_.app-mention-chip-avatar]:flex-none [&_.app-mention-chip-avatar]:self-center [&_.app-mention-chip-avatar]:leading-none";
+  `${MENTION_CHIP_CLASS} app-mention-invocation [--invocation-color:var(--primary)] [--mention-chip-color:var(--invocation-color)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)] max-w-full border-0 text-start cursor-pointer transition-colors duration-160 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--invocation-color)_18%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--invocation-color)_18%,transparent)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]`;
 export const MENTION_INVOCATION_STATUS_CLASS =
-  "app-mention-invocation-status inline-flex gap-[.25em] items-center self-center align-middle whitespace-nowrap ms-[.3em] text-[.82em] font-medium select-none [&_svg]:size-[.9em]";
+  "app-mention-invocation-status inline-flex gap-[.25em] items-center align-baseline whitespace-nowrap ms-[.3em] text-[.82em] font-medium select-none [&_svg]:size-[.9em] [&_svg]:self-center";
 export const MENTION_INVOCATION_STEP_CLASS =
   "app-mention-invocation-step data-[state=current]:text-[var(--invocation-color)] data-[state=current]:font-[650] data-[state=failed]:text-destructive data-[state=failed]:font-[650]";
 export const SUMMON_CONDITION_CLASS =
-  "app-summon-condition px-[.28em] py-0 rounded-[.4em] bg-[color-mix(in_oklab,currentColor_9%,transparent)] font-semibold break-words data-[jev=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_18%,transparent)] data-[routing=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_18%,transparent)] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none";
+  "app-summon-condition px-[.24em] py-0 rounded-[4px] bg-[color-mix(in_oklab,currentColor_9%,transparent)] font-semibold break-words data-[jev=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_18%,transparent)] data-[routing=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_18%,transparent)] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none";
 
 /**
  * A face inside an `@` chip (protocol faces.ts): its picture, else the first of its letters, all the chip's disc has

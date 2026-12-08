@@ -15,6 +15,7 @@ import { getDesktopBridge } from "./desktop/bridge";
 import { EXTENSION_CLIENT_PLATFORM, extensionEmbedParent } from "./extension-embed";
 import { xmatrixHubOrigin } from "./query/api-client";
 import { ClientAdmissionCache } from "./client-admission-cache";
+import { currentWebVersion } from "./web-release-meta";
 import { xmatrixRawResponse } from "@/lib/query/api-client";
 
 type CompatibilityResult = { identity: ClientCompatibilityIdentity; decision: ClientCompatibilityDecision };
@@ -85,7 +86,7 @@ export function detectSyncAppCompatibilityIdentity(): ClientCompatibilityIdentit
   if (!bridge) {
     return {
       component: "app",
-      version: canonicalVersion.version,
+      version: currentWebVersion(canonicalVersion.version),
       protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
       // The app packaged in the Chrome extension is that client everywhere it names itself (extension-embed.ts).
       platform: extensionEmbedParent() ? EXTENSION_CLIENT_PLATFORM : browserPlatform(),

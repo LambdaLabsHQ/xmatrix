@@ -1,9 +1,13 @@
 import {
+  evalTraceAttachSlot,
+} from "@xmatrix/core-mbt";
+import {
   channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
   isRetiredPlanActivity, messageExternalAppSource, parseConnectorInvocation, parseConnectorReceipt,
   parseLegacyGitHubWorkflowRunBody,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
+import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
@@ -11,15 +15,12 @@ function exhaustive(value: never): never {
 }
 
 /**
- * How a conversation reads (docs/design/conversation-activity.md §4.1).
+ * How a live document reads (Wave A/B declarative projection):
  *
- * Talk stays whole. A stretch of bare pull request facts reads as one slip.
- * A message that directly follows its sender's own message drops the
- * repeated header.
+ * Prose stays whole. Bare pull request facts read as one slip unaffected by
+ * execution traces. Contiguous blocks by the same author drop repeated chrome
+ * without chat-room 10-minute windows or retagged chat headers.
  */
-
-/** Messages from one sender this close together read as one turn of talk. */
-export const CONTINUATION_WINDOW_MS = 10 * 60 * 1000;
 
 export function timelineItemActivity(item: TimelineItem): ChannelActivity | undefined {
   return channelActivityOf(item.metadata);
@@ -100,32 +101,7 @@ function retiredActivity(item: TimelineItem): boolean {
   return Boolean(item.messageId) && isRetiredPlanActivity(item.metadata);
 }
 
-/** The header tags a message carries, by the key its tag is drawn with. */
-function headerTags(item: TimelineItem): Map<string, string> {
-  const tags = new Map<string, string>([
-    ["branch", item.senderGitBranch ?? ""],
-    ["owner", item.senderOwnerLabel ?? ""],
-    ["machine", [item.senderMachineLabel, item.senderMachineId, item.senderMachineOwnerUserId].join("|")],
-    ["goal", `${item.senderGoal?.objective ?? ""}|${item.senderGoal?.status ?? ""}`],
-  ]);
-  for (const chip of item.senderStatusChips ?? []) {
-    const key = chip.id.toLowerCase();
-    // Compare models by their runtime id when known so resolving a raw id to
-    // its catalog display name mid-turn is never shown as a model switch.
-    tags.set(key, key === "model" && item.senderModelId ? item.senderModelId : (chip.value ?? ""));
-  }
-  return tags;
-}
-
-/** Keys of the tags that differ between two messages, sorted. */
-function changedTags(previous: TimelineItem, next: TimelineItem): string[] {
-  const before = headerTags(previous);
-  const after = headerTags(next);
-  const keys = new Set([...before.keys(), ...after.keys()]);
-  return [...keys].filter((key) => (before.get(key) ?? "") !== (after.get(key) ?? "")).sort();
-}
-
-/** Same sender moments later on the same day: everything continuation asks but the tags. */
+/** Same author in the same external-app context: contiguous document blocks share one chrome header. */
 function sameTurn(previous: TimelineItem, item: TimelineItem): boolean {
   if (previous.isEvent || item.isEvent) return false;
   // Keep the source visible when the person switches between xMatrix and an
@@ -140,37 +116,13 @@ function sameTurn(previous: TimelineItem, item: TimelineItem): boolean {
     return false;
   }
   const key = actorKey(item);
-  if (!key || key !== actorKey(previous)) return false;
-  const gap = Date.parse(item.sentAt) - Date.parse(previous.sentAt);
-  if (!Number.isFinite(gap) || gap < 0 || gap > CONTINUATION_WINDOW_MS) return false;
-  // The timeline has no day dividers: a header's timestamp is what says a new
-  // day began, so a turn that crosses local midnight starts a new header.
-  return new Date(item.sentAt).toDateString() === new Date(previous.sentAt).toDateString();
+  return Boolean(key && key === actorKey(previous));
 }
 
-/** Whether a message can drop its avatar and header under the row above. */
+/** Whether a block can drop repeated author chrome directly under the block above. */
 export function continuesPrevious(previous: TimelineItem | undefined, item: TimelineItem): boolean {
   if (!previous) return false;
-  return sameTurn(previous, item) && changedTags(previous, item).length === 0;
-}
-
-/**
- * The tags that brought a header back within one sender's turn: the previous
- * message of the same Instance, past any fold of its own activity, is moments
- * old, but a tag changed. The header names what changed so it is not read as
- * a repeat: only the changed tags, each as its old value → new value (user
- * 2026-10-09: 签变了能否有个更好的 UX 提示 / 搞个箭头那种，其他的签没必要显示).
- */
-export function retaggedFrom(
-  rows: readonly TimelineItem[],
-  item: TimelineItem,
-): { keys: string[]; previous: TimelineItem } | undefined {
-  let index = rows.length - 1;
-  while (index >= 0 && rows[index]!.folded && actorKey(rows[index]!) === actorKey(item)) index -= 1;
-  const previous = rows[index];
-  if (!previous || previous.folded || !sameTurn(previous, item)) return undefined;
-  const keys = changedTags(previous, item);
-  return keys.length > 0 ? { keys, previous } : undefined;
+  return sameTurn(previous, item);
 }
 
 function foldRow(items: TimelineItem[]): TimelineItem {
@@ -266,39 +218,51 @@ function connectorCallsStretch(items: TimelineItem[]): TimelineItem {
   };
 }
 
+/** Whether a connector call is a runtime-recorded read-only call (Proof Term, not prose). */
+function isReadOnlyConnectorTrace(item: TimelineItem, commandsWithFix: ReadonlySet<string>): boolean {
+  return item.metadata?.xmatrixConnectorResultVisibility !== undefined
+    && isFoldableConnectorCall(item, commandsWithFix);
+}
+
 function isWorkBlock(item: TimelineItem): boolean {
   return timelineItemActivity(item)?.kind === "work" && !item.recalledAt;
 }
 
+type PendingTrace = {
+  readonly kind: "work" | "connector";
+  readonly hostIndex: number;
+  readonly item: TimelineItem;
+};
+
 /**
  * Rows for the timeline, in order. `timeline` is ordered oldest first; the
  * rows keep that order, a fold standing where its first entry stood.
+ *
+ * Trace Non-Interference invariant: execution traces (`kind: "work"`) and
+ * recorded read-only connector calls NEVER interrupt a GitHub fact slip and
+ * attach as block-level proof terms to their causal host block via `evalTraceAttachSlot`.
  */
 export function buildConversationRows(timeline: readonly TimelineItem[]): TimelineItem[] {
   const rows: TimelineItem[] = [];
+  const pendingTraces: PendingTrace[] = [];
+
   const pushMessage = (item: TimelineItem) => {
     const previous = rows[rows.length - 1];
-    // A stretch of work (in progress or finished) is a block, not a message: one line that names its Agent itself, under no header.
+    // A stretch of work (only when standalone in a host-less timeline) carries no header.
     if (isWorkBlock(item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
-    // What follows a stretch of work says who speaks: that line carried no header to continue.
     if (!(previous && isWorkBlock(previous)) && continuesPrevious(previous, item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
-    const retagged = retaggedFrom(rows, item);
-    rows.push(retagged ? { ...item, retagged } : item);
+    rows.push(item);
   };
-  // One stretch of bare GitHub facts (pull request openings, CI verdicts,
-  // merges/closes and followed workflow run verdicts) is one message whose
-  // slip lists every entry oldest-to-newest by its latest event
-  // (docs/design/conversation-activity.md §4.1).
+
   let slip = new Map<string, GitHubSlipEntry>();
   let stretchItems: TimelineItem[] = [];
   let connectorStretch: TimelineItem[] = [];
-  // A pull request is named by the latest title GitHub said, in any stretch so far.
   const titles = new Map<string, string>();
   const flushSlip = () => {
     if (slip.size > 0) {
@@ -327,6 +291,15 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
     const item = results ? { ...listed, connectorResults: results } : listed;
     if (retiredActivity(item)) continue;
+    // Execution traces & recorded read-only connector calls NEVER flush an active GitHub slip.
+    if (isWorkBlock(item)) {
+      pendingTraces.push({ kind: "work", hostIndex: rows.length, item });
+      continue;
+    }
+    if (isReadOnlyConnectorTrace(item, commandsWithFix)) {
+      pendingTraces.push({ kind: "connector", hostIndex: rows.length, item });
+      continue;
+    }
     if (isFoldableConnectorCall(item, commandsWithFix)) {
       flushSlip();
       const prevCall = connectorStretch[connectorStretch.length - 1];
@@ -351,7 +324,6 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       const existing = slip.get(entryKey);
       if (existing && existing.kind === "pull_request") {
         existing.items.push(item);
-        // Move the entry to its latest event's position so timestamps down the slip never go backwards.
         slip.delete(entryKey);
         slip.set(entryKey, existing);
       } else {
@@ -365,7 +337,157 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   }
   flushSlip();
   flushConnectorCalls();
-  return rows;
+
+  if (pendingTraces.length === 0) return rows;
+
+  // Pass 2: Attach buffered execution traces to their causal host block via the Z3-verified slot rule.
+  // Explicit subjectBlockId (or same-actor/fact legacy anchor) wins over adjacency, and unanchored
+  // traces NEVER attach onto an unrelated human's message block.
+  const hostIndexByMessageId = new Map<string, number>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.messageId) hostIndexByMessageId.set(row.messageId, i);
+    for (const child of row.folded ?? []) {
+      if (child.messageId) hostIndexByMessageId.set(child.messageId, i);
+    }
+  }
+
+  const workByHost = new Map<number, TimelineItem[]>();
+  const connectorsByHost = new Map<number, TimelineItem[]>();
+  const unanchoredByHostIndex = new Map<number, PendingTrace[]>();
+
+  const explicitTargetIndexFor = (trace: PendingTrace, traceActor: string | undefined): number | undefined => {
+    const meta = trace.item.metadata as Record<string, unknown> | undefined;
+    const rawActivity = meta?.xmatrixActivity as Record<string, unknown> | undefined;
+    const hasHardSubject = Boolean(
+      (typeof rawActivity?.subjectBlockId === "string" && rawActivity.subjectBlockId.trim().length > 0)
+      || (typeof meta?.subjectBlockId === "string" && meta.subjectBlockId.trim().length > 0),
+    );
+    const subjectId = resolveExplicitTraceSubjectBlockId(trace.item);
+    if (!subjectId) return undefined;
+    const idx = hostIndexByMessageId.get(subjectId);
+    if (idx === undefined) return undefined;
+    if (hasHardSubject) return idx;
+    // Legacy `afterMessageId`/`parentMessageId`: only treat as explicit causal host when
+    // targeting the same actor's block or an external fact slip (not an unrelated human prompt).
+    const candidate = rows[idx];
+    if (!candidate) return undefined;
+    if (candidate.githubSlip) return idx;
+    if (traceActor && actorKey(candidate) === traceActor) return idx;
+    return undefined;
+  };
+
+  for (const trace of pendingTraces) {
+    const nextRow = rows[trace.hostIndex];
+    const prevRow = trace.hostIndex > 0 ? rows[trace.hostIndex - 1] : undefined;
+    const traceActor = actorKey(trace.item);
+    const explicitHostIdx = explicitTargetIndexFor(trace, traceActor);
+    const hasNextSameActor = Boolean(
+      nextRow && !nextRow.githubSlip && traceActor && actorKey(nextRow) === traceActor,
+    );
+    const hasNextFact = Boolean(nextRow?.githubSlip);
+    const hasPrevSameActor = Boolean(
+      prevRow && !prevRow.githubSlip && traceActor && actorKey(prevRow) === traceActor,
+    );
+    const hasPrevFact = Boolean(prevRow?.githubSlip);
+
+    const slot = evalTraceAttachSlot({
+      hasExplicitSubject: explicitHostIdx !== undefined,
+      hasNextSameActor,
+      hasNextFact,
+      hasPrevSameActor,
+      hasPrevFact,
+    });
+    if (slot === "unanchored") {
+      const bucket = unanchoredByHostIndex.get(trace.hostIndex);
+      if (bucket) bucket.push(trace);
+      else unanchoredByHostIndex.set(trace.hostIndex, [trace]);
+      continue;
+    }
+    const targetIdx = slot === "attach_explicit_subject"
+      ? explicitHostIdx!
+      : slot === "attach_prev_same_actor" || slot === "attach_prev_fact"
+        ? trace.hostIndex - 1
+        : trace.hostIndex;
+    const bucket = trace.kind === "work" ? workByHost : connectorsByHost;
+    const list = bucket.get(targetIdx);
+    if (list) list.push(trace.item);
+    else bucket.set(targetIdx, [trace.item]);
+  }
+
+  const foldUnanchoredTraces = (traces: readonly PendingTrace[]): TimelineItem[] => {
+    const out: TimelineItem[] = [];
+    let connectorBatch: TimelineItem[] = [];
+    let workBatch: TimelineItem[] = [];
+    const flushConnectors = () => {
+      if (connectorBatch.length === 1) out.push(connectorBatch[0]!);
+      else if (connectorBatch.length > 1) out.push(connectorCallsStretch(connectorBatch));
+      connectorBatch = [];
+    };
+    const flushWork = () => {
+      if (workBatch.length === 1) {
+        out.push({ ...workBatch[0]!, continuation: true });
+      } else if (workBatch.length > 1) {
+        const first = workBatch[0]!;
+        const last = workBatch[workBatch.length - 1]!;
+        const sequences = workBatch
+          .map((item) => item.sequence)
+          .filter((seq): seq is number => typeof seq === "number" && Number.isFinite(seq));
+        out.push({
+          ...last,
+          id: `work-fold:${first.id}`,
+          sentAt: first.sentAt,
+          ...(sequences.length > 0 ? { sequence: Math.max(...sequences) } : {}),
+          continuation: true,
+          folded: workBatch,
+          foldedWorkTraces: workBatch,
+        });
+      }
+      workBatch = [];
+    };
+    for (const trace of traces) {
+      if (trace.kind === "connector") {
+        flushWork();
+        const prev = connectorBatch[connectorBatch.length - 1];
+        if (prev && !continuesPrevious(prev, trace.item)) flushConnectors();
+        connectorBatch.push(trace.item);
+      } else {
+        flushConnectors();
+        const prev = workBatch[workBatch.length - 1];
+        if (prev && actorKey(prev) !== actorKey(trace.item)) flushWork();
+        workBatch.push(trace.item);
+      }
+    }
+    flushConnectors();
+    flushWork();
+    return out;
+  };
+
+  if (rows.length === 0) {
+    return foldUnanchoredTraces(unanchoredByHostIndex.get(0) ?? []);
+  }
+
+  const finalRows: TimelineItem[] = [];
+  for (let idx = 0; idx <= rows.length; idx += 1) {
+    const unanchored = unanchoredByHostIndex.get(idx);
+    if (unanchored?.length) {
+      finalRows.push(...foldUnanchoredTraces(unanchored));
+    }
+    if (idx === rows.length) break;
+    const row = rows[idx]!;
+    const attachedWork = workByHost.get(idx);
+    const attachedConnectors = connectorsByHost.get(idx);
+    if (!attachedWork && !attachedConnectors) {
+      finalRows.push(row);
+    } else {
+      finalRows.push({
+        ...row,
+        ...(attachedWork ? { attachedWorkTraces: attachedWork } : {}),
+        ...(attachedConnectors ? { attachedConnectorTraces: attachedConnectors } : {}),
+      });
+    }
+  }
+  return finalRows;
 }
 
 /**

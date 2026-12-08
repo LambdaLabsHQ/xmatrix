@@ -169,7 +169,7 @@
 :is(.page-document, .app-live-block-editor) li.page-task > input {
   appearance: none;
   flex: none;
-  margin-top: 0.3em;
+  margin-top: 0.32em;
   width: 1.05em;
   height: 1.05em;
   border: 1.5px solid color-mix(in oklch, var(--foreground) 38%, transparent);
@@ -226,10 +226,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
 }
 .page-document .page-media.ProseMirror-selectednode { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* A table is text on the paper, as in Apple Notes: columns fit what they hold, rows part on a hairline, and no
-   box or grid closes it in. The table scrolls sideways itself when its columns can't fit, so an id or an address
-   is never broken mid-word to squeeze a column. */
-.page-document table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 0.95em; }
-.page-document table > tbody { display: table; width: 100%; border-collapse: collapse; }
+   box or grid closes it in. Wide tables scroll inside a wrapper (Channel/LiveBlock `.message-table-scroll`,
+   public Markdown `.page-table-scroll`), never as `display:block` on the table — that lost the scrollport. */
+.page-document table { border-collapse: collapse; font-size: 0.95em; }
 .page-document th, .page-document td {
   padding: 7px 1.2em 7px 0;
   border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
@@ -248,10 +247,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   border-bottom-color: var(--border);
 }
 .page-document tr:last-child > td { border-bottom: 0; }
-/* A page drawn from markdown HTML (the public page) has a head and a body in its table, so the scrolling is the
-   wrapper's and the table stays a table. */
-.page-document .page-table-scroll { max-width: 100%; overflow-x: auto; }
-.page-document .page-table-scroll > table { display: table; width: 100%; overflow: visible; }
+/* Public Markdown pages: scrolling is the wrapper's; the table stays a table. */
+.page-document .page-table-scroll { max-width: 100%; min-width: 0; overflow-x: auto; }
+.page-document .page-table-scroll > table { display: table; width: 100%; min-width: max-content; overflow: visible; }
 .page-document .page-table-scroll > table > :is(thead, tbody) { display: revert; }
 :is(.page-document, .app-live-block-editor) .selectedCell { background: color-mix(in oklab, var(--primary) 12%, transparent); }
 /* Typora markers: the line's own type, muted, so a heading's # is the heading's size. */
@@ -366,67 +364,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
 }
 .ProseMirror-yjs-selection { border-radius: 2px; }
 
-/* Beside each section's heading (pages-live-document.md §3.2): who is on it and its conversations. */
-.page-document h1, .page-document h2, .page-document h3,
-.page-document h4, .page-document h5, .page-document h6 { position: relative; }
-.page-section-present {
-  float: right;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 20px;
-  user-select: none;
-}
-.page-section-present:empty { display: none; }
-/* The Agents working in conversations about the section, on the page or not: idle ones dimmed. */
-.page-section-agents { display: inline-flex; align-items: center; gap: 3px; }
-.page-section-working { opacity: 0.55; }
-.page-section-working.is-busy { opacity: 1; box-shadow: 0 0 0 2px var(--background), 0 0 0 3.5px var(--primary); }
-.page-section-talk {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: var(--muted-foreground);
-}
-.page-section-talk:hover { color: var(--foreground); }
-/* What a heading offers on a phone, at the row's right edge while its section holds the cursor. */
-.page-heading-tools {
-  float: right;
-  display: inline-flex;
-  gap: 1px;
-  margin: 0.2em 0 0 12px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s;
-  user-select: none;
-}
-.page-heading-tools button {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  min-width: 22px;
-  justify-content: center;
-  padding: 0 4px;
-  border-radius: 6px;
-  color: var(--muted-foreground);
-}
-.page-heading-tools button:hover { background: var(--accent); color: var(--foreground); }
-.page-document .page-heading-current .page-heading-tools.is-phone,
-.page-heading-tools:focus-within { opacity: 1; pointer-events: auto; }
-/* On a phone the heading of the section the reader is in carries one quiet "⋯"; its menu names each action. */
-/* Its button stands taller than the heading's line: it hangs below the line rather than pushing aside the
-   first line of the paragraph after the heading. */
-.page-heading-tools.is-phone { margin-top: -0.1em; margin-bottom: -1rem; }
-.page-heading-tools.is-phone .page-heading-more { width: 2.25rem; height: 2.25rem; border-radius: 999px; }
-.page-heading-tools.is-phone .page-heading-more[aria-expanded="true"] { background: var(--muted); color: var(--foreground); }
-
 /* A discussion anchored in the text (§4.3): the passage, and a bubble that opens its conversation. */
 .page-discussion {
   background: color-mix(in oklab, #f2b632 26%, transparent);
@@ -435,7 +372,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   transition: background 0.12s;
 }
 .page-discussion-focus { background: color-mix(in oklab, #f2b632 50%, transparent); }
-/* A section whose conversation's card is being read: its text, in the discussions' colour, without a passage's rule. */
+/* A section whose conversation is focused when its passage is gone. */
 .page-section-focus { background: color-mix(in oklab, #f2b632 26%, transparent); border-radius: 2px; }
 .page-discussion-bubble {
   display: inline-flex;
@@ -446,122 +383,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   user-select: none;
 }
 .page-discussion-bubble:hover { color: var(--foreground); }
-/* Where the margin shows the page's conversations (§4.4), bubbles and heading counts would repeat it. */
-.pages-margin-on .page-discussion-bubble,
-.pages-margin-on .page-section-talk,
-.pages-margin-on .page-section-agents { display: none; }
-/*
- * The open conversation overrides the themes' reading-island and composer
- * geometry, which are for a whole column.
- */
-
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-surface {
-  margin: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  background: transparent !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-timeline {
-  background: transparent !important;
-}
-/* A message is a comment: small round avatar, name and time on one line, the text below. */
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-row {
-  gap: 0.5rem !important;
-  padding: 0.5rem 0.75rem 0.25rem !important;
-  background: transparent !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-meta {
-  min-height: 1.5rem;
-  flex-wrap: nowrap;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-author-name {
-  overflow: hidden;
-  flex-shrink: 1;
-  text-overflow: ellipsis;
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-meta > :nth-child(2) {
-  font-size: 0.6875rem;
-}
-/* Tags, and the actions on each message, stay with the whole conversation. */
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-meta > :nth-child(n+3),
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-head > :not(.app-message-meta) {
-  display: none !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .rich-message {
-  margin-top: 0;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
-/* The thread reads top to bottom (§4.4): its head, the comments, the Agents at work, and the reply box. They are the
-   Conversations view's own glass disc and composer, at the thread's scale: in that view they float over the
-   timeline's tail, but here they stand in flow under it, so nothing covers what was said, and the timeline keeps no
-   room for them. */
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-timeline {
-  scroll-padding-bottom: 0.5rem !important;
-  /* What scrolls past the head or down to the Agents fades into the paper instead of being cut. */
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 0.5rem, black calc(100% - 0.5rem), transparent);
-  mask-image: linear-gradient(to bottom, transparent, black 0.5rem, black calc(100% - 0.5rem), transparent);
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open :is(.app-message-timeline > div,
-  .app-message-timeline-scroll-end, .app-message-timeline-scroll-end-work-dock) {
-  padding-bottom: 0.5rem !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open :is(.app-channel-bottom-dock, .app-composer) {
-  position: relative !important;
-  inset: auto !important;
-  z-index: auto !important;
-  flex: none;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-channel-bottom-dock {
-  padding: 0.25rem 0.75rem 0.5rem !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-agent-work-action {
-  height: 1.5rem;
-  padding-inline: 0.5rem;
-}
-/* The composer at the thread's scale: 2.5rem tall on the comments' left edge, its controls 2rem, its words 14px. */
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-composer {
-  padding: 0 0.75rem 0.75rem !important;
-}
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-composer-box {
-  min-height: 2.5rem !important;
-}
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .composer-input-row {
-  min-height: 2.5rem !important;
-  padding: 0.25rem !important;
-}
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .composer-inline-actions {
-  min-height: 2rem !important;
-}
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open :is(.app-composer-inline-icon, .app-composer-send) {
-  width: 2rem !important;
-  height: 2rem !important;
-}
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-composer-box .composer-textarea {
-  min-height: 2rem !important;
-  padding-top: calc((2rem - 1.38em) / 2 + 0.5px) !important;
-  padding-bottom: calc((2rem - 1.38em) / 2 - 0.5px) !important;
-  font-size: 0.875rem !important;
-}
-/* Beside its page, a conversation's head already names it (the card in the margin, the header docked, the
-   sign on a phone), and for a discussion that name is its passage: an empty one just says so. */
+/* Beside its page, a conversation's head already names it; an empty one just says so. */
 html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-page-conversation :is(.app-empty-conversation-mark, .app-empty-conversation-title) {
   display: none;
-}
-/* A comment thread with nothing said yet is its passage and its composer, as a new comment is in Google Docs. */
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-empty-conversation[data-nothing-said] {
-  display: none;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-empty-conversation {
-  height: auto;
-  align-items: flex-start;
-  padding: 0.25rem 0.75rem 0.5rem;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-empty-conversation-body {
-  margin: 0;
-  font-size: 0.75rem;
 }
 /* The comment box is a card of paper (§4.2) and nothing else: the composer inside it is a bare line on that paper,
    with no pill, glass or field of its own, and its send is an ink arrow, not a button laid on the card. */
@@ -669,10 +493,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   font-size: 0.875rem;
 }
 .xmatrix-app.xmatrix-app .page-comment-box .app-mention-category-more > svg { display: none; }
-/* An Agent's caret on a Page rests quietly beside its right-margin pen; hovering reveals the exact same
-   24px pure solid-color concentric avatar pill as Channel and human collaborators. */
-.page-document .ProseMirror-yjs-cursor[data-agent] > div { display: none; }
-.page-document .ProseMirror-yjs-cursor[data-agent]:hover > div { display: inline-flex; opacity: 1; }
+/* An Agent's caret on a Page matches Channel and human collaborators: pure solid 24px concentric avatar pill. */
 .ProseMirror-yjs-cursor[data-agent] { border-left-width: 2.5px; margin-left: -1.25px; }
 @keyframes page-agent-caret {
   0%, 55% { opacity: 1; }
@@ -688,18 +509,18 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .ProseMirror-yjs-cursor::after { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; }
 
 /* A `page:<id>` or `channel:<id>` drawn as a chip: the id it stands for shows only where the caret is. */
-:is(.page-document, .app-live-block-editor) .page-reference-source { display: none; }
+:is(.page-document, .app-live-block-editor) .page-reference-source,
+:is(.page-document, .app-live-block-editor) code:has(> .page-reference-source:only-child) { display: none; }
 
 /* An `@` that called a live Instance: one chip, its face with whether it is free, its name, and the conversation it
    was called in, quieter than the name. */
 .xmatrix-app .app-mention-chip-status {
-  position: absolute;
-  right: -0.12em;
-  top: -0.12em;
-  width: 0.4em;
-  height: 0.4em;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 0.28em;
+  width: 0.42em;
+  height: 0.42em;
   border-radius: 999px;
-  box-shadow: 0 0 0 1.5px var(--background);
 }
 .xmatrix-app .app-mention-chip-conversation {
   margin-left: 0.35em;
@@ -934,7 +755,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   0%, 40% { background-color: color-mix(in oklab, var(--page-change-color) 24%, transparent); }
   100% { background-color: transparent; }
 }
-.page-document .page-remote-change {
+.page-document .page-remote-change:not(.ProseMirror-yjs-selection) {
   border-radius: 2px;
   animation: page-remote-change 4s ease-out forwards;
   animation-delay: var(--page-words-delay, 0ms);
@@ -1104,9 +925,4 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   margin: 0.375em;
   border-radius: 999px;
   background: var(--page-suggest-color);
-}
-
-@keyframes page-byline-breathe {
-  0%, 100% { opacity: 0; transform: scale(0.92); }
-  50% { opacity: 1; transform: scale(1); }
 }

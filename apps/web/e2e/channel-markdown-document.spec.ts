@@ -31,7 +31,7 @@ const DOCUMENT_SAMPLE_BODY = [
   "---",
   "",
   "- [x] Align headings with Pages",
-  "- [ ] Keep mobile table scrolling intact",
+  "- [ ] **Step 1**: keep `page-document.css` and `workspace-shell-formatters.tsx` inline inside task items",
 ].join("\n");
 
 test("channel markdown aligns headings, paper tables, inline code, rules and checkboxes with Pages", async ({ page }) => {
@@ -64,6 +64,9 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
     const hr = getComputedStyle(root.querySelector("hr")!);
     const taskItem = getComputedStyle(root.querySelector("li.task-list-item") ?? root.querySelector("li:has(input[type='checkbox'])")!);
     const checkbox = getComputedStyle(root.querySelector('[data-task-checkbox="checked"]')!);
+    const inlineTask = root.querySelectorAll("li.task-list-item")[1]!;
+    const inlineStrong = inlineTask.querySelector("strong")!.getBoundingClientRect();
+    const inlineTaskCode = inlineTask.querySelector("code")!.getBoundingClientRect();
     return {
       h1: size("h1"),
       h2: size("h2"),
@@ -80,6 +83,9 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
       hrBorderTop: Number.parseFloat(hr.borderTopWidth),
       taskListStyleType: taskItem.listStyleType,
       checkboxRadius: Number.parseFloat(checkbox.borderTopLeftRadius),
+      taskInlineTopDiff: Math.abs(inlineStrong.top - inlineTaskCode.top),
+      taskStrongHeight: inlineStrong.height,
+      taskCodeHeight: inlineTaskCode.height,
     };
   });
 
@@ -97,12 +103,100 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.firstTdBorderBottom).toBeGreaterThan(0);
   expect(typography.lastTdBorderBottom).toBe(0);
 
-  // Borderless inline code, visible horizontal rule, custom paper checkbox without a bullet dot.
+  // Borderless inline code, visible horizontal rule, custom paper checkbox without a bullet dot,
+  // and inline formatting inside a tight task list item stays in one flowing text block.
   expect(typography.inlineCodeBorderTop).toBe("0px");
   expect(typography.hrBorderTop).toBeGreaterThan(0);
   expect(typography.taskListStyleType).toBe("none");
   expect(typography.checkboxRadius).toBeGreaterThan(0);
   expect(typography.checkboxRadius).toBeLessThan(8);
+  expect(typography.taskInlineTopDiff).toBeLessThanOrEqual(6);
+  expect(typography.taskStrongHeight).toBeLessThan(34);
+  expect(typography.taskCodeHeight).toBeLessThan(34);
+});
+
+test("wide channel tables keep identical column layout and horizontal scrollport in view and edit mode", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  const wideCell = "MapLibre GL + Cloudflare R2 自托管 Protomaps (.pmtiles) 与 Google Places + Gemini Search Grounding 替换高德底图与大陆 POI";
+  const body = [
+    "去高德依赖表：",
+    "",
+    "| 依赖项 | 涉及代码 / 设施 | 去高德后的处置 |",
+    "| --- | --- | --- |",
+    `| **1. Web 大陆底图** | \`amapAdapter.ts\` (2,244行)、\`amapScriptLoader.ts\`、上海 ECS \`amap.xaccelerator.cn\` | 换 **${wideCell}** |`,
+    `| **2. 大陆咖啡雷达召回** | \`plannerAmapGrounding.ts\` (643行)、\`nomad-planner-amap-intents.ts\` | 改到 Cloudflare 后端统一走 **${wideCell}** |`,
+  ].join("\n");
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: 1,
+    lastMessageSequence: 1,
+    updatedAt: E2E_NOW,
+  };
+  const history = [{
+    messageId: "message-wide-table",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    body,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+  }];
+
+  await openGeneralChannelWithHistory(page, channel, history);
+  const row = page.locator(".app-message-row", { hasText: "去高德依赖表" });
+  const viewScroller = row.locator(".message-table-scroll");
+  await expect(viewScroller).toBeVisible();
+  const readMetrics = async (scroller: ReturnType<typeof row.locator>) => scroller.evaluate((element) => {
+    const table = element.querySelector("table")!;
+    const tableStyle = getComputedStyle(table);
+    const bodyRow = table.querySelector("tbody tr:last-child") ?? table.querySelector("tr:last-child")!;
+    const colWidths = Array.from(bodyRow.children).map((cell) => Math.round(cell.getBoundingClientRect().width));
+    return {
+      canScroll: element.scrollWidth > element.clientWidth + 1,
+      overflowX: getComputedStyle(element).overflowX,
+      tableLayout: tableStyle.tableLayout,
+      tableOverflow: tableStyle.overflow,
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+      colWidths,
+    };
+  });
+
+  await expect.poll(async () => {
+    const m = await readMetrics(viewScroller);
+    return { canScroll: m.canScroll, overflowX: m.overflowX, tableLayout: m.tableLayout, tableOverflow: m.tableOverflow };
+  }).toEqual({ canScroll: true, overflowX: "auto", tableLayout: "auto", tableOverflow: "visible" });
+  const viewMetrics = await readMetrics(viewScroller);
+  const viewScrollLeft = await viewScroller.evaluate((element) => {
+    element.scrollLeft = 140;
+    return element.scrollLeft;
+  });
+  expect(viewScrollLeft).toBeGreaterThan(0);
+
+  // Clicking into the scrolled table enters edit mode with identical table-layout: auto,
+  // matching column widths (no snap to equal thirds), and preserved horizontal scrollLeft.
+  await row.locator("td").first().click();
+  const editor = row.locator('[data-live-block-editor="edit"]');
+  await expect(editor).toBeVisible();
+  const editScroller = editor.locator(".message-table-scroll");
+  await expect(editScroller).toBeVisible();
+  await expect.poll(async () => {
+    const m = await readMetrics(editScroller);
+    return { canScroll: m.canScroll, overflowX: m.overflowX, tableLayout: m.tableLayout, tableOverflow: m.tableOverflow };
+  }).toEqual({ canScroll: true, overflowX: "auto", tableLayout: "auto", tableOverflow: "visible" });
+  const editMetrics = await readMetrics(editScroller);
+  expect(editMetrics.colWidths.length).toBe(viewMetrics.colWidths.length);
+  for (let i = 0; i < viewMetrics.colWidths.length; i += 1) {
+    expect(Math.abs(editMetrics.colWidths[i]! - viewMetrics.colWidths[i]!)).toBeLessThanOrEqual(8);
+  }
+  expect(await editScroller.getAttribute("tabindex")).toBeNull();
+
+  // Horizontal scroll works freely while the cursor is inside a cell, and wheel deltaX scrolls it.
+  const box = await editScroller.boundingBox();
+  expect(box).not.toBeNull();
+  await editScroller.evaluate((element) => { element.scrollLeft = 0; });
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(180, 0);
+  await expect.poll(() => editScroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
 });
 
 test("interrupted @mention keeps prose quiet and exposes interrupt status in hover title and receipt", async ({ page }) => {
@@ -185,12 +279,12 @@ async function openEditedDocumentChannel(page: Page, messageId: string) {
 test.describe("desktop document channel layout", () => {
   test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { width: 1440, height: 860 } });
 
-  test("centers a 48rem reading column with document margin and moves edited timestamp into right-click provenance", async ({ page }) => {
+  test("adapts the centered reading column proportionally when widening or zooming out and keeps right-click provenance", async ({ page }) => {
     const { timeline, row } = await openEditedDocumentChannel(page, "message-centered-edited");
     const prose = row.locator(".rich-message").first();
     await expect(prose).toBeVisible();
 
-    // Docked right details drawer is open by default on 1440px desktop; collapsing it centers the 48rem column symmetrically.
+    // Docked right details drawer is open by default on 1440px desktop; collapsing it centers the adaptive column symmetrically.
     await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
     await closeChannelDetails(page);
 
@@ -203,28 +297,46 @@ test.describe("desktop document channel layout", () => {
     // No inline "edited" noise line below prose; edited time opens from right-click provenance.
     await expect(row).not.toContainText(/edited/iu);
 
-    const [timelineBox, rowBox, proseBox, tailBox, rowPadding] = await Promise.all([
-      timeline.boundingBox(),
-      row.boundingBox(),
-      prose.boundingBox(),
-      tailSlot.boundingBox(),
-      row.evaluate((el) => {
-        const style = getComputedStyle(el);
-        return { pl: Number.parseFloat(style.paddingLeft), pr: Number.parseFloat(style.paddingRight) };
-      }),
-    ]);
-    expect(rowPadding.pl).toBe(40);
-    expect(rowPadding.pr).toBe(40);
-    expect(proseBox!.width).toBeLessThanOrEqual(769);
-    expect(proseBox!.width).toBeGreaterThanOrEqual(760);
+    const measure = async () => {
+      const [timelineBox, rowBox, proseBox, tailBox, rowPadding] = await Promise.all([
+        timeline.boundingBox(),
+        row.boundingBox(),
+        prose.boundingBox(),
+        tailSlot.boundingBox(),
+        row.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return { pl: Number.parseFloat(style.paddingLeft), pr: Number.parseFloat(style.paddingRight) };
+        }),
+      ]);
+      return { timelineBox: timelineBox!, rowBox: rowBox!, proseBox: proseBox!, tailBox: tailBox!, rowPadding };
+    };
 
-    const leftGap = rowBox!.x - timelineBox!.x;
-    const rightGap = (timelineBox!.x + timelineBox!.width) - (rowBox!.x + rowBox!.width);
-    expect(leftGap).toBeGreaterThan(20);
-    expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(2);
-    expect(Math.abs(tailBox!.x - rowBox!.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(tailBox!.width - rowBox!.width)).toBeLessThanOrEqual(1);
+    const at1440 = await measure();
+    expect(at1440.rowPadding.pl).toBe(40);
+    expect(at1440.rowPadding.pr).toBe(40);
+    const expected1440Row = Math.max(768 + 80, at1440.timelineBox.width * 0.82);
+    expect(Math.abs(at1440.rowBox.width - expected1440Row)).toBeLessThanOrEqual(4);
+    expect(at1440.proseBox.width).toBeGreaterThanOrEqual(760);
 
+    const leftGap1440 = at1440.rowBox.x - at1440.timelineBox.x;
+    const rightGap1440 = (at1440.timelineBox.x + at1440.timelineBox.width) - (at1440.rowBox.x + at1440.rowBox.width);
+    expect(leftGap1440).toBeGreaterThan(20);
+    expect(Math.abs(leftGap1440 - rightGap1440)).toBeLessThanOrEqual(2);
+    expect(Math.abs(at1440.tailBox.x - at1440.rowBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(at1440.tailBox.width - at1440.rowBox.width)).toBeLessThanOrEqual(1);
+
+    // Simulating zoom-out / wide desktop viewport: the reading column must expand proportionally (~82%) rather than freezing at 48rem (768px).
+    await page.setViewportSize({ width: 2240, height: 1100 });
+    await expect.poll(async () => (await prose.boundingBox())?.width ?? 0).toBeGreaterThan(at1440.proseBox.width + 400);
+    const at2240 = await measure();
+    const expected2240Row = at2240.timelineBox.width * 0.82;
+    expect(Math.abs(at2240.rowBox.width - expected2240Row)).toBeLessThanOrEqual(4);
+    const leftGap2240 = at2240.rowBox.x - at2240.timelineBox.x;
+    const rightGap2240 = (at2240.timelineBox.x + at2240.timelineBox.width) - (at2240.rowBox.x + at2240.rowBox.width);
+    expect(Math.abs(leftGap2240 - rightGap2240)).toBeLessThanOrEqual(2);
+    expect(Math.abs(at2240.tailBox.width - at2240.rowBox.width)).toBeLessThanOrEqual(1);
+
+    await page.setViewportSize({ width: 1440, height: 860 });
     await prose.getByText("Paragraph with inline").click({ button: "right", position: { x: 24, y: 8 } });
     const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
     await expect(provenance).toBeVisible();

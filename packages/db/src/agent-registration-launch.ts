@@ -34,7 +34,8 @@ import {
   type RegistrationLaunchBinding,
   registrationLaunchBindingForDaemon,
   parseStoredAgentRegistrationEnvironment,
-  routingModelCatalogObservation, routingModelOptionNamed, routingModelWrittenName, routingQuotaScopeConstrains,
+  routingDefaultCatalogRow, routingLaunchBackfillModel, routingModelCatalogObservation, routingModelOptionNamed,
+  routingModelWrittenName, routingQuotaScopeConstrains,
   hostObservedRequirements,
   machineResourceObservation,
   machineMentionValue, machineTagSelects,
@@ -982,7 +983,21 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     if (!source?.selections.length) {
       return { selectionCount: 0, prepared: [], rejected: [] };
     }
-    const prepared: Array<{ runId: string; instanceId: string; launchId: string; reused: boolean }> = [];
+    const prepared: Array<{
+      runId: string;
+      instanceId: string;
+      launchId: string;
+      reused: boolean;
+      resolvedConditions?: {
+        readonly selectionIndex: number;
+        readonly agent: string;
+        readonly machine?: string;
+        readonly model?: string;
+        readonly effort?: string;
+        readonly repo?: string;
+        readonly pwd?: string;
+      };
+    }> = [];
     const rejected: Array<{ selectionIndex: number; code: string; sourceMention: string; tooOld?: HarnessTooOld;
       offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted;
       quotaTargets?: QuotaRetryRegistration[]; quotaRefusedThrough?: string }> = [];
@@ -1098,14 +1113,57 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           throw new RegistrationAccessError("registration_selection_invalid", 409);
         }
         validateSelectedHarnessParameters(candidate, selected, options.tags);
-        prepared.push(await this.prepare({ commandId: `${commandId}:${selectionIndex}`, actorUserId, channelId,
+        const preparedLaunch = await this.prepare({ commandId: `${commandId}:${selectionIndex}`, actorUserId, channelId,
           ...(input.quotaRetry ? { quotaRetry: input.quotaRetry } : {}),
           sourceMessageId, selectionIndex, body: input.body, key: candidate.key, workspaceReference: selected.workspaceReference,
           // The web binds a launch's status, steps and Jev decision to the summon it answers.
           runMetadata: { sourceMention: summonText(selection) },
           ...(Object.keys(options.tags).length ? { launchConditions: options.tags } : {}),
           ...(candidate.machineName ? { machineName: candidate.machineName } : {}),
-          ...selectedParameters(selected, candidate.key.harness) }));
+          ...selectedParameters(selected, candidate.key.harness) });
+        const catalog = candidate.modelCatalog ?? [];
+        const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
+        const observedModel = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
+        const writtenModel = rawModel
+          ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
+          : undefined;
+        const resolvedModel = routingLaunchBackfillModel({
+          hasExplicitTag: Boolean(options.tags.model),
+          useRuntimeDefault: selected.useRuntimeDefaultModel === true,
+          ...(writtenModel ? { writtenModel } : {}),
+          supportsNativeModel: candidate.supportsNativeModel === true,
+          catalog,
+          ...(candidate.parameterModel ? { parameterModel: candidate.parameterModel } : {}),
+        });
+        const resolvedWorkspace = selected.workspaceReference
+          ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
+          : undefined;
+        const resolvedMachine = !options.tags.machine ? (candidate.machineName || candidate.key.machineId) : undefined;
+        const resolvedEffort = !options.tags.effort ? (selected.effort || undefined) : undefined;
+        const resolvedRepo = !options.tags.repo && !options.tags.pwd ? (resolvedWorkspace?.repo || undefined) : undefined;
+        const resolvedPwd = !options.tags.repo && !options.tags.pwd && !resolvedRepo
+          ? (resolvedWorkspace?.canonicalCwd || undefined)
+          : undefined;
+        const inferredHarness = !options.tags.harness && Boolean(candidate.key.harness);
+        const hasInferred = Boolean(
+          inferredHarness || resolvedMachine || resolvedModel || resolvedEffort || resolvedRepo || resolvedPwd,
+        );
+        if (hasInferred) {
+          prepared.push({
+            ...preparedLaunch,
+            resolvedConditions: {
+              selectionIndex,
+              agent: candidate.key.harness,
+              ...(resolvedMachine ? { machine: resolvedMachine } : {}),
+              ...(resolvedModel ? { model: resolvedModel } : {}),
+              ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+              ...(resolvedRepo ? { repo: resolvedRepo } : {}),
+              ...(resolvedPwd ? { pwd: resolvedPwd } : {}),
+            },
+          });
+        } else {
+          prepared.push(preparedLaunch);
+        }
       } catch (error) {
         // The message stays. No second Instance, and no refusal card: the tap
         // already has the Instance started by the first of the burst.
@@ -1430,10 +1488,15 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const writtenModel = rawModel
       ? (selected.useRuntimeDefaultModel && observed ? routingModelWrittenName(observed, catalog) : rawModel)
       : undefined;
-    const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-      ? catalog.find(item => item.isDefault || (matched?.parameterModel && item.model === matched.parameterModel))
+    const defaultModel = !writtenModel
+      ? routingLaunchBackfillModel({
+          hasExplicitTag: false,
+          useRuntimeDefault: selected.useRuntimeDefaultModel === true,
+          supportsNativeModel: true,
+          catalog,
+          ...(matched?.parameterModel ? { parameterModel: matched.parameterModel } : {}),
+        })
       : undefined;
-    const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : matched?.parameterModel;
     const workspace = selected.workspaceReference
       ? matched?.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
       : undefined;
@@ -1550,7 +1613,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
     const [observed, latencies, allWorkspaces, allDaemons, allFacts] = await Promise.all([
       modelReads.query({
-        name: "registration_launch_model_catalog_v9", text: `WITH requested AS MATERIALIZED (
+        name: "registration_launch_model_catalog_v10", text: `WITH requested AS MATERIALIZED (
             SELECT owner,machine,harness
             FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
           ),
@@ -1559,6 +1622,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
               CASE WHEN jsonb_typeof(p.models)='array' AND pg_input_is_valid(p."modelsObservedAt",'timestamp with time zone')
                 THEN CASE WHEN p."modelsObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
                   THEN p."modelsObservedAt"::timestamptz END END AS models_ts,
+              CASE WHEN jsonb_typeof(p.models)='array'
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.models) AS m WHERE m->'isDefault'='true'::jsonb)
+                THEN TRUE ELSE FALSE END AS models_has_default,
               p."modelsObservedAt" AS observed_at,
               CASE WHEN jsonb_typeof(p.parameters)='array' AND pg_input_is_valid(p."parametersObservedAt",'timestamp with time zone')
                 THEN CASE WHEN p."parametersObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
@@ -1577,7 +1643,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
             SELECT DISTINCT ON (owner_user_id,machine_id,harness)
               owner_user_id,machine_id,harness,instance_id,observed_at
             FROM recent_instances WHERE models_ts IS NOT NULL
-            ORDER BY owner_user_id,machine_id,harness,models_ts DESC,instance_id
+            ORDER BY owner_user_id,machine_id,harness,models_has_default DESC,models_ts DESC,instance_id
           ),
           latest_params AS (
             SELECT DISTINCT ON (owner_user_id,machine_id,harness)
@@ -1780,10 +1846,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const observedDefaultModel = parameterObservation?.parameterModel
         ?? (typeof observation?.parameter_model === "string" && observation.parameter_model.trim()
           ? observation.parameter_model.trim() : undefined);
-      const defaultRow = modelCatalog?.find(item => item.isDefault)
-        ?? (observedDefaultModel
-          ? modelCatalog?.find(item => routingModelOptionNamed(item, observedDefaultModel))
-          : undefined);
+      const defaultRow = routingDefaultCatalogRow(modelCatalog, observedDefaultModel);
       const accountQuota = registrationQuotaReading(fact);
       const quota = accountQuota ?? (defaultRow ? registrationQuotaReading(fact, defaultRow) : undefined);
       const quotaUsage = registrationQuotaUsage(fact);

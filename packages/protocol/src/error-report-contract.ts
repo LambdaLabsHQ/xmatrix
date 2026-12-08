@@ -31,9 +31,20 @@ const SERVER_TEXT_MAX = 400;
 
 const TAGS = new Set(["component", "operation"]);
 
+/**
+ * Drop Space and Channel ids from an app-shell URL, path, or route-shaped
+ * function name so a browser report never names which conversation was open
+ * (XMATRIX-WEB-17). `/_next/` chunk URLs are unchanged.
+ */
+export function redactAppShellLocation(location: string): string {
+  return location
+    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/?#]+)?)(\/?)app\/[^/?#]+/iu, "$1$2app/*")
+    .replace(/(\/channels\/)[^/?#]+/iu, "$1*");
+}
+
 const locationOf = (value: unknown) => {
   if (typeof value !== "string") return undefined;
-  const location = value.replace(/[?#].*$/su, "");
+  const location = redactAppShellLocation(value.replace(/[?#].*$/su, ""));
   return CODE_LOCATION.test(location) ? location : undefined;
 };
 
@@ -44,11 +55,17 @@ function defined<T extends object>(value: T): T {
   return value;
 }
 
+function frameFunction(value: unknown): string | undefined {
+  if (typeof value !== "string" || !FRAME_FUNCTION.test(value)) return undefined;
+  const redacted = redactAppShellLocation(value);
+  return FRAME_FUNCTION.test(redacted) ? redacted : undefined;
+}
+
 function frame(input: StackFrame): StackFrame {
   return defined({
     filename: locationOf(input.filename),
     abs_path: locationOf(input.abs_path),
-    function: typeof input.function === "string" && FRAME_FUNCTION.test(input.function) ? input.function : undefined,
+    function: frameFunction(input.function),
     lineno: Number.isSafeInteger(input.lineno) ? input.lineno : undefined,
     colno: Number.isSafeInteger(input.colno) ? input.colno : undefined,
     in_app: typeof input.in_app === "boolean" ? input.in_app : undefined,
@@ -113,6 +130,13 @@ const remoteFlag: ExtraShape = { kind: "either", of: [flag, { kind: "enum", valu
 const socketFailure = record({ cell: code, durationMs, remote: remoteFlag, reason: code });
 const operationTarget: ExtraShape = { kind: "either", of: [identifier, { kind: "pattern", pattern: ROUTE_TEMPLATE }] };
 
+const databaseFailureItem = record({
+  operation: identifier, shardId: identifier, statement: code, phase: code, queryName: identifier, code: identifier,
+  durationMs, driverReason: code, lockWait, queryWait: lockWait,
+  session: record(Object.fromEntries(["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs", "commitMs",
+    "roundTrips", "queries"].map((key) => [key, durationMs]))),
+});
+
 /**
  * Operational evidence Hub reporters attach as `extra` (packages/hub, db):
  * attempts, phases, codes, error classes, durations, statuses and code
@@ -121,12 +145,12 @@ const operationTarget: ExtraShape = { kind: "either", of: [identifier, { kind: "
  * reader parses. Any other non-scalar extra is dropped.
  */
 const SERVER_EXTRA: Readonly<Record<string, { json: boolean; shape: ExtraShape }>> = {
-  database_failure_attempts: { json: true, shape: list(4, record({
-    operation: identifier, shardId: identifier, statement: code, phase: code, queryName: identifier, code: identifier,
-    durationMs, driverReason: code, lockWait, queryWait: lockWait,
-    session: record(Object.fromEntries(["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs", "commitMs",
-      "roundTrips", "queries"].map((key) => [key, durationMs]))),
-  })) },
+  database_failure_attempts: { json: true, shape: list(4, databaseFailureItem) },
+  ...Object.fromEntries([1, 2, 3, 4].flatMap((slot) => [
+    [`database_failure_${slot}`, { json: true, shape: databaseFailureItem }],
+    [`database_lock_wait_${slot}`, { json: true, shape: lockWait }],
+    [`database_read_wait_${slot}`, { json: true, shape: lockWait }],
+  ])),
   message_search_failure: { json: true, shape: record({
     channelFiltered: flag, authorFilter: code, resumed: flag, cursorPresent: flag,
     scanned: { kind: "number", min: 0, max: 20_000, integer: true },
@@ -141,6 +165,9 @@ const SERVER_EXTRA: Readonly<Record<string, { json: boolean; shape: ExtraShape }
   })) },
   harness_release_watch_failure: { json: true, shape: record({
     phase: code, durationMs, responseStatus: httpStatus, retryable: flag, overloaded: flag,
+  }) },
+  scheduled_minute_failure: { json: true, shape: record({
+    phase: code, durationMs, responseStatus: httpStatus, retryable: flag, overloaded: flag, remote: remoteFlag,
   }) },
   durable_object_failure: { json: true, shape: record({
     // A code boundary (`PageSession.fetch`) or a route template (`POST /api/spaces/:id`).

@@ -13,6 +13,14 @@ inputs:
       out (504).
     required: false
     default: "false"
+  setup-node:
+    description: When false, reuse Node 22 already installed by an earlier step in the job.
+    required: false
+    default: "true"
+  pnpm-filter:
+    description: Optional space-separated pnpm --filter selectors for hosted workspace installs.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -24,6 +32,7 @@ runs:
       run: bash .github/scripts/cleanup-stale-actions-processes.sh
 
     - uses: actions/setup-node@v6
+      if: inputs.setup-node == 'true'
       with:
         node-version: 22
         # setup-node v6 enables package-manager caching by default when the
@@ -52,11 +61,24 @@ runs:
           END { for (name in rss) printf "%12d %8d %s\n", rss[name], count[name], name }
         ' | sort -nr | head -n 20 || true
 
+    - name: Cache pinned PNPM binary on GitHub-hosted runners
+      if: runner.environment == 'github-hosted'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/xmatrix-pnpm-11.3.0
+        key: pnpm-bin-${{ runner.os }}-node22-pnpm-11.3.0
+
     - name: Enable PNPM
       shell: bash
       run: |
         set -euo pipefail
         pnpm_prefix="$RUNNER_TEMP/xmatrix-pnpm-11.3.0"
+        if [ -x "$pnpm_prefix/bin/pnpm" ]; then
+          node --version
+          "$pnpm_prefix/bin/pnpm" --version
+          echo "$pnpm_prefix/bin" >> "$GITHUB_PATH"
+          exit 0
+        fi
         log=$(mktemp)
         trap 'rm -f "$log"' EXIT
         # npm can surface a tarball ECONNRESET or an idle timeout without
@@ -138,6 +160,7 @@ runs:
       env:
         HOSTED: ${{ runner.environment == 'github-hosted' }}
         ELECTRON_BINARY: ${{ inputs.electron-binary }}
+        PNPM_FILTER: ${{ inputs.pnpm-filter }}
       run: |
         if [ "$ELECTRON_BINARY" != true ]; then export ELECTRON_SKIP_BINARY_DOWNLOAD=1; fi
         set -o pipefail
@@ -150,7 +173,13 @@ runs:
         # stops on the first attempt.
         install_deps() {
           if [ "$HOSTED" = true ]; then
-            pnpm install --frozen-lockfile --prefer-offline
+            local filter_args=()
+            if [ -n "${PNPM_FILTER:-}" ]; then
+              for selector in $PNPM_FILTER; do
+                filter_args+=(--filter "$selector")
+              done
+            fi
+            pnpm install --frozen-lockfile --prefer-offline "${filter_args[@]}"
           else
             echo "Using persistent runner-local PNPM store: $(pnpm store path --silent)"
             pnpm install --frozen-lockfile --child-concurrency=1 --network-concurrency=4

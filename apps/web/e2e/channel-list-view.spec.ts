@@ -60,7 +60,7 @@ test("rail destinations reuse the chat list resize handle", async ({ page }) => 
   await page.mouse.up();
   await expect.poll(async () => (await list.boundingBox())?.width ?? 0).toBeGreaterThan(before + 32);
 
-  await page.getByRole("button", { name: "Channels", exact: true }).click();
+  await page.getByRole("button", { name: "Flow", exact: true }).click();
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(before + 32);
 });
@@ -162,11 +162,12 @@ test("hovered and selected rows take the conversation's paper, a shade off the l
   expect(await rowTone(selected)).toEqual({ background: paper, shadow: "none" });
 });
 
-test("the desktop column is the Channels list itself, with no category header", async ({ page }) => {
+test("the desktop column unifies Flow above Memory with no legacy Channels accordion", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const list = page.locator('.app-sidebar .app-sidebar-pane-body');
   await expect(list.locator("[data-channel-row-id]").first()).toBeVisible();
-  await expect(page.locator(".app-sidebar").getByText("Channels", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".app-sidebar").getByTestId("flow-section-header")).toHaveText("Flow");
+  await expect(page.locator(".app-sidebar").getByTestId("memory-section-header")).toContainText("Memory");
   await expect(page.locator(".app-sidebar button[aria-expanded]").filter({ hasText: "Channels" })).toHaveCount(0);
 });
 
@@ -370,6 +371,66 @@ test("a conversation waiting on the reader sits under Needs you, above their pin
   await expect.poll(() => fixtureRequestBodies(page, "channel-done")).toEqual([{ sequence: 5, responded: true }]);
   await expect(sidebar.getByText("Needs you", { exact: true })).toHaveCount(0);
   await expect(row.getByRole("button", { name: "Done with #design" })).toHaveCount(0);
+});
+
+test("clicking inline Done on a waiting message in the conversation clears Needs you", async ({ page }) => {
+  const waiting: E2EChannelFixture = {
+    id: "channel-norn-stopped",
+    name: "ops · stability",
+    mode: "open",
+    joined: true,
+    updatedAt: "2026-04-01T10:00:00.000Z",
+    messageCount: 2,
+    historyHeadSequence: 2,
+    readSequence: 2,
+    attention: {
+      unreadAttentionCount: 1,
+      lastMessageId: "norn-end:norn-page:run-2",
+      lastMessageSequence: 2,
+      lastMessage: {
+        messageId: "norn-end:norn-page:run-2",
+        from: { kind: "system", label: "xMatrix" },
+        bodyPreview: "@Daniel This stopped before it was finished",
+        sentAt: "2026-04-01T10:00:00.000Z",
+      },
+    },
+  };
+  await openWorkspaceWithStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [waiting],
+    initialChannelId: waiting.id,
+    messagesByChannel: {
+      [waiting.id]: [
+        {
+          messageId: "norn-page:run-2",
+          sequence: 1,
+          authorKind: "system",
+          authorId: "xmatrix",
+          senderName: "xMatrix",
+          body: "Run 2.",
+          sentAt: "2026-04-01T09:59:00.000Z",
+        },
+        {
+          messageId: "norn-end:norn-page:run-2",
+          sequence: 2,
+          authorKind: "system",
+          authorId: "xmatrix",
+          senderName: "xMatrix",
+          body: "@Daniel This stopped before it was finished: the program stopped.",
+          sentAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+    },
+  });
+  const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
+  await expect(sidebar.getByText("Needs you", { exact: true })).toBeVisible();
+  const inlineBar = page.getByTestId("message-needs-you-bar");
+  await expect(inlineBar).toBeVisible();
+  await fixtureJson(page, "inline-done", "**/api/xmatrix/channels/channel-norn-stopped/read", { ok: true, readSequence: 2 });
+  await inlineBar.getByRole("button", { name: "Mark done" }).click();
+  await expect.poll(() => fixtureRequestBodies(page, "inline-done")).toEqual([{ sequence: 2, responded: true }]);
+  await expect(inlineBar).toHaveCount(0);
+  await expect(sidebar.getByText("Needs you", { exact: true })).toHaveCount(0);
 });
 
 /* Mark all done asks with its own second tap, not window.confirm: the iOS

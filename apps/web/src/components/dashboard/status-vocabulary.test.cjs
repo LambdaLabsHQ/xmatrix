@@ -24,17 +24,22 @@ const SWEPT = /\b(?:bg|text|border|ring|from|to|via|divide|outline|decoration|sh
    are load-bearing rather than dead. */
 const EXEMPT = new Set(["identity-avatar.tsx"]);
 
-test("no swept colour utility is used to mean a status", () => {
+function findTsLineOffenders(predicate, exempt = new Set()) {
   const offenders = [];
   for (const file of tree.files(/\.tsx?$/)) {
-    if (EXEMPT.has(tree.basename(file))) continue;
+    if (exempt.has(tree.basename(file))) continue;
     const lines = strippedOfComments(tree.read(file)).split("\n");
     lines.forEach((line, index) => {
-      if (SWEPT.test(line)) {
+      if (predicate(line)) {
         offenders.push(`${tree.relative(file)}:${index + 1}: ${line.trim().slice(0, 120)}`);
       }
     });
   }
+  return offenders;
+}
+
+test("no swept colour utility is used to mean a status", () => {
+  const offenders = findTsLineOffenders((line) => SWEPT.test(line), EXEMPT);
   assert.deepEqual(
     offenders,
     [],
@@ -85,5 +90,87 @@ test("there is no native select", () => {
     offenders,
     [],
     "use GlassSelect from @/components/ui/glass-select:\n" + offenders.join("\n")
+  );
+});
+
+function eachCssRuleBlock(visit) {
+  for (const file of tree.files(/\.css$/)) {
+    const source = strippedOfComments(tree.read(file));
+    for (const match of source.matchAll(/([^{}]+)\{([^{}]+)\}/gu)) {
+      visit(tree.relative(file), match[1].trim().replace(/\s+/gu, " "), match[2]);
+    }
+  }
+}
+
+test("rounded paper surfaces never draw a curved left highlight rail", () => {
+  /* Product owner ruling (2026-12-04): combining border-radius with a colored
+     left inset rail (`inset 3px 0 0` / `border-l-4` on a rounded card) bends
+     the stripe into a curved left arc ("左侧高亮的弧形" AI slop). Rounded cards
+     and notices are pure flat paper slips; only explicitly square-cornered
+     surfaces (`rounded-none`) such as ProblemCard may carry a sharp vertical
+     left rule. */
+  const NON_ZERO_ROUNDED = /(?:^|[\s"'`!])rounded(?:-(?!none(?:!|(?=$|[\s"'`])))[a-z0-9[\].]+)?!?(?=$|[\s"'`])/u;
+  const LEFT_INSET_RAIL_CLASS = /shadow-\[inset_(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))_0_0|\bborder-[ls]-(?:[348]|\[[2-9]\d*px\])/;
+  const offenders = findTsLineOffenders((line) => NON_ZERO_ROUNDED.test(line) && LEFT_INSET_RAIL_CLASS.test(line));
+  const CSS_NON_ZERO_RADIUS = /border-radius\s*:\s*(?!0(?:\D|$))[^;]+/i;
+  const CSS_LEFT_INSET_RAIL = /box-shadow\s*:\s*[^;]*inset\s+(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))\s+0\s+0/i;
+  eachCssRuleBlock((file, selector, body) => {
+    if (CSS_NON_ZERO_RADIUS.test(body) && CSS_LEFT_INSET_RAIL.test(body)) {
+      offenders.push(`${file}: ${selector.slice(0, 120)}`);
+    }
+  });
+  assert.deepEqual(
+    offenders,
+    [],
+    "rounded cards/notices must be pure flat paper slips without a curved left highlight rail:\n" +
+      offenders.join("\n")
+  );
+});
+
+test("paper controls use flat color-block hover without shadows, blur, or vertical lift", () => {
+  /* Product owner ruling (2026-12-05): paper-surface controls (header bar,
+     sidebar, tool pages, composer) highlight on hover with a flat color block
+     only — never a cast shadow, frosted backdrop-filter, or vertical lift. */
+  const PAPER_HOVER_SCOPE = /\.(?:app-panel-header|app-sidebar|app-tool-surface|app-composer)\b/;
+  const isZeroValue = (value) => /^none(?:\s+!important)?$/i.test(value.trim());
+  const offenders = [];
+  eachCssRuleBlock((file, selector, body) => {
+    if (!selector.includes(":hover") || !PAPER_HOVER_SCOPE.test(selector)) return;
+    for (const rawDecl of body.split(";")) {
+      const colon = rawDecl.indexOf(":");
+      if (colon === -1) continue;
+      const prop = rawDecl.slice(0, colon).trim().toLowerCase();
+      const value = rawDecl.slice(colon + 1).trim();
+      if ((prop === "box-shadow" || prop === "backdrop-filter" || prop === "-webkit-backdrop-filter") && !isZeroValue(value)) {
+        offenders.push(`${file}: ${selector.slice(0, 120)} -> ${prop}: ${value}`);
+      } else if (prop === "transform" && /translateY\s*\(/i.test(value)) {
+        offenders.push(`${file}: ${selector.slice(0, 120)} -> ${prop}: ${value}`);
+      }
+    }
+  });
+  assert.deepEqual(
+    offenders,
+    [],
+    "paper-surface hover rules must not add box-shadow, backdrop-filter, or translateY lift:\n" +
+      offenders.join("\n")
+  );
+});
+
+test("channel content surfaces do not paint bg-card over the shared paper canvas", () => {
+  /* Product owner ruling (2026-12-07): the right details rail and the channel
+     content pane share one `--app-panel-paper` surface without a background
+     color distinction. Painting `bg-card` (`--card`, near-white) on the
+     timeline frame/scrollport or header creates a bright rectangle against
+     the warm paper header and right rail. */
+  const CHANNEL_SURFACE = /\bapp-(?:message-timeline-frame|message-timeline|panel-header)\b/;
+  const SOLID_CARD_BG = /\bbg-(?:card|white)\b/;
+  const offenders = findTsLineOffenders(
+    (line) => CHANNEL_SURFACE.test(line) && SOLID_CARD_BG.test(line)
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    "channel content containers inherit `--app-panel-paper` instead of painting bg-card/bg-white:\n" +
+      offenders.join("\n")
   );
 });

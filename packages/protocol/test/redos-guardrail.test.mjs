@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  trailingAsciiSpaces,
+  trimAsciiSpacesEnd,
+  trimJsWhitespaceEnd,
+  trimOuterChar,
+  trimTrailingChar,
+  trimTrailingChars,
+  trimTrailingNewlines,
+} from "@xmatrix/core-mbt";
+import {
+  agentFailureEvidence,
+  landedCommandProjection,
+  replacePageSection,
+  slugifyChannelDocumentHeading,
+} from "../dist/index.js";
+import { sanitizeMachineFailureDetail } from "../dist/machine-failure-detail.js";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const scannedSourceDirs = [
+  path.join(repoRoot, "packages/protocol/src"),
+  path.join(repoRoot, "packages/hub/src"),
+  path.join(repoRoot, "apps/web/src"),
+];
+
+function listSourceFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) listSourceFiles(fullPath, out);
+    else if (
+      (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) &&
+      !entry.name.endsWith(".d.ts") &&
+      !entry.name.includes(".test.") &&
+      !entry.name.includes(".spec.")
+    ) {
+      out.push(fullPath);
+    }
+  }
+  return out;
+}
+
+const BANNED_REDOS_PATTERNS = [
+  {
+    name: "Backtracking Markdown image regex with `[^\\]]` (use Z3-verified stripMarkdownImages / replaceMarkdownBracketTargets or non-overlapping `[^[\\]]`)",
+    pattern: /\/!\\\[[^/\n]*\[\^\\\]\][^/\n]*\\\]\\\([^/\n]*\\\)\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Unanchored trailing whitespace/newline regex `/\\s[+*]$/`, `/[ \\t][+*]$/`, `/\\n[+*]$/` (use Z3-verified trim helpers from @xmatrix/core-mbt)",
+    pattern: /\/(?:\^[^/\n]+[+*]\|)?(?:\\[snrtv]|\[[ \t\\r\\n]+\])[+*]\$\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Unanchored leading/trailing hyphen or slash strip regex `/^-+|-+$/`, `/-+$/`, `/\\/+$/`, `/[\\\\/]+$/` (use Z3-verified trimOuterChar/trimTrailingChar(s) from @xmatrix/core-mbt)",
+    pattern: /\/(?:\^(?:-|\\\\?\/)[+*]\|)?(?:-|\\\\?\/|\[[\\/]{2,3}\])[+*]\$\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Adjacent whitespace quantifiers separated by optional delimiter `\\s*[:=]?\\s*`",
+    pattern: /\\s\*\[[:=]{2}\]\?\\s\*/u,
+  },
+  {
+    name: "Polynomial `norn...run` line regex (use Z3-verified hasNornRunLine)",
+    pattern: /\\bnorn\\b\[\^\\n\]\*\\brun\\b/u,
+  },
+  {
+    name: "Unanchored `\\s*` delimiter split regex (use Z3-verified nornSplitAnswerTokens)",
+    pattern: /\.split\(\/\\s\*/u,
+  },
+];
+
+test("protocol, hub, and web source files do not re-introduce banned polynomial ReDoS regex patterns", () => {
+  const violations = [];
+  for (const sourceDir of scannedSourceDirs) {
+    for (const file of listSourceFiles(sourceDir)) {
+      const rel = path.relative(repoRoot, file);
+      const lines = fs.readFileSync(file, "utf8").split("\n");
+      lines.forEach((line, idx) => {
+        for (const rule of BANNED_REDOS_PATTERNS) {
+          if (rule.pattern.test(line)) {
+            violations.push(`${rel}:${idx + 1}: ${rule.name}`);
+          }
+        }
+      });
+    }
+  }
+  assert.deepEqual(violations, [], `Found banned polynomial ReDoS pattern(s):\n${violations.join("\n")}`);
+});
+
+test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k adversarial payloads", () => {
+  const spaces = " ".repeat(25_000);
+  const tabs = "\t".repeat(25_000);
+  const newlines = "\n".repeat(25_000);
+  const start = performance.now();
+
+  const updated = replacePageSection(`# Intro\n\n${spaces}x`, "intro", "# Intro\n\nok");
+  assert.equal(updated, "# Intro\n\nok");
+
+  assert.equal(landedCommandProjection("", `hello${tabs}@codex model:opus`), "hello");
+  assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
+  assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
+  assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);
+  assert.equal(trimAsciiSpacesEnd(`x\n${spaces}`), "x\n");
+  assert.equal(trailingAsciiSpaces(`${spaces}x`), "");
+  assert.equal(trailingAsciiSpaces(`x \t`), " \t");
+  assert.equal(trimTrailingNewlines(`${newlines}x`), `${newlines}x`);
+  assert.equal(trimTrailingNewlines(`x ${newlines}`), "x ");
+
+  const hyphens = "-".repeat(25_000);
+  assert.equal(slugifyChannelDocumentHeading(`a${hyphens}b`), "a-b");
+  assert.equal(slugifyChannelDocumentHeading(`${hyphens}`), "section");
+  assert.equal(trimOuterChar(`${hyphens}x${hyphens}`, "-"), "x");
+  assert.equal(trimTrailingChar(`https://example.com${"/".repeat(25_000)}`, "/"), "https://example.com");
+  assert.equal(trimTrailingChars(`C:${"\\/".repeat(12_500)}`, "/", "\\"), "C:");
+
+  const evidence = agentFailureEvidence(`status${spaces}x exit code${spaces}y`);
+  assert.deepEqual(evidence.httpStatuses, []);
+  assert.deepEqual(evidence.exitCodes, []);
+
+  const sanitized = sanitizeMachineFailureDetail(`${"a".repeat(25_000)}token${spaces}x`, 200);
+  assert.ok(sanitized.endsWith("..."));
+
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 500, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);
+});

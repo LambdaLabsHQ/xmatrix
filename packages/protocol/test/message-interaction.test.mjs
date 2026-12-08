@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
+import { CHANNEL_CONTROL_CONTRACT, evaluateMessageAdmission, isAutoSummonCandidateBody, matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
   parseConnectorActionCommand, parseConnectorInvocation, parseAgentControlCommands, parseAgentControlInvocations, parseAgentStopCommand, parseAgentStopInvocation,
   summarizeStopReceipts, agentInteractionTarget, connectorInteractionTarget,
   humanInteractionTarget, interactionRegistry, formatHandoffMention, parseHandoffInstanceMentions, hasOperationalAgentInvocation } from "../dist/index.js";
@@ -11,16 +11,41 @@ for (const { rule, body, matches } of vectors) {
   test(`${rule}: ${body}`, () => assert.deepEqual(matchInteractionGrammar(rule, body), matches));
 }
 
-test("whole-message control, lifecycle and launch plans are disjoint", () => {
+test("imperative control commands are retired in parseMessageInteraction while launches and collaborators remain declarative", () => {
   const control = parseMessageInteraction("@codex /model test-model");
-  assert.equal(control.controls.length, 1);
+  assert.equal(control.refused, "retired_control_syntax");
+  assert.equal(control.retiredControl, "model");
+  assert.deepEqual(control.controls, []);
   assert.deepEqual(control.launches, []);
+  const effort = parseMessageInteraction("@codex:1 /effort high");
+  assert.equal(effort.refused, "retired_control_syntax");
+  assert.equal(effort.retiredControl, "effort");
+  const goal = parseMessageInteraction("@codex:1 /goal ship it");
+  assert.equal(goal.refused, "retired_control_syntax");
+  assert.equal(goal.retiredControl, "goal");
   const handoff = parseMessageInteraction("@codex:3:handoff:@auto", ["codex", "auto"]);
-  assert.equal(handoff.handoff.length, 1);
+  assert.equal(handoff.refused, "retired_control_syntax");
+  assert.equal(handoff.retiredControl, "handoff");
   assert.deepEqual(handoff.launches, []);
   assert.deepEqual(handoff.mentions, []);
+  const reborn = parseMessageInteraction("@codex:3:reborn");
+  assert.equal(reborn.refused, "retired_control_syntax");
+  assert.equal(reborn.retiredControl, "reborn");
   assert.equal(parseMessageInteraction("@codex:new").refused, "retired_launch_syntax");
-  assert.equal(parseMessageInteraction("/stop all").stop.all, true);
+  const stopped = parseMessageInteraction("/stop all");
+  assert.equal(stopped.refused, "retired_control_syntax");
+  assert.equal(stopped.retiredControl, "stop");
+
+  const collabOnly = parseMessageInteraction("```collaborators\n@claude:1 machine:Mac model:opus goal:\"修 bug\"\n```");
+  assert.equal(collabOnly.refused, undefined);
+  assert.equal(collabOnly.collaborators.wholeMessage, true);
+  assert.equal(collabOnly.collaborators.facts.length, 1);
+  assert.equal(collabOnly.collaborators.facts[0].model, "opus");
+  assert.equal(collabOnly.collaborators.facts[0].goal, "修 bug");
+
+  const mixed = parseMessageInteraction("请按下面协作：\n```collaborators\n@claude model:opus\n```");
+  assert.equal(mixed.collaborators.wholeMessage, false);
+  assert.equal(mixed.collaborators.facts.length, 1);
 });
 
 test("examples, escaped addresses and Markdown literals cannot execute controls", () => {
@@ -244,7 +269,8 @@ test("handoff mentions parse trailing and condition-first launch parameters clea
   assert.equal(hasOperationalAgentInvocation(condFirst), true);
 
   const plan = parseMessageInteraction(condFirst, ["claude"]);
-  assert.equal(plan.handoff.length, 1);
+  assert.equal(plan.refused, "retired_control_syntax");
+  assert.equal(plan.retiredControl, "handoff");
   assert.deepEqual(plan.launches, []);
   assert.deepEqual(plan.mentions, []);
 
@@ -259,4 +285,92 @@ test("handoff mentions parse trailing and condition-first launch parameters clea
   assert.equal(formatHandoffMention("claude:2", { machine: "My Laptop", model: "gpt-5.4" }, true),
     '@claude:2:handoff:@machine:"My Laptop" model:gpt-5.4');
   assert.equal(formatHandoffMention("claude:2", {}), "@claude:2:handoff:@auto");
+});
+
+test("evaluateMessageAdmission rejects all retired imperative controls before commit while allowing ordinary/declarative messages", () => {
+  for (const [body, expectedKind] of [
+    ["@grok:1:stop", "stop"],
+    ["@grok:1:kill wrong branch", "stop"],
+    ["/stop all", "stop"],
+    ["/kill all", "stop"],
+    ["@claude:1:reborn", "reborn"],
+    ["@claude:1:handoff:@auto", "handoff"],
+    ["@claude:1:interrupt", "interrupt"],
+    ["@claude:1 /model opus", "model"],
+    ["@claude:1 /effort high", "effort"],
+    ["@claude:1 /goal ship it", "goal"],
+  ]) {
+    const verdict = evaluateMessageAdmission(body);
+    assert.equal(verdict.allowCommit, false, `must reject before commit: ${body}`);
+    assert.equal(verdict.rejectRetiredControl, true, `must flag retired control: ${body}`);
+    assert.equal(verdict.retiredControl, expectedKind, `retiredControl for ${body}`);
+    assert.ok(verdict.notice);
+  }
+  for (const allowed of [
+    "@antigravity model:gemini-4-neon effort:high fix the bug",
+    "Ordinary text mentioning `@grok:1:stop` inside inline code",
+    "```collaborators\n@claude:1 model:opus effort:high\n```",
+  ]) {
+    const verdict = evaluateMessageAdmission(allowed);
+    assert.equal(verdict.allowCommit, true, `must allow commit: ${allowed}`);
+    assert.equal(verdict.rejectRetiredControl, false, `must not reject: ${allowed}`);
+  }
+  assert.equal(evaluateMessageAdmission("@grok:1:stop", { isSystemFactNotice: true }).allowCommit, true);
+});
+
+test("channel-control-contract.json SSOT stays in lockstep with message-interaction-grammar.json", async () => {
+  const grammar = JSON.parse(
+    await readFile(new URL("../src/message-interaction-grammar.json", import.meta.url), "utf8"),
+  );
+  const byId = new Map(grammar.rules.map((r) => [r.id, r]));
+  assert.ok(CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds.length >= 7);
+  for (const ruleId of CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds) {
+    const rule = byId.get(ruleId);
+    assert.ok(rule, `contract rule ${ruleId} must exist in message-interaction-grammar.json`);
+    assert.equal(rule.retired, true, `contract rule ${ruleId} must remain retired: true`);
+  }
+  assert.ok(CHANNEL_CONTROL_CONTRACT.markedDocControlVerbs.allowed.includes("collaborators"));
+  assert.ok(CHANNEL_CONTROL_CONTRACT.markedDocControlVerbs.forbidden.includes("agent"));
+});
+
+test("isAutoSummonCandidateBody guards against half-finished drafts and explicit controls", () => {
+  // Half-finished / non-prose inputs must not jump the gun.
+  for (const skip of [
+    "",
+    "   ",
+    "a",
+    "![image.png](attachment:87971540-8aad-4d4a-8822-5a5fae68a7f6)",
+    "![a.png](attachment:1) ![b.png](attachment:2)",
+    "我想去掉这个启动器 @",
+    "看下 @cl",
+    "查下 #",
+    "看看 [[",
+    "/help",
+    "@claude 帮我看一下",
+    "@auto model:opus 修一下",
+    "```collaborators\n@claude model:opus\n```",
+    "```norn run\nask(@Daniel, \"hi\")->wait\n```",
+    "@github:list_issues",
+  ]) {
+    assert.equal(isAutoSummonCandidateBody(skip), false, `expected false for: ${skip}`);
+  }
+  // Settled prose (including prose with screenshots or backticked examples) is eligible.
+  for (const allow of [
+    "帮我看看登录测试为什么在 CI 偶发失败",
+    "![image.png](attachment:1) 我想重构这个启动器，让它和声明式召唤语法完全统一",
+    "我想优化 `@claude` 的参数补全逻辑",
+    "Contact foo@example.com about the release",
+  ]) {
+    assert.equal(isAutoSummonCandidateBody(allow), true, `expected true for: ${allow}`);
+  }
+
+  // Adversarial O(n) regressions for #139 (repeated unclosed Markdown images) and `norn ... run`.
+  const start = performance.now();
+  assert.equal(isAutoSummonCandidateBody("![".repeat(10_000)), true);
+  assert.equal(isAutoSummonCandidateBody("![](".repeat(10_000)), true);
+  assert.equal(isAutoSummonCandidateBody("norn ".repeat(10_000)), true);
+  assert.equal(isAutoSummonCandidateBody("hello\n   /"), false);
+  assert.equal(isAutoSummonCandidateBody("hello\n   @foo/"), false);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 500, `expected linear-time auto-summon guard, took ${elapsedMs.toFixed(1)}ms`);
 });

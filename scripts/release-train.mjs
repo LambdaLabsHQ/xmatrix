@@ -270,22 +270,28 @@ export function planTrain({ refs, trainSha, isAncestor, tagExists, productionSta
 
 /** Pure: `version` raised by a patch, minor or major bump. */
 /**
- * Pure: a beta train that ships the Hub ships it alone. A release holds the
- * Hub's place in line until its slowest component is published, and the Hub
- * deploys in minutes while a client builds for half an hour, so a Hub fix
- * merged meanwhile waited for builds it has nothing to do with. Everything
- * else depends on the Hub and ships from the train this one wakes: an intent
- * that names more than the Hub is shipped for its Hub, and its `rest` stays
- * open under the same id.
+ * Pure: a beta train that ships the Hub ships fast server surfaces (`hub`, `web`)
+ * ahead of slow client builds (`cli`, `desktop`, `android`, `ios`). A release
+ * holds the Hub's place in line until its slowest component is published: the
+ * Hub and Web build in parallel and finish in ~2 minutes, while native client
+ * builds take much longer. Slow clients stay open under the same id for the
+ * train this one wakes.
  */
+const FAST_HUB_RIDERS = new Set(["hub", "web"]);
+
 export function shipHubAlone(eligible) {
   const selected = new Set(eligible.flatMap((intent) => intent.scope));
-  if (!selected.has("hub") || selected.size === 1) return { eligible, waiting: false };
-  return {
-    eligible: eligible.filter((intent) => intent.scope.includes("hub")).map((intent) => intent.scope.length === 1 ? intent
-      : { ...intent, scope: ["hub"], rest: intent.scope.filter((component) => component !== "hub") }),
-    waiting: true,
-  };
+  if (!selected.has("hub") || [...selected].every((component) => FAST_HUB_RIDERS.has(component))) {
+    return { eligible, waiting: false };
+  }
+  const fast = [];
+  for (const intent of eligible) {
+    const ride = intent.scope.filter((component) => FAST_HUB_RIDERS.has(component));
+    if (!ride.length) continue;
+    const rest = intent.scope.filter((component) => !FAST_HUB_RIDERS.has(component));
+    fast.push(rest.length ? { ...intent, scope: ride, rest } : intent);
+  }
+  return { eligible: fast, waiting: true };
 }
 
 export function bumpVersion(version, bump) {
@@ -392,6 +398,8 @@ export function tagRecord(root, tag) {
     scope: (field("scope") ?? "").split(",").filter(Boolean),
     source: field("source"),
     channel: field("channel"),
+    workflow: field("workflow"),
+    run: field("run"),
   };
 }
 
@@ -411,8 +419,24 @@ export async function api(pathname, token, options) {
   return githubRead(`/repos/${process.env.GITHUB_REPOSITORY}${pathname}`, token, options);
 }
 
-/** "success", "failed", "active" or "none" for the latest Production Release of `tag`. */
-async function productionStateOf(tag, token) {
+/** "success", "failed", "active" or "none" for the latest production run of `tag`. */
+async function productionStateOf(tag, token, root = null) {
+  if (root && isBetaTag(tag)) {
+    try {
+      const record = tagRecord(root, tag);
+      if (record.workflow === "deploy-server-beta.yml" && /^\d+$/u.test(record.run ?? "")) {
+        const run = await api(`/actions/runs/${record.run}?_xmatrix_read=${randomUUID()}`, token);
+        const matchesCommit = run?.head_sha === record.commit || (record.source && run?.head_sha === record.source);
+        if (run?.path === ".github/workflows/deploy-server-beta.yml" && matchesCommit) {
+          if (run.status !== "completed") return "active";
+          return run.conclusion === "success" ? "success" : "failed";
+        }
+        return "none";
+      }
+    } catch {
+      // Fall through to standard production-release.yml run lookup.
+    }
+  }
   // The list can temporarily omit a run that the intent already verified.
   // Never turn that first empty response into a lost stable or a duplicate beta.
   const deadline = Date.now() + 10 * 60_000;
@@ -557,7 +581,7 @@ async function plan(root) {
   const productionStates = new Map();
   const productionState = async (tag) => {
     if (!productionStates.has(tag)) {
-      productionStates.set(tag, tagNames.includes(tag) ? await productionStateOf(tag, token) : "untagged");
+      productionStates.set(tag, tagNames.includes(tag) ? await productionStateOf(tag, token, root) : "untagged");
     }
     return productionStates.get(tag);
   };
@@ -620,9 +644,11 @@ async function plan(root) {
   }
   const hubFirst = shipHubAlone(eligible);
   if (hubFirst.waiting) {
-    console.log(`The Hub ships alone; ${scope.filter((component) => component !== "hub").join(",")} ships from the next train.`);
+    const rideSet = new Set(hubFirst.eligible.flatMap((intent) => intent.scope));
+    const rideScope = COMPONENTS.filter((component) => rideSet.has(component));
+    console.log(`Fast server components (${rideScope.join(",")}) ship first; ${scope.filter((component) => !rideSet.has(component)).join(",")} ships from the next train.`);
     eligible = hubFirst.eligible;
-    scope = ["hub"];
+    scope = rideScope;
   }
   if (!eligible.length) {
     console.log("No open release intent this revision contains can ship now; nothing to release.");
@@ -657,7 +683,7 @@ async function intent(root, { runId, channel, components, candidate, bump }) {
   const ref = intentRef(runId, scope, { bump, candidate });
   const tagNames = lsRemote(root, ["refs/tags/*"]).map(({ ref: name }) => name.slice("refs/tags/".length));
   const stable = await checkStable(root, { candidate, bump, scope }, {
-    tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN),
+    tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
   });
   console.log(`${candidate} can ship as stable ${stable.version} (${scope.join(",")}) from ${stable.sourceSha}.`);
   output("ref", ref);

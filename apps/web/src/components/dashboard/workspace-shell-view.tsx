@@ -20,7 +20,11 @@ import {
   useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
-import { liveInsertWindowKeydownEligible } from "@xmatrix/core-mbt";
+import {
+  channelEditTailSlotOpen,
+  liveInsertNewConversationCancelAction,
+  liveInsertWindowKeydownEligible,
+} from "@xmatrix/core-mbt";
 import {
   readStoredDesktopChannelDetailsOpen,
   scrollTimelineToBottom,
@@ -32,6 +36,7 @@ import { CompanionHeader } from "./companion-header";
 import { useExtensionCompanion } from "./use-extension-companion";
 import { absoluteChannelUrl } from "./channel-links";
 import { appAddressHref } from "@/lib/app-address";
+import { currentWebBuildId } from "@/lib/web-release-meta";
 import { announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
 import { channelRecentActivityMs } from "./workspace-shell-helpers-extra";
@@ -48,27 +53,31 @@ import { extractTransferFiles } from "./composer-attachment-drop";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
-import { InstanceLiveContext } from "./use-channel-live";
+import { ChannelBlockStreamContext, InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
 import {
+  buildBoundEditOptions,
+  buildInlineBlockCommitInput,
   DocumentComposeContext,
+  DraftChannelHeaderBar,
+  prepareNewConversationSendSnapshot,
+  resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
   type DocumentComposeContextValue,
   type InlineBlockCommitInput,
 } from "./document-block-controls";
-import { invocationSelectionsEnvelope, type ComposerInvocationDraft } from "./composer-invocation-bindings";
+import type { ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { channelKey, editText, patchDraft } from "./composer-draft-algebra";
-import { sentPictures } from "./inline-attachments";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
   preloadLiveBlockEditor,
   type LiveBlockCaretTarget,
   type LiveBlockCompletionContext,
-  type LiveBlockPromotionHandoff,
 } from "./lazy-live-block-editor";
+import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
-import { channelPresenceInstances, channelVisibilityScope, presenceInstanceId, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
+import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
@@ -143,7 +152,7 @@ import {
   type ChosenWorkspace,
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
-import { ListCreate, type CreateAction } from "./list-create";
+import type { CreateAction } from "./list-create";
 import {
   DESKTOP_DETAILS_DRAWER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
@@ -166,6 +175,7 @@ import { channelTitle } from "@/components/dashboard/channel-links";
 import { WorkspaceSearchDialog } from "./workspace-search";
 import type { SearchFilters } from "./workspace-search-model";
 import { ConversationPageCards, useConversationPages } from "@/components/pages/conversation-page-cards";
+import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, PageDocumentSkeleton, ToolDetailSkeleton } from "./view-skeletons";
 
@@ -202,6 +212,7 @@ const AgentInstanceDetailWindow = dynamic(() => import("./agent-trace-window").t
 
 /** The search dialog's pages while the tree has not been read: one array, so the dialog keeps its memo. */
 const NO_PAGES: NonNullable<ReturnType<typeof usePageTree>["data"]> = [];
+const EMPTY_TIMELINE: import("./workspace-shell-message-model").TimelineItem[] = [];
 
 function ChannelAttachmentDropBridge({
   sinkId,
@@ -262,6 +273,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     channelPinState,
     channelReadCountsBaselineReady,
     selectedChannelId,
+    selectedChannelCreating,
     setSelectedChannelId,
     forgetDeletedChannel,
     selectedPageId,
@@ -273,6 +285,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setSettledStartupCatalogKey,
     loadingHistory,
     olderLoading,
+    olderLoadFailed,
     hasOlderMessages,
     stoppingAgentInstanceIds,
     reborningAgentInstanceIds,
@@ -328,7 +341,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
-    handleTimelineUndoBlock,
     handleTimelineUnsentAction,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
@@ -371,6 +383,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     sendNewConversationMessage,
     updateChannelVisibility,
     stopAgentInstance,
+    interruptAgentInstance,
     rebornAgentInstance,
     handoffAgentInstance,
     renameChannel,
@@ -735,7 +748,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const phonePageOpen = isMobileViewport && view === "pages" && Boolean(selectedPageId);
   // On a phone, a conversation opened from a page is a screen pushed over it; the page stays where it was.
   const phonePageConversation = phonePageOpen && Boolean(selectedChannel);
-  const pageTree = usePageTree(currentSpaceId, token ?? "", { live: view === "pages" });
+  const pageTree = usePageTree(currentSpaceId, token ?? "", {
+    live: view === "pages",
+    enabled: view === "pages" || startupBackgroundReady,
+  });
   // The Space's conversations, for what waits on the reader in the Overview.
   const spaceChannels = useMemo(() => channels.filter((channel) => channel.spaceId === currentSpaceId), [channels, currentSpaceId]);
   const voicePages = useMemo(
@@ -934,7 +950,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     const client = desktopBridge
       ? `${desktopBridge.client || "desktop"} ${desktopContext?.platform || desktopBridge.platform || ""} ${desktopContext?.version || ""}`
-      : `web ${process.env.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID?.trim() || ""}`;
+      : `web ${currentWebBuildId()}`;
     const url = issueReportUrl(client.replace(/\s+/g, " ").trim());
     if (desktopBridge?.openExternal) void desktopBridge.openExternal(url);
     else window.open(url, "_blank", "noopener");
@@ -948,10 +964,43 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // What New conversation's composer opens holding: a welcome card's draft, else nothing.
   const [newConversationDraft, setNewConversationDraft] = useState("");
   const [newConversationError, setNewConversationError] = useState<string | null>(null);
+  const [newConversationMode, setNewConversationMode] = useState<"open" | "closed">("open");
+  const [newConversationTitleBody, setNewConversationTitleBody] = useState("");
+  const [newConversationLocked, setNewConversationLocked] = useState(false);
+  const newConversationCreateRef = useRef<Promise<ChannelSnapshot> | null>(null);
+  const newConversationCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
+  const [draftChannelSession, setDraftChannelSession] = useState<{
+    readonly key: string;
+    readonly adoptedChannelId: string | null;
+  } | null>(null);
+  const draftSessionSeedRef = useRef(0);
+  const resetDraftChannelSession = useStableCallback((initialBody = "") => {
+    setNewConversationMode("open");
+    setNewConversationTitleBody(initialBody);
+    setNewConversationLocked(false);
+    newConversationCreateRef.current = null;
+    newConversationCreatedChannelRef.current = null;
+    setDraftChannelSession({
+      key: `draft-ch:${(draftSessionSeedRef.current += 1)}`,
+      adoptedChannelId: null,
+    });
+  });
   const startNewConversation = useStableCallback(() => {
     setNewConversationDraft("");
     setNewConversationError(null);
+    resetDraftChannelSession("");
     openNewConversation();
+  });
+  const ensureDraftConversation = useStableCallback((body: string) => {
+    if (!newConversationCreateRef.current) {
+      setNewConversationLocked(true);
+      newConversationCreateRef.current = createConversationFromComposer(body, newConversationMode).catch((err: unknown) => {
+        newConversationCreateRef.current = null;
+        setNewConversationLocked(false);
+        throw err;
+      });
+    }
+    return newConversationCreateRef.current;
   });
   // It opens with its first message at once; if it could not be made, its composer comes back holding that message.
   const createConversationFromComposer = useStableCallback((body: string, mode: "open" | "closed") =>
@@ -960,6 +1009,24 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
       openNewConversation();
     }));
+  const promoteCommentToChannel = useStableCallback(async (input: { readonly openingBody: string }) => {
+    const mode = selectedChannel?.mode === "closed" ? "closed" : "open";
+    const created = await createNewConversation(input.openingBody, mode);
+    await sendNewConversationMessage(
+      created,
+      {
+        body: input.openingBody,
+        attachments: [],
+        uploads: [],
+        launch: false,
+      },
+      { deferChannelSwitch: true },
+    );
+    return {
+      channelId: created.id,
+      open: () => activateCreatedConversation(created),
+    };
+  });
   // The extension's side panel: the companion of the page beside it (Daniel 2026-11-23). It shows that page's
   // conversation and nothing else of the workspace; with none, a new conversation about the page.
   const companion = useExtensionCompanion();
@@ -1043,6 +1110,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [renderableHistory, user?.id]);
   const companionPageRef = useRef(companionPage);
   companionPageRef.current = companionPage;
+  const selectedPageIdRef = useRef(selectedPageId);
+  selectedPageIdRef.current = selectedPageId;
   const lastBoundThreadPathRef = useRef<string | null>(null);
   // Single invariant: whichever conversation this tab's side panel shows IS this tab's bound thread
   // (including switching via channel links, threads, or Recent), so side panel / inline card / dock stay in sync.
@@ -1080,11 +1149,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const createNewPage = useStableCallback(() => void pageCreation.create(null));
   // One object while what it offers is the same: the list column that shows it is memoized.
   const listCreate = useMemo<CreateAction | null>(() => view === "messages" && canCreateChannel
-    ? { label: "New conversation", onCreate: startNewConversation, active: composingConversation, shortcut: true }
+    ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
     : view === "pages"
-      ? { label: "New page", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
+      ? { label: "New memory", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
       : null,
   [canCreateChannel, composingConversation, createNewPage, currentSpaceId, startNewConversation, view]);
+  const flowSidebarCreate = useMemo<CreateAction | null>(
+    () => (!isMobileViewport && !agentConfigDialog && canCreateChannel && (view === "messages" || view === "pages")
+      ? { label: "New flow", onCreate: startNewConversation, active: view === "messages" && composingConversation, shortcut: view === "messages" }
+      : null),
+    [agentConfigDialog, canCreateChannel, composingConversation, isMobileViewport, startNewConversation, view],
+  );
   const mobileCreate = !nativeMobileTabVisible || agentConfigDialog ? null : listCreate;
   // The bar a dock tab's own screen shows, for the copies drawn while screens change.
   const tabRootBar = { spaces, currentSpaceId, onOpenSearch: openWorkspaceSearch, onSelectSpace: selectSpace,
@@ -1165,6 +1240,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // list; that change is the signal to re-read this Channel's pending cards.
   const pendingCrossSpaceReadRequests = useChannelPendingCrossSpaceReads(model.authenticatedUserId ?? "",
     selectedChannel?.id, token, canUseSelectedChannel);
+  const pendingCrossSpaceGrantIds = useMemo<ReadonlySet<string> | undefined>(
+    () => (canUseSelectedChannel && pendingCrossSpaceReadRequests.length > 0
+      ? new Set(pendingCrossSpaceReadRequests.map((request) => request.grantId))
+      : undefined),
+    [canUseSelectedChannel, pendingCrossSpaceReadRequests],
+  );
   const pendingConnectorActions = useConnectorActionApprovals(model.authenticatedUserId ?? "", selectedChannel?.id,
     token, canUseSelectedChannel && Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
       ["owner", "admin"].includes(transferSpaceRole(space, model.authenticatedUserId ?? "") || ""))));
@@ -1208,25 +1289,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
+  const interruptDockInstance = useStableCallback((target: string, instanceId?: string, ordinal?: number) =>
+    void interruptAgentInstance(target, instanceId, ordinal));
   const handoffDockInstance = useStableCallback((
     agentId: string,
     instance: SerializedAgentInstance,
     agentLabel: string,
   ) => {
-    const channelInstanceId = instance.channelInstanceId?.trim();
-    const mentionName = (agentLabel || agentId.replace(/^agent:/, "")).trim().replace(/^@+/, "");
-    if (
-      canUseSelectedChannel
-      && channelInstanceId
-      && /^[1-9]\d*$/u.test(channelInstanceId)
-      && mentionName
-      && mentionName.toLowerCase() !== "xmatrix"
-    ) {
-      closeAgentTraceStable();
-      openTailDraft({ initialBody: `@${mentionName}:${channelInstanceId}:handoff:@`, initialDirty: false });
-      return;
-    }
+    closeAgentTraceStable();
     handoffAgentInstance(agentId, instance, agentLabel);
+  });
+  const handoffCursorInstance = useStableCallback((instanceId: string, name: string) => {
+    const inst = selectedChannel
+      ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
+      : undefined;
+    if (inst) {
+      handoffAgentInstance(inst.id, inst as unknown as SerializedAgentInstance, inst.agentName || name);
+    }
   });
   const [tailDraftState, setTailDraftState] = useState<{
     readonly channelId: string;
@@ -1271,16 +1350,51 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) => void;
     closeInlineDrafts: () => void;
   } | null>(null);
-  const [inlineDraftActive, setInlineDraftActive] = useState(false);
+  const [inlineDraftState, setInlineDraftState] = useState<{ readonly editOpen: boolean; readonly insertOpen: boolean }>({
+    editOpen: false,
+    insertOpen: false,
+  });
+  const inlineDraftActive = inlineDraftState.editOpen || inlineDraftState.insertOpen;
+  const isMainDraftChannel = Boolean(!companion && view === "messages" && composingConversation);
+  const adoptedDraftSession = !isMainDraftChannel
+    && draftChannelSession
+    && selectedChannelId
+    && draftChannelSession.adoptedChannelId === selectedChannelId
+    ? draftChannelSession
+    : null;
+  useEffect(() => {
+    if (isMainDraftChannel) {
+      setDraftChannelSession((current) => (
+        current && current.adoptedChannelId === null
+          ? current
+          : { key: `draft-ch:${(draftSessionSeedRef.current += 1)}`, adoptedChannelId: null }
+      ));
+      return;
+    }
+    setDraftChannelSession((current) => (
+      current && current.adoptedChannelId !== null && current.adoptedChannelId === selectedChannelId
+        ? current
+        : null
+    ));
+  }, [isMainDraftChannel, selectedChannelId]);
+  const tailCommitResetKey = isMainDraftChannel
+    ? (draftChannelSession?.key ?? "draft-ch:0")
+    : adoptedDraftSession
+      ? adoptedDraftSession.key
+      : (selectedChannelId ?? undefined);
   const {
     suppressedIds: suppressedTailClientIds,
+    bindBlock: bindTailInsertBlock,
     release: releaseTailInsertClientId,
     runCommit: runTailInsertCommit,
-  } = useLiveInsertCommitOwner(selectedChannelId ?? undefined);
+  } = useLiveInsertCommitOwner(tailCommitResetKey);
   const promotingTailHandoffRef = useRef(false);
   useEffect(() => {
     promotingTailHandoffRef.current = false;
-  }, [selectedChannelId]);
+    return () => {
+      composerDraftAtom.flush();
+    };
+  }, [selectedChannelId, composerDraftAtom]);
   const timelineLoading =
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
     (!selectedChannel && channels.length === 0 && catalogPending) ||
@@ -1305,18 +1419,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     !showSpaceAgentSetup &&
     !showSpaceFirstTask,
   );
-  const unifiedTailDraftOpen = Boolean(
-    selectedChannel &&
-    canUseSelectedChannel &&
-    !showSpaceAgentSetup &&
-    !showSpaceFirstTask &&
-    !inlineDraftActive &&
-    (
-      tailDraftState?.channelId === selectedChannel.id ||
-      hasPersistedChannelDraftText ||
-      (!isMobileViewport && !desktopTailHasHistory && !timelineLoading)
-    ),
-  );
+  const unifiedTailDraftOpen = channelEditTailSlotOpen({
+    channelEligible: Boolean(selectedChannel && canUseSelectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
+    // The commit owner keeps its editor mounted after the unsent draft is consumed.
+    hasTailDraftState: suppressedTailClientIds.size > 0 || Boolean(selectedChannel && tailDraftState?.channelId === selectedChannel.id),
+    hasPersistedDraft: hasPersistedChannelDraftText,
+    emptyDesktopTail: Boolean(!isMobileViewport && !desktopTailHasHistory && !timelineLoading),
+    inlineEditActive: inlineDraftState.editOpen,
+    inlineInsertActive: inlineDraftState.insertOpen,
+  });
   const readActiveTailDraftBody = useStableCallback((channelId: string): string => {
     const el = timelineScrollRef.current?.querySelector<HTMLElement & { composerField?: { value: string } }>(
       '[data-testid="document-tail-slot"] [data-live-block-editor]',
@@ -1347,7 +1458,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     flushSync(() => {
       timelineEditBridgeRef.current?.closeInlineDrafts();
-      setInlineDraftActive(false);
+      setInlineDraftState({ editOpen: false, insertOpen: false });
       setTailDraftState({
         channelId: id,
         initialDirty: Boolean(options?.initialDirty || nextBody.trim().length > 0),
@@ -1357,24 +1468,35 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     });
     scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
   });
-  const dismissTailDraft = useStableCallback((channelId?: string) => {
-    const id = channelId ?? selectedChannel?.id;
-    if (!id) return;
+  const clearTailDraftText = useStableCallback((id: string) => {
     if (tailDraftBodyRef.current?.channelId === id) tailDraftBodyRef.current = null;
     composerDraftAtom.updateChannel(
       channelKey(id),
       (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
       { persist: "immediate" },
     );
+  });
+  const dismissTailDraft = useStableCallback((channelId?: string) => {
+    const id = channelId ?? selectedChannel?.id;
+    if (!id) return;
+    clearTailDraftText(id);
     setTailDraftState((current) => (current?.channelId === id ? null : current));
   });
   const focusTailLiveEditor = useStableCallback(() => {
     const el = timelineScrollRef.current?.querySelector<HTMLElement & {
-      composerField?: { value: string; setSelectionRange: (start: number, end: number) => void };
+      composerField?: {
+        value: string;
+        setSelectionRange: (start: number, end: number) => void;
+        focusEndWithoutCompletion?: () => void;
+      };
     }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
     if (!el) return;
-    el.focus();
     const field = el.composerField;
+    if (field?.focusEndWithoutCompletion) {
+      field.focusEndWithoutCompletion();
+      return;
+    }
+    el.focus();
     if (field) {
       const end = field.value.length;
       field.setSelectionRange(end, end);
@@ -1407,15 +1529,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (!liveInsertWindowKeydownEligible(false, false, promotingTailHandoffRef.current)) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (
-        target?.closest(
-          "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='combobox']",
-        )
-      ) {
-        return;
-      }
-      if (document.querySelector("[role='dialog'], [role='alertdialog']")) return;
+      if (shouldIgnoreChannelTailKeydown(event.target)) return;
       const isImeStart = event.isComposing || event.key === "Process";
       const isPrintable = event.key.length === 1 && event.key !== " ";
       if (!isImeStart && !isPrintable) return;
@@ -1469,16 +1583,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // even when the tail editor is hidden at rest, pressing ⌘V or dropping files opens the tail editor with those files.
   const channelMediaIntakeActive = Boolean(
     view === "messages" &&
-    selectedChannel &&
-    canUseSelectedChannel &&
-    !composingConversation &&
-    !timelineLoading &&
+    (
+      (selectedChannel && canUseSelectedChannel && !composingConversation && !timelineLoading)
+      || (isMainDraftChannel && currentSpace && token)
+    ) &&
     !workspaceSearchOpen &&
     !deletingChannel,
   );
   useEffect(() => {
-    if (!channelMediaIntakeActive || !selectedChannel || typeof window === "undefined") return;
-    const channelId = selectedChannel.id;
+    if (!channelMediaIntakeActive || typeof window === "undefined") return;
+    const channelId = selectedChannel?.id ?? null;
     const onPaste = (event: ClipboardEvent) => {
       if (event.defaultPrevented || !event.clipboardData) return;
       const target = event.target instanceof Element ? event.target : null;
@@ -1493,11 +1607,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       const files = extractTransferFiles(event.clipboardData);
       if (files.length === 0) return;
       event.preventDefault();
-      attachFilesToChannelTail(channelId, files);
+      if (isMainDraftChannel) {
+        tailUploadHandleRef.current?.(files);
+      } else if (channelId) {
+        attachFilesToChannelTail(channelId, files);
+      }
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [attachFilesToChannelTail, channelMediaIntakeActive, selectedChannel]);
+  }, [attachFilesToChannelTail, channelMediaIntakeActive, isMainDraftChannel, selectedChannel]);
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
   const handleDocumentComposeMention = useStableCallback((mention: string) => {
     const tokenText = mention.startsWith("@") ? mention : `@${mention}`;
@@ -1525,47 +1643,52 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openTailDraft({ initialBody: nextBody, initialDirty: existing.trim().length > 0 });
   });
   const commitInlineDocumentBlock = useCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
-    if (!selectedChannel || !canUseSelectedChannel) return null;
+    const targetChannel =
+      (input.channelId
+        ? channelsRef.current.find((candidate) => candidate.id === input.channelId)
+        : undefined)
+      ?? selectedChannel;
+    const canUseTarget = targetChannel
+      ? (targetChannel.id === selectedChannel?.id ? canUseSelectedChannel : true)
+      : false;
+    if (!targetChannel || !canUseTarget) return null;
     const trimmed = input.body.trim();
     const attachments = input.attachments ? [...input.attachments] : [];
     if (!trimmed && attachments.length === 0) return null;
-    const normalized = attachments.length > 0 && input.body.includes("](attachment:")
-      ? sentPictures(
-          { body: input.body, selections: input.selections ? [...input.selections] : [] },
-          (ref) => {
-            const at = attachments.findIndex((item) => item.id === ref);
-            return at < 0 ? undefined : at + 1;
-          },
-        )
-      : { body: input.body, selections: input.selections ? [...input.selections] : [] };
-    const invocationSelections = normalized.selections.length && currentSpaceId
-      ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, currentSpaceId)
-      : undefined;
-    return (await sendChannelMessage(undefined, {
-      body: normalized.body,
-      rawText: normalized.body,
-      channelId: selectedChannel.id,
+    const snapshot = await prepareNewConversationSendSnapshot({
+      channelId: targetChannel.id,
+      spaceId: targetChannel.spaceId ?? currentSpaceId,
+      body: input.body,
       attachments,
-      ...(invocationSelections ? { invocationSelections } : {}),
+      selections: input.selections,
+      launch: input.launch,
+    });
+    return (await sendChannelMessage(undefined, {
+      ...snapshot,
       ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
       ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
       ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
       ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
       ...(input.silentPending ? { silentPending: true } : {}),
     })) ?? null;
-  }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
+  }, [channelsRef, selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
   const uploadInlineDocumentImage = useCallback(async (
     file: File,
     options?: DocumentAttachmentUploadOptions,
   ): Promise<ChannelAttachment | null> => {
-    if (!selectedChannel || !token || !canUseSelectedChannel) return null;
+    if (!token) return null;
+    if (isMainDraftChannel) {
+      if (!currentSpace) return null;
+      return await uploadDocumentAttachment(spaceVisibilityScope(currentSpace.id), token, file, options);
+    }
+    if (!selectedChannel || !canUseSelectedChannel) return null;
     const scope = channelVisibilityScope({
       mode: selectedChannel.mode,
       channelId: selectedChannel.id,
       spaceId: selectedChannel.spaceId,
     });
     return await uploadDocumentAttachment(scope, token, file, options);
-  }, [selectedChannel, token, canUseSelectedChannel]);
+  }, [isMainDraftChannel, currentSpace, selectedChannel, token, canUseSelectedChannel]);
   const inlineMentionCandidates = useMemo(() => {
     if (!selectedChannel) return [];
     const seen = new Set<string>();
@@ -1610,17 +1733,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [selectedChannel, model.realtimeChannels, currentSpace?.members]);
   const liveBlockCompletionContext = useMemo<LiveBlockCompletionContext>(
     () => ({
-      channel: selectedChannel,
+      channel: isMainDraftChannel ? null : selectedChannel,
       space: currentSpace,
       token: token ?? null,
       workspaces: projects,
       localContext: localMentionContext,
-      enabled: Boolean(selectedChannel && canUseSelectedChannel),
-      instanceTargetScope: "channel",
+      enabled: isMainDraftChannel ? Boolean(currentSpace) : Boolean(selectedChannel && canUseSelectedChannel),
+      instanceTargetScope: isMainDraftChannel ? "none" : "channel",
       onOpenAppsForSpace: openComposerApps,
       onEditHarnessProfile: openHarnessProfile,
     }),
-    [selectedChannel, currentSpace, token, projects, localMentionContext, canUseSelectedChannel, openComposerApps, openHarnessProfile],
+    [isMainDraftChannel, selectedChannel, currentSpace, token, projects, localMentionContext, canUseSelectedChannel, openComposerApps, openHarnessProfile],
   );
   const documentComposeContext = useMemo<DocumentComposeContextValue>(
     () => ({
@@ -1773,13 +1896,30 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
   // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
-  // is open (never on the cold mobile channel list, so list-only loads stay free
-  // of editor code).
+  // is open, or during desktop idle after startup settles so clicking `+` /
+  // opening a brand-new or empty channel mounts the editor in 0ms.
   useEffect(() => {
-    if (!selectedChannelId && !composingConversation) return;
-    void preloadLiveBlockEditor();
-    void preloadComposerEditor();
-  }, [composingConversation, selectedChannelId]);
+    if (selectedChannelId || composingConversation) {
+      void preloadLiveBlockEditor();
+      void preloadComposerEditor();
+      return;
+    }
+    if (isMobileViewport || !startupBackgroundReady) return;
+    const warm = () => {
+      void preloadLiveBlockEditor();
+      void preloadComposerEditor();
+    };
+    const idleApi = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (idleApi.requestIdleCallback) {
+      const id = idleApi.requestIdleCallback(warm, { timeout: 1_500 });
+      return () => { idleApi.cancelIdleCallback?.(id); };
+    }
+    const timer = window.setTimeout(warm, 400);
+    return () => window.clearTimeout(timer);
+  }, [composingConversation, isMobileViewport, selectedChannelId, startupBackgroundReady]);
   useEffect(() => {
     if (!token || !listReached) return;
     const timer = window.setTimeout(
@@ -1800,56 +1940,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
-  const pendingPromotedEditRef = useRef<{
-    channelId: string;
-    blockId: string;
-    caret?: LiveBlockCaretTarget;
-    initialBodyOverride?: string;
-    initialBaselineBody?: string;
-  } | null>(null);
-  const consumePendingBlockEdit = useStableCallback((channelId: string) => {
-    const pending = pendingPromotedEditRef.current;
-    if (!pending || pending.channelId !== channelId) return null;
-    pendingPromotedEditRef.current = null;
-    return pending;
-  });
-  const promoteNewConversationFirstBlock = useStableCallback((
-    channel: ChannelSnapshot,
-    blockId: string,
-    handoff?: LiveBlockPromotionHandoff,
-  ) => {
-    promotingTailHandoffRef.current = true;
-    try {
-      flushSync(() => {
-        const wantEdit = !handoff || handoff.hadFocus;
-        if (wantEdit) {
-          pendingPromotedEditRef.current = {
-            channelId: channel.id,
-            blockId,
-            caret: handoff ? { kind: "offset", offset: handoff.caretOffset } : { kind: "end" },
-            ...(handoff?.unsyncedBody !== undefined
-              ? {
-                  initialBodyOverride: handoff.unsyncedBody,
-                  initialBaselineBody: handoff.committedBody,
-                }
-              : {}),
-          };
-          setInlineDraftActive(true);
-        } else {
-          pendingPromotedEditRef.current = null;
-        }
-        activateCreatedConversation(channel);
-      });
-    } finally {
-      promotingTailHandoffRef.current = false;
-    }
-  });
-  const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
-  const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
+  const unifiedDocumentTail = Boolean(isMainDraftChannel || (selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask));
+  const showTailSlot = Boolean(unifiedDocumentTail && (unifiedTailDraftOpen || isMainDraftChannel || adoptedDraftSession));
   const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
-  const tailDraftKey = selectedChannel
-    ? `tail:${selectedChannel.id}:${activeTailDraft?.seed ?? 0}`
-    : "tail:none";
+  const tailDraftKey = isMainDraftChannel
+    ? (draftChannelSession?.key ?? "draft-ch:0")
+    : adoptedDraftSession
+      ? adoptedDraftSession.key
+      : selectedChannel
+        ? `tail:${selectedChannel.id}:${activeTailDraft?.seed ?? 0}`
+        : "tail:none";
   const selectedChannelSummary = selectedChannel?.summary;
   const hasSelectedChannel = Boolean(selectedChannel);
   const memoizedMobileHeaderSlot = useMemo(
@@ -1863,10 +1963,76 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) : undefined),
     [companion, hasSelectedChannel, mobileConversationPages, openMobileDetailsOverlay, openPage, selectedChannelSummary],
   );
+  const boundTailChannelByBlockIdRef = useRef<Map<string, string>>(new Map());
+  const rememberBoundTailChannel = useCallback((blockId: string, channelId: string) => {
+    const map = boundTailChannelByBlockIdRef.current;
+    map.set(blockId, channelId);
+    if (map.size > 32) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }, []);
+  const commitDraftChannelFirstBlock = useStableCallback(async (
+    body: string,
+    meta: import("./lazy-live-block-editor").LiveBlockCommitMeta,
+  ): Promise<string | null> => {
+    const trimmed = body.trim();
+    const attachments = meta.attachments ? [...meta.attachments] : [];
+    if (!trimmed && attachments.length === 0) return null;
+    const seamlessBind = meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true;
+    return await runTailInsertCommit(
+      seamlessBind,
+      () => {
+        setDraftChannelSession(null);
+      },
+      async ({ clientMessageId, silentPending }) => {
+        const ch = await ensureDraftConversation(trimmed || attachments[0]?.name || "New conversation");
+        newConversationCreatedChannelRef.current = ch;
+        const snapshot = await prepareNewConversationSendSnapshot({
+          channelId: ch.id,
+          spaceId: currentSpace?.id,
+          body,
+          attachments,
+          selections: meta.selections,
+          launch: meta.launch,
+        });
+        const committedId = await sendNewConversationMessage(
+          ch,
+          snapshot,
+          {
+            ...(clientMessageId ? { clientMessageId } : {}),
+            ...(seamlessBind ? { deferChannelSwitch: true } : {}),
+            ...(silentPending ? { silentPending: true } : {}),
+          },
+        );
+        if (committedId) rememberBoundTailChannel(committedId, ch.id);
+        return committedId ?? null;
+      },
+    );
+  });
+  const handleEditTailBoundBlock = useStableCallback((
+    blockId: string,
+    body: string,
+    meta: import("./lazy-live-block-editor").LiveBlockCommitMeta,
+  ) => {
+    const targetChannelId =
+      boundTailChannelByBlockIdRef.current.get(blockId)
+      ?? newConversationCreatedChannelRef.current?.id
+      ?? selectedChannelIdRef.current
+      ?? undefined;
+    return handleTimelineEdit(
+      resolveBoundTimelineItem(timeline, blockId, targetChannelId, `user:${user?.id ?? ""}`),
+      body,
+      buildBoundEditOptions(meta),
+    );
+  });
   const renderMemoizedTailSlot = useCallback((inPageMargin: boolean) => {
-    if (!showTailSlot || !selectedChannelId) return undefined;
+    if (!showTailSlot) return undefined;
+    if (!isMainDraftChannel && !selectedChannelId) return undefined;
     const channelId = selectedChannelId;
-    const initialDraft = composerDraftAtom.read(channelKey(channelId));
+    const initialDraft = !isMainDraftChannel && channelId
+      ? composerDraftAtom.read(channelKey(channelId))
+      : { text: newConversationDraft, invocationDraft: undefined };
     return (
       <div className="pb-3">
         <div
@@ -1877,36 +2043,55 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
+            {isMainDraftChannel && newConversationError && (
+              <p className="mb-3 text-sm font-medium text-destructive">{newConversationError}</p>
+            )}
             <LiveBlockEditor
               key={tailDraftKey}
               draftId={tailDraftKey}
               mode="insert"
-              ariaLabel="Write in document"
+              startsConversation={isMainDraftChannel}
+              showAttachButton={isMainDraftChannel && !companion ? false : undefined}
+              ariaLabel={isMainDraftChannel ? "What should happen" : "Write in document"}
               placeholder="Write, or @agent…"
+              autoFocus={
+                isMainDraftChannel || (!isMobileViewport && !desktopTailHasHistory)
+                  ? !isMobileViewport
+                  : Boolean(activeTailDraft)
+              }
               initialBody={initialDraft.text}
               initialInvocationDraft={initialDraft.invocationDraft}
-              initialCaret={{ kind: "end" }}
-              initialDirty={Boolean(activeTailDraft?.initialDirty)}
-              initialFiles={activeTailDraft?.initialFiles}
+              initialCaret={isMainDraftChannel && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
+              initialDirty={Boolean(!isMainDraftChannel && activeTailDraft?.initialDirty)}
+              initialFiles={!isMainDraftChannel ? activeTailDraft?.initialFiles : undefined}
               shouldCommitOnUnmount={() => (
-                selectedChannelIdRef.current === channelId
+                !isMainDraftChannel
+                && Boolean(channelId)
                 && !composingConversationRef.current
-                && viewRef.current === "messages"
               )}
               uploadHandleRef={tailUploadHandleRef}
               completion={liveBlockCompletionContext}
               mentionCandidates={inlineMentionCandidates}
               onBodyChange={(nextBody) => {
-                tailDraftBodyRef.current = { channelId, body: nextBody };
+                if (composingConversationRef.current) {
+                  setNewConversationTitleBody(nextBody);
+                  return;
+                }
+                const targetId = channelId ?? selectedChannelIdRef.current;
+                if (!targetId) return;
+                tailDraftBodyRef.current = { channelId: targetId, body: nextBody };
                 composerDraftAtom.updateChannel(
-                  channelKey(channelId),
+                  channelKey(targetId),
                   (current) => editText(current, nextBody),
                   { persist: "debounced" },
                 );
               }}
               onInvocationDraftChange={(nextInvocationDraft) => {
+                if (composingConversationRef.current) return;
+                const targetId = channelId ?? selectedChannelIdRef.current;
+                if (!targetId) return;
                 composerDraftAtom.updateChannel(
-                  channelKey(channelId),
+                  channelKey(targetId),
                   (current) => patchDraft(
                     nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
                     { invocationDraft: nextInvocationDraft },
@@ -1917,64 +2102,90 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onUploadFile={uploadInlineDocumentImage}
               onUploadImage={uploadInlineDocumentImage}
               onCommit={async (body, meta) => {
-                const replyTarget = composerDraftAtom.read(channelKey(channelId)).replyTarget ?? undefined;
-                return await runTailInsertCommit(
-                  meta.reason === "pause" || meta.reason === "keepup",
-                  () => dismissTailDraft(channelId),
-                  ({ clientMessageId, silentPending }) => commitInlineDocumentBlock({
-                    body,
-                    selections: meta.selections,
-                    attachments: meta.attachments,
-                    ...(replyTarget ? { replyTarget } : {}),
-                    ...(clientMessageId ? { clientMessageId } : {}),
-                    ...(silentPending ? { silentPending: true } : {}),
-                  }),
-                );
-              }}
-              onPromotedToBlock={(blockId, handoff) => {
-                promotingTailHandoffRef.current = true;
-                try {
-                  flushSync(() => {
-                    releaseTailInsertClientId();
-                    if (handoff.hadFocus) {
-                      setInlineDraftActive(true);
-                    }
-                    dismissTailDraft(channelId);
-                    if (handoff.hadFocus) {
-                      timelineEditBridgeRef.current?.openBlockEdit(
-                        blockId,
-                        { kind: "offset", offset: handoff.caretOffset },
-                        handoff.unsyncedBody,
-                        handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-                      );
-                    }
-                  });
-                } finally {
-                  promotingTailHandoffRef.current = false;
+                if (composingConversationRef.current) {
+                  return await commitDraftChannelFirstBlock(body, meta);
                 }
+                const targetId = channelId ?? selectedChannelIdRef.current;
+                if (!targetId) return null;
+                const replyTarget = composerDraftAtom.read(channelKey(targetId)).replyTarget ?? undefined;
+                const committedId = await runTailInsertCommit(
+                  meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
+                  () => dismissTailDraft(targetId),
+                  ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
+                    buildInlineBlockCommitInput(body, meta, {
+                      channelId: targetId,
+                      ...(replyTarget ? { replyTarget } : {}),
+                      ...(clientMessageId ? { clientMessageId } : {}),
+                      ...(silentPending ? { silentPending: true } : {}),
+                    }),
+                  ),
+                );
+                if (committedId) rememberBoundTailChannel(committedId, targetId);
+                return committedId;
+              }}
+              onBindBlock={(blockId) => {
+                bindTailInsertBlock(blockId);
+                const createdChannel = newConversationCreatedChannelRef.current;
+                if (createdChannel && composingConversationRef.current) {
+                  rememberBoundTailChannel(blockId, createdChannel.id);
+                  // Adopt the created channel IN PLACE under the EXACT SAME
+                  // `tailDraftKey` and mounted `<LiveBlockEditor>` so the
+                  // contenteditable DOM node NEVER unmounts or interrupts IME.
+                  setDraftChannelSession((current) => (
+                    current ? { key: current.key, adoptedChannelId: createdChannel.id } : null
+                  ));
+                  activateCreatedConversation(createdChannel);
+                } else {
+                  const targetId = channelId ?? selectedChannelIdRef.current;
+                  if (targetId) {
+                    rememberBoundTailChannel(blockId, targetId);
+                    clearTailDraftText(targetId);
+                  }
+                }
+              }}
+              onEditBoundBlock={handleEditTailBoundBlock}
+              onReleaseBoundBlock={(blockId) => {
+                releaseTailInsertClientId(blockId);
+                newConversationCreatedChannelRef.current = null;
+                newConversationCreateRef.current = null;
+                setDraftChannelSession(null);
               }}
               onCancel={() => {
                 releaseTailInsertClientId();
-                if (inlinePopover && !composerDraftAtom.read(channelKey(channelId)).text.trim()) {
+                const createdChannel = newConversationCreatedChannelRef.current;
+                newConversationCreatedChannelRef.current = null;
+                newConversationCreateRef.current = null;
+                setDraftChannelSession(null);
+                if (composingConversationRef.current) {
+                  if (liveInsertNewConversationCancelAction(Boolean(createdChannel)) === "activate_created" && createdChannel) {
+                    activateCreatedConversation(createdChannel);
+                    return;
+                  }
+                  setComposingConversation(false);
+                  return;
+                }
+                const targetId = channelId ?? selectedChannelIdRef.current;
+                if (!targetId) return;
+                if (inlinePopover && !composerDraftAtom.read(channelKey(targetId)).text.trim()) {
                   announceEmbedMinimize();
                   return;
                 }
-                dismissTailDraft(channelId);
+                dismissTailDraft(targetId);
               }}
               onMergeWithPrevious={(currentBody) => {
-                if (currentBody.trim().length > 0) return false;
+                if (composingConversationRef.current || currentBody.trim().length > 0) return false;
                 const moved = timelineEditBridgeRef.current?.focusLastCoEditable({ kind: "end" }) ?? false;
-                if (moved) dismissTailDraft(channelId);
+                if (moved && selectedChannelIdRef.current) dismissTailDraft(selectedChannelIdRef.current);
                 return moved;
               }}
               onNavigateAdjacent={(direction, goalX) => {
-                if (direction !== "up") return false;
+                if (composingConversationRef.current || direction !== "up") return false;
                 const moved = timelineEditBridgeRef.current?.focusLastCoEditable({
                   kind: "edge",
                   edge: "bottom",
                   goalX,
                 }) ?? false;
-                if (moved) dismissTailDraft(channelId);
+                if (moved && selectedChannelIdRef.current) dismissTailDraft(selectedChannelIdRef.current);
                 return moved;
               }}
             />
@@ -1983,23 +2194,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </div>
     );
   }, [
+    activateCreatedConversation,
     activeTailDraft,
+    bindTailInsertBlock,
+    clearTailDraftText,
+    commitDraftChannelFirstBlock,
     commitInlineDocumentBlock,
     companion,
     composerDraftAtom,
+    desktopTailHasHistory,
     dismissTailDraft,
+    handleEditTailBoundBlock,
     inlineMentionCandidates,
     inlinePopover,
+    isMainDraftChannel,
+    isMobileViewport,
     liveBlockCompletionContext,
+    newConversationDraft,
+    newConversationError,
+    releaseTailInsertClientId,
+    rememberBoundTailChannel,
+    runTailInsertCommit,
     selectedChannelId,
+    setComposingConversation,
     showTailSlot,
     tailDraftKey,
-    releaseTailInsertClientId,
-    runTailInsertCommit,
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
-  const pageMarginTailSlot = useMemo(() => renderMemoizedTailSlot(true), [renderMemoizedTailSlot]);
 
   if (loading || !user) {
     return (
@@ -2089,7 +2311,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       error={newConversationError}
       onCreate={companion ? createCompanionConversation : createConversationFromComposer}
       onSend={sendNewConversationMessage}
-      onPromoteFirstBlock={promoteNewConversationFirstBlock}
+      onEditBoundBlock={(channel, blockId, body, meta) => handleTimelineEdit(
+        resolveBoundTimelineItem(timeline, blockId, channel.id, `user:${user?.id ?? ""}`),
+        body,
+        buildBoundEditOptions(meta),
+      )}
       onActivateCreatedChannel={activateCreatedConversation}
       onCancel={() => setComposingConversation(false)}
       onOpenAppsForSpace={openAppsForSpace}
@@ -2097,28 +2323,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onToggleDetails={toggleMainChannelDetails}
       onOpenSearch={openWorkspaceSearch}
       detailsOpen={desktopDetailsOpen}
-      presenceLabel={currentSpace ? `1/${Math.max(1, currentSpace.members.length)}` : "1"}
       allowance={composerAllowance}
       companion={Boolean(companion)}
     />
   );
-  const mainNewConversationSurface = !companion ? (
-    <div
-      className={cn(
-        "flex min-h-0 min-w-0 flex-1 overflow-hidden",
-        desktopDetailsOpen && "app-has-details-rail",
-      )}
-    >
-      {newConversationSurface}
-      {desktopDetailsOpen && (
-        <aside
-          aria-hidden="true"
-          data-details-drawer="new-conversation-placeholder"
-          className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
-        />
-      )}
-    </div>
-  ) : newConversationSurface;
 
   const handleInlineApprovalInSidePanel = inlinePopover && selectedChannel
     ? (messageId?: string) => {
@@ -2160,21 +2368,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
 
   // One conversation surface, shown as the Conversations view or docked beside
-  // the page it is about (pages-live-document.md §4.4).
-  // A page's conversation opens in the page's margin at what it is about, docks beside the page when
-  // the margin has no room, and on a phone is a screen pushed over the page (pages-live-document.md §4.4).
-  const renderConversationSurface = (placement: "main" | "beside-page" | "page-margin") => {
+  // the page it is about (on a phone, pushed over the page).
+  const renderConversationSurface = (placement: "main" | "beside-page") => {
     const canDockDesktopDetails = !companion && placement === "main" && isDesktopDetailsRailViewport;
     const channelDetailsOpen = canDockDesktopDetails ? desktopDetailsOpen : mobileChannelDetailsOpen;
+    const isDraftSurface = placement === "main" && isMainDraftChannel;
+    const draftHeadingLabel = newConversationTitleBody.trim()
+      ? automaticConversationName(newConversationTitleBody)
+      : "New flow";
+    const draftModeLabel = newConversationMode === "closed"
+      ? "Closed: only people you add can see it"
+      : "Open: everyone in the Space can see it";
     return (
   <div
     className={cn(
       "flex min-h-0 min-w-0 overflow-hidden",
       placement === "main" ? "flex-1"
-        : placement === "page-margin" ? "app-page-conversation flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
-      !companion && placement === "main" && selectedChannel && desktopDetailsOpen && "app-has-details-rail",
-      !selectedChannel && "hidden md:flex"
+      !companion && placement === "main" && (selectedChannel || isDraftSurface) && desktopDetailsOpen && "app-has-details-rail",
+      !selectedChannel && !isDraftSurface && "hidden md:flex"
     )}
     data-testid={placement === "main" ? undefined : "page-conversation"}
   >
@@ -2184,6 +2396,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <section
       className={cn("app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden",
         mobileChannelDetailsOpen && "max-md:invisible max-md:[content-visibility:hidden]")}
+      data-testid={isDraftSurface ? "new-conversation" : undefined}
       inert={mobileChannelDetailsOpen}
     >
       <AnimationActivityScope active={!mobileChannelDetailsOpen}>
@@ -2194,13 +2407,26 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           className="pointer-events-none absolute inset-x-0 top-0 z-10 h-3 bg-gradient-to-b from-white to-transparent"
         />
       )}
-      {!companion && selectedChannel && <ChannelTransferQueue token={token} userId={user.id}
+      {!companion && !isDraftSurface && selectedChannel && <ChannelTransferQueue token={token} userId={user.id}
         spaceId={selectedChannel.spaceId} channelId={selectedChannel.id}
         enabled={spaces.some((space) => space.id === selectedChannel.spaceId &&
           ["owner", "admin"].includes(transferSpaceRole(space, user.id) || ""))} />}
       {/* In a page's margin the card is the header: the page draws its title, passage and actions.
           In the Chrome side panel, CompanionHeader draws the single quiet bar above this surface. */}
-      {!companion && selectedChannel && placement !== "page-margin" && (
+      {!companion && isDraftSurface && (
+        <DraftChannelHeaderBar
+          mode={newConversationMode}
+          modeLabel={draftModeLabel}
+          headingLabel={draftHeadingLabel}
+          hasDraftText={Boolean(newConversationTitleBody.trim())}
+          disabled={newConversationLocked}
+          detailsOpen={desktopDetailsOpen}
+          onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
+          onToggleDetails={toggleMainChannelDetails}
+          onOpenSearch={openWorkspaceSearch}
+        />
+      )}
+      {!companion && !isDraftSurface && selectedChannel && (
         <ChannelHeader
           channel={selectedChannel}
           spaces={spaces}
@@ -2218,25 +2444,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
                 onClick={() => navigateToChannel(selectedChannel.id)}
-                className="hidden size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
+                className="hidden size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
                 <Maximize2 className="size-4" />
               </button>
               <button type="button" title="Close" aria-label="Close the conversation"
                 onClick={closePageConversation}
-                className="hidden size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
+                className="hidden size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
                 <X className="size-4" />
               </button>
             </>
           ) : undefined}
         />
       )}
-      {!companion && selectedChannel && token && placement !== "page-margin" && (
+      {!companion && !isDraftSurface && selectedChannel && token && (
         <ConversationPageCards spaceId={selectedChannel.spaceId} conversationId={selectedChannel.id} token={token}
           conversationName={selectedChannel.name ?? null} onOpenPage={openPage}
           excludePageId={placement === "beside-page" ? selectedPageId : null} />
       )}
-      {showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
-      {showSpaceFirstTask && (
+      {!companion && !isDraftSurface && selectedChannel && token && (
+        <FlowPlacedMemoryWindows
+          spaceId={selectedChannel.spaceId}
+          channelId={selectedChannel.id}
+          token={token}
+          canWriteFlow={canUseSelectedChannel}
+          onOpenPage={openPageAt}
+        />
+      )}
+      {!isDraftSurface && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
+      {!isDraftSurface && showSpaceFirstTask && (
         <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
           <SpaceFirstTaskCard
             state={spaceFirstTask}
@@ -2250,31 +2485,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </div>
       )}
       {(() => {
-      const hasBottomDock = channelHasPendingApprovals || Boolean(spaceAllowance.notice);
+      const hasBottomDock = (!isDraftSurface && channelHasPendingApprovals) || Boolean(spaceAllowance.notice);
       return (
       <>
-      {!showSpaceAgentSetup && !showSpaceFirstTask && (
+      {(isDraftSurface || (!showSpaceAgentSetup && !showSpaceFirstTask)) && (
       <DocumentComposeContext.Provider value={documentComposeContext}>
       <LiveWorkControlsContext.Provider value={liveWorkControls}>
       <MessageTimeline
-        channel={selectedChannel}
-        onRunChannelCommand={canUseSelectedChannel ? sendSelectedChannelCommand : undefined}
-        onComposeMention={canUseSelectedChannel ? handleDocumentComposeMention : undefined}
+        channel={isDraftSurface ? null : selectedChannel}
+        onRunChannelCommand={!isDraftSurface && canUseSelectedChannel ? sendSelectedChannelCommand : undefined}
+        onInterruptAgentInstance={!isDraftSurface && canUseSelectedChannel ? interruptDockInstance : undefined}
+        onHandoffCursorInstance={!isDraftSurface && canUseSelectedChannel ? handoffCursorInstance : undefined}
+        onComposeMention={!isDraftSurface && canUseSelectedChannel ? handleDocumentComposeMention : undefined}
         space={currentSpace}
         token={token ?? null}
         localContext={localMentionContext}
-        isJoined={canUseSelectedChannel}
+        isJoined={isDraftSurface ? Boolean(currentSpace) : canUseSelectedChannel}
         // Until the list has answered, "no conversations" would be a guess:
         // the empty pane waits on the skeleton instead. Once local cache or
         // live state already has rows for the selected channel, paint them at once.
-        loading={timelineLoading}
-        highlightMessageId={highlightedMessageId ?? undefined}
-        timeline={timeline}
+        loading={isDraftSurface ? false : timelineLoading}
+        highlightMessageId={isDraftSurface ? undefined : (highlightedMessageId ?? undefined)}
+        timeline={isDraftSurface ? EMPTY_TIMELINE : timeline}
         hasWorkDock={hasBottomDock}
         hasChannels={channels.length > 0 || !channelsLoaded}
-        hasOlderMessages={historyRenderAuthorized && hasOlderMessages}
-        olderLoading={olderLoading}
-        error={historyError}
+        hasOlderMessages={!isDraftSurface && historyRenderAuthorized && hasOlderMessages}
+        olderLoading={!isDraftSurface && olderLoading}
+        olderLoadFailed={!isDraftSurface && olderLoadFailed}
+        error={isDraftSurface ? null : historyError}
         timelineScrollRef={timelineScrollRef}
         timelineJumpRef={timelineJumpRef}
         onJumpCanLand={bumpMessageJumpRevision}
@@ -2288,7 +2526,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onReact={handleTimelineReact}
         onEdit={handleTimelineEdit}
         onRecall={handleTimelineRecall}
-        onUndoBlock={canUseSelectedChannel ? handleTimelineUndoBlock : undefined}
         onUnsentAction={handleTimelineUnsentAction}
         onOpenThread={handleTimelineOpenThread}
         onMentionSender={handleDocumentMentionSender}
@@ -2299,31 +2536,33 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onOpenPage={openPageAt}
         onJumpToMessage={handleTimelineJumpToMessage}
         onMessageExposed={handleTimelineMessageExposed}
-        threadRootMessage={selectedThreadRootContext?.message}
-        threadRootChannel={selectedThreadRootContext?.channel}
-        inPageMargin={placement === "page-margin"}
+        threadRootMessage={isDraftSurface ? undefined : selectedThreadRootContext?.message}
+        threadRootChannel={isDraftSurface ? undefined : selectedThreadRootContext?.channel}
         compactLayout={Boolean(companion)}
-        mobileHeaderSlot={placement !== "page-margin" ? memoizedMobileHeaderSlot : undefined}
+        mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
         desktopDocumentFlow={unifiedDocumentTail}
+        draftChannelMode={isDraftSurface}
         timelineEditBridgeRef={timelineEditBridgeRef}
-        consumePendingBlockEdit={consumePendingBlockEdit}
         suppressedClientMessageIds={suppressedTailClientIds}
-        tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
-        onOpenTailDraft={unifiedDocumentTail && selectedChannel ? handleOpenSelectedTailDraft : undefined}
-        onAttachTailFiles={unifiedDocumentTail && selectedChannel ? handleAttachSelectedTailFiles : undefined}
-        onInlineDraftOpenChange={unifiedDocumentTail ? setInlineDraftActive : undefined}
-        onFocusTailComposer={unifiedDocumentTail && selectedChannel ? focusTailLiveEditor : undefined}
+        tailSlot={mainTailSlot}
+        onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleOpenSelectedTailDraft : undefined}
+        onAttachTailFiles={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleAttachSelectedTailFiles : undefined}
+        onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
+        onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
+        onPromoteCommentToChannel={!isDraftSurface && canUseSelectedChannel ? promoteCommentToChannel : undefined}
+        onMarkDone={!isDraftSurface && canUseSelectedChannel ? markSidebarDone : undefined}
+        pendingCrossSpaceGrantIds={isDraftSurface ? undefined : pendingCrossSpaceGrantIds}
       />
       </LiveWorkControlsContext.Provider>
       </DocumentComposeContext.Provider>
       )}
       <ChannelBottomDock
-        approvals={channelHasPendingApprovals || spaceAllowance.notice ? (<>
+        approvals={(!isDraftSurface && channelHasPendingApprovals) || spaceAllowance.notice ? (<>
           {composerAllowance && currentSpaceId && <SpaceAllowanceNotice docked spaceId={currentSpaceId}
             token={token ?? null} userId={composerAllowance.userId} onOpenBilling={composerAllowance.onOpenBilling} />}
-          {channelHasPendingApprovals && <ChannelApprovalsDock
-            mobileSheet={isMobileViewport && !companion && placement !== "page-margin"}
+          {!isDraftSurface && channelHasPendingApprovals && <ChannelApprovalsDock
+            mobileSheet={isMobileViewport && !companion}
             summaries={[...pendingCrossSpaceReads.map((request) => ({ key: `read:${request.grantId}`,
                 agent: request.agentName || "Agent", what: "read another Space" })),
               ...pendingConnectorActions.map(request => ({ key: request.requestId, agent: request.providerId, what: request.actionId }))]}
@@ -2338,7 +2577,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             ))}
           </ChannelApprovalsDock>}
         </>) : null}
-        inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
         desktopTailFlow={unifiedDocumentTail}
       />
@@ -2356,7 +2594,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </AnimationActivityScope>
     </section>
 
-    {!companion && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && <ChannelDetails
+    {!companion && isDraftSurface && desktopDetailsOpen && (
+      <aside
+        aria-hidden="true"
+        data-details-drawer="new-conversation-placeholder"
+        className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+      />
+    )}
+    {!companion && !isDraftSurface && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && <ChannelDetails
       channel={selectedChannel}
       space={currentSpace}
       workspaces={projects}
@@ -2365,10 +2610,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       currentUserMemberId={humanMemberId}
       currentUserId={user.id}
       timeline={timeline}
+      timelineScrollRef={timelineScrollRef}
       events={events}
       stoppingAgentInstanceIds={stoppingAgentInstanceIds}
       reborningAgentInstanceIds={reborningAgentInstanceIds}
       onStopAgentInstance={stopDockInstance}
+      onInterruptAgentInstance={interruptDockInstance}
       onRebornAgentInstance={rebornDockInstance}
       onHandoffAgentInstance={handoffDockInstance}
       onOpenAgentTrace={openAgentTraceStable}
@@ -2382,12 +2629,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       updatingVisibility={updatingChannelVisibilityId === selectedChannel?.id}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
+      onOpenPage={openPageAt}
       mobileOverlayOpen={mobileChannelDetailsOpen}
       mobileOverlayMode={mobileDetailsOverlayMode}
       onCloseMobileOverlay={closeDetailsOverlay}
       canEditCollaborators={canUseSelectedChannel}
       collaboratorMachines={machines}
       webPages={ownWebPages}
+      channelCreating={selectedChannelCreating}
+      hasOlderMessages={!isDraftSurface && historyRenderAuthorized && hasOlderMessages}
     />}
   </div>
     );
@@ -2409,7 +2659,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesViewSurface = (
     <PagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
       overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
-        onLand: () => openPage(OVERVIEW_PAGE_ID, { replace: true }),
+        onLand: () => {
+          if (selectedPageIdRef.current === null) openPage(OVERVIEW_PAGE_ID, { replace: true });
+        },
         onOpenSection: (pageId, blockId) => { setPageFromOverview(pageId); openPageAt(pageId, blockId); } }}
       members={currentSpace?.members}
       commentComposer={{ space: currentSpace, token: token ?? null, workspaces: projects,
@@ -2418,11 +2670,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation} onRegisterSectionTarget={registerPageSectionTarget}
       onReturnToMessage={(from) => navigateToChannel(from.channelId, from.messageId)}
       activeConversationId={selectedPageId ? selectedChannelId : null}
-      {...(selectedChannel && selectedPageId ? { renderConversation: (placement: "margin" | "dock") =>
-        renderConversationSurface(placement === "margin" ? "page-margin" : "beside-page") } : {})}
+      {...(selectedChannel && selectedPageId ? { renderConversation: () =>
+        renderConversationSurface("beside-page") } : {})}
       onConversationDockChange={setPageConversationDocked}
       onCloseConversation={closePageConversation}
-      onExpandConversation={(conversationId) => navigateToChannel(conversationId)}
       onOpenConversation={(conversationId, at) => openPageConversation(conversationId, at ? { at } : {})}
       onConversationIntent={resolvePageConversation} onResolveConversation={readPageConversation}
       onDiscuss={({ firstMessage, firstSelections, quote, open, coWrite, planned, sent, existing, ...input }) => startPageConversation(input,
@@ -2466,11 +2717,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     // the drop surface has to sit above the app's isolate stacking context.
     <AttachmentDropZoneProvider>
     <ChannelAttachmentDropBridge
-      sinkId={selectedChannel ? `channel-live-tail:${selectedChannel.id}` : "channel-live-tail:none"}
+      sinkId={isMainDraftChannel ? "channel-live-tail:new-conversation" : selectedChannel ? `channel-live-tail:${selectedChannel.id}` : "channel-live-tail:none"}
       active={channelMediaIntakeActive}
-      label={selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
+      label={isMainDraftChannel ? "New flow" : selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
       onDropFiles={(files) => {
-        if (selectedChannel) attachFilesToChannelTail(selectedChannel.id, files);
+        if (isMainDraftChannel) {
+          tailUploadHandleRef.current?.(files);
+        } else if (selectedChannel) {
+          attachFilesToChannelTail(selectedChannel.id, files);
+        }
       }}
     />
     <AgentAccessConfirmationHost />
@@ -2481,6 +2736,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <ReaderLocaleContext.Provider value={welcomeLocale}>
     <RealtimeChannelsContext.Provider value={model.realtimeChannels}>
     <InstanceLiveContext.Provider value={model.channelLive.store}>
+    <ChannelBlockStreamContext.Provider value={model.channelLive.blockStream}>
     <WorkingCursorContext.Provider value={workingCursorContextValue}>
     <RealtimeEventsContext.Provider value={model.realtimeEventViews}>
     <PresentedChannelTailContext.Provider value={model.presentedChannelTail}>
@@ -2576,11 +2832,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               className={cn("app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground",
                 !SPLIT_TOOL_VIEWS.includes(view) && "md:flex")}
             >
-              {view === "pages" ? (
-                <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId}
-                  onSelectPage={openPage} channels={spaceChannels} creation={pageCreation}
-                  create={<ListCreate action={desktopCreate} />} />
-              ) : <ChannelSidebar
+              <ChannelSidebar
                 events={events}
                 spaces={spaces}
                 currentSpaceId={currentSpaceId}
@@ -2604,8 +2856,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 onSelectSpace={selectSidebarSpace}
                 onCopyChannelLink={copySidebarChannelLink}
                 onSelect={selectSidebarChannel}
-                create={desktopCreate}
-              />}
+                create={flowSidebarCreate}
+                memorySection={
+                  !isMobileViewport && (view === "messages" || view === "pages") ? (
+                    <PageTreePanel
+                      embedded
+                      active={view === "pages"}
+                      spaceId={currentSpaceId}
+                      token={token ?? ""}
+                      selectedPageId={selectedPageId}
+                      onSelectPage={openPage}
+                      channels={spaceChannels}
+                      creation={pageCreation}
+                    />
+                  ) : null
+                }
+              />
             </aside>
 
             <ListColumnResizeHandle className={cn(!SPLIT_TOOL_VIEWS.includes(view) && "md:flex")} />
@@ -2642,10 +2908,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onClosePageConversation={phonePageConversation ? closePageConversation : undefined}
               composing={composingConversation}
               onCloseComposing={() => setComposingConversation(false)}
+              draftMode={newConversationMode}
+              draftModeDisabled={newConversationLocked}
+              onToggleDraftMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
+              onAttachDraftFiles={currentSpace && token
+                ? (files) => {
+                    if (files.length > 0) tailUploadHandleRef.current?.(files);
+                  }
+                : undefined}
               channel={composingConversation ? null : selectedChannel}
               hasConversationHead={hasMobileConversationHead}
               spaces={spaces}
               currentSpaceId={currentSpaceId}
+              currentUserId={user.id}
               view={view}
               onBack={backToChannelList}
               onOpenMore={backToMore}
@@ -2722,11 +2997,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               style={{ paddingTop: searchSurfaceActive ? "0px" : "var(--mobile-topbar-space)" }}>
               <div className="flex min-h-0 min-w-0 flex-1">{pagesViewSurface}</div>
             </div>
-          ) : composingConversation && view === "messages" && !mobileDockPager ? (
-            // A new conversation replaces the one that is open; closing it brings that one back.
-            // Only in Messages: another rail destination shows its own view, not the draft.
-            mainNewConversationSurface
-          ) : (view === "messages" && selectedChannel) || mobileDockPager ? (
+          ) : companion && composingConversation && view === "messages" && !mobileDockPager ? (
+            newConversationSurface
+          ) : (view === "messages" && (Boolean(selectedChannel) || composingConversation)) || mobileDockPager ? (
             // The conversation stays at a fixed position, so a viewport change
             // keeps it mounted instead of rebuilding it.
             <>
@@ -2769,11 +3042,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   </AnimationActivityScope>
                 </div>
               )}
-              {view === "messages" && composingConversation && mainNewConversationSurface}
-              {/* The conversation surface stays mounted while no channel is
-                  open, as it was before the panes: the Space setup card lives
-                  here even when the surface is hidden on a phone. */}
-              {view === "messages" && !composingConversation && channelConversationSurface}
+              {view === "messages" && companion && composingConversation && newConversationSurface}
+              {/* The conversation surface stays mounted across New Conversation ->
+                  persisted Channel and while no channel is open, so the editor DOM
+                  never unmounts when a new conversation materializes. */}
+              {view === "messages" && (!companion || !composingConversation) && channelConversationSurface}
             </>
           ) : view === "pages" ? (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
@@ -2835,6 +3108,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     </PresentedChannelTailContext.Provider>
     </RealtimeEventsContext.Provider>
     </WorkingCursorContext.Provider>
+    </ChannelBlockStreamContext.Provider>
     </InstanceLiveContext.Provider>
     </RealtimeChannelsContext.Provider>
     </ReaderLocaleContext.Provider>

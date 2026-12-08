@@ -12,7 +12,7 @@ import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
 import { gitHubFileReferenceHref, gitHubFileReferences, immutableContentObjectKey, pageLineDiff, pageMediaFile,
   pageMediaReferences, pageOutline, pageSection, parseGitHubFileReference, replacePageSection, SettledCache, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
-  type PageBlame, type PageChanges, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
+  type PageBlame, type PageChanges, type PageCommentStatus, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
   type PublicPage } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import type { AuthUser } from "./auth";
@@ -23,6 +23,7 @@ import * as Y from "yjs";
 import { pageConversation, pageTreeDiscussions, workingBySection } from "./page-conversations";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
+import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
 import { requireMachineDaemonAuth } from "./index-shared";
 import { nornBlocks, nornFactBlocks } from "./norn-host";
 import { syncPageFacts } from "./norn-facts";
@@ -948,6 +949,56 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     return result;
   }));
 
+  const pageCommentTarget = async (c: Context<{ Bindings: Env }>) => ({
+    requestId: crypto.randomUUID(),
+    spaceId: c.req.param("spaceId")!,
+    pageId: c.req.param("pageId")!,
+    principal: await principal(c),
+  });
+
+  app.get(`${base}/:pageId/comments`, async (c) => run(c, async () => {
+    const rawInclude = c.req.query("includeResolved");
+    return repository(c.env).listComments({
+      ...(await pageCommentTarget(c)),
+      includeResolved: rawInclude === "true" || rawInclude === "1",
+    });
+  }));
+
+  app.post(`${base}/:pageId/comments`, async (c) => run(c, async () => {
+    const body = await json(c);
+    return repository(c.env).createComment({
+      ...(await pageCommentTarget(c)),
+      ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
+      ...(body.anchor && typeof body.anchor === "object" ? { anchor: body.anchor as PageLinkAnchor } : {}),
+      body: body.body,
+    });
+  }));
+
+  app.post(`${base}/:pageId/comments/:commentId/replies`, async (c) => run(c, async () => {
+    const body = await json(c);
+    return repository(c.env).replyComment({
+      ...(await pageCommentTarget(c)),
+      commentId: c.req.param("commentId"),
+      body: body.body,
+    });
+  }));
+
+  app.patch(`${base}/:pageId/comments/:commentId`, async (c) => run(c, async () => {
+    const body = await json(c);
+    const status = body.status === "open" || body.status === "resolving" || body.status === "resolved"
+      ? (body.status as PageCommentStatus)
+      : undefined;
+    if (body.status !== undefined && !status) {
+      throw new PageControlError("invalid_request", 400, "Invalid comment status");
+    }
+    return repository(c.env).updateComment({
+      ...(await pageCommentTarget(c)),
+      commentId: c.req.param("commentId"),
+      ...(status !== undefined ? { status } : {}),
+      ...(typeof body.promotedConversationId === "string" ? { promotedConversationId: body.promotedConversationId } : {}),
+    });
+  }));
+
   app.get("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
     const pageId = c.req.query("pageId");
     const conversationId = c.req.query("conversationId");
@@ -1026,8 +1077,30 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!Array.isArray(body.messageIds) || body.messageIds.some((id) => typeof id !== "string")) {
       throw new PageControlError("invalid_request", 400, "messageIds must list message ids");
     }
-    return repository(c.env).conversationPageEdits({ requestId: crypto.randomUUID(),
-      conversationId: c.req.param("channelId"), messageIds: body.messageIds as string[], principal: await principal(c) });
+    const channelId = c.req.param("channelId");
+    const actor = await principal(c);
+    const requestId = crypto.randomUUID();
+    const { placement, fromCache } = await postgresCachedMessageRoute(c.env, channelId, `page-edits-route:${requestId}`);
+    try {
+      return await repository(c.env).conversationPageEdits({
+        requestId,
+        conversationId: channelId,
+        spaceId: placement.spaceId,
+        messageIds: body.messageIds as string[],
+        principal: actor,
+      });
+    } catch (error) {
+      if (fromCache && error instanceof PageControlError && error.status === 404) {
+        evictCachedMessageRoute(c.env, channelId);
+        return repository(c.env).conversationPageEdits({
+          requestId: crypto.randomUUID(),
+          conversationId: channelId,
+          messageIds: body.messageIds as string[],
+          principal: actor,
+        });
+      }
+      throw error;
+    }
   }));
 
   const daemonRead = <T>(c: Context<{ Bindings: Env }>, read: (caller: PagePrincipal) => Promise<T>) =>

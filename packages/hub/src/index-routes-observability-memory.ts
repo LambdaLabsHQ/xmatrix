@@ -136,7 +136,7 @@ export function registerObservabilityMemoryRoutes(app: Hono<{ Bindings: Env }>):
           channelId, principal, body: text, sentAt: new Date(sentMs).toISOString(),
           // The importer's own Slack messages are theirs; everyone else's keep their Slack identity.
           ...(author.email && author.email === importerEmail ? {} : { importedAuthor: author }),
-        }, { spaceId });
+        }, { spaceId, importedHistory: true });
         messagesImported++;
       }
     }

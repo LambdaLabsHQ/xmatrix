@@ -11,12 +11,14 @@ const {
   decideCrdtAttach,
   editableMarkdownOf,
   isDeferrableImeDecorationTransaction,
-  isIncompleteLiveTrigger,
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
+  liveBlockPauseLanding,
   mapMarkdownOffsetToPlain,
   mapPlainOffsetToMarkdown,
   proseMirrorPosOfMarkdownOffset,
+  reconcileCrdtAttachBody,
+  shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
 } = require("./live-block-editor-helpers.ts");
 
@@ -147,13 +149,85 @@ test("syntax-aware markdown/plain offset mapping stays accurate across links, im
   }
 });
 
-test("isIncompleteLiveTrigger guards bare mention, page, channel, and slash triggers including CJK fullwidth", () => {
+test("a pause waits on bare triggers and never lands a half-typed command as prose, including CJK fullwidth", () => {
   for (const trigger of ["@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/"]) {
-    assert.equal(isIncompleteLiveTrigger(trigger), true, `expected trigger for ${JSON.stringify(trigger)}`);
+    assert.equal(liveBlockPauseLanding("edit", "", trigger), null, `expected a wait for ${JSON.stringify(trigger)}`);
   }
-  for (const ready of ["", "hello", "# Heading", "word#fragment", "a/b", "hello world"]) {
-    assert.equal(isIncompleteLiveTrigger(ready), false, `expected ready for ${JSON.stringify(ready)}`);
+  for (const typing of [
+    "@antigravity machine:srv-demo model:",
+    "@antigravity machine:srv-demo m",
+    "@antigravity machine:",
+  ]) {
+    assert.equal(liveBlockPauseLanding("edit", "", typing), "", `expected the command held for ${JSON.stringify(typing)}`);
   }
+  assert.equal(liveBlockPauseLanding("edit", "", "fix it @antigravity machine:srv-demo model:"), "fix it");
+  for (const prose of ["hello", "# Heading", "word#fragment", "a/b", "hello world"]) {
+    assert.equal(liveBlockPauseLanding("edit", "", prose), prose, `expected ${JSON.stringify(prose)} to land`);
+  }
+
+  // Edit mode buffers any in-place modification to an agent collaboration declaration,
+  // while ordinary prose edits around an unchanged declaration remain live.
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看紧急 bug",
+    ),
+    false,
+  );
+  // Both edit and insert modes buffer agent summons, collaborator blocks, and Norn blocks
+  // inside the document body while ordinary prose stays live.
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "insert",
+      "",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "insert",
+      "",
+      "```norn run\nask(@claude model:opus, \"check\")->wait\n```",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "insert",
+      "",
+      "Ordinary prose message stays live without buffering.",
+    ),
+    false,
+  );
+  // Only the command is held: prose written while a summon is edited in place still lands.
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:gemini-4-neon 帮我看紧急 bug",
+    ),
+    false,
+  );
+  assert.equal(
+    liveBlockPauseLanding(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:gemini-4-neon 帮我看紧急 bug",
+    ),
+    "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看紧急 bug",
+  );
+  assert.equal(liveBlockPauseLanding("edit", "说明", "说明\n\n@antigravity model:opus 修一下"), "说明\n\n修一下");
+  assert.equal(liveBlockPauseLanding("edit", "", "hello @"), null);
 });
 
 test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH Y.Doc snapshots", () => {
@@ -190,6 +264,18 @@ test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH 
     decideCrdtAttach({
       ...base,
       hasLocalHttpCommit: true,
+      preHttpCommitServerBody: "当前 web",
+      lastConfirmedServerBody: "当前 web/hub",
+      syncedMd: "当前",
+      hasReceivedPostCommitSync: false,
+    }),
+    { action: "defer", reason: "awaiting_http_sync" },
+    "must keep waiting across multiple sequential HTTP commits while Y.Doc still holds an earlier snapshot",
+  );
+  assert.deepEqual(
+    decideCrdtAttach({
+      ...base,
+      hasLocalHttpCommit: true,
       lastConfirmedServerBody: "当前 web/hub",
       syncedMd: "当前 web/hub",
       hasReceivedPostCommitSync: true,
@@ -197,6 +283,165 @@ test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH 
     { action: "attach" },
     "attaches cleanly once the Y.Doc reflects the committed HTTP PATCH body",
   );
+});
+
+test("reconcileCrdtAttachBody never pops stale pre-edit or pre-PATCH text over newly typed or committed local content", () => {
+  // User opened "旧消息", typed "新消息", committed via HTTP PATCH (hasUserDocChange=false),
+  // and CRDT then attached a stale Y.Doc still holding "旧消息".
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "旧消息",
+      preSyncBaseline: "新消息",
+      preHttpCommitServerBody: "旧消息",
+      preSyncMd: "新消息",
+      syncedMd: "旧消息",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: true,
+    }),
+    { action: "restore_local", body: "新消息" },
+  );
+
+  // User committed "新消息 1" via HTTP PATCH, kept typing "新消息 1 + 新消息 2",
+  // and CRDT attached with stale "新消息 1" or "旧消息".
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "旧消息",
+      preSyncBaseline: "新消息 1",
+      preHttpCommitServerBody: "旧消息",
+      preSyncMd: "新消息 1 + 新消息 2",
+      syncedMd: "新消息 1",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: true,
+    }),
+    { action: "restore_local", body: "新消息 1 + 新消息 2" },
+  );
+
+  // Genuine concurrent remote edit while user edited locally -> 3-way merge preserves both.
+  const merged = reconcileCrdtAttachBody({
+    initialOpenBody: "第一段\n\n第二段",
+    preSyncBaseline: "第一段\n\n第二段",
+    preHttpCommitServerBody: "第一段\n\n第二段",
+    preSyncMd: "第一段\n\n第二段（本地新增）",
+    syncedMd: "第一段（远端补充）\n\n第二段",
+    hasUserDocChange: true,
+    hasLocalHttpCommit: false,
+  });
+  assert.equal(merged.action, "merge");
+  assert.ok(merged.body.includes("第一段（远端补充）"));
+  assert.ok(merged.body.includes("第二段（本地新增）"));
+
+  // No local edits -> keep synced remote document as-is.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "旧消息",
+      preSyncBaseline: "旧消息",
+      preHttpCommitServerBody: "旧消息",
+      preSyncMd: "旧消息",
+      syncedMd: "远端更新后的消息",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: false,
+    }),
+    { action: "keep_synced" },
+  );
+
+  // Overlapping local + remote rewrite converges cleanly (preferring live local typing) with zero conflict markers.
+  const overlap = reconcileCrdtAttachBody({
+    initialOpenBody: "状态：进行中",
+    preSyncBaseline: "状态：进行中",
+    preHttpCommitServerBody: "状态：进行中",
+    preSyncMd: "状态：本地修改中",
+    syncedMd: "状态：远端改写",
+    hasUserDocChange: true,
+    hasLocalHttpCommit: false,
+  });
+  assert.equal(overlap.action, "merge");
+  assert.equal(overlap.body, "状态：本地修改中");
+  assert.equal(overlap.body.includes("Concurrent edit"), false);
+  assert.equal(overlap.body.includes("removed this block"), false);
+
+  // Pressing Enter (trailing empty paragraph) and pausing before typing/dictating
+  // must NOT be swallowed as keep_synced when CRDT attaches.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "上一行内容",
+      preSyncBaseline: "上一行内容",
+      preHttpCommitServerBody: "上一行内容",
+      preSyncMd: "上一行内容\n\n",
+      syncedMd: "上一行内容",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: true,
+    }),
+    { action: "restore_local", body: "上一行内容\n\n" },
+  );
+
+  // Typing a trailing space before CRDT attaches must also stay intact.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "hello",
+      preSyncBaseline: "hello",
+      preHttpCommitServerBody: "hello",
+      preSyncMd: "hello ",
+      syncedMd: "hello",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: true,
+    }),
+    { action: "restore_local", body: "hello " },
+  );
+
+  // Interior empty paragraph or Shift+Enter hard_break (invisible to CommonMark string diff)
+  // is preserved via hasStructuralLocalDiff.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "第一段\n\n第二段",
+      preSyncBaseline: "第一段\n\n第二段",
+      preHttpCommitServerBody: "第一段\n\n第二段",
+      preSyncMd: "第一段\n\n第二段",
+      syncedMd: "第一段\n\n第二段",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: true,
+    }),
+    { action: "restore_local", body: "第一段\n\n第二段" },
+  );
+
+  // Unchanged local doc after user typed and reverted -> still keep_synced.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "原文",
+      preSyncBaseline: "原文",
+      preHttpCommitServerBody: "原文",
+      preSyncMd: "原文",
+      syncedMd: "原文",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: false,
+    }),
+    { action: "keep_synced" },
+  );
+});
+
+test("minimalDocDiffTransaction applies only the changed ProseMirror slice and returns null when docs match", () => {
+  const { minimalDocDiffTransaction } = require("./live-block-editor-helpers.ts");
+  const { markdownToPageDoc, pageDocToMarkdown, pageSchema } = require("@xmatrix/protocol/page-document");
+  const { EditorState } = require("prosemirror-state");
+
+  const docA = markdownToPageDoc("第一段不变\n\n第二段原文\n\n第三段不变");
+  const docSame = markdownToPageDoc("第一段不变\n\n第二段原文\n\n第三段不变");
+  const docB = markdownToPageDoc("第一段不变\n\n第二段已改写\n\n第三段不变");
+
+  const state = EditorState.create({ schema: pageSchema, doc: docA });
+  assert.equal(minimalDocDiffTransaction(state, docSame), null);
+
+  const tr = minimalDocDiffTransaction(state, docB);
+  assert.ok(tr);
+  const next = state.apply(tr);
+  assert.equal(pageDocToMarkdown(next.doc).trim(), "第一段不变\n\n第二段已改写\n\n第三段不变");
+  // The first and third paragraphs must stay outside the replaced step range.
+  assert.equal(tr.steps.length, 1);
+  assert.ok(tr.steps[0].from > docA.child(0).nodeSize, "must not replace untouched leading paragraph");
+  assert.ok(tr.steps[0].to < docA.content.size - docA.lastChild.nodeSize, "must not replace untouched trailing paragraph");
 });
 
 test("IME input/keydown/commit guards block uncommitted pinyin flushes across composing and post-compositionend settle", () => {
@@ -223,7 +468,7 @@ test("IME input/keydown/commit guards block uncommitted pinyin flushes across co
 
 test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rendering and keydown hijack", () => {
   const {
-    liveInsertAcceptsBodyChange,
+    liveInsertAcceptsDraftChange,
     liveInsertCommitResolvedAction,
     liveInsertCommitStart,
     liveInsertWindowKeydownEligible,
@@ -232,13 +477,13 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
 
   // Explicit shortcut/blur commit dismisses the insert editor synchronously BEFORE await.
   assert.deepEqual(liveInsertCommitStart(false), {
-    phase: 2,
+    phase: 3,
     dismissEditorNow: true,
     suppressTimelineRow: false,
     silentPending: false,
   });
 
-  // Seamless pause/keepup promotion keeps editor mounted while suppressing the timeline row
+  // Seamless pause/keepup persist keeps editor mounted while suppressing the timeline row
   // so WS channel_message_received beating HTTP POST never draws the line twice.
   assert.deepEqual(liveInsertCommitStart(true), {
     phase: 1,
@@ -255,29 +500,259 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, undefined, suppressed), true);
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, new Set()), false);
 
-  // Commit resolution: IME defers promotion, queued closeAfter cleanly dismisses instead of reopening edit.
+  // Commit resolution: binds server blockId IN PLACE with 0 editor remounts (IME-independent).
   assert.equal(liveInsertCommitResolvedAction({
     isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: false,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: true,
-  }), "defer_ime");
-  assert.equal(liveInsertCommitResolvedAction({
-    isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: false,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
-  }), "promote");
+    hasBlockId: true, hasBindHandler: true,
+  }), "bind_in_place");
   assert.equal(liveInsertCommitResolvedAction({
     isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: true,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+    hasBlockId: true, hasBindHandler: true,
   }), "dismiss");
   assert.equal(liveInsertCommitResolvedAction({
     isInsert: true, closeAfter: false, dismissed: true, queuedCloseAfter: false,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+    hasBlockId: true, hasBindHandler: true,
   }), "noop");
 
   // Dismissed editors reject trailing onBodyChange; window keydown capture is blocked during handoff.
-  assert.equal(liveInsertAcceptsBodyChange(false), true);
-  assert.equal(liveInsertAcceptsBodyChange(true), false);
+  assert.equal(liveInsertAcceptsDraftChange(false, false), true);
+  assert.equal(liveInsertAcceptsDraftChange(true, false), false);
+  assert.equal(liveInsertAcceptsDraftChange(false, true), false);
   assert.equal(liveInsertWindowKeydownEligible(false, false, false), true);
   assert.equal(liveInsertWindowKeydownEligible(true, false, false), false);
   assert.equal(liveInsertWindowKeydownEligible(false, true, false), false);
   assert.equal(liveInsertWindowKeydownEligible(false, false, true), false);
+});
+
+test("live media buffer MoonBit algebra prevents premature clear or blob URL revocation", () => {
+  const {
+    liveMediaCanRevokeLocalUrl,
+    liveMediaShouldClearEditorBuffer,
+  } = require("@xmatrix/core-mbt");
+
+  // Seamless new-channel / edit commit retains buffer until commit succeeds;
+  // explicit dismissal hands off immediately to timeline/outgoing row.
+  assert.equal(liveMediaShouldClearEditorBuffer(false, false), false);
+  assert.equal(liveMediaShouldClearEditorBuffer(false, true), true);
+  assert.equal(liveMediaShouldClearEditorBuffer(true, false), true);
+
+  // Blob URL stays alive while held by editor buffer OR seeded into channel media store.
+  assert.equal(liveMediaCanRevokeLocalUrl(true, false), false);
+  assert.equal(liveMediaCanRevokeLocalUrl(false, true), false);
+  assert.equal(liveMediaCanRevokeLocalUrl(false, false), true);
+});
+
+test("OS window blur keeps inline editor open for voice dictation while in-page blur closes normally, and global tail keydown respects mounted inline editors", () => {
+  const {
+    shouldIgnoreChannelTailKeydown,
+    shouldKeepLiveBlockOpenOnBlur,
+  } = require("./live-block-editor-helpers.ts");
+
+  // Voice HUD / macOS Dictation / app switch: document lost OS focus without an in-app pointer click or relatedTarget.
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: false, pointerDownOutside: false }),
+    true,
+  );
+  // In-app click or Tab move still closes the inline editor as expected.
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: true, hasRelatedTarget: false, pointerDownOutside: false }),
+    false,
+  );
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: true, pointerDownOutside: false }),
+    false,
+  );
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: false, pointerDownOutside: true }),
+    false,
+  );
+
+  // Global tail keydown guard blocks hijack whenever an inline editor is mounted, even if event.target is body.
+  const prevElement = globalThis.Element;
+  class FakeElement {
+    constructor(selectorMatch) {
+      this._match = selectorMatch;
+    }
+    closest(sel) {
+      return this._match && sel.includes(this._match) ? this : null;
+    }
+  }
+  globalThis.Element = FakeElement;
+  try {
+    const bodyEl = new FakeElement(null);
+    const editorEl = new FakeElement("[data-live-block-editor]");
+    const docWithInlineEditor = {
+      activeElement: bodyEl,
+      querySelector: (sel) => (sel.includes("[data-live-block-editor='edit']") ? {} : null),
+    };
+    const docWithActiveEditor = {
+      activeElement: editorEl,
+      querySelector: () => null,
+    };
+    const idleDoc = {
+      activeElement: bodyEl,
+      querySelector: () => null,
+    };
+    assert.equal(shouldIgnoreChannelTailKeydown(bodyEl, docWithInlineEditor), true);
+    assert.equal(shouldIgnoreChannelTailKeydown(bodyEl, docWithActiveEditor), true);
+    assert.equal(shouldIgnoreChannelTailKeydown(editorEl, idleDoc), true);
+    assert.equal(shouldIgnoreChannelTailKeydown(bodyEl, idleDoc), false);
+  } finally {
+    globalThis.Element = prevElement;
+  }
+});
+
+test("planReferenceBindingRewrites produces descending in-doc rewrites and shifts surviving @agent selections", () => {
+  const { planReferenceBindingRewrites } = require("./live-block-editor-helpers.ts");
+  const { selectComposerInvocation, selectComposerReference } = require("./composer-invocation-bindings.ts");
+
+  const body = "注意。#xmatrix 频道输入丢失排查 和 [[实时文档哲学]] 请 @claude 一起看";
+  const chanToken = "#xmatrix 频道输入丢失排查";
+  const pageToken = "[[实时文档哲学]]";
+  const agentToken = "@claude";
+  let draft = selectComposerReference(undefined, body, {
+    start: body.indexOf(chanToken),
+    end: body.indexOf(chanToken) + chanToken.length,
+    text: chanToken,
+    reference: "channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3",
+  });
+  draft = selectComposerReference(draft, body, {
+    start: body.indexOf(pageToken),
+    end: body.indexOf(pageToken) + pageToken.length,
+    text: pageToken,
+    reference: "page:b9323189-d819-444b-ba62-626d01a1a74d",
+  });
+  draft = selectComposerInvocation(draft, body, {
+    start: body.indexOf(agentToken),
+    end: body.indexOf(agentToken) + agentToken.length,
+    text: agentToken,
+    target: { kind: "registration", registrationId: "reg-claude", harness: "claude", machineId: "m-1" },
+  });
+
+  const planned = planReferenceBindingRewrites(body, draft);
+  assert.equal(planned.rewritesDescending.length, 2);
+  assert.ok(planned.rewritesDescending[0].start > planned.rewritesDescending[1].start);
+  assert.equal(
+    planned.canonicalMarkdown,
+    "注意。channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3 和 page:b9323189-d819-444b-ba62-626d01a1a74d 请 @claude 一起看",
+  );
+  assert.equal(planned.nextDraft?.bindings.length, 1);
+  const shifted = planned.nextDraft.bindings[0];
+  assert.equal(planned.canonicalMarkdown.slice(shifted.start, shifted.end), "@claude");
+});
+
+test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bound-block edits", () => {
+  const {
+    liveInsertPostCommitAction,
+    liveInsertUnmountFlushAction,
+  } = require("@xmatrix/core-mbt");
+  const { reconcileCrdtAttachBody } = require("./live-block-editor-helpers.ts");
+
+  // Typing during an in-flight POST/PATCH schedules follow-up auto-commit once settled.
+  assert.equal(
+    liveInsertPostCommitAction({
+      dismissed: false,
+      hasQueuedCommit: false,
+      hasUnmountSnapshot: false,
+      docDiverged: true,
+      hasUnsentAttachments: false,
+      hasBoundOrEditTarget: true,
+    }),
+    "schedule_auto_commit",
+  );
+
+  // Unmounting while a commit is in flight captures a snapshot and flushes it once the server returns a blockId.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: true,
+      shouldCommitOnUnmount: false,
+    }),
+    "capture_for_inflight",
+  );
+  assert.equal(
+    liveInsertPostCommitAction({
+      dismissed: true,
+      hasQueuedCommit: false,
+      hasUnmountSnapshot: true,
+      docDiverged: true,
+      hasUnsentAttachments: false,
+      hasBoundOrEditTarget: true,
+    }),
+    "flush_unmount_snapshot",
+  );
+
+  // Already-bound/edit blocks always flush on unmount even when shouldCommitOnUnmount is false.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: true,
+      committing: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "commit_now",
+  );
+
+  // Channel-bound unbound inserts flush on unmount on channel switch (even without a prior blur event).
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: false,
+      shouldCommitOnUnmount: true,
+    }),
+    "commit_now",
+  );
+
+  // New-conversation drafts (no server channel yet: shouldCommitOnUnmount=false) skip network commit on unmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "skip",
+  );
+
+  // Active IME composition preedit never flushes prematurely on unmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: true,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: true,
+      committing: false,
+      shouldCommitOnUnmount: true,
+    }),
+    "skip",
+  );
+
+  // Empty synced Y.Doc fragment never wipes a non-empty local document during CRDT attach.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "明明已经打进去字了",
+      preSyncBaseline: "明明已经打进去字了",
+      preHttpCommitServerBody: "明明已经打进去字了",
+      preSyncMd: "明明已经打进去字了",
+      syncedMd: "",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: false,
+    }),
+    { action: "restore_local", body: "明明已经打进去字了" },
+  );
 });

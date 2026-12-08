@@ -1,13 +1,30 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import path, { join } from "node:path";
+import process from "node:process";
+import { run as runNodeTest } from "node:test";
+import { spec as nodeTestSpec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { resolveTestPostgresTools } from "./test-postgres-tools.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
+import { partitionCachedTests } from "./test-content-cache.mjs";
 import { postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
+import { listHubSuiteFiles } from "../packages/hub/test/hub-suite-inventory.mjs";
+import { prebundleHubTestWorkers } from "../packages/hub/test/support/prebundle-worker.mjs";
+
+if (process.argv[2] === "--shared-lane") {
+  const laneFiles = process.argv.slice(3).map((file) => path.resolve(file));
+  let failed = false;
+  const stream = runNodeTest({ files: laneFiles, isolation: "none", concurrency: 1 });
+  stream.on("test:fail", () => { failed = true; });
+  for await (const chunk of stream.compose(new nodeTestSpec())) {
+    process.stdout.write(chunk);
+  }
+  process.exit(failed ? 1 : 0);
+}
 
 // A fresh private Unix socket, not an inherited DATABASE_URL or running daemon.
 if (process.platform === "win32") throw new Error("This local reproduction runner requires POSIX PostgreSQL tools.");
@@ -52,21 +69,27 @@ function run(command, args, extraEnv = {}, timeout = 180000) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited ${result.status ?? result.signal}`);
 }
-function spawnBuffered(command, args, extraEnv = {}) {
+function spawnBuffered(command, args, extraEnv = {}, { inherit = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(postgresTools[command] ?? command, args, {
       cwd: root,
       env: { ...process.env, ...extraEnv },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
     });
     const output = [];
-    child.stdout.on("data", (chunk) => output.push(chunk));
-    child.stderr.on("data", (chunk) => output.push(chunk));
+    if (!inherit) {
+      child.stdout.on("data", (chunk) => output.push(chunk));
+      child.stderr.on("data", (chunk) => output.push(chunk));
+    }
     child.on("error", reject);
     child.on("close", (status, signal) => {
       resolve({ status, signal, output: Buffer.concat(output) });
     });
   });
+}
+async function runAsync(command, args, extraEnv = {}) {
+  const { status, signal } = await spawnBuffered(command, args, extraEnv, { inherit: true });
+  if (status !== 0) throw new Error(`${command} exited ${status ?? signal}`);
 }
 const runtimeRole = `${role}_runtime`;
 const cleanTemplate = "routing_repro_clean_template";
@@ -90,46 +113,120 @@ const hubPostgresEnv = {
   } : {}),
 };
 let started = false;
+let prebundle = null;
+let buildAndPrebundlePromise = null;
+let hubFilesAllCached = false;
+const shouldPrebundle = hubSuiteFiles
+  && process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY;
 try {
-  // Throwaway test cluster: skip crash-recovery fsyncs (non-durable mode) while
-  // keeping identical PostgreSQL SQL, MVCC, lock, index and constraint semantics.
-  run("initdb", ["-D", data, "-U", role, "-A", "trust", "--no-locale", "-E", "UTF8", "--no-sync"]);
-  run("pg_ctl", ["-D", data, "-l", join(directory, "postgres.log"),
-    "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
-    "-w", "start"]);
-  started = true;
-  run("createdb", ["-h", directory, "-p", port, "-U", role, "routing_repro"]);
-  run("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro", "-v", "ON_ERROR_STOP=1",
-    "-c", `CREATE ROLE ${runtimeRole} NOLOGIN`]);
-  // A throwaway test database: it takes contract migrations too.
-  run("node", ["packages/db/scripts/migrate.mjs", "apply", "--allow-contract"], {
-    DATABASE_URL: url.toString(), POSTGRES_RUNTIME_ROLE: runtimeRole,
-  });
-  // Snapshot the cleanly migrated schema before seeding shard-0 so isolatedPostgres()
-  // fixtures clone in milliseconds instead of re-applying every migration per test.
-  if (needsCleanTemplate) run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", cleanTemplate]);
-  if (needsTcp) run("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro",
-    "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO control.postgres_shards " +
-    "(shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','local-repro',now(),now())"]);
-  // Each PostgreSQL Hub test worker clones a private database from this copy
-  // (agent-launch-postgres.fixture.mjs). The shared database cannot be the
-  // template: CREATE DATABASE refuses a source other sessions are using.
-  if (needsWorkerTemplate) run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
-  // Through Turbo's shared cache: CI has already built these for the same
-  // content, so this restores them instead of compiling them a second time.
-  run("pnpm", ["exec", "turbo", "run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/db",
-    "--filter=@xmatrix/billing-official",
-    "--output-logs=new-only", ...turboCacheArgs()]);
+  // Overlap workspace package builds (and Hub test worker prebundling once
+  // those dist artifacts are ready) with PostgreSQL bootstrap and migration
+  // so fresh CI runners never pay both setups serially.
+  buildAndPrebundlePromise = (async () => {
+    const buildResult = await spawnBuffered("pnpm", [
+      "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official",
+      "--output-logs=new-only", ...turboCacheArgs(),
+    ]);
+    if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
+    if (buildResult.status !== 0) {
+      throw new Error(`pnpm exited ${buildResult.status ?? buildResult.signal}`);
+    }
+    if (shouldPrebundle) {
+      let includeWorkers = true;
+      if (!process.env.XMATRIX_HUB_TEST_SHARD) {
+        const hubFiles = listHubSuiteFiles(join(root, "packages/hub/test"))
+          .map((file) => `packages/hub/test/${file}`);
+        const plan = partitionCachedTests({
+          rootDir: root,
+          scope: "hub-files",
+          files: hubFiles,
+          extraFiles: [
+            "packages/hub/test/run-suite.mjs",
+            "packages/hub/test/hub-suite-inventory.mjs",
+            "packages/hub/test/support/platform-preload.mjs",
+            "packages/hub/test/support/prebundle-worker.mjs",
+          ],
+        });
+        if (plan.enabled && plan.uncachedFiles.length === 0) {
+          hubFilesAllCached = true;
+          console.log(`[hub-tests] content cache: ${plan.cachedFiles.length}/${hubFiles.length} unchanged, 0 to run`);
+          return;
+        }
+        if (plan.enabled) {
+          includeWorkers = plan.uncachedFiles.some((file) => file.endsWith(".e2e.mjs"));
+        }
+      }
+      prebundle = await prebundleHubTestWorkers({ hubDir: join(root, "packages/hub"), includeWorkers });
+    }
+  })();
+
+  const setupPostgresPromise = (async () => {
+    const rawSeededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
+    const seededDir = rawSeededDir.startsWith("~/") ? join(os.homedir(), rawSeededDir.slice(2)) : rawSeededDir;
+    const saveSeed = Boolean(seededDir) && process.env.XMATRIX_TEST_POSTGRES_SAVE_SEED === "1";
+    const hasSeededCluster = Boolean(seededDir) && existsSync(join(seededDir, "PG_VERSION"));
+    const pgStartArgs = ["-D", data, "-l", join(directory, "postgres.log"),
+      "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
+      "-w", "start"];
+    if (hasSeededCluster) {
+      mkdirSync(data, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${seededDir}/.`, `${data}/`]);
+      chmodSync(data, 0o700);
+      await runAsync("pg_ctl", pgStartArgs);
+      started = true;
+      return;
+    }
+    // Throwaway test cluster: skip crash-recovery fsyncs (non-durable mode) while
+    // keeping identical PostgreSQL SQL, MVCC, lock, index and constraint semantics.
+    await runAsync("initdb", ["-D", data, "-U", role, "-A", "trust", "--no-locale", "-E", "UTF8", "--no-sync"]);
+    await runAsync("pg_ctl", pgStartArgs);
+    started = true;
+    await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "routing_repro"]);
+    await runAsync("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro", "-v", "ON_ERROR_STOP=1",
+      "-c", `CREATE ROLE ${runtimeRole} NOLOGIN`]);
+    // A throwaway test database: it takes contract migrations too.
+    await runAsync("node", ["packages/db/scripts/migrate.mjs", "apply", "--allow-contract"], {
+      DATABASE_URL: url.toString(), POSTGRES_RUNTIME_ROLE: runtimeRole,
+    });
+    // Snapshot the cleanly migrated schema before seeding shard-0 so isolatedPostgres()
+    // fixtures clone in milliseconds instead of re-applying every migration per test.
+    if (needsCleanTemplate || saveSeed) {
+      await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", cleanTemplate]);
+    }
+    if (needsTcp) await runAsync("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro",
+      "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO control.postgres_shards " +
+      "(shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','local-repro',now(),now())"]);
+    // Each PostgreSQL Hub test worker clones a private database from this copy
+    // (agent-launch-postgres.fixture.mjs). The shared database cannot be the
+    // template: CREATE DATABASE refuses a source other sessions are using.
+    if (needsWorkerTemplate || saveSeed) {
+      await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
+    }
+    if (saveSeed) {
+      // Cleanly checkpoint and copy PGDATA before any test writes to it so
+      // subsequent CI runs restore a pre-migrated PG 17 cluster in <1s.
+      await runAsync("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
+      started = false;
+      rmSync(seededDir, { recursive: true, force: true });
+      mkdirSync(seededDir, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${data}/.`, `${seededDir}/`]);
+      await runAsync("pg_ctl", pgStartArgs);
+      started = true;
+    }
+  })();
+
+  await Promise.all([setupPostgresPromise, buildAndPrebundlePromise]);
   if (!needsTcp) run("node", ["--test", "packages/db/test/agent-launch-postgres.test.mjs"], {
     XMATRIX_REQUIRE_POSTGRES_TEST: "true", XMATRIX_TEST_POSTGRES_URL: url.toString(),
   });
-  if (lifecycle) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/agent-instance-connect-retry.e2e.mjs", "test/agent-turn-retry.e2e.mjs"], {
+  if (lifecycle) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/daemon-lifecycle-formal-contract.test.mjs"], {
     ...hubPostgresEnv,
   });
-  if (lifecycleTerminal) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/agent-terminal-cleanup.e2e.mjs"], {
+  if (lifecycleTerminal) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/daemon-lifecycle-formal-contract.test.mjs"], {
     ...hubPostgresEnv,
   });
-  if (lifecycleFailure) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/agent-start-failure-notice.e2e.mjs"], {
+  if (lifecycleFailure) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/startup-failure-formal-contract.test.mjs"], {
     ...hubPostgresEnv,
   });
   if (lifecycleWorkspace) run("pnpm", ["--dir", "packages/hub", "exec", "node", ...hubTestImports, "--test", "test/agent-mention-workspace-spawn.e2e.mjs"], {
@@ -141,69 +238,163 @@ try {
   // clusters (never touching `routing_repro`), so overlap it with the shared
   // cluster's parallel/serial suites to keep `hub (static)` off the critical path.
   if (hubSuitePackages) {
-    const dbCrossClusterPromise = spawnBuffered(
-      "pnpm",
-      ["--filter", "@xmatrix/db", "run", "test:postgres"],
-      packagePostgresEnv,
-    );
-    let primaryError = null;
-    try {
-      const dbSuite = postgresSuitePlan();
-      // Leave one core for the parallel two-cluster DingTalk PostgreSQL run
-      // so timing-sensitive lock-fence assertions never starve on 4-CPU runners.
-      const dbConcurrency = Math.max(2, (os.availableParallelism?.() || 4) - 1);
-      // Clone a private database from workerTemplate for each file that wipes
-      // tables on XMATRIX_TEST_POSTGRES_URL (and for other workspace packages'
-      // PostgreSQL tests) so every suite runs concurrently without sharing state.
-      const cloneDatabaseUrl = (dbName) => {
-        run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", workerTemplate, dbName]);
-        const fileUrl = new URL(`postgresql://${role}@localhost/${dbName}`);
-        fileUrl.searchParams.set("host", directory);
-        fileUrl.searchParams.set("port", port);
-        return fileUrl.toString();
-      };
-      const serialPromises = dbSuite.serial.map((serialFile, index) => {
-        const dbUrl = cloneDatabaseUrl(`routing_repro_serial_${index}`);
-        return spawnBuffered("node", ["--test", serialFile], {
-          ...packagePostgresEnv,
-          XMATRIX_TEST_POSTGRES_URL: dbUrl,
-        }).then((result) => ({ label: serialFile, result }));
-      });
-      const otherPackagesPromise = spawnBuffered(
-        "pnpm",
-        ["--recursive", "--filter", "!@xmatrix/db", "--if-present", "run", "test:postgres"],
-        {
-          ...packagePostgresEnv,
-          XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
-        },
-      ).then((result) => ({ label: "workspace test:postgres", result }));
-      const parallelPromise = spawnBuffered(
-        "node",
-        ["--test", `--test-concurrency=${dbConcurrency}`, ...dbSuite.parallel],
-        packagePostgresEnv,
-      ).then((result) => ({ label: "db parallel suite", result }));
-      const suiteResults = await Promise.all([parallelPromise, ...serialPromises, otherPackagesPromise]);
-      for (const { label, result } of suiteResults) {
-        if (result.output.length > 0) process.stdout.write(result.output);
-        if (result.status !== 0) {
-          throw new Error(`${label} exited ${result.status ?? result.signal}`);
-        }
-      }
-    } catch (error) {
-      primaryError = error;
+    const dbSuite = postgresSuitePlan();
+    const billingTestFile = "packages/billing-official/test/official-billing-postgres.test.mjs";
+    const crossDbTestFiles = [
+      "packages/db/test/dingtalk-crossdb-postgres.test.mjs",
+      "packages/hub/test/connector-dingtalk-crossdb.test.mjs",
+    ];
+    const allPackagePgFiles = [
+      ...dbSuite.parallel,
+      ...dbSuite.serial,
+      billingTestFile,
+      ...crossDbTestFiles,
+    ];
+    const pkgCachePlan = partitionCachedTests({
+      rootDir: root,
+      scope: "hub-packages",
+      files: allPackagePgFiles,
+      extraFiles: [
+        "scripts/run-auto-routing-repro.mjs",
+        "packages/db/scripts/package-tests.mjs",
+        "packages/db/scripts/test-dingtalk-crossdb.mjs",
+      ],
+      forcePostgres: true,
+    });
+    const uncachedSet = new Set(pkgCachePlan.uncachedFiles.map((file) => file.replaceAll("\\", "/")));
+    const parallelToRun = pkgCachePlan.enabled
+      ? dbSuite.parallel.filter((file) => uncachedSet.has(file.replaceAll("\\", "/")))
+      : dbSuite.parallel;
+    const serialToRun = pkgCachePlan.enabled
+      ? dbSuite.serial.filter((file) => uncachedSet.has(file.replaceAll("\\", "/")))
+      : dbSuite.serial;
+    const runBillingOfficial = !pkgCachePlan.enabled || uncachedSet.has(billingTestFile);
+    const runCrossCluster = !pkgCachePlan.enabled || crossDbTestFiles.some((file) => uncachedSet.has(file));
+    if (pkgCachePlan.enabled) {
+      console.log(
+        `[hub-packages] content cache: ${pkgCachePlan.cachedFiles.length}/${allPackagePgFiles.length} unchanged, `
+        + `${pkgCachePlan.uncachedFiles.length} to run`,
+      );
     }
-    const crossClusterResult = await dbCrossClusterPromise;
-    if (crossClusterResult.output.length > 0) process.stdout.write(crossClusterResult.output);
-    if (primaryError) throw primaryError;
-    if (crossClusterResult.status !== 0) {
-      throw new Error(`@xmatrix/db test:postgres exited ${crossClusterResult.status ?? crossClusterResult.signal}`);
+    if (pkgCachePlan.uncachedFiles.length > 0) {
+      const dbCrossClusterPromise = runCrossCluster
+        ? spawnBuffered(
+            "pnpm",
+            ["--filter", "@xmatrix/db", "run", "test:postgres"],
+            packagePostgresEnv,
+          )
+        : Promise.resolve({ status: 0, output: "" });
+      let primaryError = null;
+      try {
+        const cpuCount = os.availableParallelism?.() || 4;
+        const dbConcurrency = Math.min(
+          parallelToRun.length,
+          cpuCount <= 4 ? 5 : Math.min(10, cpuCount),
+        );
+        // Pack parallel PostgreSQL files onto lanes longest-first using measured
+        // CI durations so no single lane accumulates the heaviest migration tests.
+        const dbFileWeights = new Map([
+          ["client-postgres.test.mjs", 25],
+          ["drop-automations-migration-postgres.test.mjs", 23],
+          ["release-migrations-postgres.test.mjs", 20],
+          ["migration-index-drift-postgres.test.mjs", 15],
+          ["machine-control-lock-postgres.test.mjs", 7],
+          ["content-lock-evidence-postgres.test.mjs", 6],
+          ["legacy-hostname-retirement-postgres.test.mjs", 6],
+          ["postgres-fixture-lifecycle.test.mjs", 6],
+          ["machine-rehost-postgres.test.mjs", 5],
+          ["account-deletion-postgres.test.mjs", 4],
+          ["machine-harness-inventory-postgres.test.mjs", 4],
+          ["machine-resource-history-postgres.test.mjs", 4],
+          ["machine-harness-action-postgres.test.mjs", 3],
+          ["space-secret-postgres.test.mjs", 3],
+        ]);
+        const dbFileWeight = (file) => dbFileWeights.get(path.basename(file)) ?? 1;
+        const orderedParallel = [...parallelToRun].sort((left, right) => (
+          dbFileWeight(right) - dbFileWeight(left) || left.localeCompare(right)
+        ));
+        const parallelBins = Array.from({ length: dbConcurrency }, () => ({ files: [], weight: 0 }));
+        for (const file of orderedParallel) {
+          const target = parallelBins.reduce((best, candidate) => (candidate.weight < best.weight ? candidate : best));
+          target.files.push(file);
+          target.weight += dbFileWeight(file);
+        }
+        const parallelBuckets = parallelBins.map((bin) => bin.files);
+        const laneTemplates = parallelBuckets.map((_, index) => {
+          const name = `${cleanTemplate}_${index}`;
+          run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", cleanTemplate, name]);
+          return name;
+        });
+        const cloneDatabaseUrl = (dbName) => {
+          run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", workerTemplate, dbName]);
+          const fileUrl = new URL(`postgresql://${role}@localhost/${dbName}`);
+          fileUrl.searchParams.set("host", directory);
+          fileUrl.searchParams.set("port", port);
+          return fileUrl.toString();
+        };
+        // Pack serial DB files into 2 isolated database lanes (heavy first file
+        // alone, remaining fast files sequentially) to avoid spawning 5 extra
+        // concurrent Node workers + 5 synchronous `createdb` calls on 4-vCPU VMs.
+        const serialGroups = serialToRun.length > 1
+          ? [[serialToRun[0]], serialToRun.slice(1)]
+          : serialToRun.map((file) => [file]);
+        const serialPromises = serialGroups.map((group, index) => {
+          const dbUrl = cloneDatabaseUrl(`routing_repro_serial_${index}`);
+          return spawnBuffered("node", ["--test", "--test-concurrency=1", ...group], {
+            ...packagePostgresEnv,
+            XMATRIX_TEST_POSTGRES_URL: dbUrl,
+          }).then((result) => ({ label: group.join(", "), result }));
+        });
+        // `@xmatrix/billing-official` was already built by `turbo run build`
+        // above, so run its PostgreSQL suite directly instead of re-invoking tsc.
+        const otherPackagesPromise = runBillingOfficial
+          ? spawnBuffered(
+              "node",
+              ["--test", billingTestFile],
+              {
+                ...packagePostgresEnv,
+                XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
+              },
+            ).then((result) => ({ label: "billing-official test:postgres", result }))
+          : Promise.resolve({ label: "billing-official test:postgres (cached)", result: { status: 0, output: "" } });
+        const parallelPromises = parallelBuckets.map((bucket, index) =>
+          spawnBuffered(
+            "node",
+            [fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
+            {
+              ...packagePostgresEnv,
+              XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE: laneTemplates[index],
+            },
+          ).then((result) => ({ label: `db parallel lane#${index + 1} (${bucket.length} files)`, result })));
+        const suiteResults = await Promise.all([...parallelPromises, ...serialPromises, otherPackagesPromise]);
+        for (const { label, result } of suiteResults) {
+          if (result.output.length > 0) process.stdout.write(result.output);
+          if (result.status !== 0) {
+            throw new Error(`${label} exited ${result.status ?? result.signal}`);
+          }
+        }
+      } catch (error) {
+        primaryError = error;
+      }
+      const crossClusterResult = await dbCrossClusterPromise;
+      if (crossClusterResult.output.length > 0) process.stdout.write(crossClusterResult.output);
+      if (primaryError) throw primaryError;
+      if (crossClusterResult.status !== 0) {
+        throw new Error(`@xmatrix/db test:postgres exited ${crossClusterResult.status ?? crossClusterResult.signal}`);
+      }
+      pkgCachePlan.recordPassed();
     }
   }
-  if (hubSuiteFiles) run("pnpm", ["--dir", "packages/hub", "exec", "node", "test/run-suite.mjs",
-    "--test-concurrency=auto", "--test-timeout=300000"], {
-    ...hubPostgresEnv,
-  }, 30 * 60 * 1000);
+  if (hubSuiteFiles && !hubFilesAllCached) {
+    run("pnpm", ["--dir", "packages/hub", "exec", "node", "test/run-suite.mjs",
+      "--test-concurrency=auto", "--test-timeout=300000"], {
+      ...hubPostgresEnv,
+      ...prebundle?.env,
+    }, 30 * 60 * 1000);
+  }
 } finally {
+  if (buildAndPrebundlePromise) await buildAndPrebundlePromise.catch(() => undefined);
+  if (prebundle) prebundle.cleanup();
   if (started) run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
   console.log(`Reproduction database and PostgreSQL log retained at ${directory}; no production data was used.`);
 }

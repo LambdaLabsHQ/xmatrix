@@ -85,7 +85,7 @@ pub(crate) enum SayEvent {
     ReplyOpened(SayAttrs),
     ReplyText(String),
     ReplyClosed,
-    /// Ephemeral cursor-only status (`⟦status⟧ … ⟦/status⟧`) — never creates a Channel block.
+    /// Cursor status (`⟦status⟧ … ⟦/status⟧`). It updates the cursor only.
     Status(String),
     /// A `⟦doc …⟧` marker rejected for missing a required target/position parameter.
     InvalidMarker { header: String, reason: String },
@@ -161,18 +161,26 @@ impl SayParser {
         self.advance(chunk, false)
     }
 
-    /// The text ended: what was held is text after all, and an open reply
-    /// was never closed. The state returned is ready for the next text.
-    pub(crate) fn finish(self) -> (Self, Vec<SayEvent>) {
-        let (parser, mut events) = self.advance("", true);
-        match parser.active {
-            Some(ActiveMarker::Say | ActiveMarker::Doc) => events.push(SayEvent::ReplyUnclosed),
-            Some(ActiveMarker::InvalidDoc { header, reason }) => {
-                events.push(SayEvent::InvalidMarker { header, reason });
-            }
-            Some(ActiveMarker::Status(_)) | None => {}
+    /// Reset parser state at a message, tool, thinking, or turn boundary so
+    /// neither an unclosed marker (`⟦status⟧`, `⟦doc …⟧`, `⟦say …⟧`, malformed
+    /// `⟦doc …⟧`) nor an unclosed inline/fenced code span can leak across and
+    /// swallow subsequent `⟦doc …⟧` blocks. Fails closed: never commits a
+    /// Channel body (matches Z3-proved `marked_parser_boundary_outcome` and
+    /// `marked_parser_boundary_next_code`).
+    pub(crate) fn finish(mut self) -> (Self, Vec<SayEvent>) {
+        if matches!(self.active, Some(ActiveMarker::Status(_)))
+            && self.held.starts_with(MARK_START)
+        {
+            self.held.clear();
         }
+        let (parser, mut events) = self.advance("", true);
+        finish_active_marker(parser.active, false, &mut events);
         (Self::default(), events)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_non_text_boundary(self) -> (Self, Vec<SayEvent>) {
+        self.finish()
     }
 
     fn advance(mut self, chunk: &str, ended: bool) -> (Self, Vec<SayEvent>) {
@@ -207,30 +215,23 @@ impl SayParser {
                 }
                 Scan::Open(marker, attrs, len) => {
                     self.active = Some(marker);
+                    self.code = Code::None;
+                    self.past_line_start = true;
                     if let Some(attrs) = attrs {
                         events.push(SayEvent::ReplyOpened(attrs));
                     }
                     at += len;
                 }
                 Scan::Control(control, len) => {
+                    self.past_line_start = true;
                     events.push(SayEvent::Control(control));
                     at += len;
                 }
                 Scan::Close(len) => {
-                    match self.active.take() {
-                        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
-                            events.push(SayEvent::ReplyClosed);
-                        }
-                        Some(ActiveMarker::Status(buf)) => {
-                            let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
-                            if !collapsed.is_empty() {
-                                events.push(SayEvent::Status(collapsed));
-                            }
-                        }
-                        Some(ActiveMarker::InvalidDoc { header, reason }) => {
-                            events.push(SayEvent::InvalidMarker { header, reason });
-                        }
-                        None => {}
+                    finish_active_marker(self.active.take(), true, &mut events);
+                    self.code = Code::None;
+                    if len > 0 {
+                        self.past_line_start = true;
                     }
                     at += len;
                 }
@@ -253,7 +254,12 @@ impl SayParser {
                 }
                 Scan::Text(1)
             }
-            '`' | '~' => {
+            '`' | '~'
+                if !matches!(
+                    self.active,
+                    Some(ActiveMarker::Status(_) | ActiveMarker::InvalidDoc { .. })
+                ) =>
+            {
                 let run = rest.chars().take_while(|&c| c == first).count();
                 if run == rest.len() && !ended {
                     return Scan::Hold;
@@ -271,6 +277,22 @@ impl SayParser {
                     }
                     if !ended && close.starts_with(rest) {
                         return Scan::Hold;
+                    }
+                    // An unclosed `⟦status⟧` cursor hint or malformed `⟦doc …⟧`
+                    // must never swallow a subsequent `⟦doc …⟧`, `⟦say …⟧`,
+                    // `⟦status⟧`, or `⟦move …⟧` block: close at 0-width and
+                    // re-scan the opener.
+                    if matches!(
+                        active,
+                        ActiveMarker::Status(_) | ActiveMarker::InvalidDoc { .. }
+                    ) {
+                        match open_marker(rest) {
+                            OpenMarker::Whole(..) | OpenMarker::Action(..) => {
+                                return Scan::Close(0);
+                            }
+                            OpenMarker::Partial if !ended => return Scan::Hold,
+                            OpenMarker::Partial | OpenMarker::No => {}
+                        }
                     }
                 } else {
                     match open_marker(rest) {
@@ -338,6 +360,30 @@ impl Code {
             }
             code => code,
         }
+    }
+}
+
+fn push_status_event(events: &mut Vec<SayEvent>, buf: &str) {
+    let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !collapsed.is_empty() {
+        events.push(SayEvent::Status(collapsed));
+    }
+}
+
+fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut Vec<SayEvent>) {
+    match active {
+        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
+            events.push(if closed {
+                SayEvent::ReplyClosed
+            } else {
+                SayEvent::ReplyUnclosed
+            });
+        }
+        Some(ActiveMarker::Status(buf)) => push_status_event(events, &buf),
+        Some(ActiveMarker::InvalidDoc { header, reason }) => {
+            events.push(SayEvent::InvalidMarker { header, reason });
+        }
+        None => {}
     }
 }
 
@@ -425,7 +471,15 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
     if !(inner.is_empty() || inner.starts_with([' ', '\t'])) || inner.contains('\n') {
         return None;
     }
-    let attrs = parse_block_attrs(inner, true)?;
+    let Some(attrs) = parse_block_attrs(inner, true) else {
+        return Some((
+            ActiveMarker::InvalidDoc {
+                header: format!("⟦doc{inner}⟧"),
+                reason: "Could not parse this ⟦doc⟧ header. Use edit:, patch:, under:, after:, append, reply:, or a control (ask, confirm, choose, request, card, …). after:, under:, and append are allowed on a control.".to_string(),
+            },
+            None,
+        ));
+    };
     let has_target = attrs.control.is_some()
         || attrs.edit.is_some()
         || attrs.patch.is_some()
@@ -437,7 +491,7 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
         return Some((
             ActiveMarker::InvalidDoc {
                 header: format!("⟦doc{inner}⟧"),
-                reason: "Missing required target on ⟦doc⟧: specify edit:<#seq|id>, patch:<#seq|id>, under:<#seq|id>, after:<#seq|id>, append, reply:<id>, or a control.".to_string(),
+                reason: "Missing required target on ⟦doc⟧: specify edit:<#seq|id|self>, patch:<#seq|id|self>, under:<#seq|id>, after:<#seq|id>, append, reply:<id>, or a control.".to_string(),
             },
             None,
         ));
@@ -494,10 +548,13 @@ fn parse_block_attrs(inner: &str, allow_doc_extensions: bool) -> Option<SayAttrs
     }
     let trimmed = inner.trim_start_matches([' ', '\t']);
     if !trimmed.is_empty()
-        && let Some(control) = try_control_attrs(trimmed)?
+        && let Some((control, placement)) = try_control_attrs(trimmed)?
     {
         return Some(SayAttrs {
             control: Some(Box::new(control)),
+            after: placement.after,
+            under: placement.under,
+            explicit_append: placement.explicit_append,
             ..SayAttrs::default()
         });
     }
@@ -592,23 +649,52 @@ fn next_word(rest: &str) -> Option<(&str, &str)> {
     Some((&rest[..end], &rest[end..]))
 }
 
+/// Placement words that may sit on a control header (`after:#1`, `under:#2`,
+/// `append`) without making the control fail to parse.
+#[derive(Debug, Default)]
+struct ControlPlacement {
+    after: Option<String>,
+    under: Option<String>,
+    explicit_append: bool,
+}
+
+impl ControlPlacement {
+    fn occupied(&self) -> bool {
+        self.after.is_some() || self.under.is_some() || self.explicit_append
+    }
+}
+
 /// Parses a control header if `trimmed` begins with a control verb.
-/// Returns `Ok(None)` (as `Some(None)`) when `trimmed` is a normal reply header,
-/// `Some(Some(control))` on valid control syntax, and `None` on malformed control syntax.
-fn try_control_attrs(trimmed: &str) -> Option<Option<MarkedControl>> {
+/// Returns `Some(None)` when `trimmed` is a normal reply header,
+/// `Some(Some((control, placement)))` on valid control syntax, and `None` on
+/// malformed control syntax.
+fn try_control_attrs(trimmed: &str) -> Option<Option<(MarkedControl, ControlPlacement)>> {
     let Some((first, rest)) = next_word(trimmed) else {
         return Some(None);
     };
     let control = match first {
-        "ask" => MarkedControl::Question(question_attrs(QuestionVerb::Ask, false, rest)?),
-        "confirm" => MarkedControl::Question(question_attrs(QuestionVerb::Confirm, false, rest)?),
-        "choose" => MarkedControl::Question(question_attrs(QuestionVerb::Choose, false, rest)?),
-        "choose-many" => MarkedControl::Question(question_attrs(QuestionVerb::Choose, true, rest)?),
+        "ask" => {
+            let (question, placement) = question_attrs(QuestionVerb::Ask, false, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
+        "confirm" => {
+            let (question, placement) = question_attrs(QuestionVerb::Confirm, false, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
+        "choose" => {
+            let (question, placement) = question_attrs(QuestionVerb::Choose, false, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
+        "choose-many" => {
+            let (question, placement) = question_attrs(QuestionVerb::Choose, true, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
         "request" => parse_request_control(rest)?,
         "card" => parse_card_control(rest)?,
         "channel" => parse_channel_control(rest)?,
         "page" => parse_page_control(rest)?,
         "goal" => parse_goal_control(rest)?,
+        "collaborators" => parse_collaborators_control(rest)?,
         _ if first.starts_with("delete:") => {
             parse_delete_control(first.strip_prefix("delete:")?, rest)?
         }
@@ -621,7 +707,7 @@ fn try_control_attrs(trimmed: &str) -> Option<Option<MarkedControl>> {
         }
         _ => return Some(None),
     };
-    Some(Some(control))
+    Some(Some((control, ControlPlacement::default())))
 }
 
 fn parse_delete_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
@@ -981,15 +1067,22 @@ fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
     }
 }
 
+fn parse_collaborators_control(rest: &str) -> Option<MarkedControl> {
+    Some(MarkedControl::CollaboratorsReconcile {
+        channel: parse_optional_channel(rest.split_ascii_whitespace())?,
+    })
+}
+
 fn question_attrs(
     verb: QuestionVerb,
     default_multiple: bool,
     rest: &str,
-) -> Option<MarkedQuestion> {
+) -> Option<(MarkedQuestion, ControlPlacement)> {
     let (who, mut remaining) = next_word(rest)?;
     if !who.starts_with('@') || who.len() == 1 {
         return None;
     }
+    let mut placement = ControlPlacement::default();
     let mut attrs = MarkedQuestion {
         verb,
         who: who.to_string(),
@@ -1056,6 +1149,33 @@ fn question_attrs(
             }
             attrs.otherwise = Some(value);
             remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("after:") {
+            if placement.occupied() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if !is_message_ref(&value) {
+                return None;
+            }
+            placement.after = Some(value);
+            remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("under:") {
+            if placement.occupied() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if !is_message_ref(&value) {
+                return None;
+            }
+            placement.under = Some(value);
+            remaining = next;
+        } else if remaining.starts_with("append") {
+            let (word, next) = next_word(remaining)?;
+            if word != "append" || placement.occupied() {
+                return None;
+            }
+            placement.explicit_append = true;
+            remaining = next;
         } else {
             let (word, next) = next_word(remaining)?;
             match word {
@@ -1070,7 +1190,7 @@ fn question_attrs(
             remaining = next;
         }
     }
-    Some(attrs)
+    Some((attrs, placement))
 }
 
 /// Parses either a double-quoted path (`"path with spaces"`, supporting `\"`
@@ -1367,6 +1487,34 @@ mod tests {
                 reply("选哪几个？"),
                 ReplyClosed,
             ],
+        );
+    }
+
+    #[test]
+    fn question_marker_keeps_after_placement_and_suggestion() {
+        // Channel 319f6515 dropped this card: `after:` on `ask` used to fail
+        // the whole header, so the question never left the Run.
+        let (_, events) = parse_finish(
+            "⟦doc ask @Daniel after:#1 suggest:\"写明对象\"⟧要提高哪一项？⟦/doc⟧",
+        );
+        let Some(SayEvent::ReplyOpened(attrs)) = events.first() else {
+            panic!("question did not open: {events:?}");
+        };
+        assert_eq!(attrs.after.as_deref(), Some("#1"));
+        let Some(MarkedControl::Question(question)) = attrs.control.as_deref() else {
+            panic!("expected a question, got {:?}", attrs.control);
+        };
+        assert_eq!(question.verb, QuestionVerb::Ask);
+        assert_eq!(question.who, "@Daniel");
+        assert_eq!(question.suggestions, vec!["写明对象".to_string()]);
+        assert_eq!(events.get(1), Some(&reply("要提高哪一项？")));
+        assert_eq!(events.get(2), Some(&SayEvent::ReplyClosed));
+        assert_however_cut(
+            "⟦doc nope⟧body⟦/doc⟧",
+            &[SayEvent::InvalidMarker {
+                header: "⟦doc nope⟧".into(),
+                reason: "Could not parse this ⟦doc⟧ header. Use edit:, patch:, under:, after:, append, reply:, or a control (ask, confirm, choose, request, card, …). after:, under:, and append are allowed on a control.".into(),
+            }],
         );
     }
 
@@ -1883,5 +2031,276 @@ mod tests {
         assert_eq!(events, [reply(" ")]);
         let (_, events) = parser.finish();
         assert_eq!(events, [reply("<!-- GOAL_"), SayEvent::ReplyUnclosed]);
+    }
+
+    #[test]
+    fn unclosed_status_auto_closes_before_new_marker_tool_boundary_or_eof() {
+        // Exact `493a18b7` regression: an unclosed `⟦status⟧` followed directly
+        // by `⟦doc under:#1⟧...⟦/doc⟧` must close the status and deliver the doc block.
+        assert_however_cut(
+            "⟦status⟧PR #2673 opened; checking CI⟦doc under:#1⟧Summary posted.⟦/doc⟧",
+            &[
+                SayEvent::Status("PR #2673 opened; checking CI".into()),
+                ReplyOpened(SayAttrs {
+                    under: Some("#1".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Summary posted."),
+                ReplyClosed,
+            ],
+        );
+
+        // Unclosed `⟦status⟧` followed by another `⟦status⟧` closes the first cleanly.
+        assert_however_cut(
+            "⟦status⟧Step 1⟦status⟧Step 2⟦/status⟧",
+            &[
+                SayEvent::Status("Step 1".into()),
+                SayEvent::Status("Step 2".into()),
+            ],
+        );
+
+        // Message/tool boundary flush (`finish`) prevents cross-tool swallowing and
+        // drops a lone partial `⟦` fragment at the end of an unclosed status.
+        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test⟦");
+        assert!(events.is_empty());
+        let (parser, flushed) = parser.finish();
+        assert_eq!(flushed, [SayEvent::Status("Running cargo test".into())]);
+        let (_, doc_events) = parser.push("⟦doc edit:self⟧Tests passed.⟦/doc⟧");
+        assert_eq!(
+            doc_events,
+            [
+                ReplyOpened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Tests passed."),
+                ReplyClosed,
+            ]
+        );
+
+        // Unclosed `⟦status⟧` containing an unmatched backtick or code fence must
+        // never block 0-width auto-closing before a subsequent `⟦doc …⟧` block.
+        assert_however_cut(
+            "⟦status⟧Checking `foo\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered doc.⟦/doc⟧",
+            &[
+                SayEvent::Status("Checking `foo ```rs let x = 1;".into()),
+                ReplyOpened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Recovered doc."),
+                ReplyClosed,
+            ],
+        );
+
+        // Unclosed `⟦status⟧` at EOF flushes cleanly instead of dropping.
+        let (_, eof_events) = parse_finish("⟦status⟧Done");
+        assert_eq!(eof_events, [SayEvent::Status("Done".into())]);
+    }
+
+    #[test]
+    fn doc_collaborators_parses_and_imperative_doc_agent_is_rejected() {
+        assert_however_cut(
+            "⟦doc collaborators channel:ch-9⟧@claude:1 machine:Mac model:opus⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::CollaboratorsReconcile {
+                        channel: Some("ch-9".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("@claude:1 machine:Mac model:opus"),
+                ReplyClosed,
+            ],
+        );
+
+        // Imperative `⟦doc agent stop|handoff|reborn|...⟧` markers are retired and rejected.
+        let (_, retired_events) = parse_finish("⟦doc agent stop:@codex:2⟧done⟦/doc⟧");
+        assert!(matches!(
+            retired_events.first(),
+            Some(SayEvent::InvalidMarker { header, .. }) if header == "⟦doc agent stop:@codex:2⟧"
+        ));
+    }
+
+    #[test]
+    fn unclosed_invalid_doc_with_backticks_auto_closes_before_valid_doc() {
+        let (_, events) = parse_finish(
+            "⟦doc⟧stray `tick\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered doc.⟦/doc⟧",
+        );
+        assert_eq!(events.len(), 4, "got {events:?}");
+        assert!(matches!(
+            &events[0],
+            SayEvent::InvalidMarker { header, .. } if header == "⟦doc⟧"
+        ));
+        assert_eq!(
+            &events[1..],
+            &[
+                ReplyOpened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Recovered doc."),
+                ReplyClosed,
+            ]
+        );
+    }
+
+    #[test]
+    fn non_text_boundary_resets_code_state_and_fails_closed_for_all_parser_states() {
+        // Exhaustively cover (active_kind × code_state) before a tool/thinking
+        // boundary to mirror the Z3-proved `marked_parser_boundary_outcome` and
+        // `marked_parser_boundary_next_code` laws.
+        let prefixes: &[(&str, &str)] = &[
+            ("local-plain", "Checking status without tags"),
+            ("local-inline-code", "`xmatrix --version"),
+            ("local-fence-code", "```sh\nxmatrix --version"),
+            ("local-held-mark", "Checking ⟦"),
+            ("doc-plain", "⟦doc edit:self⟧Unclosed progress"),
+            ("doc-inline-code", "⟦doc edit:self⟧`xmatrix --version"),
+            ("doc-fence-code", "⟦doc edit:self⟧\n```sh\nxmatrix --version"),
+            ("say-plain", "⟦say⟧Unclosed legacy say"),
+            ("say-inline-code", "⟦say⟧`unclosed"),
+            ("say-fence-code", "⟦say⟧\n```txt\nunclosed"),
+            ("status-plain", "⟦status⟧Running check"),
+            ("status-inline-code", "⟦status⟧Checking `tick"),
+            ("status-fence-code", "⟦status⟧Checking\n```rs\nlet x = 1;"),
+            ("invalid-doc-plain", "⟦doc⟧Missing target"),
+            ("invalid-doc-inline-code", "⟦doc⟧Missing `tick"),
+            ("invalid-doc-fence-code", "⟦doc⟧\n```rs\nlet x = 1;"),
+        ];
+
+        for &(label, prefix) in prefixes {
+            let (parser, pre_events) = SayParser::default().push(prefix);
+            assert!(
+                !pre_events.iter().any(|e| matches!(e, ReplyClosed)),
+                "case {label}: unclosed prefix must never close a reply: {pre_events:?}"
+            );
+
+            let (parser, boundary_events) = parser.on_non_text_boundary();
+            assert!(
+                !boundary_events.iter().any(|e| matches!(e, ReplyClosed)),
+                "case {label}: non-text boundary must never commit a reply: {boundary_events:?}"
+            );
+            if label.starts_with("doc-") || label.starts_with("say-") {
+                assert!(
+                    boundary_events
+                        .iter()
+                        .any(|e| matches!(e, SayEvent::ReplyUnclosed)),
+                    "case {label}: unclosed Doc/Say must fail-closed as ReplyUnclosed: {boundary_events:?}"
+                );
+            } else if label.starts_with("status-") {
+                assert!(
+                    boundary_events
+                        .iter()
+                        .any(|e| matches!(e, SayEvent::Status(_))),
+                    "case {label}: unclosed Status must flush cursor-only: {boundary_events:?}"
+                );
+            } else if label.starts_with("invalid-doc-") {
+                assert!(
+                    boundary_events
+                        .iter()
+                        .any(|e| matches!(e, SayEvent::InvalidMarker { .. })),
+                    "case {label}: unclosed InvalidDoc must emit InvalidMarker: {boundary_events:?}"
+                );
+            }
+
+            // After ANY boundary, the parser must be completely clean (`Code::None`,
+            // `active == None`, `past_line_start == false`) so a subsequent unclosed
+            // status with backticks + `patch:self final` parses cleanly.
+            let (_, post_events) = parser.push(
+                "⟦status⟧验证含反引号 `tick` 的未闭合状态\n⟦doc patch:self final⟧\n<<<\nold\n===\nnew\n>>>\n⟦/doc⟧",
+            );
+            assert_eq!(
+                post_events,
+                [
+                    SayEvent::Status("验证含反引号 `tick` 的未闭合状态".into()),
+                    ReplyOpened(SayAttrs {
+                        patch: Some("self".into()),
+                        final_reply: true,
+                        ..SayAttrs::default()
+                    }),
+                    reply("\n<<<\nold\n===\nnew\n>>>\n"),
+                    ReplyClosed,
+                ],
+                "case {label}: parser state leaked across non-text boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn marked_doc_verbs_and_prompt_match_channel_control_contract_ssot() {
+        #[derive(serde::Deserialize)]
+        struct MarkedDocVerbs {
+            allowed: Vec<String>,
+            forbidden: Vec<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ChannelControlContract {
+            #[serde(rename = "markedDocControlVerbs")]
+            marked_doc_control_verbs: MarkedDocVerbs,
+        }
+
+        let contract: ChannelControlContract = serde_json::from_str(include_str!(
+            "../../../../protocol/src/channel-control-contract.json"
+        ))
+        .expect("channel-control-contract.json must parse");
+        let prompt = include_str!("../../core/prompts/channel-contract-marked.md");
+
+        // Every forbidden verb in the canonical SSOT must be rejected by the parser AND absent from the prompt.
+        for verb in &contract.marked_doc_control_verbs.forbidden {
+            let marker = format!("⟦doc {verb} stop:@grok:1⟧⟦/doc⟧");
+            let events = parse(&[&marker]);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, SayEvent::InvalidMarker { .. })),
+                "forbidden marked-doc verb `{verb}` must fail-closed as InvalidMarker: {events:?}"
+            );
+            assert!(
+                !prompt.contains(&format!("⟦doc {verb} ")),
+                "channel-contract-marked.md must never advertise forbidden verb `⟦doc {verb} ...⟧`"
+            );
+        }
+
+        // Spot-check every allowed verb in the canonical SSOT parses to a valid control and is documented in the prompt.
+        let sample_headers: &[(&str, &str)] = &[
+            ("ask", "⟦doc ask @Daniel⟧question⟦/doc⟧"),
+            ("confirm", "⟦doc confirm @Daniel⟧ok?⟦/doc⟧"),
+            ("choose", "⟦doc choose @Daniel option:\"A\"⟧pick⟦/doc⟧"),
+            ("choose-many", "⟦doc choose-many @Daniel option:\"A\"⟧pick⟦/doc⟧"),
+            ("move", "⟦doc move:#1 after:#2⟧⟦/doc⟧"),
+            ("delete", "⟦doc delete:#1⟧⟦/doc⟧"),
+            ("react", "⟦doc react:#1 emoji:👍⟧⟦/doc⟧"),
+            ("request", "⟦doc request cancel:r1⟧⟦/doc⟧"),
+            ("card", "⟦doc card secret-add:KEY⟧⟦/doc⟧"),
+            ("channel", "⟦doc channel leave⟧⟦/doc⟧"),
+            ("page", "⟦doc page link:p1⟧⟦/doc⟧"),
+            ("goal", "⟦doc goal clear⟧⟦/doc⟧"),
+            ("collaborators", "⟦doc collaborators⟧@claude:1 model:opus⟦/doc⟧"),
+        ];
+        for verb in &contract.marked_doc_control_verbs.allowed {
+            let (_, sample) = sample_headers
+                .iter()
+                .find(|(v, _)| v == verb)
+                .unwrap_or_else(|| panic!("missing SSOT test vector for allowed verb `{verb}`"));
+            let events = parse(&[sample]);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, ReplyOpened(attrs) if attrs.control.is_some())),
+                "allowed SSOT verb `{verb}` must parse to a control: {events:?}"
+            );
+            assert!(
+                prompt.contains(verb),
+                "channel-contract-marked.md must document allowed SSOT verb `{verb}`"
+            );
+        }
+    }
+
+    fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {
+        let (parser, mut events) = SayParser::default().push(input);
+        let (parser, tail) = parser.finish();
+        events.extend(tail);
+        (parser, events)
     }
 }

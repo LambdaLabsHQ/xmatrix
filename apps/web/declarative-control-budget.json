@@ -1,0 +1,8 @@
+{
+  "comment": "Monotonic zero-bound ratchet for imperative chat-command leaks in apps/web/src/components/. Backed by Z3 formal proofs in packages/core-mbt/mbt/collaborator_reconcile.mbt. Lower with `node scripts/check-declarative-control-invariants.mjs --write` as legacy entries are removed; never raise.",
+  "imperativeStopSend": {},
+  "imperativeRebornSend": {},
+  "imperativeInterruptSend": {},
+  "imperativeHandoffPrefill": {},
+  "imperativeModelEffortPrefill": {}
+}

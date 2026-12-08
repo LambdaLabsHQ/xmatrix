@@ -4,7 +4,7 @@ import { createAuthorityDatabase, PostgresAccountDeletionRepository } from '../.
 import { createAuth } from '../src/better-auth.ts';
 import { passwordResetEmail } from '../src/auth-password-policy.ts';
 import { integration, isolatedPostgres } from '../../db/test/postgres-database.fixture.mjs';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 
 const password = 'isolated-test-password-46-characters-only';
 async function fixture() {
@@ -23,6 +23,7 @@ async function fixture() {
   return { ...f, request };
 }
 
+describe('auth password postgres', { concurrency: 4 }, () => {
 integration('password sign-up is disabled and an existing verified identity uses a single-use reset then signs in', async () => {
   const f = await fixture(); try {
     const signup = await f.request('/sign-up/email', { name: 'No', email: 'new@example.test', password });
@@ -81,4 +82,5 @@ test('password email escapes its private link in HTML and includes expiry withou
   const mail = passwordResetEmail(link);
   assert.ok(mail.text.includes(link)); assert.ok(mail.html.includes('&amp;')); assert.ok(mail.html.includes('&quot;'));
   assert.ok(mail.text.includes('10 minutes')); assert.equal(mail.subject.includes('fake'), false);
+});
 });

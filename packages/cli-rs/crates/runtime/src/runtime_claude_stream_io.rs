@@ -1541,6 +1541,7 @@ fn observe_claude_activity(
 /// thinking, or a tool, of which only the name is reported live.
 fn observe_claude_block_start(
     relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
+    agent: &protocol::SerializedAgent,
     channel_id: &str,
     value: &Value,
 ) {
@@ -1553,10 +1554,11 @@ fn observe_claude_block_start(
     };
     match block.get("type").and_then(Value::as_str) {
         Some("thinking" | "redacted_thinking") => {
-            crate::runtime_live_output::thinking(relay, channel_id)
+            crate::runtime_live_output::thinking(relay, agent, channel_id)
         }
         _ if claude_is_tool_use_block(block) => crate::runtime_live_output::tool(
             relay,
+            agent,
             channel_id,
             claude_tool_name(block).as_deref(),
             None,
@@ -1594,8 +1596,14 @@ pub(crate) async fn publish_claude_stream_trace(
         let delta = claude_partial_assistant_delta(state, value);
         // Whoever watches the Channel sees the turn as it comes, ahead of the
         // trace's gathered pieces.
-        crate::runtime_live_output::text(relay, agent, channel_id, &delta);
-        observe_claude_block_start(relay, channel_id, value);
+        crate::runtime_live_output::text_with_message_id(
+            relay,
+            agent,
+            channel_id,
+            state.partial_message_id.as_deref(),
+            &delta,
+        );
+        observe_claude_block_start(relay, agent, channel_id, value);
         state.partial_buffer.push_str(&delta);
     }
     // A reply writing into a page goes out as it comes, for the page to show it so: a `⟦write⟧`
@@ -1631,7 +1639,13 @@ pub(crate) async fn publish_claude_stream_trace(
             let message_id = claude_message_id(value);
             let text = claude_assistant_text(value);
             let delta = claude_assistant_delta_for_message(state, message_id.as_deref(), &text);
-            crate::runtime_live_output::text(relay, agent, channel_id, &delta);
+            crate::runtime_live_output::text_with_message_id(
+                relay,
+                agent,
+                channel_id,
+                message_id.as_deref(),
+                &delta,
+            );
             if !delta.is_empty() {
                 send_llm_trace_with_source(
                     relay,

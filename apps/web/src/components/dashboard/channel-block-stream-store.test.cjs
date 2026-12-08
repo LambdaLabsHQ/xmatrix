@@ -1,0 +1,224 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  createChannelBlockStreamStore,
+  resolveBlockStreamView,
+} = require("./channel-block-stream-store.ts");
+const { blockStreamNewMessages } = require("./live-reply-rows.ts");
+const { createChannelLive } = require("./channel-live.ts");
+const { buildTimeline } = require("./workspace-shell-recovered.tsx");
+
+const registration = { ownerUserId: "user-1", machineId: "machine-1", harness: "claude" };
+const agentFrom = {
+  kind: "agent",
+  identityId: "agent:claude",
+  label: "claude",
+  agentName: "claude",
+  userId: "user-1",
+  email: "",
+  instanceId: "instance-1",
+  instanceLabel: "claude:1",
+  registration,
+};
+const humanFrom = {
+  kind: "user",
+  identityId: "user:user-1",
+  label: "Daniel",
+  userId: "user-1",
+  email: "daniel@example.test",
+};
+
+function createSyncStore() {
+  const scheduled = [];
+  const store = createChannelBlockStreamStore({
+    schedule: (flush) => {
+      scheduled.push(flush);
+      return () => {
+        const idx = scheduled.indexOf(flush);
+        if (idx >= 0) scheduled.splice(idx, 1);
+      };
+    },
+    now: () => 1_700_000_000_000,
+  });
+  return {
+    store,
+    drain: () => {
+      while (scheduled.length > 0) scheduled.shift()();
+    },
+  };
+}
+
+function stateFrame(blockId, entityVersion, liveRev, status, extra = {}) {
+  return { type: "channel_block_state", channelId: "ch-1", blockId, entityVersion, liveRev, status, ...extra };
+}
+
+test("new unpersisted block streams monotonically and keeps newBlocks array reference stable across deltas", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  store.receive(stateFrame("b-new", 0, 1, "streaming", {
+    body: "Hello",
+    from: agentFrom,
+    placement: { underMessageId: "m-1" },
+    since: 1_700_000_000_100,
+  }));
+  drain();
+
+  const rowsAfterOpen = store.newBlocks();
+  assert.equal(rowsAfterOpen.length, 1);
+  assert.equal(rowsAfterOpen[0].blockId, "b-new");
+  assert.equal(rowsAfterOpen[0].writing, true);
+  assert.equal(store.entry("b-new")?.body, "Hello");
+
+  store.receive(stateFrame("b-new", 0, 2, "streaming", { baseLiveRev: 1, append: " world" }));
+  drain();
+
+  // Body updated, but timeline row array reference is strictly identical (zero timeline rebuild).
+  assert.equal(store.newBlocks(), rowsAfterOpen);
+  assert.equal(store.entry("b-new")?.body, "Hello world");
+  assert.deepEqual(resolveBlockStreamView(store.entry("b-new"), undefined), {
+    text: "Hello world",
+    streaming: true,
+  });
+});
+
+test("commit handoff has zero flash whether channel_block_state(1,0) or channel_message_received arrives first", () => {
+  // Order A: DO persisted frame arrives 2ms BEFORE channel_message_received.
+  {
+    const { store, drain } = createSyncStore();
+    store.focus("ch-1");
+    store.receive(stateFrame("b-order-a", 0, 1, "streaming", { body: "Draft", from: agentFrom, since: 1_700_000_000_100 }));
+    store.receive(stateFrame("b-order-a", 1, 0, "persisted", { body: "Draft final" }));
+    drain();
+
+    // Still held in newBlocks (writing: false) so row does not vanish before channel_message_received lands.
+    assert.equal(store.newBlocks().length, 1);
+    assert.equal(store.newBlocks()[0].writing, false);
+    assert.deepEqual(resolveBlockStreamView(store.entry("b-order-a"), undefined), {
+      text: "Draft final",
+      streaming: false,
+    });
+
+    // Once channel_message_received arrives, provisional row clears cleanly.
+    store.committed({
+      messageId: "b-order-a",
+      channelId: "ch-1",
+      body: "Draft final",
+      from: agentFrom,
+      sentAt: "2026-12-07T12:00:01.000Z",
+      entityVersion: 1,
+    });
+    assert.deepEqual(store.newBlocks(), []);
+    assert.equal(resolveBlockStreamView(store.entry("b-order-a"), 1), undefined);
+  }
+
+  // Order B: channel_message_received arrives BEFORE late (0, 99) streaming frame.
+  {
+    const { store, drain } = createSyncStore();
+    store.focus("ch-1");
+    store.receive(stateFrame("b-order-b", 0, 1, "streaming", { body: "Early", from: agentFrom, since: 1_700_000_000_100 }));
+    store.committed({
+      messageId: "b-order-b",
+      channelId: "ch-1",
+      body: "Committed body",
+      from: agentFrom,
+      sentAt: "2026-12-07T12:00:01.000Z",
+      entityVersion: 1,
+    });
+    store.receive(stateFrame("b-order-b", 0, 99, "streaming", { body: "Late stale frame" }));
+    drain();
+
+    assert.deepEqual(store.newBlocks(), []);
+    assert.equal(store.entry("b-order-b")?.entityVersion, 1);
+    assert.equal(store.entry("b-order-b")?.body, "Committed body");
+  }
+});
+
+test("in-place edit stream overlays existing block, bridges commit ahead of update, and ignores stale history", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  store.receive(stateFrame("m-2", 2, 1, "streaming", { body: "Step 1" }));
+  store.receive(stateFrame("m-2", 2, 2, "streaming", { baseLiveRev: 1, append: " -> Step 2" }));
+  drain();
+
+  // Existing block edits never enter newBlocks.
+  assert.deepEqual(store.newBlocks(), []);
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-2"), 2), {
+    text: "Step 1 -> Step 2",
+    streaming: true,
+  });
+
+  // Stale PG channel_history at entityVersion 2 must NEVER clobber active (2, 2) live stream.
+  store.reconcileHistory("ch-1", [{
+    messageId: "m-2",
+    channelId: "ch-1",
+    body: "Old v2",
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+    entityVersion: 2,
+  }]);
+  assert.equal(store.entry("m-2")?.body, "Step 1 -> Step 2");
+
+  // Persisted checkpoint (3, 0) arrives before channel_message_updated -> overlays v2 history smoothly.
+  store.receive(stateFrame("m-2", 3, 0, "persisted", { body: "Step 1 -> Step 2 (done)" }));
+  drain();
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-2"), 2), {
+    text: "Step 1 -> Step 2 (done)",
+    streaming: false,
+  });
+  // Once history catches up to entityVersion 3, overlay yields back to history body.
+  assert.equal(resolveBlockStreamView(store.entry("m-2"), 3), undefined);
+});
+
+test("gap delta fails closed without corruption and abort/rollback cannot be resurrected by stale frames", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  store.receive(stateFrame("b-gap", 0, 1, "streaming", { body: "Alpha", from: agentFrom }));
+  store.receive(stateFrame("b-gap", 0, 4, "streaming", { baseLiveRev: 3, append: " CORRUPT" }));
+  drain();
+  assert.equal(store.entry("b-gap")?.body, "Alpha");
+  assert.equal(store.entry("b-gap")?.liveRev, 1);
+
+  // Abort removes row from newBlocks and blocks late (0, 2) resurrection.
+  store.receive(stateFrame("b-gap", 0, 5, "abandoned"));
+  store.receive(stateFrame("b-gap", 0, 2, "streaming", { body: "Zombie" }));
+  drain();
+  assert.deepEqual(store.newBlocks(), []);
+  assert.equal(store.entry("b-gap")?.status, "abandoned");
+  assert.equal(resolveBlockStreamView(store.entry("b-gap"), undefined), undefined);
+});
+
+test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot and channelLive resets on focus/down", () => {
+  const scheduled = [];
+  const channelLive = createChannelLive({
+    schedule: (flush) => {
+      scheduled.push(flush);
+      return () => {};
+    },
+  });
+  const ws = { readyState: 1, send: () => {} };
+  channelLive.focused(ws, "ch-1");
+  channelLive.blockStream.receive(stateFrame("b-mid", 0, 1, "streaming", {
+    body: "Inserted under m-1",
+    from: agentFrom,
+    placement: { underMessageId: "m-1" },
+    since: Date.parse("2026-12-07T12:05:00.000Z"),
+  }));
+  while (scheduled.length > 0) scheduled.shift()();
+
+  const history = [
+    { messageId: "m-1", channelId: "ch-1", body: "First", from: humanFrom, sentAt: "2026-12-07T12:01:00.000Z", sequence: 1 },
+    { messageId: "m-2", channelId: "ch-1", body: "Second", from: humanFrom, sentAt: "2026-12-07T12:02:00.000Z", sequence: 2 },
+  ];
+  const synthesized = blockStreamNewMessages(channelLive.blockStream.newBlocks(), "ch-1", history, new Map());
+  const channel = { id: "ch-1", spaceId: "sp-1", name: "doc", presence: { channelId: "ch-1", humans: new Map(), instances: new Map() } };
+  const timeline = buildTimeline([...history, ...synthesized], channel, [channel]);
+  assert.deepEqual(timeline.map((item) => item.messageId), ["m-1", "b-mid", "m-2"]);
+  assert.equal(synthesized[0].parentMessageId, "m-1");
+  assert.ok(synthesized[0].position);
+
+  channelLive.socketDown();
+  assert.deepEqual(channelLive.blockStream.newBlocks(), []);
+  assert.equal(channelLive.blockStream.entry("b-mid"), undefined);
+});

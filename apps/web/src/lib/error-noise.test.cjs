@@ -1,7 +1,18 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
-const { earlyScriptLocation, isBrowserNotice, isBrowserNoticeReport, isClientDisconnect, isStaleBuild } = require("./error-noise.ts");
+const {
+  earlyScriptLocation,
+  isAppShellRouteLocation,
+  isBrowserNotice,
+  isBrowserNoticeReport,
+  isClientDisconnect,
+  isStaleBuild,
+  onErrorEventFacts,
+  redactAppShellLocation,
+  rejectionEventFacts,
+  screenFailureEventFacts,
+} = require("./error-noise.ts");
 const { webErrorReporting } = require("./server-error-reporting.ts");
 
 test("a stale build is recognised from a failed chunk fetch or a module webpack no longer has", () => {
@@ -40,6 +51,103 @@ test("XMATRIX-WEB-10/11: an early script error keeps its path, line and column, 
   }), { script: "https://xmatrix.page/_next/static/chunks/app/page.js", line: 12, column: 4 });
   assert.deepEqual(earlyScriptLocation({ filename: "", lineno: 0, colno: 0 }), {});
   assert.deepEqual(earlyScriptLocation({}), {});
+});
+
+test("XMATRIX-WEB-17: app-shell locations drop Space and Channel ids; chunk URLs stay", () => {
+  assert.equal(
+    redactAppShellLocation("/app/example-space/channels/example-channel-7cf7b84cf8e0"),
+    "/app/*/channels/*",
+  );
+  assert.equal(
+    redactAppShellLocation("https://xmatrix.sh/app/space-1/channels/chan-2"),
+    "https://xmatrix.sh/app/*/channels/*",
+  );
+  assert.equal(
+    redactAppShellLocation("https://xmatrix.sh/_next/static/chunks/app/page.js"),
+    "https://xmatrix.sh/_next/static/chunks/app/page.js",
+  );
+  assert.equal(isAppShellRouteLocation("/app/*/channels/*"), true);
+  assert.equal(isAppShellRouteLocation("https://xmatrix.sh/_next/static/chunks/app/page.js"), false);
+});
+
+test("XMATRIX-WEB-17: onerror facts keep location flags without the error text", () => {
+  const empty = onErrorEventFacts({
+    filename: "/app/example-space/channels/example-channel",
+    lineno: 1777,
+    colno: 34,
+    error: new Error(""),
+  });
+  assert.equal(empty.script, "/app/*/channels/*");
+  assert.equal(empty.line, 1777);
+  assert.equal(empty.column, 34);
+  assert.equal(empty.hasError, true);
+  assert.equal(empty.emptyMessage, true);
+  assert.equal(empty.messageLen, 0);
+  assert.equal(empty.errorName, "Error");
+  assert.equal(empty.routeFrame, true);
+  assert.ok(!JSON.stringify(empty).includes("example-channel"));
+
+  const resource = onErrorEventFacts({
+    filename: "https://xmatrix.sh/_next/static/chunks/x.js",
+    lineno: 1,
+    colno: 1,
+    error: null,
+    message: "",
+    target: { tagName: "img" },
+  });
+  assert.equal(resource.hasError, false);
+  assert.equal(resource.errorName, "null");
+  assert.equal(resource.resourceTag, "IMG");
+  assert.equal(resource.routeFrame, undefined);
+});
+
+test("XMATRIX-WEB-19: rejection facts keep TimeoutError shape without the message text", () => {
+  // Production WEB-19 had zero frames; clear the Node-filled stack to match.
+  const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  timeout.stack = "TimeoutError: The operation was aborted due to timeout";
+  const bare = rejectionEventFacts(timeout);
+  assert.equal(bare.rejection, true);
+  assert.equal(bare.domException, true);
+  assert.equal(bare.errorName, "TimeoutError");
+  assert.equal(bare.hasError, true);
+  assert.equal(bare.emptyMessage, false);
+  assert.equal(bare.messageLen, "The operation was aborted due to timeout".length);
+  assert.equal(bare.emptyStack, true);
+  assert.equal(bare.stackFrames, 0);
+  assert.equal(bare.hasCause, false);
+  assert.ok(!JSON.stringify(bare).includes("aborted due to timeout"));
+
+  const withStack = new DOMException("Request exceeded its deadline", "TimeoutError");
+  withStack.stack = "TimeoutError: Request exceeded its deadline\n    at fetchTicket (https://xmatrix.sh/_next/static/chunks/app/page.js:10:20)";
+  const located = rejectionEventFacts(withStack);
+  assert.equal(located.emptyStack, false);
+  assert.equal(located.stackFrames, 1);
+  assert.equal(located.script, "https://xmatrix.sh/_next/static/chunks/app/page.js");
+  assert.ok(!JSON.stringify(located).includes("exceeded its deadline"));
+
+  const caused = new DOMException("outer", "TimeoutError");
+  Object.defineProperty(caused, "cause", { value: new TypeError("inner") });
+  assert.equal(rejectionEventFacts(caused).causeName, "TypeError");
+});
+
+test("screenFailureEventFacts keeps boundary, digest, and stack shape without message text", () => {
+  const error = Object.assign(
+    new TypeError("SENTINEL private conversation message"),
+    { digest: "1234567890" },
+  );
+  error.stack = "TypeError: SENTINEL private conversation message\n    at Panel (https://xmatrix.sh/app/space-secret/channels/chan-secret:10:20)";
+  const facts = screenFailureEventFacts(error, "global");
+  assert.equal(facts.boundary, "global");
+  assert.equal(facts.hasDigest, true);
+  assert.equal(facts.digest, "1234567890");
+  assert.equal(facts.errorName, "TypeError");
+  assert.equal(facts.stackFrames, 1);
+  assert.equal(facts.emptyStack, false);
+  assert.equal(facts.script, "https://xmatrix.sh/app/*/channels/*");
+  assert.equal(facts.routeFrame, true);
+  assert.ok(!JSON.stringify(facts).includes("SENTINEL"));
+  assert.ok(!JSON.stringify(facts).includes("space-secret"));
+  assert.ok(!JSON.stringify(facts).includes("chan-secret"));
 });
 
 test("only a response the visitor stopped reading counts as a disconnect", () => {

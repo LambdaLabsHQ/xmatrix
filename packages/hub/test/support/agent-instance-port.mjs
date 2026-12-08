@@ -9,7 +9,7 @@ import {
  * in `commands` and answers it with `respond`; history is inert.
  */
 export function recordingAgentInstancePort({ respond = () => ({}), signals = { async publish() {} },
-  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, holdsNornRequest, recordSignedOutTurn, updateWorkActivity } = {}) {
+  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, handoffUsageLimitedInstance, holdsNornRequest, recordSignedOutTurn, updateWorkActivity, upsertEvaluationTrace } = {}) {
   const commands = [];
   const port = new PostgresAgentInstancePort({
     atomicInstanceConnect: true,
@@ -27,6 +27,12 @@ export function recordingAgentInstancePort({ respond = () => ({}), signals = { a
         async updateWorkActivity(input) {
           commands.push({ family: "update-work-activity", input, context: undefined });
           return updateWorkActivity(input);
+        },
+      } : {}),
+      ...(upsertEvaluationTrace ? {
+        async upsertEvaluationTrace(input) {
+          commands.push({ family: "upsert-evaluation-trace", input, context: undefined });
+          return upsertEvaluationTrace(input);
         },
       } : {}),
     },
@@ -48,6 +54,15 @@ export function recordingAgentInstancePort({ respond = () => ({}), signals = { a
       commands.push({ family: "offer-usage-limit-retry", input });
       return offerUsageLimitRetry(input);
     } } : {}),
+    ...(handoffUsageLimitedInstance ? { handoffUsageLimitedInstance: async (input) => {
+      commands.push({ family: "reconcile-usage-limit-handoff", input });
+      return handoffUsageLimitedInstance(input);
+    } } : {
+      handoffUsageLimitedInstance: async (input) => {
+        commands.push({ family: "reconcile-usage-limit-handoff", input });
+        return respond("reconcile-usage-limit-handoff", input);
+      },
+    }),
     ...(holdsNornRequest ? { holdsNornRequest: async (session) => holdsNornRequest(session) } : {}),
     ...(signedOutTurn ? { signedOutTurn: async (session) => {
       commands.push({ family: "signed-out-turn", input: session.principal.runId });

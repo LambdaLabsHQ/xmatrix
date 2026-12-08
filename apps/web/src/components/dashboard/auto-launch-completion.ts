@@ -1,16 +1,14 @@
 import { registrationMachineName } from "./machine-name-presentation";
 import {
   AUTO_LAUNCH_FIELDS,
-  agentPresetForLauncher,
   formatAutoLaunchMention,
-  formatHandoffMention,
-  isAutoHandoffSuccessor,
   launchHarnessParameters,
   machineLaunchTagValue,
   machineMentionValue,
   machineTagSelects,
   parseAutoLaunchMentions,
-  parseHandoffInstanceMentions,
+  parseLaunchConditions,
+  pendingBlockCommands,
   routingModelOptionNamed,
   routingModelWrittenName,
   type AutoLaunchField,
@@ -75,17 +73,62 @@ function launchValueMatches(candidate: MentionCandidate, typed: string): boolean
 }
 
 /**
+ * Fields already declared after `afterOffset` on the same summon (before any
+ * newline or prose), so editing in the middle of an existing summon never
+ * offers duplicate conditions that Hub would reject.
+ */
+export function trailingSummonFields(body: string, afterOffset: number): ReadonlySet<AutoLaunchField> {
+  if (afterOffset < 0 || afterOffset >= body.length) return new Set();
+  const tail = body.slice(afterOffset);
+  if (!/^[\t\p{Zs}]+/u.test(tail)) return new Set();
+  const parsed = parseLaunchConditions(tail, 0);
+  const fields = new Set<AutoLaunchField>();
+  for (const condition of parsed.conditions) {
+    fields.add(condition.field);
+  }
+  return fields;
+}
+
+/** Whether a candidate's own launch field key (or `param.<id>` key) starts with `typed`. */
+function launchFieldKeyMatches(candidate: MentionCandidate, typed: string): boolean {
+  const field = candidate.launchField;
+  if (!field) return false;
+  if (field !== "parameters") return field.startsWith(typed);
+  const colon = candidate.name.indexOf(":");
+  const key = (colon >= 0 ? candidate.name.slice(0, colon) : candidate.name).toLowerCase();
+  const paramId = key.startsWith("param.") ? key.slice(6) : key;
+  return key.startsWith(typed) || paramId.startsWith(typed);
+}
+
+/**
  * Candidates for a word typed after a summon. A field name or `field:value`
- * filters as before; a bare value (`Lap`) finds every condition whose value
+ * filters by field; a bare value (`Lap`) finds every condition whose value
  * it names, so the second condition needs no more typing than the first.
+ * When `query` is a field prefix (e.g. `m`, `mo`, `ma`, `ef`), matching
+ * launch-field keys rank ahead of `param.*` and value-prefix matches instead
+ * of falling back to arbitrary substring matches across `repo:`/`pwd:` names.
  */
 export function launchFieldCandidates(candidates: MentionCandidate[], query: string): MentionCandidate[] {
   if (!query || query.includes(":")) return filterLaunchCandidates(candidates, query);
   const typed = query.toLowerCase();
   const byValue = candidates.filter(candidate => candidate.id !== "launch:auto" && launchValueMatches(candidate, typed));
   if (!launchFieldPrefix(query)) return byValue;
-  const byField = filterLaunchCandidates(candidates, query);
-  return [...byField, ...byValue.filter(candidate => !byField.includes(candidate))];
+  const byPrimaryField = candidates.filter(
+    candidate => candidate.launchField && candidate.launchField !== "parameters" && candidate.launchField.startsWith(typed),
+  );
+  const byParamField = candidates.filter(
+    candidate => candidate.launchField === "parameters" && launchFieldKeyMatches(candidate, typed),
+  );
+  const ordered: MentionCandidate[] = [];
+  const seen = new Set<MentionCandidate>();
+  for (const group of [byPrimaryField, byParamField, byValue]) {
+    for (const candidate of group) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      ordered.push(candidate);
+    }
+  }
+  return ordered;
 }
 
 export function filterLaunchCandidates(candidates: MentionCandidate[], query: string): MentionCandidate[] {
@@ -120,6 +163,7 @@ export const AUTO_LAUNCH_FIELD_LABEL: Record<AutoLaunchField, string> = {
   harness: "Agent",
   launch: "Launch",
   parameters: "Harness parameter",
+  goal: "Goal",
 };
 
 /** Suggestions use visible catalog facts. Selecting a label never grants access. */
@@ -261,87 +305,48 @@ export function summonConditionCandidates(candidates: MentionCandidate[], query:
   return matched.map(candidate => ({ ...candidate, name: `@${candidate.name}` }));
 }
 
-/**
- * Condition-first candidates for `:handoff:@<query>`, e.g. `:handoff:@Lap` ->
- * `@<source>:<n>:handoff:@machine:Laptop`. Locations (`repo:`, `pwd:`) are
- * excluded because a handoff inherits the source work site.
- */
-export function handoffSuccessorConditionCandidates(
-  sourceMention: string,
-  registrations: readonly AgentRegistrationSummary[] = [],
-  query: string,
-  autoDescription?: string,
-): MentionCandidate[] {
-  const all = autoLaunchCandidates(undefined, {}, registrations, autoDescription);
-  const matched = query
-    ? summonConditionCandidates(all, query)
-    : all
-        .filter(candidate => candidate.launchField && candidate.launchField !== "harness")
-        .map(candidate => ({ ...candidate, name: `@${candidate.name}` }));
-  return matched
-    .filter(candidate => candidate.launchTags && Object.keys(candidate.launchTags).length > 0)
-    .map(candidate => ({
-      ...candidate,
-      id: `handoff:${sourceMention}:${candidate.id}`,
-      mention: formatHandoffMention(sourceMention, candidate.launchTags!, true).slice(1),
-      action: "handoff-instance" as const,
-      completionSuffix: " " as const,
-      launchTags: undefined,
-    }));
-}
+const HORIZONTAL_SPACE_START_RE = /^[\t\p{Zs}]/u;
 
 /** Only an explicit completion replaces the active fragment; surrounding text is immutable. */
 export function completeLaunchFragment(body: string, active: ActiveMention, picked: AutoLaunchTags) {
   const prefix = body.slice(0, active.start);
   const hasConditions = Object.keys(picked).length > 0;
   const summon = summonAtCompletion(prefix, active.start);
+  const suffix = body.slice(active.tokenEnd);
+  const hasHorizontalSpace = HORIZONTAL_SPACE_START_RE.test(suffix);
   if (picked.harness) {
     const start = summon?.start ?? active.start;
-    const head = summon?.handoffPrefix ?? "";
-    const fragment = `${head}${formatAutoLaunchMention({ ...summon?.tags, ...picked }, true)}`;
-    const suffix = body.slice(active.tokenEnd);
-    const inserted = fragment + (/^\s/u.test(suffix) ? "" : " ");
-    return { value: body.slice(0, start) + inserted + suffix, cursor: start + inserted.length };
+    const fragment = formatAutoLaunchMention({ ...summon?.tags, ...picked }, true);
+    const inserted = fragment + (hasHorizontalSpace ? "" : " ");
+    return {
+      value: body.slice(0, start) + inserted + suffix,
+      cursor: start + inserted.length + (hasHorizontalSpace ? 1 : 0),
+    };
   }
   const canonical = formatAutoLaunchMention(picked);
   // A condition after a summon is just a field. A fresh condition is itself the
   // summon's first word (`@machine:Laptop`); a fresh Auto inserts `@auto`.
   const fragment = !hasConditions ? canonical
     : `${summon ? "" : "@"}${canonical.slice("@auto ".length)}`;
-  const suffix = body.slice(active.tokenEnd);
-  const inserted = fragment + (/^\s/u.test(suffix) ? "" : " ");
-  return { value: prefix + inserted + suffix, cursor: prefix.length + inserted.length };
+  const inserted = fragment + (hasHorizontalSpace ? "" : " ");
+  return {
+    value: prefix + inserted + suffix,
+    cursor: prefix.length + inserted.length + (hasHorizontalSpace ? 1 : 0),
+  };
 }
 
-export type CompletionSummon = AutoLaunchMention & {
-  /** Present when continuing a handoff (`@source:n:handoff:`), so picking a harness keeps it. */
-  handoffPrefix?: string;
-};
+export type CompletionSummon = AutoLaunchMention;
 
 /**
- * The summon or handoff a condition typed at `tokenStart` is being added to.
+ * The declarative summon a condition typed at `tokenStart` is being added to.
  *
- * A message may summon or hand off several Agents, so a picked condition
- * belongs to the one this word continues rather than to whichever comes first.
- * Only whitespace may separate them: once a word intervenes, the author has
- * moved on and is writing prose or a new one.
+ * A message may summon several Agents, so a picked condition belongs to the
+ * one this word continues rather than to whichever comes first. Only
+ * whitespace may separate them: once a word intervenes, the author has moved
+ * on and is writing prose or a new one.
  */
 export function summonAtCompletion(body: string, tokenStart: number): CompletionSummon | undefined {
-  const handoffs: CompletionSummon[] = parseHandoffInstanceMentions(body).map(handoff => {
-    const harness = !handoff.conditionFirst && !isAutoHandoffSuccessor(handoff.successorName)
-      ? agentPresetForLauncher(handoff.successorName)?.id ?? handoff.successorName
-      : handoff.tags.harness;
-    return {
-      start: handoff.start,
-      end: handoff.end,
-      text: body.slice(handoff.start, handoff.end),
-      tags: { ...handoff.tags, ...(harness ? { harness } : {}) },
-      conditions: handoff.conditions,
-      ...(handoff.error ? { error: handoff.error } : {}),
-      handoffPrefix: body.slice(handoff.start, handoff.successorStart),
-    };
-  });
-  const candidates: CompletionSummon[] = [...parseAutoLaunchMentions(body), ...handoffs]
+  const candidates: CompletionSummon[] = [...parseAutoLaunchMentions(body)]
     .sort((left, right) => left.end - right.end);
   for (let index = candidates.length - 1; index >= 0; index--) {
     const summon = candidates[index]!;
@@ -352,30 +357,19 @@ export function summonAtCompletion(body: string, tokenStart: number): Completion
 }
 
 /**
- * Inserts `@<source>:handoff:@` at the start of the composer draft so the
- * completion panel opens immediately for targets and launch parameters while
- * preserving any message text the author already typed.
+ * True when `summon` is already landed in `landedDraft` (i.e. NOT present in
+ * `pendingBlockCommands(landedDraft, draft)`). An already-landed summon must
+ * never passively pop open the trailing-space Condition list (or match bare
+ * prose words as launch fields) when the caret returns to it.
  */
-export function insertHandoffIntoDraft(
+export function isSummonAlreadyLanded(
+  landedDraft: string | undefined,
   draft: string,
-  source: string,
-): { value: string; cursor: number } {
-  const target = source.trim().replace(/^[@＠]/u, "");
-  if (!target) return { value: draft, cursor: draft.length };
-  const token = `@${target}:handoff:@`;
-  const trimmed = draft.trimStart();
-  let remainder = trimmed;
-  const parsed = parseHandoffInstanceMentions(trimmed);
-  if (parsed[0] && parsed[0].start === 0) {
-    remainder = trimmed.slice(parsed[0].end).trimStart();
-  } else {
-    const partial = /^[@＠][^\s:]+:[1-9]\d*:handoff:(?:[@＠][^\s]*)?/u.exec(trimmed);
-    if (partial) {
-      remainder = trimmed.slice(partial[0].length).trimStart();
-    }
-  }
-  if (!remainder) {
-    return { value: token, cursor: token.length };
-  }
-  return { value: `${token} ${remainder}`, cursor: token.length };
+  summon: Pick<CompletionSummon, "start" | "end"> | undefined,
+): boolean {
+  if (!landedDraft || !summon) return false;
+  const pending = pendingBlockCommands(landedDraft, draft);
+  return !pending.some(
+    (command) => command.kind === "summon" && command.start <= summon.start && command.end >= summon.end,
+  );
 }

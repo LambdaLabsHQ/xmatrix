@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { createAuthorityDatabase, enqueueNornEventDeliveries, PostgresNornProgramRepository, readNornRequest, readNornRequestsOfPerson, readWaitingNornPrograms, NORN_CHANNEL_DUE_SQL } from "../../db/dist/index.js";
 import { fenceChannelRunsForStop } from "../../db/dist/channel-stop-fence.js";
 import { initialMessageSource } from "../../db/dist/runtime-initial-input.js";
 import { integration, isolatedPostgres, seedOwnedTestSpace } from "../../db/test/postgres-database.fixture.mjs";
-import { nornStartLedger, nornStep } from "../src/norn-host.ts";
+import { nornQuestionSource, nornStartLedger, nornStep } from "../src/norn-host.ts";
 
 const placement = { spaceId: "space", shardId: "shard-0", placementEpoch: 1 };
 const source = `switch run(@codex, "Review the design")->wait {
@@ -56,6 +57,7 @@ async function conversation(prefix, body) {
   }
 }
 
+describe("norn programs postgres", { concurrency: 4 }, () => {
 integration("a program's ledger, its delivery and its holder live in PostgreSQL, and an abandoned request is never silent", () =>
   conversation("norn_programs", async ({ sql, message, programs, scope, execution, instance, due, inTransaction, database }) => {
     await message("program", 1, "user", "owner");
@@ -352,7 +354,9 @@ integration("only the Agent that asked a question with a command calls it off, a
     const work = await programs.channelWork(scope());
     assert.deepEqual(work.closings.map(closing => [closing.programId, closing.holderUserId, closing.reply.tag]),
       [["norn-ask:question", "owner", "Cancelled"]]);
-    assert.deepEqual(work.reports.map(report => [report.programId, report.ended.error]), [["norn-ask:question", "Called off by the Agent that asked"]]);
+    assert.deepEqual(work.reports.map(report => [report.programId, report.ended.error, report.authorInstanceId]),
+      [["norn-ask:question", "Called off by the Agent that asked", "channel:4"]],
+      "Agent-authored end reports expose authorInstanceId so norn-end can wake without launch (XMATRIX-HUB-FJ)");
   }));
 
 integration("of the Runs one delivery started, the one that took it is let go when the request ends", () =>
@@ -561,4 +565,109 @@ integration("a Run killed mid-turn settles its Norn request Broke without respaw
     const [handedOn] = (await programs.channelWork(scope())).deliveries;
     assert.deepEqual([handedOn.requestId, handedOn.epoch, handedOn.handedOn], [crashedDelivery.requestId, 1, true]);
   }));
+
+integration("starting a new Page program Run or removing a stopped block clears stale norn-end Needs you waits", () =>
+  conversation("norn_page_end_wait_clear", async ({ sql, message, programs, scope }) => {
+    await message("norn-page:run-1", 1, "system", "xmatrix");
+    await message("norn-end:norn-page:run-1", 2, "system", "xmatrix");
+    await message("human-wait-msg", 3, "agent", "channel:1");
+    await sql(`INSERT INTO data.message_attention
+        (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
+      VALUES
+        ('space','user:owner','channel','norn-end:norn-page:run-1','mention',2,now(),TRUE),
+        ('space','user:owner','channel','human-wait-msg','mention',3,now(),TRUE)`);
+
+    // Starting Run 2 of the Page program clears norn-end:norn-page:run-1 without touching unrelated waits.
+    await message("norn-page:run-2", 4, "system", "xmatrix");
+    const started = await programs.start({
+      ...scope("norn-page:run-2"),
+      authorKind: "user",
+      authorId: "owner",
+      authorityUserId: "owner",
+      source,
+      page: { pageId: "page-1", name: "stability" },
+      ledger: nornStartLedger,
+    }, nornStep());
+    assert.equal(started.status, "running");
+
+    const afterStart = await sql(`SELECT message_id, awaiting_response FROM data.message_attention
+      WHERE space_id='space' AND channel_id='channel' ORDER BY timeline_sequence`);
+    assert.deepEqual(afterStart, [
+      { message_id: "norn-end:norn-page:run-1", awaiting_response: false },
+      { message_id: "human-wait-msg", awaiting_response: true },
+    ]);
+    const revAfterStart = await sql(`SELECT revision FROM data.message_attention_revisions
+      WHERE space_id='space' AND subject_id='user:owner' AND channel_id='channel'`);
+    assert.equal(Number(revAfterStart[0].revision), 1);
+
+    // Removing a stopped block via clearPageEndWaits clears a subsequent norn-end wait and bumps revision again.
+    await message("norn-end:norn-page:run-2", 5, "system", "xmatrix");
+    await sql(`INSERT INTO data.message_attention
+        (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
+      VALUES ('space','user:owner','channel','norn-end:norn-page:run-2','mention',5,now(),TRUE)`);
+    await programs.clearPageEndWaits({ requestId: randomUUID(), channelId: "channel" });
+
+    const afterClear = await sql(`SELECT message_id, awaiting_response FROM data.message_attention
+      WHERE space_id='space' AND channel_id='channel' ORDER BY timeline_sequence`);
+    assert.deepEqual(afterClear, [
+      { message_id: "norn-end:norn-page:run-1", awaiting_response: false },
+      { message_id: "human-wait-msg", awaiting_response: true },
+      { message_id: "norn-end:norn-page:run-2", awaiting_response: false },
+    ]);
+    const revAfterClear = await sql(`SELECT revision FROM data.message_attention_revisions
+      WHERE space_id='space' AND subject_id='user:owner' AND channel_id='channel'`);
+    assert.equal(Number(revAfterClear[0].revision), 2);
+  }));
+
+integration("advancePersonRequest verifies person ownership, locks, advances, and settles in a single transaction", () =>
+  conversation("norn_person_fast", async ({ sql, message, programs, scope }) => {
+    await message("person-fast", 1, "user", "owner");
+    await sql(`INSERT INTO control.auth_users (id,name,email,handle,profile_version,created_at,updated_at)
+      VALUES ('owner','Owner','owner@example.com','owner',1,now(),now()) ON CONFLICT (id) DO NOTHING`);
+    const built = nornQuestionSource({ verb: "choose", who: "@Owner", question: "Pick one", options: ["A", "B"] });
+    assert.ok(!("refusal" in built), "choice question compiles cleanly");
+    const started = await programs.start({
+      ...scope("person-fast"),
+      authorKind: "user",
+      authorId: "owner",
+      authorityUserId: "owner",
+      source: built.source,
+      ledger: nornStartLedger,
+    }, nornStep());
+    assert.equal(started.status, "running");
+    const [delivery] = (await programs.channelWork(scope())).deliveries;
+    await programs.delivered({
+      ...scope("person-fast"),
+      ledgerRequestId: delivery.requestId,
+      epoch: 0,
+      holderUserId: "owner",
+    });
+
+    // Someone else cannot answer the person's card.
+    const wrongUser = await programs.advancePersonRequest(
+      { requestId: randomUUID(), channelId: "channel", requestRef: delivery.requestRef, userId: "someone-else" },
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "A" } }),
+    );
+    assert.equal(wrongUser, undefined);
+
+    // The holder answers in a single transaction; settledReply + settled_at commit together.
+    const answered = await programs.advancePersonRequest(
+      { requestId: randomUUID(), channelId: "channel", requestRef: delivery.requestRef, userId: "owner" },
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "A" } }),
+    );
+    assert.ok(answered);
+    assert.equal(answered.held.programId, "person-fast");
+    assert.equal(answered.held.deliveryMessageId, delivery.deliveryMessageId);
+    assert.equal(answered.result.status, "completed");
+    assert.equal(answered.result.refusal, undefined);
+    assert.equal(answered.result.settledReply?.tag, "Answered");
+
+    // A second call after settlement returns undefined because settled_at IS NOT NULL.
+    const repeat = await programs.advancePersonRequest(
+      { requestId: randomUUID(), channelId: "channel", requestRef: delivery.requestRef, userId: "owner" },
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "B" } }),
+    );
+    assert.equal(repeat, undefined);
+  }));
+});
 

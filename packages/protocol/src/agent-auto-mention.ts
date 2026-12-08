@@ -6,7 +6,7 @@ import { filterOperationalMentions } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
 
-export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters";
+export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters" | "goal";
 export const AUTO_LAUNCH_FIELDS = INTERACTION_LAUNCH_FIELDS as readonly AutoLaunchField[];
 export type AutoLaunchTags = Partial<Record<AutoLaunchField, string>>;
 export const RETIRED_AGENT_LAUNCH_NOTICE = "The :new and :once launch suffixes are retired. Address the Agent with @auto repo:owner/repo.";
@@ -106,13 +106,19 @@ export function formatHandoffMention(sourceAddress: string, tags: AutoLaunchTags
 }
 
 function conditionValue(source: string): string {
-  return source.startsWith('"') ? source.slice(1, -1).replaceAll('""', '"') : source;
+  if (source.startsWith('"')) {
+    return source.slice(1, -1).replaceAll('""', '"').replaceAll('\\"', '"');
+  }
+  if (source.startsWith("'")) {
+    return source.slice(1, -1).replaceAll("\\'", "'");
+  }
+  return source;
 }
 
 /** Cross-field rules stay here so both the current and the legacy grammar fail closed alike. */
 function validateTags(tags: AutoLaunchTags): void {
   for (const [key, value] of Object.entries(tags) as [AutoLaunchField, string][]) {
-    if (!value.trim() || value.length > (key === "pwd" || key === "repo" || key === "parameters" ? 4000 : 160) ||
+    if (!value.trim() || value.length > (key === "pwd" || key === "repo" || key === "parameters" || key === "goal" ? 4000 : 160) ||
         hasControlCharacter(value)) throw new Error("Invalid launch parameter value.");
   }
   if (tags.parameters) launchHarnessParameters(tags);
@@ -134,7 +140,7 @@ function validateTags(tags: AutoLaunchTags): void {
 }
 
 const PREVIEW_LAUNCH_FIELDS: ReadonlySet<string> = new Set([
-  "repo", "pwd", "machine", "model", "effort", "harness", "parameters",
+  "repo", "pwd", "machine", "model", "effort", "harness", "parameters", "goal",
 ]);
 
 /** Validate untrusted JSON launch tags using the same rules as message mentions. */
@@ -165,13 +171,40 @@ export function parseAutoLaunchTags(value: unknown): AutoLaunchTags {
  */
 const CONDITION_BREAK = "[\\t\\p{Zs}]";
 const CONDITION_FIELDS = INTERACTION_CONDITION_FIELDS_SOURCE;
+const QUOTED_DOUBLE = '"(?:[^"\\\\]|""|\\\\"|\\\\)*"';
+const QUOTED_SINGLE = "'(?:[^'\\\\]|\\\\'|\\\\)*'";
 const CONDITION = new RegExp(
-  `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):("(?:[^"]|"")*"|[^\\s"]+)(?=\\s|$)`, "u");
+  `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):(${QUOTED_DOUBLE}|${QUOTED_SINGLE}|[^\\s"'()]+)(?=[\\s()]|$)`, "u");
 const BROKEN_CONDITION = new RegExp(`^${CONDITION_BREAK}+(?:${CONDITION_FIELDS}|param\\.[^\\s:]*):`, "u");
 const RETIRED_MODE = new RegExp(`^${CONDITION_BREAK}+(?:mode|oneshot):`, "u");
 
+function assignConditionField(
+  rawKey: string,
+  rawValue: string,
+  start: number,
+  end: number,
+  valueStart: number,
+  tags: AutoLaunchTags,
+  conditions: AutoLaunchCondition[],
+): string | undefined {
+  const parameter = rawKey.startsWith("param.") ? rawKey.slice(6) : rawKey === "fast" ? "fast" : undefined;
+  const field = parameter ? "parameters" : rawKey as AutoLaunchField;
+  let selectedParameters: Record<string, string>;
+  try { selectedParameters = tags.parameters ? launchHarnessParameters(tags) : {}; }
+  catch { return "Invalid harness parameters."; }
+  if (parameter && !isHarnessParameterId(parameter)) return "Invalid harness parameter.";
+  if (parameter ? Object.hasOwn(selectedParameters, parameter) : Object.hasOwn(tags, field)) {
+    return "Each launch parameter can appear only once.";
+  }
+  const decoded = conditionValue(rawValue);
+  if (parameter) tags.parameters = JSON.stringify({ ...selectedParameters, [parameter]: decoded });
+  else tags[field] = decoded;
+  conditions.push({ field, start, end, valueStart });
+  return undefined;
+}
+
 /**
- * Read the `key:value` words that follow a mention.
+ * Read the `key:value` words that follow a mention (`@claude repo:o/r model:opus`).
  *
  * Conditions stop at the first word that is not a condition, so an unknown key
  * is ordinary prose rather than an error. A repeated or conflicting field is
@@ -182,20 +215,19 @@ export function parseLaunchConditions(body: string, from: number): Omit<AutoLaun
   const conditions: AutoLaunchCondition[] = [];
   let end = from;
   for (let match = CONDITION.exec(body.slice(end)); match; match = CONDITION.exec(body.slice(end))) {
-    const parameter = match[1].startsWith("param.") ? match[1].slice(6) : match[1] === "fast" ? "fast" : undefined;
-    const field = parameter ? "parameters" : match[1] as AutoLaunchField;
-    let selectedParameters: Record<string, string>;
-    try { selectedParameters = tags.parameters ? launchHarnessParameters(tags) : {}; }
-    catch { return { end, tags, conditions, error: "Invalid harness parameters." }; }
-    if (parameter && !isHarnessParameterId(parameter)) return { end, tags, conditions, error: "Invalid harness parameter." };
-    if (parameter ? Object.hasOwn(selectedParameters, parameter) : Object.hasOwn(tags, field)) {
-      return { end, tags, conditions, error: "Each launch parameter can appear only once." };
-    }
     const start = end + match[0].length - match[1]!.length - match[2]!.length - 1;
-    if (parameter) tags.parameters = JSON.stringify({ ...selectedParameters, [parameter]: conditionValue(match[2]!) });
-    else tags[field] = conditionValue(match[2]!);
-    end += match[0].length;
-    conditions.push({ field, start, end, valueStart: start + match[1]!.length + 1 });
+    const itemEnd = end + match[0].length;
+    const err = assignConditionField(
+      match[1]!,
+      match[2]!,
+      start,
+      itemEnd,
+      start + match[1]!.length + 1,
+      tags,
+      conditions,
+    );
+    if (err) return { end, tags, conditions, error: err };
+    end = itemEnd;
   }
   if (BROKEN_CONDITION.test(body.slice(end))) {
     return { end, tags, conditions, error: "Invalid launch parameter value." };
@@ -229,9 +261,54 @@ export function isAutoLaunchSummonText(text: string): boolean {
  */
 export function parseConditionSummon(body: string, at: number): Omit<AutoLaunchMention, "start" | "text"> | undefined {
   if (!isConditionSummonText(body.slice(at))) return undefined;
-  const parsed = parseLaunchConditions(`${body.slice(0, at)} ${body.slice(at + 1)}`, at);
-  // A first word that is not a whole condition (`@repo:` alone) is prose.
-  return parsed.conditions[0]?.start === at + 1 ? parsed : undefined;
+  const synthetic = `${body.slice(0, at)} ${body.slice(at + 1)}`;
+  const firstMatch = CONDITION.exec(synthetic.slice(at));
+  if (!firstMatch) return undefined;
+  const firstEnd = at + firstMatch[0].length;
+  const tags: AutoLaunchTags = {};
+  const conditions: AutoLaunchCondition[] = [];
+  const start = at + firstMatch[0].length - firstMatch[1]!.length - firstMatch[2]!.length - 1;
+  const firstErr = assignConditionField(
+    firstMatch[1]!,
+    firstMatch[2]!,
+    start,
+    firstEnd,
+    start + firstMatch[1]!.length + 1,
+    tags,
+    conditions,
+  );
+  if (firstErr) return { end: firstEnd, tags, conditions, error: firstErr };
+  const rest = parseLaunchConditions(body, firstEnd);
+  const mergedTags: AutoLaunchTags = { ...tags };
+  const mergedConditions = [...conditions];
+  let mergedError = rest.error;
+  for (const cond of rest.conditions) {
+    if (cond.field === "parameters") {
+      const prevParams = mergedTags.parameters ? launchHarnessParameters(mergedTags) : {};
+      const nextParams = rest.tags.parameters ? launchHarnessParameters(rest.tags) : {};
+      for (const key of Object.keys(nextParams)) {
+        if (Object.hasOwn(prevParams, key)) {
+          mergedError ??= "Each launch parameter can appear only once.";
+        }
+      }
+      mergedTags.parameters = JSON.stringify({ ...prevParams, ...nextParams });
+    } else if (Object.hasOwn(mergedTags, cond.field)) {
+      mergedError ??= "Each launch parameter can appear only once.";
+    } else {
+      mergedTags[cond.field] = rest.tags[cond.field];
+    }
+    mergedConditions.push(cond);
+  }
+  if (!mergedError) {
+    try { validateTags(mergedTags); }
+    catch (failure) { mergedError = (failure as Error).message; }
+  }
+  return {
+    end: rest.end,
+    tags: mergedTags,
+    conditions: mergedConditions,
+    ...(mergedError ? { error: mergedError } : {}),
+  };
 }
 
 /** Shared Auto/direct-runtime grammar. The exported name remains compatible

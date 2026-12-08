@@ -1,10 +1,18 @@
 "use client";
 
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  memo,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import type { FaceOf, WorkingPresenceRecord } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
-import { LiveAgentCursorStatus } from "../pages/collaborative-cursor";
+import { LiveAgentCursorStatus, PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
@@ -90,7 +98,7 @@ export function WorkingCursorRow({
   now: number;
   currentUserId?: string | null;
   away?: "above" | "below" | null;
-  onJump?: (blockId: string) => void;
+  onJump?: (blockId: string, sequence?: number, actorKey?: string) => void;
   onFallbackClick?: () => void;
   trailing?: ReactNode;
   className?: string;
@@ -123,7 +131,7 @@ export function WorkingCursorRow({
         disabled={!clickable}
         onClick={() => {
           if (record.blockId && onJump) {
-            onJump(record.blockId);
+            onJump(record.blockId, undefined, `${record.actor.kind}:${record.actor.id}`);
             return;
           }
           onFallbackClick?.();
@@ -165,9 +173,9 @@ export function WorkingCursorRow({
 const MAX_VISIBLE_EDGE_ACTORS = 4;
 
 /**
- * Off-viewport cursor flag styled identically to in-document pure solid-color cursors:
- * solid actor-color fill + crisp white directional chevron, name, and concise action
- * (zero white card border, zero inline circular avatar).
+ * Off-viewport collaborative cursor flag styled identically to in-document pure
+ * solid-color cursors: solid actor-color fill + concentric circular avatar +
+ * crisp white directional chevron, name, and concise live action.
  */
 function OffscreenEdgeActorPill({
   item,
@@ -186,7 +194,7 @@ function OffscreenEdgeActorPill({
   buttonRef?: (node: HTMLButtonElement | null) => void;
   style?: CSSProperties;
   anchorX?: number;
-  onJump: (blockId: string, sequence?: number) => void;
+  onJump: (blockId: string, sequence?: number, actorKey?: string) => void;
 }) {
   const mousePressHandled = useRef(false);
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
@@ -205,7 +213,6 @@ function OffscreenEdgeActorPill({
     <button
       ref={buttonRef}
       type="button"
-      data-testid={item.testId}
       data-offscreen-actor={item.actorKey}
       data-actor-kind={item.actorKind}
       data-block-id={item.blockId}
@@ -218,14 +225,14 @@ function OffscreenEdgeActorPill({
         // Touch keeps click semantics so a scroll gesture never triggers a jump.
         mousePressHandled.current = event.pointerType === "mouse" && event.button === 0
           && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-        if (mousePressHandled.current) onJump(item.blockId, item.sequence);
+        if (mousePressHandled.current) onJump(item.blockId, undefined, item.actorKey);
       }}
       onClick={(event) => {
         const handledMousePress = mousePressHandled.current && event.detail !== 0;
         mousePressHandled.current = false;
-        if (!handledMousePress) onJump(item.blockId, item.sequence);
+        if (!handledMousePress) onJump(item.blockId, undefined, item.actorKey);
       }}
-      aria-label={item.ariaLabel ?? `${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
+      aria-label={`${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
       title={`${fullLabel}（点击跳转）`}
       className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center py-0.5 text-left focus-visible:outline-none"
     >
@@ -313,7 +320,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
   direction: "above" | "below";
   blockIds: readonly string[];
   items?: readonly OffscreenActivityItem[];
-  onJump: (blockId: string, sequence?: number) => void;
+  onJump: (blockId: string, sequence?: number, actorKey?: string) => void;
   className?: string;
   /** `"track"` spans the viewport edge aligned to each cursor's in-document X; `"compact"` fits narrow margins. */
   layout?: "track" | "compact";
@@ -485,7 +492,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
               transform: `translate3d(${overflowOffsetPx}px, -50%, 0)`,
             }
             : undefined}
-          onClick={() => onJump(overflowItems[0]!.blockId, overflowItems[0]!.sequence)}
+          onClick={() => onJump(overflowItems[0]!.blockId, undefined, overflowItems[0]!.actorKey)}
           title={overflowItems.map((item) => (item.action ? `${item.name} · ${item.action}` : item.name)).join(" / ")}
           aria-label={`${overflowItems.length} more updating ${direction}`}
           className="inline-flex shrink-0 cursor-pointer items-center py-0.5 focus-visible:outline-none"
@@ -513,6 +520,91 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
       className={cn("group/edge-track app-offscreen-edge-track relative flex h-8 min-w-0 flex-1 items-center overflow-hidden", className)}
     >
       {carriage}
+    </div>
+  );
+});
+
+export interface BlockAttachedCursorItem {
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly color: string;
+  readonly label: string;
+  readonly verbText?: string;
+  readonly showCaret: boolean;
+  readonly face?: FaceOf;
+  readonly liveInstanceId?: string;
+  readonly persistedWorkStartedAt?: string;
+}
+
+/**
+ * Deduplicates primary, extra-active, and parked cursors assigned to one block
+ * in stable display order so non-prose cards, folded rows, event rows, and
+ * editing blocks render every assigned collaborative cursor without dropping any.
+ */
+export function collectBlockAttachedCursors(
+  primary: BlockAttachedCursorItem | undefined,
+  extraActive: readonly BlockAttachedCursorItem[] | undefined,
+  parked: readonly BlockAttachedCursorItem[] | undefined,
+): readonly BlockAttachedCursorItem[] {
+  const result: BlockAttachedCursorItem[] = [];
+  const seen = new Set<string>();
+  const add = (cursor: BlockAttachedCursorItem | undefined) => {
+    if (!cursor) return;
+    const key = `${cursor.actorKind}:${cursor.actorId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(cursor);
+  };
+  add(primary);
+  for (const item of extraActive ?? []) add(item);
+  for (const item of parked ?? []) add(item);
+  return result;
+}
+
+/**
+ * Renders unified pure solid-color `PageCollaborativeCursor` pills attached to a
+ * non-prose block (PR/GitHub slips, cards, folded rows, event rows, or blocks
+ * currently open in `LiveBlockEditor` with active Agent cursors) so scrolling to
+ * any block with an active cursor always reveals the exact same in-document cursor.
+ */
+export const BlockAttachedCursors = memo(function BlockAttachedCursors({
+  blockId,
+  cursors,
+  onCursorClick,
+  className,
+}: {
+  blockId: string;
+  cursors: readonly BlockAttachedCursorItem[];
+  onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
+  className?: string;
+}) {
+  if (cursors.length === 0) return null;
+  return (
+    <div
+      data-block-attached-cursors={blockId}
+      className={cn("mt-1.5 flex flex-wrap items-center gap-1.5", className)}
+    >
+      {cursors.map((cursor) => {
+        const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
+        return (
+          <PageCollaborativeCursor
+            key={actorKey}
+            actorKey={actorKey}
+            blockId={blockId}
+            color={cursor.color}
+            actorKind={cursor.actorKind}
+            label={cursor.label}
+            statusText={cursor.verbText || undefined}
+            face={cursor.face}
+            liveInstanceId={cursor.showCaret ? cursor.liveInstanceId : undefined}
+            persistedWorkStartedAt={cursor.showCaret ? cursor.persistedWorkStartedAt : undefined}
+            live={cursor.showCaret}
+            parked={!cursor.showCaret}
+            className="ml-0!"
+            onFlagClick={onCursorClick ? (event) => onCursorClick(cursor, event) : undefined}
+          />
+        );
+      })}
     </div>
   );
 });

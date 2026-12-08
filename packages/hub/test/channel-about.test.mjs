@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutRequest } from "../src/channel-about.ts";
+import {
+  channelAboutTriggerDelayMs,
+  isSubstantiveChannelEdit,
+  selectLightweightTextTaskOptions,
+  shouldGenerateChannelName,
+} from "../src/channel-about-policy.ts";
 import { spaceLanguage } from "../src/space-language.ts";
 
 const message = (sequence, body, extra = {}) => ({ sequence, body, sentAt: `2026-10-15T10:0${sequence % 10}:00.000Z`,
@@ -41,6 +47,10 @@ test("a long conversation is read from its newest messages, each cut to a length
 test("the task's id names the reading it answers", () => {
   assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000"),
     { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true });
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:r4:name-settle:123e4567-e89b-12d3-a456-426614174000"),
+    { channelId: "c-1", readRevision: 3, throughSequence: 15, throughContentRevision: 4, named: true, settleName: true });
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:r0:summary:123e4567-e89b-12d3-a456-426614174000:retry"),
+    { channelId: "c-1", readRevision: 3, throughSequence: 15, throughContentRevision: 0, named: false, retried: true });
   assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000:retry"),
     { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true, retried: true });
   assert.equal(channelAboutRequest("page-summary:s:p:1:123e4567-e89b-12d3-a456-426614174000"), null);
@@ -77,13 +87,91 @@ test("a reading drops NUL and unpaired surrogates so PostgreSQL jsonb accepts th
   assert.match(reading.text, /outputwith\uFFFDand 🚀/u);
 });
 
-test("channelAboutBehind flags unnamed channels without a summary and channels five messages past their last About", () => {
-  assert.equal(channelAboutBehind({ autoName: true }, 1), false, "message #1 uses the regular trigger");
-  assert.equal(channelAboutBehind({ autoName: true }, 2), true, "unnamed channel still missing its first About catches up");
-  assert.equal(channelAboutBehind({}, 2), false, "a named channel waits until five messages");
-  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: { throughSequence: 1 } }, 4), false);
-  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: { throughSequence: 5 } }, 9), false);
-  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: { throughSequence: 5 } }, 10), true);
-  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: { throughSequence: 5 } }, 11), true,
-    "a message after a skipped multiple of five catches up");
+test("channelAboutBehind flags missing summaries, newer messages, and in-place content edits", () => {
+  const source = (throughSequence, throughContentRevision) => ({
+    author: { kind: "task", agentName: "codex" },
+    generatedAt: "2026-10-15T10:00:00.000Z",
+    throughSequence,
+    ...(throughContentRevision !== undefined ? { throughContentRevision } : {}),
+  });
+  assert.equal(channelAboutBehind({ autoName: true }, 1), true, "channel without a summary is behind");
+  assert.equal(channelAboutBehind({}, 0), false, "empty channel is not behind");
+  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: source(1, 0) }, 1, 0), false);
+  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: source(1, 0) }, 2, 0), true,
+    "a new message (#2) flags About behind without waiting for #5");
+  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: source(1, 0) }, 1, 1), true,
+    "in-place edit on #1 advances contentRevision and flags About behind");
+  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: source(2, 3) }, 2, 3), false);
+  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: source(2, 3) }, 2, 4), true,
+    "in-place edit on #2 flags About behind even when sequence is unchanged");
+});
+
+test("channelAboutInput tags new and edited messages relative to previous summarySource", () => {
+  const reading = channelAboutInput(
+    { name: "Login", summary: "Only partial" },
+    [
+      message(1, "Full prompt after edit", { editedAt: "2026-10-15T10:05:00.000Z" }),
+      message(2, "Investigating the root cause now"),
+    ],
+    { throughSequence: 1, generatedAt: "2026-10-15T10:02:00.000Z" },
+  );
+  assert.equal(reading.hasDelta, true);
+  assert.match(reading.text, /#1 Daniel \(person\) · 2026-10-15 10:01 UTC \[edited\]/);
+  assert.match(reading.text, /#2 claude \(Agent\) · 2026-10-15 10:02 UTC \[new\]/);
+});
+
+test("channel-about policy decouples title settling, filters trivial edits, and derives lightweight models from observed catalogs", () => {
+  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message" }), 6_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message_edit" }), 8_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "final_turn" }), 6_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "edit" }), 18_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "new_message" }), 25_000);
+
+  assert.equal(isSubstantiveChannelEdit({ previousBody: "当前", nextBody: "当前 标题更新不及时", sequence: 1 }), true);
+  assert.equal(isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello  world", sequence: 2 }), false);
+  assert.equal(isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello world!", sequence: 2 }), false);
+  assert.equal(
+    isSubstantiveChannelEdit({
+      previousBody: "Working on task.",
+      nextBody: "Working on task. Root cause located in packages/hub/src/channel-about.ts.",
+      sequence: 2,
+    }),
+    true,
+  );
+
+  assert.deepEqual(shouldGenerateChannelName({}, { throughSequence: 1 }), { generateName: false, settleAfterWrite: false });
+  assert.deepEqual(shouldGenerateChannelName({ autoName: true }, { throughSequence: 1 }),
+    { generateName: true, settleAfterWrite: false }, "#1 names without settling yet");
+  assert.deepEqual(shouldGenerateChannelName({ autoName: true }, { throughSequence: 2 }),
+    { generateName: true, settleAfterWrite: true }, "first exchange calibrates once and settles");
+  assert.deepEqual(shouldGenerateChannelName({ autoName: true, autoNameSettled: true }, { throughSequence: 6 }),
+    { generateName: false, settleAfterWrite: false }, "settled auto-name stays stable on later summaries");
+  assert.deepEqual(shouldGenerateChannelName({ autoName: true, autoNameSettled: true }, { forceName: true, throughSequence: 6 }),
+    { generateName: true, settleAfterWrite: true }, "manual refresh can re-name an auto-named channel");
+  assert.deepEqual(shouldGenerateChannelName({}, { forceName: true, throughSequence: 6 }),
+    { generateName: false, settleAfterWrite: false }, "manual refresh never overrides a human-named channel");
+
+  // Strictly derived from observed runtime model catalogs and parameter options (never invented).
+  assert.deepEqual(selectLightweightTextTaskOptions({ models: [] }), {});
+  assert.deepEqual(
+    selectLightweightTextTaskOptions({
+      models: [],
+      modelCatalog: [
+        { model: "opus-4", description: "Most capable model", efforts: [{ value: "high", description: "" }], isDefault: true },
+        { model: "haiku-4", description: "Fast lightweight model", efforts: [{ value: "low", description: "" }, { value: "medium", description: "" }] },
+      ],
+    }),
+    { model: "haiku-4", effort: "low" },
+  );
+  // Respects registration grant/policy allowlist.
+  assert.deepEqual(
+    selectLightweightTextTaskOptions({
+      models: ["opus-4"],
+      modelCatalog: [
+        { model: "opus-4", description: "Most capable model", efforts: [{ value: "low", description: "" }, { value: "high", description: "" }], isDefault: true },
+        { model: "haiku-4", description: "Fast lightweight model", efforts: [{ value: "minimal", description: "" }] },
+      ],
+    }),
+    { effort: "low" },
+  );
 });

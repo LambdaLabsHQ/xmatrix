@@ -53,12 +53,14 @@ test("an older Hub notice without structured kind still becomes a problem card",
     .toContainText("Send the message again", { timeout: 20_000 });
 });
 
-test.describe("in Chinese", () => {
+test.describe("Chinese launch rejection card", () => {
   test.use({ locale: "zh-CN" });
-  test("the card follows the reader's language", async ({ page }) => {
+  test("translates title, steps, details, and resend button", async ({ page }) => {
     await openChangedSummon(page);
     const card = page.getByRole("group", { name: "这次召唤的配置和正在启动的那次不一致" });
-    await expect(card).toContainText("没有再启动新的 Agent", { timeout: 20_000 });
+    await expect(card).toContainText("错误码：registration_launch_changed", { timeout: 20_000 });
+    await expect(card.getByRole("button", { name: "重新发送" })).toBeVisible();
+    await expect(card).toContainText("没有再启动新的 Agent");
     await expect(card).toContainText("怎么修复");
     await page.screenshot({ path: test.info().outputPath("launch-rejection-changed-zh.png") });
   });

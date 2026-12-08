@@ -1,7 +1,7 @@
 import { bearerJsonRequest } from "./support/bearer-json-request.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { startPgHubWorker, inTestTransaction } from "./agent-launch-postgres.fixture.mjs";
@@ -32,6 +32,7 @@ async function requestJson(worker, path, init = {}, token = TOKEN) {
   return bearerJsonRequest(worker, token, path, init);
 }
 
+describe("channel family authority", { concurrency: 4 }, () => {
 test("every fresh Channel uses PostgreSQL authority before its first append", async () => {
   const worker = await workerFixture.get();
   const createdSpace = await requestJson(worker, "/api/spaces", {
@@ -160,18 +161,27 @@ test("PostgreSQL serves Channel message mutations, attachments and membership re
   });
   assert.equal(capacityChannel.response.status, 200, JSON.stringify(capacityChannel.payload));
   const capacityChannelId = capacityChannel.payload.channel.id;
-  const capacityAppends = await Promise.all(Array.from({ length: 20 }, (_, index) =>
-    requestJson(
-      worker,
-      `/api/channels/${encodeURIComponent(capacityChannelId)}/messages`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          body: `${index}:${"x".repeat(63 * 1024)}`,
-          clientMessageId: crypto.randomUUID(),
-        }),
-      },
-    )));
+  // Four concurrent waves of 5 × 63 KiB appends (1.26 MiB total, exceeding the
+  // old 1 MiB DO limit) verify concurrent sequence allocation without starving
+  // the 10-connection PostgreSQL pool under a 20-way single-row lock convoy.
+  const capacityAppends = [];
+  for (let wave = 0; wave < 4; wave += 1) {
+    const batch = await Promise.all(Array.from({ length: 5 }, (_, offset) => {
+      const index = wave * 5 + offset;
+      return requestJson(
+        worker,
+        `/api/channels/${encodeURIComponent(capacityChannelId)}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            body: `${index}:${"x".repeat(63 * 1024)}`,
+            clientMessageId: crypto.randomUUID(),
+          }),
+        },
+      );
+    }));
+    capacityAppends.push(...batch);
+  }
   for (const capacityAppend of capacityAppends) {
     assert.equal(capacityAppend.response.status, 200, JSON.stringify(capacityAppend.payload));
   }
@@ -419,4 +429,5 @@ test("PostgreSQL serves Channel message mutations, attachments and membership re
   assert.equal(revokedWrite.response.status, 404, JSON.stringify(revokedWrite.payload));
   assert.equal(revokedWrite.payload.code, "channel_not_found");
 
+});
 });

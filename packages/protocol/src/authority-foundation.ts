@@ -328,10 +328,15 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     message_search: `${api}/messages/search` as const,
     search_rerank: `${api}/search/rerank` as const,
     channel_catalog_resolve: `${api}/channels/resolve` as const,
+    channel_open: `${api}/channels/open` as const,
     channel: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}`,
     channel_history: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/history`,
+    channel_outline: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/outline`,
+    channel_evaluation_traces: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/evaluation-traces`,
     channel_read: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/read`,
     channel_join: (channelId: string) =>
@@ -908,7 +913,8 @@ export function agentUsageLimitFromError(error: string | undefined | null): { re
     // Gemini CLI on a personal account: "You have exhausted your daily quota on this model."
     "exhausted your daily quota",
     ...ACCOUNT_BILLING_REFUSAL_PHRASES]
-    .some((phrase) => lower.includes(phrase)) || (lower.includes("limit reached") && lower.includes("reset"));
+    .some((phrase) => lower.includes(phrase))
+    || ((lower.includes("limit reached") || lower.includes("quota reached")) && lower.includes("reset"));
   if (!limited) return undefined;
   // Claude Code's legacy result text `Claude AI usage limit reached|<unix seconds>`.
   const seconds = /usage limit reached\|(\d{1,12})/u.exec(error ?? "")?.[1];

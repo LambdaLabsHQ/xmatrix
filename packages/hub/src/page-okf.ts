@@ -8,6 +8,8 @@
  * back into `page:<id>`.
  */
 
+import { trimOuterChar } from "@xmatrix/core-mbt";
+
 export const OKF_VERSION = "0.2";
 export const OKF_PAGE_TYPE = "xMatrix Page";
 /** Filenames OKF reserves at every level; they are never pages. */
@@ -33,7 +35,7 @@ const FRAGMENT = "(#[\\p{L}\\p{N}_-]{1,180})?";
 /** An actor in OKF's convention (§7): `human:<id>` for a person, `<producer>/<version>` for an Agent. */
 export function okfActor(author: PageConcept["author"]): string {
   if (author.kind === "user") return `human:${author.id}`;
-  const name = author.label.normalize("NFC").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^-+|-+$/gu, "");
+  const name = trimOuterChar(author.label.normalize("NFC").replace(/[^\p{L}\p{N}._-]+/gu, "-"), "-");
   return `${name || "agent"}/xmatrix`;
 }
 

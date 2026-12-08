@@ -185,8 +185,25 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
 
   assert_eq(@core.block_session_flush_action(true, false, false, false, true, false, true), 1)
   assert_eq(@core.block_session_flush_action(false, true, false, false, true, true, true), 2)
-  assert_eq(@core.block_session_external_edit_plan(true, 2L, 1L, true, false, false, true), 3)
-  assert_eq(@core.block_session_external_edit_plan(true, 1L, 1L, true, false, false, false), 1)
+  assert_eq(@core.block_session_post_commit_reconcile_action(true, false, false, false), 0)
+  assert_eq(@core.block_session_post_commit_reconcile_action(false, true, false, false), 1)
+  assert_eq(@core.block_session_post_commit_reconcile_action(false, false, false, false), 2)
+  assert_eq(@core.block_session_external_edit_plan(true, 2L, 1L, true, false, false), 3)
+  assert_eq(@core.block_session_external_edit_plan(true, 1L, 1L, true, false, false), 1)
+  assert_eq(@core.block_session_disconnect_action(1, true, false), 0)
+  assert_eq(@core.block_session_disconnect_action(0, false, false), 1)
+  assert_eq(@core.block_session_disconnect_action(0, true, false), 2)
+  assert_eq(@core.block_session_disconnect_action(0, false, true), 3)
+  assert_eq(@core.block_session_write_route(true, false, false, false), 1)
+  assert_eq(@core.block_session_write_route(true, true, false, false), 0)
+  assert_eq(@core.block_session_write_route(true, false, false, true), 0)
+  assert_eq(@core.block_session_write_route(true, false, true, false), 2)
+  assert_eq(@core.block_session_external_submit_prefer(true, false), 0)
+  assert_eq(@core.block_session_external_submit_prefer(true, true), 1)
+  assert_eq(@core.block_session_external_submit_prefer(false, false), 1)
+  assert_eq(@core.block_session_pg_merge_mode(true, false, false), 0)
+  assert_eq(@core.block_session_pg_merge_mode(false, false, true), 1)
+  assert_eq(@core.block_session_pg_merge_mode(false, false, false), 2)
 
   assert_eq(@core.quota_reset_matches(10000L, 11500L), true)
   assert_eq(@core.quota_merge_used_percent(40, 100, true), 100)
@@ -209,7 +226,7 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.launch_tier_compare(false, false, true, false, false, false), -1)
 
   let explicit = @core.live_insert_commit_start(false)
-  assert_eq(explicit.phase, 2)
+  assert_eq(explicit.phase, 3)
   assert_eq(explicit.dismiss_editor_now, true)
   assert_eq(explicit.suppress_timeline_row, false)
   assert_eq(@core.live_insert_rendered_copies(explicit.phase, true), 1)
@@ -218,11 +235,13 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(seamless.dismiss_editor_now, false)
   assert_eq(seamless.suppress_timeline_row, true)
   assert_eq(@core.live_insert_rendered_copies(seamless.phase, true), 1)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, true), 1)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, false), 2)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, false), 3)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, true), 3)
-  assert_eq(@core.live_insert_accepts_body_change(true), false)
+  assert_eq(@core.live_insert_rendered_copies(2, true), 1)
+  assert_eq(@core.live_insert_rendered_copies(3, true), 1)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true), 1)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true), 2)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, false, true), 2)
+  assert_eq(@core.live_insert_accepts_draft_change(true, false), false)
+  assert_eq(@core.live_insert_accepts_draft_change(false, true), false)
   assert_eq(@core.live_insert_window_keydown_eligible(false, false, true), false)
 }
 
@@ -266,14 +285,7 @@ test "wave4: image viewer, cache admission, activity presence, page diff algebra
 }
 
 ///|
-test "wave5: live stream state, selection range, launch intent" {
-  assert_eq(@core.live_stream_frame_action(true, true, true, false), 2)
-  assert_eq(@core.live_stream_frame_action(false, true, false, true), 3)
-  assert_eq(@core.live_stream_has_seq_gap(true, 5L, 7L), true)
-  assert_eq(@core.live_stream_is_clipped(false, true, true), true)
-  assert_eq(@core.live_stream_is_new_stretch(true, false, true), false)
-  assert_eq(@core.live_stream_step_slice_start(60, 50), 10)
-
+test "wave5: selection range, launch intent" {
   let sp = @core.selection_normalize_span(3, 12, true, 10)
   assert_eq(sp.valid, true)
   assert_eq(sp.span_start, 3)
@@ -441,6 +453,22 @@ test "live_insert & history_window: seamless first-block promotion and genesis h
   assert_eq(@core.live_insert_scope_edit_action(true, true), 1)
   assert_eq(@core.live_insert_scope_edit_action(true, false), 2)
 
+  // Post-commit continuation never strands mid-commit typing or unmount snapshots.
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, false, false, true), 0)
+  assert_eq(@core.live_insert_post_commit_action(false, true, false, true, false, true), 1)
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, true, false, true), 3)
+  assert_eq(@core.live_insert_post_commit_action(false, false, false, false, true, true), 3)
+  assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, true), 2)
+  assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, false), 0)
+
+  // Unmount flush preserves bound/edit blocks and captures in-flight commits, while skipping active IME preedit or unbound channel-switch drafts.
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, false, false), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, true, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, true, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, false), 0)
+  assert_eq(@core.live_insert_unmount_flush_action(false, true, false, true, true, false, true), 0)
+
   // Sequence #1 at genesis never defaults hasOlderMessages to true.
   assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 1), false)
   assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 5), true)
@@ -589,4 +617,1074 @@ test "page_and_github_policy: page section edit and embedded github file read ga
   assert_eq(@core.page_github_file_read_gate(true, false, false), 2)
   assert_eq(@core.page_github_file_read_gate(true, true, false), 3)
   assert_eq(@core.page_github_file_read_gate(true, true, true), 0)
+}
+
+///|
+test "collaborator_reconcile: birthplace loop-freedom and zero double-launch" {
+  // 1) Birthplace sync plan: loop-freedom (doc_edit -> 0), non-recursion (!notify && !post_commit), transient purity (interrupt -> 0).
+  let p_reconfig = @core.collaborator_birthplace_sync_plan(0, 2, true, true)
+  assert_eq(p_reconfig.rewrite_mode, 1)
+  assert_eq(p_reconfig.notify_agents, false)
+  assert_eq(p_reconfig.run_post_commit, false)
+
+  let p_stop = @core.collaborator_birthplace_sync_plan(0, 4, true, true)
+  assert_eq(p_stop.rewrite_mode, 2)
+  assert_eq(p_stop.notify_agents, false)
+  assert_eq(p_stop.run_post_commit, false)
+
+  let p_reborn = @core.collaborator_birthplace_sync_plan(0, 6, true, true)
+  assert_eq(p_reborn.rewrite_mode, 0)
+
+  let p_bind = @core.collaborator_birthplace_sync_plan(0, 7, true, true)
+  assert_eq(p_bind.rewrite_mode, 3)
+  assert_eq(p_bind.notify_agents, false)
+  assert_eq(p_bind.run_post_commit, false)
+
+  assert_eq(@core.collaborator_birthplace_sync_plan(1, 2, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 5, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 1, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 2, false, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 2, true, false).rewrite_mode, 0)
+
+  // 2) Birthplace edit dispatch: mutual exclusion between reconcile and new launch.
+  let e_reconfig = @core.collaborator_birthplace_edit_dispatch(true, true, false, false, true, false)
+  assert_eq(e_reconfig.reconcile_action, 2)
+  assert_eq(e_reconfig.allow_new_launch, false)
+
+  let e_handoff = @core.collaborator_birthplace_edit_dispatch(true, true, false, true, true, false)
+  assert_eq(e_handoff.reconcile_action, 3)
+  assert_eq(e_handoff.allow_new_launch, false)
+
+  let e_stop = @core.collaborator_birthplace_edit_dispatch(true, true, true, false, false, false)
+  assert_eq(e_stop.reconcile_action, 4)
+  assert_eq(e_stop.allow_new_launch, false)
+
+  let e_prose = @core.collaborator_birthplace_edit_dispatch(true, true, false, false, false, false)
+  assert_eq(e_prose.reconcile_action, 0)
+  assert_eq(e_prose.allow_new_launch, false)
+
+  let e_added = @core.collaborator_birthplace_edit_dispatch(true, false, false, false, false, true)
+  assert_eq(e_added.reconcile_action, 0)
+  assert_eq(e_added.allow_new_launch, true)
+
+  let e_agent = @core.collaborator_birthplace_edit_dispatch(false, true, false, false, true, false)
+  assert_eq(e_agent.reconcile_action, 0)
+  assert_eq(e_agent.allow_new_launch, false)
+}
+
+///|
+test "live_media_buffer & ime promotion gate: zero media disappearance and safe CJK handoff" {
+  // Single-owner rendered copies across all 4 phases (0=Uploading, 1=UploadedLocal, 2=Committing, 3=HandedOff).
+  assert_eq(@core.live_media_rendered_copies(0, true, false), 1)
+  assert_eq(@core.live_media_rendered_copies(1, true, false), 1)
+  assert_eq(@core.live_media_rendered_copies(2, true, false), 1)
+  assert_eq(@core.live_media_rendered_copies(2, true, true), 1)
+  assert_eq(@core.live_media_rendered_copies(3, true, true), 1)
+  assert_eq(@core.live_media_rendered_copies(3, false, true), 1)
+  assert_eq(@core.live_media_rendered_copies(3, false, false), 0)
+
+  // Seamless commit retains buffer (phase 2) and forbids premature clear; explicit commit hands off (phase 3).
+  assert_eq(@core.live_media_commit_start_phase(false), 2)
+  assert_eq(@core.live_media_commit_start_phase(true), 3)
+  assert_eq(@core.live_media_should_clear_editor_buffer(false, false), false)
+  assert_eq(@core.live_media_should_clear_editor_buffer(false, true), true)
+  assert_eq(@core.live_media_should_clear_editor_buffer(true, false), true)
+
+  // Blob URL revocation is strictly forbidden while editor or media store retains it.
+  assert_eq(@core.live_media_can_revoke_local_url(true, false), false)
+  assert_eq(@core.live_media_can_revoke_local_url(false, true), false)
+  assert_eq(@core.live_media_can_revoke_local_url(true, true), false)
+  assert_eq(@core.live_media_can_revoke_local_url(false, false), true)
+}
+
+///|
+test "marked_channel_admission: tag-only body admission and fail-closed parser boundaries" {
+  // LocalText (0), Status (1), InvalidMarker (2), UnclosedReply (3), EmptyReply (4),
+  // ControlAction (5) are never admitted as Channel body, regardless of bare char count.
+  for event_kind in 0..<6 {
+    assert_eq(
+      @core.marked_channel_body_admitted(event_kind, false, true, true, true, false, 90),
+      false,
+    )
+    assert_eq(
+      @core.marked_channel_body_admitted(event_kind, false, true, true, true, false, 5000),
+      false,
+    )
+  }
+  // Only ClosedBodyReply (6) with closed + valid target + non-empty + non-control + non-page-cowrite.
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, true, false, 0), true)
+  assert_eq(@core.marked_channel_body_admitted(6, true, true, true, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, false, true, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, false, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, false, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, true, true, 0), false)
+
+  // Live preview streams only local non-patch, non-control Doc/Say bodies outside page co-write.
+  assert_eq(@core.marked_live_preview_admitted(0, true, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, false, false), true)
+  assert_eq(@core.marked_live_preview_admitted(2, true, false, false, false), true)
+  assert_eq(@core.marked_live_preview_admitted(1, true, true, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, true, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, false, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, false, true), false)
+  assert_eq(@core.marked_live_preview_admitted(3, true, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(4, true, false, false, false), false)
+
+  // Backticks inside Status (3) never enter code mode; every non-newline boundary resets code to 0.
+  assert_eq(@core.marked_parser_code_after_fence_char(3, 0, true, 1, false, 0, true), 0)
+  assert_eq(@core.marked_parser_code_after_fence_char(3, 0, true, 3, true, 0, true), 0)
+  assert_eq(@core.marked_parser_code_after_fence_char(0, 0, true, 1, false, 0, true), 1)
+  assert_eq(@core.marked_parser_code_after_fence_char(0, 0, true, 3, true, 0, true), 2)
+  for b in 0..<6 {
+    assert_eq(@core.marked_parser_boundary_next_code(0, 1, b), 0)
+    assert_eq(@core.marked_parser_boundary_next_code(0, 2, b), 0)
+    assert_eq(@core.marked_parser_boundary_next_code(1, 2, b), 0)
+  }
+  assert_eq(@core.marked_parser_boundary_next_code(0, 1, 6), 0)
+  assert_eq(@core.marked_parser_boundary_next_code(1, 2, 6), 2)
+
+  // Boundary outcomes: never commit a body; unclosed Doc/Say aborts at tool/thinking/turn boundaries;
+  // InvalidDoc closes on every boundary including UnquotedOpener (4); Status always flushes cursor-only.
+  assert_eq(@core.marked_parser_boundary_outcome(0, 0), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(0, 2), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 0), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 1), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 2), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 3), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 4), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(3, 0), 1)
+  assert_eq(@core.marked_parser_boundary_outcome(3, 4), 1)
+  assert_eq(@core.marked_parser_boundary_outcome(4, 0), 3)
+  assert_eq(@core.marked_parser_boundary_outcome(4, 4), 3)
+  assert_eq(@core.marked_parser_boundary_next_active(1, 0), 0)
+  assert_eq(@core.marked_parser_boundary_next_active(1, 4), 1)
+  assert_eq(@core.marked_parser_boundary_next_active(4, 4), 0)
+
+  // Patch containment and universal turn-end bare-text rejection.
+  assert_eq(@core.marked_patch_body_admitted(true, false, true), false)
+  assert_eq(@core.marked_patch_body_admitted(true, true, true), true)
+  assert_eq(@core.marked_patch_body_admitted(true, true, false), false)
+  for outcome in 0..<4 {
+    assert_eq(@core.marked_turn_end_bare_flush_admitted(outcome, 90, true), false)
+    assert_eq(@core.marked_turn_end_bare_flush_admitted(outcome, 0, false), false)
+  }
+}
+
+///|
+test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and norn card scanners" {
+  // 1) Opening backtick fence with leading spaces and trimmed info string: "  ``` collaborators "
+  let open_codes : FixedArray[Int] = [
+    0x20, 0x20, 0x60, 0x60, 0x60, 0x20, 0x63, 0x6F, 0x6C, 0x20,
+  ]
+  let open_parse = @core.markdown_parse_fence_line(open_codes)
+  assert_eq(open_parse.kind, 1)
+  assert_eq(open_parse.marker_len, 3)
+  assert_eq(open_parse.info_start, 6)
+  assert_eq(open_parse.info_end, 9)
+  assert_eq(open_parse.is_close_only, false)
+
+  // Backtick fence whose info string contains another backtick is rejected.
+  let bad_bt : FixedArray[Int] = [0x60, 0x60, 0x60, 0x61, 0x60]
+  assert_eq(@core.markdown_parse_fence_line(bad_bt).kind, 0)
+
+  // Closing fence line: "````  "
+  let close_codes : FixedArray[Int] = [0x60, 0x60, 0x60, 0x60, 0x20, 0x09]
+  let close_parse = @core.markdown_parse_fence_line(close_codes)
+  assert_eq(close_parse.kind, 1)
+  assert_eq(close_parse.marker_len, 4)
+  assert_eq(close_parse.is_close_only, true)
+
+  // Fence state transitions: open -> ignore shorter/different close -> emit span on valid close.
+  let s1 = @core.collaborator_fence_step(0, 0, -1, 2, 1, 4, false, true)
+  assert_eq(s1.next_open_kind, 1)
+  assert_eq(s1.next_open_len, 4)
+  assert_eq(s1.next_active_start, 2)
+  assert_eq(s1.emitted_span, false)
+
+  let s2 = @core.collaborator_fence_step(1, 4, 2, 3, 1, 3, true, false)
+  assert_eq(s2.next_open_kind, 1)
+  assert_eq(s2.emitted_span, false)
+
+  let s3 = @core.collaborator_fence_step(1, 4, 2, 4, 1, 4, true, false)
+  assert_eq(s3.next_open_kind, 0)
+  assert_eq(s3.emitted_span, true)
+  assert_eq(s3.span_start, 2)
+  assert_eq(s3.span_end, 4)
+
+  // Non-collaborator fence never emits a span when closed.
+  let non_collab = @core.collaborator_fence_step(1, 3, -1, 5, 1, 3, true, false)
+  assert_eq(non_collab.next_open_kind, 0)
+  assert_eq(non_collab.emitted_span, false)
+
+  // 2) Horizontal whitespace bounds preserve newlines, trim tabs and Unicode Zs (0x3000).
+  let hws : FixedArray[Int] = [0x0009, 0x3000, 0x0041, 0x000A, 0x0020]
+  let bounds = @core.trim_horizontal_ws_bounds(hws)
+  assert_eq(bounds.span_start, 2)
+  assert_eq(bounds.span_end, 4)
+
+  // 3) Trailing [推荐] and (Recommended) detection + preceding whitespace trim.
+  let rec_cjk : FixedArray[Int] = [0x0041, 0x0020, 0x0009, 0x005B, 0x63A8, 0x8350, 0x005D]
+  let m1 = @core.norn_strip_trailing_recommended_end(rec_cjk)
+  assert_eq(m1.matched, true)
+  assert_eq(m1.trimmed_end, 1)
+
+  let no_rec : FixedArray[Int] = [0x0009, 0x0009, 0x0078]
+  let m2 = @core.norn_strip_trailing_recommended_end(no_rec)
+  assert_eq(m2.matched, false)
+  assert_eq(m2.trimmed_end, 3)
+
+  // 4) Norn answer token splitting with CJK comma and ideographic comma.
+  let ans : FixedArray[Int] = [0x0020, 0x0041, 0x0020, 0xFF0C, 0x0009, 0x0042, 0x3001, 0x0043]
+  let t1 = @core.norn_split_next_token(ans, 0, true, true)
+  assert_eq(t1.found, true)
+  assert_eq(t1.token_start, 1)
+  assert_eq(t1.token_end, 2)
+  let t2 = @core.norn_split_next_token(ans, t1.next_index, true, true)
+  assert_eq(t2.found, true)
+  assert_eq(t2.token_start, 5)
+  assert_eq(t2.token_end, 6)
+  let t3 = @core.norn_split_next_token(ans, t2.next_index, true, true)
+  assert_eq(t3.found, true)
+  assert_eq(t3.token_start, 7)
+  assert_eq(t3.token_end, 8)
+  let t4 = @core.norn_split_next_token(ans, t3.next_index, true, true)
+  assert_eq(t4.found, false)
+
+  // 5) Trailing field prefix word, incomplete handoff, and condition summon prefix (#135-#137).
+  let fw_ok : FixedArray[Int] = [0x0009, 0x006D, 0x006F] // "\tmo"
+  let fw = @core.scan_trailing_field_prefix_word(fw_ok)
+  assert_eq(fw.span_start, 1)
+  assert_eq(fw.span_end, 3)
+  let fw_bad : FixedArray[Int] = [0x0009, 0x006D, 0x0021] // "\tm!"
+  assert_eq(@core.scan_trailing_field_prefix_word(fw_bad).span_end, 0)
+
+  // "@a:1:handoff:@" -> true; "@a:1:handoff:x" -> false
+  let ho_ok : FixedArray[Int] = [
+    0x40, 0x61, 0x3A, 0x31, 0x3A, 0x68, 0x61, 0x6E, 0x64, 0x6F, 0x66, 0x66, 0x3A, 0x40,
+  ]
+  assert_eq(@core.has_trailing_handoff_incomplete(ho_ok), true)
+  let ho_bad : FixedArray[Int] = [
+    0x40, 0x61, 0x3A, 0x31, 0x3A, 0x68, 0x61, 0x6E, 0x64, 0x6F, 0x66, 0x66, 0x3A, 0x78,
+  ]
+  assert_eq(@core.has_trailing_handoff_incomplete(ho_bad), false)
+
+  // '@pwd:"a""b' -> field "pwd" [1..4]; '@pwd:""' -> closed quote, no match
+  let cond_open : FixedArray[Int] = [
+    0x40, 0x70, 0x77, 0x64, 0x3A, 0x22, 0x61, 0x22, 0x22, 0x62,
+  ]
+  let cf = @core.find_trailing_condition_summon_field(cond_open)
+  assert_eq(cf.span_start, 1)
+  assert_eq(cf.span_end, 4)
+  let cond_closed : FixedArray[Int] = [0x40, 0x70, 0x77, 0x64, 0x3A, 0x22, 0x22]
+  assert_eq(@core.find_trailing_condition_summon_field(cond_closed).span_end, 0)
+
+  // 6) Stopped collaborator comment parser (#138): "  # stopped @a:1  "
+  let stopped_ok : FixedArray[Int] = [
+    0x20, 0x20, 0x23, 0x20, 0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x20, 0x40, 0x61, 0x3A, 0x31, 0x20,
+  ]
+  let sc = @core.parse_stopped_collaborator_comment(stopped_ok)
+  assert_eq(sc.matched, true)
+  assert_eq(sc.indent_end, 2)
+  assert_eq(sc.body_start, 12)
+  assert_eq(sc.body_end, 16)
+  // Missing target after '@': "# stopped @" -> false
+  let stopped_bad : FixedArray[Int] = [
+    0x23, 0x20, 0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x20, 0x40,
+  ]
+  assert_eq(@core.parse_stopped_collaborator_comment(stopped_bad).matched, false)
+
+  // 7) Markdown image/link bracket scanner (#124/#139): "a![x](u)b"
+  let img_ok : FixedArray[Int] = [0x61, 0x21, 0x5B, 0x78, 0x5D, 0x28, 0x75, 0x29, 0x62]
+  let im = @core.markdown_next_bracket_target(img_ok, 0, true, true)
+  assert_eq(im.found, true)
+  assert_eq(im.span_start, 1)
+  assert_eq(im.label_start, 3)
+  assert_eq(im.label_end, 4)
+  assert_eq(im.span_end, 8)
+  // Empty URL "![]()" is skipped
+  let img_empty : FixedArray[Int] = [0x21, 0x5B, 0x5D, 0x28, 0x29]
+  assert_eq(@core.markdown_next_bracket_target(img_empty, 0, true, true).found, false)
+
+  // 8) Single-line `norn ... run` word scanner
+  let nr_ok : FixedArray[Int] = [0x6E, 0x6F, 0x72, 0x6E, 0x20, 0x72, 0x75, 0x6E] // "norn run"
+  assert_eq(@core.has_norn_run_line(nr_ok), true)
+  let nr_split : FixedArray[Int] = [0x6E, 0x6F, 0x72, 0x6E, 0x0A, 0x72, 0x75, 0x6E] // "norn\nrun"
+  assert_eq(@core.has_norn_run_line(nr_split), false)
+
+  // 9) Trailing incomplete triggers & trailing JS whitespace index
+  let trig_at : FixedArray[Int] = [0x68, 0x69, 0x20, 0x40, 0x63] // "hi @c"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_at), true)
+  let trig_mail : FixedArray[Int] = [0x61, 0x40, 0x62] // "a@b"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_mail), false)
+  let trig_hash : FixedArray[Int] = [0x68, 0x69, 0x20, 0x23] // "hi #"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_hash), true)
+  let trig_slash : FixedArray[Int] = [0x61, 0x0A, 0x20, 0x2F] // "a\n /"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_slash), true)
+  let ws_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x09] // "a \n\t"
+  assert_eq(@core.trim_js_ws_end_index(ws_tail), 1)
+  assert_eq(@core.trim_trailing_class_end_index(ws_tail, 1), 3) // stops at '\n'
+  let lf_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x0A] // "a \n\n"
+  assert_eq(@core.trim_trailing_class_end_index(lf_tail, 2), 2) // strips trailing '\n's
+  let hyphens : FixedArray[Int] = [0x2D, 0x2D, 0x61, 0x2D, 0x62, 0x2D] // "--a-b-"
+  let hb = @core.trim_outer_code_bounds(hyphens, 0x2D)
+  assert_eq(hb.span_start, 2)
+  assert_eq(hb.span_end, 5)
+  let only_hyphens : FixedArray[Int] = [0x2D, 0x2D]
+  let oh = @core.trim_outer_code_bounds(only_hyphens, 0x2D)
+  assert_eq(oh.span_start, 2)
+  assert_eq(oh.span_end, 2)
+  let slashes : FixedArray[Int] = [0x61, 0x2F, 0x5C, 0x2F] // "a/\/"
+  assert_eq(@core.trim_trailing_codes_end_index(slashes, 0x2F, 0x5C), 1)
+}
+
+///|
+test "channel_edit_layout: zero-collapse surface, chrome conservation, tail preservation, and CSS cascade" {
+  // Never collapses to a loading stub while chunk is loading.
+  assert_eq(@core.channel_edit_surface_mode(false, false), 0)
+  assert_eq(@core.channel_edit_surface_mode(true, false), 0)
+  assert_eq(@core.channel_edit_surface_mode(true, true), 1)
+
+  // Every row sibling slot has identical visibility across read and edit modes.
+  assert_eq(@core.channel_edit_row_slot_visible(0, true, false, true), true)
+  assert_eq(@core.channel_edit_row_slot_visible(0, false, false, true), true)
+  assert_eq(@core.channel_edit_row_slot_visible(5, true, false, true), false)
+  assert_eq(@core.channel_edit_row_slot_visible(5, false, false, true), false)
+  assert_eq(@core.channel_edit_row_slot_visible(5, true, true, true), true)
+  assert_eq(@core.channel_edit_row_chrome_delta(false, true, 21, true, 28, true, 24, true, 32, true, 28, true, 30), 0)
+
+  // Inline block edit never unmounts an open tail draft slot.
+  assert_eq(@core.channel_edit_tail_slot_open(true, true, false, false, true, false), true)
+  assert_eq(@core.channel_edit_tail_slot_open(true, true, false, false, false, true), false)
+  assert_eq(@core.channel_edit_tail_height_delta(true, true, false, false, false, 58), 0)
+
+  // Focus scroll prevention, image mode, inline code refs, mention hints.
+  assert_eq(@core.channel_edit_focus_prevent_scroll(true, false), true)
+  assert_eq(@core.channel_edit_focus_prevent_scroll(false, true), true)
+  assert_eq(@core.channel_edit_focus_prevent_scroll(false, false), false)
+  assert_eq(@core.channel_edit_image_layout_mode(false), 0)
+  assert_eq(@core.channel_edit_image_layout_mode(true), 1)
+  assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, false), true)
+  assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, true), false)
+  assert_eq(@core.channel_edit_inline_code_ref_promoted(true, true, false), false)
+
+  // CSS Cascade Level 5: unlayered beats @layer utilities; @layer utilities beats @layer base; !important reverses layer order.
+  assert_true(@core.css_cascade_priority(4, false, 101, 1) > @core.css_cascade_priority(3, false, 300, 999))
+  assert_true(@core.css_cascade_priority(3, true, 100, 1) > @core.css_cascade_priority(4, true, 999, 999))
+  assert_eq(@core.css_edit_override_beats_prosemirror(101, 100, 301, 200), true)
+  assert_eq(@core.css_utilities_beat_base_prosemirror(9999, 9999, 0, 0), true)
+}
+
+///|
+test "table_scroll_and_cursor: scroll bounds, caret reveal idempotence, short cells, and cursor horizontal clip" {
+  // 1) Horizontal scrollport bounds & clamp
+  assert_eq(@core.table_max_scroll_left_x10(7600, 7600), 0)
+  assert_eq(@core.table_max_scroll_left_x10(9400, 7600), 1800)
+  assert_eq(@core.table_clamp_scroll_left_x10(-50, 9400, 7600), 0)
+  assert_eq(@core.table_clamp_scroll_left_x10(1200, 9400, 7600), 1200)
+  assert_eq(@core.table_clamp_scroll_left_x10(2500, 9400, 7600), 1800)
+  assert_eq(@core.table_can_scroll_horizontally_x10(7610, 7600, 10), false)
+  assert_eq(@core.table_can_scroll_horizontally_x10(7611, 7600, 10), true)
+
+  // 2) Caret reveal stays idempotent when caret is visible, reveals off-left/off-right carets
+  assert_eq(@core.table_reveal_caret_scroll_x10(600, 7600, 9400, 1000, 1020, 240), 600)
+  assert_eq(@core.table_reveal_caret_scroll_x10(1200, 7600, 9400, 900, 920, 240), 660)
+  assert_eq(@core.table_reveal_caret_scroll_x10(0, 7600, 9400, 8200, 8220, 240), 860)
+  assert_eq(@core.table_reveal_caret_scroll_x10(500, 7600, 7600, 100, 120, 240), 0)
+
+  // 3) Editable wrapper omits tabIndex (-1); read-only wrapper keeps tabIndex=0
+  assert_eq(@core.table_scroll_wrapper_tabindex(true), -1)
+  assert_eq(@core.table_scroll_wrapper_tabindex(false), 0)
+
+  // 4) Short cell classifier: CJK counts 2, ASCII counts 1, trims outer whitespace
+  assert_eq(@core.table_cell_char_width(0x41), 1)
+  assert_eq(@core.table_cell_char_width(0x4E2D), 2) // '中'
+  let short_cjk : FixedArray[Int] = [0x20, 0x31, 0x30, 0x2F, 0x32, 0x38, 0x20, 0x4E09, 0x20] // " 10/28 三 " -> 8 <= 14
+  assert_eq(@core.table_cell_is_short_codes(short_cjk, 14), true)
+  let long_cjk : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, // 8 CJK chars = 16 > 14
+  ]
+  assert_eq(@core.table_cell_is_short_codes(long_cjk, 14), false)
+
+  // 5) Local cursor layout parity + horizontal scrollport clipping
+  assert_eq(@core.local_cursor_should_show(true, true), true)
+  assert_eq(@core.local_cursor_should_show(false, true), false)
+  assert_eq(@core.local_cursor_use_custom_caret(true, true, false, true), true)
+  assert_eq(@core.local_cursor_use_custom_caret(true, true, true, true), false)
+
+  // Inline placement at caretLeft=180 (x4=720), top=32 (x2=64), height=22 (x2=44)
+  let inline_l = @core.local_cursor_layout_x2(720, 64, 44, 1360, 172, false, false, 240, false, 0, 0)
+  assert_eq(inline_l.visible, true)
+  assert_eq(inline_l.placement, 0)
+  assert_eq(inline_l.bar_left_x2, 358)
+  assert_eq(inline_l.pill_left_x2, 371)
+  assert_eq(inline_l.pill_top_x2, 62)
+
+  // Caret scrolled past right edge of table scrollport [0..760] (x2: 0..1520) hides cursor
+  let clipped_right = @core.local_cursor_layout_x2(3200, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  assert_eq(clipped_right.visible, false)
+
+  // Caret scrolled past left edge of table scrollport hides cursor
+  let clipped_left = @core.local_cursor_layout_x2(-40, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  assert_eq(clipped_left.visible, false)
+
+  // Caret near right edge of table scrollport lifts above and clamps pill inside scrollport
+  let near_edge = @core.local_cursor_layout_x2(2880, 96, 44, 1600, 192, false, false, 160, true, 0, 1520)
+  assert_eq(near_edge.visible, true)
+  assert_eq(near_edge.placement, 1)
+  assert_eq(near_edge.pill_left_x2, 1328)
+}
+
+///|
+test "quota_retry_machine_startup_failure_and_norn_request_policy" {
+  // QR1-QR2: cancelled cannot be reopened by stale wait; offered -> waiting schedules.
+  let stale = @core.quota_retry_decide_choice(4, 0)
+  assert_eq(stale.next_state, 4)
+  assert_eq(stale.http_status, 409)
+  assert_eq(stale.schedule_check, false)
+  let opted = @core.quota_retry_decide_choice(0, 0)
+  assert_eq(opted.next_state, 1)
+  assert_eq(opted.http_status, 202)
+  assert_eq(opted.schedule_check, true)
+  // QR3: expired hold alone never becomes ready.
+  let expired_hold = @core.quota_retry_evaluate_readiness(false, false, true, true, true)
+  assert_eq(expired_hold.ready, false)
+  assert_eq(expired_hold.doorbell, false)
+  let confirmed = @core.quota_retry_evaluate_readiness(true, true, false, true, false)
+  assert_eq(confirmed.ready, true)
+  assert_eq(confirmed.doorbell, true)
+  // QR4-QR5: model-scoped alt model emits no handoff; sleeping handoff stops source first.
+  let model_route = @core.quota_recovery_route(true, true, true, false)
+  assert_eq(model_route.route_code, 0)
+  assert_eq(model_route.emit_handoff, false)
+  let sleeping_route = @core.quota_recovery_route(false, false, true, true)
+  assert_eq(sleeping_route.route_code, 1)
+  assert_eq(sleeping_route.stop_source_first, true)
+  assert_eq(sleeping_route.allow_source_wake, false)
+  // SF1-SF3: summoned chip placement, wake_failed fence, connected-agent immunity.
+  let chip = @core.startup_notice_plan(true, true)
+  assert_eq(chip.target, 1)
+  assert_eq(chip.dedupe_scope, 1)
+  assert_eq(chip.post_channel_message, false)
+  let wake = @core.startup_failure_wake_gate(true, 1)
+  assert_eq(wake.next_rest_state, 3)
+  assert_eq(wake.allow_auto_wake, false)
+  let connected = @core.unanswered_start_verdict(5, true)
+  assert_eq(connected.verdict, 0)
+  assert_eq(connected.emit_notice, false)
+  let silent = @core.unanswered_start_verdict(3, false)
+  assert_eq(silent.verdict, 2)
+  assert_eq(silent.emit_notice, true)
+  // NR1-NR4: authority partition, choose options, multi-block, broke handoff.
+  let wrong_kind = @core.norn_answer_gate(true, false, true, 0)
+  assert_eq(wrong_kind.admitted, false)
+  assert_eq(wrong_kind.http_status, 403)
+  let ok_run = @core.norn_answer_gate(true, true, true, 0)
+  assert_eq(ok_run.admitted, true)
+  assert_eq(ok_run.http_status, 200)
+  assert_eq(@core.norn_question_ask_gate(2, 1), false)
+  assert_eq(@core.norn_question_ask_gate(2, 2), true)
+  let partial = @core.norn_multi_block_partition(2, 1)
+  assert_eq(partial.started, 1)
+  assert_eq(partial.outcome, 1)
+  assert_eq(@core.norn_broke_handoff_gate(0, true), 0)
+  assert_eq(@core.norn_broke_handoff_gate(0, false), 1)
+  assert_eq(@core.norn_broke_handoff_gate(1, false), 0)
+  // DL1-DL6: stop-fence supremacy, recoverable spawn retry, owner-delete permanence, session continuity.
+  let late_ok = @core.daemon_spawn_outcome(true, false, true, false)
+  assert_eq(late_ok.run_status, 0)
+  assert_eq(late_ok.launch_state, 0)
+  let rec = @core.daemon_spawn_outcome(false, true, false, false)
+  assert_eq(rec.run_status, 0)
+  assert_eq(rec.launch_state, 1)
+  let hard = @core.daemon_spawn_outcome(false, false, false, false)
+  assert_eq(hard.run_status, 2)
+  assert_eq(hard.launch_state, 2)
+  let del = @core.instance_deletion_fence(true, true)
+  assert_eq(del.allow_reborn, false)
+  assert_eq(del.access_allowed, false)
+  assert_eq(del.process_may_still_run, true)
+  assert_eq(@core.reborn_reuse_session_key(false, true, true), true)
+  assert_eq(@core.reborn_reuse_session_key(true, true, true), false)
+  // TM1-TM4: tombstone streaming fence, non-prose escalation, and cross-author revision durability.
+  let tm_stream = @core.tombstone_mutation_gate(false, true, true, true, false)
+  assert_eq(tm_stream.verdict, 2)
+  assert_eq(tm_stream.record_block_revision, true)
+  let tm_agent_card = @core.tombstone_mutation_gate(false, false, false, false, false)
+  assert_eq(tm_agent_card.verdict, 3)
+  let tm_user_card = @core.tombstone_mutation_gate(false, false, false, true, false)
+  assert_eq(tm_user_card.verdict, 1)
+  assert_eq(tm_user_card.record_block_revision, true)
+  // CS1-CS4: cross-Space grant expiry, revoke fence, and no scope widening.
+  assert_eq(@core.cross_space_grant_effective_status(1, true), 4)
+  assert_eq(@core.cross_space_grant_effective_status(2, true), 2)
+  let cs_widen = @core.cross_space_grant_decide(0, 0, false, true)
+  assert_eq(cs_widen.outcome, 4)
+  let cs_narrow = @core.cross_space_grant_decide(0, 0, false, false)
+  assert_eq(cs_narrow.outcome, 1)
+  assert_eq(cs_narrow.next_status, 1)
+  let cs_revoke = @core.cross_space_grant_decide(1, 2, true, false)
+  assert_eq(cs_revoke.outcome, 1)
+  assert_eq(cs_revoke.next_status, 3)
+
+  // Blockless continuous-document coordinate & cross-chunk patch invariants.
+  let span_ok = @core.channel_doc_clamp_char_span(20, 4, 12)
+  assert_eq(span_ok.span_start, 4)
+  assert_eq(span_ok.span_end, 12)
+  let span_clamped = @core.channel_doc_clamp_char_span(10, -3, 99)
+  assert_eq(span_clamped.span_start, 0)
+  assert_eq(span_clamped.span_end, 10)
+  let span_inverted = @core.channel_doc_clamp_char_span(10, 7, 3)
+  assert_eq(span_inverted.span_start, 7)
+  assert_eq(span_inverted.span_end, 7)
+  assert_eq(@core.channel_doc_local_offset(14, 10, 8), 4)
+  assert_eq(@core.channel_doc_local_offset(5, 10, 8), 0)
+  assert_eq(@core.channel_doc_local_offset(30, 10, 8), 8)
+
+  // Three chunks: [0..10], [12..22], [24..34] with sep=2; patch [6..28) spans all 3.
+  let s_single = @core.channel_doc_patch_chunk_slice(0, 10, 2, 7)
+  assert_eq(s_single.role, 1)
+  assert_eq(s_single.local_start, 2)
+  assert_eq(s_single.local_end, 7)
+  let s_first = @core.channel_doc_patch_chunk_slice(0, 10, 6, 28)
+  assert_eq(s_first.role, 2)
+  assert_eq(s_first.local_start, 6)
+  assert_eq(s_first.local_end, 10)
+  let s_mid = @core.channel_doc_patch_chunk_slice(12, 10, 6, 28)
+  assert_eq(s_mid.role, 3)
+  assert_eq(s_mid.local_start, 0)
+  assert_eq(s_mid.local_end, 10)
+  let s_last = @core.channel_doc_patch_chunk_slice(24, 10, 6, 28)
+  assert_eq(s_last.role, 4)
+  assert_eq(s_last.local_start, 0)
+  assert_eq(s_last.local_end, 4)
+  let s_untouched = @core.channel_doc_patch_chunk_slice(36, 10, 6, 28)
+  assert_eq(s_untouched.role, 0)
+}
+
+///|
+test "default model boundary: authoritative isDefault always beats earlier parameterModel and multi-model backfill never lies" {
+  // Authoritative isDefault at index 1 beats earlier parameterModel at index 0.
+  assert_eq(@core.default_model_catalog_index(1, 0, 2, true), 1)
+  assert_eq(@core.default_model_catalog_index(1, 0, 2, false), 1)
+  // Missing isDefault: allowed fallback uses param_model_idx; disallowed yields -1.
+  assert_eq(@core.default_model_catalog_index(-1, 0, 2, true), 0)
+  assert_eq(@core.default_model_catalog_index(-1, 0, 2, false), -1)
+  assert_eq(@core.default_model_catalog_index(-1, -1, 0, true), -1)
+
+  // Explicit model tag never backfills.
+  assert_eq(@core.default_model_backfill_source(true, true, false, true, true, 4, true), 0)
+  // Written/preferred model always uses written source (1).
+  assert_eq(@core.default_model_backfill_source(false, true, true, true, true, 4, true), 1)
+  // Runtime default with authoritative isDefault uses authoritative_default (2).
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, true, 4, true), 2)
+  // Multi-model harness without authoritative isDefault NEVER fabricates from parameterModel (0).
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, false, 4, true), 0)
+  // Single-model / catalog-less harness may still surface parameterModel (3).
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, false, 1, true), 3)
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, false, 0, true), 3)
+  // Without native model support, runtime default omits backfill (0).
+  assert_eq(@core.default_model_backfill_source(false, true, false, false, true, 4, true), 0)
+}
+
+///|
+test "comment anchor algebra: AST run projection, nearest occurrence, slot conservation, and Page comment lifecycle" {
+  // 1. Exact 1:1 offset preservation on unescaped prose.
+  let exact = @core.comment_ast_run_map_range(12L, 18L, 10L, 25L, 4L, 19L)
+  assert_eq(exact.hit, true)
+  assert_eq(exact.span_start, 6L)
+  assert_eq(exact.span_end, 12L)
+
+  // Extreme compression (100 raw chars -> 1 rendered char) NEVER collapses to empty.
+  let compressed = @core.comment_ast_run_map_range(95L, 100L, 0L, 100L, 10L, 11L)
+  assert_eq(compressed.hit, true)
+  assert_eq(compressed.span_start, 10L)
+  assert_eq(compressed.span_end, 11L)
+
+  // Disjoint raw span cleanly misses.
+  let miss = @core.comment_ast_run_map_range(0L, 5L, 10L, 20L, 0L, 10L)
+  assert_eq(miss.hit, false)
+  assert_eq(miss.span_start, 0L)
+  assert_eq(miss.span_end, 0L)
+
+  // 2. Nearest occurrence disambiguation with deterministic earlier tie-break.
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 10, 45), true)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 45, 10), false)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 60, 40), true)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 40, 60), false)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 40, 40), false)
+
+  // 3. Slot conservation: valid textblock match stays inline; missing/invalid falls back to doc_end.
+  let inline_slot = @core.comment_slot_placement_decision(true, 4, 12, true, 18, 40)
+  assert_eq(inline_slot.mode, 1)
+  assert_eq(inline_slot.widget_pos, 18)
+  assert_eq(inline_slot.highlight_from, 4)
+  assert_eq(inline_slot.highlight_to, 12)
+
+  let fallback_slot = @core.comment_slot_placement_decision(false, 0, 0, false, 0, 40)
+  assert_eq(fallback_slot.mode, 2)
+  assert_eq(fallback_slot.widget_pos, 40)
+
+  // 4. Page comment lifecycle: reply never creates Channel; only unpromoted promote creates Channel; edit gate enforced.
+  let reply = @core.page_comment_transition(0, 0, false, true, false)
+  assert_eq(reply.allowed, true)
+  assert_eq(reply.next_status, 0)
+  assert_eq(reply.creates_channel, false)
+
+  let promote_new = @core.page_comment_transition(0, 1, false, false, false)
+  assert_eq(promote_new.allowed, true)
+  assert_eq(promote_new.creates_channel, true)
+
+  let promote_existing = @core.page_comment_transition(0, 1, false, false, true)
+  assert_eq(promote_existing.allowed, true)
+  assert_eq(promote_existing.creates_channel, false)
+
+  let viewer_resolve = @core.page_comment_transition(0, 2, false, false, false)
+  assert_eq(viewer_resolve.allowed, false)
+  assert_eq(viewer_resolve.next_status, 0)
+
+  let direct_resolve = @core.page_comment_transition(0, 2, true, false, false)
+  assert_eq(direct_resolve.allowed, true)
+  assert_eq(direct_resolve.next_status, 2)
+  assert_eq(direct_resolve.notifies_ai, false)
+  assert_eq(direct_resolve.creates_channel, false)
+  assert_eq(direct_resolve.stamps_resolved, true)
+
+  let ai_resolve = @core.page_comment_transition(0, 2, true, true, false)
+  assert_eq(ai_resolve.allowed, true)
+  assert_eq(ai_resolve.next_status, 1)
+  assert_eq(ai_resolve.notifies_ai, true)
+  assert_eq(ai_resolve.creates_channel, false)
+  assert_eq(ai_resolve.stamps_resolved, false)
+
+  let force_resolve = @core.page_comment_transition(1, 3, true, true, true)
+  assert_eq(force_resolve.allowed, true)
+  assert_eq(force_resolve.next_status, 2)
+  assert_eq(force_resolve.notifies_ai, false)
+  assert_eq(force_resolve.stamps_resolved, true)
+
+  // 5. Selection toolbar capabilities: exhaustive editor matrix.
+  let inline_code_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 1, true, true, 12, 2,
+  )
+  assert_eq(inline_code_sel.show_toolbar, true)
+  assert_eq(inline_code_sel.show_formatting, true)
+  assert_eq(inline_code_sel.show_comment, true)
+  assert_eq(inline_code_sel.hide_local_cursor_flag, true)
+
+  let fenced_code_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 2, true, true, 12, 2,
+  )
+  assert_eq(fenced_code_sel.show_toolbar, true)
+  assert_eq(fenced_code_sel.show_formatting, false)
+  assert_eq(fenced_code_sel.show_comment, true)
+  assert_eq(fenced_code_sel.hide_local_cursor_flag, true)
+
+  // Single-char selection in Channel (min=2): formatting stays on, Comment never renders a dead button.
+  let short_channel_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 1, true, true, 1, 2,
+  )
+  assert_eq(short_channel_sel.show_toolbar, true)
+  assert_eq(short_channel_sel.show_formatting, true)
+  assert_eq(short_channel_sel.show_comment, false)
+
+  // Single-char selection in Page (min=1): both formatting and Comment stay on.
+  let short_page_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 1, true, true, 1, 1,
+  )
+  assert_eq(short_page_sel.show_comment, true)
+
+  let unfocused_sel = @core.selection_toolbar_capabilities(
+    true, false, false, false, 0, true, true, 12, 2,
+  )
+  assert_eq(unfocused_sel.show_toolbar, false)
+  assert_eq(unfocused_sel.hide_local_cursor_flag, false)
+
+  // 7. Read-only selection trigger & passage-bounds fallback.
+  let read_with_passage = @core.read_selection_trigger_decision(
+    true, false, true, 10, true, true, 5, 40,
+  )
+  assert_eq(read_with_passage.should_show, true)
+  assert_eq(read_with_passage.use_passage_scope, true)
+  assert_eq(read_with_passage.passage_start, 5)
+  assert_eq(read_with_passage.passage_end, 40)
+
+  let read_missing_passage = @core.read_selection_trigger_decision(
+    true, false, true, 10, true, false, -1, -1,
+  )
+  assert_eq(read_missing_passage.should_show, true)
+  assert_eq(read_missing_passage.use_passage_scope, false)
+  assert_eq(read_missing_passage.passage_start, 0)
+  assert_eq(read_missing_passage.passage_end, -1)
+
+  let read_in_prosemirror = @core.read_selection_trigger_decision(
+    true, true, true, 10, true, true, 0, 20,
+  )
+  assert_eq(read_in_prosemirror.should_show, false)
+
+  // 8. Vertical toolbar placement: flip below near top edge, stay above otherwise.
+  let near_top = @core.selection_bar_vertical_placement(24, 4, 26, 56, 6)
+  assert_eq(near_top.place_below, true)
+  assert_eq(near_top.top_px, 32)
+
+  let mid_page = @core.selection_bar_vertical_placement(200, 120, 142, 56, 6)
+  assert_eq(mid_page.place_below, false)
+  assert_eq(mid_page.top_px, 114)
+
+  // 9. Comment anchor span choice: passage priority, clamped occurrence, full-body fallback.
+  let from_passage = @core.resolve_comment_anchor_span(2, 0, 5)
+  assert_eq(from_passage.source_kind, 1)
+  assert_eq(from_passage.match_index, 1)
+
+  let from_fallback = @core.resolve_comment_anchor_span(0, 3, 1)
+  assert_eq(from_fallback.source_kind, 2)
+  assert_eq(from_fallback.match_index, 1)
+
+  let no_match = @core.resolve_comment_anchor_span(0, 0, 0)
+  assert_eq(no_match.source_kind, 0)
+
+  // 10. Inline code raw span & exact AST leaf-block slot placement.
+  let single_tick = @core.comment_inline_code_raw_span(10, 24, 1)
+  assert_eq(single_tick.valid, true)
+  assert_eq(single_tick.inner_start, 11)
+  assert_eq(single_tick.inner_end, 23)
+
+  let double_tick = @core.comment_inline_code_raw_span(10, 20, 2)
+  assert_eq(double_tick.valid, true)
+  assert_eq(double_tick.inner_start, 12)
+  assert_eq(double_tick.inner_end, 18)
+
+  let by_highlight = @core.comment_block_slot_decision(50, 60, true, false, 0, 0)
+  assert_eq(by_highlight.should_emit, true)
+  assert_eq(by_highlight.reason, 1)
+
+  let by_overlap = @core.comment_block_slot_decision(50, 60, false, true, 40, 90)
+  assert_eq(by_overlap.should_emit, true)
+  assert_eq(by_overlap.reason, 2)
+
+  let disjoint = @core.comment_block_slot_decision(50, 60, false, true, 90, 140)
+  assert_eq(disjoint.should_emit, false)
+  assert_eq(disjoint.reason, 0)
+
+  // 11. Optimistic == persisted comment hosting invariance & zero-timeline-escape.
+  let pending_root = @core.comment_timeline_hosting_decision(
+    false, true, false, true, false, true, false,
+  )
+  let persisted_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, false, true, false,
+  )
+  assert_eq(pending_root.render_in_inline_slot, true)
+  assert_eq(pending_root.filter_from_main_timeline, true)
+  assert_eq(pending_root.render_orphan_fallback, false)
+  assert_eq(pending_root.render_in_inline_slot, persisted_root.render_in_inline_slot)
+  assert_eq(pending_root.filter_from_main_timeline, persisted_root.filter_from_main_timeline)
+
+  let pending_reply = @core.comment_timeline_hosting_decision(
+    false, true, false, false, false, false, true,
+  )
+  assert_eq(pending_reply.filter_from_main_timeline, true)
+  assert_eq(pending_reply.render_in_inline_slot, false)
+  assert_eq(pending_reply.render_orphan_fallback, false)
+
+  let orphan_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, false, false, false,
+  )
+  assert_eq(orphan_root.render_orphan_fallback, true)
+  assert_eq(orphan_root.filter_from_main_timeline, false)
+  assert_eq(orphan_root.render_in_inline_slot, false)
+
+  let resolved_root = @core.comment_timeline_hosting_decision(
+    false, true, true, true, true, true, false,
+  )
+  assert_eq(resolved_root.filter_from_main_timeline, true)
+  assert_eq(resolved_root.render_in_inline_slot, false)
+  assert_eq(resolved_root.render_orphan_fallback, false)
+
+  // 12. Atomic composer handoff + optimistic/persisted layout chrome parity.
+  let drafting = @core.comment_composer_handoff_decision(true, true, false, false, true, true, false)
+  assert_eq(drafting.show_draft_composer, true)
+  assert_eq(drafting.clear_composer_state, false)
+
+  let optimistic_landed = @core.comment_composer_handoff_decision(true, true, true, true, true, true, false)
+  assert_eq(optimistic_landed.show_draft_composer, false)
+  assert_eq(optimistic_landed.clear_composer_state, true)
+  assert_eq(optimistic_landed.show_thread_chrome, true)
+  assert_eq(optimistic_landed.show_reply_bar, true)
+  assert_eq(optimistic_landed.enable_server_actions, false)
+  assert_eq(optimistic_landed.enable_reply_submit, false)
+
+  let persisted_card = @core.comment_composer_handoff_decision(false, false, false, false, true, true, true)
+  assert_eq(persisted_card.show_thread_chrome, optimistic_landed.show_thread_chrome)
+  assert_eq(persisted_card.show_reply_bar, optimistic_landed.show_reply_bar)
+  assert_eq(persisted_card.enable_server_actions, true)
+  assert_eq(persisted_card.enable_reply_submit, true)
+
+  // 13. Mount key stability: clientMessageId wins identically before and after server ack.
+  assert_eq(@core.comment_mount_key_source(true, true, false), 1)
+  assert_eq(@core.comment_mount_key_source(true, true, true), 1)
+  assert_eq(@core.comment_mount_key_source(false, true, true), 2)
+  assert_eq(@core.comment_mount_key_source(false, false, true), 3)
+  // 14. Comment thread reply order comparator: sequence monotonicity, confirmed-before-pending even under clock skew, deterministic tie-break.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 1000L, true, 7L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(true, 7L, true, 2000L, true, 6L, true, 1000L, -1), 1)
+  // Confirmed reply precedes pending/writing reply even when local client clock lags behind server clock.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 5000L, false, 0L, true, 1000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, true, 6L, true, 5000L, -1), 1)
+  // Two unsequenced replies (pending or annotation) order by timestamp ascending, then id tie-break.
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, false, 0L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 2000L, false, 0L, true, 2000L, -1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, false, 0L, false, 0L, false, 0L, 0), 0)
+
+  // 15. Comment reply placement decision: append after last confirmed reply whenever one exists; else under top-level root or after child root.
+  let first_on_top = @core.comment_reply_placement_decision(false, 0)
+  assert_eq(first_on_top.mode, 1)
+  assert_eq(first_on_top.anchor_kind, 0)
+
+  let first_on_child = @core.comment_reply_placement_decision(true, 0)
+  assert_eq(first_on_child.mode, 2)
+  assert_eq(first_on_child.anchor_kind, 0)
+
+  let followup_on_child = @core.comment_reply_placement_decision(true, 1)
+  assert_eq(followup_on_child.mode, 2)
+  assert_eq(followup_on_child.anchor_kind, 1)
+
+  let followup_on_top = @core.comment_reply_placement_decision(false, 2)
+  assert_eq(followup_on_top.mode, 2)
+  assert_eq(followup_on_top.anchor_kind, 1)
+
+  // 13. Inline comment horizontal anchor alignment & visual-line slot decision.
+  let exact_left = @core.comment_inline_anchor_alignment(true, 120, 200, 760, 448, 18)
+  assert_eq(exact_left.card_left, 120)
+  assert_eq(exact_left.pointer_left, 40)
+  assert_eq(exact_left.show_pointer, true)
+
+  // Highlight near right edge: card clamps flush right (760 - 448 = 312), pointer tracks center (717 - 312 = 405).
+  let clamped_right = @core.comment_inline_anchor_alignment(true, 680, 754, 760, 448, 18)
+  assert_eq(clamped_right.card_left, 312)
+  assert_eq(clamped_right.pointer_left, 405)
+  assert_eq(clamped_right.show_pointer, true)
+
+  // Narrow viewport (container < card): card_left = 0, pointer stays within [18, 340 - 18].
+  let narrow = @core.comment_inline_anchor_alignment(true, 260, 320, 340, 448, 18)
+  assert_eq(narrow.card_left, 0)
+  assert_eq(narrow.pointer_left, 290)
+  assert_eq(narrow.show_pointer, true)
+
+  // Unanchored fallback: card_left = 0, no pointer.
+  let unanchored = @core.comment_inline_anchor_alignment(false, 200, 260, 760, 448, 18)
+  assert_eq(unanchored.card_left, 0)
+  assert_eq(unanchored.pointer_left, 0)
+  assert_eq(unanchored.show_pointer, false)
+
+  // Visual-line slot decision: mid-paragraph line end splits inline; last line mounts after block.
+  let mid_line = @core.comment_visual_line_slot_pos(true, 79, 112, 118, 120)
+  assert_eq(mid_line.split_inline, true)
+  assert_eq(mid_line.slot_pos, 112)
+
+  let last_line = @core.comment_visual_line_slot_pos(true, 112, 118, 118, 120)
+  assert_eq(last_line.split_inline, false)
+  assert_eq(last_line.slot_pos, 120)
+
+  let non_splittable = @core.comment_visual_line_slot_pos(false, 20, 40, 100, 102)
+  assert_eq(non_splittable.split_inline, false)
+  assert_eq(non_splittable.slot_pos, 102)
+}
+
+///|
+test "collaborator birthplace stop outcome surgical algebra and target match precedence" {
+  // Exhaustively verify all 8 truth-table combinations for surgical stop outcome (never deletes block).
+  let bools : FixedArray[Bool] = [false, true]
+  for i = 0; i < 2; i = i + 1 {
+    let found = bools[i]
+    for j = 0; j < 2; j = j + 1 {
+      let is_fence = bools[j]
+      for k = 0; k < 2; k = k + 1 {
+        let has_rem = bools[k]
+        let out = @core.collaborator_birthplace_stop_outcome(
+          found,
+          is_fence,
+          has_rem,
+        )
+        assert_true(out >= 0 && out <= 2)
+        if !found {
+          assert_eq(out, 0)
+        } else if !is_fence {
+          assert_eq(out, 1)
+        } else if has_rem {
+          assert_eq(out, 1)
+        } else {
+          assert_eq(out, 2)
+        }
+      }
+    }
+  }
+  // Concrete surgical stop scenarios:
+  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false), 0)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, false), 1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, true), 1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, false), 2)
+
+  // Exhaustively verify exact `:N` ordinal precedence over positional selection_index.
+  assert_eq(@core.collaborator_birthplace_target_match(true, true, true), 1)
+  assert_eq(@core.collaborator_birthplace_target_match(true, false, false), 1)
+  assert_eq(@core.collaborator_birthplace_target_match(false, true, true), 2)
+  assert_eq(@core.collaborator_birthplace_target_match(false, false, true), 3)
+  assert_eq(@core.collaborator_birthplace_target_match(false, false, false), 0)
+}
+
+///|
+test "channel_about_policy: trigger delays, debounce max-wait cap, title settling, and watermark staleness" {
+  // Event delays
+  assert_eq(@core.channel_about_trigger_delay_ms(0), 6000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(1), 8000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(2), 6000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(3), 18000L)
+  assert_eq(@core.channel_about_trigger_delay_ms(4), 25000L)
+
+  // Schedule coalescing + max-wait starvation bound
+  let first = @core.channel_about_coalesce_schedule(10000L, 18000L, false, 0L, 180000L)
+  assert_eq(first.dirty_since_ms, 10000L)
+  assert_eq(first.due_at_ms, 28000L)
+  let pushed = @core.channel_about_coalesce_schedule(50000L, 18000L, true, 10000L, 180000L)
+  assert_eq(pushed.dirty_since_ms, 10000L)
+  assert_eq(pushed.due_at_ms, 68000L)
+  let capped = @core.channel_about_coalesce_schedule(185000L, 18000L, true, 10000L, 180000L)
+  assert_eq(capped.dirty_since_ms, 10000L)
+  assert_eq(capped.due_at_ms, 190000L)
+
+  // Exhaustive title-settling matrix
+  let bools = [false, true]
+  let seqs = [0, 1, 2, 5]
+  for auto_name in bools {
+    for settled in bools {
+      for force in bools {
+        for seq in seqs {
+          let dec = @core.channel_about_name_decision(auto_name, settled, force, seq)
+          if !auto_name {
+            assert_eq(dec.generate_name, false)
+            assert_eq(dec.settle_after_write, false)
+          } else if force {
+            assert_eq(dec.generate_name, true)
+            assert_eq(dec.settle_after_write, seq >= 2)
+          } else if settled {
+            assert_eq(dec.generate_name, false)
+            assert_eq(dec.settle_after_write, false)
+          } else {
+            assert_eq(dec.generate_name, true)
+            assert_eq(dec.settle_after_write, seq >= 2)
+          }
+        }
+      }
+    }
+  }
+
+  // Watermark staleness: empty, missing summary, newer messages, in-place edits, current
+  let empty = @core.channel_about_watermark_staleness(false, false, 0, 0, false, 0, false, 0)
+  assert_eq(empty.behind, false)
+  assert_eq(empty.newer_messages, 0)
+  assert_eq(empty.edited_since, false)
+
+  let edited = @core.channel_about_watermark_staleness(true, true, 3, 3, true, 9, true, 7)
+  assert_eq(edited.behind, true)
+  assert_eq(edited.newer_messages, 0)
+  assert_eq(edited.edited_since, true)
+
+  let newer = @core.channel_about_watermark_staleness(true, true, 5, 2, true, 10, true, 10)
+  assert_eq(newer.behind, true)
+  assert_eq(newer.newer_messages, 3)
+  assert_eq(newer.edited_since, false)
+
+  let current = @core.channel_about_watermark_staleness(true, true, 5, 5, true, 10, true, 10)
+  assert_eq(current.behind, false)
+  assert_eq(current.newer_messages, 0)
+  assert_eq(current.edited_since, false)
+
+  // Monotonic superseding
+  assert_eq(@core.channel_about_write_supersedes(1, false, 0, false, 0, false, 0), true)
+  assert_eq(@core.channel_about_write_supersedes(2, true, 5, true, 3, true, 4), false)
+  assert_eq(@core.channel_about_write_supersedes(3, true, 6, true, 3, true, 5), true)
+  assert_eq(@core.channel_about_write_supersedes(3, true, 5, true, 3, true, 5), false)
+  assert_eq(@core.channel_about_write_supersedes(3, false, 0, true, 3, false, 0), false)
+  assert_eq(@core.channel_about_write_supersedes(4, false, 0, true, 3, true, 9), true)
+}
+
+///|
+test "block_stream_lattice: Z3-proved monotonic semilattice & single-writer DO ops" {
+  // Commit dominance: persisted (V+1, 0) strictly dominates any streaming (V, k)
+  assert_eq(@core.block_stream_version_cmp(1L, 0L, 0L, 999L), 1)
+  assert_eq(@core.block_stream_version_cmp(0L, 999L, 1L, 0L), -1)
+  assert_eq(@core.block_stream_version_cmp(3L, 2L, 3L, 1L), 1)
+  assert_eq(@core.block_stream_version_cmp(3L, 2L, 3L, 2L), 0)
+
+  // Merge actions: 0=ignore_stale, 1=apply_full, 2=apply_delta, 3=gap_need_full
+  assert_eq(@core.block_stream_merge_action(false, 1, false, false, false), 1)
+  assert_eq(@core.block_stream_merge_action(false, 1, false, true, false), 3)
+  assert_eq(@core.block_stream_merge_action(true, 1, true, true, true), 2)
+  assert_eq(@core.block_stream_merge_action(true, 1, true, true, false), 3)
+  // Late streaming frame (0, 5) after persisted commit (1, 0) has version_cmp == -1 -> rejected without fences
+  assert_eq(@core.block_stream_merge_action(true, -1, false, false, false), 0)
+  assert_eq(@core.block_stream_merge_action(true, -1, false, true, false), 0)
+  // Persisted commit (1, 0) always overwrites streaming (0, 5)
+  assert_eq(@core.block_stream_merge_action(true, 1, false, false, false), 1)
+  // Rollback/abandon (0, 6) overwrites (0, 5)
+  assert_eq(@core.block_stream_merge_action(true, 1, true, false, false), 1)
+
+  // Monotone counters
+  assert_eq(@core.block_stream_next_live_rev(0L), 1L)
+  assert_eq(@core.block_stream_commit_version(0L, 1L), 1L)
+  assert_eq(@core.block_stream_commit_version(3L, 3L), 4L)
+
+  // Single-writer DO ops: 0=reject_conflict, 1=reject_not_open, 2=ignore_dup, 3=apply
+  assert_eq(@core.block_stream_do_op_plan(false, false, 0, false), 3)
+  assert_eq(@core.block_stream_do_op_plan(false, false, 1, true), 1)
+  assert_eq(@core.block_stream_do_op_plan(true, false, 0, false), 0)
+  assert_eq(@core.block_stream_do_op_plan(true, false, 1, true), 0)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 1, false), 2)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 1, true), 3)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 2, false), 3)
+  assert_eq(@core.block_stream_do_op_plan(true, true, 3, false), 3)
+}
+
+test "memory transclusion invariants" {
+  // Render mode: 0=unavailable, 1=chip_only, 2=live_window
+  assert_eq(@core.memory_transclusion_render_mode(0, false, false), 0)
+  assert_eq(@core.memory_transclusion_render_mode(0, false, true), 2)
+  assert_eq(@core.memory_transclusion_render_mode(1, false, true), 1)
+  assert_eq(@core.memory_transclusion_render_mode(2, false, true), 1)
+  assert_eq(@core.memory_transclusion_render_mode(0, true, true), 1)
+
+  // Edit authority: 0=read_only, 1=suggest_only, 2=direct_edit
+  assert_eq(@core.memory_transclusion_edit_authority(false, false, false), 0)
+  assert_eq(@core.memory_transclusion_edit_authority(false, true, false), 0)
+  assert_eq(@core.memory_transclusion_edit_authority(true, true, true), 1)
+  assert_eq(@core.memory_transclusion_edit_authority(true, false, true), 2)
+  assert_eq(@core.memory_transclusion_edit_authority(true, true, false), 2)
+
+  // Unplace effect: 0=deny, 1=remove_window_only
+  assert_eq(@core.memory_transclusion_unplace_effect(true, true), 0)
+  assert_eq(@core.memory_transclusion_unplace_effect(false, false), 0)
+  assert_eq(@core.memory_transclusion_unplace_effect(false, true), 1)
+}
+
+test "memory organizer guardrails and scheduling" {
+  // Write guard: 0=block_unauthorized, 1=block_exposure_widening, 2=suggest_only, 3=allow_direct
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, false, false), 0)
+  assert_eq(@core.memory_organizer_write_guard(true, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_write_guard(false, true, true, false, true), 2)
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, true, true), 2)
+  assert_eq(@core.memory_organizer_write_guard(true, false, false, false, true), 3)
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, false, true), 3)
+
+  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=run_organizer
+  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, false, false), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, false, true), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, true, false), 1)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, false, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, false, false), 3)
+
+  // Action gate: 0=noop_skip, 1=reject_invalid, 2=apply_update_section, 3=apply_create_page
+  assert_eq(@core.memory_organizer_action_gate(0, false, false, false, false), 0)
+  assert_eq(@core.memory_organizer_action_gate(1, true, true, false, true), 2)
+  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(2, false, false, true, true), 3)
+  assert_eq(@core.memory_organizer_action_gate(2, false, false, false, true), 1)
 }

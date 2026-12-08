@@ -43,11 +43,15 @@ function createLoader(overrides = {}) {
   return { load };
 }
 
-function stubQueryClient(queryData) {
+function stubQueryClient(queryData, mutationState = {}) {
   return {
     useQueryClient: () => ({ invalidateQueries: () => undefined, setQueryData: () => undefined }),
     useQuery: () => ({ data: queryData, isLoading: false, isError: false, error: null, refetch: () => undefined }),
-    useMutation: () => ({ isPending: false, error: null, data: undefined, variables: undefined, mutate: () => undefined, mutateAsync: async () => undefined }),
+    useMutation: () => ({
+      isPending: false, error: null, data: undefined, variables: undefined,
+      mutate: () => undefined, mutateAsync: async () => undefined,
+      ...mutationState,
+    }),
   };
 }
 
@@ -366,13 +370,20 @@ test("NornRequestCard renders Agent-held evaluating state with live AI cursor an
     liveCursors: [{ actorKind: "agent", actorId: "ch-1:2", color: "#2563eb", label: "claude:2", verbText: "正在对照代码", live: true }],
   }));
   assert.match(evaluatingHtml, /data-ask-card="evaluating"/u);
-  assert.match(evaluatingHtml, /--app-ask-rail:#2563eb/u);
+  assert.match(evaluatingHtml, /--app-ask-ink:#2563eb/u);
+  assert.doesNotMatch(evaluatingHtml, /--app-ask-rail/u);
   assert.match(evaluatingHtml, /data-testid="norn-card-live-cursors"/u);
+  assert.match(evaluatingHtml, /data-cursor-actor-key="agent:ch-1:2"/u);
   assert.match(evaluatingHtml, /正在对照代码/u);
   assert.match(evaluatingHtml, /data-testid="norn-agent-evaluating-options"/u);
 
   const settledHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
     request: baseRequest, channelId: "ch-1", token: "tok", userId: "u1",
+    liveCursors: [{ actorKind: "agent", actorId: "ch-1:2", color: "#2563eb", label: "claude:2", verbText: "思考中", live: true }],
+    renderAttachedCursors: (remaining) => React.createElement("div", {
+      "data-testid": "settled-attached-cursors",
+      "data-count": String(remaining.length),
+    }),
     outcome: "@claude:2 answered: A",
     resolution: {
       status: "answered", actorKind: "agent", actorLabel: "@claude:2", actorId: "ch-1:2",
@@ -381,6 +392,7 @@ test("NornRequestCard renders Agent-held evaluating state with live AI cursor an
     onJumpToMessage: () => undefined,
   }));
   assert.match(settledHtml, /data-ask-card="settled"/u);
+  assert.match(settledHtml, /data-testid="settled-attached-cursors" data-count="1"/u);
   assert.match(settledHtml, /data-redex-option="chosen"/u);
   assert.match(settledHtml, /data-actor-kind="agent"/u);
   assert.match(settledHtml, /claude:2 \(AI\)/u);
@@ -476,4 +488,145 @@ test("NornRequestCard keeps settled routine answers compact, avoids duplicating 
   assert.doesNotMatch(html, /page:b44314ae-d6ad-4874-98dd-a86efada743a/u);
   assert.doesNotMatch(html, /### 一、主账号/u);
   assert.match(html, /查看 AI 依据/u);
+});
+
+test("NornRequestCard shows immediate interactive feedback on rich option rows while answer submission is in flight", () => {
+  const richRequest = {
+    ref: "req-feedback-1",
+    verb: "choose",
+    holder: "@Daniel",
+    holderKind: "person",
+    holderUserId: "u1",
+    text: "评论卡片采用哪种形态？",
+    header: "多行段落中划词评论卡的精确落位方式",
+    about: null,
+    context: null,
+    options: ["浮卡", "行内撑开"],
+    richOptions: [
+      { value: "浮卡", label: "精确贴在划词正下方浮卡", description: "不截断句子", recommended: true },
+      { value: "行内撑开", label: "直接在划词处行内撑开", description: "常驻不遮挡" },
+    ],
+    selectionMode: "single",
+    by: null,
+    asker: "antigravity:1",
+    otherwise: null,
+    delegatedBy: null,
+  };
+
+  // Idle open state exposes tactile pointer + hover ring classes.
+  const idleLoader = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard: IdleCard } = idleLoader.load("norn-request-card.tsx");
+  const idleHtml = renderToStaticMarkup(React.createElement(IdleCard, {
+    request: richRequest, channelId: "ch-1", token: "tok", userId: "u1",
+  }));
+  assert.match(idleHtml, /cursor-pointer/u);
+  assert.match(idleHtml, /hover:ring-1/u);
+  assert.doesNotMatch(idleHtml, /data-redex-option-pending="true"/u);
+
+  // In-flight single-select submission highlights the clicked row with spinner + 保存中…, dims siblings, and shows Saving… on the card.
+  const pendingLoader = createLoader({
+    ...commonStubs,
+    "@tanstack/react-query": stubQueryClient(null, {
+      isPending: true,
+      variables: { pendingTarget: { kind: "option", values: ["浮卡"] } },
+    }),
+  });
+  const { NornRequestCard: PendingCard } = pendingLoader.load("norn-request-card.tsx");
+  const pendingHtml = renderToStaticMarkup(React.createElement(PendingCard, {
+    request: richRequest, channelId: "ch-1", token: "tok", userId: "u1",
+  }));
+  assert.match(pendingHtml, /aria-busy="true"/u);
+  assert.match(pendingHtml, /Saving…/u);
+  assert.match(pendingHtml, /data-redex-option-pending="true"/u);
+  assert.match(pendingHtml, /data-redex-option-saving="true"/u);
+  assert.match(pendingHtml, /保存中…/u);
+  assert.match(pendingHtml, /data-icon="Loader2"/u);
+  assert.match(pendingHtml, /opacity-50/u);
+});
+
+test("NornRequestCard and AskCard keep live thinking cursors outside card header/headline layout", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard } = load("norn-request-card.tsx");
+  const { AskCard } = load("ask-card.tsx");
+
+  const openHumanRequest = {
+    ref: "req-layout-1",
+    verb: "choose",
+    holder: "@Daniel",
+    holderKind: "person",
+    holderUserId: "u1",
+    header: "NomadCafe beta↔正式站用户互通",
+    text: "你最想先解决哪一类摩擦？若是「不想在 beta 再注册」选 B；若是「TestFlight 要用真豆子/推送」选 C。",
+    about: null,
+    context: null,
+    options: ["B", "C", "D"],
+    richOptions: [
+      { value: "B", label: "B 账号互通", description: "无需重新注册" },
+      { value: "C", label: "C 生产数据", description: "真豆子与推送" },
+      { value: "D", label: "D 全打通", description: "共享会话与库（高风险）" },
+    ],
+    selectionMode: "single",
+    by: null,
+    asker: "antigravity:2",
+    otherwise: null,
+    delegatedBy: null,
+  };
+
+  const baseProps = {
+    request: openHumanRequest,
+    channelId: "ch-1",
+    token: "tok",
+    userId: "u1",
+  };
+  const thinkingCursors = [{
+    actorKind: "agent",
+    actorId: "ch-1:2",
+    color: "#db2777",
+    label: "antigravity:2",
+    verbText: "思考中",
+    live: true,
+  }];
+
+  const idleHtml = renderToStaticMarkup(React.createElement(NornRequestCard, baseProps));
+
+  const thinkingHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    ...baseProps,
+    liveCursors: thinkingCursors,
+    renderAttachedCursors: (cursors) => React.createElement("div", {
+      "data-testid": "attached-card-cursors",
+      "data-count": String(cursors.length),
+    }, cursors.map((c) => `${c.label} · ${c.verbText ?? ""}`).join(",")),
+  }));
+
+  // The `<section data-ask-card="open">…</section>` markup must be byte-for-byte identical
+  // with or without an active thinking cursor, and cursors must render strictly after `</section>`.
+  const sectionCloseIdx = thinkingHtml.indexOf("</section>");
+  assert.ok(sectionCloseIdx > 0, "expected closing </section> in card markup");
+  assert.equal(thinkingHtml.slice(0, sectionCloseIdx + "</section>".length), idleHtml);
+  const trailingHtml = thinkingHtml.slice(sectionCloseIdx + "</section>".length);
+  assert.match(trailingHtml, /data-testid="attached-card-cursors" data-count="1"/u);
+  assert.match(trailingHtml, /antigravity:2 · 思考中/u);
+
+  // Even without `renderAttachedCursors` (standalone fallback), live cursors render outside `</section>`.
+  const standaloneHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    ...baseProps,
+    liveCursors: thinkingCursors,
+  }));
+  const standaloneCloseIdx = standaloneHtml.indexOf("</section>");
+  assert.equal(standaloneHtml.slice(0, standaloneCloseIdx + "</section>".length), idleHtml);
+  assert.match(standaloneHtml.slice(standaloneCloseIdx + "</section>".length), /data-testid="norn-card-live-cursors"/u);
+
+  // Direct `AskCard` callers passing `liveStatus` render it after children, never beside the heading.
+  const askWithLiveHtml = renderToStaticMarkup(React.createElement(AskCard, {
+    who: "antigravity:2",
+    header: "NomadCafe beta↔正式站用户互通",
+    icon: null,
+    open: true,
+    question: "测试标题不被挤压",
+    liveStatus: React.createElement("span", { "data-testid": "direct-live-status" }, "思考中"),
+  }, React.createElement("div", { "data-testid": "card-options" }, "Option B")));
+  assert.ok(
+    askWithLiveHtml.indexOf('data-testid="card-options"') < askWithLiveHtml.indexOf('data-testid="direct-live-status"'),
+    "AskCard liveStatus must render below card body children so it never squeezes header/question",
+  );
 });

@@ -6,7 +6,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
-import { attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, type AgentInvocationSelections, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { matchClaimableOutgoing } from "./outgoing-message-claim";
@@ -22,7 +22,6 @@ import {
   channelMembersByPresence,
   isChannelResidentPresence,
   isOlderThan,
-  isOnlinePresence,
   latestAgentWorkEvent,
   memberPresence,
   presenceStatusLabel,
@@ -106,6 +105,15 @@ import {
 import type { ImageDimensions } from "./image-attachment-compression";
 
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
+import {
+  MESSAGE_IMAGE_ATTACHMENT_CLASS,
+  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
+  MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
+  MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS,
+  MESSAGE_MEDIA_UPLOAD_PILL_CLASS,
+  MESSAGE_MEDIA_UPLOAD_TRACK_CLASS,
+  MESSAGE_VIDEO_ATTACHMENT_CLASS,
+} from "./message-media-frame";
 import { threadReplyPreviews } from "./thread-reply-preview";
 
 import {
@@ -242,33 +250,85 @@ export function PendingAttachmentCard({
       : attachment.status === "compressing"
         ? `Compressing ${progress}%`
         : "Preparing";
-  return (
-    <div className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-      <div className="relative size-20 shrink-0">
+  if (attachment.kind === "image" || attachment.kind === "video") {
+    const isVideo = attachment.kind === "video";
+    return (
+      <div
+        className={cn(
+          "group/img",
+          isVideo ? MESSAGE_VIDEO_ATTACHMENT_CLASS : MESSAGE_IMAGE_ATTACHMENT_CLASS,
+        )}
+        data-testid="live-block-upload-placeholder"
+      >
         {attachment.previewUrl && onOpen ? (
           <button
             type="button"
             aria-label={`Open ${attachment.name}`}
-            className="block size-20 shrink-0 cursor-zoom-in bg-background"
+            className={cn("block cursor-zoom-in", isVideo ? "absolute inset-0" : "h-full w-full")}
             data-lightbox-origin={attachment.id}
             onClick={onOpen}
           >
-            <LoadingImage
-              src={attachment.previewUrl}
-              alt={attachment.name}
-              className="block h-full w-full object-cover"
-            />
+            {isVideo ? (
+              <video
+                src={attachment.previewUrl}
+                muted
+                playsInline
+                preload="metadata"
+                className="absolute inset-0 block h-full w-full bg-black object-contain"
+              />
+            ) : (
+              <LoadingImage
+                src={attachment.previewUrl}
+                alt={attachment.name}
+                className="block aspect-square w-full rounded-[inherit] object-cover"
+              />
+            )}
           </button>
-        ) : attachment.kind === "image" ? (
-          <MediaSkeleton label="Loading image" className="app-media-skeleton-thumb size-20 min-h-0 flex-[0_0_5rem]" />
+        ) : isVideo ? (
+          <div className="absolute inset-0 flex items-center justify-center bg-black text-white"><Icon className="size-6" /></div>
         ) : (
-          <div className={cn("flex size-20 shrink-0 items-center justify-center", attachment.kind === "video" ? "bg-black text-white" : "bg-background text-muted-foreground")}>
-            <Icon className="size-6" />
+          <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />
+        )}
+        <AttachmentOriginalOption name={attachment.name} checked={attachment.original ?? false} onChange={onOriginalChange} />
+        {!failed && (
+          <div
+            role="progressbar"
+            aria-label={`${statusLabel} ${attachment.name}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress}
+            className={MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS}
+          >
+            <span className={MESSAGE_MEDIA_UPLOAD_PILL_CLASS}>{statusLabel}</span>
+            <div className={MESSAGE_MEDIA_UPLOAD_TRACK_CLASS}>
+              <div className={MESSAGE_MEDIA_UPLOAD_BAR_CLASS} style={{ width: `${Math.max(4, progress)}%` }} />
+            </div>
           </div>
         )}
-        {(attachment.kind === "image" || attachment.kind === "video") && (
-          <AttachmentOriginalOption name={attachment.name} checked={attachment.original ?? false} onChange={onOriginalChange} />
+        {failed && (
+          <div className="absolute inset-x-0 bottom-0 z-10 bg-destructive/90 px-2 py-1 text-[11px] text-white" title={attachment.error}>
+            {attachment.error || "Upload failed"}
+          </div>
         )}
+        <button
+          type="button"
+          title={failed ? "Remove failed upload" : "Cancel upload"}
+          aria-label={failed ? `Remove ${attachment.name}` : `Cancel ${attachment.name}`}
+          onClick={onRemove}
+          className={MESSAGE_MEDIA_REMOVE_BUTTON_CLASS}
+        >
+          <X className="size-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
+      <div className="relative size-20 shrink-0">
+        <div className="flex size-20 shrink-0 items-center justify-center bg-background text-muted-foreground">
+          <Icon className="size-6" />
+        </div>
       </div>
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 px-2 py-2">
         <div className="truncate text-xs font-bold text-foreground" title={attachment.name}>
@@ -773,7 +833,6 @@ export function appendOutgoingTimelineItems(
       ...(message.afterMessageId ? { afterMessageId: message.afterMessageId } : {}),
       attachments: outgoingAttachments(message),
       ...(message.uploads?.length ? { uploads: message.uploads } : {}),
-      ...(message.pendingLaunch ? { pendingLaunch: message.pendingLaunch } : {}),
       // What the message carries shows while it is sending too: the page it was written on (browser-page.ts) does
       // not appear only once the Hub has it.
       ...(message.metadata ? { metadata: message.metadata } : {}),
@@ -1492,16 +1551,26 @@ export { shortId } from "./workspace-shell-message-model";
 
 export function browserDevicePresence(
   bridge: DesktopBridge | null
-): { client: string; label: string; platform?: string; version: string; protocolVersion: number } {
+): {
+  client: string;
+  label: string;
+  platform?: ClientPlatform;
+  version: string;
+  releaseChannel?: ClientReleaseChannel;
+  protocolVersion: number;
+} {
   const compatibility = requireAcceptedAppCompatibilityIdentity();
+  const releaseChannel = inferClientReleaseChannel(compatibility.version);
   if (bridge?.client) {
     const client = bridge.client.trim();
-    const platform = bridge.platform || undefined;
+    const rawPlatform = bridge.platform || undefined;
+    const platform = normalizeClientPlatform(rawPlatform ?? (client === "ios" || client === "android" ? client : undefined));
     return {
       client,
-      label: nativeDeviceLabel(client, platform),
-      platform,
+      label: nativeDeviceLabel(client, rawPlatform),
+      ...(platform ? { platform } : {}),
       version: compatibility.version,
+      ...(releaseChannel ? { releaseChannel } : {}),
       protocolVersion: compatibility.protocolVersion,
     };
   }
@@ -1510,6 +1579,7 @@ export function browserDevicePresence(
       client: "web",
       label: "web",
       version: compatibility.version,
+      ...(releaseChannel ? { releaseChannel } : {}),
       protocolVersion: compatibility.protocolVersion,
     };
   }
@@ -1517,11 +1587,13 @@ export function browserDevicePresence(
   const userAgentData = (navigator as Navigator & {
     userAgentData?: { platform?: string };
   }).userAgentData;
+  const platform = normalizeClientPlatform(userAgentData?.platform || navigator.platform);
   return {
     client: "web",
     label: "web",
-    platform: userAgentData?.platform || navigator.platform || undefined,
+    ...(platform ? { platform } : {}),
     version: compatibility.version,
+    ...(releaseChannel ? { releaseChannel } : {}),
     protocolVersion: compatibility.protocolVersion,
   };
 }
@@ -1968,21 +2040,6 @@ export function compareChannelAgentAvatarBirthOrder(
     return left.instanceIndex - right.instanceIndex;
   }
   return left.key.localeCompare(right.key);
-}
-
-export function memberPresenceSummary(channel: ChannelSnapshot, space: SerializedSpace | null) {
-  return visibleHumanChannelMembers(channel, space).reduce(
-    (summary, member) => {
-      const presence = memberPresence(channel, member);
-      if (presence.kind !== "user") return summary;
-      const isOnline = isOnlinePresence(presence.status);
-      summary.total += 1;
-      if (isOnline) summary.online += 1;
-      if (isOnline) summary.onlineHumans += 1;
-      return summary;
-    },
-    { total: 0, online: 0, onlineHumans: 0, onlineAgents: 0, onlineAgentInstances: 0 }
-  );
 }
 
 export function spaceRoleFor(space: SerializedSpace, userId: string): string {

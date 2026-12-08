@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import { evaluateHubSuiteGuardrails, loadCiBudgets } from "../../../scripts/ci-budget.mjs";
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,7 @@ import {
   shardFilesByHistory,
 } from "../../../scripts/test-telemetry/node-suite.mjs";
 import { dedicatedMachine } from "../../../scripts/ci-machine.mjs";
+import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const hubDir = path.resolve(testDir, "..");
@@ -168,18 +170,72 @@ const generatedHistoryFile = path.join(artifactDirectory, "hub-timing-history.js
 const historyFile = existsSync(generatedHistoryFile)
   ? generatedHistoryFile
   : path.join(testDir, "timing-history.json");
-const allSuiteFiles = files.map((file) => path.posix.join("test", file));
+const requestedFileArgs = process.argv
+  .slice(2)
+  .filter((argument) => argument !== "--" && !argument.startsWith("--"));
+const explicitSuiteFiles = requestedFileArgs.length > 0
+  ? [...new Set(requestedFileArgs.map((argument) => {
+      const normalized = path.posix.normalize(argument.replace(/\\/gu, "/")).replace(/^\.\//u, "");
+      const relToHub = normalized.startsWith("packages/hub/")
+        ? normalized.slice("packages/hub/".length)
+        : normalized;
+      const absolute = path.resolve(hubDir, relToHub);
+      if (!existsSync(absolute)) {
+        throw new Error(`Hub test file not found: ${argument}`);
+      }
+      return path.relative(hubDir, absolute).replace(/\\/gu, "/");
+    }))]
+  : null;
+const allSuiteFiles = explicitSuiteFiles ?? files.map((file) => path.posix.join("test", file));
 const timingHistory = readTimingHistory(historyFile, "hub");
-const suiteFiles = shard
+const suiteFiles = shard && !explicitSuiteFiles
   ? shardFilesByHistory(allSuiteFiles, timingHistory, shard)
   : allSuiteFiles;
 if (shard) {
   console.log(`[hub-tests] shard ${shard.index + 1}/${shard.count}: ${suiteFiles.length} of ${allSuiteFiles.length} files`);
 }
+const contentCachePlan = explicitSuiteFiles
+  ? { enabled: false, cachedFiles: [], uncachedFiles: [], recordPassed() {} }
+  : partitionCachedTests({
+      rootDir: repositoryDir,
+      scope: shard ? `hub-files-shard-${shard.index + 1}-of-${shard.count}` : "hub-files",
+      files: suiteFiles.map((file) => path.posix.join("packages/hub", file)),
+      extraFiles: [
+        "packages/hub/test/run-suite.mjs",
+        "packages/hub/test/hub-suite-inventory.mjs",
+        "packages/hub/test/support/platform-preload.mjs",
+        "packages/hub/test/support/prebundle-worker.mjs",
+      ],
+    });
+const filesToRun = contentCachePlan.enabled
+  ? contentCachePlan.uncachedFiles.map((file) => file.slice("packages/hub/".length))
+  : suiteFiles;
+if (contentCachePlan.enabled) {
+  console.log(
+    `[hub-tests] content cache: ${contentCachePlan.cachedFiles.length}/${suiteFiles.length} unchanged, `
+    + `${filesToRun.length} to run`,
+  );
+  if (filesToRun.length === 0) {
+    assertNoDescriptorLeak("complete Hub suite", suiteFdsBefore, captureOpenFileDescriptors());
+    process.exit(0);
+  }
+}
+const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
+  && filesToRun.some((file) => file.endsWith(".e2e.mjs"));
+const needsSourcePretranspile = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PRETRANSPILED_SRC;
+const prebundle = needsWorkerPrebundle || needsSourcePretranspile
+  ? await prebundleHubTestWorkers({ hubDir, includeWorkers: needsWorkerPrebundle })
+  : null;
+const prebundleEnv = prebundle?.env ?? {};
+const hasPretranspiledSources = Boolean(
+  prebundleEnv.XMATRIX_HUB_PRETRANSPILED_SRC || process.env.XMATRIX_HUB_PRETRANSPILED_SRC,
+);
 const telemetry = createNodeSuiteTelemetry({
   suite: "hub",
   rootDirectory: hubDir,
-  allFiles: suiteFiles,
+  allFiles: filesToRun,
   concurrency: resourcePlan.concurrency,
   timeoutMs,
   historyFile,
@@ -187,8 +243,12 @@ const telemetry = createNodeSuiteTelemetry({
   historyOutputFile: generatedHistoryFile,
   sourceRevision: sourceRevision(),
   // Tests import TypeScript sources with plain static imports, so standard
-  // tools (esbuild, tsc) see every dependency; one loader serves one module graph.
-  imports: ["tsx", "./test/support/platform-preload.mjs"],
+  // tools (esbuild, tsc) see every dependency. When `prebundleHubTestWorkers`
+  // has pre-transpiled `packages/hub/src/**` once, `platform-preload.mjs`
+  // resolves them directly as ESM without booting `tsx` in every worker.
+  imports: hasPretranspiledSources
+    ? ["./test/support/platform-preload.mjs"]
+    : ["tsx", "./test/support/platform-preload.mjs"],
 });
 
 function runBatchProcessCleanup(batchEnvironment) {
@@ -209,35 +269,162 @@ function runBatchProcessCleanup(batchEnvironment) {
   });
 }
 
-// Strictly pure unit test files (no Workerd/Miniflare/Postgres/subprocesses/
-// servers/global mutation) share one tsx worker process per batch via
-// `isolation: "none"`, eliminating ~280 redundant Node+tsx+bash cold starts
-// while preserving strict process isolation for every runtime/e2e/stateful file.
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval|unstable_/u;
-
 // Runtime/process-heavy files that may spawn Workerd, Postgres, HTTP servers,
 // or child processes keep dedicated one-file-per-task isolation plus orphan
-// cleanup. Non-heavy unit files that mutate process/global mocks still get full
-// OS process isolation (`isolation: "process"`) via Node's native test runner
-// batches without per-file bash orphan-cleanup overhead.
-const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|unstable_/u;
+// cleanup. We follow relative test helper imports transitively (memoized) so
+// pure in-memory helpers under `test/support/` never force hundreds of unit
+// files into cold one-per-process bash cleanup loops.
+const HUB_WORKERD_OR_PROC_PATTERN = /miniflare|test-hub|hub-harness|unstable_dev|from\s+["'](?:node:)?(?:child_process|http|https|net)["']|startPgHubWorker|startHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|createServer\s*\(/u;
+
+const HUB_PG_PATTERN = /from\s+["']pg["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|pg\.Pool|new Pool|isolatedPostgres|spaceSecretFixture/u;
+
+const HUB_ENV_WRITE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env/u;
+
+const HUB_CUSTOM_ERROR_REPORTING_PATTERN = /\bstartErrorReporting\s*\(/u;
+const HUB_CAPTURE_ERROR_REPORTS_PATTERN = /\bcaptureErrorReports\b/u;
+
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)|Headers\.prototype|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+
+const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b|\bwithHandoffFixture\b|\busageLimitedOnMachineA\b/u;
+const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)/u;
+// Pure HTTP + PostgreSQL E2Es that never open WebSockets or exercise Workerd
+// runtime specifics: run them in-process against the real Hono entrypoint,
+// real in-process Durable Objects, and real PostgreSQL instead of booting
+// Wrangler/Workerd child processes.
+const HUB_IN_PROCESS_HTTP_E2E_FILES = new Set([
+  "test/platform-admin-overview.e2e.mjs",
+  "test/channel-family-authority.e2e.mjs",
+  "test/authority-product-pagination.e2e.mjs",
+  "test/channel-history-page-window.e2e.mjs",
+  "test/secret-request-card.e2e.mjs",
+  "test/app-sign-in.e2e.mjs",
+  "test/mcp-server.e2e.mjs",
+  "test/page-awareness.e2e.mjs",
+]);
+
+const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
+const hubTestSafetyCache = new Map();
+
+function scanHubTestSafety(absolutePath, visiting = new Set()) {
+  if (hubTestSafetyCache.has(absolutePath)) return hubTestSafetyCache.get(absolutePath);
+  if (visiting.has(absolutePath)) {
+    return {
+      workerdOrProc: false,
+      pg: false,
+      pureUnsafe: false,
+      ownUnsafe: false,
+      captureErrorReports: false,
+      customErrorReporting: false,
+    };
+  }
+  visiting.add(absolutePath);
+  if (
+    absolutePath.endsWith(`${path.sep}postgres-database.fixture.mjs`)
+    || absolutePath.endsWith(`${path.sep}space-secret-postgres.fixture.mjs`)
+    || absolutePath.endsWith(`${path.sep}space-admission-policy-postgres.fixture.mjs`)
+  ) {
+    const result = {
+      workerdOrProc: false,
+      pg: true,
+      pureUnsafe: false,
+      ownUnsafe: false,
+      captureErrorReports: false,
+      customErrorReporting: false,
+    };
+    hubTestSafetyCache.set(absolutePath, result);
+    return result;
+  }
+  if (absolutePath.endsWith(`${path.sep}error-reports.mjs`)) {
+    const result = {
+      workerdOrProc: false,
+      pg: false,
+      pureUnsafe: false,
+      ownUnsafe: false,
+      captureErrorReports: true,
+      customErrorReporting: false,
+    };
+    hubTestSafetyCache.set(absolutePath, result);
+    return result;
+  }
+  let source;
+  try {
+    source = readFileSync(absolutePath, "utf8");
+  } catch {
+    return {
+      workerdOrProc: true,
+      pg: true,
+      pureUnsafe: true,
+      ownUnsafe: true,
+      captureErrorReports: false,
+      customErrorReporting: true,
+    };
+  }
+  let workerdOrProc = HUB_WORKERD_OR_PROC_PATTERN.test(source);
+  let pg = HUB_PG_PATTERN.test(source);
+  let ownUnsafe = HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+  let captureErrorReports = HUB_CAPTURE_ERROR_REPORTS_PATTERN.test(source);
+  let customErrorReporting = HUB_CUSTOM_ERROR_REPORTING_PATTERN.test(source);
+  let pureUnsafe = workerdOrProc || pg || ownUnsafe || customErrorReporting;
+  for (const match of source.matchAll(HUB_TEST_IMPORT_PATTERN)) {
+    const resolved = path.resolve(path.dirname(absolutePath), match[1]);
+    if (!resolved.includes(`${path.sep}test${path.sep}`)) continue;
+    try {
+      if (!statSync(resolved).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const imported = scanHubTestSafety(resolved, visiting);
+    if (imported.workerdOrProc) workerdOrProc = true;
+    if (imported.pg) pg = true;
+    if (imported.pureUnsafe) pureUnsafe = true;
+    if (imported.ownUnsafe) ownUnsafe = true;
+    if (imported.captureErrorReports) captureErrorReports = true;
+    if (imported.customErrorReporting) customErrorReporting = true;
+  }
+  if (customErrorReporting) pureUnsafe = true;
+  const result = { workerdOrProc, pg, pureUnsafe, ownUnsafe, captureErrorReports, customErrorReporting };
+  hubTestSafetyCache.set(absolutePath, result);
+  return result;
+}
 
 function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
-  if (!relativeFile.endsWith(".test.mjs")) return "runtime-isolated";
-  try {
-    const source = readFileSync(path.join(hubDir, relativeFile), "utf8");
-    if (!HUB_PURE_BATCH_UNSAFE_PATTERN.test(source)) return "pure";
-    if (!HUB_RUNTIME_HEAVY_PATTERN.test(source)) return "process-batch";
-    return "runtime-isolated";
-  } catch {
+  const absolutePath = path.join(hubDir, relativeFile);
+  if (relativeFile.endsWith(".e2e.mjs")) {
+    if (HUB_IN_PROCESS_HTTP_E2E_FILES.has(relativeFile)) return "in-process-e2e";
+    try {
+      const source = readFileSync(absolutePath, "utf8");
+      if (
+        HUB_E2E_SHARED_OK_PATTERN.test(source)
+        && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)
+        && !HUB_ENV_WRITE_PATTERN.test(source)
+      ) {
+        return "e2e-shared";
+      }
+      const safety = scanHubTestSafety(absolutePath);
+      if (!safety.workerdOrProc && safety.pg && !safety.ownUnsafe && !safety.customErrorReporting) {
+        return safety.captureErrorReports ? "pg-error-batch" : "pg-batch";
+      }
+    } catch {
+      return "runtime-isolated";
+    }
     return "runtime-isolated";
   }
+  if (!relativeFile.endsWith(".test.mjs")) return "runtime-isolated";
+  const safety = scanHubTestSafety(absolutePath);
+  if (safety.workerdOrProc) return "runtime-isolated";
+  if (safety.pg) {
+    if (safety.ownUnsafe || safety.customErrorReporting) return "runtime-isolated";
+    return safety.captureErrorReports ? "pg-error-batch" : "pg-batch";
+  }
+  if (safety.pureUnsafe) return "process-batch";
+  return safety.captureErrorReports ? "error-reporting-batch" : "pure";
 }
 
 function packBatchesByWeight(files, batchCount, fileWeight) {
   const bins = Array.from({ length: batchCount }, () => ({ files: [], weight: 0 }));
-  for (const file of files) {
+  const ordered = [...files].sort((left, right) => fileWeight(right) - fileWeight(left) || left.localeCompare(right));
+  for (const file of ordered) {
     let lightest = bins[0];
     for (let index = 1; index < bins.length; index += 1) {
       if (bins[index].weight < lightest.weight) lightest = bins[index];
@@ -250,13 +437,23 @@ function packBatchesByWeight(files, batchCount, fileWeight) {
 
 function buildHubPoolTasks(files, workerFloor, history) {
   const isolated = [];
+  const inProcessE2e = [];
+  const e2eShared = [];
+  const pgBatched = [];
+  const pgErrorBatched = [];
+  const errorReportingBatched = [];
   const processBatched = [];
   const pure = [];
   const knownDuration = (file, fallbackMs) => history.files[file]?.durationMs ?? fallbackMs;
   for (const file of files) {
     const kind = classifyHubTestFile(file);
     if (kind === "pure") pure.push(file);
+    else if (kind === "error-reporting-batch") errorReportingBatched.push(file);
     else if (kind === "process-batch") processBatched.push(file);
+    else if (kind === "pg-batch") pgBatched.push(file);
+    else if (kind === "pg-error-batch") pgErrorBatched.push(file);
+    else if (kind === "in-process-e2e") inProcessE2e.push(file);
+    else if (kind === "e2e-shared") e2eShared.push(file);
     else {
       isolated.push({
         kind: "isolated",
@@ -266,40 +463,119 @@ function buildHubPoolTasks(files, workerFloor, history) {
       });
     }
   }
+  const inProcessE2eBatches = [];
+  if (inProcessE2e.length > 0) {
+    // Minimize cold Hono+DO bundle loads on 4-vCPU runners while keeping the
+    // heaviest in-process suites on distinct lanes.
+    const batchCount = Math.max(1, Math.min(inProcessE2e.length, 2));
+    const bins = packBatchesByWeight(inProcessE2e, batchCount, (file) => knownDuration(file, 4_000));
+    bins.forEach((bin, index) => {
+      inProcessE2eBatches.push({
+        kind: "in-process-e2e",
+        label: `http-inproc#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        // Account for in-process Hono+DO bundle boot + 4-vCPU contention so
+        // `http-inproc#1` (~25s) launches at t=0 rather than tailing behind PG.
+        estimatedMs: 12_000 + bin.weight,
+      });
+    });
+  }
+  const e2eSharedBatches = [];
+  if (e2eShared.length > 0) {
+    // Share a single pre-warmed Workerd process across up to 4 shared smokes so
+    // CPU-bound 4-vCPU runners never pay duplicate Workerd cold boots.
+    const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
+    const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
+    bins.forEach((bin, index) => {
+      e2eSharedBatches.push({
+        kind: "e2e-shared",
+        label: `e2e-shared#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 9_000 + bin.weight,
+      });
+    });
+  }
+  const pgBatches = [];
+  if (pgBatched.length > 0) {
+    const batchCount = Math.max(1, Math.min(pgBatched.length, 3));
+    const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
+    bins.forEach((bin, index) => {
+      pgBatches.push({
+        kind: "pg-batch",
+        label: `pg-batch#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 3_000 + bin.weight,
+      });
+    });
+  }
+  if (pgErrorBatched.length > 0) {
+    pgBatches.push({
+      kind: "pg-batch",
+      label: `pg-error-batch (${pgErrorBatched.length} files)`,
+      files: pgErrorBatched,
+      estimatedMs: 3_000 + pgErrorBatched.reduce((sum, file) => sum + knownDuration(file, 3_000), 0),
+    });
+  }
+  const errorReportingBatches = [];
+  if (errorReportingBatched.length > 0) {
+    errorReportingBatches.push({
+      kind: "pure-batch",
+      label: `error-reporting-batch (${errorReportingBatched.length} files)`,
+      files: errorReportingBatched,
+      estimatedMs: 2_000 + errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0),
+    });
+  }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(Math.min(pure.length, Math.max(2, workerFloor)), Math.ceil(pure.length / 12));
-    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 1_500));
+    // Consolidate 400 pure files into 3 balanced in-process lanes to avoid
+    // repeating 4+ full ESM module graph loads on CPU-saturated 4-vCPU VMs.
+    const batchCount = Math.max(1, Math.min(pure.length, 3));
+    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
         kind: "pure-batch",
         label: `pure-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 2_000 + bin.weight,
+        // Account for 140-file ESM graph import cost on 4-vCPU runners so
+        // pure batches start at t=0 alongside http-inproc#1 and e2e-shared#1.
+        estimatedMs: 14_000 + bin.weight,
       });
     });
   }
   const processBatches = [];
   if (processBatched.length > 0) {
-    const batchCount = Math.max(Math.min(processBatched.length, Math.max(2, workerFloor)), Math.ceil(processBatched.length / 5));
-    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 2_000));
+    const batchCount = Math.max(1, Math.min(processBatched.length, Math.ceil(processBatched.length / 3)));
+    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 6_000));
     bins.forEach((bin, index) => {
       processBatches.push({
         kind: "process-batch",
         label: `unit-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        // Runs with lane concurrency=2 internally.
-        estimatedMs: 2_000 + Math.ceil(bin.weight / 2),
+        estimatedMs: 2_000 + bin.weight,
       });
     });
   }
-  // Schedule every task (isolated, unit-batch, pure-batch) longest-first so no
-  // multi-file batch ever sits alone at workers=1 as a tail straggler.
-  const tasks = [...isolated, ...processBatches, ...pureBatches].sort((left, right) =>
-    right.estimatedMs - left.estimatedMs || left.label.localeCompare(right.label));
+  // Schedule every task longest-first so no multi-file batch or slow e2e ever
+  // sits alone at workers=1 as a tail straggler.
+  const tasks = [
+    ...isolated,
+    ...inProcessE2eBatches,
+    ...e2eSharedBatches,
+    ...pgBatches,
+    ...errorReportingBatches,
+    ...processBatches,
+    ...pureBatches,
+  ].sort((left, right) => right.estimatedMs - left.estimatedMs || left.label.localeCompare(right.label));
   return {
     tasks,
     isolatedCount: isolated.length,
+    inProcessE2eFileCount: inProcessE2e.length,
+    inProcessE2eBatchCount: inProcessE2eBatches.length,
+    e2eSharedFileCount: e2eShared.length,
+    e2eSharedBatchCount: e2eSharedBatches.length,
+    pgBatchFileCount: pgBatched.length + pgErrorBatched.length,
+    pgBatchCount: pgBatches.length,
+    errorReportingFileCount: errorReportingBatched.length,
     processBatchFileCount: processBatched.length,
     processBatchCount: processBatches.length,
     pureCount: pure.length,
@@ -307,26 +583,33 @@ function buildHubPoolTasks(files, workerFloor, history) {
   };
 }
 
-let prebundleEnv = {};
-
 // One file per short-lived runner process for stateful/Workerd/e2e files so
 // completed Workerd fixtures can never accumulate, and its orphans are
-// reclaimed as soon as it ends. Strictly pure unit files share a tsx worker,
-// while non-Workerd mock/global-mutating unit files run in process-isolated
+// reclaimed as soon as it ends. Strictly pure unit files share a worker,
+// HTTP-only E2Es run in-process against the real Hono app + real PostgreSQL,
+// and non-Workerd mock/global-mutating unit files run in process-isolated
 // Node batches without per-file bash orphan cleanup.
 async function runTask(task, batchId, currentWorkers) {
   const startedAt = process.hrtime.bigint();
-  const isIsolated = task.kind === "isolated";
-  const batchEnvironment = isIsolated ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId } : undefined;
-  const result = task.kind === "pure-batch"
-    ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
-    : task.kind === "process-batch"
-      ? await telemetry.runLaneAsync(task.label, 2, task.files)
-      : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
+  const needsCleanup = task.kind === "isolated" || task.kind === "e2e-shared";
+  const batchEnvironment = task.kind === "e2e-shared"
+    ? { ...prebundleEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+    : task.kind === "in-process-e2e"
+      ? { ...prebundleEnv, XMATRIX_HUB_IN_PROCESS_HTTP_E2E: "1" }
+      : task.kind === "isolated"
+        ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+        : prebundleEnv;
+  const result = task.kind === "pure-batch" || task.kind === "pg-batch"
+    ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
+    : task.kind === "e2e-shared" || task.kind === "in-process-e2e"
+      ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
+      : task.kind === "process-batch"
+        ? await telemetry.runLaneAsync(task.label, 1, task.files, { env: batchEnvironment })
+        : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
   console.log(`[hub-tests] ${task.label}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
-  if (isIsolated) await runBatchProcessCleanup(batchEnvironment);
+  if (needsCleanup) await runBatchProcessCleanup(batchEnvironment);
   return result;
 }
 
@@ -334,18 +617,41 @@ function finish(results) {
   const evidence = telemetry.finish();
   console.log(`[hub-tests] telemetry: ${path.relative(repositoryDir, evidence.artifactFile)} sha256=${evidence.artifactSha256}`);
   console.log(`[hub-tests] next timing history: ${path.relative(repositoryDir, evidence.historyFile)} sha256=${evidence.historySha256}`);
+  try {
+    const budgets = loadCiBudgets();
+    const guardrails = evaluateHubSuiteGuardrails(
+      evidence.artifact.files,
+      timingHistory,
+      budgets.hubTestFileBudget,
+    );
+    const annotate = process.env.GITHUB_ACTIONS === "true";
+    for (const slow of guardrails.slowFiles) {
+      const message = `${slow.file} took ${slow.durationSec}s (warn budget ${guardrails.warnSec}s); consider splitting or reusing a shared Workerd/PG fixture.`;
+      console.log(`[hub-tests] SLOW FILE: ${message}`);
+      if (annotate) console.log(`::warning title=Slow Hub test file::${message}`);
+    }
+    if (guardrails.untrackedExceeded) {
+      const sample = guardrails.untrackedFiles.slice(0, 5).join(", ");
+      const message = `${guardrails.untrackedFiles.length} Hub test file(s) missing from packages/hub/test/timing-history.json (limit ${guardrails.maxUntrackedFiles}; e.g. ${sample}). Refresh timing-history.json to prevent shard skew.`;
+      console.log(`[hub-tests] TIMING DRIFT: ${message}`);
+      if (annotate) console.log(`::warning title=Hub timing-history.json drift::${message}`);
+    }
+  } catch (error) {
+    console.log(`[hub-tests] guardrail check skipped: ${error instanceof Error ? error.message : error}`);
+  }
   assertNoDescriptorLeak("complete Hub suite", suiteFdsBefore, captureOpenFileDescriptors());
   const spawnFailure = results.find((result) => result?.error);
   if (spawnFailure) throw spawnFailure.error;
   const testFailure = results.find((result) => result && result.status !== 0);
   if (testFailure) process.exit(testFailure.status ?? 1);
+  contentCachePlan.recordPassed();
 }
 
-const scheduledFiles = telemetry.orderFiles(suiteFiles);
+const scheduledFiles = telemetry.orderFiles(filesToRun);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled
@@ -358,12 +664,6 @@ const acquireSlot = hostSlotsEnabled
 // the pool.
 const hostPressureGated = !resourcePlan.dedicated;
 if (!hostPressureGated) console.log("[hub-tests] host CPU-pressure admission gate: off (machine of its own)");
-const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
-  && scheduledFiles.some((file) => file.endsWith(".e2e.mjs"));
-const prebundle = needsWorkerPrebundle
-  ? await prebundleHubTestWorkers({ hubDir })
-  : null;
-prebundleEnv = prebundle?.env ?? {};
 let poolResults;
 try {
   poolResults = await runAdaptivePool(poolPlan.tasks, {
@@ -379,6 +679,6 @@ try {
       : "  host slots are off"),
   });
 } finally {
-  prebundle?.cleanup();
+  await prebundle?.cleanup();
 }
 finish(poolResults);

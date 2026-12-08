@@ -26,13 +26,10 @@ import {
   interactionRegistry,
 } from "@xmatrix/protocol";
 import {
-  AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA,
   AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA,
   MENTION_COMMAND_COMPLETION_SCHEMA,
   MENTION_BROADCAST_NAMES,
   canonicalMentionToken,
-  HANDOFF_INSTANCE_MENTION_AT_CARET_RE,
-  isHandoffSuccessorName,
 } from "@xmatrix/protocol";
 import {
   spaceMemberForChannelIdentity,
@@ -475,7 +472,7 @@ export function resolveMentionCompletion(
   space?: MentionSpace | null,
   dynamicValues: MentionDynamicCompletionValues = {},
   instanceTargetScope: MentionInstanceTargetScope = "channel",
-  successorHarnesses: readonly string[] = [],
+  _successorHarnesses: readonly string[] = [],
 ): MentionCompletionResult {
   const active = findActiveMention(draft, cursor);
   if (!active || !channel) {
@@ -564,20 +561,6 @@ export function resolveMentionCompletion(
     const addressedInstance = ordinal ? findAgentInstanceTarget(channel, agents,
       `${targetToken}:${ordinal}`, instanceTargetScope) : undefined;
     const agent = addressedInstance?.agent ?? findMentionAgent(agents, targetToken, localContext);
-    const handoffSuccessor = handoffSuccessorQuery(active.query);
-    if (handoffSuccessor) {
-      const fallbackSource = `${active.query.split(":handoff:")[0] ?? `${targetToken}:${handoffSuccessor.channelInstanceId}`}`;
-      return resolveHandoffSuccessorCompletion(
-        active,
-        agent ?? null,
-        fallbackSource,
-        channel,
-        successorHarnesses,
-        handoffSuccessor.channelInstanceId,
-        handoffSuccessor.successorQuery,
-        instanceTargetScope,
-      );
-    }
     if (agent) {
       const candidates = agentReferenceCandidates(channel, agent, agents, localContext, instanceTargetScope,
         agent.name);
@@ -609,60 +592,6 @@ export function resolveMentionCompletion(
     ], active.query),
     stage: "target",
     stageLabel: MENTION_COMMAND_COMPLETION_SCHEMA.label,
-  };
-}
-
-function handoffSuccessorQuery(
-  mentionQuery: string,
-): { channelInstanceId: string; successorQuery: string } | undefined {
-  const parsed = HANDOFF_INSTANCE_MENTION_AT_CARET_RE.exec(`@${mentionQuery}`);
-  if (!parsed) return undefined;
-  return { channelInstanceId: parsed[1]!, successorQuery: parsed[2] || "" };
-}
-
-/**
- * A handoff starts a new Run of a harness the Space has registered; the router
- * picks its location, so successors are harnesses, not particular Agents.
- */
-function resolveHandoffSuccessorCompletion(
-  active: ActiveMention,
-  sourceAgent: SerializedAgent | null,
-  fallbackSource: string,
-  channel: LiveChannel,
-  successorHarnesses: readonly string[],
-  channelInstanceId: string,
-  successorQuery: string,
-  instanceTargetScope: MentionInstanceTargetScope = "channel",
-): MentionCompletionResult {
-  const sourceInstance = sourceAgent
-    ? channelAgentInstances(channel, sourceAgent, instanceTargetScope)
-        .find((instance) => instance.channelInstanceId?.trim() === channelInstanceId)
-    : undefined;
-  const sourceMention = sourceAgent
-    ? sourceInstance
-      ? agentInstanceMentionLabel(sourceAgent.name, sourceInstance)
-      : `${sourceAgent.name}:${channelInstanceId}`
-    : fallbackSource;
-  const harnesses = [...new Set(successorHarnesses.map(mentionToken))]
-    .filter((harness) => harness && isHandoffSuccessorName(harness));
-  const idPrefix = sourceAgent?.id ?? sourceMention;
-  const candidates = harnesses.map<MentionCandidate>((harness) => ({
-    id: `${idPrefix}:${channelInstanceId}:handoff:${harness}`,
-    name: harness,
-    kind: "agent",
-    status: AGENT_IDENTITY_NEUTRAL_STATUS,
-    face: { kind: "agent", name: harness, harness },
-    mention: `${sourceMention}:handoff:@${harness}`,
-    action: "handoff-instance",
-    description: `New @${harness}`,
-    completionSuffix: " ",
-    schemaNodeId: "handoff-successor-profiles",
-  }));
-  return {
-    active,
-    candidates: filterMentionCandidates(candidates, successorQuery),
-    stage: "handoff-successor",
-    stageLabel: `Hand off @${sourceMention}`,
   };
 }
 
@@ -1124,33 +1053,6 @@ function agentReferenceCandidates(
       completionSuffix: " ",
       schemaNodeId: "agent-reference:instance",
     });
-    candidates.push({
-      id: `${member.id}:${instance.id}:reborn`,
-      name: `Reborn ${instance.label?.trim() || `instance ${instance.channelInstanceId || ""}`.trim()}`,
-      ...instanceIdentity,
-      mention: `${mention}:reborn`,
-      local: isLocalAgentCandidate(localMachineKeys, member, instance),
-      description:
-        instance.status === "offline"
-          ? `Start @${mention} again, keeping its context`
-          : `Stop @${mention} and start it again, keeping its context`,
-      completionSuffix: " ",
-      schemaNodeId: "agent-reference:reborn",
-    });
-    candidates.push({
-      id: `${member.id}:${instance.id}:handoff`,
-      name: `Hand off ${instance.label?.trim() || `instance ${instance.channelInstanceId || ""}`.trim()}`,
-      ...instanceIdentity,
-      mention: `${mention}:${AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA.token}`,
-      local: isLocalAgentCandidate(localMachineKeys, member, instance),
-      action: "handoff-instance",
-      description:
-        instance.status === "offline"
-          ? `Move @${mention}'s work to a new Agent`
-          : `Stop @${mention} and move its work to a new Agent`,
-      completionSuffix: AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA.next?.delimiter || ":",
-      schemaNodeId: AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA.id,
-    });
   }
   }
 
@@ -1208,14 +1110,8 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
   // immediately reopen the same panel after Escape.
   if (cursor < 0) return null;
   const beforeCursor = draft.slice(0, cursor);
-  let at = lastMentionAtIndex(beforeCursor);
-  while (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
-    // `@<agent>:<n>:handoff:@<successor>` carries a second `@` inside one
-    // mention token; step back to the outer `@` that opened the handoff.
-    if (beforeCursor.slice(0, at).endsWith(":handoff:")) {
-      at = lastMentionAtIndex(beforeCursor, at - 1);
-      continue;
-    }
+  const at = lastMentionAtIndex(beforeCursor);
+  if (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
     return null;
   }
   if (at < 0) return null;
@@ -1373,16 +1269,19 @@ export function completeMention(
   // From the token end, not the caret: the picked candidate replaces the whole
   // mention the human is pointing at.
   const suffix = draft.slice(active.tokenEnd);
-  // The trailing space only separates the mention from what follows it, so text
-  // that already starts with whitespace needs no second one.
+  // The trailing space only separates the mention from text on the same line,
+  // so only existing horizontal whitespace avoids adding a second one (and the
+  // caret still advances past it so completion leaves the token instead of
+  // trapping Enter). A newline after the mention still gets a trailing space.
   const separator = candidate.completionSuffix ?? " ";
+  const hasHorizontalSpace = separator === " " && /^[\t\p{Zs}]/u.test(suffix);
   const insert = `@${candidate.mention || candidate.name}${
-    separator === " " && /^\s/u.test(suffix) ? "" : separator
+    hasHorizontalSpace ? "" : separator
   }`;
   const value = `${draft.slice(0, active.start)}${insert}${suffix}`;
   return {
     value,
-    cursor: active.start + insert.length,
+    cursor: active.start + insert.length + (hasHorizontalSpace ? 1 : 0),
   };
 }
 

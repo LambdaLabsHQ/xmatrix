@@ -99,15 +99,19 @@ const releasePolicyPaths = [
 const hubDeployPolicyPaths = [
   ".github/workflows/server-release.yml",
   "version.json",
+  "scripts/cloudflare-workers-api.mjs",
   "scripts/hub-deploy-source-guard.mjs",
   "scripts/hub-deploy-source-guard.test.mjs",
   "scripts/hub-postdeploy-smoke.mjs",
-  "scripts/hub-postdeploy-smoke.test.mjs"];
+  "scripts/hub-postdeploy-smoke.test.mjs",
+  "scripts/server-beta-deploy.mjs"];
 
 const rustToolchainPaths = [
   "scripts/ci-cargo-fetch.mjs",
   ".github/actions/cli-release-kache-restore",
   ".github/actions/cli-release-kache-save",
+  ".github/actions/rust-cli-kache-restore",
+  ".github/actions/rust-cli-kache-save",
   ".github/actions/configure-windows-runner",
   ".github/actions/disable-windows-defender",
   ".github/actions/setup-rust-kache",
@@ -172,7 +176,8 @@ export function affectedPartitions(changedFiles) {
     hubWorkflow ||
     hubDeployPolicy ||
     touches(files, "packages/hub", "packages/core-mbt", "packages/db", "packages/protocol",
-      "packages/cli-rs/crates/core/prompts", "scripts/run-auto-routing-repro.mjs", "scripts/verify-moonbit.mjs");
+      "packages/cli-rs/crates/core/prompts", "scripts/run-auto-routing-repro.mjs", "scripts/verify-moonbit.mjs",
+      "scripts/ci-budget.mjs", "scripts/ci-budgets.json");
   const desktop =
     rootShared ||
     setupPnpmAction ||

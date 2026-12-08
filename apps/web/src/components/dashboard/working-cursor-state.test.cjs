@@ -119,6 +119,24 @@ test("partitionWorkingCursorsByViewport counts distinct off-viewport blocks abov
   assert.equal(byBlock.get("b-top-1")?.length, 2);
 });
 
+test("partitionWorkingCursorsByViewport prefers exact rendered cursor bounds so tall blocks stay offscreen until the cursor enters view", () => {
+  const records = [
+    { actor: { kind: "agent", id: "a-tail" }, blockId: "b-tall-bottom", verb: "thinking", since: 1 },
+  ];
+  // Block top is already inside viewport [0, 600], but the cursor at the bottom of the block is still below 600.
+  const blockBounds = new Map([["b-tall-bottom", { top: 480, bottom: 760 }]]);
+  const actorBoundsBelow = new Map([["agent:a-tail", { top: 720, bottom: 744 }]]);
+  const whileCursorBelow = partitionWorkingCursorsByViewport(records, blockBounds, 0, 600, actorBoundsBelow);
+  assert.deepEqual(whileCursorBelow.belowBlockIds, ["b-tall-bottom"]);
+  assert.equal(whileCursorBelow.inView.length, 0);
+
+  // Once scrolled further down so the cursor itself enters [0, 600], the offscreen pill hands off to the in-document cursor.
+  const actorBoundsInView = new Map([["agent:a-tail", { top: 560, bottom: 584 }]]);
+  const whenCursorVisible = partitionWorkingCursorsByViewport(records, blockBounds, 0, 600, actorBoundsInView);
+  assert.deepEqual(whenCursorVisible.belowBlockIds, []);
+  assert.equal(whenCursorVisible.inView.length, 1);
+});
+
 test("single-stream working cursor store applies authoritative working_presence deltas, enforces 1-per-actor, and clears on focus/idle/clear", () => {
   const store = createWorkingCursorStore({ now: () => 10_000 });
   store.focus("channel-1");
@@ -384,4 +402,43 @@ test("computeCursorGlide chooses 95ms same-line, 260ms cross-block, 140px clampe
   assert.equal(farHop?.fromOpacity, 0.35);
   assert.ok(Math.abs(Math.hypot(farHop.dx, farHop.dy) - CURSOR_GLIDE_FAR_CLAMP_PX) < 0.01);
   assert.ok(farHop.dx > 0 && farHop.dy < 0, "preserves entry direction vector");
+});
+
+test("unhydrated channel roster (rosterKnown=false) never wipes early authoritative Hub working_presence records", () => {
+  const store = createWorkingCursorStore({ now: () => 10_000 });
+  store.focus("ch-1");
+  store.receive(presenceFrame("ch-1", {
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:8" },
+    blockId: "msg-350",
+    verb: "tool",
+    object: "status · Subscribed to PR #2670",
+    since: 9_000,
+  }));
+  // Cold load before channel.presence arrives: empty set with rosterKnown=false must keep the cursor.
+  store.instances("ch-1", new Set(), new Map(), false);
+  assert.equal(store.records().length, 1);
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "msg-350");
+
+  // Once authoritative roster arrives with rosterKnown=true and inst-1 absent, prune cleanly.
+  store.instances("ch-1", new Set(), new Map(), true);
+  assert.equal(store.records().length, 0);
+
+  // Late/replayed working_presence for the stopped Agent after rosterKnown=true must NOT re-insert it,
+  // while remote Human presence continues to be accepted normally.
+  store.receive(presenceFrame("ch-1", {
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:8" },
+    blockId: "msg-350",
+    verb: "idle",
+    since: 10_500,
+  }));
+  assert.equal(store.records().length, 0, "stale frame for stopped Agent must be ignored once roster is known");
+
+  store.receive(presenceFrame("ch-1", {
+    actor: { kind: "user", id: "user-2", name: "Alice" },
+    blockId: "msg-350",
+    verb: "reading",
+    since: 10_600,
+  }));
+  assert.equal(store.records().length, 1);
+  assert.equal(store.records()[0]?.actor.kind, "user");
 });

@@ -110,3 +110,59 @@ pub fn pr_status_rank(status_code : Int) -> Int where {
     4
   }
 }
+
+///|
+/// Chronological tail-preserving collapse for a GitHub fact slip.
+///
+/// Entries in a GitHub slip are ordered oldest-to-newest (top-to-bottom).
+/// When a slip folds, it always preserves chronological order by collapsing
+/// only the older prefix into a disclosure row at the top and keeping the
+/// newest `visible_tail` (bottommost) entries visible directly beneath it.
+/// Folding triggers only when at least 2 older entries would be collapsed
+/// (`total_count >= visible_tail + 2`), avoiding a 1-entry disclosure bar.
+#export_name("pr_slip_collapsed_prefix_count")
+pub fn pr_slip_collapsed_prefix_count(
+  total_count : Int,
+  visible_tail : Int,
+) -> Int where {
+  proof_require: total_count >= 0 && total_count <= 1000000 && visible_tail >= 1 && visible_tail <= 1000000,
+  proof_ensure: res => res >= 0 && res <= total_count,
+  proof_ensure: res => if total_count >= visible_tail + 2 {
+    res == total_count - visible_tail && total_count - res == visible_tail
+  } else {
+    res == 0
+  },
+} {
+  if total_count >= visible_tail + 2 {
+    total_count - visible_tail
+  } else {
+    0
+  }
+}
+
+///|
+/// Visible row count for a chronologically folded GitHub fact slip.
+///
+/// When expanded or below the fold threshold, every entry renders (`total_count`).
+/// When collapsed, the older prefix compresses into 1 top summary row above
+/// the `visible_tail` newest entries (`1 + visible_tail`).
+#export_name("pr_slip_tail_visible_row_count")
+pub fn pr_slip_tail_visible_row_count(
+  total_count : Int,
+  visible_tail : Int,
+  expanded : Bool,
+) -> Int where {
+  proof_require: total_count >= 0 && total_count <= 1000000 && visible_tail >= 1 && visible_tail <= 1000000,
+  proof_ensure: res => res >= 0 && res <= total_count,
+  proof_ensure: res => if expanded || total_count < visible_tail + 2 {
+    res == total_count
+  } else {
+    res == visible_tail + 1
+  },
+} {
+  if expanded || total_count < visible_tail + 2 {
+    total_count
+  } else {
+    visible_tail + 1
+  }
+}

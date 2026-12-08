@@ -1,0 +1,208 @@
+name: CI Cache Warm
+
+# Maintains warm fast-tier PR caches on the default branch (`refs/heads/main`)
+# for ephemeral GitHub-hosted runners, matching `cli-release-cache.yml` for CLI
+# releases. Pull requests (`refs/pull/<N>/merge`) can restore caches scoped to
+# `main` but cannot read caches written by earlier pull requests; because
+# `ci.yml` does not run on `push: main` and release trains skip ledgered CI
+# partitions, `main`'s `node-tests`, `web-build`, and `rust-clippy` caches
+# otherwise drift stale and force every new PR to cold-compile and re-run
+# unchanged tests.
+#
+# This workflow holds read-only repository permissions and never writes to
+# `refs/ci-ledger/`; it only warms Actions caches incrementally for changed
+# scopes and cancels superseded warm runs on rapid `main` merges.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Cache scope to warm on main
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - node
+          - web
+          - rust
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted'
+    runs-on: &warm_runner ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      node: ${{ steps.select.outputs.node }}
+      web: ${{ steps.select.outputs.web }}
+      rust: ${{ steps.select.outputs.rust }}
+    steps:
+      - name: Checkout main for changed-path detection
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+      - id: select
+        name: Select changed fast-tier cache scopes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TARGET: ${{ inputs.target || 'all' }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$DISPATCH_TARGET" = "node" ]; then
+              printf 'node=true\nweb=false\nrust=false\n' >> "$GITHUB_OUTPUT"
+            elif [ "$DISPATCH_TARGET" = "web" ]; then
+              printf 'node=false\nweb=true\nrust=false\n' >> "$GITHUB_OUTPUT"
+            elif [ "$DISPATCH_TARGET" = "rust" ]; then
+              printf 'node=false\nweb=false\nrust=true\n' >> "$GITHUB_OUTPUT"
+            else
+              printf 'node=true\nweb=true\nrust=true\n' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            printf 'node=true\nweb=true\nrust=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only -z "$BEFORE_SHA" "$HEAD_SHA" | node scripts/ci-cache-warm.mjs >> "$GITHUB_OUTPUT"
+
+  warm-node:
+    needs: detect
+    if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && needs.detect.outputs.node == 'true'
+    concurrency:
+      group: ci-cache-warm-node
+      cancel-in-progress: true
+    runs-on: *warm_runner
+    timeout-minutes: 10
+    steps:
+      - &warm_checkout
+        uses: actions/checkout@v6
+      - &warm_setup_node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - &warm_clear_proxy
+        uses: ./.github/actions/clear-linux-proxy
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
+      - uses: ./.github/actions/setup-moonbit-prover
+      - id: node-caches
+        name: Restore hosted Node checks caches
+        uses: ./.github/actions/node-checks-caches-restore
+      - name: Warm shared Node caches
+        env:
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ~/.cache/xmatrix/test-pass-cache
+          XMATRIX_TEST_CONTENT_CACHE_MODE: read-write
+        run: node scripts/ci.mjs node-checks
+      - name: Save hosted Node checks caches
+        if: success()
+        uses: ./.github/actions/node-checks-caches-save
+        with:
+          turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
+          chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
+          test-pass-cache-hit: ${{ steps.node-caches.outputs.test-pass-cache-hit }}
+      - name: Save built Hub workspace dist cache on main for release tags
+        if: success()
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: |
+            packages/core-mbt/dist
+            packages/protocol/dist
+            packages/billing/dist
+            packages/db/dist
+          key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
+
+  warm-web:
+    needs: detect
+    if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && needs.detect.outputs.web == 'true'
+    concurrency:
+      group: ci-cache-warm-web
+      cancel-in-progress: true
+    runs-on: *warm_runner
+    timeout-minutes: 10
+    steps:
+      - *warm_checkout
+      - *warm_setup_node
+      - *warm_clear_proxy
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
+          pnpm-filter: ". @xmatrix/web..."
+      - name: Point the Next.js build cache at the Actions cache
+        shell: bash
+        run: echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
+      - name: Restore the Next.js build cache
+        id: next-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/hosted
+          key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+      - name: Restore the Turbo cache
+        id: turbo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/turbo
+          key: turbo-${{ runner.os }}-product-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-product-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-product-
+      - name: Prepare the restored Turbo cache for LRU pruning
+        if: steps.turbo-cache.outputs.cache-matched-key != ''
+        run: node scripts/turbo-cache.mjs prepare
+      - name: Warm fixture Web build caches
+        run: node scripts/ci.mjs web-build
+      - name: Save the Next.js build cache
+        if: success() && steps.next-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/hosted
+          key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+      - name: Trim the Turbo cache
+        if: success() && steps.turbo-cache.outputs.cache-hit != 'true'
+        run: node scripts/turbo-cache.mjs prune --max-mb 160
+      - name: Save the Turbo cache
+        if: success() && steps.turbo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix/turbo
+          key: turbo-${{ runner.os }}-product-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+
+  warm-rust:
+    needs: detect
+    if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && needs.detect.outputs.rust == 'true'
+    concurrency:
+      group: ci-cache-warm-rust
+      cancel-in-progress: true
+    runs-on: *warm_runner
+    timeout-minutes: 15
+    steps:
+      - *warm_checkout
+      - *warm_setup_node
+      - *warm_clear_proxy
+      - id: kache-cache
+        name: Restore hosted Linux Rust CLI kache
+        uses: ./.github/actions/rust-cli-kache-restore
+      - uses: ./.github/actions/setup-rust-kache
+      - name: Warm Linux and Windows cross-Clippy kache store
+        run: node scripts/ci.mjs rust-clippy
+      - name: Save hosted Linux Rust CLI kache
+        if: success()
+        uses: ./.github/actions/rust-cli-kache-save
+        with:
+          cache-hit: ${{ steps.kache-cache.outputs.cache-hit }}
+          cache-matched-key: ${{ steps.kache-cache.outputs.cache-matched-key }}

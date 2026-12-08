@@ -15,6 +15,7 @@ import { registerMessageReceiptRoutes } from "./index-routes-message-receipt";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
 import {
+  CHANNEL_CONTROL_CONTRACT,
   CHANNEL_CREATE_KEY_HEADER,
   channelCreateId,
   HUB_ROUTES,
@@ -30,11 +31,12 @@ import {
   channelWithLiveHumanPresence,
   committedChannelWithLiveHumanPresence,
 } from "./channel-response-human-presence";
+import { openChannelBootstrap } from "./channel-open-bundle";
 import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
 import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
-import { requireAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
+import { requireAuth, requireHumanAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
 import { spaceInviteAuthorityScope } from "./space-invite-token";
 import {
   acknowledgeChannelMessage,
@@ -57,9 +59,12 @@ import { channelCatalogTimeoutResponse, createChannelCatalogDeadline, isChannelC
 import { registerChannelCatalogPagingRoutes } from "./channel-catalog-paging-routes";
 import { registerRelayStorageRoutes } from "./index-routes-relay-storage";
 import { registerChannelMessageRoutes } from "./index-routes-channel-messages";
+import { registerChannelDocumentRoutes } from "./index-routes-channel-document";
 import {
   createChannelCollaboratorReconcilePort,
+  reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
+  type CollaboratorDirectAction,
 } from "./channel-collaborators-reconcile";
 import { registerObservabilityMemoryRoutes } from "./index-routes-observability-memory";
 
@@ -106,31 +111,64 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   registerChannelCatalogPagingRoutes(app);
   registerRelayStorageRoutes(app);
   registerChannelMessageRoutes(app);
+  registerChannelDocumentRoutes(app);
   registerObservabilityMemoryRoutes(app);
   app.post("/api/channels/:channelId/collaborators/reconcile", (c) => jsonErrors(c, async () => {
-    const authUser = await requireHumanCaller(c, {
-      error: "Collaborator declarations are reconciled by a Human member",
-      code: "forbidden",
-    });
-    if (authUser instanceof Response) return authUser;
+    const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
-    const body = await c.req.json().catch(() => null) as { declaration?: unknown; requestId?: unknown } | null;
-    if (!body || typeof body.declaration !== "string") {
-      return c.json({ ok: false, applied: [], error: "declaration text is required" }, 400, NO_STORE);
+    if (authUser.agentRun) {
+      // An Agent Run reconciles collaborators only where the exact active Run
+      // and its owner both hold Channel access.
+      const denied = await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]);
+      if (denied) return denied;
     }
-    const requestId = typeof body.requestId === "string" && body.requestId.trim() && body.requestId.length <= 128
+    const body = await c.req.json().catch(() => null) as {
+      declaration?: unknown;
+      action?: unknown;
+      requestId?: unknown;
+    } | null;
+    const requestId = typeof body?.requestId === "string" && body.requestId.trim() && body.requestId.length <= 128
       ? body.requestId.trim()
       : crypto.randomUUID();
-    const result = await reconcileChannelCollaborators({
-      declaration: body.declaration,
-      port: createChannelCollaboratorReconcilePort({
-        env: c.env,
-        channelId,
-        actorUserId: authUser.id,
-        requestId,
-      }),
+    const port = createChannelCollaboratorReconcilePort({
+      env: c.env,
+      channelId,
+      actorUserId: actorUserId(authUser),
+      requestId,
     });
-    return c.json(result.body, result.status, NO_STORE);
+    if (body && typeof body.declaration === "string") {
+      const result = await reconcileChannelCollaborators({ declaration: body.declaration, port });
+      return c.json(result.body, result.status, NO_STORE);
+    }
+    if (body && body.action && typeof body.action === "object" && !Array.isArray(body.action)) {
+      if (authUser.agentRun) {
+        return c.json(
+          {
+            ok: false,
+            applied: [],
+            error: "Agent runs must reconcile collaborators declaratively via `declaration`, never imperative action verbs.",
+            code: CHANNEL_CONTROL_CONTRACT.singleMessageWriteBoundary.rejectionCode,
+          },
+          403,
+          NO_STORE,
+        );
+      }
+      const raw = body.action as Record<string, unknown>;
+      const kind = raw.kind;
+      if (
+        kind === "stop_all" ||
+        ((kind === "stop" || kind === "interrupt" || kind === "reborn" || kind === "handoff" || kind === "reconfigure") &&
+          typeof raw.target === "string")
+      ) {
+        const result = await reconcileChannelCollaboratorAction({
+          action: raw as unknown as CollaboratorDirectAction,
+          port,
+        });
+        return c.json(result.body, result.status, NO_STORE);
+      }
+      return c.json({ ok: false, applied: [], error: "Invalid collaborator action payload" }, 400, NO_STORE);
+    }
+    return c.json({ ok: false, applied: [], error: "declaration text or action object is required" }, 400, NO_STORE);
   }));
   app.get("/api/space-invites/:token", (c) => jsonErrors(c, async () => {
     const tokenHash = await inviteTokenHash(c);
@@ -418,6 +456,14 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       commandId, channelId, spaceId, name, mode, metadata,
       principal: { kind: "user", id: actingUserId },
       ...(run?.instanceId && mode === "closed" ? { creatorAgentInstanceId: run.instanceId } : {}),
+    }, {
+      scheduleBackground: (task) => {
+        try {
+          c.executionCtx.waitUntil(task);
+        } catch {
+          void task;
+        }
+      },
     });
     if (created.channel && typeof created.channel === "object") {
       const committedId = (created.channel as { id?: unknown }).id;
@@ -438,6 +484,41 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     }, 502);
   }));
   registerChannelMetadataRoutes(app);
+  app.post("/api/channels/open", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    const channelId = typeof body?.channelId === "string" ? body.channelId.trim() : "";
+    if (!channelId || channelId.length > 180) {
+      return c.json({ error: "channelId is required" }, 400);
+    }
+    const historyLimit = body?.historyLimit === undefined ? undefined : Number(body.historyLimit);
+    if (historyLimit !== undefined && (!Number.isSafeInteger(historyLimit) || historyLimit < 1 || historyLimit > 50)) {
+      return c.json({ error: "historyLimit must be between 1 and 50" }, 400);
+    }
+    const order = body?.order === undefined ? undefined
+      : body.order === "sequence" || body.order === "position" ? body.order : null;
+    if (order === null) return c.json({ error: "order must be sequence or position" }, 400);
+    const afterSequence = body?.afterSequence === undefined ? undefined : Number(body.afterSequence);
+    if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) {
+      return c.json({ error: "afterSequence must be a non-negative integer" }, 400);
+    }
+    const beforePosition = typeof body?.beforePosition === "string" && body.beforePosition.trim()
+      ? body.beforePosition.trim() : undefined;
+    const beforeMessageId = typeof body?.beforeMessageId === "string" && body.beforeMessageId.trim()
+      ? body.beforeMessageId.trim() : undefined;
+    const result = await openChannelBootstrap(c.env, {
+      channelId,
+      actorUserId: authUser.id,
+      ...(historyLimit !== undefined ? { historyLimit } : {}),
+      ...(order !== undefined ? { order } : {}),
+      ...(afterSequence !== undefined ? { afterSequence } : {}),
+      ...(beforePosition ? { beforePosition } : {}),
+      ...(beforeMessageId ? { beforeMessageId } : {}),
+      includeOpenBundle: body?.includeOpenBundle !== false,
+      includeOutline: body?.includeOutline === true,
+    });
+    return c.json(result, 200, { "cache-control": "private, no-store" });
+  }));
   app.patch("/api/channels/:channelId", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");

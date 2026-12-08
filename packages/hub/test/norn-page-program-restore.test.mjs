@@ -6,7 +6,7 @@ const SOURCE = `after(2027-01-25T09:00:00Z)->wait\nsay(@Daniel, "check")`;
 const BODY = `# Page\n\n\`\`\`norn run check\n${SOURCE}\n\`\`\`\n`;
 const REMOVED = "Removed from its page";
 
-async function sync(program) {
+async function sync(program, body = BODY) {
   const calls = [];
   const load = await compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url));
   const hostMod = await import("../src/norn-host.ts");
@@ -19,9 +19,10 @@ async function sync(program) {
         async restore(input) { calls.push(["restore", input.programId]); return true; }
         async revise(input) { calls.push(["revise", input.programId]); }
         async remove(input) { calls.push(["remove", input.programId]); }
+        async clearPageEndWaits(input) { calls.push(["clearPageEndWaits", input.channelId]); }
       },
       PostgresPageRepository: class {
-        async read() { return { page: { title: "Page", body: BODY } }; }
+        async read() { return { page: { title: "Page", body } }; }
         async libraryPages() { return { pages: [] }; }
         async link() {}
       },
@@ -66,4 +67,11 @@ test("a block restored unchanged after its removal ended the program runs it aga
 
 test("an unchanged block whose program ended on its own does not run again", async () => {
   assert.deepEqual(await sync(program({ state: "completed", ledger: { ended: { at: 1, status: "completed", result: null, error: null } } })), []);
+});
+
+test("removing a failed program block from its page clears lingering norn-end waits", async () => {
+  assert.deepEqual(
+    await sync(program({ state: "failed", ledger: { ended: { at: 1, status: "failed", result: null, error: "runtime error" } } }), "# Page\n"),
+    [["clearPageEndWaits", "ch"]],
+  );
 });

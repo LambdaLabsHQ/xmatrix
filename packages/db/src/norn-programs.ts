@@ -53,6 +53,21 @@ export interface NornProgramWrite {
 export interface NornProgramRetry { retryAtMs: number; ledger?: unknown }
 export type NornStep<T> = (state: NornProgramState) => { write: NornProgramWrite | NornProgramRetry | null; result: T };
 
+/** Open person-held Norn request metadata returned alongside a single-tx advance. */
+export interface NornHeldPersonRequest {
+  channelId: string;
+  programId: string;
+  ledgerRequestId: string;
+  epoch: number;
+  deliveryMessageId: string;
+  holder: string;
+  source: string;
+  programChannelId: string;
+  pageId: string | null;
+  pageName: string | null;
+  authorityUserId: string;
+}
+
 interface Scope { requestId: string; channelId: string; programId: string }
 
 /**
@@ -263,6 +278,29 @@ const AUTHOR_MENTION_SQL = `(SELECT '@'||COALESCE(registration.display_name,bind
                 AND registration.harness=binding.harness
             WHERE p.author_kind='agent' AND instance.instance_id=p.author_id LIMIT 1)`;
 
+/**
+ * Clears any lingering `awaiting_response` waits posted when an earlier Run of
+ * a Page's Norn program ended (`norn-end:norn-page:…`). Once the program starts
+ * a new Run or its block is removed from the Page, the stale failure notice no
+ * longer waits on anyone in Needs you.
+ */
+async function clearPageProgramEndWaits(tx: DatabaseTransaction, spaceId: string, channelId: string): Promise<void> {
+  await tx.query({
+    name: "norn_page_end_wait_clear_v1",
+    text: `WITH cleared AS (
+        UPDATE data.message_attention SET awaiting_response=FALSE
+        WHERE space_id=$1 AND channel_id=$2 AND awaiting_response
+          AND message_id LIKE 'norn-end:norn-page:%'
+        RETURNING subject_id
+      ) INSERT INTO data.message_attention_revisions (space_id,subject_id,channel_id,revision,updated_at)
+      SELECT DISTINCT $1,cleared.subject_id,$2,1,clock_timestamp() FROM cleared
+      ON CONFLICT (space_id,subject_id,channel_id) DO UPDATE SET
+        revision=data.message_attention_revisions.revision+1,updated_at=EXCLUDED.updated_at`,
+    values: [spaceId, channelId],
+    maxRows: 0,
+  });
+}
+
 export class PostgresNornProgramRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly placement: DatabasePlacementContext) {}
 
@@ -275,13 +313,16 @@ export class PostgresNornProgramRepository {
 
   private async pass<T>(tx: DatabaseTransaction, program: QueryResultRow, step: NornStep<T>): Promise<T> {
     const scope = [this.placement.spaceId, String(program.program_id)];
-    const rows = await tx.query<QueryResultRow>({ name: "norn_request_index_v3", text: `SELECT r.request_id,r.request_ref,r.epoch,
-        r.holder,r.delivery_message_id,r.delivered_at,r.settled_at,${NORN_REQUEST_ABANDONED_SQL} AS abandoned,
-        ${NORN_REQUEST_BROKE_OFF_SQL} AS broke_off,
+    const rows = await tx.query<QueryResultRow>({ name: "norn_request_index_v4", text: `SELECT r.request_id,r.request_ref,r.epoch,
+        r.holder,r.delivery_message_id,r.delivered_at,r.settled_at,
+        CASE WHEN r.delivered_at IS NOT NULL AND r.settled_at IS NULL THEN ${NORN_REQUEST_ABANDONED_SQL} ELSE FALSE END AS abandoned,
+        CASE WHEN r.holder_user_id IS NULL AND r.delivered_at IS NOT NULL AND r.settled_at IS NULL
+          THEN ${NORN_REQUEST_BROKE_OFF_SQL} ELSE FALSE END AS broke_off,
         floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis,
         EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=$1 AND m.user_id=$3) AS authority_present
       FROM (SELECT 1) one LEFT JOIN data.norn_requests r ON r.space_id=$1 AND r.program_id=$2
       ORDER BY r.created_at,r.request_id LIMIT 10000`, values: [...scope, String(program.authority_user_id)], maxRows: 10_000 });
+    const existingRows = rows.filter(row => row.request_id !== null);
     const stopReason = program.stop_reason !== null
       ? String(program.stop_reason)
       : rows[0]?.authority_present === false ? NORN_AUTHORITY_LEFT_SPACE : null;
@@ -290,7 +331,7 @@ export class PostgresNornProgramRepository {
       nowMs: Number(rows[0]!.now_millis), stopReason,
       pageId: program.page_id === null || program.page_id === undefined ? null : String(program.page_id),
       pageName: program.page_name === null || program.page_name === undefined ? null : String(program.page_name),
-      requests: rows.filter(row => row.request_id !== null).map(requestRow) });
+      requests: existingRows.map(requestRow) });
     if (!write) return result;
     if ("retryAtMs" in write) {
       await tx.query({ name: "norn_program_retry_v2", text: `UPDATE data.norn_programs
@@ -300,47 +341,59 @@ export class PostgresNornProgramRepository {
         write.ledger === undefined ? null : JSON.stringify(write.ledger)], maxRows: 0 });
       return result;
     }
-    await tx.query({ name: "norn_program_write_v2", text: `UPDATE data.norn_programs SET ledger_json=$3::jsonb,state=$4,
-        next_due_at=$5,waits_json=$6::jsonb,stop_reason=NULL,revision=revision+1,updated_at=clock_timestamp()
-      WHERE space_id=$1 AND program_id=$2`, values: [...scope, JSON.stringify(write.ledger), write.state,
-      write.nextDueMs === null || write.state !== "running" ? null : new Date(write.nextDueMs).toISOString(),
-      write.state === "running" && write.waits.length ? JSON.stringify(write.waits) : null], maxRows: 0 });
-    // A new holding (another epoch) is delivered again; an unchanged one keeps its delivery.
-    await tx.query({ name: "norn_request_write_v4", text: `INSERT INTO data.norn_requests
-        (space_id,channel_id,program_id,request_id,request_ref,epoch,holder,delivery_message_id,settled_at)
-      SELECT $1,COALESCE(entry.channel_id,$3),$2,entry.request_id,entry.request_ref,entry.epoch,entry.holder,entry.delivery_message_id,
-        CASE WHEN entry.settled THEN clock_timestamp() END
-      FROM jsonb_to_recordset($4::jsonb) AS entry(request_id text,request_ref text,epoch bigint,holder text,
-        delivery_message_id text,settled boolean,channel_id text)
-      ON CONFLICT (space_id,program_id,request_id) DO UPDATE SET epoch=EXCLUDED.epoch,holder=EXCLUDED.holder,
-        delivery_message_id=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.delivery_message_id
-          ELSE 'norn:'||norn_requests.request_ref||':'||EXCLUDED.epoch END,
-        delivered_at=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.delivered_at END,
-        instance_id=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.instance_id END,
-        -- Handed on, the Instance the old delivery started for it is let go like one that delegated it away.
-        -- One it was handed to by address was at work here already, and stays.
-        delegated_away_instance_id=CASE WHEN norn_requests.epoch<>EXCLUDED.epoch AND norn_requests.instance_id IS NULL
-            AND norn_requests.delivered_at IS NOT NULL AND norn_requests.holder_user_id IS NULL
-          THEN COALESCE(${requestInstance("norn_requests")},norn_requests.delegated_away_instance_id)
-          ELSE norn_requests.delegated_away_instance_id END,
-        holder_user_id=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.holder_user_id END,
-        settled_at=COALESCE(norn_requests.settled_at,EXCLUDED.settled_at)`,
-      values: [...scope, String(program.channel_id), JSON.stringify(write.requests.map(request => ({
-        request_id: request.requestId, request_ref: request.requestRef, epoch: request.epoch, holder: request.holder,
-        delivery_message_id: nornDeliveryMessageId(request.requestRef, request.epoch), settled: request.settled,
-        channel_id: request.channelId ?? null })))], maxRows: 0 });
-    // Who delegated a request is known only while the ledger says it is delegated: given back, taken back or
-    // handed over, it is nobody's to take back.
-    await tx.query({ name: "norn_request_delegator_clear_v1", text: `UPDATE data.norn_requests SET delegator_user_id=NULL
-      WHERE space_id=$1 AND program_id=$2 AND delegator_user_id IS NOT NULL AND NOT (request_id=ANY($3::text[]))`,
-      values: [...scope, write.requests.filter(request => request.delegated).map(request => request.requestId)], maxRows: 0 });
-    if (write.notices.length) await tx.query({ name: "norn_notice_write_v1", text: `INSERT INTO data.norn_notices
-        (space_id,channel_id,program_id,notice_id,recipient,body)
-      SELECT $1,$3,$2,entry.notice_id,entry.recipient,entry.body
-      FROM jsonb_to_recordset($4::jsonb) AS entry(notice_id text,recipient text,body text)
-      ON CONFLICT (space_id,program_id,notice_id) DO NOTHING`,
-      values: [...scope, String(program.channel_id), JSON.stringify(write.notices.map(notice => ({
-        notice_id: notice.noticeId, recipient: notice.recipient, body: notice.body })))], maxRows: 0 });
+    const delegatedIds = write.requests.filter(request => request.delegated).map(request => request.requestId);
+    const requestEntries = JSON.stringify(write.requests.map(request => ({
+      request_id: request.requestId, request_ref: request.requestRef, epoch: request.epoch, holder: request.holder,
+      delivery_message_id: nornDeliveryMessageId(request.requestRef, request.epoch), settled: request.settled,
+      channel_id: request.channelId ?? null })));
+    const noticeEntries = JSON.stringify(write.notices.map(notice => ({
+      notice_id: notice.noticeId, recipient: notice.recipient, body: notice.body })));
+    // Single-round-trip CTE write: updates the program ledger, upserts every indexed request (including clearing
+    // stale delegator_user_id on rows no longer delegated), and inserts any new notices in one PostgreSQL hop.
+    await tx.query({ name: "norn_program_pass_write_v1", text: `WITH upd_program AS (
+        UPDATE data.norn_programs SET ledger_json=$3::jsonb,state=$4,
+          next_due_at=$5,waits_json=$6::jsonb,stop_reason=NULL,revision=revision+1,updated_at=clock_timestamp()
+        WHERE space_id=$1 AND program_id=$2
+      ), upsert_requests AS (
+        INSERT INTO data.norn_requests
+          (space_id,channel_id,program_id,request_id,request_ref,epoch,holder,delivery_message_id,settled_at)
+        SELECT $1,COALESCE(entry.channel_id,$7),$2,entry.request_id,entry.request_ref,entry.epoch,entry.holder,entry.delivery_message_id,
+          CASE WHEN entry.settled THEN clock_timestamp() END
+        FROM jsonb_to_recordset($8::jsonb) AS entry(request_id text,request_ref text,epoch bigint,holder text,
+          delivery_message_id text,settled boolean,channel_id text)
+        ON CONFLICT (space_id,program_id,request_id) DO UPDATE SET epoch=EXCLUDED.epoch,holder=EXCLUDED.holder,
+          delivery_message_id=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.delivery_message_id
+            ELSE 'norn:'||norn_requests.request_ref||':'||EXCLUDED.epoch END,
+          delivered_at=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.delivered_at END,
+          instance_id=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.instance_id END,
+          -- Handed on, the Instance the old delivery started for it is let go like one that delegated it away.
+          -- One it was handed to by address was at work here already, and stays.
+          delegated_away_instance_id=CASE WHEN norn_requests.epoch<>EXCLUDED.epoch AND norn_requests.instance_id IS NULL
+              AND norn_requests.delivered_at IS NOT NULL AND norn_requests.holder_user_id IS NULL
+            THEN COALESCE(${requestInstance("norn_requests")},norn_requests.delegated_away_instance_id)
+            ELSE norn_requests.delegated_away_instance_id END,
+          holder_user_id=CASE WHEN norn_requests.epoch=EXCLUDED.epoch THEN norn_requests.holder_user_id END,
+          -- Who delegated a request is known only while the ledger says it is delegated: given back, taken back or
+          -- handed over, it is nobody's to take back.
+          delegator_user_id=CASE WHEN norn_requests.request_id=ANY($9::text[]) THEN norn_requests.delegator_user_id ELSE NULL END,
+          settled_at=COALESCE(norn_requests.settled_at,EXCLUDED.settled_at)
+      ), ins_notices AS (
+        INSERT INTO data.norn_notices (space_id,channel_id,program_id,notice_id,recipient,body)
+        SELECT $1,$7,$2,entry.notice_id,entry.recipient,entry.body
+        FROM jsonb_to_recordset($10::jsonb) AS entry(notice_id text,recipient text,body text)
+        ON CONFLICT (space_id,program_id,notice_id) DO NOTHING
+      ) SELECT 1`,
+      values: [...scope, JSON.stringify(write.ledger), write.state,
+        write.nextDueMs === null || write.state !== "running" ? null : new Date(write.nextDueMs).toISOString(),
+        write.state === "running" && write.waits.length ? JSON.stringify(write.waits) : null,
+        String(program.channel_id), requestEntries, delegatedIds, noticeEntries], maxRows: 1 });
+    // Safety net only if an existing index row was omitted from write.requests (never happens in normal evaluation).
+    const writtenIds = new Set(write.requests.map(request => request.requestId));
+    if (existingRows.some(row => !writtenIds.has(String(row.request_id)))) {
+      await tx.query({ name: "norn_request_delegator_clear_v1", text: `UPDATE data.norn_requests SET delegator_user_id=NULL
+        WHERE space_id=$1 AND program_id=$2 AND delegator_user_id IS NOT NULL AND NOT (request_id=ANY($3::text[]))`,
+        values: [...scope, delegatedIds], maxRows: 0 });
+    }
     return result;
   }
 
@@ -369,6 +422,7 @@ export class PostgresNornProgramRepository {
           input.authorityUserId, input.source, input.page?.pageId ?? null, input.page?.name ?? null,
           input.sourceMessageId ?? input.programId], maxRows: 1 });
       if (!created) return undefined;
+      if (input.page) await clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId);
       return this.pass(tx, { ...created, ledger_json: input.ledger(Number(created.now_millis)) }, step);
     });
   }
@@ -498,10 +552,19 @@ export class PostgresNornProgramRepository {
 
   /** The program's block left its Page: its next pass ends it and cancels what it left open. */
   async remove(input: Scope): Promise<void> {
-    await this.transaction(input.requestId, "remove", tx => tx.query({ name: "norn_program_remove_v2", text: `UPDATE
-      data.norn_programs SET stop_reason=$4,updated_at=clock_timestamp()
-      WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' AND stop_reason IS NULL`,
-      values: [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE], maxRows: 0 }));
+    await this.transaction(input.requestId, "remove", async tx => {
+      await tx.query({ name: "norn_program_remove_v2", text: `UPDATE
+        data.norn_programs SET stop_reason=$4,updated_at=clock_timestamp()
+        WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' AND stop_reason IS NULL`,
+        values: [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE], maxRows: 0 });
+      await clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId);
+    });
+  }
+
+  /** Clears stale `norn-end:norn-page:…` waits when a stopped Page program block is removed from its Page. */
+  async clearPageEndWaits(input: { requestId: string; channelId: string }): Promise<void> {
+    await this.transaction(input.requestId, "clear-page-end-waits", tx =>
+      clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId));
   }
 
   /**
@@ -528,6 +591,48 @@ export class PostgresNornProgramRepository {
     return this.transaction(input.requestId, "advance", async tx => {
       const program = await this.running(tx, input);
       return program ? this.pass(tx, program, step) : undefined;
+    });
+  }
+
+  /**
+   * Verifies that `userId` holds the open person request `requestRef` in
+   * `channelId` (while still able to read it), locks its running program row,
+   * and advances the program in a single PostgreSQL transaction.
+   */
+  async advancePersonRequest<T>(
+    input: { requestId: string; channelId: string; requestRef: string; userId: string },
+    buildStep: (held: NornHeldPersonRequest) => NornStep<T>,
+  ): Promise<{ held: NornHeldPersonRequest; result: T } | undefined> {
+    return this.transaction(input.requestId, "advance-person-request", async tx => {
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_person_request_lock_v1", text: `SELECT
+          p.program_id,p.channel_id,p.source,p.ledger_json,p.stop_reason,p.page_id,p.page_name,p.authority_user_id,
+          r.channel_id AS req_channel_id,r.request_id AS req_id,r.epoch AS req_epoch,
+          r.delivery_message_id AS req_delivery_message_id,r.holder AS req_holder
+        FROM data.norn_requests r
+          JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
+          JOIN data.channels c ON c.space_id=r.space_id AND c.channel_id=r.channel_id
+        WHERE r.space_id=$1 AND r.channel_id=$2 AND r.request_ref=$3 AND r.holder_user_id=$4
+          AND r.settled_at IS NULL AND r.delivered_at IS NOT NULL AND p.state='running'
+          AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c", principalKindSql: "'user'",
+            principalIdSql: "$4" })}
+        LIMIT 1 FOR UPDATE OF p`,
+        values: [this.placement.spaceId, input.channelId, input.requestRef, input.userId], maxRows: 1 });
+      if (!row) return undefined;
+      const held = {
+        channelId: String(row.req_channel_id),
+        programId: String(row.program_id),
+        ledgerRequestId: String(row.req_id),
+        epoch: Number(row.req_epoch),
+        deliveryMessageId: String(row.req_delivery_message_id),
+        holder: String(row.req_holder),
+        source: String(row.source),
+        programChannelId: String(row.channel_id),
+        pageId: row.page_id === null || row.page_id === undefined ? null : String(row.page_id),
+        pageName: row.page_name === null || row.page_name === undefined ? null : String(row.page_name),
+        authorityUserId: String(row.authority_user_id),
+      };
+      const result = await this.pass(tx, row, buildStep(held));
+      return { held, result };
     });
   }
 
@@ -650,7 +755,7 @@ export class PostgresNornProgramRepository {
             ORDER BY earlier.settled_at DESC LIMIT 1) there ON TRUE
         WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NULL
         ORDER BY r.created_at,r.request_id LIMIT 200`, values: [input.channelId, NORN_HANDED_ON_REASON], maxRows: 200 });
-      const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v4", text: `SELECT p.program_id,p.state,
+      const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v5", text: `SELECT p.program_id,p.state,
           p.authority_user_id,p.page_id,p.page_name,p.ledger_json->'ended' AS ended_json,
           -- What the program asked of connected apps: an approval it never used is void once it has ended.
           (SELECT COALESCE(jsonb_agg(app.request_ref),'[]'::jsonb) FROM data.norn_requests app
@@ -663,7 +768,9 @@ export class PostgresNornProgramRepository {
           (SELECT COALESCE(NULLIF(h.handle,''),NULLIF(h.name,''),m.display_name) FROM data.space_members m
               LEFT JOIN control.auth_users h ON h.id=m.user_id
             WHERE m.space_id=p.space_id AND m.user_id=p.authority_user_id) AS authority_name,
-          ${AUTHOR_MENTION_SQL} AS author_mention
+          ${AUTHOR_MENTION_SQL} AS author_mention,
+          -- The Agent Instance that wrote the program: norn-end wakes it without registration launch (XMATRIX-HUB-FJ).
+          CASE WHEN p.author_kind='agent' THEN p.author_id END AS author_instance_id
         FROM data.norn_programs p WHERE p.channel_id=$1 AND p.state<>'running' AND p.reported_at IS NULL
         ORDER BY p.updated_at,p.program_id LIMIT 200`, values, maxRows: 200 });
       // The Instance a request started exists for that request alone. Once the request has ended, its Run is
@@ -747,6 +854,7 @@ export class PostgresNornProgramRepository {
           request: row.request_json as unknown })),
         reports: reports.map(row => ({ programId: String(row.program_id), state: String(row.state),
           authorMention: typeof row.author_mention === "string" ? row.author_mention : null, onPage: row.page_id !== null,
+          authorInstanceId: typeof row.author_instance_id === "string" ? row.author_instance_id : null,
           name: typeof row.page_name === "string" ? row.page_name : null,
           authorityUserId: String(row.authority_user_id), ended: row.ended_json as unknown, requests: row.requests_json as unknown,
           appRefs: (Array.isArray(row.app_refs_json) ? row.app_refs_json as unknown[] : []).filter((ref): ref is string => typeof ref === "string"),

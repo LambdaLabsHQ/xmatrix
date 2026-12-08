@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@a5fa3d268e29846ea4a9027e3b989a974d0aa8f8; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import { astFromJson, astToJson } from "../frontend/json.js";
 import type { AstNode, Pattern, Program, Statement, TopLevelItem } from "../frontend/ast.js";
 

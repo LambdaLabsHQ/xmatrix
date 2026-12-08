@@ -1,27 +1,45 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
-import { liveInsertAcceptsBodyChange, liveInsertCommitResolvedAction } from "@xmatrix/core-mbt";
-import type {
-  AgentInvocationSelection,
-  ChannelAttachment,
-  ChannelSnapshot,
-  LiveBlockDraftInput,
-  SerializedSpace,
-  SerializedWorkspace,
+import {
+  channelEditFocusPreventScroll,
+  liveInsertAcceptsDraftChange,
+  liveInsertCommitResolvedAction,
+  liveInsertPostCommitAction,
+  liveInsertUnmountFlushAction,
+  liveMediaCanRevokeLocalUrl,
+  liveMediaShouldClearEditorBuffer,
+  selectionBarVerticalPlacement,
+  selectionToolbarCapabilities,
+  trailingAsciiSpaces,
+} from "@xmatrix/core-mbt";
+import {
+  channelPresenceInstances,
+  hasIncompleteAgentDeclaration,
+  isAutoSummonCandidateBody,
+  landedCommandProjection,
+  pendingBlockCommands,
+  resolveBlockFlushPlan,
+  shouldBufferCollaborationDeclarationEdit,
+  type AgentInvocationSelection,
+  type ChannelAttachment,
+  type ChannelSnapshot,
+  type LiveBlockDraftInput,
+  type SerializedSpace,
+  type SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { markdownToPageDoc, pageSchema } from "@xmatrix/protocol/page-document";
-import { ImagePlus, Paperclip, X } from "lucide-react";
+import { markdownToPageDoc, pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
+import { ImagePlus, Link2, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
-import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
+import { Fragment, type Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
-import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { goToNextCell, tableEditing } from "prosemirror-tables";
-import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
+import { DecorationSet, EditorView } from "prosemirror-view";
 import {
   redo as yRedo,
   undo as yUndo,
@@ -33,6 +51,7 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
@@ -48,13 +67,26 @@ import {
 } from "../pages/page-cursor-dom";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
-import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
+import {
+  linkAt,
+  ListItemView,
+  pasteLink,
+  readEditorSelectionContext,
+  readEditorSelectionViewportCoords,
+  setBlockKind,
+  setLink,
+  taskShortcut,
+} from "../pages/page-editor-setup";
+import { useLiveBlockComments } from "./live-block-comments";
+import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
+import { findAnchorQuoteRange, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
 import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
 } from "./channel-block-yjs-client";
+import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
@@ -63,7 +95,6 @@ import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "./composer
 import {
   buildMentionSpanDecorations,
   keyEvent,
-  PortalRegistry,
   type ComposerField,
   type MentionDecorationInputs,
 } from "./composer-editor";
@@ -72,12 +103,12 @@ import {
   invocationSelectionsEnvelope,
   isAgentBinding,
   selectComposerInvocation,
-  selectComposerReference,
   updateComposerInvocationDraft,
   type ComposerInvocationDraft,
 } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
+import { sentPictures } from "./inline-attachments";
 import {
   buildCaretPopoverStyle,
   computeCaretPopoverPosition,
@@ -92,33 +123,57 @@ import {
   editableMarkdownOf,
   filterMentionCandidates,
   isDeferrableImeDecorationTransaction,
-  isIncompleteLiveTrigger,
   isLiveBlockCodeSelection,
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
-  LIVE_BLOCK_AGENT_SETTLE_MS,
   LIVE_BLOCK_AUTOCOMMIT_MS,
+  LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
   LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
   LIVE_BLOCK_IME_SETTLE_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
   markdownCursorOffsetsOf,
+  minimalDocDiffTransaction,
   minimalTextPatch,
+  planReferenceBindingRewrites,
   proseMirrorPosOfMarkdownOffset,
+  reconcileCrdtAttachBody,
+  remapMarkdownOffsetAcrossDiff,
+  liveBlockPauseLanding,
+  shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
+  shouldKeepLiveBlockOpenOnBlur,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
-import { MENTION_CHIP_CLASS, MentionChipFace } from "./mention-chip-face";
+import {
+  caretLineHoldsEditingCommand,
+  commandFenceDecorations,
+  landHintDecoration,
+  liveBlockCommandState,
+  type LiveBlockCommandState,
+} from "./live-block-command-state";
+import {
+  createLiveBlockWriteLoop,
+  planLiveBlockCommit,
+  type LiveBlockCommitRequest,
+} from "./live-block-write-pipeline";
+import { useMentionReadIndex } from "./mention-read-chip";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
 import {
   attachmentIdFromImageSrc,
+  captureTableScrollOffsets,
   inlineImageAttachmentIdsOfDoc,
   liveBlockCodeBlockView,
   liveBlockImageView,
+  liveBlockPictureRowDecorations,
+  liveBlockTableView,
+  restoreTableScrollOffsets,
+  tableHorizontalScrollPlugin,
   type LiveBlockImageResolver,
+  type LiveBlockImageViewHandle,
 } from "./live-block-node-views";
 import {
   channelMentionCandidates,
@@ -130,9 +185,10 @@ import { useChannelForComposer } from "./realtime-channels";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useReportHumanWorkingCursor, useSendLiveBlockDraft } from "./use-working-cursor";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
-import type {
-  DocumentAttachmentUploadOptions,
-  DocumentAttachmentUploadStatus,
+import {
+  readVideoAttachmentMetadata,
+  type DocumentAttachmentUploadOptions,
+  type DocumentAttachmentUploadStatus,
 } from "./workspace-shell-recovered";
 
 const NO_WORKSPACES: SerializedWorkspace[] = [];
@@ -162,22 +218,24 @@ export interface LiveBlockCommitMeta {
   readonly baseBody?: string;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
+  /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
+  readonly launch?: boolean;
   /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
   readonly crdtFlushed?: boolean;
-}
-
-export interface LiveBlockPromotionHandoff {
-  readonly caretOffset: number;
-  readonly committedBody: string;
-  readonly unsyncedBody?: string;
-  readonly hadFocus: boolean;
+  /**
+   * True when `↵` landed a command in place: the editor stays open with the
+   * caret where it was, so the host keeps it mounted as it does on a pause.
+   */
+  readonly keepOpen?: boolean;
 }
 
 export interface LiveBlockCrdtSessionConfig {
   readonly channelId: string;
   readonly token: string;
   readonly userColor?: string;
+  readonly sessionPool?: ChannelBlockYjsPool;
   readonly resolveCursorFace?: (user: PageCursorAwarenessUser) => PageCursorRenderOptions | undefined;
+  readonly onAttachAttachments?: (attachments: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCommitted?: (body: string, entityVersion: number) => void;
   readonly onExternalSync?: (notice: {
     readonly entityVersion: number;
@@ -189,6 +247,8 @@ export interface LiveBlockCrdtSessionConfig {
 export interface LiveBlockEditorProps {
   readonly draftId: string;
   readonly mode: "edit" | "insert";
+  /** True when this insert editor is drafting the first block of a brand-new conversation. */
+  readonly startsConversation?: boolean;
   readonly blockId?: string;
   readonly afterBlockId?: string;
   readonly underBlockId?: string;
@@ -197,11 +257,21 @@ export interface LiveBlockEditorProps {
   readonly initialBaselineBody?: string;
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
+  readonly commentAnchors?: readonly ReductionAnchorReference[];
+  readonly renderCommentSlot?: (
+    ids: readonly string[],
+    anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+  ) => React.ReactNode;
+  readonly onStartComment?: (anchor: { readonly quote: string; readonly range: AnchorTextRange }) => void;
+  /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
+  readonly initialTableScrollOffsets?: readonly number[];
+  /** Captures `.message-table-scroll` `scrollLeft` offsets right before unmount so view mode resumes at the same horizontal scroll. */
+  readonly onCaptureTableScrollOffsets?: (offsets: readonly number[]) => void;
   readonly initialDirty?: boolean;
   readonly initialFiles?: readonly File[];
   /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs for WYSIWYG edit parity. */
   readonly existingAttachments?: readonly { readonly id: string; readonly name: string; readonly url?: string }[];
-  /** Show the inline `Photo / Video` attach trigger below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
+  /** Show the quiet inline media attach icon below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
   readonly showAttachButton?: boolean;
   /** Optional guard called on unmount: return false (e.g. during channel switch) to preserve an unfinished draft instead of sending it. */
   readonly shouldCommitOnUnmount?: () => boolean;
@@ -229,11 +299,22 @@ export interface LiveBlockEditorProps {
   readonly onInvocationDraftChange?: (draft: ComposerInvocationDraft | undefined) => void;
   readonly onCommit: (body: string, meta: LiveBlockCommitMeta) => void | string | null | Promise<void | string | null>;
   /**
-   * Called after an in-place real-time `pause`/`keepup` commit in `insert` mode
-   * materializes a committed block ID so the parent can hand focus over to that
-   * live block (CRDT edit mode) with zero cursor jump or lost keystrokes.
+   * Called synchronously when an unbound `insert` editor's first `pause`/`keepup`
+   * persist returns its server `blockId`. The editor stays mounted in place with
+   * zero DOM teardown, zero focus change, and zero IME interruption.
    */
-  readonly onPromotedToBlock?: (blockId: string, handoff: LiveBlockPromotionHandoff) => void;
+  readonly onBindBlock?: (blockId: string) => void;
+  /**
+   * Called for subsequent edits (`pause`, `keepup`, `blur`, `shortcut`, `navigate`)
+   * on the same mounted editor after `onBindBlock` has bound its `blockId` in place.
+   */
+  readonly onEditBoundBlock?: (blockId: string, body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
+  /**
+   * Called when a mounted editor that was bound in place releases ownership of its
+   * `blockId` (on explicit close, blur, navigation, or unmount) so the timeline row
+   * takes over display cleanly.
+   */
+  readonly onReleaseBoundBlock?: (blockId: string) => void;
   readonly onCancel: () => void;
   readonly onMergeWithPrevious?: (currentBody: string) => boolean;
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
@@ -251,14 +332,13 @@ interface PendingLiveUpload {
   readonly name: string;
   readonly kind: "video" | "image" | "file";
   readonly previewUrl: string | null;
+  readonly width?: number;
+  readonly height?: number;
   readonly status: DocumentAttachmentUploadStatus;
   readonly progress: number;
   readonly controller: AbortController;
   request: XMLHttpRequest | null;
 }
-
-const UPLOAD_RING_RADIUS = 15;
-const UPLOAD_RING_CIRCUMFERENCE = 2 * Math.PI * UPLOAD_RING_RADIUS;
 
 function detectLiveMediaKind(file: { kind?: string; type?: string; mimeType?: string; name?: string }): "video" | "image" | "file" {
   const mime = file.mimeType ?? file.type ?? "";
@@ -277,6 +357,15 @@ function uploadProgressLabel(status: DocumentAttachmentUploadStatus, progress: n
   if (status === "compressing") return `Compressing ${pct}%`;
   if (status === "uploading") return `Uploading ${pct}%`;
   return "Preparing…";
+}
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
 }
 
 const UNDO_GROUP_MS = 600;
@@ -354,6 +443,31 @@ function resolveInitialSelection(view: EditorView, target?: LiveBlockCaretTarget
   }
   if (target.kind === "coords") {
     const found = view.posAtCoords({ left: target.left, top: target.top });
+    const hitEl = view.dom.ownerDocument?.elementFromPoint?.(target.left, target.top);
+    const cellEl = hitEl instanceof Element ? hitEl.closest<HTMLElement>("td, th") : null;
+    if (cellEl && view.dom.contains(cellEl)) {
+      try {
+        const cellStart = view.posAtDOM(cellEl, 0);
+        const $cell = doc.resolve(Math.max(0, Math.min(cellStart, doc.content.size)));
+        for (let depth = $cell.depth; depth >= 1; depth -= 1) {
+          const role = $cell.node(depth).type.spec.tableRole;
+          if (role === "cell" || role === "header_cell") {
+            const cellFrom = $cell.start(depth);
+            const cellTo = $cell.end(depth);
+            if (found && found.pos >= cellFrom && found.pos <= cellTo) {
+              return TextSelection.near(doc.resolve(found.pos));
+            }
+            if (cellFrom === cellTo) {
+              return TextSelection.create(doc, cellFrom);
+            }
+            const firstCharLeft = view.coordsAtPos(cellFrom).left;
+            return TextSelection.create(doc, target.left <= firstCharLeft ? cellFrom : cellTo);
+          }
+        }
+      } catch {
+        // Fall through to standard posAtCoords resolution below.
+      }
+    }
     if (found) return TextSelection.near(doc.resolve(found.pos));
     return Selection.atEnd(doc);
   }
@@ -390,7 +504,7 @@ function buildInitialDoc(initialBody: string): DocNode {
     const state = EditorState.create({ schema: pageSchema, doc });
     return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
   }
-  const trailingSpaces = /[ \t]+$/u.exec(initialBody)?.[0] ?? "";
+  const trailingSpaces = trailingAsciiSpaces(initialBody);
   if (!trailingSpaces) return doc;
   const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   if (plain.endsWith(trailingSpaces)) return doc;
@@ -411,9 +525,11 @@ function isInsideCompletionSurface(node: Node | null): boolean {
 }
 
 const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
-  "app-live-block-editor outline-none pb-0",
-  // Paragraphs (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + tight list/quote/table inner reset; ListItemView wraps content in li>div)
-  "[&_p]:m-0 [&_p]:mt-4 [&_p]:whitespace-pre-wrap [&_li_p]:mt-0 [&_li_p+p]:mt-1 [&_blockquote>p:first-child]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
+  "app-live-block-editor outline-none pb-0 whitespace-normal [font-variant-ligatures:normal] [font-feature-settings:normal]",
+  // Paragraphs & nested container first-child resets (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + `.page-document` 8px rhythm + first:mt-0 on all blocks inside blockquote / li>div / table cells, including when a leading ProseMirror-widget/gapcursor precedes the first content node)
+  "[&_p]:mt-2 [&_p]:mb-0 [&_p]:whitespace-pre-wrap [&_li>div>*:first-child]:mt-0 [&_li>div>.ProseMirror-widget:first-child+*]:mt-0 [&_blockquote>*:first-child]:mt-0 [&_blockquote>.ProseMirror-widget:first-child+*]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
+  // Horizontal multi-attachment picture row (matches read-mode `inline-pictures.tsx` `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
+  "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
   // Headings (matches createMessageMarkdownComponents h1-h6)
   "[&_h1]:mt-[1.2em] [&_h1]:text-[1.75em] [&_h1]:font-extrabold [&_h1]:leading-[1.3]",
   "[&_h2]:mt-[1.1em] [&_h2]:text-[1.35em] [&_h2]:font-[750] [&_h2]:leading-[1.35]",
@@ -422,67 +538,27 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_h5]:mt-[0.9em] [&_h5]:text-[0.95em] [&_h5]:font-bold [&_h5]:leading-[1.5]",
   "[&_h6]:mt-[0.9em] [&_h6]:text-[0.95em] [&_h6]:font-bold [&_h6]:leading-[1.5]",
   // Lists & task items (checkboxes rendered by ListItemView + page-document.css)
-  "[&_ul]:mt-2.5 [&_ul]:list-disc [&_ul]:pl-[1.5em] [&_ol]:mt-2.5 [&_ol]:list-decimal [&_ol]:pl-[1.5em]",
+  "[&_ul]:mt-2 [&_ul]:list-disc [&_ul]:pl-[1.5em] [&_ol]:mt-2 [&_ol]:list-decimal [&_ol]:pl-[1.5em]",
   "[&_li+li]:mt-1 [&_li_ul]:mt-1 [&_li_ol]:mt-1",
-  // Blockquotes, links, inline formatting, dividers, images
-  "[&_blockquote]:mt-3 [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
+  // Blockquotes, links, inline formatting, dividers, images (image radius owned by LiveBlockImageNodeView per image mode)
+  "[&_blockquote]:mt-2 [&_blockquote]:min-w-0 [&_blockquote]:max-w-full [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
   "[&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2",
   "[&_strong]:font-bold [&_em]:italic [&_s]:text-muted-foreground [&_s]:line-through [&_del]:text-muted-foreground [&_del]:line-through",
-  "[&_hr]:my-[1.5em] [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border [&_img]:max-w-full [&_img]:rounded-[6px]",
+  "[&_hr]:my-[1.5em] [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border [&_img]:max-w-full",
   // Inline code (matches createMessageMarkdownComponents.code)
   "[&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:border-0! [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-0 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.9em] [&_:not(pre)>code]:[overflow-wrap:anywhere]",
   // Fenced code blocks (matches MarkdownPre + MarkdownCodeLanguage height, radius & formatted label)
-  "[&_pre]:mt-4 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
+  "[&_pre]:mt-2 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
   "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
   "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
-  // Tables (matches createMessageMarkdownComponents table/th/td)
-  "[&_table]:mt-3 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_table]:text-[0.95em] [&_table]:[overflow-wrap:normal] [&_table]:break-normal",
-  "[&_table>tbody]:table [&_table>tbody]:w-full [&_table>tbody]:min-w-max [&_table>tbody]:border-collapse",
-  "[&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
-  "[&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
+  // Tables: scroll wrapper comes from liveBlockTableView (same .message-table-scroll as view mode)
+  "[&_table]:table-auto [&_table]:overflow-visible",
+  "[&_th]:min-w-0 [&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
+  "[&_td]:min-w-0 [&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
   "[&_th:last-child]:pr-0 [&_td:last-child]:pr-0 [&_tr:last-child>td]:border-b-0",
-  // First top-level child always flush with row top
-  "[&>*:first-child]:mt-0",
+  // First top-level child always flush with row top (including when gapCursor() / widgets precede pos 0)
+  "[&>*:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+.ProseMirror-widget+*]:mt-0",
 );
-
-const LIVE_MENTION_KEY = new PluginKey<DecorationSet>("live-block-mentions");
-const LIVE_MENTION_PATTERN = /(?:^|[\s([{"'“‘（【，。；：、！？])(@[A-Za-z0-9][A-Za-z0-9._:-]*)/gu;
-
-function buildLiveMentionDecorations(doc: DocNode): DecorationSet {
-  const codeMark = pageSchema.marks.code;
-  const decorations: Decoration[] = [];
-  doc.descendants((node, pos) => {
-    if (node.type.spec.code) return false;
-    if (!node.isText || !node.text || (codeMark && codeMark.isInSet(node.marks))) return true;
-    LIVE_MENTION_PATTERN.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = LIVE_MENTION_PATTERN.exec(node.text)) !== null) {
-      const token = match[1];
-      if (!token) continue;
-      const tokenOffset = match.index + match[0].length - token.length;
-      decorations.push(Decoration.inline(pos + tokenOffset, pos + tokenOffset + token.length, {
-        class: MENTION_CHIP_CLASS,
-      }));
-    }
-    return true;
-  });
-  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
-}
-
-function liveMentionDecorations(enabled: () => boolean): Plugin {
-  return new Plugin<DecorationSet>({
-    key: LIVE_MENTION_KEY,
-    state: {
-      init: (_config, state) => (enabled() ? buildLiveMentionDecorations(state.doc) : DecorationSet.empty),
-      apply: (tr, set, _old, state) => (
-        !enabled() ? DecorationSet.empty : tr.docChanged ? buildLiveMentionDecorations(state.doc) : set
-      ),
-    },
-    props: {
-      decorations: (state) => (enabled() ? LIVE_MENTION_KEY.getState(state) : DecorationSet.empty),
-    },
-  });
-}
 
 /**
  * Borderless WYSIWYG ProseMirror (`pageSchema`) block editor for Google Docs-style
@@ -509,20 +585,90 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const { decorationsFor: commentDecorations, portals: commentPortals } =
+    useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
+  const commentDecorationsRef = useRef(commentDecorations);
+  commentDecorationsRef.current = commentDecorations;
+  const [selectionBar, setSelectionBar] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly placeBelow: boolean;
+    readonly showFormatting: boolean;
+    readonly showComment: boolean;
+    readonly hideLocalCursorFlag: boolean;
+    readonly marks: Record<SelectionFormatMark, boolean>;
+    readonly link: string | null;
+  } | null>(null);
+  const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const linkDraftRef = useRef<string | null>(null);
+  linkDraftRef.current = linkDraft;
+  const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
+  syncSelectionBarRef.current = (current: EditorView) => {
+    if (current.isDestroyed || !editorHostWrapRef.current) {
+      setSelectionBar((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const { state } = current;
+    const { from, to, empty } = state.selection;
+    if (empty && linkDraftRef.current === null) {
+      setSelectionBar((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const selCtx = readEditorSelectionContext(state);
+    const caps = selectionToolbarCapabilities({
+      hasNonEmptySelection: !empty,
+      hasFocus: current.hasFocus(),
+      isComposing: composingRef.current || current.composing,
+      hasActiveDraft: linkDraftRef.current !== null,
+      whollyInCodeBlock: selCtx.whollyInCodeBlock,
+      hasInlineCodeMark: selCtx.hasInlineCodeMark,
+      canEdit: current.editable,
+      canComment: Boolean(propsRef.current.onStartComment),
+      quoteLen: selCtx.quoteLen,
+      minCommentQuoteLen: 2,
+    });
+    if (!caps.showToolbar) {
+      setSelectionBar(null);
+      return;
+    }
+    const box = editorHostWrapRef.current.getBoundingClientRect();
+    const coords = readEditorSelectionViewportCoords(current, from);
+    if (!coords) {
+      setSelectionBar(null);
+      return;
+    }
+    const vertical = selectionBarVerticalPlacement({
+      selectionTopViewport: coords.top,
+      selectionTopLocal: coords.top - box.top,
+      selectionBottomLocal: coords.bottom - box.top,
+      clearancePx: 56,
+      gapPx: 6,
+    });
+    const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+    setSelectionBar({
+      left: Math.max(0, coords.left - box.left - 8),
+      top: vertical.topPx,
+      placeBelow: vertical.placeBelow,
+      showFormatting: caps.showFormatting,
+      showComment: caps.showComment,
+      hideLocalCursorFlag: caps.hideLocalCursorFlag,
+      marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
+      link: linkAt(state),
+    });
+  };
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
   const uploadingCountRef = useRef(0);
-  const [portals] = useState(() => new PortalRegistry());
-  const portalEntries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() => props.initialInvocationDraft);
   const picksRef = useRef<ComposerInvocationDraft | undefined>(props.initialInvocationDraft);
+  const canPublishDraftRef = useRef<() => boolean>(() => false);
   const updatePicks = (next: ComposerInvocationDraft | undefined) => {
     picksRef.current = next;
     setPicks(next);
-    propsRef.current.onInvocationDraftChange?.(next);
+    if (canPublishDraftRef.current()) propsRef.current.onInvocationDraftChange?.(next);
   };
   const sendDraft = useSendLiveBlockDraft();
   const reportHumanCursor = useReportHumanWorkingCursor();
@@ -532,6 +678,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   reportHumanCursorRef.current = reportHumanCursor;
 
   const [draftText, setDraftText] = useState(() => props.initialBody);
+  const [landedDraft, setLandedDraft] = useState<string>(() => (
+    props.mode === "edit"
+      ? editableMarkdownOf(buildInitialDoc(props.initialBaselineBody ?? props.initialBody))
+      : ""
+  ));
   const [mentionQuery, setMentionQuery] = useState<ActiveMentionQuery | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [caretRect, setCaretRect] = useState<CaretRect | null>(null);
@@ -573,6 +724,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       channelName: (channelId) => channelsById.get(channelId) ?? null,
       openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
       openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
+      promoteInlineCodeReferences: true,
     };
   }, [pageReferenceScope, referenceCatalog]);
   const referenceTargetsRef = useRef<PageReferenceTargets | undefined>(referenceTargets);
@@ -592,6 +744,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     },
   });
 
+  const removeInlineImageBySrcRef = useRef<(src: string) => void>(() => {});
+  const imageViewsRef = useRef<Set<LiveBlockImageViewHandle>>(new Set());
+  const refreshImageViews = () => {
+    for (const handle of imageViewsRef.current) handle.refresh();
+  };
+
   const cancelPendingUpload = (id: string) => {
     const entry = pendingUploadsRef.current.get(id);
     if (!entry) return;
@@ -599,7 +757,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     uploadingCountRef.current = pendingUploadsRef.current.size;
     entry.controller.abort();
     entry.request?.abort();
-    if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+    if (entry.previewUrl) {
+      URL.revokeObjectURL(entry.previewUrl);
+    }
+    removeInlineImageBySrcRef.current(`attachment:${id}`);
     setPendingUploads((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -670,6 +831,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   // Keeps freshly uploaded image metadata across Undo -> Redo so restoring a
   // deleted inline image node immediately regains both preview and upload ref.
   const knownUploadedImagesRef = useRef<Map<string, ChannelAttachment>>(new Map());
+  // Maps canonical 1-based attachment slots committed via HTTP PATCH in this
+  // editor session to their preview metadata so rewriting `attachment:<uuid>`
+  // to `attachment:<N>` keeps the exact same `<img>`/`<video>` mounted with
+  // zero reload or flicker before parent `existingAttachments` catches up.
+  const committedAttachmentsByPlaceRef = useRef<Map<number, ChannelAttachment>>(new Map());
   const imageResolverRef = useRef<LiveBlockImageResolver>({
     resolve: () => null,
   });
@@ -677,59 +843,136 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     resolve: (src: string) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return null;
+      const pending = pendingUploadsRef.current.get(refId);
+      if (pending) {
+        const measured = pending.status === "uploading" || pending.status === "compressing";
+        const pct = Math.max(0, Math.min(100, Math.round(pending.progress)));
+        return {
+          url: pending.previewUrl ?? undefined,
+          name: pending.name || (pending.kind === "video" ? "video" : "image"),
+          kind: pending.kind === "video" ? "video" : "image",
+          width: pending.width,
+          height: pending.height,
+          removable: true,
+          progress: {
+            label: uploadProgressLabel(pending.status, pct),
+            pct,
+            measured,
+          },
+        };
+      }
       const fresh = attachedFilesRef.current.find((item) => item.id === refId)
         ?? knownUploadedImagesRef.current.get(refId);
       if (fresh) {
+        const kind = detectLiveMediaKind(fresh);
         return {
           url: typeof fresh.url === "string" && fresh.url ? fresh.url : undefined,
-          name: fresh.name || "image",
+          name: fresh.name || (kind === "video" ? "video" : "image"),
+          kind: kind === "video" ? "video" : "image",
+          width: fresh.width,
+          height: fresh.height,
           removable: true,
         };
       }
       if (/^[1-9][0-9]*$/u.test(refId)) {
-        const existing = propsRef.current.existingAttachments?.[Number(refId) - 1];
-        if (existing) {
+        const place = Number(refId);
+        const existing = propsRef.current.existingAttachments?.[place - 1];
+        const committed = committedAttachmentsByPlaceRef.current.get(place);
+        const resolved = existing ?? committed;
+        if (resolved) {
+          const kind = detectLiveMediaKind(resolved);
+          const url = existing?.url || (typeof committed?.url === "string" && committed.url ? committed.url : undefined);
           return {
-            url: existing.url,
-            name: existing.name || "image",
+            url,
+            name: resolved.name || (kind === "video" ? "video" : "image"),
+            kind: kind === "video" ? "video" : "image",
+            ...(committed?.width !== undefined ? { width: committed.width } : {}),
+            ...(committed?.height !== undefined ? { height: committed.height } : {}),
             removable: false,
           };
         }
+      }
+      const existingById = propsRef.current.existingAttachments?.find((item) => item.id === refId);
+      if (existingById) {
+        const kind = detectLiveMediaKind(existingById);
+        return {
+          url: existingById.url,
+          name: existingById.name || (kind === "video" ? "video" : "image"),
+          kind: kind === "video" ? "video" : "image",
+          removable: false,
+        };
       }
       return null;
     },
     onRemove: (src: string) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return;
+      if (pendingUploadsRef.current.has(refId)) {
+        cancelPendingUpload(refId);
+        return;
+      }
       setAttachedFiles((prev) => prev.filter((item) => item.id !== refId));
     },
   };
-  const applyExternalDraftRef = useRef<(next: string) => void>(() => {});
+  const applyExternalDraftRef = useRef<(next: string, nextCursor?: number) => string | null>(() => null);
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
   const completionEnabled = Boolean(props.completion?.enabled);
   const liveChannel = useChannelForComposer(props.completion?.channel ?? null);
+  const liveChannelRef = useRef(liveChannel);
+  liveChannelRef.current = liveChannel;
+
+  useEffect(() => {
+    refreshImageViews();
+  }, [props.existingAttachments, attachedFiles, pendingUploads]);
+  const timelineMentionIndex = useMentionReadIndex();
   const instanceTargetScope = props.completion?.instanceTargetScope ?? "channel";
-  const hasMentionToken = completionEnabled && /[@＠]/u.test(draftText);
-  const mentionReadIndex = useMemo(
-    () => (
-      hasMentionToken
-        ? buildMentionReadIndex(
-            channelMentionCandidates(
-              liveChannel,
-              props.completion?.localContext ?? null,
-              [],
-              props.completion?.space ?? null,
-              instanceTargetScope,
-            ),
-          )
-        : null
-    ),
-    [hasMentionToken, liveChannel, props.completion?.localContext, props.completion?.space, instanceTargetScope],
-  );
+  const hasMentionToken = /[@＠]/u.test(draftText);
+  const fallbackMentionCandidates = props.mentionCandidates;
+  const mentionReadIndex = useMemo(() => {
+    if (!hasMentionToken) return null;
+    if (completionEnabled) {
+      if (timelineMentionIndex && instanceTargetScope === "channel") {
+        return timelineMentionIndex;
+      }
+      return buildMentionReadIndex(
+        channelMentionCandidates(
+          liveChannel,
+          props.completion?.localContext ?? null,
+          [],
+          props.completion?.space ?? null,
+          instanceTargetScope,
+        ),
+      );
+    }
+    if (!fallbackMentionCandidates?.length) return null;
+    return buildMentionReadIndex(
+      fallbackMentionCandidates.map((candidate) => ({
+        id: candidate.id,
+        name: candidate.label,
+        kind: candidate.kind,
+        status: "online" as const,
+        mention: candidate.token,
+        face: candidate.face,
+      })),
+    );
+  }, [
+    hasMentionToken,
+    completionEnabled,
+    timelineMentionIndex,
+    instanceTargetScope,
+    liveChannel,
+    props.completion?.localContext,
+    props.completion?.space,
+    fallbackMentionCandidates,
+  ]);
   const busyInstances = useMemo(
-    () => (props.mode === "insert" && hasMentionToken ? busyMentionInstances(liveChannel, instanceTargetScope) : []),
-    [props.mode, hasMentionToken, liveChannel, instanceTargetScope],
+    () => (
+      completionEnabled && props.mode === "insert" && hasMentionToken
+        ? busyMentionInstances(liveChannel, instanceTargetScope)
+        : []
+    ),
+    [completionEnabled, props.mode, hasMentionToken, liveChannel, instanceTargetScope],
   );
   const referenceRanges = useMemo(
     () => picks?.bindings.filter((binding) => !isAgentBinding(binding)),
@@ -754,18 +997,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   }
   const completion = useComposerCompletion({
     draft: draftText,
-    onDraftChange: (next) => {
-      updatePicks(updateComposerInvocationDraft(picksRef.current, next));
-      setDraftText(next);
-      applyExternalDraftRef.current(next);
+    landedDraft,
+    onDraftChange: (next, nextCursor) => {
+      const applied = applyExternalDraftRef.current(next, nextCursor) ?? next;
+      updatePicks(updateComposerInvocationDraft(picksRef.current, applied));
+      setDraftText(applied);
     },
     onInvocationSelect: (next, selected, label) => {
       updatePicks(selectComposerInvocation(picksRef.current, next, selected, label));
-      setDraftText(next);
-      applyExternalDraftRef.current(next);
-    },
-    onReferenceSelect: (next, selected) => {
-      updatePicks(selectComposerReference(picksRef.current, next, selected));
       setDraftText(next);
       applyExternalDraftRef.current(next);
     },
@@ -819,10 +1058,31 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const history = new BlockHistory();
     const initialDoc = buildInitialDoc(propsRef.current.initialBody);
+    const initialOpenBody = editableMarkdownOf(initialDoc);
     let baselineMarkdown = propsRef.current.initialBaselineBody !== undefined
       ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody))
-      : editableMarkdownOf(initialDoc);
+      : initialOpenBody;
+    // The landed body: commands it holds keep their landed look; any other is drawn editing.
+    let commandRefreshQueued = false;
+    const syncLandedDraft = () => {
+      setLandedDraft(landedMarkdown());
+    };
+    const landBaseline = (next: string, targetView?: EditorView) => {
+      baselineMarkdown = next;
+      syncLandedDraft();
+      if (commandRefreshQueued) return;
+      commandRefreshQueued = true;
+      queueMicrotask(() => {
+        commandRefreshQueued = false;
+        const currentView = targetView ?? viewRef.current;
+        if (currentView && !currentView.isDestroyed) currentView.setProps({});
+      });
+    };
     let lastConfirmedServerBody = baselineMarkdown;
+    // Commands compare against what has landed; a fresh insert has landed nothing until
+    // its first commit, even while that POST is still on its way to binding the block.
+    const landedMarkdown = (): string =>
+      propsRef.current.mode === "edit" || boundBlockId !== null || committedOnce ? baselineMarkdown : "";
     let preHttpCommitServerBody = baselineMarkdown;
     let hasLocalHttpCommit = false;
     let hasReceivedPostCommitSync = false;
@@ -833,12 +1093,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let imeKeyGraceTimer: number | null = null;
     let deferredCommitAfterIme: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let dismissed = false;
-    let committing = false;
-    let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
+    let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
+    let latestResolvedBlockId: string | null = boundBlockId;
+    let unmountFlushSnapshot: {
+      readonly markdown: string;
+      readonly attachments: readonly ChannelAttachment[];
+      readonly picks: ComposerInvocationDraft | undefined;
+    } | null = null;
+    const committedAttachmentIds = new Set<string>();
     let committedOnce = false;
-    let autoCommitTimer: number | null = null;
-    let agentSettleTimer: number | null = null;
-    let hasUnnotifiedCrdtCommit = false;
+    // Once an insert editor begins persisting (`committedOnce`) or binds in place
+    // (`boundBlockId`), its text belongs to that server block — never re-publish
+    // mid-flight edits into the unsent draft store (which would spawn a duplicate block).
+    const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null || committedOnce);
+    canPublishDraftRef.current = canPublishDraft;
+    let pendingAutoSummonSettle = false;
     let crdtAttachTimer: number | null = null;
     let crdtSyncWaitTimer: number | null = null;
     let broadcastTimer: number | null = null;
@@ -846,6 +1115,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let blurCommitTimer: number | null = null;
     let pointerDownOutside = false;
     let pendingBlurCommit = false;
+    let restoreFocusOnWindowReturn = false;
     let lastBroadcastAt = 0;
     let lastUserInputAt = 0;
     let crdtSession: ChannelBlockYjsSession | null = null;
@@ -853,7 +1123,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let crdtAttached = false;
     let pendingCrdtAttach = false;
     let pendingAwarenessRefresh = false;
-    let pendingPromotion: { blockId: string; committedBody: string } | null = null;
     let crdtFallback = false;
     let flushedBeforeDestroy = false;
 
@@ -861,19 +1130,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       crdtSession && crdtAttached && !crdtFallback && crdtSession.synced,
     );
 
-    const initialPicks = updateComposerInvocationDraft(propsRef.current.initialInvocationDraft, baselineMarkdown);
+    const initialPicks = updateComposerInvocationDraft(propsRef.current.initialInvocationDraft, initialOpenBody);
     picksRef.current = initialPicks;
     setPicks(initialPicks);
-    setDraftText(baselineMarkdown);
-    setIsEmptyDoc(!baselineMarkdown.trim());
+    setDraftText(initialOpenBody);
+    syncLandedDraft();
+    setIsEmptyDoc(!initialOpenBody.trim());
     setCommitError(null);
 
     const clearEditTimers = () => {
-      for (const timer of [autoCommitTimer, agentSettleTimer, crdtAttachTimer, broadcastTimer]) {
+      writeLoop.cancelTimers();
+      for (const timer of [crdtAttachTimer, broadcastTimer]) {
         if (timer !== null) window.clearTimeout(timer);
       }
-      autoCommitTimer = null;
-      agentSettleTimer = null;
       crdtAttachTimer = null;
       broadcastTimer = null;
     };
@@ -915,6 +1184,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         pendingBlurCommit = false;
         if (dismissed || view.isDestroyed) return;
         if (isInsideEditorSurface(document.activeElement)) return;
+        if (
+          shouldKeepLiveBlockOpenOnBlur({
+            hasDocumentFocus: typeof document !== "undefined" ? document.hasFocus() : true,
+            hasRelatedTarget: false,
+            pointerDownOutside,
+          })
+        ) {
+          restoreFocusOnWindowReturn = true;
+          if (uploadingCountRef.current === 0) {
+            commitIfDirty("pause", false);
+          }
+          return;
+        }
         if (propsRef.current.completion?.enabled) {
           completionRef.current.setCursor(-1);
         }
@@ -927,6 +1209,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const onWindowPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (isInsideEditorSurface(target)) return;
+      restoreFocusOnWindowReturn = false;
       pointerDownOutside = true;
     };
     const onWindowPointerEnd = () => {
@@ -936,29 +1219,41 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         scheduleBlurCommit();
       }
     };
+    const onWindowFocus = () => {
+      if (!restoreFocusOnWindowReturn || dismissed || view.isDestroyed) return;
+      restoreFocusOnWindowReturn = false;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement || host.contains(active)) {
+        view.dom.focus({ preventScroll: true });
+        view.focus();
+      }
+    };
     window.addEventListener("pointerdown", onWindowPointerDown, true);
     window.addEventListener("pointerup", onWindowPointerEnd, true);
     window.addEventListener("pointercancel", onWindowPointerEnd, true);
     window.addEventListener("blur", onWindowPointerEnd);
+    window.addEventListener("focus", onWindowFocus);
 
-    const currentMarkdown = () => editableMarkdownOf(view.state.doc);
-    const isImeBusy = (): boolean => shouldDeferLiveBlockCommit({
-      composing,
-      viewComposing: !view.isDestroyed && view.composing,
-      settling: compositionSettling,
-    });
+    const currentMarkdown = (targetView: EditorView = view) => editableMarkdownOf(targetView.state.doc);
+    const isImeBusy = (targetView: EditorView = view): boolean =>
+      shouldDeferLiveBlockCommit({
+        composing,
+        viewComposing: !targetView.isDestroyed && targetView.composing,
+        settling: compositionSettling,
+      }) || imeKeyGraceTimer !== null;
     const isAnyCompletionOpen = () => Boolean(
       (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
       || mentionOpenRef.current,
     );
 
-    const emitDraft = (active: boolean, immediate = false) => {
+    const emitDraft = (active: boolean, immediate = false, targetView: EditorView = view) => {
       const p = propsRef.current;
       const sendNow = () => {
         broadcastTimer = null;
+        if (targetView.isDestroyed) return;
         lastBroadcastAt = Date.now();
-        const { from, to, head } = view.state.selection;
-        sendDraftRef.current(buildDraftPayload(p, view.state.doc, from, to, head, active));
+        const { from, to, head } = targetView.state.selection;
+        sendDraftRef.current(buildDraftPayload(p, targetView.state.doc, from, to, head, active));
       };
       if (!active || immediate) {
         if (broadcastTimer !== null) {
@@ -976,37 +1271,518 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
     };
 
-    const buildCommitPayload = (rawMd: string, reason: LiveBlockCommitMeta["reason"], attachments: readonly ChannelAttachment[]) => {
+    const buildCommitPayload = (
+      rawMd: string,
+      reason: LiveBlockCommitMeta["reason"],
+      attachments: readonly ChannelAttachment[],
+      notifyAgents = true,
+      keepOpen = false,
+    ) => {
       const trimmed = rawMd.trim();
       const sent = trimmed ? composerSendDraft(picksRef.current, trimmed) : { body: "", selections: [] };
       const meta: LiveBlockCommitMeta = {
         reason,
-        notifyAgents: true,
+        notifyAgents,
+        ...(keepOpen ? { keepOpen } : {}),
         ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       };
       return { body: sent.body, meta };
     };
 
-    const completePromotion = (blockId: string, committedBody: string) => {
-      if (dismissed || view.isDestroyed || !propsRef.current.onPromotedToBlock) return;
-      const latestMd = currentMarkdown();
-      const { from, to, head } = view.state.selection;
-      const { caretOffset } = markdownCursorOffsetsOf(view.state.doc, from, to, head);
-      const hadFocus = view.hasFocus();
-      pendingPromotion = null;
-      dismissed = true;
-      clearTimers();
-      emitDraft(false, true);
-      propsRef.current.onPromotedToBlock(blockId, {
-        caretOffset,
-        committedBody,
-        ...(latestMd !== committedBody ? { unsyncedBody: latestMd } : {}),
-        hadFocus,
+    const isZeroAgentChannel = (): boolean => {
+      const live = liveChannelRef.current;
+      if (live) return channelPresenceInstances(live.presence).length === 0;
+      return Boolean(propsRef.current.startsConversation);
+    };
+
+    const scheduleAutoSummonSettle = () => {
+      if (!pendingAutoSummonSettle || dismissed || !isZeroAgentChannel()) return;
+      writeLoop.scheduleSettle(LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, () => {
+        if (!pendingAutoSummonSettle || !canAutoCommitNow(true)) return;
+        commitIfDirty("pause", false, true);
       });
     };
 
-    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean): boolean => {
+    const buildAttachmentPlaceMap = (
+      newAttachments: readonly ChannelAttachment[],
+    ): { readonly totalCount: number; readonly placeById: Map<string, number> } => {
+      const placeById = new Map<string, number>();
+      const existing = propsRef.current.existingAttachments ?? [];
+      let totalCount = existing.length;
+      for (let i = 0; i < existing.length; i += 1) {
+        const id = existing[i]?.id;
+        if (id && !placeById.has(id)) placeById.set(id, i + 1);
+      }
+      for (const [place, item] of committedAttachmentsByPlaceRef.current) {
+        if (place > totalCount) totalCount = place;
+        if (item.id && !placeById.has(item.id)) placeById.set(item.id, place);
+      }
+      for (const item of newAttachments) {
+        if (!item.id || placeById.has(item.id)) continue;
+        totalCount += 1;
+        placeById.set(item.id, totalCount);
+      }
+      return { totalCount, placeById };
+    };
+
+    const normalizeAttachmentRefs = (markdown: string, newAttachments: readonly ChannelAttachment[]): string => {
+      if (!markdown.includes("](attachment:")) return markdown;
+      const { totalCount, placeById } = buildAttachmentPlaceMap(newAttachments);
+      if (totalCount === 0) return markdown;
+      return sentPictures(
+        { body: markdown, selections: [] },
+        (ref) => {
+          if (/^[1-9][0-9]*$/u.test(ref)) {
+            const idx = Number(ref);
+            return idx >= 1 && idx <= totalCount ? idx : undefined;
+          }
+          return placeById.get(ref);
+        },
+      ).body;
+    };
+
+    const rewriteInlineAttachmentRefsInDoc = (placeById: ReadonlyMap<string, number>) => {
+      if (view.isDestroyed || placeById.size === 0) return;
+      const updates: Array<{ pos: number; attrs: Record<string, unknown> }> = [];
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "image") return true;
+        const refId = attachmentIdFromImageSrc(String(node.attrs.src ?? ""));
+        if (!refId || /^[1-9][0-9]*$/u.test(refId)) return true;
+        const place = placeById.get(refId);
+        if (place === undefined) return true;
+        updates.push({
+          pos,
+          attrs: {
+            ...node.attrs,
+            src: `attachment:${place}`,
+          },
+        });
+        return true;
+      });
+      if (updates.length === 0) return;
+      const tr = view.state.tr;
+      for (const update of updates) {
+        tr.setNodeMarkup(update.pos, undefined, update.attrs);
+      }
+      tr.setMeta("liveBlockSync", true);
+      tr.setMeta("liveBlockAttachmentRewrite", true);
+      view.dispatch(tr);
+    };
+
+    const releaseBoundOwnership = () => {
+      if (propsRef.current.mode === "insert" && boundBlockId) {
+        const released = boundBlockId;
+        boundBlockId = null;
+        if (!view.isDestroyed) {
+          view.dom.setAttribute("data-live-block-editor", propsRef.current.mode);
+          if (propsRef.current.blockId) {
+            view.dom.setAttribute("data-live-block-id", propsRef.current.blockId);
+          } else {
+            view.dom.removeAttribute("data-live-block-id");
+          }
+        }
+        propsRef.current.onReleaseBoundBlock?.(released);
+      }
+    };
+
+    const dismissAndClose = () => {
+      dismissed = true;
+      writeLoop.stop();
+      clearTimers();
+      emitDraft(false, true);
+      releaseBoundOwnership();
+      propsRef.current.onCancel();
+    };
+
+    const recordCommittedAttachments = (
+      boundAttachments: readonly ChannelAttachment[],
+      placeById: ReadonlyMap<string, number> | null,
+      clearEditorBuffer: boolean,
+    ) => {
+      const committedIds = new Set(boundAttachments.map((item) => item.id));
+      for (const id of committedIds) committedAttachmentIds.add(id);
+      if (placeById && boundAttachments.length > 0) {
+        for (const item of boundAttachments) {
+          const place = placeById.get(item.id);
+          if (place !== undefined) {
+            committedAttachmentsByPlaceRef.current.set(place, item);
+          }
+        }
+        rewriteInlineAttachmentRefsInDoc(placeById);
+        landBaseline(normalizeAttachmentRefs(baselineMarkdown, boundAttachments));
+      }
+      if (clearEditorBuffer && boundAttachments.length > 0) {
+        const nextAttached = attachedFilesRef.current.filter((item) => !committedIds.has(item.id));
+        attachedFilesRef.current = nextAttached;
+        setAttachedFiles(nextAttached);
+      }
+    };
+
+    const canonicalizeReferenceBindingsInDoc = (): string => {
+      const currentMd = currentMarkdown();
+      const planned = planReferenceBindingRewrites(currentMd, picksRef.current);
+      if (planned.rewritesDescending.length === 0) return currentMd;
+      const tr = view.state.tr;
+      for (const rewrite of planned.rewritesDescending) {
+        const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.start, currentMd);
+        const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, rewrite.end, currentMd);
+        tr.insertText(rewrite.reference, pmFrom, pmTo);
+      }
+      tr.setMeta("liveBlockSync", true);
+      view.dispatch(tr);
+      updatePicks(planned.nextDraft);
+      return currentMarkdown();
+    };
+
+    const clearCommittedAgentPicks = () => {
+      const current = picksRef.current;
+      if (!current?.bindings.some(isAgentBinding)) return;
+      const remaining = current.bindings.filter((binding) => !isAgentBinding(binding));
+      updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
+    };
+
+    const rollbackFailedCommit = (
+      error: unknown,
+      prevBaseline: string,
+      prevDirty: boolean,
+      restoreAttachments?: readonly ChannelAttachment[],
+      restorePicks?: ComposerInvocationDraft,
+    ) => {
+      if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
+      writeLoop.clearQueued();
+      landBaseline(prevBaseline);
+      hasUserDocChange = prevDirty || true;
+      dismissed = false;
+      if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
+      if (restorePicks) updatePicks(restorePicks);
+      setCommitError(userErrorMessage(error, "That didn't work"));
+      if (!view.isDestroyed) {
+        if (canPublishDraft()) propsRef.current.onBodyChange?.(currentMarkdown());
+        emitDraft(true, true);
+        view.focus();
+      }
+    };
+
+    const executeCommitRequest = (request: LiveBlockCommitRequest): boolean | Promise<void> => {
+      const { reason, closeAfter, settleAutoSummon = false } = request;
+      if (dismissed || uploadingCountRef.current > 0 || view.isDestroyed) return false;
+      const isBoundInsert = propsRef.current.mode === "insert" && boundBlockId !== null;
+      const rawMd = currentMarkdown();
+      const allAttachments = attachedFilesRef.current;
+      const attachments = isBoundInsert
+        ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
+        : allAttachments;
+      const zeroAgentChannel = isZeroAgentChannel();
+
+      const decision = planLiveBlockCommit({
+        mode: propsRef.current.mode,
+        isBoundInsert,
+        committedOnce,
+        reason,
+        closeAfter,
+        settleAutoSummon,
+        rawMd,
+        baselineMarkdown,
+        landedMarkdown: landedMarkdown(),
+        hasUserDocChange,
+        initialDirty: Boolean(propsRef.current.initialDirty),
+        allowUnchangedShortcutCommit: propsRef.current.allowUnchangedShortcutCommit,
+        totalAttachmentCount: allAttachments.length,
+        pendingAttachmentCount: attachments.length,
+        pendingAutoSummonSettle,
+        isZeroAgentChannel: zeroAgentChannel,
+        isAutoSummonCandidate: isAutoSummonCandidateBody(rawMd),
+      });
+
+      if (decision.kind === "reject_incomplete") {
+        setCommitError(decision.errorMessage);
+        return false;
+      }
+      if (decision.kind === "noop" || decision.kind === "hold") {
+        if (decision.shouldDismiss) dismissAndClose();
+        return false;
+      }
+
+      const {
+        body: md,
+        holdsCommands,
+        shouldCloseAfter,
+        landsInPlace,
+        suppressAutoSummon,
+        deferAutoSummon,
+        notifyAgents,
+        hasPendingShortcutCommands,
+        settleFlush,
+      } = decision;
+      pendingAutoSummonSettle = decision.nextPendingAutoSummonSettle;
+      if (reason === "shortcut" && propsRef.current.completion?.enabled) {
+        completionRef.current.dismissCompletion();
+      }
+
+      // Single-writer per-block Y.Doc CRDT flush path: once CRDT is active, ALL edits
+      // (prose, #channel/[[page]] references, attachments, and @agent selections) flow
+      // strictly through Y.Doc + FLUSH — never a racing HTTP body PATCH.
+      const hasExplicitSelections = !holdsCommands && Boolean(picksRef.current?.bindings.some(isAgentBinding));
+      const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
+      const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
+      const canAttachViaCrdt = attachments.length === 0 || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
+      if (isCrdtActive() && canAttachViaCrdt && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
+        if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush && attachments.length === 0) {
+          if (shouldCloseAfter) dismissAndClose();
+          return false;
+        }
+        const flushReason = reason === "keepup" ? "pause" : reason;
+        let flushMd = md;
+        if (hasReferenceBindings) {
+          const canonicalDocMd = canonicalizeReferenceBindingsInDoc();
+          const refreshedPlan = resolveBlockFlushPlan(reason, landedMarkdown(), canonicalDocMd);
+          flushMd = refreshedPlan.action === "commit" ? refreshedPlan.body : canonicalDocMd;
+        }
+        const finalizeCrdtFlush = (committedBody: string, meta: LiveBlockCommitMeta) => {
+          if (!holdsCommands) clearCommittedAgentPicks();
+          if (shouldCloseAfter) {
+            flushedBeforeDestroy = true;
+            dismissed = true;
+            writeLoop.stop();
+            clearTimers();
+            emitDraft(false, true);
+            return propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true });
+          }
+          if (deferAutoSummon) scheduleAutoSummonSettle();
+          return undefined;
+        };
+        if (attachments.length === 0 && !hasExplicitSelections) {
+          const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
+          if (sent) {
+            landBaseline(flushMd);
+            hasUserDocChange = holdsCommands;
+            setCommitError(null);
+            const { body, meta } = buildCommitPayload(flushMd, reason, attachments, notifyAgents, landsInPlace);
+            void finalizeCrdtFlush(body, meta);
+            return true;
+          }
+        } else {
+          const prevBaseline = baselineMarkdown;
+          const prevDirty = hasUserDocChange;
+          const prevPicks = picksRef.current;
+          const attachmentPlaceMap = attachments.length > 0 ? buildAttachmentPlaceMap(attachments).placeById : null;
+          const { body: builtBody, meta } = buildCommitPayload(flushMd, reason, attachments, notifyAgents, landsInPlace);
+          const wireBody = attachments.length > 0 ? normalizeAttachmentRefs(builtBody, attachments) : builtBody;
+          const selectedTargets = meta.selections ?? [];
+          landBaseline(flushMd);
+          hasUserDocChange = holdsCommands;
+          setCommitError(null);
+          return (async () => {
+            try {
+              if (attachments.length > 0) {
+                await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
+                recordCommittedAttachments(
+                  attachments,
+                  attachmentPlaceMap,
+                  liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+                );
+              }
+              const invocationSelections = hasExplicitSelections && selectionSpaceId && selectedTargets.length > 0
+                ? await invocationSelectionsEnvelope(wireBody, selectedTargets, selectionSpaceId)
+                : undefined;
+              if (!dismissed && isCrdtActive()) {
+                const sent = crdtSession!.flush({
+                  notifyAgents,
+                  reason: flushReason,
+                  ...(invocationSelections !== undefined ? { invocationSelections } : {}),
+                });
+                if (sent) {
+                  await finalizeCrdtFlush(wireBody, meta);
+                  return;
+                }
+              }
+              throw new Error("Live editing connection dropped before saving");
+            } catch (error: unknown) {
+              rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks);
+            }
+          })();
+        }
+      }
+
+      const prevBaseline = baselineMarkdown;
+      const prevDirty = hasUserDocChange;
+      const prevPicks = picksRef.current;
+      const httpBaseBody = lastConfirmedServerBody;
+      if (propsRef.current.mode === "edit") {
+        hasReceivedPostCommitSync = false;
+      }
+      if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
+      landBaseline(md);
+      hasUserDocChange = holdsCommands;
+      setCommitError(null);
+      if (shouldCloseAfter) {
+        dismissed = true;
+        clearTimers();
+        emitDraft(false, true);
+      }
+      const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
+      const attachmentPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert) && attachments.length > 0
+        ? buildAttachmentPlaceMap(attachments).placeById
+        : null;
+      const wireBody = isBoundInsert || propsRef.current.mode === "edit"
+        ? normalizeAttachmentRefs(builtBody, attachments)
+        : builtBody;
+      const effectiveMeta: LiveBlockCommitMeta = {
+        ...meta,
+        ...((deferAutoSummon || suppressAutoSummon) && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
+      };
+      const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit" || isBoundInsert
+        ? { ...effectiveMeta, baseBody: httpBaseBody }
+        : effectiveMeta;
+      const committedIds = new Set(attachments.map((item) => item.id));
+      // Z3-proved media buffer invariant: NEVER clear `attachedFiles` while the
+      // editor stays mounted during channel-create / POST / bound edit PATCH.
+      if (attachments.length > 0 && liveMediaShouldClearEditorBuffer(shouldCloseAfter, false)) {
+        setAttachedFiles((prev) => prev.filter((item) => !committedIds.has(item.id)));
+      }
+      const activeBoundId = isBoundInsert ? boundBlockId : null;
+      const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
+        ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then(() => activeBoundId)
+        : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
+      if (shouldCloseAfter && activeBoundId) {
+        releaseBoundOwnership();
+        propsRef.current.onCancel();
+      }
+      return (async () => {
+        try {
+          const committedId = await commitPromise;
+          if (typeof committedId === "string" && committedId.length > 0) {
+            latestResolvedBlockId = committedId;
+          }
+          preHttpCommitServerBody = httpBaseBody;
+          lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, attachments);
+          recordCommittedAttachments(
+            attachments,
+            (propsRef.current.mode === "edit" || isBoundInsert) ? attachmentPlaceMap : null,
+            propsRef.current.mode === "edit" && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true),
+          );
+          if (deferAutoSummon && !shouldCloseAfter) {
+            scheduleAutoSummonSettle();
+          }
+          if (propsRef.current.mode === "edit") {
+            hasLocalHttpCommit = true;
+            hasReceivedPostCommitSync = false;
+          }
+          if (!holdsCommands) clearCommittedAgentPicks();
+          if (activeBoundId) return;
+          const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
+          const queuedCloseClean = writeLoop.hasQueuedClose() && currentMarkdown().trim() === builtBody.trim();
+          const resolvedAction = liveInsertCommitResolvedAction({
+            isInsert: propsRef.current.mode === "insert",
+            closeAfter: shouldCloseAfter,
+            dismissed,
+            queuedCloseAfter: queuedCloseClean,
+            hasBlockId,
+            hasBindHandler: Boolean(propsRef.current.onEditBoundBlock),
+          });
+          if (resolvedAction === "bind_in_place" && hasBlockId) {
+            boundBlockId = committedId;
+            syncLandedDraft();
+            if (!view.isDestroyed) {
+              view.dom.setAttribute("data-live-block-editor", "edit");
+              view.dom.setAttribute("data-live-block-id", committedId);
+            }
+            propsRef.current.onBindBlock?.(committedId);
+          } else if (resolvedAction === "dismiss") {
+            dismissAndClose();
+          }
+        } catch (error: unknown) {
+          rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks);
+        }
+      })();
+    };
+
+    const flushUnmountSnapshot = (
+      targetBlockId: string,
+      snapshot: {
+        readonly markdown: string;
+        readonly attachments: readonly ChannelAttachment[];
+        readonly picks: ComposerInvocationDraft | undefined;
+      },
+    ) => {
+      const remainingAttachments = snapshot.attachments.filter((item) => !committedAttachmentIds.has(item.id));
+      const trimmedSnapshot = snapshot.markdown.trim();
+      if (!trimmedSnapshot && remainingAttachments.length === 0) return;
+      if (trimmedSnapshot === baselineMarkdown.trim() && remainingAttachments.length === 0) return;
+      const landed = landedMarkdown();
+      if (liveBlockPauseLanding("edit", landed, snapshot.markdown) === null) return;
+      const plan = resolveBlockFlushPlan("blur", landed, snapshot.markdown);
+      if (plan.action !== "commit") return;
+      if (plan.holdsCommands && remainingAttachments.length === 0 && plan.body.trim() === baselineMarkdown.trim()) {
+        return;
+      }
+      const sent = plan.body.trim()
+        ? composerSendDraft(snapshot.picks, plan.body.trim())
+        : { body: "", selections: [] };
+      const wireBody = normalizeAttachmentRefs(sent.body, remainingAttachments);
+      if (!wireBody.trim() && remainingAttachments.length === 0) return;
+      const notifyAgents = !plan.diff.hasIncomplete && !plan.holdsCommands;
+      const commitMeta: LiveBlockCommitMeta = {
+        reason: "blur",
+        notifyAgents,
+        baseBody: lastConfirmedServerBody,
+        ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
+        ...(remainingAttachments.length > 0 ? { attachments: remainingAttachments } : {}),
+      };
+      if (propsRef.current.mode === "insert" && propsRef.current.onEditBoundBlock) {
+        void Promise.resolve(propsRef.current.onEditBoundBlock(targetBlockId, wireBody, commitMeta)).catch(() => {
+          /* best-effort unmount follow-up for in-flight insert */
+        });
+      } else if (propsRef.current.mode === "edit") {
+        void Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta)).catch(() => {
+          /* best-effort unmount follow-up for in-flight edit */
+        });
+      }
+    };
+
+    const reconcilePostCommit = () => {
+      const docDiverged = !view.isDestroyed && currentMarkdown().trim() !== baselineMarkdown.trim();
+      const hasUnsentAttachments = boundBlockId !== null
+        ? attachedFilesRef.current.some((item) => !committedAttachmentIds.has(item.id))
+        : attachedFilesRef.current.length > 0;
+      const targetBlockId = boundBlockId ?? latestResolvedBlockId;
+      const hasBoundOrEditTarget = Boolean(
+        targetBlockId && (propsRef.current.mode === "edit" || propsRef.current.onEditBoundBlock),
+      );
+      const action = liveInsertPostCommitAction({
+        dismissed,
+        hasQueuedCommit: writeLoop.hasQueued(),
+        hasUnmountSnapshot: unmountFlushSnapshot !== null,
+        docDiverged,
+        hasUnsentAttachments,
+        hasBoundOrEditTarget,
+      });
+      if (action === "schedule_auto_commit") {
+        if (docDiverged) hasUserDocChange = true;
+        scheduleAutoCommit();
+      } else if (action === "flush_unmount_snapshot" && unmountFlushSnapshot && targetBlockId) {
+        const snapshot = unmountFlushSnapshot;
+        unmountFlushSnapshot = null;
+        flushUnmountSnapshot(targetBlockId, snapshot);
+      }
+      if (!dismissed && pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+        scheduleCrdtAttach();
+      }
+    };
+
+    const writeLoop = createLiveBlockWriteLoop({
+      execute: executeCommitRequest,
+      onQueuedShortcut: () => {
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissCompletion();
+        }
+      },
+      onIdle: reconcilePostCommit,
+      onSettled: reconcilePostCommit,
+    });
+
+    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean, settleAutoSummon = false): boolean => {
       if (dismissed || uploadingCountRef.current > 0) return false;
       // Never flush uncommitted IME pinyin/pre-edit text to PostgreSQL or wake Agents.
       // Auto-commit pause/keepup ticks are simply skipped (re-scheduled after compositionend);
@@ -1020,317 +1796,168 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         return false;
       }
-      if (committing) {
-        queuedCommit = {
-          reason,
-          closeAfter: closeAfter || Boolean(queuedCommit?.closeAfter),
-        };
+      return writeLoop.submit({
+        reason,
+        closeAfter,
+        ...(settleAutoSummon ? { settleAutoSummon: true } : {}),
+        ...(reason === "shortcut" ? { shortcutBody: currentMarkdown().trim() } : {}),
+      });
+    };
+
+    const canAutoCommitNow = (forAutoSummonSettle = false, targetView: EditorView = view): boolean => {
+      if (
+        dismissed
+        || writeLoop.isInFlight()
+        || isImeBusy(targetView)
+        || imeKeyGraceTimer !== null
+        || isAnyCompletionOpen()
+        || uploadingCountRef.current > 0
+      ) {
         return false;
       }
-      if (propsRef.current.mode === "insert" && committedOnce) {
-        if (closeAfter) {
-          dismissed = true;
-          clearTimers();
-          emitDraft(false, true);
-          propsRef.current.onCancel();
-        }
-        return false;
+      const raw = currentMarkdown(targetView);
+      if (forAutoSummonSettle) {
+        const plan = resolveBlockFlushPlan("pause", landedMarkdown(), raw);
+        return plan.action === "commit" && plan.allowAutoSummon;
       }
-      if (autoCommitTimer !== null) {
-        window.clearTimeout(autoCommitTimer);
-        autoCommitTimer = null;
+      return (
+        !shouldBufferLiveBlockAutoCommit("edit", landedMarkdown(), raw)
+        // A fresh insert closes when it lands on a pause, so it never lands without its commands.
+        && (propsRef.current.mode === "edit" || boundBlockId !== null || propsRef.current.onEditBoundBlock !== undefined
+          || liveBlockPauseLanding("edit", "", raw) === raw)
+      );
+    };
+
+    const scheduleAutoCommit = (targetView: EditorView = view) => {
+      writeLoop.cancelTimers();
+      if (!canAutoCommitNow(false, targetView)) return;
+      const unsentCount = boundBlockId !== null
+        ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id)).length
+        : attachedFilesRef.current.length;
+      if (!hasUserDocChange && unsentCount === 0) return;
+      const delay = propsRef.current.autoCommitMs ?? LIVE_BLOCK_AUTOCOMMIT_MS;
+      writeLoop.scheduleDebounce(delay, () => {
+        if (!canAutoCommitNow()) return;
+        const closeAfter = propsRef.current.mode === "insert" && !propsRef.current.onEditBoundBlock;
+        commitIfDirty("pause", closeAfter);
+      });
+    };
+    resumeAutoCommitRef.current = () => scheduleAutoCommit();
+
+    const cancelAndRevertIfBuffered = () => {
+      const effectiveBaseline = propsRef.current.mode === "edit" ? baselineMarkdown : "";
+      if (
+        hasUserDocChange
+        && !view.isDestroyed
+        && shouldBufferCollaborationDeclarationEdit(effectiveBaseline, currentMarkdown())
+      ) {
+        const baselineDoc = buildInitialDoc(effectiveBaseline);
+        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, baselineDoc.content);
+        tr.setMeta("liveBlockExternal", true);
+        tr.setMeta("liveBlockSync", true);
+        view.dispatch(tr);
+        hasUserDocChange = false;
+        setDraftText(effectiveBaseline);
       }
-      if (agentSettleTimer !== null) {
-        window.clearTimeout(agentSettleTimer);
-        agentSettleTimer = null;
-      }
-      const md = currentMarkdown();
-      const attachments = attachedFilesRef.current;
-      const hasContent = md.trim().length > 0 || attachments.length > 0;
-      const allowUnchangedShortcut = reason === "shortcut"
-        && (propsRef.current.allowUnchangedShortcutCommit ?? propsRef.current.mode === "insert");
-      const changed = (hasUserDocChange && md.trim() !== baselineMarkdown.trim())
-        || (Boolean(propsRef.current.initialDirty) && hasUserDocChange)
-        || allowUnchangedShortcut
-        || attachments.length > 0;
-
-      if (!hasContent || !changed) {
-        if (closeAfter) {
-          dismissed = true;
-          clearTimers();
-          emitDraft(false, true);
-          propsRef.current.onCancel();
-        }
-        return false;
-      }
-
-      const drainQueuedCommit = () => {
-        if (!queuedCommit || dismissed || view.isDestroyed) {
-          queuedCommit = null;
-          return;
-        }
-        const next = queuedCommit;
-        queuedCommit = null;
-        commitIfDirty(next.reason, next.closeAfter);
-      };
-
-      const clearCommittedAgentPicks = () => {
-        const current = picksRef.current;
-        if (!current?.bindings.some(isAgentBinding)) return;
-        const remaining = current.bindings.filter((binding) => !isAgentBinding(binding));
-        updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
-      };
-
-      const rollbackFailedCommit = (
-        error: unknown,
-        prevBaseline: string,
-        prevDirty: boolean,
-        restoreAttachments?: readonly ChannelAttachment[],
-        restorePicks?: ComposerInvocationDraft,
-      ) => {
-        baselineMarkdown = prevBaseline;
-        hasUserDocChange = prevDirty || true;
-        dismissed = false;
-        if (propsRef.current.mode === "insert") committedOnce = false;
-        if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
-        if (restorePicks) updatePicks(restorePicks);
-        setCommitError(userErrorMessage(error, "That didn't work"));
-        if (!view.isDestroyed) {
-          emitDraft(true, true);
-          view.focus();
-        }
-      };
-
-      // Direct per-block Y.Doc CRDT flush path: persist on Hub via FLUSH without duplicate HTTP PATCH.
-      // Explicit agent invocation selections stay on the CRDT path (encoded inside FLUSH) so
-      // picking an @agent from autocomplete never races disconnect-flush against HTTP PATCH.
-      // When #channel / [[page]] reference bindings are present, fall through to HTTP PATCH so
-      // `composerSendDraft` rewrites display text to canonical `channel:<id>` / `page:<id>` wire
-      // tokens (and `invocationSelectionsEnvelope` hashes the exact persisted body).
-      const hasExplicitSelections = Boolean(picksRef.current?.bindings.some(isAgentBinding));
-      const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
-      const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
-      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
-        if (!hasUserDocChange) {
-          if (closeAfter && hasUnnotifiedCrdtCommit) {
-            const flushReason = reason === "keepup" ? "pause" : reason;
-            const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
-            hasUnnotifiedCrdtCommit = false;
-            if (agentSettleTimer !== null) {
-              window.clearTimeout(agentSettleTimer);
-              agentSettleTimer = null;
-            }
-            if (sent) {
-              flushedBeforeDestroy = true;
-              dismissed = true;
-              clearTimers();
-              emitDraft(false, true);
-              const { body, meta } = buildCommitPayload(md, reason, attachments);
-              void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-              return true;
-            }
-          }
-          if (closeAfter) {
-            dismissed = true;
-            clearTimers();
-            emitDraft(false, true);
-            propsRef.current.onCancel();
-          }
-          return false;
-        }
-        const flushReason = reason === "keepup" ? "pause" : reason;
-        if (!hasExplicitSelections) {
-          const deferAgentWake = !closeAfter && flushReason === "pause" && propsRef.current.mode === "edit";
-          const sent = crdtSession!.flush({ notifyAgents: !deferAgentWake, reason: flushReason });
-          if (sent) {
-            baselineMarkdown = md;
-            hasUserDocChange = false;
-            setCommitError(null);
-            if (agentSettleTimer !== null) {
-              window.clearTimeout(agentSettleTimer);
-              agentSettleTimer = null;
-            }
-            if (deferAgentWake) {
-              hasUnnotifiedCrdtCommit = true;
-              const settleDelay = propsRef.current.autoCommitMs !== undefined
-                ? Math.min(LIVE_BLOCK_AGENT_SETTLE_MS, propsRef.current.autoCommitMs)
-                : LIVE_BLOCK_AGENT_SETTLE_MS;
-              agentSettleTimer = window.setTimeout(() => {
-                agentSettleTimer = null;
-                if (!hasUnnotifiedCrdtCommit || !canAutoCommitNow() || !isCrdtActive()) return;
-                if (crdtSession!.flush({ notifyAgents: true, reason: "pause" })) {
-                  hasUnnotifiedCrdtCommit = false;
-                }
-              }, settleDelay);
-            } else {
-              hasUnnotifiedCrdtCommit = false;
-            }
-            const { body, meta } = buildCommitPayload(md, reason, attachments);
-            if (closeAfter) {
-              flushedBeforeDestroy = true;
-              dismissed = true;
-              clearTimers();
-              emitDraft(false, true);
-              void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-            }
-            return true;
-          }
-        } else if (selectionSpaceId) {
-          const prevBaseline = baselineMarkdown;
-          const prevDirty = hasUserDocChange;
-          const prevPicks = picksRef.current;
-          const { body, meta } = buildCommitPayload(md, reason, attachments);
-          const selectedTargets = meta.selections ?? [];
-          baselineMarkdown = md;
-          hasUserDocChange = false;
-          committing = true;
-          setCommitError(null);
-          void invocationSelectionsEnvelope(body, selectedTargets, selectionSpaceId)
-            .then((invocationSelections) => {
-              if (!dismissed && isCrdtActive()) {
-                const sent = crdtSession!.flush({
-                  notifyAgents: true,
-                  reason: flushReason,
-                  invocationSelections,
-                });
-                if (sent) {
-                  clearCommittedAgentPicks();
-                  if (closeAfter) {
-                    flushedBeforeDestroy = true;
-                    dismissed = true;
-                    clearTimers();
-                    emitDraft(false, true);
-                    return propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-                  }
-                  return;
-                }
-              }
-              if (closeAfter) {
-                dismissed = true;
-                clearTimers();
-                emitDraft(false, true);
-              }
-              const httpBaseBody = lastConfirmedServerBody;
-              return Promise.resolve(propsRef.current.onCommit(body, { ...meta, baseBody: httpBaseBody })).then(() => {
-                preHttpCommitServerBody = httpBaseBody;
-                lastConfirmedServerBody = body;
-                if (propsRef.current.mode === "edit") {
-                  hasLocalHttpCommit = true;
-                  hasReceivedPostCommitSync = false;
-                }
-                clearCommittedAgentPicks();
-              });
-            })
-            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks))
-            .finally(() => {
-              committing = false;
-              drainQueuedCommit();
-              if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-                scheduleCrdtAttach();
-              }
-            });
-          return true;
-        }
-      }
-
-      const prevBaseline = baselineMarkdown;
-      const prevDirty = hasUserDocChange;
-      const prevPicks = picksRef.current;
-      const httpBaseBody = lastConfirmedServerBody;
-      baselineMarkdown = md;
-      hasUserDocChange = false;
-      committing = true;
-      if (propsRef.current.mode === "insert") committedOnce = true;
       setCommitError(null);
-      if (closeAfter) {
-        dismissed = true;
-        clearTimers();
-        emitDraft(false, true);
+      dismissAndClose();
+    };
+
+    // Esc drops what has not landed of the commands only: an edited command goes
+    // back to its landed text, a new one goes away, and the prose stays.
+    const dropPendingCommands = (): boolean => {
+      if (view.isDestroyed) return false;
+      const current = currentMarkdown();
+      const landing = landedCommandProjection(landedMarkdown(), current);
+      if (landing === null) return false;
+      if (landing !== current) {
+        const landingDoc = buildInitialDoc(landing);
+        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, landingDoc.content);
+        tr.setMeta("liveBlockExternal", true);
+        tr.setMeta("liveBlockSync", true);
+        view.dispatch(tr);
+        setDraftText(landing);
       }
-      const { body, meta } = buildCommitPayload(md, reason, attachments);
-      const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit"
-        ? { ...meta, baseBody: httpBaseBody }
-        : meta;
-      if (attachments.length > 0) setAttachedFiles([]);
-      void Promise.resolve(propsRef.current.onCommit(body, commitMeta))
-        .then((committedId) => {
-          preHttpCommitServerBody = httpBaseBody;
-          lastConfirmedServerBody = body;
-          if (propsRef.current.mode === "edit") {
-            hasLocalHttpCommit = true;
-            hasReceivedPostCommitSync = false;
-          }
-          clearCommittedAgentPicks();
-          const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
-          const queuedCloseClean = Boolean(queuedCommit?.closeAfter) && currentMarkdown().trim() === body.trim();
-          const resolvedAction = liveInsertCommitResolvedAction({
-            isInsert: propsRef.current.mode === "insert",
-            closeAfter,
-            dismissed,
-            queuedCloseAfter: queuedCloseClean,
-            hasBlockId,
-            hasPromoteHandler: Boolean(propsRef.current.onPromotedToBlock),
-            imeBusy: isImeBusy(),
-          });
-          if (resolvedAction === "defer_ime" && hasBlockId) {
-            // Never unmount & remount the editor while the user is mid-IME composition;
-            // finish the handoff cleanly right after compositionend.
-            pendingPromotion = { blockId: committedId, committedBody: body };
-            return;
-          }
-          if (resolvedAction === "promote" && hasBlockId) {
-            completePromotion(committedId, body);
-          } else if (resolvedAction === "dismiss") {
-            queuedCommit = null;
-            dismissed = true;
-            clearTimers();
-            emitDraft(false, true);
-            propsRef.current.onCancel();
-          }
-        })
-        .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
-        .finally(() => {
-          committing = false;
-          drainQueuedCommit();
-          if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-            scheduleCrdtAttach();
-          }
-        });
+      setCommitError(null);
       return true;
     };
-
-    const canAutoCommitNow = (): boolean => (
-      !dismissed &&
-      !committing &&
-      !isImeBusy() &&
-      imeKeyGraceTimer === null &&
-      !isAnyCompletionOpen() &&
-      uploadingCountRef.current === 0 &&
-      !isIncompleteLiveTrigger(currentMarkdown())
-    );
-
-    const scheduleAutoCommit = () => {
-      if (autoCommitTimer !== null) {
-        window.clearTimeout(autoCommitTimer);
-        autoCommitTimer = null;
+    const escapeEditing = () => {
+      if (!dropPendingCommands()) {
+        cancelAndRevertIfBuffered();
+        return;
       }
-      if (agentSettleTimer !== null) {
-        window.clearTimeout(agentSettleTimer);
-        agentSettleTimer = null;
+      if (hasUserDocChange && currentMarkdown().trim() !== baselineMarkdown.trim()) {
+        commitIfDirty("shortcut", true);
+        return;
       }
-      if (!canAutoCommitNow()) return;
-      if (!hasUserDocChange && attachedFilesRef.current.length === 0) return;
-      const delay = propsRef.current.autoCommitMs ?? LIVE_BLOCK_AUTOCOMMIT_MS;
-      autoCommitTimer = window.setTimeout(() => {
-        autoCommitTimer = null;
-        if (!canAutoCommitNow()) return;
-        const closeAfter = propsRef.current.mode === "insert" && !propsRef.current.onPromotedToBlock;
-        commitIfDirty("pause", closeAfter);
-      }, delay);
+      dismissAndClose();
     };
-    resumeAutoCommitRef.current = scheduleAutoCommit;
 
     const activePendingUploads = pendingUploadsRef.current;
+    const activeCommittedAttachmentsByPlace = committedAttachmentsByPlaceRef.current;
+    const findImagePosBySrc = (src: string): { pos: number; node: DocNode } | null => {
+      if (view.isDestroyed) return null;
+      let found: { pos: number; node: DocNode } | null = null;
+      view.state.doc.descendants((node, pos) => {
+        if (found) return false;
+        if (node.type.name === "image" && node.attrs.src === src) {
+          found = { pos, node };
+          return false;
+        }
+        return true;
+      });
+      return found;
+    };
+    const updateInlineImageIds = (nextIds: ReadonlySet<string>) => {
+      setInlineImageIds((prev) => (sameStringSet(prev, nextIds) ? prev : nextIds));
+    };
+    const removeInlineImageBySrc = (src: string) => {
+      const found = findImagePosBySrc(src);
+      if (!found || view.isDestroyed) return;
+      const tr = view.state.tr.delete(found.pos, found.pos + found.node.nodeSize);
+      tr.setMeta("liveBlockSync", true);
+      view.dispatch(tr);
+      updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+    };
+    removeInlineImageBySrcRef.current = removeInlineImageBySrc;
+
+    /**
+     * Places media as its own paragraph and always leaves an empty paragraph
+     * below with the caret, so paste/upload placeholders never trap typing.
+     */
+    const insertInlineMediaAtCaret = (items: ReadonlyArray<{ src: string; alt: string }>) => {
+      if (view.isDestroyed || items.length === 0) return;
+      const mediaContent = Fragment.from(
+        items.map(({ src, alt }) => pageSchema.nodes.image.create({ src, alt })),
+      );
+      const mediaPara = pageSchema.nodes.paragraph.create(null, mediaContent);
+      const emptyPara = pageSchema.nodes.paragraph.create();
+      const { $from, empty } = view.state.selection;
+      const replaceEmpty = empty
+        && $from.parent.type === pageSchema.nodes.paragraph
+        && $from.parent.content.size === 0;
+      let tr;
+      if (replaceEmpty) {
+        const from = $from.before($from.depth);
+        const to = $from.after($from.depth);
+        tr = view.state.tr.replaceWith(from, to, Fragment.from([mediaPara, emptyPara]));
+        tr.setSelection(TextSelection.create(tr.doc, from + mediaPara.nodeSize + 1));
+      } else {
+        const insertPos = $from.depth > 0 ? $from.after(1) : view.state.doc.content.size;
+        const next = view.state.doc.nodeAt(insertPos);
+        const reuseEmpty = next?.type === pageSchema.nodes.paragraph && next.content.size === 0;
+        tr = reuseEmpty
+          ? view.state.tr.insert(insertPos, mediaPara)
+          : view.state.tr.insert(insertPos, Fragment.from([mediaPara, emptyPara]));
+        tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
+      }
+      view.dispatch(tr.scrollIntoView());
+      updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+    };
+    const insertInlineImageAtCaret = (src: string, alt: string) => {
+      insertInlineMediaAtCaret([{ src, alt }]);
+    };
+
     const uploadFiles = (files: readonly File[]) => {
       const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
       if (!uploader || files.length === 0) return;
@@ -1354,23 +1981,40 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       uploadingCountRef.current = pendingUploadsRef.current.size;
       setPendingUploads((prev) => [...prev, ...entries.map((item) => item.pending)]);
 
+      const mediaPlaceholders = entries
+        .filter(({ pending }) => pending.kind === "image" || pending.kind === "video")
+        .map(({ pending }) => ({ src: `attachment:${pending.id}`, alt: pending.name }));
+      if (mediaPlaceholders.length > 0 && !view.isDestroyed) {
+        insertInlineMediaAtCaret(mediaPlaceholders);
+      }
+
       for (const { file, pending } of entries) {
-        const updatePending = (patch: Partial<Pick<PendingLiveUpload, "status" | "progress">>) => {
+        const updatePending = (patch: Partial<Pick<PendingLiveUpload, "status" | "progress" | "width" | "height">>) => {
           const live = pendingUploadsRef.current.get(pending.id);
           if (!live || live.controller.signal.aborted || dismissed) return;
           const next: PendingLiveUpload = { ...live, ...patch };
           pendingUploadsRef.current.set(pending.id, next);
           setPendingUploads((prev) => prev.map((item) => (item.id === pending.id ? next : item)));
         };
-        const finishPending = () => {
+        const finishPending = (keepPreviewUrl = false) => {
           const existing = pendingUploadsRef.current.get(pending.id);
           if (!existing) return false;
           pendingUploadsRef.current.delete(pending.id);
           uploadingCountRef.current = pendingUploadsRef.current.size;
-          if (existing.previewUrl) URL.revokeObjectURL(existing.previewUrl);
+          if (existing.previewUrl && liveMediaCanRevokeLocalUrl(keepPreviewUrl, false)) {
+            URL.revokeObjectURL(existing.previewUrl);
+          }
           setPendingUploads((prev) => prev.filter((item) => item.id !== pending.id));
           return true;
         };
+
+        if (pending.kind === "video") {
+          void readVideoAttachmentMetadata(file).then((meta) => {
+            if (meta.width && meta.height) {
+              updatePending({ width: meta.width, height: meta.height });
+            }
+          }).catch(() => undefined);
+        }
 
         void uploader(file, {
           signal: pending.controller.signal,
@@ -1381,41 +2025,70 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             live.request = request;
           },
         }).then((uploaded) => {
-          const wasActive = finishPending();
+          const pendingLive = pendingUploadsRef.current.get(pending.id);
+          const reusePreviewUrl = Boolean(
+            uploaded
+            && pendingLive?.previewUrl
+            && (pending.kind === "image" || pending.kind === "video")
+            && !pending.controller.signal.aborted
+            && !dismissed,
+          );
+          const wasActive = finishPending(reusePreviewUrl);
           if (!wasActive || pending.controller.signal.aborted || dismissed) {
             if (uploaded?.url) URL.revokeObjectURL(uploaded.url);
+            removeInlineImageBySrc(`attachment:${pending.id}`);
             return;
           }
           if (!uploaded) {
+            removeInlineImageBySrc(`attachment:${pending.id}`);
             setCommitError(`Couldn't upload ${file.name || "file"}`);
             return;
           }
-          if (detectLiveMediaKind(uploaded) === "image") {
-            knownUploadedImagesRef.current.set(uploaded.id, uploaded);
+          // Preserve the live preview blob URL so <img>/<video> elements stay mounted
+          // on the exact same URL string with zero reload or flicker.
+          let mergedUploaded: ChannelAttachment = uploaded;
+          if (reusePreviewUrl && pendingLive?.previewUrl) {
+            if (uploaded.url && uploaded.url !== pendingLive.previewUrl && uploaded.url.startsWith("blob:")) {
+              URL.revokeObjectURL(uploaded.url);
+            }
+            mergedUploaded = {
+              ...uploaded,
+              url: pendingLive.previewUrl,
+              ...(uploaded.width === undefined && pendingLive.width !== undefined ? { width: pendingLive.width } : {}),
+              ...(uploaded.height === undefined && pendingLive.height !== undefined ? { height: pendingLive.height } : {}),
+            };
           }
-          setAttachedFiles((prev) => [...prev, uploaded]);
-          attachedFilesRef.current = [...attachedFilesRef.current, uploaded];
-          if (detectLiveMediaKind(uploaded) === "image" && !view.isDestroyed) {
-            const imageNode = pageSchema.nodes.image.create({
-              src: `attachment:${uploaded.id}`,
-              alt: uploaded.name || "image",
-            });
-            const { $from, empty } = view.state.selection;
-            const inEmptyParagraph = empty && $from.parent.type === pageSchema.nodes.paragraph && $from.parent.content.size === 0;
-            const tr = inEmptyParagraph
-              ? view.state.tr.replaceSelection(new Slice(Fragment.from(imageNode), 0, 0))
-              : view.state.tr.insert(
-                  $from.depth > 0 ? $from.after(1) : view.state.doc.content.size,
-                  pageSchema.nodes.paragraph.create(null, Fragment.from(imageNode)),
-                );
-            view.dispatch(tr.scrollIntoView());
-            setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
-          } else {
-            hasUserDocChange = true;
-            scheduleAutoCommit();
+          const uploadedKind = detectLiveMediaKind(mergedUploaded);
+          if (uploadedKind === "image" || uploadedKind === "video") {
+            knownUploadedImagesRef.current.set(mergedUploaded.id, mergedUploaded);
           }
+          const nextAttached = [...attachedFilesRef.current, mergedUploaded];
+          attachedFilesRef.current = nextAttached;
+          setAttachedFiles(nextAttached);
+          if ((uploadedKind === "image" || uploadedKind === "video") && !view.isDestroyed) {
+            const pendingSrc = `attachment:${pending.id}`;
+            const found = findImagePosBySrc(pendingSrc);
+            if (found) {
+              const tr = view.state.tr.setNodeMarkup(found.pos, undefined, {
+                ...found.node.attrs,
+                src: `attachment:${mergedUploaded.id}`,
+                alt: mergedUploaded.name || found.node.attrs.alt || (uploadedKind === "video" ? "video" : "image"),
+              });
+              tr.setMeta("liveBlockSync", true);
+              view.dispatch(tr);
+              updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+            } else {
+              insertInlineImageAtCaret(
+                `attachment:${mergedUploaded.id}`,
+                mergedUploaded.name || (uploadedKind === "video" ? "video" : "image"),
+              );
+            }
+          }
+          hasUserDocChange = true;
+          scheduleAutoCommit();
         }, (error: unknown) => {
-          const wasActive = finishPending();
+          const wasActive = finishPending(false);
+          removeInlineImageBySrc(`attachment:${pending.id}`);
           if (!wasActive || pending.controller.signal.aborted || dismissed) return;
           if (error instanceof DOMException && error.name === "AbortError") return;
           setCommitError(userErrorMessage(error, "That didn't work") ?? "Couldn't upload file");
@@ -1464,34 +2137,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         compositionSettling = false;
         composingRef.current = false;
         crdtSession?.setComposing(false);
-        if (pendingPromotion) {
-          const { blockId, committedBody } = pendingPromotion;
-          const queuedCloseClean = Boolean(queuedCommit?.closeAfter || deferredCommitAfterIme?.closeAfter)
-            && currentMarkdown().trim() === committedBody.trim();
-          const settledAction = liveInsertCommitResolvedAction({
-            isInsert: propsRef.current.mode === "insert",
-            closeAfter: false,
-            dismissed,
-            queuedCloseAfter: queuedCloseClean,
-            hasBlockId: blockId.length > 0 && !view.isDestroyed,
-            hasPromoteHandler: Boolean(propsRef.current.onPromotedToBlock),
-            imeBusy: false,
-          });
-          if (settledAction === "promote") {
-            completePromotion(blockId, committedBody);
-            return;
-          }
-          if (settledAction === "dismiss") {
-            pendingPromotion = null;
-            queuedCommit = null;
-            deferredCommitAfterIme = null;
-            dismissed = true;
-            clearTimers();
-            emitDraft(false, true);
-            propsRef.current.onCancel();
-            return;
-          }
-        }
         if (deferredCommitAfterIme) {
           const deferred = deferredCommitAfterIme;
           deferredCommitAfterIme = null;
@@ -1510,18 +2155,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           view.setProps({});
         }
         updateMentionMenu();
+        syncSelectionBarRef.current(view);
         emitDraft(true);
         scheduleAutoCommit();
       }, LIVE_BLOCK_IME_SETTLE_MS);
     };
 
-    const updateMentionMenu = () => {
-      const { selection, doc } = view.state;
+    const updateMentionMenu = (targetView: EditorView = view) => {
+      const { selection, doc } = targetView.state;
       if (propsRef.current.completion?.enabled) {
         // Pause completion churn while IME composes so intermediate pinyin
         // letters never flash the `@` dropdown; `compositionend` syncs once settled.
-        if (isImeBusy()) return;
-        if (!selection.empty || isLiveBlockCodeSelection(view.state)) {
+        if (isImeBusy(targetView)) return;
+        if (!selection.empty || isLiveBlockCodeSelection(targetView.state)) {
           completionRef.current.setCursor(-1);
           return;
         }
@@ -1529,7 +2175,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         syncCaretRectRef.current();
         return;
       }
-      if (!selection.empty || isImeBusy()) {
+      if (!selection.empty || isImeBusy(targetView)) {
         setMentionQuery(null);
         return;
       }
@@ -1560,7 +2206,44 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return true;
         }
       }
-      return false;
+      return landCommandOnEnter();
+    };
+
+    // `↵` on a line holding a command that has not landed lands it and keeps the
+    // caret where it is, so the next `↵` (nothing left to land) writes a new line.
+    // Anywhere else (prose, a code block) `↵` writes a new line at once. A fresh
+    // message that is not bound to a block yet is sent, as ⌘↵ sends it.
+    // Runs only once the completion menu and the mention picker have let `↵` through:
+    // a passive launch-field hint left open after a pick must not stop the command landing.
+    const landCommandOnEnter = (): boolean => {
+      const { state } = view;
+      const commands = commandStateOf(state);
+      if (commands.inline.length === 0 && !commands.hasDeletedCommand) return false;
+      const text = editableMarkdownOf(state.doc);
+      const holds = caretLineHoldsEditingCommand(
+        caretLineOf(state),
+        commands.inline,
+        (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
+        commands.hasDeletedCommand,
+      );
+      if (!holds) return false;
+      // If an earlier Enter already queued a shortcut landing for this exact body
+      // while a prior HTTP commit was in flight, let the next Enter split the line
+      // instead of swallowing keystrokes until the network finishes.
+      if (writeLoop.isInFlight() && writeLoop.queuedShortcutBody() === text.trim()) {
+        return false;
+      }
+      const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
+        && propsRef.current.onEditBoundBlock === undefined;
+      if (commitIfDirty("shortcut", sendsMessage)) {
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissCompletion();
+        }
+        return true;
+      }
+      // Hold Enter only while an incomplete command displays its error or an
+      // in-flight commit queued this landing; never swallow Enter when nothing landed.
+      return hasIncompleteAgentDeclaration(text) || writeLoop.isInFlight();
     };
 
     const handleSplitEnter = (): boolean => {
@@ -1586,6 +2269,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return true;
     };
 
+    const navigateAcrossBoundary = (direction: "up" | "down", goalX: number): boolean => {
+      if (!propsRef.current.onNavigateAdjacent) return false;
+      const md = currentMarkdown();
+      const moved = propsRef.current.onNavigateAdjacent(direction, goalX, md);
+      if (!moved) return false;
+      commitIfDirty("navigate", false);
+      dismissed = true;
+      clearTimers();
+      emitDraft(false, true);
+      releaseBoundOwnership();
+      return true;
+    };
+
     const handleVerticalNav = (direction: "up" | "down"): boolean => {
       if (isImeBusy()) return false;
       if (mentionOpenRef.current) {
@@ -1597,42 +2293,86 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       if (!propsRef.current.onNavigateAdjacent || !isAtVisualBoundary(view, direction)) return false;
       const coords = view.coordsAtPos(view.state.selection.from);
-      const md = currentMarkdown();
-      const moved = propsRef.current.onNavigateAdjacent(direction, coords.left, md);
-      if (!moved) return false;
-      commitIfDirty("navigate", false);
-      dismissed = true;
-      clearTimers();
-      emitDraft(false, true);
-      return true;
+      return navigateAcrossBoundary(direction, coords.left);
     };
 
-    let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
+    const handleHorizontalNav = (direction: "left" | "right"): boolean => {
+      if (isImeBusy() || mentionOpenRef.current || !propsRef.current.onNavigateAdjacent) return false;
+      const { selection, doc } = view.state;
+      if (!selection.empty) return false;
+      if (direction === "left") {
+        if (selection.from !== TextSelection.atStart(doc).from) return false;
+        return navigateAcrossBoundary("up", Number.MAX_SAFE_INTEGER);
+      }
+      if (selection.to !== TextSelection.atEnd(doc).to) return false;
+      return navigateAcrossBoundary("down", 0);
+    };
+
+    let decoCache: {
+      doc: DocNode;
+      inputs: MentionDecorationInputs;
+      landed: string;
+      commands: LiveBlockCommandState;
+      set: DecorationSet;
+    } | null = null;
+    const commandStateOf = (state: EditorState): LiveBlockCommandState => {
+      const landed = landedMarkdown();
+      if (decoCache && decoCache.doc === state.doc && decoCache.landed === landed) return decoCache.commands;
+      return liveBlockCommandState(landed, editableMarkdownOf(state.doc));
+    };
+    const caretLineOf = (state: EditorState) => {
+      const { $from } = state.selection;
+      const inCode = $from.parent.type.spec.code === true;
+      return {
+        lineStart: $from.start(),
+        lineEnd: $from.end(),
+        inCode,
+        ...(inCode ? { codeLanguage: String($from.parent.attrs.language ?? ""), codeText: $from.parent.textContent } : {}),
+      };
+    };
     const mentionDecorations = (state: EditorState): DecorationSet => {
-      if (!propsRef.current.completion?.enabled) return DecorationSet.empty;
       const inputs = decorationInputsRef.current;
+      const landed = landedMarkdown();
+      let set: DecorationSet;
+      let commands: LiveBlockCommandState;
       if (
         decoCache &&
         decoCache.doc === state.doc &&
+        decoCache.landed === landed &&
         decoCache.inputs.mentionIndex === inputs.mentionIndex &&
         decoCache.inputs.busyInstances === inputs.busyInstances &&
         decoCache.inputs.currentUserIdentityId === inputs.currentUserIdentityId &&
         decoCache.inputs.references === inputs.references
       ) {
-        return decoCache.set;
+        set = decoCache.set;
+        commands = decoCache.commands;
+      } else {
+        const text = editableMarkdownOf(state.doc);
+        commands = liveBlockCommandState(landed, text);
+        const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text);
+        set = text
+          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline)
+            .add(state.doc, commandFenceDecorations(state.doc, text, commands.fences))
+          : DecorationSet.empty;
+        decoCache = { doc: state.doc, inputs, landed, commands, set };
+      }
+      const currentView = viewRef.current;
+      if (
+        (commands.inline.length === 0 && commands.fences.length === 0 && !commands.hasDeletedCommand)
+        || !currentView
+        || currentView.isDestroyed
+        || !currentView.hasFocus()
+      ) {
+        return set;
       }
       const text = editableMarkdownOf(state.doc);
-      const set = text
-        ? buildMentionSpanDecorations(
-            state.doc,
-            text,
-            (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
-            inputs,
-            portals,
-          )
-        : DecorationSet.empty;
-      decoCache = { doc: state.doc, inputs, set };
-      return set;
+      const hint = landHintDecoration(
+        caretLineOf(state),
+        commands,
+        (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
+        text,
+      );
+      return hint ? set.add(state.doc, [hint]) : set;
     };
 
     const runUndo = () => {
@@ -1695,14 +2435,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           if (
             propsRef.current.mode === "insert" &&
+            boundBlockId === null &&
             (currentMarkdown().trim().length > 0 || attachedFilesRef.current.length > 0)
           ) {
             return true;
           }
-          dismissed = true;
-          clearTimers();
-          emitDraft(false, true);
-          propsRef.current.onCancel();
+          if (propsRef.current.mode === "insert" && boundBlockId !== null) {
+            // A command typed after the draft bound to its block is cancelled, never sent.
+            if (dropPendingCommands()) commitIfDirty("shortcut", true);
+            else cancelAndRevertIfBuffered();
+            return true;
+          }
+          escapeEditing();
           return true;
         },
         Tab: () => {
@@ -1724,6 +2468,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         Enter: handleMentionEnter,
         ArrowUp: () => handleVerticalNav("up"),
         ArrowDown: () => handleVerticalNav("down"),
+        ArrowLeft: () => handleHorizontalNav("left"),
+        ArrowRight: () => handleHorizontalNav("right"),
       }),
       typoraKeymap(),
       keymap({
@@ -1736,29 +2482,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       codeHighlight(),
       tableEditing(),
       tableCells(),
+      tableHorizontalScrollPlugin(),
       referenceChips(() => referenceTargetsRef.current),
-      liveMentionDecorations(() => !propsRef.current.completion?.enabled),
+      liveBlockPictureRowDecorations(),
       keymap(baseKeymap),
       dropCursor(),
       gapCursor(),
     ];
 
-    const attachCrdt = () => {
-      if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
-      const preSyncMd = editableMarkdownOf(view.state.doc);
-      const preSyncDirty = hasUserDocChange && preSyncMd !== baselineMarkdown;
-      const preSyncBaseline = baselineMarkdown;
-      const { from, to, head } = view.state.selection;
-      const preSyncOffsets = markdownCursorOffsetsOf(view.state.doc, from, to, head);
-      const hadFocus = view.hasFocus();
-
-      const syncedDoc = crdtSession.fragment.length > 0
-        ? yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema)
-        : view.state.doc;
-      const undoManager = createChannelBlockLocalUndoManager(crdtSession.fragment);
-      const session = crdtSession;
-
-      const crdtPlugins: Plugin[] = [
+    const buildCrdtPlugins = (session: ChannelBlockYjsSession): Plugin[] => {
+      const undoManager = createChannelBlockLocalUndoManager(session.fragment);
+      return [
         ySyncPlugin(session.fragment),
         yCursorPlugin(session.awareness, {
           awarenessStateFilter: (own: number, clientId: number) =>
@@ -1782,19 +2516,45 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }),
         yUndoPlugin({ undoManager }),
       ];
+    };
+
+    const attachCrdt = () => {
+      if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
+      const preSyncDoc = view.state.doc;
+      const preSyncMd = editableMarkdownOf(preSyncDoc);
+      const preSyncBaseline = baselineMarkdown;
+      const preSyncHasUserChange = hasUserDocChange;
+      const preSyncHasLocalHttpCommit = hasLocalHttpCommit;
+      const preSyncPreHttpServerBody = preHttpCommitServerBody;
+      const { from, to, head } = view.state.selection;
+      const preSyncOffsets = markdownCursorOffsetsOf(preSyncDoc, from, to, head);
+      const hadFocus = view.hasFocus();
+
+      const syncedDoc = crdtSession.fragment.length > 0
+        ? yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema)
+        : preSyncDoc;
+      const crdtPlugins = buildCrdtPlugins(crdtSession);
 
       crdtAttached = true;
       pendingCrdtAttach = false;
+      const initialCrdtSelection = syncedDoc.eq(preSyncDoc)
+        ? TextSelection.create(
+            syncedDoc,
+            Math.max(0, Math.min(from, syncedDoc.content.size)),
+            Math.max(0, Math.min(to, syncedDoc.content.size)),
+          )
+        : undefined;
       const nextState = EditorState.create({
         schema: pageSchema,
         doc: syncedDoc,
+        ...(initialCrdtSelection ? { selection: initialCrdtSelection } : {}),
         plugins: [...crdtPlugins, ...buildBasePlugins()],
       });
       view.updateState(nextState);
       view.dom.dataset.liveBlockCrdt = "active";
 
       const syncedMd = editableMarkdownOf(view.state.doc);
-      baselineMarkdown = syncedMd;
+      landBaseline(syncedMd);
       lastConfirmedServerBody = syncedMd;
       if (crdtSyncWaitTimer !== null) {
         window.clearTimeout(crdtSyncWaitTimer);
@@ -1802,34 +2562,49 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       setIsEmptyDoc(syncedMd.trim().length === 0);
 
-      if (preSyncDirty) {
-        if (syncedMd === preSyncBaseline && preSyncMd.includes("\n")) {
-          const preSyncDoc = buildInitialDoc(preSyncMd);
-          view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, preSyncDoc.content));
-        } else {
-          const patch = minimalTextPatch(preSyncBaseline, preSyncMd);
-          const startOffset = syncedMd === preSyncBaseline
-            ? patch.start
-            : Math.min(patch.start, syncedMd.length);
-          const endOffset = syncedMd === preSyncBaseline
-            ? patch.oldEnd
-            : Math.min(patch.oldEnd, syncedMd.length);
-          const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, startOffset, syncedMd);
-          const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, endOffset, syncedMd);
-          view.dispatch(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
-        }
+      const hasStructuralLocalDiff = !preSyncDoc.eq(syncedDoc);
+      const reconciled = reconcileCrdtAttachBody({
+        initialOpenBody,
+        preSyncBaseline,
+        preHttpCommitServerBody: preSyncPreHttpServerBody,
+        preSyncMd,
+        syncedMd,
+        hasUserDocChange: preSyncHasUserChange,
+        hasLocalHttpCommit: preSyncHasLocalHttpCommit,
+        hasStructuralLocalDiff,
+      });
+      if (reconciled.action === "restore_local") {
+        const diffTr = minimalDocDiffTransaction(view.state, preSyncDoc);
+        if (diffTr) view.dispatch(diffTr);
+        setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
+      } else if (reconciled.action === "merge") {
+        const reconciledDoc = preserveLiveEmptyParagraphs(preSyncDoc, buildInitialDoc(reconciled.body));
+        const diffTr = minimalDocDiffTransaction(view.state, reconciledDoc);
+        if (diffTr) view.dispatch(diffTr);
+        setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
       } else {
         setDraftText(syncedMd);
-        if (liveInsertAcceptsBodyChange(dismissed)) {
+        if (canPublishDraft()) {
           propsRef.current.onBodyChange?.(syncedMd);
         }
       }
 
-      const activeMd = editableMarkdownOf(view.state.doc);
-      const pmStart = proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionStart, activeMd);
-      const pmEnd = preSyncOffsets.selectionStart === preSyncOffsets.selectionEnd
-        ? pmStart
-        : proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionEnd, activeMd);
+      let pmStart: number;
+      let pmEnd: number;
+      if (view.state.doc.eq(preSyncDoc)) {
+        pmStart = Math.max(0, Math.min(from, view.state.doc.content.size));
+        pmEnd = Math.max(pmStart, Math.min(to, view.state.doc.content.size));
+      } else {
+        const activeMd = editableMarkdownOf(view.state.doc);
+        const mappedStart = remapMarkdownOffsetAcrossDiff(preSyncMd, activeMd, preSyncOffsets.selectionStart);
+        const mappedEnd = preSyncOffsets.selectionStart === preSyncOffsets.selectionEnd
+          ? mappedStart
+          : remapMarkdownOffsetAcrossDiff(preSyncMd, activeMd, preSyncOffsets.selectionEnd);
+        pmStart = proseMirrorPosOfMarkdownOffset(view.state.doc, mappedStart, activeMd);
+        pmEnd = mappedStart === mappedEnd
+          ? pmStart
+          : proseMirrorPosOfMarkdownOffset(view.state.doc, mappedEnd, activeMd);
+      }
       if (view.state.selection.from !== pmStart || view.state.selection.to !== pmEnd) {
         view.dispatch(
           view.state.tr
@@ -1837,7 +2612,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             .setMeta("liveBlockSync", true),
         );
       }
-      if (hadFocus && !view.hasFocus()) {
+      if (hadFocus) {
+        if (channelEditFocusPreventScroll(propsRef.current.mode === "edit", propsRef.current.initialCaret?.kind === "coords")) {
+          view.dom.focus({ preventScroll: true });
+        }
         view.focus();
       }
     };
@@ -1851,7 +2629,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         : editableMarkdownOf(view.state.doc);
       const decision = decideCrdtAttach({
         composing: isImeBusy(),
-        committing,
+        committing: writeLoop.isInFlight(),
         lastUserInputAt,
         now: Date.now(),
         quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
@@ -1891,11 +2669,73 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       attachCrdt();
     };
 
+    let crdtPoolRef: ChannelBlockYjsPool | null = null;
+    let crdtChannelId: string | null = null;
+    let crdtBlockId: string | null = null;
+    let crdtToken: string | null = null;
+    let mountDoc = initialDoc;
+    let mountPlugins = buildBasePlugins();
+
+    if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
+      const crdtConfig = propsRef.current.crdtSession;
+      if (crdtConfig && crdtConfig.channelId && crdtConfig.token) {
+        const currentUser = authUserRef.current;
+        const displayName = currentUser?.name?.trim()
+          || currentUser?.email?.split("@")[0]?.trim()
+          || "You";
+        const resolvedColor = crdtConfig.userColor
+          || resolveWorkingCursorColor({
+            kind: "user",
+            id: currentUser?.id ?? "me",
+            name: displayName,
+          });
+        const sessionInput = {
+          channelId: crdtConfig.channelId,
+          blockId: propsRef.current.blockId,
+          token: crdtConfig.token,
+          user: {
+            ...(currentUser?.id ? { id: currentUser.id } : {}),
+            name: displayName,
+            color: resolvedColor,
+          },
+        };
+        crdtChannelId = crdtConfig.channelId;
+        crdtBlockId = propsRef.current.blockId;
+        crdtToken = crdtConfig.token;
+        if (crdtConfig.sessionPool) {
+          crdtPoolRef = crdtConfig.sessionPool;
+          crdtSession = crdtConfig.sessionPool.acquire(sessionInput).session;
+        } else {
+          crdtSession = new ChannelBlockYjsSession(sessionInput);
+          crdtSession.start();
+        }
+        const canMountCrdtFrameZero = Boolean(
+          crdtSession.synced
+          && !crdtSession.fallback
+          && crdtSession.fragment.length > 0
+          && !propsRef.current.initialDirty
+          && propsRef.current.initialBaselineBody === undefined,
+        );
+        if (canMountCrdtFrameZero) {
+          mountDoc = yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema);
+          mountPlugins = [...buildCrdtPlugins(crdtSession), ...mountPlugins];
+          crdtAttached = true;
+          const frameZeroMd = editableMarkdownOf(mountDoc);
+          baselineMarkdown = frameZeroMd;
+          lastConfirmedServerBody = frameZeroMd;
+          preHttpCommitServerBody = frameZeroMd;
+          setDraftText(frameZeroMd);
+          setLandedDraft(frameZeroMd);
+          setIsEmptyDoc(frameZeroMd.trim().length === 0);
+        }
+      }
+    }
+
     const view: EditorView = new EditorView(host, {
       state: EditorState.create({
         schema: pageSchema,
-        doc: initialDoc,
-        plugins: buildBasePlugins(),
+        doc: mountDoc,
+        plugins: mountPlugins,
       }),
       attributes: {
         class: cn(
@@ -1913,21 +2753,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       },
       nodeViews: {
         list_item: (node, editorView, getPos) => new ListItemView(node, editorView, getPos),
-        image: liveBlockImageView(() => imageResolverRef.current),
+        image: liveBlockImageView(() => imageResolverRef.current, imageViewsRef.current),
         code_block: liveBlockCodeBlockView(),
+        table: liveBlockTableView(),
       },
-      decorations: mentionDecorations,
+      decorations(state) {
+        const mentions = mentionDecorations(state);
+        const comments = commentDecorationsRef.current(state.doc);
+        return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
+      },
       handleKeyDown: (_view, event) => {
         if (isLiveBlockImeKeyEvent(event)) {
           if (event.isComposing) {
             enterImeComposition();
           } else {
             // Bare `Process` / keyCode 229 before `compositionstart` (or Windows IME toggle):
-            // pause pending auto-commit briefly without permanently latching `composing`.
-            if (autoCommitTimer !== null) {
-              window.clearTimeout(autoCommitTimer);
-              autoCommitTimer = null;
-            }
+            // pause pending auto-commit & promotion briefly without permanently latching `composing`.
+            writeLoop.cancelTimers();
             if (crdtAttachTimer !== null) {
               window.clearTimeout(crdtAttachTimer);
               crdtAttachTimer = null;
@@ -1982,11 +2824,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           return false;
         },
-        input: (_view, event) => {
+        input: (inputView, event) => {
           const input = event as InputEvent;
           if (isLiveBlockImeInputEvent(input)) {
             enterImeComposition();
-          } else if (composing && !view.composing) {
+          } else if (composing && !inputView.composing) {
             scheduleCompositionSettle();
           }
           return false;
@@ -2003,15 +2845,59 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           scheduleCompositionSettle();
           return false;
         },
+        focus: (focusedView) => {
+          syncSelectionBarRef.current(focusedView);
+          const cmds = commandStateOf(focusedView.state);
+          if (cmds.inline.length > 0 || cmds.fences.length > 0 || cmds.hasDeletedCommand) {
+            focusedView.setProps({});
+          }
+          return false;
+        },
+        mouseup: (mouseView) => {
+          syncSelectionBarRef.current(mouseView);
+          if (!mouseView.hasFocus()) {
+            window.requestAnimationFrame(() => {
+              if (!mouseView.isDestroyed) syncSelectionBarRef.current(mouseView);
+            });
+          }
+          return false;
+        },
+        pointerup: (pointerView) => {
+          syncSelectionBarRef.current(pointerView);
+          if (!pointerView.hasFocus()) {
+            window.requestAnimationFrame(() => {
+              if (!pointerView.isDestroyed) syncSelectionBarRef.current(pointerView);
+            });
+          }
+          return false;
+        },
+        keyup: (keyView) => {
+          syncSelectionBarRef.current(keyView);
+          return false;
+        },
         blur: (_view, event) => {
           const nextFocus = (event as FocusEvent).relatedTarget;
           if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
+            return false;
+          }
+          if (
+            shouldKeepLiveBlockOpenOnBlur({
+              hasDocumentFocus: typeof document !== "undefined" ? document.hasFocus() : true,
+              hasRelatedTarget: nextFocus instanceof Node,
+              pointerDownOutside,
+            })
+          ) {
+            restoreFocusOnWindowReturn = true;
+            if (uploadingCountRef.current === 0) {
+              commitIfDirty("pause", false);
+            }
             return false;
           }
           if (propsRef.current.completion?.enabled) {
             completionRef.current.setCursor(-1);
           }
           setMentionQuery(null);
+          setSelectionBar(null);
           pendingBlurCommit = true;
           // While a pointer press is in flight outside this editor, defer
           // closing/shrinking until after pointerup + click so clicking another
@@ -2022,8 +2908,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return false;
         },
       },
-      dispatchTransaction(transaction: Transaction) {
-        const imeBusy = isImeBusy();
+      // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
+      // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
+      dispatchTransaction(this: EditorView, transaction: Transaction) {
+        const imeBusy = isImeBusy(this);
         if (
           isDeferrableImeDecorationTransaction(transaction, imeBusy)
           && (transaction.getMeta(yCursorPluginKey) || transaction.getMeta(referencesKey))
@@ -2031,10 +2919,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (transaction.getMeta(yCursorPluginKey)) pendingAwarenessRefresh = true;
           return;
         }
-        const applied = applyLiveBlockTransaction(view, transaction);
+        const applied = applyLiveBlockTransaction(this, transaction);
         if (!applied) return;
-        if (transaction.docChanged || transaction.selectionSet) {
+        if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
           localCursorSyncRef.current?.();
+          syncSelectionBarRef.current(this);
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
@@ -2044,11 +2933,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const isRemoteYjsChange = Boolean(ySyncMeta?.isChangeOrigin && !ySyncMeta?.isUndoRedoOperation);
           const nextMd = editableMarkdownOf(nextState.doc);
           const nextInlineImageIds = inlineImageAttachmentIdsOfDoc(nextState.doc);
-          setInlineImageIds(nextInlineImageIds);
+          updateInlineImageIds(nextInlineImageIds);
+          if (!transaction.getMeta("liveBlockSync")) {
+            for (const [pendingId, pendingItem] of pendingUploadsRef.current) {
+              if (
+                (pendingItem.kind === "image" || pendingItem.kind === "video")
+                && !nextInlineImageIds.has(pendingId)
+              ) {
+                cancelPendingUpload(pendingId);
+              }
+            }
+          }
           const currentAttached = attachedFilesRef.current;
           const removedImageIds = new Set<string>();
           for (const item of currentAttached) {
-            if (detectLiveMediaKind(item) === "image" && !nextInlineImageIds.has(item.id)) {
+            const kind = detectLiveMediaKind(item);
+            if ((kind === "image" || kind === "video") && !nextInlineImageIds.has(item.id)) {
               removedImageIds.add(item.id);
             }
           }
@@ -2068,21 +2968,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             setAttachedFiles(nextAttached);
           }
           setIsEmptyDoc(nextMd.trim().length === 0);
-          if (isRemoteYjsChange) {
-            if (!hasUserDocChange) baselineMarkdown = nextMd;
+          if (isRemoteYjsChange || transaction.getMeta("liveBlockAttachmentRewrite")) {
+            if (isRemoteYjsChange && !hasUserDocChange) landBaseline(nextMd, this);
             setDraftText(nextMd);
-            if (liveInsertAcceptsBodyChange(dismissed)) {
+            if (canPublishDraft()) {
               propsRef.current.onBodyChange?.(nextMd);
             }
-            updateMentionMenu();
+            updateMentionMenu(this);
             return;
           }
           hasUserDocChange = true;
           lastUserInputAt = Date.now();
-          if (agentSettleTimer !== null) {
-            window.clearTimeout(agentSettleTimer);
-            agentSettleTimer = null;
-          }
           if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
             scheduleCrdtAttach();
           }
@@ -2093,20 +2989,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             updatePicks(updateComposerInvocationDraft(picksRef.current, nextMd));
             setDraftText(nextMd);
           }
-          if (liveInsertAcceptsBodyChange(dismissed)) {
+          if (canPublishDraft()) {
             propsRef.current.onBodyChange?.(nextMd);
           }
-          updateMentionMenu();
-          if (!isImeBusy()) {
-            emitDraft(true);
-            scheduleAutoCommit();
+          updateMentionMenu(this);
+          if (!isImeBusy(this)) {
+            emitDraft(true, false, this);
+            scheduleAutoCommit(this);
           }
         } else if (transaction.selectionSet) {
           if (!transaction.getMeta("liveBlockInit") && !transaction.getMeta("liveBlockSync")) {
-            updateMentionMenu();
+            updateMentionMenu(this);
           }
-          if (!isImeBusy()) {
-            emitDraft(true);
+          if (!isImeBusy(this)) {
+            emitDraft(true, false, this);
           }
         }
       },
@@ -2152,10 +3048,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           completionRef.current.syncCursor(fieldAdapter);
         }
       },
+      focusEndWithoutCompletion() {
+        if (view.isDestroyed) return;
+        const end = Selection.atEnd(view.state.doc);
+        if (!view.state.selection.eq(end)) {
+          const tr = view.state.tr.setSelection(end).setMeta("liveBlockSync", true);
+          view.dispatch(tr);
+        }
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissCompletion();
+          completionRef.current.setCursor(-1);
+        }
+        setMentionQuery(null);
+        view.dom.focus();
+        if (!view.hasFocus()) view.focus();
+      },
       focus(options?: FocusOptions) {
         if (view.isDestroyed) return;
         view.dom.focus(options);
-        view.focus();
+        if (!view.hasFocus()) view.focus();
       },
       blur() {
         if (!view.isDestroyed) view.dom.blur();
@@ -2164,17 +3075,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     fieldRef.current = fieldAdapter;
     (view.dom as HTMLElement & { composerField?: ComposerField }).composerField = fieldAdapter;
 
-    applyExternalDraftRef.current = (next: string) => {
-      if (view.isDestroyed) return;
+    applyExternalDraftRef.current = (next: string, nextCursor?: number): string | null => {
+      if (view.isDestroyed) return null;
       const cur = editableMarkdownOf(view.state.doc);
-      if (cur === next) return;
+      if (cur === next) return cur;
       const patch = minimalTextPatch(cur, next);
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, cur);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, cur);
       const tr = view.state.tr.insertText(patch.insert, pmFrom, pmTo);
+      if (nextCursor !== undefined) {
+        const cursorDelta = nextCursor - (patch.start + patch.insert.length);
+        const targetPos = Math.max(0, Math.min(pmFrom + patch.insert.length + cursorDelta, tr.doc.content.size));
+        tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+      }
       tr.setMeta("liveBlockExternal", true);
       view.dispatch(tr);
       view.focus();
+      return editableMarkdownOf(view.state.doc);
     };
 
     applyMentionRef.current = (candidate: InlineMentionCandidate) => {
@@ -2187,18 +3104,29 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       scheduleAutoCommit();
     };
 
+    restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
     const initialSelection = resolveInitialSelection(view, propsRef.current.initialCaret);
     view.dispatch(view.state.tr.setSelection(initialSelection).setMeta("liveBlockInit", true));
+    const focusEditorView = () => {
+      const preventScroll = channelEditFocusPreventScroll(
+        propsRef.current.mode === "edit",
+        propsRef.current.initialCaret?.kind === "coords",
+      );
+      if (preventScroll) {
+        view.dom.focus({ preventScroll: true });
+      }
+      view.focus();
+    };
     let focusRaf = 0;
     if (propsRef.current.autoFocus !== false) {
-      view.focus();
+      focusEditorView();
       recommitFocusedSelection(view.dom);
       focusRaf = window.requestAnimationFrame(() => {
         focusRaf = 0;
         if (dismissed || view.isDestroyed || propsRef.current.autoFocus === false) return;
         const active = document.activeElement;
         if (!active || active === document.body || active === document.documentElement) {
-          view.focus();
+          focusEditorView();
           recommitFocusedSelection(view.dom);
         }
       });
@@ -2221,29 +3149,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
       reportHumanCursorRef.current({ verb: "editing", blockId: propsRef.current.blockId });
-      const crdtConfig = propsRef.current.crdtSession;
-      if (crdtConfig && crdtConfig.channelId && crdtConfig.token) {
-        const currentUser = authUserRef.current;
-        const displayName = currentUser?.name?.trim()
-          || currentUser?.email?.split("@")[0]?.trim()
-          || "You";
-        const resolvedColor = crdtConfig.userColor
-          || resolveWorkingCursorColor({
-            kind: "user",
-            id: currentUser?.id ?? "me",
-            name: displayName,
-          });
-        view.dom.dataset.liveBlockCrdt = "connecting";
-        crdtSession = new ChannelBlockYjsSession({
-          channelId: crdtConfig.channelId,
-          blockId: propsRef.current.blockId,
-          token: crdtConfig.token,
-          user: {
-            ...(currentUser?.id ? { id: currentUser.id } : {}),
-            name: displayName,
-            color: resolvedColor,
-          },
-        });
+      if (crdtSession) {
+        view.dom.dataset.liveBlockCrdt = crdtAttached
+          ? "active"
+          : crdtSession.fallback
+            ? "fallback"
+            : "connecting";
         crdtUnsubscribe = crdtSession.on((event) => {
           if (dismissed || view.isDestroyed) return;
           if (event.type === "synced") {
@@ -2256,10 +3167,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             return;
           }
           if (event.type === "committed") {
-            lastConfirmedServerBody = event.body;
-            if (!hasUserDocChange) baselineMarkdown = event.body;
+            const currentMd = currentMarkdown();
+            const isStaleCommitNotice =
+              !hasUserDocChange
+              && event.body.trim() !== currentMd.trim()
+              && baselineMarkdown.trim() === currentMd.trim();
+            if (!isStaleCommitNotice) {
+              lastConfirmedServerBody = event.body;
+              if (!hasUserDocChange) {
+                const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
+                const stalePauseAck = alreadyLandedAll && pendingBlockCommands(event.body, currentMd).length > 0;
+                if (!stalePauseAck) landBaseline(event.body);
+              }
+            }
             if (!crdtAttached && pendingCrdtAttach) {
-              hasReceivedPostCommitSync = true;
+              if (!hasLocalHttpCommit || event.body.trim() === lastConfirmedServerBody.trim()) {
+                hasReceivedPostCommitSync = true;
+              }
               scheduleCrdtAttach();
             }
             propsRef.current.crdtSession?.onCommitted?.(event.body, event.entityVersion);
@@ -2269,11 +3193,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             if (crdtAttached) {
               if (!hasUserDocChange) {
                 const syncedNow = currentMarkdown();
-                baselineMarkdown = syncedNow;
+                landBaseline(syncedNow);
                 lastConfirmedServerBody = syncedNow;
               }
             } else {
-              hasReceivedPostCommitSync = true;
+              const syncedFragmentMd = crdtSession && crdtSession.fragment.length > 0
+                ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema))
+                : "";
+              if (!hasLocalHttpCommit || syncedFragmentMd.trim() === lastConfirmedServerBody.trim()) {
+                hasReceivedPostCommitSync = true;
+              }
               if (pendingCrdtAttach) {
                 scheduleCrdtAttach();
               }
@@ -2301,7 +3230,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             }
           }
         });
-        crdtSession.start();
+        if (!crdtAttached && !crdtFallback && crdtSession.synced) {
+          scheduleCrdtAttach();
+        }
       }
     }
     emitDraft(true, true);
@@ -2310,32 +3241,69 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }, LIVE_BLOCK_KEEPALIVE_MS);
 
     return () => {
+      propsRef.current.onCaptureTableScrollOffsets?.(captureTableScrollOffsets(view.dom));
       window.removeEventListener("pointerdown", onWindowPointerDown, true);
       window.removeEventListener("pointerup", onWindowPointerEnd, true);
       window.removeEventListener("pointercancel", onWindowPointerEnd, true);
       window.removeEventListener("blur", onWindowPointerEnd);
+      window.removeEventListener("focus", onWindowFocus);
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
-      if (
-        pendingBlurCommit
-        && !dismissed
-        && !isImeBusy()
-        && uploadingCountRef.current === 0
-        && (propsRef.current.shouldCommitOnUnmount?.() ?? true)
-      ) {
+      const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();
+      const isBoundOrEdit = propsRef.current.mode === "edit" || boundBlockId !== null;
+      const unsentOnUnmount = isBoundOrEdit
+        ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id))
+        : attachedFilesRef.current;
+      const hasDirtyOnUnmount =
+        (currentMdOnUnmount.trim().length > 0 && currentMdOnUnmount.trim() !== baselineMarkdown.trim())
+        || unsentOnUnmount.length > 0
+        || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0));
+      const activeImeComposing = composing || (!view.isDestroyed && view.composing);
+      const unmountAction = liveInsertUnmountFlushAction({
+        dismissed,
+        activeImeComposing,
+        uploading: uploadingCountRef.current > 0,
+        hasDirtyContent: hasDirtyOnUnmount,
+        isBoundOrEdit,
+        committing: writeLoop.isInFlight(),
+        shouldCommitOnUnmount: propsRef.current.shouldCommitOnUnmount?.() ?? true,
+      });
+      if (unmountAction === "commit_now") {
         pendingBlurCommit = false;
-        commitIfDirty("blur", false);
+        compositionSettling = false;
+        if (imeKeyGraceTimer !== null) {
+          window.clearTimeout(imeKeyGraceTimer);
+          imeKeyGraceTimer = null;
+        }
+        crdtSession?.setComposing(false);
+        const flushed = commitIfDirty("blur", propsRef.current.mode === "insert" && boundBlockId === null);
+        if (flushed && isCrdtActive()) {
+          flushedBeforeDestroy = true;
+        }
+      } else if (unmountAction === "capture_for_inflight") {
+        pendingBlurCommit = false;
+        unmountFlushSnapshot = {
+          markdown: currentMdOnUnmount,
+          attachments: unsentOnUnmount,
+          picks: picksRef.current,
+        };
+      } else {
+        if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {
+          propsRef.current.onBodyChange?.(currentMdOnUnmount);
+        }
+        if (!activeImeComposing) {
+          crdtSession?.setComposing(false);
+        }
       }
       deferredCommitAfterIme = null;
-      queuedCommit = null;
-      clearTimers();
-      crdtUnsubscribe?.();
-      crdtUnsubscribe = null;
-      crdtSession?.destroy({ drainFlush: flushedBeforeDestroy });
-      crdtSession = null;
       if (!dismissed) {
         dismissed = true;
         emitDraft(false, true);
       }
+      writeLoop.stop();
+      clearTimers();
+      crdtUnsubscribe?.();
+      crdtUnsubscribe = null;
+      releaseBoundOwnership();
       if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
         reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
       }
@@ -2345,6 +3313,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
       activePendingUploads.clear();
+      activeCommittedAttachmentsByPlace.clear();
       uploadingCountRef.current = 0;
       delete (view.dom as HTMLElement & { composerField?: ComposerField }).composerField;
       if (uploadHandle?.current === uploadFiles) {
@@ -2353,9 +3322,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       fieldRef.current = null;
       viewRef.current = null;
       setEditorView(null);
+      // Destroy ProseMirror view BEFORE parking so ySyncPlugin detaches its fragment observer cleanly.
       view.destroy();
+      if (crdtSession) {
+        if (crdtPoolRef && crdtChannelId && crdtBlockId && crdtToken && !crdtFallback && crdtSession.canPark()) {
+          crdtPoolRef.release(crdtChannelId, crdtBlockId, crdtToken, crdtSession, {
+            drainFlush: flushedBeforeDestroy,
+          });
+        } else {
+          crdtSession.destroy({ drainFlush: flushedBeforeDestroy });
+        }
+        crdtSession = null;
+      }
     };
-  }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId, portals]);
+  }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -2364,7 +3344,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       || view.isDestroyed
       || composingRef.current
       || view.composing
-      || !propsRef.current.completion?.enabled
       || (!hasMentionToken && !referenceRanges?.length)
     ) {
       return;
@@ -2409,7 +3388,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   return (
     <div
       ref={wrapRef}
-      className={cn("relative", props.className)}
+      className={cn("relative min-w-0 max-w-full", props.className)}
       data-live-block-editor-wrap={props.mode}
       onClick={(event) => event.stopPropagation()}
     >
@@ -2435,7 +3414,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }}
         />
       )}
-      <div ref={editorHostWrapRef} className="relative">
+      <div ref={editorHostWrapRef} className="relative min-w-0 max-w-full">
         {props.placeholder && isEmptyDoc && (
           <div
             aria-hidden="true"
@@ -2444,7 +3423,104 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             {props.placeholder}
           </div>
         )}
-        <div ref={hostRef} />
+        <div ref={hostRef} className="min-w-0 max-w-full" />
+        {commentPortals}
+        {linkDraft !== null && (
+          <div
+            className="absolute z-30 -translate-y-full"
+            style={selectionBar ? { left: selectionBar.left, top: selectionBar.top } : { left: 0, top: 0 }}
+          >
+            <PaperPopover
+              as="form"
+              className="flex items-center gap-2 p-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const current = viewRef.current;
+                if (current && !current.isDestroyed) {
+                  setLink(linkDraft)(current.state, current.dispatch, current);
+                  current.focus();
+                }
+                setLinkDraft(null);
+              }}
+            >
+              <Link2 className="size-4 shrink-0 text-muted-foreground" />
+              <input
+                autoFocus
+                value={linkDraft}
+                onChange={(event) => setLinkDraft(event.target.value)}
+                placeholder="Paste a link"
+                aria-label="Link address"
+                className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setLinkDraft(null);
+                    viewRef.current?.focus();
+                  }
+                }}
+              />
+              <button type="submit" className="text-sm font-semibold">Apply</button>
+              {selectionBar?.link && (
+                <button
+                  type="button"
+                  className="text-sm text-muted-foreground"
+                  onClick={() => {
+                    const current = viewRef.current;
+                    if (current && !current.isDestroyed) {
+                      setLink("")(current.state, current.dispatch, current);
+                      current.focus();
+                    }
+                    setLinkDraft(null);
+                  }}
+                >
+                  Remove
+                </button>
+              )}
+            </PaperPopover>
+          </div>
+        )}
+        {selectionBar && linkDraft === null && (
+          <div
+            className={selectionBar.placeBelow ? "absolute z-20" : "absolute z-20 -translate-y-full"}
+            style={{ left: selectionBar.left, top: selectionBar.top }}
+          >
+            <SelectionToolbarPopover
+              testId="live-block-selection-menu"
+              formatting={selectionBar.showFormatting ? {
+                marks: selectionBar.marks,
+                link: selectionBar.link,
+                onToggleMark: (mark) => {
+                  const current = viewRef.current;
+                  if (!current || current.isDestroyed) return;
+                  toggleMark(pageSchema.marks[mark])(current.state, current.dispatch, current);
+                  current.focus();
+                  syncSelectionBarRef.current(current);
+                },
+                onOpenLink: () => setLinkDraft(selectionBar.link ?? ""),
+              } : null}
+              primaryAction={selectionBar.showComment && props.onStartComment ? {
+                label: "Comment",
+                ariaLabel: "评论",
+                title: "评论",
+                dataAction: "start-reduction-request",
+                onClick: () => {
+                  const current = viewRef.current;
+                  if (!current || current.isDestroyed) return;
+                  const { from, to, head } = current.state.selection;
+                  const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
+                  if (quote.length < 2) return;
+                  const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
+                  const range = offsets.selectionEnd > offsets.selectionStart
+                    ? { start: offsets.selectionStart, end: offsets.selectionEnd }
+                    : findAnchorQuoteRange(offsets.markdown, quote);
+                  if (!range) return;
+                  setSelectionBar(null);
+                  props.onStartComment?.({ quote, range });
+                },
+              } : null}
+            />
+          </div>
+        )}
         <LocalHumanEditorCursor
           view={editorView}
           containerRef={editorHostWrapRef}
@@ -2454,200 +3530,61 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           face={localCursorIdentity.face}
           hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
           editable
+          hideFlag={Boolean(selectionBar?.hideLocalCursorFlag)}
         />
       </div>
-      {portalEntries.map((entry) => (
-        entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null
-      ))}
-      {(attachedFiles.some((file) => !inlineImageIds.has(file.id)) || pendingUploads.length > 0) && (
-        <div className="mt-2.5 flex flex-wrap items-start gap-2.5" data-testid="live-block-attachments">
-          {attachedFiles.filter((file) => !inlineImageIds.has(file.id)).map((file) => {
-            const mediaKind = detectLiveMediaKind(file);
-            const isVideo = mediaKind === "video";
-            const isImage = mediaKind === "image";
-            const mediaUrl = typeof file.url === "string" && file.url ? file.url : null;
-            const removeButton = (
-              <button
-                type="button"
-                aria-label={`Remove ${file.name || "attachment"}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
-                className={cn(
-                  "inline-flex items-center justify-center rounded-full transition-colors",
-                  (isVideo || isImage) && mediaUrl
-                    ? "absolute right-1.5 top-1.5 z-10 size-6 bg-black/65 text-white hover:bg-black/85"
-                    : "ml-0.5 size-4 hover:bg-foreground/10",
-                )}
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            );
-            if (isVideo && mediaUrl) {
-              return (
-                <figure
-                  key={file.id}
-                  data-testid="live-block-video-preview"
-                  className="relative w-full max-w-md overflow-hidden rounded-xl border border-border/60 bg-muted/40"
-                >
-                  {removeButton}
-                  <video
-                    src={mediaUrl}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    className="block max-h-64 w-full bg-black/90 object-contain"
-                  />
-                  <figcaption className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted-foreground">
-                    <span className="min-w-0 flex-1 truncate">{file.name || "video"}</span>
-                  </figcaption>
-                </figure>
-              );
-            }
-            if (isImage && mediaUrl) {
-              return (
-                <figure
-                  key={file.id}
-                  data-testid="live-block-image-preview"
-                  className="relative max-w-[16rem] overflow-hidden rounded-xl border border-border/60 bg-muted/40"
-                >
-                  {removeButton}
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview for a freshly attached image. */}
-                  <img
-                    src={mediaUrl}
-                    alt={file.name || "image"}
-                    className="block max-h-48 w-full object-cover"
-                  />
-                  <figcaption className="truncate px-2 py-1 text-[11px] text-muted-foreground">
-                    {file.name || "image"}
-                  </figcaption>
-                </figure>
-              );
-            }
-            return (
+      {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}
+      {(
+        attachedFiles.some((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id))
+        || pendingUploads.some((item) => item.kind === "file")
+      ) && (
+        <div
+          className="mt-2 flex w-full max-w-[min(42rem,100%)] min-w-0 flex-wrap gap-2"
+          data-testid="live-block-attachments"
+        >
+          {attachedFiles
+            .filter((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id))
+            .map((file) => (
               <span
                 key={file.id}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
+                className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
               >
                 <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="max-w-[14rem] truncate">{file.name || "attachment"}</span>
-                {removeButton}
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name || "attachment"}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
+                  className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full hover:bg-foreground/10"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
               </span>
-            );
-          })}
-          {pendingUploads.map((item) => {
-            const measured = item.status === "uploading" || item.status === "compressing";
+            ))}
+          {pendingUploads.filter((item) => item.kind === "file").map((item) => {
             const pct = Math.max(0, Math.min(100, Math.round(item.progress)));
             const statusText = uploadProgressLabel(item.status, pct);
-            const cancelButton = (
-              <button
-                type="button"
-                aria-label={`Cancel ${item.name}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => cancelPendingUpload(item.id)}
-                className={cn(
-                  "inline-flex items-center justify-center rounded-full transition-colors",
-                  item.kind === "video" || item.kind === "image"
-                    ? "absolute right-1.5 top-1.5 z-20 size-6 bg-black/65 text-white hover:bg-black/85"
-                    : "ml-0.5 size-4 hover:bg-foreground/10",
-                )}
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            );
-            const progressOverlay = (
-              <div
-                role="progressbar"
-                aria-label={`${statusText} ${item.name}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={measured ? pct : undefined}
-                data-testid="live-block-uploading"
-                className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-3 text-white"
-              >
-                <svg viewBox="0 0 36 36" className={cn("size-9", !measured && "animate-spin")} aria-hidden="true">
-                  <circle cx="18" cy="18" r={UPLOAD_RING_RADIUS} fill="none" stroke="currentColor" strokeOpacity="0.3" strokeWidth="3" />
-                  <circle
-                    cx="18" cy="18" r={UPLOAD_RING_RADIUS} fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"
-                    transform="rotate(-90 18 18)"
-                    strokeDasharray={UPLOAD_RING_CIRCUMFERENCE}
-                    strokeDashoffset={UPLOAD_RING_CIRCUMFERENCE * (1 - (measured ? pct : 25) / 100)}
-                    className="transition-[stroke-dashoffset] duration-150"
-                  />
-                </svg>
-                <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-xs font-medium tabular-nums">
-                  {statusText}
-                </span>
-                <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
-                  <div
-                    className="h-full bg-white transition-[width] duration-150"
-                    style={{ width: `${measured ? pct : 15}%` }}
-                  />
-                </div>
-              </div>
-            );
-            if (item.kind === "video") {
-              return (
-                <figure
-                  key={item.id}
-                  data-testid="live-block-upload-placeholder"
-                  className="relative w-full max-w-md overflow-hidden rounded-xl border border-border/60 bg-muted/40"
-                >
-                  {cancelButton}
-                  <div className="relative aspect-video max-h-64 w-full bg-black/90">
-                    {item.previewUrl && (
-                      <video
-                        src={item.previewUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        className="block size-full object-contain opacity-85"
-                      />
-                    )}
-                    {progressOverlay}
-                  </div>
-                  <figcaption className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-muted-foreground">
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                    <span className="shrink-0 tabular-nums">{statusText}</span>
-                  </figcaption>
-                </figure>
-              );
-            }
-            if (item.kind === "image" && item.previewUrl) {
-              return (
-                <figure
-                  key={item.id}
-                  data-testid="live-block-upload-placeholder"
-                  className="relative max-w-[16rem] overflow-hidden rounded-xl border border-border/60 bg-muted/40"
-                >
-                  {cancelButton}
-                  <div className="relative min-h-28 min-w-36 bg-muted/60">
-                    {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview for an uploading image. */}
-                    <img
-                      src={item.previewUrl}
-                      alt={item.name}
-                      className="block max-h-48 w-full object-cover opacity-80"
-                    />
-                    {progressOverlay}
-                  </div>
-                  <figcaption className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-muted-foreground">
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                    <span className="shrink-0 tabular-nums">{statusText}</span>
-                  </figcaption>
-                </figure>
-              );
-            }
             return (
               <span
                 key={item.id}
                 data-testid="live-block-upload-placeholder"
-                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
+                className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
               >
                 <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="max-w-[12rem] truncate">{item.name}</span>
                 <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="live-block-uploading">
                   {statusText}
                 </span>
-                {cancelButton}
+                <button
+                  type="button"
+                  aria-label={`Cancel ${item.name}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => cancelPendingUpload(item.id)}
+                  className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full hover:bg-foreground/10"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
               </span>
             );
           })}
@@ -2662,21 +3599,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         <div
           ref={attachMenuRef}
           className={cn(
-            "relative mt-2 flex items-center gap-2 text-xs text-muted-foreground",
+            "relative mt-1.5 flex items-center text-muted-foreground",
             props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
           )}
         >
           <button
             type="button"
-            aria-label="Attach files"
+            aria-label="Attach photo or video"
+            title="Attach photo, video, or file"
             aria-expanded={attachMenuOpen ? true : undefined}
             data-testid="live-block-attach-button"
             onMouseDown={(event) => event.preventDefault()}
             onClick={handleAttachButtonClick}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
+            className="-ml-2 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
           >
             <ImagePlus className="size-4" aria-hidden="true" />
-            <span>Photo / Video</span>
           </button>
           {attachMenuOpen && (
             <div className="absolute left-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-2rem)]">

@@ -45,6 +45,21 @@ function fragmentToMarkdown(fragment) {
   return pageDocToMarkdown(pageSchema.nodeFromJSON(yXmlFragmentToProsemirrorJSON(fragment))).replace(/\n+$/u, "");
 }
 
+function exchangeServerSync(sock, serverDoc) {
+  const serverStep1 = encoding.createEncoder();
+  encoding.writeVarUint(serverStep1, CHANNEL_BLOCK_YJS_MSG_SYNC);
+  syncProtocol.writeSyncStep1(serverStep1, serverDoc);
+  sock.receiveBinary(encoding.toUint8Array(serverStep1));
+  for (const frame of sock.sent) {
+    const dec = decoding.createDecoder(frame);
+    if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) continue;
+    const reply = encoding.createEncoder();
+    encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
+    if (encoding.length(reply) > 1) sock.receiveBinary(encoding.toUint8Array(reply));
+  }
+}
+
 function encodeNotice(notice) {
   const enc = encoding.createEncoder();
   encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_NOTICE);
@@ -363,20 +378,20 @@ test("createChannelBlockLocalUndoManager reverts ONLY local collaborator A's edi
   seed.destroy();
 });
 
-test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends one merged update on settle", async () => {
+async function openSyncedBlockSession(blockId, initialBody) {
   const serverDoc = new Y.Doc();
   const serverFrag = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  prosemirrorToYXmlFragment(markdownToPageDoc("不是命令"), serverFrag);
+  prosemirrorToYXmlFragment(markdownToPageDoc(initialBody), serverFrag);
 
   const socket = createFakeSocket();
   const session = new ChannelBlockYjsSession({
     channelId: "ch-1",
-    blockId: "blk-ime",
+    blockId,
     token: "tok",
     user: { id: "u1", name: "Daniel", color: "#2563eb" },
     requestTicket: async () => ({
-      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-ime`,
-      socketPath: "/ws/channels/ch-1/blocks/blk-ime/yjs",
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-${blockId}`,
+      socketPath: `/ws/channels/ch-1/blocks/${blockId}/yjs`,
       canEdit: true,
       entityVersion: 1,
       fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
@@ -387,21 +402,29 @@ test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends on
 
   const applyClientSyncToServer = (frame) => {
     const dec = decoding.createDecoder(frame);
-    assert.equal(decoding.readVarUint(dec), CHANNEL_BLOCK_YJS_MSG_SYNC);
+    if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) return null;
     const reply = encoding.createEncoder();
     encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
     syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
     return encoding.length(reply) > 1 ? encoding.toUint8Array(reply) : null;
   };
 
+  session.start();
+  await flushMicrotasks();
+  socket.open();
+  const step2 = applyClientSyncToServer(socket.sent[0]);
+  assert.ok(step2);
+  socket.receiveBinary(step2);
+  assert.equal(session.synced, true);
+  return { serverDoc, serverFrag, socket, session, applyClientSyncToServer };
+}
+
+test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends one merged update on settle", async () => {
+  const { serverDoc, serverFrag, socket, session, applyClientSyncToServer } = await openSyncedBlockSession(
+    "blk-ime",
+    "不是命令",
+  );
   try {
-    session.start();
-    await flushMicrotasks();
-    socket.open();
-    const step2 = applyClientSyncToServer(socket.sent[0]);
-    assert.ok(step2);
-    socket.receiveBinary(step2);
-    assert.equal(session.synced, true);
     assert.equal(fragmentToMarkdown(session.fragment), "不是命令");
 
     // 1) Fast path: pre-edit pinyin ("s" -> "shi") is buffered locally and collapsed on settle via Y.mergeUpdates.
@@ -505,18 +528,7 @@ test("ChannelBlockYjsSession refuses SyncStep1 on disjoint crdtEpoch reconnect t
       entityVersion: 2,
       crdtEpoch,
     }));
-    const serverStep1 = encoding.createEncoder();
-    encoding.writeVarUint(serverStep1, CHANNEL_BLOCK_YJS_MSG_SYNC);
-    syncProtocol.writeSyncStep1(serverStep1, serverDoc);
-    sock.receiveBinary(encoding.toUint8Array(serverStep1));
-    for (const frame of sock.sent) {
-      const dec = decoding.createDecoder(frame);
-      if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) continue;
-      const reply = encoding.createEncoder();
-      encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
-      syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
-      if (encoding.length(reply) > 1) sock.receiveBinary(encoding.toUint8Array(reply));
-    }
+    exchangeServerSync(sock, serverDoc);
   };
 
   try {
@@ -555,5 +567,140 @@ test("ChannelBlockYjsSession refuses SyncStep1 on disjoint crdtEpoch reconnect t
     session.destroy();
     serverDoc1.destroy();
     serverDoc2.destroy();
+  }
+});
+
+test("ChannelBlockYjsSession flushes buffered IME updates before draining on destroy", async () => {
+  const { serverDoc, serverFrag, socket, session, applyClientSyncToServer } = await openSyncedBlockSession(
+    "blk-ime-destroy",
+    "前面几个字",
+  );
+  try {
+    const beforeIme = socket.sent.length;
+    session.setComposing(true);
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "后面打进去的完整内容");
+    }, ySyncPluginKey);
+    assert.equal(socket.sent.length, beforeIme);
+
+    session.destroy({ drainFlush: true });
+    assert.ok(socket.sent.length > beforeIme, "destroy(drainFlush) must transmit buffered IME updates");
+    for (let i = beforeIme; i < socket.sent.length; i += 1) {
+      applyClientSyncToServer(socket.sent[i]);
+    }
+    assert.equal(fragmentToMarkdown(serverFrag), "前面几个字后面打进去的完整内容");
+  } finally {
+    session.destroy();
+    serverDoc.destroy();
+  }
+});
+
+test("ChannelBlockYjsPool prewarms silently without phantom awareness, reuses synced sessions at 0 RTT, and evicts on LRU/scope/close", async () => {
+  const { ChannelBlockYjsPool } = require("./channel-block-yjs-pool.ts");
+
+  const socketsByBlock = new Map();
+  const serverDocsByBlock = new Map();
+  let ticketCalls = 0;
+
+  const pool = new ChannelBlockYjsPool({
+    maxParked: 2,
+    idleTtlMs: 60_000,
+    createSession: (input) => new ChannelBlockYjsSession({
+      ...input,
+      requestTicket: async ({ blockId }) => {
+        ticketCalls += 1;
+        return {
+          protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-${blockId}-${ticketCalls}`,
+          socketPath: `/ws/channels/${input.channelId}/blocks/${blockId}/yjs`,
+          canEdit: true,
+          entityVersion: 3,
+          fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+          heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+        };
+      },
+      createSocket: () => {
+        const sock = createFakeSocket();
+        socketsByBlock.set(input.blockId, sock);
+        return sock;
+      },
+    }),
+  });
+
+  const hydrateBlockOnServer = (blockId, body) => {
+    const serverDoc = new Y.Doc();
+    prosemirrorToYXmlFragment(markdownToPageDoc(body), serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT));
+    serverDocsByBlock.set(blockId, serverDoc);
+    const sock = socketsByBlock.get(blockId);
+    assert.ok(sock, `expected socket for ${blockId}`);
+    sock.open();
+    exchangeServerSync(sock, serverDoc);
+    return { sock, serverDoc };
+  };
+
+  const user = { id: "u-daniel", name: "Daniel", color: "#2563eb" };
+  const createdSessions = [];
+  const rawCreate = pool.createSession;
+  pool.createSession = (input) => {
+    const s = rawCreate(input);
+    createdSessions.push(s);
+    return s;
+  };
+
+  try {
+    // 1. Prewarm blk-1 silently (startParked = true): syncs Y.Doc with ZERO awareness frames broadcast.
+    pool.prewarm({ channelId: "ch-1", blockId: "blk-1", token: "tok-1", user });
+    await flushMicrotasks();
+    assert.equal(ticketCalls, 1);
+    assert.equal(pool.parkedSize, 1);
+    const { sock: sock1 } = hydrateBlockOnServer("blk-1", "Prewarmed block");
+    const sentAwarenessDuringPrewarm = sock1.sent.filter((frame) => {
+      const dec = decoding.createDecoder(frame);
+      return decoding.readVarUint(dec) === CHANNEL_BLOCK_YJS_MSG_AWARENESS;
+    });
+    assert.equal(sentAwarenessDuringPrewarm.length, 0, "prewarm must not publish a phantom cursor");
+
+    // 2. Acquire blk-1 -> 0-RTT reuse, already synced, and now publishes local awareness!
+    const acquired1 = pool.acquire({ channelId: "ch-1", blockId: "blk-1", token: "tok-1", user });
+    assert.equal(acquired1.reused, true);
+    assert.equal(acquired1.session.synced, true);
+    assert.equal(acquired1.session.isParked, false);
+    assert.equal(ticketCalls, 1, "reusing warm session must not issue a second ticket");
+    assert.equal(fragmentToMarkdown(acquired1.session.fragment), "Prewarmed block");
+    assert.equal(acquired1.session.awareness.getLocalState()?.user?.name, "Daniel");
+
+    // 3. Release blk-1 -> parks in pool and immediately clears local awareness.
+    pool.release("ch-1", "blk-1", "tok-1", acquired1.session);
+    assert.equal(acquired1.session.isParked, true);
+    assert.equal(acquired1.session.awareness.getLocalState(), null, "parking must immediately clear local cursor");
+    assert.equal(pool.parkedSize, 1);
+
+    // 4. Re-acquire blk-1 -> instant 0-RTT hit again, awareness restored cleanly!
+    const reacquired1 = pool.acquire({ channelId: "ch-1", blockId: "blk-1", token: "tok-1", user });
+    assert.equal(reacquired1.reused, true);
+    assert.equal(reacquired1.session, acquired1.session);
+    assert.equal(reacquired1.session.awareness.getLocalState()?.user?.name, "Daniel");
+    assert.equal(ticketCalls, 1);
+    pool.release("ch-1", "blk-1", "tok-1", reacquired1.session);
+
+    // 5. LRU eviction (maxParked = 2): prewarming blk-2 and blk-3 evicts oldest blk-1.
+    pool.prewarm({ channelId: "ch-1", blockId: "blk-2", token: "tok-1", user });
+    pool.prewarm({ channelId: "ch-1", blockId: "blk-3", token: "tok-1", user });
+    await flushMicrotasks();
+    assert.equal(pool.parkedSize, 2);
+    assert.equal(sock1.readyState, 3, "LRU-evicted oldest parked socket must close immediately when no flush is pending");
+
+    // 6. Server `closed` notice auto-evicts a parked session so a deleted block is never reused.
+    const { sock: sock2 } = hydrateBlockOnServer("blk-2", "Block two");
+    sock2.receiveBinary(encodeNotice({ type: "closed", reason: "deleted" }));
+    assert.equal(pool.parkedSize, 1, "closed notice must auto-evict parked session");
+
+    // 7. Channel switch drains all remaining parked sessions.
+    pool.setScope("ch-2", "tok-1");
+    assert.equal(pool.parkedSize, 0);
+  } finally {
+    pool.destroyAll();
+    for (const s of createdSessions) s.destroy({ drainFlush: false });
+    for (const doc of serverDocsByBlock.values()) doc.destroy();
   }
 });

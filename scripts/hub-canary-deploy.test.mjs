@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
   DEFAULT_CANARY_PERCENT,
+  DEFAULT_HOLD_SECONDS,
   deployWithCanary,
   isDurableObjectLifecycleRefusal,
   previousDeploymentVersion,
@@ -77,6 +81,7 @@ test("a release serves a canary split, verifies the new version, then takes 100%
   assert.equal(result.previousVersionId, PREVIOUS);
   assert.equal(result.versionId, NEXT);
   assert.equal(DEFAULT_CANARY_PERCENT, 10);
+  assert.equal(DEFAULT_HOLD_SECONDS, 2);
   assert.match(parts.calls[0], /^deployments status --config wrangler\.generated\.production\.toml --name xmatrix-hub --json$/u);
   assert.ok(parts.calls[1].startsWith("versions upload"));
   assert.match(parts.calls[1], /--tag a{40}/u);
@@ -92,6 +97,83 @@ test("a release serves a canary split, verifies the new version, then takes 100%
   ]);
   assert.deepEqual(parts.sleeps, [120_000]);
   assert.match(parts.calls[5], new RegExp(`versions deploy .*--version-id ${NEXT} --percentage 100`, "u"));
+});
+
+test("direct Cloudflare REST API skips all wrangler control-plane spawns and uses uploaded Worker Version ID", async () => {
+  const uploadedId = "3501810e-5a59-406b-ba73-19daa2e380c3";
+  const wranglerCalls = [];
+  const apiCalls = [];
+  const parts = harness();
+  const result = await deployWithCanary({
+    ...options(parts),
+    run: async (args) => {
+      wranglerCalls.push(args.join(" "));
+      return { stdout: `Total Upload: 100 KiB\nWorker Version ID: ${uploadedId}\n` };
+    },
+    api: {
+      async getCurrentDeployment() {
+        apiCalls.push("getCurrentDeployment");
+        return { versions: [{ version_id: PREVIOUS, percentage: 100 }] };
+      },
+      async listVersions() {
+        apiCalls.push("listVersions");
+        return [];
+      },
+      async viewVersion(id) {
+        apiCalls.push(`viewVersion:${id}`);
+        return { resources: { bindings: [{ type: "secret_text", name: "XMATRIX_SECRET_CATALOG_KEY" }] } };
+      },
+      async createDeployment({ versions }) {
+        apiCalls.push(`deploy:${versions.map((v) => `${v.versionId}@${v.percentage}`).join(",")}`);
+        return { id: "dep" };
+      },
+    },
+    holdMs: 2_000,
+  });
+  assert.equal(result.versionId, uploadedId);
+  assert.equal(wranglerCalls.length, 1, "only versions upload runs Wrangler CLI");
+  assert.ok(wranglerCalls[0].startsWith("versions upload"));
+  assert.deepEqual(apiCalls, [
+    "getCurrentDeployment",
+    `viewVersion:${uploadedId}`,
+    `deploy:${uploadedId}@10,${PREVIOUS}@90`,
+    `deploy:${uploadedId}@100`,
+  ]);
+  assert.equal(parts.healthCalls.length, 3);
+});
+
+test("prebuilt Hub bundle uploads directly via Cloudflare REST with zero Wrangler CLI spawns", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-prebuilt-"));
+  try {
+    const configPath = path.join(dir, "wrangler.toml");
+    const secretsPath = path.join(dir, "secrets.json");
+    writeFileSync(configPath, 'name = "xmatrix-hub"\n[vars]\nXMATRIX_SENTRY_RELEASE = "xmatrix-v4.16.1-beta.421"\n');
+    writeFileSync(secretsPath, JSON.stringify({ XMATRIX_SECRET_CATALOG_KEY: "secret" }));
+    const wranglerCalls = [];
+    const uploaded = [];
+    const parts = harness();
+    const result = await deployWithCanary({
+      ...options(parts),
+      config: configPath,
+      secretsFile: secretsPath,
+      prebuiltBundleDir: dir,
+      run: async (args) => { wranglerCalls.push(args.join(" ")); return { stdout: "" }; },
+      api: {
+        async getCurrentDeployment() { return { versions: [{ version_id: PREVIOUS, percentage: 100 }] }; },
+        async uploadVersion(payload) { uploaded.push(payload); return { id: NEXT }; },
+        async viewVersion() { return { resources: { bindings: [{ type: "secret_text", name: "XMATRIX_SECRET_CATALOG_KEY" }] } }; },
+        async createDeployment() { return { id: "dep" }; },
+      },
+      holdMs: 0,
+    });
+    assert.equal(result.versionId, NEXT);
+    assert.equal(wranglerCalls.length, 0, "zero Wrangler CLI spawns on prebuilt Hub REST upload");
+    assert.equal(uploaded.length, 1);
+    assert.equal(uploaded[0].config.vars.XMATRIX_SENTRY_RELEASE, "xmatrix-v4.16.1-beta.421");
+    assert.deepEqual(uploaded[0].secrets, { XMATRIX_SECRET_CATALOG_KEY: "secret" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the uploaded version carries the selected secrets before any traffic", async () => {

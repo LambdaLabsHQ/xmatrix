@@ -6,15 +6,9 @@ const {
   resolveBlockPlacementInMemory,
   resolveVisualInsertAnchorId,
 } = require("@xmatrix/protocol");
+const { createChannelBlockStreamStore, resolveBlockStreamView } = require("./channel-block-stream-store.ts");
 const { editedHistoryMessage, mergeChannelHistory } = require("./channel-history.ts");
-const {
-  applyInstanceLive,
-  commitLiveReply,
-  liveBlockEditForMessage,
-  liveReplies,
-  NO_INSTANCE_LIVE,
-} = require("./instance-live-state.ts");
-const { liveReplyMessages } = require("./live-reply-rows.ts");
+const { blockStreamNewMessages } = require("./live-reply-rows.ts");
 const { remoteInsertDraftsByAnchor } = require("./live-block-draft-state.ts");
 const { appendOutgoingTimelineItems, buildTimeline } = require("./workspace-shell-recovered.tsx");
 
@@ -55,18 +49,22 @@ function sampleSubtreeHistory(includeTailC = false) {
   return includeTailC ? [...base, msg("C", 4)] : base;
 }
 
-test("Web invariant: streaming reply and committed reply keep identical document rank across tail, after:X, and under:X (including parent with children)", () => {
+test("Web invariant: block_stream_v1 new block and committed block keep identical document rank across tail, after:X, and under:X (including parent with children)", () => {
   const history = sampleSubtreeHistory(true);
 
   const cases = [
     {
-      name: "tail reply with old anchorMessageId (attention != placement)",
-      frame: { replyMessageId: "r-tail", replyToMessageId: "A", anchorMessageId: "A", append: "Tail answer" },
+      name: "tail reply with quote (attention != placement)",
+      blockId: "r-tail",
+      placement: { replyToMessageId: "A" },
+      body: "Tail answer",
       commit: () => msg("r-tail", 5, { from: agentSender, replyToMessageId: "A" }),
     },
     {
       name: "explicit after:A (skips A1 subtree in both live and committed)",
-      frame: { replyMessageId: "r-after", replyAfterMessageId: "A", append: "Sibling after A" },
+      blockId: "r-after",
+      placement: { afterMessageId: "A" },
+      body: "Sibling after A",
       commit: () => {
         const p = resolveBlockPlacementInMemory(history, { kind: "insert", mode: "after", targetId: "A" });
         return msg("r-after", 5, { from: agentSender, position: p.syntheticPosition, afterMessageId: "A" });
@@ -74,7 +72,9 @@ test("Web invariant: streaming reply and committed reply keep identical document
     },
     {
       name: "explicit under:A (appends after A1 under parent A in both live and committed)",
-      frame: { replyMessageId: "r-under", replyUnderMessageId: "A", append: "Child under A" },
+      blockId: "r-under",
+      placement: { underMessageId: "A" },
+      body: "Child under A",
       commit: () => {
         const p = resolveBlockPlacementInMemory(history, { kind: "insert", mode: "under", targetId: "A" });
         return msg("r-under", 5, { from: agentSender, position: p.syntheticPosition, parentMessageId: p.resolvedParentId });
@@ -82,7 +82,9 @@ test("Web invariant: streaming reply and committed reply keep identical document
     },
     {
       name: "explicit after:A1 (inserts inside A subtree right after A1)",
-      frame: { replyMessageId: "r-after-child", replyAfterMessageId: "A1", append: "Next child" },
+      blockId: "r-after-child",
+      placement: { afterMessageId: "A1" },
+      body: "Next child",
       commit: () => {
         const p = resolveBlockPlacementInMemory(history, { kind: "insert", mode: "after", targetId: "A1" });
         return msg("r-after-child", 5, { from: agentSender, position: p.syntheticPosition, parentMessageId: p.resolvedParentId, afterMessageId: "A1" });
@@ -91,11 +93,21 @@ test("Web invariant: streaming reply and committed reply keep identical document
   ];
 
   for (const tc of cases) {
-    const liveState = applyInstanceLive(NO_INSTANCE_LIVE, {
-      type: "instance_live", instanceId: "inst-1", channelId: "ch-1", seq: 1, segmentId: "seg-1",
-      state: "writing", ...tc.frame,
-    }, 10_000);
-    const liveRows = liveReplyMessages(liveReplies(liveState), "ch-1", history, instances);
+    const store = createChannelBlockStreamStore({ schedule: () => () => {}, now: () => 10_000 });
+    store.focus("ch-1");
+    store.receive({
+      type: "channel_block_state",
+      channelId: "ch-1",
+      blockId: tc.blockId,
+      entityVersion: 0,
+      liveRev: 1,
+      status: "streaming",
+      body: tc.body,
+      from: agentSender,
+      placement: tc.placement,
+    });
+    store.flush();
+    const liveRows = blockStreamNewMessages(store.newBlocks(), "ch-1", history, instances);
     const liveOrder = buildTimeline([...history, ...liveRows], channel, [channel]).map((item) => item.messageId);
 
     const committed = tc.commit();
@@ -104,25 +116,47 @@ test("Web invariant: streaming reply and committed reply keep identical document
   }
 });
 
-test("Web invariant: Agent in-place live edit streams inside existing block with zero extra row and clears cleanly on commit", () => {
-  let state = applyInstanceLive(NO_INSTANCE_LIVE, {
-    type: "instance_live", instanceId: "inst-1", channelId: "ch-1", seq: 1, segmentId: "seg-edit",
-    state: "writing", editMessageId: "A", editMode: "replace", anchorMessageId: "A", append: "Revised ",
-  }, 1_000);
-  state = applyInstanceLive(state, {
-    type: "instance_live", instanceId: "inst-1", channelId: "ch-1", seq: 2, segmentId: "seg-edit",
-    state: "writing", editMessageId: "A", editMode: "replace", anchorMessageId: "A", append: "block A",
-  }, 1_050);
+test("Web invariant: Agent in-place block_stream_v1 edit streams inside existing block with zero extra row and hands off monotonically on commit", () => {
+  const store = createChannelBlockStreamStore({ schedule: () => () => {}, now: () => 1_000 });
+  store.focus("ch-1");
+  store.receive({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "A",
+    entityVersion: 1,
+    liveRev: 1,
+    status: "streaming",
+    body: "Revised ",
+  });
+  store.receive({
+    type: "channel_block_state",
+    channelId: "ch-1",
+    blockId: "A",
+    entityVersion: 1,
+    liveRev: 2,
+    baseLiveRev: 1,
+    status: "streaming",
+    append: "block A",
+  });
+  store.flush();
 
-  // Never allocates a new reply bubble.
-  assert.deepEqual(liveReplies(state), []);
-  assert.deepEqual(liveBlockEditForMessage(state, "A"), {
-    blockId: "A", instanceId: "inst-1", mode: "replace", text: "Revised block A",
+  // Never allocates a new row for an existing block (`entityVersion > 0`).
+  assert.deepEqual(store.newBlocks(), []);
+  assert.deepEqual(resolveBlockStreamView(store.entry("A"), 1), {
+    text: "Revised block A",
+    streaming: true,
   });
 
-  // Clearing on channel_message_updated hands off cleanly.
-  const settled = commitLiveReply(state, "A");
-  assert.equal(liveBlockEditForMessage(settled, "A"), undefined);
+  // Authoritative commit `(2, 0)` supersedes `(1, 2)` and lets persisted message take over cleanly.
+  store.committed({
+    messageId: "A",
+    channelId: "ch-1",
+    body: "Revised block A",
+    entityVersion: 2,
+    from: agentSender,
+    sentAt: "2026-12-02T00:00:05.000Z",
+  });
+  assert.equal(resolveBlockStreamView(store.entry("A"), 2), undefined);
 });
 
 test("Web invariant: inline insert editor, remote live insert drafts, pending outgoing row, and committed DB row all agree on exact slot across subtrees and keystrokes", () => {

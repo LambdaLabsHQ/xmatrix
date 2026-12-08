@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, insertHandoffIntoDraft, summonConditionCandidates, summonStartCandidates } = require("./auto-launch-completion.ts");
+const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, isSummonAlreadyLanded, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
 
 test("runtime picks are top-level addresses and their conditions continue at the caret", () => {
   assert.equal(completeLaunchFragment("@cod", { start: 0, tokenEnd: 4 }, { harness: "codex" }).value, "@codex ");
@@ -363,60 +363,11 @@ test("a native model whose id is an opaque selector is written by its catalog na
     "the written name still selects its own entry's efforts");
 });
 
-test("handoff completion continues launch conditions and preserves the handoff prefix", () => {
+test("retired imperative :handoff: mentions do not trigger launch-condition completion", () => {
   const afterNamed = "@claude:1:handoff:@codex ";
-  const summon = summonAtCompletion(afterNamed, afterNamed.length);
-  assert.equal(summon.handoffPrefix, "@claude:1:handoff:");
-  assert.deepEqual(summon.tags, { harness: "codex" });
-
-  const modelDraft = "@claude:1:handoff:@codex model:tes";
-  const field = findLaunchFieldCompletion(modelDraft, modelDraft.length);
-  assert.equal(field.query, "model:tes");
-  assert.equal(completeLaunchFragment(modelDraft, field, { model: "test-model" }).value,
-    "@claude:1:handoff:@codex model:test-model ");
-
-  // Condition-first handoff completion and harness refinement keep `:handoff:` intact.
-  const condCandidates = handoffSuccessorConditionCandidates("claude:1", registrations, "Mac");
-  assert.deepEqual(condCandidates.map(c => c.mention), ["claude:1:handoff:@machine:Mac"]);
+  assert.equal(summonAtCompletion(afterNamed, afterNamed.length), undefined);
   const afterCond = "@claude:1:handoff:@machine:Mac ";
-  assert.deepEqual(summonAtCompletion(afterCond, afterCond.length).tags, { machine: "Mac" });
-  assert.equal(completeLaunchFragment(afterCond, { start: afterCond.length, tokenEnd: afterCond.length }, { harness: "codex" }).value,
-    "@claude:1:handoff:@codex machine:Mac ");
-});
-
-test("handoff completion lists parameters on empty query and insertHandoffIntoDraft preserves message text", () => {
-  const catalog = [
-    { key: { ownerUserId: "o", machineId: "mac", harness: "claude" }, machineName: "Laptop",
-      models: ["claude-opus-4-6"], state: "enabled", routingReady: true,
-      modelCatalog: [{ model: "claude-opus-4-6", efforts: [{ value: "high" }] }],
-      parameters: [{ id: "fast", label: "Fast mode", options: ["on", "off"] }], parameterModel: "claude-opus-4-6" },
-  ];
-  const emptyQuery = handoffSuccessorConditionCandidates("codex:1", catalog, "");
-  assert.deepEqual(emptyQuery.map(c => c.name), ["@machine:Laptop", "@param.fast:on", "@model:claude-opus-4-6", "@effort:high", "@param.fast:off"]);
-  assert.deepEqual(emptyQuery.map(c => c.mention), [
-    "codex:1:handoff:@machine:Laptop",
-    "codex:1:handoff:@param.fast:on",
-    "codex:1:handoff:@model:claude-opus-4-6",
-    "codex:1:handoff:@effort:high",
-    "codex:1:handoff:@param.fast:off",
-  ]);
-
-  assert.deepEqual(insertHandoffIntoDraft("", "Codex:1"), {
-    value: "@Codex:1:handoff:@",
-    cursor: "@Codex:1:handoff:@".length,
-  });
-  assert.deepEqual(insertHandoffIntoDraft("continue fixing tests", "Codex:1"), {
-    value: "@Codex:1:handoff:@ continue fixing tests",
-    cursor: "@Codex:1:handoff:@".length,
-  });
-  assert.deepEqual(insertHandoffIntoDraft("@Codex:1:handoff:@claude model:opus continue fixing tests", "Codex:1"), {
-    value: "@Codex:1:handoff:@ continue fixing tests",
-    cursor: "@Codex:1:handoff:@".length,
-  });
-  assert.deepEqual(insertHandoffIntoDraft("@Codex:1:handoff:@cl continue fixing tests", "Codex:1"), {
-    value: "@Codex:1:handoff:@ continue fixing tests",
-    cursor: "@Codex:1:handoff:@".length,
-  });
+  assert.equal(summonAtCompletion(afterCond, afterCond.length), undefined);
 });
 
 test("a later condition completes from its value alone, like the first", () => {
@@ -474,4 +425,99 @@ test("newlines end summon continuation so later lines never reopen launch condit
     assert.equal(SINGLE_HORIZONTAL_SPACE_END_RE.test(draft), true, `single space matches: ${JSON.stringify(draft)}`);
     assert.equal(SINGLE_HORIZONTAL_SPACE_END_RE.test(`${draft}${space}`), false, `double space stops boundary continuation: ${JSON.stringify(draft + space)}`);
   }
+});
+
+test("typing a field prefix like m after machine: ranks model: first instead of unrelated repos, directories, or param.*", () => {
+  const catalog = [
+    {
+      key: { ownerUserId: "u", machineId: "machine:srv", harness: "antigravity" },
+      machineName: "srv-demo",
+      state: "enabled",
+      routingReady: true,
+      models: ["gemini-4-neon"],
+      parameterModel: "gemini-4-neon",
+      modelCatalog: [{ model: "gemini-4-neon", efforts: [{ value: "medium" }, { value: "high" }] }],
+      parameters: [
+        { id: "thought_level", label: "Thought", options: ["low", "medium", "high"] },
+        { id: "mode", label: "Mode", options: ["default", "plan"] },
+      ],
+    },
+  ];
+  const spaceTargets = {
+    repos: [
+      { value: "org/xmatrix" },
+      { value: "org/deepmarket" },
+      { value: "org/monorepo" },
+    ],
+    workspaces: [
+      { canonicalCwd: "/work/xmatrix", ownerUserId: "u", machineId: "machine:srv", hostName: "srv-demo" },
+    ],
+  };
+  const choices = autoLaunchCandidates(spaceTargets, { harness: "antigravity", machine: "srv-demo" }, catalog)
+    .filter(item => item.id !== "launch:auto");
+  const forM = launchFieldCandidates(choices, "m").map(item => item.name);
+  assert.equal(forM[0], "model:gemini-4-neon");
+  assert.ok(!forM.includes("repo:org/xmatrix"), "substring m inside repo name must not bury model:");
+  assert.ok(!forM.includes("param.thought_level:low"), "substring m inside param. prefix must not match thought_level");
+  assert.ok(forM.includes("param.mode:default"), "param.mode matches m via its parameter id");
+  assert.ok(forM.includes("effort:medium"), "effort:medium matches m via its value prefix");
+
+  // Mid-summon edits detect trailing fields so already-set conditions are never offered twice.
+  const midEdit = "@antigravity m model:gemini-4-neon effort:high";
+  const active = findLaunchFieldCompletion(midEdit, "@antigravity m".length);
+  assert.ok(active);
+  assert.deepEqual([...trailingSummonFields(midEdit, active.tokenEnd)], ["model", "effort"]);
+  assert.deepEqual([...trailingSummonFields("@antigravity m\nmodel:gemini-4-neon", "@antigravity m".length)], []);
+});
+
+test("completeLaunchFragment appends a space before newlines and advances past existing horizontal spaces", () => {
+  const eolHarness = completeLaunchFragment("第一行 @antigravity\n\n第二行", {
+    start: 4,
+    tokenEnd: 16,
+  }, { harness: "antigravity" });
+  assert.deepEqual(eolHarness, { value: "第一行 @antigravity \n\n第二行", cursor: 17 });
+  assert.equal(findLaunchFieldCompletion(eolHarness.value, eolHarness.cursor), null);
+  assert.equal(summonAtCompletion(eolHarness.value.slice(0, eolHarness.cursor), eolHarness.cursor)?.text, "@antigravity");
+
+  const eolField = completeLaunchFragment("第一行 @antigravity model:opus\n\n第二行", {
+    start: 17,
+    tokenEnd: 27,
+  }, { model: "opus" });
+  assert.deepEqual(eolField, { value: "第一行 @antigravity model:opus \n\n第二行", cursor: 28 });
+  assert.equal(findLaunchFieldCompletion(eolField.value, eolField.cursor), null);
+
+  const beforeSpace = completeLaunchFragment("第一行 @antigravity model:op 第二行", {
+    start: 17,
+    tokenEnd: 25,
+  }, { model: "opus" });
+  assert.deepEqual(beforeSpace, { value: "第一行 @antigravity model:opus 第二行", cursor: 28 });
+  assert.equal(findLaunchFieldCompletion(beforeSpace.value, beforeSpace.cursor), null);
+});
+
+test("isSummonAlreadyLanded suppresses passive continuation for landed summons while allowing new or edited summons", () => {
+  const line = "当前 频道标题和 summary 的更新不及时，看看同类竞品怎么做的 @antigravity ";
+  const summon = summonAtCompletion(line, line.length);
+  assert.ok(summon);
+
+  // Unlanded draft (empty or prose-only baseline): summon is still pending.
+  assert.equal(isSummonAlreadyLanded(undefined, line, summon), false);
+  assert.equal(isSummonAlreadyLanded("", line, summon), false);
+  assert.equal(isSummonAlreadyLanded("当前 频道标题和 summary 的更新不及时，看看同类竞品怎么做的", line, summon), false);
+
+  // Once landed on the server (with or without trailing space), passive continuation stops.
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), line, summon), true);
+  assert.equal(isSummonAlreadyLanded(line, line, summon), true);
+
+  // Adding a second identical summon on a later line keeps the second one pending while line 1 stays landed.
+  const twoLines = `${line}\n\n@antigravity `;
+  const secondSummon = summonAtCompletion(twoLines, twoLines.length);
+  assert.ok(secondSummon);
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), twoLines, summon), true);
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), twoLines, secondSummon), false);
+
+  // Editing a landed summon with a new condition makes it pending again until landed.
+  const edited = `${line}model:gemini-4-neon-high `;
+  const editedSummon = summonAtCompletion(edited, edited.length);
+  assert.ok(editedSummon);
+  assert.equal(isSummonAlreadyLanded(line.trimEnd(), edited, editedSummon), false);
 });

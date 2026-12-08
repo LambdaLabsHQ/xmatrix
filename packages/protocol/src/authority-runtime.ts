@@ -72,7 +72,7 @@ export type AppConnectorConnectionStatus = "configured" | "disconnected" | "erro
 export type AppConnectorProviderId =
   | "github" | "webhook" | "sentry" | "linear" | "pagerduty" | "gitlab" | "slack" | "jira" | "vercel"
   | "cloudflare" | "gcp" | "appstoreconnect" | "feishu" | "discord" | "notion" | "bitbucket" | "circleci" | "buildkite" | "stripe" | "grafana"
-  | "opsgenie" | "netlify" | "telegram" | "teams" | "googlechat" | "google" | "googlesearchconsole" | "bingwebmaster" | "googleadsense" | "googlecalendar" | "googleanalytics" | "googleads" | "googlebusinessprofile" | "googleplay" | "pagespeed" | "gmail" | "x" | "dingtalk" | "wecom" | "openconnector" | "yandexwebmaster";
+  | "opsgenie" | "netlify" | "telegram" | "teams" | "googlechat" | "google" | "googlesearchconsole" | "bingwebmaster" | "googleadsense" | "googlecalendar" | "googleanalytics" | "googleads" | "googlebusinessprofile" | "googleplay" | "pagespeed" | "gmail" | "mail" | "x" | "dingtalk" | "wecom" | "openconnector" | "yandexwebmaster";
 export type AppConnectorProviderKind =
   | "code-host" | "docs" | "webhook" | "observability" | "issue-tracker" | "incident" | "chat" | "deploy" | "ci"
   | "billing" | "gateway";
@@ -140,19 +140,6 @@ export const MENTION_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode = {
   next: {
     delimiter: "",
     source: "mention-targets",
-  },
-};
-
-/** Instance command that transfers a live or dead source to a new successor. */
-export const AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA: CommandCompletionSchemaNode = {
-  id: "agent-reference:handoff",
-  token: "handoff",
-  label: "Hand off work",
-  description: "Transfer this instance's work to a new Agent with optional launch conditions.",
-  action: "handoff-instance",
-  next: {
-    delimiter: ":",
-    source: "handoff-successor-profiles",
   },
 };
 
@@ -917,6 +904,8 @@ export type ObservabilityEventType =
   | "channel_message_interactions_updated"
   /** A launch, stop, continuation, execution or launch choice of the Channel's messages changed. */
   | "channel_invocations_changed"
+  /** A block-level evaluation trace (Proof Term) was created or folded in `data.block_evaluation_traces`. */
+  | "channel_evaluation_trace_updated"
   | "channel_history_loaded"
   | "channel_history_replayed"
   | "client_network_sample"

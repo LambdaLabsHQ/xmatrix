@@ -82,6 +82,16 @@ test("a mention of an Agent whose machine is unreachable is marked as such", () 
   assert.equal(machineOfflineMentionSubjects(undefined).size, 0);
 });
 
+test("composerMentionSpans highlights bound :N declarations with conditions as summons while keeping plain mentions ordinary", () => {
+  const boundWithCond = composerMentionSpans("@antigravity:2 machine:srv model:gemini-3-pro", INDEX);
+  assert.equal(boundWithCond.length, 1);
+  assert.equal(boundWithCond[0].kind, "summon");
+  assert.equal(boundWithCond[0].start, 0);
+
+  const bareMention = composerMentionSpans("@codex:2 看下这里", INDEX);
+  assert.equal(bareMention.some((span) => span.kind === "summon"), false);
+});
+
 test("mention segmentation resolves handles, longest names, CJK boundaries, summon tails, and rejects non-members", () => {
   for (const [text, expected] of [
     ["@yiming-hu please look", [{ text: "@yiming-hu", subjectId: "user:u-yiming" }]],

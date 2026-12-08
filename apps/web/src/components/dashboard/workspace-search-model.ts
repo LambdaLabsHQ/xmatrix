@@ -103,8 +103,8 @@ export function rememberRecentSearch(scope: UserSpaceLocalScope, request: Search
  * found on the rail first.
  */
 export const SEARCH_DESTINATIONS: ReadonlyArray<{ view: AppView; label: string; keywords: string }> = [
-  { view: "pages", label: "Pages", keywords: "pages docs documents" },
-  { view: "messages", label: "Channels", keywords: "channels conversations messages" },
+  { view: "pages", label: "Memory", keywords: "memory pages docs documents" },
+  { view: "messages", label: "Flow", keywords: "flow channels conversations messages" },
   { view: "status", label: "Agents", keywords: "agents machines status overview harness runtime computers daemons" },
   { view: "apps", label: "Apps", keywords: "apps connectors integrations github" },
   { view: "team", label: "Team", keywords: "team members people invite roles" },

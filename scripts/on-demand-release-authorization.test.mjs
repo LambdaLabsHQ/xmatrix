@@ -80,7 +80,8 @@ const fakeRequire = (name) => {
 
 async function runAuthorization({ scope = "web", overrides = {}, authorityScope = scope, authorityConclusion = "success",
   authorityStatus = "completed", authorityCount = 1, requestSha = sha, deploySha = sha, lagging = 0, laggingGates = 0, reader = authorize,
-  tag = "xmatrix-v0.16.339", authorityTag = tag, channel = "beta", laggingRuns = 0, otherProductionRuns = [], capture } = {}) {
+  tag = "xmatrix-v0.16.339", authorityTag = tag, channel = "beta", laggingRuns = 0, otherProductionRuns = [], capture,
+  jobFaults = 0, jobFaultStatus = 502, runFaults = 0, runFaultStatus = 502, counts } = {}) {
   const failures = [];
   // The request's own `gates` job stands for every gate its scope selected;
   // ci.yml's job names (`ci / hub (1/6)`, ...) are not part of the evidence.
@@ -89,11 +90,24 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
   const authority = { name: `authorize ${authorityScope} production ${authorityTag}`, status: authorityStatus,
     conclusion: authorityConclusion, steps: [] };
   jobs.push(...Array.from({ length: authorityCount }, () => authority));
-  jobs.push({ name: "authorize-and-dispatch", status: "completed", conclusion: "success", steps: [] });
   let reads = 0;
   let runReads = 0;
+  let jobThrows = jobFaults;
+  let runThrows = runFaults;
+  const throwStatus = (status) => {
+    if (status === "network") throw new TypeError("fetch failed");
+    const error = new Error(`HTTP ${status}`);
+    error.status = status;
+    error.name = "HttpError";
+    throw error;
+  };
   const listRuns = async (parameters) => {
     if (capture) capture.push(parameters);
+    if (counts) counts.runReads = (counts.runReads ?? 0) + 1;
+    if (runThrows > 0) {
+      runThrows -= 1;
+      throwStatus(runFaultStatus);
+    }
     runReads += 1;
     const own = runReads <= laggingRuns ? [] : [{ id: 456, event: "workflow_dispatch", head_sha: deploySha }];
     const others = otherProductionRuns.map((run) => ({ event: "workflow_dispatch", ...run }));
@@ -118,6 +132,11 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
     paginate: async (method, parameters) => {
       if (capture) capture.push(parameters);
       assert.equal(method, listJobs);
+      if (counts) counts.jobReads = (counts.jobReads ?? 0) + 1;
+      if (jobThrows > 0) {
+        jobThrows -= 1;
+        throwStatus(jobFaultStatus);
+      }
       reads += 1;
       return jobs.map(job => {
         if ((job === authority && reads <= lagging) ||
@@ -252,6 +271,33 @@ test("own-run discovery and request conclusions share the same evidence deadline
 });
 
 
+test("a GitHub 502 while reading release evidence is retried inside the window and never authorizes by itself", async () => {
+  assert.deepEqual(await runAuthorization({ jobFaults: 3 }), []);
+  assert.deepEqual(await runAuthorization({ runFaults: 3 }), []);
+  assert.deepEqual(await runAuthorization({ jobFaults: 1, jobFaultStatus: "network" }), []);
+  assert.deepEqual(await runAuthorization({ reader: hub, scope: "hub", jobFaults: 3 }), []);
+  // A transport blip does not wash out a gate that actually failed.
+  assert.notDeepEqual(await runAuthorization({ jobFaults: 2, overrides: { gates: "failure" } }), []);
+  const unread = {};
+  assert.notDeepEqual(await runAuthorization({ jobFaults: Infinity, counts: unread }), []);
+  assert.ok(unread.jobReads > 1, "a 502 keeps polling instead of failing the first read");
+  const unreadRuns = {};
+  assert.notDeepEqual(await runAuthorization({ runFaults: Infinity, counts: unreadRuns }), []);
+  assert.ok(unreadRuns.runReads > 1);
+  const denied = {};
+  await assert.rejects(() => runAuthorization({ jobFaults: Infinity, jobFaultStatus: 403, counts: denied }), /HTTP 403/);
+  assert.equal(denied.jobReads, 1, "a 403 is not a transport failure");
+  const missing = {};
+  await assert.rejects(() => runAuthorization({ runFaults: Infinity, runFaultStatus: 404, counts: missing }), /HTTP 404/);
+  assert.equal(missing.runReads, 1);
+  const reuseDenied = {};
+  await assert.rejects(() => runAuthorization({ reader: hub, scope: "hub", jobFaults: Infinity, jobFaultStatus: 403, counts: reuseDenied }), /HTTP 403/);
+  assert.equal(reuseDenied.jobReads, 1);
+  const reuseUnread = {};
+  assert.notDeepEqual(await runAuthorization({ reader: hub, scope: "hub", jobFaults: Infinity, counts: reuseUnread }), []);
+  assert.equal(reuseUnread.jobReads, 24, "gate reuse stops after its transport budget");
+});
+
 test("exact-scope job authorization works without steps and never accepts failed, missing or ambiguous evidence", async () => {
   for (const [reader, scope] of [[authorize, "web"], [hub, "hub"], [web, "web"]]) {
     assert.deepEqual(await runAuthorization({ reader, scope }), []);
@@ -265,17 +311,17 @@ test("exact-scope job authorization works without steps and never accepts failed
 });
 
 
-test("scope authority is a passed-gates job that the dispatcher must await", () => {
+test("scope authority is a passed-gates job that dispatches without requiring web-prebuild success", () => {
   const jobs = parse(awaitedRequest).jobs;
   assert.equal(jobs.authorization.name, "authorize ${{ needs.plan.outputs.scope }} production ${{ needs.plan.outputs.tag }}");
-  assert.deepEqual(jobs.authorization.needs, ["plan", "gates"]);
-  assert.ok(jobs["authorize-and-dispatch"].needs.includes("authorization"));
-  for (const [job, prerequisites] of [[jobs.authorization, ["plan", "gates"]],
-    [jobs["authorize-and-dispatch"], ["plan", "gates", "authorization"]]]) {
-    const permits = new Function("needs", "always", `return (${job.if});`);
-    const passed = Object.fromEntries(prerequisites.map(name => [name, { result: "success" }]));
-    assert.equal(permits(passed, () => true), true);
-    for (const name of prerequisites) for (const result of ["failure", "skipped", "cancelled"])
-      assert.equal(permits({ ...passed, [name]: { result } }, () => true), false, `${name} ${result}`);
+  assert.deepEqual(jobs.authorization.needs, ["plan", "gates", "web-prebuild"]);
+  assert.equal(jobs["authorize-and-dispatch"], undefined);
+  const permits = new Function("needs", "always", `return (${jobs.authorization.if});`);
+  const passed = { plan: { result: "success" }, gates: { result: "success" }, "web-prebuild": { result: "success" } };
+  assert.equal(permits(passed, () => true), true);
+  for (const prebuildResult of ["failure", "skipped", "cancelled"]) {
+    assert.equal(permits({ ...passed, "web-prebuild": { result: prebuildResult } }, () => true), true, `web-prebuild ${prebuildResult}`);
   }
+  for (const name of ["plan", "gates"]) for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(permits({ ...passed, [name]: { result } }, () => true), false, `${name} ${result}`);
 });

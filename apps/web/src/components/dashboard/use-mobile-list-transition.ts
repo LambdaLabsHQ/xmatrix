@@ -63,7 +63,7 @@ function findParts(root: HTMLElement): Parts {
     conversationPaper: all(root, ".app-message-surface > :not(.app-composer, .app-channel-bottom-dock)"),
     band: root.querySelector<HTMLElement>(".app-list-transition-band"),
     sign,
-    leavingGlyphs: all(root, ".app-mobile-channel-detail-bar :is(.app-mobile-voice-button, .app-mobile-share-button, .app-mobile-channel-more-button)"),
+    leavingGlyphs: all(root, ".app-mobile-channel-detail-bar :is(.app-mobile-voice-button, .app-mobile-share-button, .app-mobile-collaborators-button, .app-mobile-draft-attach-button, .app-mobile-draft-visibility-button, .app-mobile-channel-more-button)"),
     arrivingGlyphs: target ? all(target, ".app-mobile-search-icon") : [],
     composer: root.querySelector<HTMLElement>(".app-composer"),
     composerParts: all(root, ".app-composer-shell > *"),

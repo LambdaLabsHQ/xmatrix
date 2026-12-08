@@ -134,13 +134,14 @@ test("same-name Agent members collapse without retired launch targets", () => {
   assert.equal(targets.launchTargetsRequest, undefined);
 });
 
-test("same-name Instances are addressed by their Channel slot for reply, reborn and commands", () => {
+test("same-name Instances are addressed by their Channel slot for reply and commands without retired suffixes", () => {
   const channel = decodeChannelSnapshot({ id: "channel", spaceId: "space", mode: "open", memberPresence: Object.fromEntries(
     [2, 3].map((slot) => [`channel:${slot}`, registeredMember(`channel:${slot}`, "codex",
       { machineId: `machine-${slot}`, instance: { capabilities: ["goal"] } })])) });
   const references = resolveEnd("@codex:3", channel);
   assert.ok(references.candidates.some(candidate => candidate.mention === "codex:3"));
-  assert.ok(references.candidates.some(candidate => candidate.mention === "codex:3:reborn"));
+  assert.equal(references.candidates.some(candidate => candidate.mention === "codex:3:reborn"), false);
+  assert.equal(references.candidates.some(candidate => candidate.mention === "codex:3:handoff"), false);
   assert.equal(references.candidates.some(candidate => candidate.mention === "codex:2"), false);
   const commands = resolveEnd("@codex:3 /", channel);
   assert.equal(commands.stage, "agent-command");
@@ -295,14 +296,14 @@ test("segmented completion uses channel-local instance labels for live reference
   assert.deepEqual(completeEnd("@cod", root.candidates[0]), { value: "@codex:2 ", cursor: 9 });
   assert.deepEqual(mentionsOf(resolveEnd("@", channel, null, [], null, {}, "none")), ["codex"]);
   assert.equal(references.stage, "agent-reference");
-  assert.deepEqual(mentionsOf(references), ["codex:2", "codex:2:reborn", "codex:2:handoff", "codex:1", "codex:1:reborn", "codex:1:handoff"]);
+  assert.deepEqual(mentionsOf(references), ["codex:2", "codex:1"]);
 });
 
-test("agent reference stage keeps offline instances without offering a bare mention", () => {
+test("agent reference stage keeps offline instances without offering a bare mention or retired control suffixes", () => {
   const channel = liveInstanceChannel("codex", "offline");
   assert.deepEqual(mentionsOf(resolveEnd("@", channel)), ["codex"]);
   const agents = [{ id: "agent:codex", name: "codex", kind: "agent", status: "offline" }];
-  assert.deepEqual(mentionsOf(resolveAtEnd("@codex:", channel, agents)), ["codex:1", "codex:1:reborn", "codex:1:handoff"]);
+  assert.deepEqual(mentionsOf(resolveAtEnd("@codex:", channel, agents)), ["codex:1"]);
 });
 
 function instancePresenceEntry(ordinal, label, status, rest) {
@@ -341,7 +342,7 @@ test("busy in-conversation @ completion advertises that mentioning it interrupts
   assert.equal(inConversation.candidates.find((c) => c.mention === "claude:2")?.description, undefined);
 });
 
-test("handoff successor stage offers the Space's registered harnesses as a new instance", () => {
+test("retired imperative :handoff: suffix never opens a handoff-successor completion stage", () => {
   const channel = openChannel({
     memberPresence: {
       "channel-1:1": registeredMember("channel-1:1", "codex",
@@ -351,8 +352,8 @@ test("handoff successor stage offers the Space's registered harnesses as a new i
 
   for (const draft of ["@codex:1:handoff:", "@codex:1:handoff:@", "@codex:1:handoff:@gr"]) {
     const result = resolveEnd(draft, channel, null, [], null, {}, "channel", ["codex", "grok", "codex", "xmatrix"]);
-    assert.equal(result.stage, "handoff-successor");
-    assert.deepEqual(mentionsOf(result), draft.endsWith("@gr") ? ["codex:1:handoff:@grok"] : ["codex:1:handoff:@codex", "codex:1:handoff:@grok"]);
+    assert.notEqual(result.stage, "handoff-successor");
+    assert.deepEqual(mentionsOf(result), []);
   }
 });
 
@@ -880,7 +881,7 @@ test("a pending thread draft offers no parent instances, instance commands, or c
   const channel = threadDraftParentChannel();
 
   // Same Channel, same presence: only the scope differs.
-  assert.deepEqual(mentionsOf(resolveEnd("@codex:", channel)), ["codex:1", "codex:1:reborn", "codex:1:handoff"]);
+  assert.deepEqual(mentionsOf(resolveEnd("@codex:", channel)), ["codex:1"]);
   assert.deepEqual(mentionsOf(resolveEnd("@codex:", channel, null, [], null, {}, "none")), []);
 
   const inChannelCmds = resolveEnd("@codex:1 /", channel);
@@ -962,4 +963,15 @@ test("findActiveMention matches full-width ＠ and opening brackets, stops befor
   // Agent `/command` completion stays on the same line as `@instance`.
   assert.equal(findActiveMention("@codex:1\n/model", 15), null);
   assert.equal(findActiveMention("@codex:1 /model", 15)?.query, "codex:1 /model");
+});
+
+test("completeMention appends a space before newlines and advances past an existing space so completion closes", () => {
+  const agent = { id: "a1", name: "antigravity", kind: "agent", status: "online", mention: "antigravity" };
+  const eol = completeMention("第一行 @antigravity\n\n第二行", "第一行 @antigravity".length, agent);
+  assert.deepEqual(eol, { value: "第一行 @antigravity \n\n第二行", cursor: "第一行 @antigravity ".length });
+  assert.equal(findActiveMention(eol.value, eol.cursor), null);
+
+  const beforeSpace = completeMention("第一行 @ant 第二行", "第一行 @ant".length, agent);
+  assert.deepEqual(beforeSpace, { value: "第一行 @antigravity 第二行", cursor: "第一行 @antigravity ".length });
+  assert.equal(findActiveMention(beforeSpace.value, beforeSpace.cursor), null);
 });

@@ -13,8 +13,7 @@ export type { ProductRebornInstanceMention, ProductHandoffInstanceMention };
  */
 
 import type { HandoffSuccessor } from "./handoff-successor";
-import { agentPresetForLauncher, isAutoHandoffSuccessor, lifecycleRefusalText, sha256Hex,
-  type ChannelAttachment } from "@xmatrix/protocol";
+import { isAutoSummonCandidateBody, sha256Hex } from "@xmatrix/protocol";
 
 export interface ProductRebornTarget {
   instanceId: string;
@@ -80,10 +79,10 @@ export interface ProductAgentMentionPort {
     agentName: string;
     channelInstanceId: number;
   }): Promise<ProductRebornTarget | null>;
-  /** Jev's decision on a new conversation's first message that summons
-   * nobody: the harness to summon, or none. `window`: its Human author may choose first. */
+  /** Jev's decision on a zero-Agent live document block that summons nobody:
+   * the harness and optional canonical declarative summon text, or none. */
   decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean }):
-    Promise<{ claimed: boolean; harness?: string }>;
+    Promise<{ claimed: boolean; harness?: string; declaration?: string }>;
   /** Why a reborn or handoff was refused, recorded on the address that asked
    * (`key` names it) rather than posted as a message. */
   recordResult?(channelId: string, text: string, key: string, code?: string): Promise<void>;
@@ -96,27 +95,6 @@ export interface ProductAgentMentionPort {
     hostId?: string;
     error: string;
   }): void;
-}
-
-export interface ProductAgentMentionOrchestrationInput {
-  channelId: string;
-  messageId: string;
-  body: string;
-  actorUserId: string;
-  /** Canonical Channel authority commit timestamp for the trigger message. */
-  triggerCommittedAt?: string;
-  /** Hub observation time at the beginning of post-commit interpretation. */
-  interpretStartedAt?: string;
-  attachments?: ChannelAttachment[];
-  /** Direct product tasks have no source message to acknowledge or replay. */
-  sourceMessageExists?: boolean;
-  port: ProductAgentMentionPort;
-}
-
-export interface ProductAgentMentionOrchestrationResult {
-  considered: number;
-  spawned: number;
-  notices: string[];
 }
 
 function metadataString(metadata: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -147,46 +125,8 @@ function promptWithoutMentionRanges(body: string, mentions: readonly { start: nu
     ? `Message:\n\n${content.trimEnd()}` : next.trim();
 }
 
-function promptWithoutProductRebornMentions(body: string, mentions: readonly ProductRebornInstanceMention[]): string {
-  return promptWithoutMentionRanges(body, mentions);
-}
-
 function promptWithoutProductHandoffMentions(body: string, mentions: readonly ProductHandoffInstanceMention[]): string {
   return promptWithoutMentionRanges(body, mentions);
-}
-
-/** Host-safe key for `~/.xmatrix-management/<key>/` (daemon key bound: 128). */
-/**
- * After an Authority-authoritative message commit, summon each explicit
- * `@agent:new` target through Authority run/instance/daemon product APIs.
- */
-/**
- * Continuation lifecycle mentions (`:reborn`, `:handoff`). Starting a new
- * Instance (`@name`, `@name:new`, `@name:once`) is the registration dispatch's
- * alone; this path never creates one from a name.
- */
-export async function orchestrateProductAgentMentions(
-  input: ProductAgentMentionOrchestrationInput,
-): Promise<ProductAgentMentionOrchestrationResult> {
-  const rebornMentions = parseProductRebornInstanceMentions(input.body);
-  const handoffMentions = parseProductHandoffInstanceMentions(input.body);
-  if (rebornMentions.length === 0 && handoffMentions.length === 0) {
-    return { considered: 0, spawned: 0, notices: [] };
-  }
-  const empty: ProductAgentMentionOrchestrationResult = { considered: 0, spawned: 0, notices: [] };
-  const [reborn, handoff] = await Promise.all([
-    rebornMentions.length > 0
-      ? orchestrateProductAgentRebornMentions(input, rebornMentions)
-      : Promise.resolve(empty),
-    handoffMentions.length > 0
-      ? orchestrateProductAgentHandoffMentions(input, handoffMentions)
-      : Promise.resolve(empty),
-  ]);
-  return {
-    considered: reborn.considered + handoff.considered,
-    spawned: reborn.spawned + handoff.spawned,
-    notices: [...reborn.notices, ...handoff.notices],
-  };
 }
 
 /**
@@ -204,98 +144,21 @@ export async function orchestrateProductNewConversationStart(input: {
   port: ProductAgentMentionPort; channelId: string; messageId: string; body: string;
   /** A Human's message offers its author a short window to choose first. */
   authorKind?: "user" | "agent";
-}): Promise<{ harness?: string; refused?: string }> {
+}): Promise<{ harness?: string; declaration?: string; refused?: string }> {
   const channel = await input.port.getChannel(input.channelId);
-  if (!channel || channel.archivedAt || !input.body.trim()) return {};
+  if (!channel || channel.archivedAt || !isAutoSummonCandidateBody(input.body)) return {};
   const discussion = metadataString(channel.metadata, "fromPageId") ||
     (metadataString(channel.metadata, "fromChannelId") && metadataString(channel.metadata, "fromMessageId"));
   if (channel.metadata?.autoName !== true && !discussion) return {};
   try {
-    const { harness } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
+    const { harness, declaration } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
       body: input.body, window: input.authorKind === "user" });
-    return harness ? { harness } : {};
+    return harness ? { harness, ...(declaration ? { declaration } : {}) } : {};
   } catch (error) {
     const refused = registrationRefusalCode(error);
     input.port.reportDiagnostic?.({ stage: "summon", channelId: channel.id, messageId: input.messageId, error: refused });
     return { refused };
   }
-}
-
-/**
- * Say a refused continuation out loud.
- *
- * `:reborn` and `:handoff:` are off the Launch pipeline, so a target that is
- * missing, deleted, already handed off or bound to a different Profile writes
- * no launch row, no rejection and no chip, and `xmatrix diagnose` cannot see it
- * either. Without this the whole refusal existed only as a notice count in a
- * log line, and the mention looked like nothing had happened at all.
- */
-const refusal = (address: string, text: string, code?: string) => ({ address, text, ...(code ? { code } : {}) });
-
-async function publishContinuationNotices(
-  input: ProductAgentMentionOrchestrationInput,
-  notices: readonly { address: string; text: string; code?: string }[],
-): Promise<void> {
-  if (!input.port.recordResult) return;
-  for (const notice of notices) {
-    try {
-      await input.port.recordResult(input.channelId, notice.text, notice.address.toLowerCase(), notice.code);
-    } catch (error) {
-      input.port.reportDiagnostic?.({
-        stage: "system_notice",
-        channelId: input.channelId,
-        messageId: input.messageId,
-        error: error instanceof Error ? error.message : "command result recording failed",
-      });
-      // These are refusals, not successful-spawn decoration. A failed
-      // recording must remain an error to the caller, never a silent success.
-      throw error;
-    }
-  }
-}
-
-async function orchestrateProductAgentRebornMentions(
-  input: ProductAgentMentionOrchestrationInput,
-  mentions: readonly ProductRebornInstanceMention[],
-): Promise<ProductAgentMentionOrchestrationResult> {
-  const notices: { address: string; text: string; code?: string }[] = [];
-  const refuse = (address: string, code: string) =>
-    refusal(address, lifecycleRefusalText("reborn", code, { source: address }), code);
-  let spawned = 0;
-  for (const mention of mentions) {
-    const address = `@${mention.agentName}:${mention.channelInstanceId}`;
-    let target: ProductRebornTarget | null;
-    try {
-      target = await input.port.getRebornTarget({ channelId: input.channelId,
-        agentName: mention.agentName, channelInstanceId: mention.channelInstanceId });
-    } catch (error) {
-      input.port.reportDiagnostic?.({ stage: "summon", channelId: input.channelId,
-        messageId: input.messageId, error: error instanceof Error ? error.message : "Reborn target lookup failed" });
-      notices.push(refuse(address, "reborn_target_lookup_failed"));
-      continue;
-    }
-    if (!target) {
-      notices.push(refuse(address, "lifecycle_source_not_found"));
-      continue;
-    }
-    if (target.channelId !== input.channelId || target.channelInstanceId !== mention.channelInstanceId) {
-      notices.push(refuse(address, "lifecycle_source_invalid"));
-      continue;
-    }
-    try {
-      await input.port.prepareRegisteredReborn({ channelId: input.channelId,
-        sourceInstanceId: target.instanceId, sourceMessageId: input.messageId,
-        sourceMention: input.body.slice(mention.start, mention.end),
-        prompt: promptWithoutProductRebornMentions(input.body, mentions) });
-      spawned++;
-    } catch (error) {
-      const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
-        ? (error as { code: string }).code : "registration_reborn_failed";
-      notices.push(refuse(address, /^[a-z][a-z0-9_]{0,79}$/u.test(code) ? code : "registration_reborn_failed"));
-    }
-  }
-  await publishContinuationNotices(input, notices);
-  return { considered: mentions.length, spawned, notices: notices.map((notice) => notice.text) };
 }
 
 /** Build the exact HandoffSuccessor request from a parsed mention and resolved source target. */
@@ -334,69 +197,4 @@ export async function buildHandoffSuccessorFromMention(input: {
     sourceMention: input.body.slice(mention.start, mention.end),
     ...(input.selectionIndex ? { selectionIndex: input.selectionIndex } : {}),
   };
-}
-
-async function orchestrateProductAgentHandoffMentions(
-  input: ProductAgentMentionOrchestrationInput,
-  mentions: readonly ProductHandoffInstanceMention[],
-): Promise<ProductAgentMentionOrchestrationResult> {
-  const resolveSource = input.port.getHandoffTarget?.bind(input.port) ??
-    input.port.getRebornTarget.bind(input.port);
-  const notices: { address: string; text: string; code?: string }[] = [];
-  const refuse = (address: string, successor: string, code: string) =>
-    refusal(address, lifecycleRefusalText("handoff", code, { source: address, successor }), code);
-  let spawned = 0;
-  for (let selectionIndex = 0; selectionIndex < mentions.length; selectionIndex++) {
-    const mention = mentions[selectionIndex]!;
-    const address = `@${mention.sourceAgentName}:${mention.channelInstanceId}`;
-    const successorLabel = mention.conditionFirst
-      ? input.body.slice(mention.successorStart, mention.end)
-      : `@${mention.successorName}`;
-    const auto = mention.conditionFirst ? !mention.tags.harness : isAutoHandoffSuccessor(mention.successorName);
-    const harness = mention.tags.harness ?? (auto ? undefined : agentPresetForLauncher(mention.successorName)?.id);
-    if (mention.error) {
-      notices.push(refuse(address, successorLabel, "invalid_registration_launch"));
-      continue;
-    }
-    const target = await resolveSource({ channelId: input.channelId,
-      agentName: mention.sourceAgentName, channelInstanceId: mention.channelInstanceId });
-    if (!target) {
-      notices.push(refuse(address, successorLabel, "lifecycle_source_not_found"));
-      continue;
-    }
-    if (target.channelId !== input.channelId || target.channelInstanceId !== mention.channelInstanceId) {
-      notices.push(refuse(address, successorLabel, "lifecycle_source_invalid"));
-      continue;
-    }
-    // Management and direct-conversation directories belong to their purpose.
-    const routedAs = metadataString(target.metadata, "routedAs");
-    if (routedAs?.startsWith("management_") || routedAs === "direct_conversation") {
-      notices.push(refuse(address, successorLabel, "handoff_source_not_transferable"));
-      continue;
-    }
-    if (!input.port.handOff || (!auto && !harness)) {
-      notices.push(refuse(address, successorLabel, "registration_handoff_failed"));
-      continue;
-    }
-    try {
-      await input.port.handOff(await buildHandoffSuccessorFromMention({
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        body: input.body,
-        mentions,
-        mention,
-        selectionIndex,
-        target,
-        ...(harness ? { harness } : {}),
-      }));
-      spawned++;
-    } catch (error) {
-      const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
-        ? (error as { code: string }).code : "registration_handoff_failed";
-      notices.push(refuse(address, successorLabel, /^[a-z][a-z0-9_]{0,79}$/u.test(code) ? code : "registration_handoff_failed"));
-    }
-  }
-  await publishContinuationNotices(input, notices);
-  return { considered: mentions.length, spawned, notices: notices.map((notice) => notice.text) };
 }

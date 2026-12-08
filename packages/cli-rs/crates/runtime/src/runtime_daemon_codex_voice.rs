@@ -18,20 +18,21 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
 use xmatrix_cli_core::machine_daemon_connection::{
-    MachineCodexVoiceEvent, MachineCodexVoiceInitialItem, MachineCodexVoiceOutcome,
+    MachineCodexVoiceDynamicTool, MachineCodexVoiceEvent, MachineCodexVoiceInitialItem,
+    MachineCodexVoiceOutcome,
 };
 
 use crate::runtime_daemon_harness_action::registry_preset;
 use crate::runtime_daemon_harness_inventory::{harness_command, resolve_launcher};
 
-const MAX_ACTIVE_SESSIONS: usize = 2;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const MAX_ERROR_CHARS: usize = 1_000;
-const MAX_EVENT_TEXT_CHARS: usize = 4_000;
+const MAX_EVENT_TEXT_CHARS: usize = 8_000;
 const MAX_EVENT_BUFFER_LEN: usize = 64;
 const MAX_EVENTS_PER_POLL: usize = 32;
+const MAX_PENDING_TOOL_CALLS: usize = 32;
 const MAX_VOICE_CATALOG_ENTRIES: usize = 64;
 const VOICE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_POLL_WAIT_MS: u64 = 8_000;
@@ -47,9 +48,32 @@ struct CachedVoiceCatalog {
 static VOICE_CATALOG_CACHE: LazyLock<Mutex<Option<CachedVoiceCatalog>>> =
     LazyLock::new(Default::default);
 
+pub(crate) struct CodexVoiceExecuteInput {
+    pub session_id: String,
+    pub action: String,
+    pub sdp_offer: Option<String>,
+    pub voice: Option<String>,
+    pub instructions: Option<String>,
+    pub brain_instructions: Option<String>,
+    pub initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
+    pub dynamic_tools: Option<Vec<MachineCodexVoiceDynamicTool>>,
+    pub role: Option<String>,
+    pub text: Option<String>,
+    pub call_id: Option<String>,
+    pub success: Option<bool>,
+    pub after_seq: Option<u64>,
+    pub wait_ms: Option<u64>,
+}
+
 enum SessionControl {
     AppendText {
         role: String,
+        text: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    ToolResult {
+        call_id: String,
+        success: bool,
         text: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -66,7 +90,7 @@ struct VoiceEventBuffer {
 }
 
 impl VoiceEventBuffer {
-    fn push(&mut self, kind: &str, text: String, item_id: Option<String>) {
+    fn push(&mut self, kind: &str, text: String, item_id: Option<String>, tool: Option<String>) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -80,6 +104,10 @@ impl VoiceEventBuffer {
             item_id: item_id.and_then(|id| {
                 let t = id.trim();
                 (!t.is_empty()).then(|| t.chars().take(128).collect())
+            }),
+            tool: tool.and_then(|name| {
+                let t = name.trim();
+                (!t.is_empty()).then(|| t.chars().take(64).collect())
             }),
         });
         while self.items.len() > MAX_EVENT_BUFFER_LEN {
@@ -101,14 +129,119 @@ impl VoiceEventBuffer {
 }
 
 struct ActiveVoiceSession {
-    started_at: Instant,
+    epoch: u64,
     control: mpsc::Sender<SessionControl>,
     events: Arc<Mutex<VoiceEventBuffer>>,
     notify: Arc<Notify>,
 }
 
-static ACTIVE_SESSIONS: LazyLock<Mutex<HashMap<String, ActiveVoiceSession>>> =
-    LazyLock::new(Default::default);
+#[derive(Default)]
+struct VoiceSessionRegistry {
+    latest_start_epoch: u64,
+    in_flight: HashMap<String, (u64, Arc<Notify>)>,
+    active: HashMap<String, ActiveVoiceSession>,
+}
+
+impl VoiceSessionRegistry {
+    /// Atomically claims the single live voice slot on this machine, cancelling
+    /// any in-flight handshake and evicting any active session so two live voice
+    /// connections can never coexist.
+    fn begin_start(
+        &mut self,
+        session_id: &str,
+    ) -> (u64, Arc<Notify>, Vec<Arc<Notify>>, Vec<ActiveVoiceSession>) {
+        self.latest_start_epoch = self.latest_start_epoch.saturating_add(1);
+        let epoch = self.latest_start_epoch;
+        let to_cancel: Vec<Arc<Notify>> = self
+            .in_flight
+            .drain()
+            .map(|(_, (_, notify))| notify)
+            .collect();
+        let to_stop: Vec<ActiveVoiceSession> = self.active.drain().map(|(_, entry)| entry).collect();
+        for entry in &to_stop {
+            {
+                let mut guard = entry.events.lock_unpoisoned();
+                if !guard.closed {
+                    guard.closed = true;
+                    guard.push(
+                        "closed",
+                        "Superseded by a newer Codex voice session".to_string(),
+                        None,
+                        None,
+                    );
+                }
+            }
+            entry.notify.notify_waiters();
+        }
+        let my_cancel = Arc::new(Notify::new());
+        self.in_flight
+            .insert(session_id.to_string(), (epoch, Arc::clone(&my_cancel)));
+        (epoch, my_cancel, to_cancel, to_stop)
+    }
+
+    fn is_start_current(&self, session_id: &str, epoch: u64) -> bool {
+        self.latest_start_epoch == epoch
+            && self
+                .in_flight
+                .get(session_id)
+                .is_some_and(|(stored, _)| *stored == epoch)
+    }
+
+    fn abort_start(&mut self, session_id: &str, epoch: u64) {
+        if self
+            .in_flight
+            .get(session_id)
+            .is_some_and(|(stored, _)| *stored == epoch)
+        {
+            self.in_flight.remove(session_id);
+        }
+    }
+
+    fn commit_start(
+        &mut self,
+        session_id: String,
+        epoch: u64,
+        entry: ActiveVoiceSession,
+    ) -> bool {
+        if !self.is_start_current(&session_id, epoch) {
+            return false;
+        }
+        self.in_flight.remove(&session_id);
+        self.active.insert(session_id, entry);
+        true
+    }
+
+    fn cancel_or_remove(
+        &mut self,
+        session_id: &str,
+    ) -> (Option<Arc<Notify>>, Option<ActiveVoiceSession>) {
+        let cancel = self.in_flight.remove(session_id).map(|(_, notify)| notify);
+        let active = self.active.remove(session_id);
+        if let Some(entry) = &active {
+            {
+                let mut guard = entry.events.lock_unpoisoned();
+                if !guard.closed {
+                    guard.closed = true;
+                    guard.push("closed", "closed".to_string(), None, None);
+                }
+            }
+            entry.notify.notify_waiters();
+        }
+        (cancel, active)
+    }
+
+    fn remove_active_if_epoch(&mut self, session_id: &str, epoch: u64) {
+        if self
+            .active
+            .get(session_id)
+            .is_some_and(|entry| entry.epoch == epoch)
+        {
+            self.active.remove(session_id);
+        }
+    }
+}
+
+static VOICE_SESSIONS: LazyLock<Mutex<VoiceSessionRegistry>> = LazyLock::new(Default::default);
 
 fn bounded_error(message: impl AsRef<str>) -> String {
     let trimmed = message.as_ref().trim();
@@ -182,12 +315,74 @@ fn parse_list_voices_result(value: &Value) -> Result<(Vec<String>, Option<String
     Ok((voices, default_voice))
 }
 
+#[derive(Debug, PartialEq)]
+enum AppServerInbound {
+    Notification {
+        kind: &'static str,
+        text: String,
+        item_id: Option<String>,
+    },
+    ToolCall {
+        rpc_id: Value,
+        call_id: String,
+        tool: String,
+        arguments_json: String,
+    },
+    UnsupportedServerRequest {
+        rpc_id: Value,
+    },
+}
+
+fn parse_app_server_inbound(raw: &str, dual_brain: bool) -> Option<AppServerInbound> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let method = value.get("method").and_then(Value::as_str)?;
+
+    if let Some(rpc_id) = value.get("id")
+        && !rpc_id.is_null()
+    {
+        if method == "item/tool/call" {
+            let params = value.get("params")?;
+            let call_id = params.get("callId").and_then(Value::as_str)?.trim();
+            let tool = params.get("tool").and_then(Value::as_str)?.trim();
+            if call_id.is_empty() || tool.is_empty() {
+                return Some(AppServerInbound::UnsupportedServerRequest {
+                    rpc_id: rpc_id.clone(),
+                });
+            }
+            let arguments_json = params
+                .get("arguments")
+                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()))
+                .unwrap_or_else(|| "{}".to_string());
+            return Some(AppServerInbound::ToolCall {
+                rpc_id: rpc_id.clone(),
+                call_id: call_id.to_string(),
+                tool: tool.to_string(),
+                arguments_json,
+            });
+        }
+        return Some(AppServerInbound::UnsupportedServerRequest {
+            rpc_id: rpc_id.clone(),
+        });
+    }
+
+    let (kind, text, item_id) = parse_app_server_notification_value(method, value.get("params")?, dual_brain)?;
+    Some(AppServerInbound::Notification { kind, text, item_id })
+}
+
 /// Parses sideband realtime notifications emitted on `codex app-server` stdout
 /// into normalized `(kind, text, item_id)` tuples for the browser client.
+#[cfg(test)]
 fn parse_app_server_notification(raw: &str) -> Option<(&'static str, String, Option<String>)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let method = value.get("method").and_then(Value::as_str)?;
-    let params = value.get("params")?;
+    parse_app_server_notification_value(method, value.get("params")?, false)
+}
+
+fn parse_app_server_notification_value(
+    method: &str,
+    params: &Value,
+    dual_brain: bool,
+) -> Option<(&'static str, String, Option<String>)> {
     match method {
         "thread/realtime/itemAdded" => {
             let item = params.get("item")?.as_object()?;
@@ -221,7 +416,11 @@ fn parse_app_server_notification(raw: &str) -> Option<(&'static str, String, Opt
                         })
                     })
             })?;
-            Some(("delegation", text, item_id))
+            // In dual-brain mode Codex itself handles the handoff natively; emit
+            // a quiet status event so the UI can show background thinking progress
+            // without double-running legacy browser delegation handlers.
+            let kind = if dual_brain { "reasoning" } else { "delegation" };
+            Some((kind, text, item_id))
         }
         "thread/realtime/transcript/done" => {
             let role = params.get("role").and_then(Value::as_str)?;
@@ -498,57 +697,48 @@ async fn wait_for_realtime_sdp(
     }
 }
 
-async fn evict_if_full(exclude_session_id: &str) {
-    let to_stop: Vec<mpsc::Sender<SessionControl>> = {
-        let mut sessions = ACTIVE_SESSIONS.lock_unpoisoned();
-        let mut evicted = Vec::new();
-        if let Some(existing) = sessions.remove(exclude_session_id) {
-            evicted.push(existing.control);
-        }
-        while sessions.len() >= MAX_ACTIVE_SESSIONS {
-            if let Some(oldest_key) = sessions
-                .iter()
-                .min_by_key(|(_, entry)| entry.started_at)
-                .map(|(key, _)| key.clone())
-            {
-                if let Some(old) = sessions.remove(&oldest_key) {
-                    evicted.push(old.control);
-                }
-            } else {
-                break;
-            }
-        }
-        evicted
-    };
-    for control in to_stop {
+async fn cleanup_app_server_process(
+    child: &mut tokio::process::Child,
+    tree: Option<crate::process_tree::ProcessTreeGuard>,
+    directory: &std::path::Path,
+) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    drop(tree);
+    let _ = tokio::fs::remove_dir_all(directory).await;
+}
+
+async fn stop_evicted_sessions(sessions: Vec<ActiveVoiceSession>, timeout: Duration) {
+    for entry in sessions {
         let (tx, rx) = oneshot::channel();
-        if control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+        if entry.control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
+            let _ = tokio::time::timeout(timeout, rx).await;
         }
     }
 }
 
-pub(crate) async fn execute(
-    session_id: String,
-    action: String,
-    sdp_offer: Option<String>,
-    voice: Option<String>,
-    instructions: Option<String>,
-    initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
-    role: Option<String>,
-    text: Option<String>,
-    after_seq: Option<u64>,
-    wait_ms: Option<u64>,
-) -> MachineCodexVoiceOutcome {
-    match action.as_str() {
+pub(crate) async fn execute(input: CodexVoiceExecuteInput) -> MachineCodexVoiceOutcome {
+    match input.action.as_str() {
         "start" => {
-            start_session(session_id, sdp_offer, voice, instructions, initial_items).await
+            start_session(
+                input.session_id,
+                input.sdp_offer,
+                input.voice,
+                input.instructions,
+                input.brain_instructions,
+                input.initial_items,
+                input.dynamic_tools,
+            )
+            .await
         }
-        "append_context" => append_context(session_id, role, text).await,
-        "poll_events" => poll_events(session_id, after_seq.unwrap_or(0), wait_ms).await,
-        "list_voices" => list_voices(session_id).await,
-        "stop" => stop_session(session_id).await,
-        _ => failed(&session_id, &action, "Unsupported Codex voice action"),
+        "append_context" => append_context(input.session_id, input.role, input.text).await,
+        "tool_result" => {
+            submit_tool_result(input.session_id, input.call_id, input.success, input.text).await
+        }
+        "poll_events" => poll_events(input.session_id, input.after_seq.unwrap_or(0), input.wait_ms).await,
+        "list_voices" => list_voices(input.session_id).await,
+        "stop" => stop_session(input.session_id).await,
+        _ => failed(&input.session_id, &input.action, "Unsupported Codex voice action"),
     }
 }
 
@@ -557,7 +747,9 @@ async fn start_session(
     sdp_offer: Option<String>,
     voice: Option<String>,
     instructions: Option<String>,
+    brain_instructions: Option<String>,
     initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
+    dynamic_tools: Option<Vec<MachineCodexVoiceDynamicTool>>,
 ) -> MachineCodexVoiceOutcome {
     let Some(sdp_offer) = sdp_offer.filter(|s| !s.trim().is_empty()) else {
         return failed(&session_id, "start", "Missing WebRTC SDP offer");
@@ -567,7 +759,23 @@ async fn start_session(
         Err(message) => return failed(&session_id, "start", message),
     };
 
-    evict_if_full(&session_id).await;
+    let (my_epoch, my_cancel, to_cancel, to_stop) = {
+        VOICE_SESSIONS.lock_unpoisoned().begin_start(&session_id)
+    };
+    for cancel in to_cancel {
+        cancel.notify_waiters();
+    }
+    stop_evicted_sessions(to_stop, Duration::from_secs(2)).await;
+
+    let cancelled = my_cancel.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
+    if !VOICE_SESSIONS
+        .lock_unpoisoned()
+        .is_start_current(&session_id, my_epoch)
+    {
+        return failed(&session_id, "start", "Codex voice session was superseded or stopped");
+    }
 
     let AppServerProcess {
         directory,
@@ -577,7 +785,12 @@ async fn start_session(
         mut lines,
     } = match spawn_app_server(&program, &session_id).await {
         Ok(proc) => proc,
-        Err(message) => return failed(&session_id, "start", message),
+        Err(message) => {
+            VOICE_SESSIONS
+                .lock_unpoisoned()
+                .abort_start(&session_id, my_epoch);
+            return failed(&session_id, "start", message);
+        }
     };
 
     let handshake = async {
@@ -600,14 +813,45 @@ async fn start_session(
             return Err("Codex is not signed in on this machine. Run `codex login` first.".to_string());
         }
 
-        // 3. Start ephemeral thread
+        // 3. Start ephemeral thread (with Space dynamicTools & read-only sandbox for dual-brain mode)
+        let has_dynamic_tools = dynamic_tools.as_ref().is_some_and(|tools| !tools.is_empty());
+        let mut thread_params = serde_json::Map::new();
+        thread_params.insert("ephemeral".to_string(), Value::Bool(true));
+        if has_dynamic_tools {
+            thread_params.insert("sandbox".to_string(), Value::String("read-only".to_string()));
+            thread_params.insert("approvalPolicy".to_string(), Value::String("never".to_string()));
+            if let Some(dev_prompt) = brain_instructions.as_ref() {
+                thread_params.insert(
+                    "developerInstructions".to_string(),
+                    Value::String(dev_prompt.clone()),
+                );
+            }
+            if let Some(tools) = dynamic_tools {
+                thread_params.insert(
+                    "dynamicTools".to_string(),
+                    Value::Array(
+                        tools
+                            .into_iter()
+                            .map(|tool| {
+                                json!({
+                                    "type": "function",
+                                    "name": tool.name,
+                                    "description": tool.description,
+                                    "inputSchema": tool.input_schema,
+                                })
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+        }
         write_json_line(
             &mut stdin,
             &json!({
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "thread/start",
-                "params": { "ephemeral": true }
+                "params": Value::Object(thread_params)
             }),
         )
         .await?;
@@ -629,7 +873,16 @@ async fn start_session(
             "transport".to_string(),
             json!({ "type": "webrtc", "sdp": sdp_offer }),
         );
-        start_params.insert("clientManagedHandoffs".to_string(), Value::Bool(true));
+        start_params.insert("clientManagedHandoffs".to_string(), Value::Bool(!has_dynamic_tools));
+        if has_dynamic_tools {
+            start_params.insert("backendReasoningStatus".to_string(), Value::Bool(true));
+            if let Some(start_note) = brain_instructions {
+                start_params.insert(
+                    "realtimeStartInstructions".to_string(),
+                    Value::String(start_note),
+                );
+            }
+        }
         if let Some(voice_name) = voice {
             start_params.insert("voice".to_string(), Value::String(voice_name));
         }
@@ -662,42 +915,65 @@ async fn start_session(
         .await?;
 
         let (sdp_answer, realtime_session_id) = wait_for_realtime_sdp(&mut lines, 4, &thread_id).await?;
-        Ok::<(String, String, Option<String>), String>((thread_id, sdp_answer, realtime_session_id))
+        Ok::<(String, String, Option<String>, bool), String>((
+            thread_id,
+            sdp_answer,
+            realtime_session_id,
+            has_dynamic_tools,
+        ))
     };
 
-    let (thread_id, sdp_answer, realtime_session_id) =
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(message)) => {
-                let _ = child.kill().await;
-                drop(tree);
-                let _ = tokio::fs::remove_dir_all(&directory).await;
-                return failed(&session_id, "start", message);
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                drop(tree);
-                let _ = tokio::fs::remove_dir_all(&directory).await;
-                return failed(
-                    &session_id,
-                    "start",
-                    "Timed out waiting for Codex WebRTC answer (ensure Codex CLI is up to date and signed in)",
-                );
-            }
-        };
+    let outcome = tokio::select! {
+        biased;
+        _ = &mut cancelled => Err("Codex voice session was superseded or stopped".to_string()),
+        result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake) => match result {
+            Ok(Ok(ready)) => Ok(ready),
+            Ok(Err(message)) => Err(message),
+            Err(_) => Err(
+                "Timed out waiting for Codex WebRTC answer (ensure Codex CLI is up to date and signed in)"
+                    .to_string(),
+            ),
+        }
+    };
+
+    let (thread_id, sdp_answer, realtime_session_id, dual_brain) = match outcome {
+        Ok(ready) => ready,
+        Err(message) => {
+            VOICE_SESSIONS
+                .lock_unpoisoned()
+                .abort_start(&session_id, my_epoch);
+            cleanup_app_server_process(&mut child, tree, &directory).await;
+            return failed(&session_id, "start", message);
+        }
+    };
 
     let (control_tx, mut control_rx) = mpsc::channel::<SessionControl>(32);
     let event_buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
     let event_notify = Arc::new(Notify::new());
-    ACTIVE_SESSIONS.lock_unpoisoned().insert(
+    let committed = VOICE_SESSIONS.lock_unpoisoned().commit_start(
         session_id.clone(),
+        my_epoch,
         ActiveVoiceSession {
-            started_at: Instant::now(),
+            epoch: my_epoch,
             control: control_tx,
             events: Arc::clone(&event_buf),
             notify: Arc::clone(&event_notify),
         },
     );
+    if !committed {
+        let _ = write_json_line(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "thread/realtime/stop",
+                "params": { "threadId": thread_id }
+            }),
+        )
+        .await;
+        cleanup_app_server_process(&mut child, tree, &directory).await;
+        return failed(&session_id, "start", "Codex voice session was superseded or stopped");
+    }
 
     let bg_session_id = session_id.clone();
     let bg_thread_id = thread_id.clone();
@@ -706,6 +982,7 @@ async fn start_session(
     tokio::spawn(async move {
         let _tree = tree;
         let mut next_rpc_id: u64 = 10;
+        let mut pending_tool_calls: HashMap<String, Value> = HashMap::new();
         let deadline = tokio::time::sleep(MAX_SESSION_LIFETIME);
         tokio::pin!(deadline);
         loop {
@@ -716,19 +993,64 @@ async fn start_session(
                 line = lines.next_line() => {
                     match line {
                         Ok(Some(raw)) => {
-                            if let Some((kind, text, item_id)) = parse_app_server_notification(&raw) {
-                                let is_closed = kind == "closed";
-                                {
-                                    let mut guard = bg_events.lock_unpoisoned();
-                                    guard.push(kind, text, item_id);
+                            match parse_app_server_inbound(&raw, dual_brain) {
+                                Some(AppServerInbound::Notification { kind, text, item_id }) => {
+                                    let is_closed = kind == "closed";
+                                    {
+                                        let mut guard = bg_events.lock_unpoisoned();
+                                        guard.push(kind, text, item_id, None);
+                                        if is_closed {
+                                            guard.closed = true;
+                                        }
+                                    }
+                                    bg_notify.notify_waiters();
                                     if is_closed {
-                                        guard.closed = true;
+                                        break;
                                     }
                                 }
-                                bg_notify.notify_waiters();
-                                if is_closed {
-                                    break;
+                                Some(AppServerInbound::ToolCall {
+                                    rpc_id,
+                                    call_id,
+                                    tool,
+                                    arguments_json,
+                                }) => {
+                                    if pending_tool_calls.len() >= MAX_PENDING_TOOL_CALLS {
+                                        let _ = write_json_line(
+                                            &mut stdin,
+                                            &json!({
+                                                "jsonrpc": "2.0",
+                                                "id": rpc_id,
+                                                "result": {
+                                                    "success": false,
+                                                    "errorMessage": "Too many concurrent voice tool calls",
+                                                }
+                                            }),
+                                        )
+                                        .await;
+                                        continue;
+                                    }
+                                    pending_tool_calls.insert(call_id.clone(), rpc_id);
+                                    {
+                                        let mut guard = bg_events.lock_unpoisoned();
+                                        guard.push("tool_call", arguments_json, Some(call_id), Some(tool));
+                                    }
+                                    bg_notify.notify_waiters();
                                 }
+                                Some(AppServerInbound::UnsupportedServerRequest { rpc_id }) => {
+                                    let _ = write_json_line(
+                                        &mut stdin,
+                                        &json!({
+                                            "jsonrpc": "2.0",
+                                            "id": rpc_id,
+                                            "error": {
+                                                "code": -32601,
+                                                "message": "Interactive host approvals are unavailable in voice mode; use registered Space tools instead.",
+                                            }
+                                        }),
+                                    )
+                                    .await;
+                                }
+                                None => {}
                             }
                         }
                         _ => break,
@@ -758,6 +1080,38 @@ async fn start_session(
                             .await;
                             let _ = reply.send(res);
                         }
+                        SessionControl::ToolResult {
+                            call_id,
+                            success,
+                            text,
+                            reply,
+                        } => {
+                            let Some(rpc_id) = pending_tool_calls.remove(&call_id) else {
+                                let _ = reply.send(Err("Unknown or already completed voice tool call".to_string()));
+                                continue;
+                            };
+                            let result_payload = if success {
+                                json!({
+                                    "success": true,
+                                    "contentItems": [{ "type": "inputText", "text": text }],
+                                })
+                            } else {
+                                json!({
+                                    "success": false,
+                                    "errorMessage": text,
+                                })
+                            };
+                            let res = write_json_line(
+                                &mut stdin,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": rpc_id,
+                                    "result": result_payload,
+                                }),
+                            )
+                            .await;
+                            let _ = reply.send(res);
+                        }
                         SessionControl::Stop { reply } => {
                             let id = next_rpc_id;
                             let _ = write_json_line(
@@ -781,11 +1135,13 @@ async fn start_session(
             let mut guard = bg_events.lock_unpoisoned();
             if !guard.closed {
                 guard.closed = true;
-                guard.push("closed", "closed".to_string(), None);
+                guard.push("closed", "closed".to_string(), None, None);
             }
         }
         bg_notify.notify_waiters();
-        ACTIVE_SESSIONS.lock_unpoisoned().remove(&bg_session_id);
+        VOICE_SESSIONS
+            .lock_unpoisoned()
+            .remove_active_if_epoch(&bg_session_id, my_epoch);
         let _ = child.kill().await;
         let _ = child.wait().await;
         let _ = tokio::fs::remove_dir_all(&directory).await;
@@ -904,8 +1260,9 @@ async fn poll_events(
     after_seq: u64,
     wait_ms: Option<u64>,
 ) -> MachineCodexVoiceOutcome {
-    let target = ACTIVE_SESSIONS
+    let target = VOICE_SESSIONS
         .lock_unpoisoned()
+        .active
         .get(&session_id)
         .map(|entry| (Arc::clone(&entry.events), Arc::clone(&entry.notify)));
     let Some((events, notify)) = target else {
@@ -930,6 +1287,47 @@ async fn poll_events(
     }
 }
 
+fn sent_outcome(session_id: String, action: &str) -> MachineCodexVoiceOutcome {
+    MachineCodexVoiceOutcome {
+        session_id,
+        action: action.to_string(),
+        status: "sent".to_string(),
+        sdp_answer: None,
+        thread_id: None,
+        realtime_session_id: None,
+        events: None,
+        next_seq: None,
+        voices: None,
+        default_voice: None,
+        error: None,
+    }
+}
+
+async fn send_session_control(
+    session_id: String,
+    action: &str,
+    build: impl FnOnce(oneshot::Sender<Result<(), String>>) -> SessionControl,
+    timeout_msg: &str,
+) -> MachineCodexVoiceOutcome {
+    let sender = VOICE_SESSIONS
+        .lock_unpoisoned()
+        .active
+        .get(&session_id)
+        .map(|entry| entry.control.clone());
+    let Some(sender) = sender else {
+        return failed(&session_id, action, "Codex voice session is no longer active");
+    };
+    let (tx, rx) = oneshot::channel();
+    if sender.send(build(tx)).await.is_err() {
+        return failed(&session_id, action, "Codex voice session closed");
+    }
+    match tokio::time::timeout(CONTROL_TIMEOUT, rx).await {
+        Ok(Ok(Ok(()))) => sent_outcome(session_id, action),
+        Ok(Ok(Err(err))) => failed(&session_id, action, err),
+        _ => failed(&session_id, action, timeout_msg),
+    }
+}
+
 async fn append_context(
     session_id: String,
     role: Option<String>,
@@ -941,56 +1339,53 @@ async fn append_context(
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
         return failed(&session_id, "append_context", "Missing text for context append");
     };
-    let sender = ACTIVE_SESSIONS
-        .lock_unpoisoned()
-        .get(&session_id)
-        .map(|entry| entry.control.clone());
-    let Some(sender) = sender else {
-        return failed(&session_id, "append_context", "Codex voice session is no longer active");
+    send_session_control(
+        session_id,
+        "append_context",
+        |reply| SessionControl::AppendText { role, text, reply },
+        "Timed out appending context to Codex voice session",
+    )
+    .await
+}
+
+async fn submit_tool_result(
+    session_id: String,
+    call_id: Option<String>,
+    success: Option<bool>,
+    text: Option<String>,
+) -> MachineCodexVoiceOutcome {
+    let Some(call_id) = call_id.filter(|id| !id.trim().is_empty()) else {
+        return failed(&session_id, "tool_result", "Missing callId for tool_result");
     };
-    let (tx, rx) = oneshot::channel();
-    if sender
-        .send(SessionControl::AppendText {
-            role,
+    let Some(success) = success else {
+        return failed(&session_id, "tool_result", "Missing success flag for tool_result");
+    };
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return failed(&session_id, "tool_result", "Missing text for tool_result");
+    };
+    send_session_control(
+        session_id,
+        "tool_result",
+        |reply| SessionControl::ToolResult {
+            call_id,
+            success,
             text,
-            reply: tx,
-        })
-        .await
-        .is_err()
-    {
-        return failed(&session_id, "append_context", "Codex voice session closed");
-    }
-    match tokio::time::timeout(CONTROL_TIMEOUT, rx).await {
-        Ok(Ok(Ok(()))) => MachineCodexVoiceOutcome {
-            session_id,
-            action: "append_context".to_string(),
-            status: "sent".to_string(),
-            sdp_answer: None,
-            thread_id: None,
-            realtime_session_id: None,
-            events: None,
-            next_seq: None,
-            voices: None,
-            default_voice: None,
-            error: None,
+            reply,
         },
-        Ok(Ok(Err(err))) => failed(&session_id, "append_context", err),
-        _ => failed(&session_id, "append_context", "Timed out appending context to Codex voice session"),
-    }
+        "Timed out submitting tool result to Codex voice session",
+    )
+    .await
 }
 
 async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
-    let removed = ACTIVE_SESSIONS.lock_unpoisoned().remove(&session_id);
+    let (cancel, removed) = VOICE_SESSIONS
+        .lock_unpoisoned()
+        .cancel_or_remove(&session_id);
+    if let Some(cancel) = cancel {
+        cancel.notify_waiters();
+    }
     if let Some(entry) = removed {
-        {
-            let mut guard = entry.events.lock_unpoisoned();
-            guard.closed = true;
-        }
-        entry.notify.notify_waiters();
-        let (tx, rx) = oneshot::channel();
-        if entry.control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
-            let _ = tokio::time::timeout(CONTROL_TIMEOUT, rx).await;
-        }
+        stop_evicted_sessions(vec![entry], CONTROL_TIMEOUT).await;
     }
     MachineCodexVoiceOutcome {
         session_id,
@@ -1089,10 +1484,10 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
         let notify = Arc::new(Notify::new());
-        ACTIVE_SESSIONS.lock_unpoisoned().insert(
+        VOICE_SESSIONS.lock_unpoisoned().active.insert(
             sid.clone(),
             ActiveVoiceSession {
-                started_at: Instant::now(),
+                epoch: 99,
                 control: tx,
                 events: Arc::clone(&buf),
                 notify: Arc::clone(&notify),
@@ -1105,13 +1500,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
             buf_writer
                 .lock_unpoisoned()
-                .push("delegation", "往下滑".to_string(), Some("del-42".to_string()));
+                .push("delegation", "往下滑".to_string(), Some("del-42".to_string()), None);
             notify_writer.notify_waiters();
         });
 
         let started = Instant::now();
         let outcome = poll_events(sid.clone(), 0, Some(3_000)).await;
-        ACTIVE_SESSIONS.lock_unpoisoned().remove(&sid);
+        VOICE_SESSIONS
+            .lock_unpoisoned()
+            .remove_active_if_epoch(&sid, 99);
 
         assert_eq!(outcome.status, "events");
         assert_eq!(outcome.next_seq, Some(1));
@@ -1161,5 +1558,140 @@ mod tests {
         assert_eq!(parse_list_voices_result(&empty), Ok((Vec::new(), None)));
 
         assert!(parse_list_voices_result(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn parses_dynamic_tool_call_and_dual_brain_handoff_inbound_messages() {
+        let tool_call = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "item/tool/call",
+            "params": {
+                "callId": "call-abc",
+                "threadId": "t-1",
+                "turnId": "turn-1",
+                "tool": "space_page_search",
+                "arguments": { "query": "Voice Companion" }
+            }
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_inbound(&tool_call, true),
+            Some(AppServerInbound::ToolCall {
+                rpc_id: json!(42),
+                call_id: "call-abc".to_string(),
+                tool: "space_page_search".to_string(),
+                arguments_json: "{\"query\":\"Voice Companion\"}".to_string(),
+            })
+        );
+
+        let approval = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "req-9",
+            "method": "item/commandExecution/requestApproval",
+            "params": {}
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_inbound(&approval, true),
+            Some(AppServerInbound::UnsupportedServerRequest {
+                rpc_id: json!("req-9"),
+            })
+        );
+
+        let handoff = serde_json::json!({
+            "method": "thread/realtime/itemAdded",
+            "params": {
+                "threadId": "t-1",
+                "item": {
+                    "type": "handoff_request",
+                    "item_id": "del-9",
+                    "input_transcript": "看看整个空间有什么卡点"
+                }
+            }
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_inbound(&handoff, true),
+            Some(AppServerInbound::Notification {
+                kind: "reasoning",
+                text: "看看整个空间有什么卡点".to_string(),
+                item_id: Some("del-9".to_string()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn registry_enforces_single_live_session_and_cancels_superseded_handshakes() {
+        let mut registry = VoiceSessionRegistry::default();
+
+        // Start session 1 and verify an overlapping start 2 cancels session 1's in-flight handshake.
+        let (epoch1, cancel1, to_cancel1, to_stop1) = registry.begin_start("session-1");
+        assert!(to_cancel1.is_empty());
+        assert!(to_stop1.is_empty());
+        assert!(registry.is_start_current("session-1", epoch1));
+
+        let wait_cancel1 = cancel1.notified();
+        tokio::pin!(wait_cancel1);
+        wait_cancel1.as_mut().enable();
+
+        let (epoch2, _cancel2, to_cancel2, to_stop2) = registry.begin_start("session-2");
+        assert_eq!(to_cancel2.len(), 1);
+        assert!(to_stop2.is_empty());
+        to_cancel2[0].notify_waiters();
+        tokio::time::timeout(Duration::from_millis(100), wait_cancel1)
+            .await
+            .expect("superseded handshake must be notified immediately");
+
+        // Stale session 1 can never commit into active after session 2 took the slot.
+        let (tx1, _rx1) = mpsc::channel(1);
+        let stale_commit = registry.commit_start(
+            "session-1".to_string(),
+            epoch1,
+            ActiveVoiceSession {
+                epoch: epoch1,
+                control: tx1,
+                events: Arc::new(Mutex::new(VoiceEventBuffer::default())),
+                notify: Arc::new(Notify::new()),
+            },
+        );
+        assert!(!stale_commit);
+        assert!(registry.active.is_empty());
+
+        // Session 2 commits cleanly as the sole active session.
+        let (tx2, _rx2) = mpsc::channel(1);
+        let events2 = Arc::new(Mutex::new(VoiceEventBuffer::default()));
+        let notify2 = Arc::new(Notify::new());
+        assert!(registry.commit_start(
+            "session-2".to_string(),
+            epoch2,
+            ActiveVoiceSession {
+                epoch: epoch2,
+                control: tx2,
+                events: Arc::clone(&events2),
+                notify: Arc::clone(&notify2),
+            },
+        ));
+        assert_eq!(registry.active.len(), 1);
+
+        // Starting session 3 immediately evicts active session 2 and pushes a closed event for its poller.
+        let (epoch3, cancel3, _to_cancel3, to_stop3) = registry.begin_start("session-3");
+        assert_eq!(to_stop3.len(), 1);
+        assert!(registry.active.is_empty());
+        let (batch2, _, closed2) = events2.lock_unpoisoned().take_after(0);
+        assert!(closed2);
+        assert_eq!(batch2.last().map(|e| e.kind.as_str()), Some("closed"));
+
+        // Stopping session 3 while still in handshake cancels it so it cannot commit afterward.
+        let wait_cancel3 = cancel3.notified();
+        tokio::pin!(wait_cancel3);
+        wait_cancel3.as_mut().enable();
+        let (stopped_cancel, stopped_active) = registry.cancel_or_remove("session-3");
+        assert!(stopped_active.is_none());
+        stopped_cancel.expect("in-flight cancel handle").notify_waiters();
+        tokio::time::timeout(Duration::from_millis(100), wait_cancel3)
+            .await
+            .expect("stopped in-flight handshake must be notified immediately");
+        assert!(!registry.is_start_current("session-3", epoch3));
     }
 }

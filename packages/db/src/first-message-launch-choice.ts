@@ -4,6 +4,7 @@ import type { FirstMessageLaunchChoiceRow } from "./first-message-launch-choice-
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
+import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { messageAuthoredForActor } from "./message-invocation-selections.js";
 
 /** Who decided a first message's launch: its author within the window, or Jev after it. */
@@ -140,6 +141,108 @@ export class PostgresFirstMessageLaunchChoiceRepository {
         WHERE channel_id=$1 AND message_id=$2 AND choice IS NULL AND failure_code IS NULL`,
       values: [input.channelId, input.messageId, input.failureCode.slice(0, 120)], maxRows: 0 }));
   }
+
+  /**
+   * True when this Channel has never launched an Agent instance and has not yet
+   * claimed an automatic declarative summon — allowing subsequent edits or
+   * follow-up blocks to trigger auto-summon without racing an existing Agent.
+   */
+  async isChannelEligibleForAutoSummon(input: { requestId: string; channelId: string }): Promise<boolean> {
+    return this.transaction(input.requestId, "first-message-launch.auto-eligible", async tx => {
+      const existing = await tx.query<{ blocked: number }>({
+        name: "channel_auto_summon_eligible_v1",
+        text: `SELECT 1 AS blocked FROM data.instances WHERE channel_id=$1
+          UNION ALL
+          SELECT 1 AS blocked FROM data.first_message_launch_choices WHERE channel_id=$1 AND choice='start'
+          LIMIT 1`,
+        values: [input.channelId],
+        maxRows: 1,
+      });
+      return existing.length === 0;
+    });
+  }
+
+  /**
+   * Atomically claims the Channel's single automatic declarative summon under
+   * the Channel's `runtime_new_work` row lock. Unlike the legacy first-message
+   * countdown flow, this accepts edited or follow-up blocks (`sequence >= 1`)
+   * as long as the Channel still has zero Agent instances and no prior `start`
+   * claim, guaranteeing at most one auto-summoned Agent per Channel.
+   */
+  async claimChannelAutoSummon(input: {
+    requestId: string;
+    channelId: string;
+    messageId: string;
+    actorUserId: string;
+    harness: string;
+  }): Promise<{ claimed: boolean }> {
+    const chosen = harness(input.harness);
+    return this.transaction(input.requestId, "first-message-launch.auto-claim", async tx => {
+      await lockChannelLifecycle(tx, { channelId: input.channelId, capability: "runtime_new_work" });
+      const source = (await tx.query<FirstMessageLaunchChoiceRow>({
+        name: "channel_auto_summon_source_v1",
+        text: `SELECT author_kind,author_id,sent_at,body_hash
+          FROM data.messages
+          WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
+            AND author_kind IN ('user','agent') AND recalled_at IS NULL AND deleted_at IS NULL`,
+        values: [this.placement.spaceId, input.channelId, input.messageId],
+        maxRows: 1,
+      }))[0];
+      if (!source) return { claimed: false };
+      if (!await messageAuthoredForActor(tx, {
+        spaceId: this.placement.spaceId,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        authorKind: source.author_kind,
+        authorId: source.author_id,
+        actorUserId: input.actorUserId,
+      })) {
+        throw new RegistrationAccessError("launch_choice_forbidden", 403);
+      }
+      const existingInstance = await tx.query<{ present: number }>({
+        name: "channel_auto_summon_has_instance_v1",
+        text: `SELECT 1 AS present FROM data.instances WHERE channel_id=$1 LIMIT 1`,
+        values: [input.channelId],
+        maxRows: 1,
+      });
+      if (existingInstance[0]) return { claimed: false };
+      const priorStart = (await tx.query<FirstMessageLaunchChoiceRow>({
+        name: "channel_auto_summon_prior_start_v1",
+        text: `SELECT message_id,author_user_id,chosen_harness
+          FROM data.first_message_launch_choices
+          WHERE channel_id=$1 AND choice='start' LIMIT 1`,
+        values: [input.channelId],
+        maxRows: 1,
+      }))[0];
+      if (priorStart) {
+        return {
+          claimed:
+            String(priorStart.message_id) === input.messageId &&
+            String(priorStart.author_user_id) === input.actorUserId &&
+            String(priorStart.chosen_harness) === chosen,
+        };
+      }
+      await requireRoutableHarness(tx, this.placement.spaceId, chosen);
+      const inserted = await tx.query<FirstMessageLaunchChoiceRow>({
+        name: "channel_auto_summon_claim_v1",
+        text: `WITH ts AS (SELECT clock_timestamp() AS now_ts)
+          INSERT INTO data.first_message_launch_choices
+          (channel_id,message_id,space_id,author_user_id,deadline_at,recommendation,recommended_harness,
+            choice,chosen_harness,chosen_by,chosen_at,created_at,updated_at)
+          SELECT $1,$2,$3,$4,ts.now_ts,'start',$5,'start',$5,'jev',ts.now_ts,ts.now_ts,ts.now_ts FROM ts
+          ON CONFLICT (channel_id,message_id) DO UPDATE
+            SET recommendation='start',recommended_harness=$5,choice='start',chosen_harness=$5,
+                chosen_by='jev',chosen_at=GREATEST(clock_timestamp(),data.first_message_launch_choices.created_at),
+                deadline_at=clock_timestamp(),failure_code=NULL,
+                updated_at=GREATEST(clock_timestamp(),data.first_message_launch_choices.created_at)
+            WHERE data.first_message_launch_choices.choice IS NULL OR data.first_message_launch_choices.choice='none'
+          RETURNING message_id`,
+        values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, chosen],
+        maxRows: 1,
+      });
+      return { claimed: Boolean(inserted[0]) };
+    });
+  }
 }
 
 /** How long after its decision (or, undecided, its deadline) a first message's
@@ -228,16 +331,8 @@ export async function requireRoutableHarness(tx: DatabaseTransaction, spaceId: s
   if (!rows[0]) throw new RegistrationAccessError("launch_choice_harness_unavailable", 409);
 }
 
-/** Caller has checked the reader may read this Channel's history. */
-export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, channelId: string,
-  messageIds: readonly string[]): Promise<SerializedFirstMessageLaunchChoice[]> {
-  if (!messageIds.length) return [];
-  const rows = await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_read_v3", text: `SELECT choice.*,
-    choice.choice IS NULL AND clock_timestamp()<choice.deadline_at AS open
-    FROM data.first_message_launch_choices choice
-    WHERE choice.channel_id=$1 AND choice.message_id=ANY($2::text[]) ORDER BY choice.message_id LIMIT 100`,
-  values: [channelId, [...messageIds]], maxRows: 100 });
-  return rows.map(row => ({
+export function serializeFirstMessageLaunchChoice(row: Record<string, unknown>): SerializedFirstMessageLaunchChoice {
+  return {
     channelId: String(row.channel_id), messageId: String(row.message_id), deadlineAt: iso(row.deadline_at), open: row.open === true,
     ...(row.recommendation === "start" ? { recommendation: { start: true as const, harness: String(row.recommended_harness) } }
       : row.recommendation === "none" ? { recommendation: { start: false as const } } : {}),
@@ -245,5 +340,29 @@ export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, cha
       by: row.chosen_by as FirstMessageLaunchChooser, at: iso(row.chosen_at) } }
       : row.choice === "none" ? { choice: { start: false as const, by: row.chosen_by as FirstMessageLaunchChooser, at: iso(row.chosen_at) } } : {}),
     ...(row.failure_code ? { failureCode: asOpaqueErrorCode(String(row.failure_code)) } : {}),
-  }));
+  };
+}
+
+export function firstMessageLaunchChoicesSelectSql(channelParam: string, messageIdsParam: string): string {
+  return `SELECT choice.*,
+    choice.choice IS NULL AND clock_timestamp()<choice.deadline_at AS open
+    FROM data.first_message_launch_choices choice
+    WHERE choice.channel_id=${channelParam} AND choice.message_id=ANY(${messageIdsParam}::text[])
+    ORDER BY choice.message_id LIMIT 100`;
+}
+
+/**
+ * @testonly
+ * Caller has checked the reader may read this Channel's history.
+ */
+export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, channelId: string,
+  messageIds: readonly string[]): Promise<SerializedFirstMessageLaunchChoice[]> {
+  if (!messageIds.length) return [];
+  const rows = await tx.query<FirstMessageLaunchChoiceRow>({
+    name: "first_message_launch_read_v3",
+    text: firstMessageLaunchChoicesSelectSql("$1", "$2"),
+    values: [channelId, [...messageIds]],
+    maxRows: 100,
+  });
+  return rows.map(serializeFirstMessageLaunchChoice);
 }

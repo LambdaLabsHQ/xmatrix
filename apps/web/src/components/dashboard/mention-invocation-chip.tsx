@@ -108,7 +108,7 @@ export function MentionContinuationChip({ record, unavailable, launch }: {
     </>} />;
 }
 
-export function MentionInvocationChip({ label, labelContent, announcement, launch, shared, unavailable, onRetry, executions = [], notes }: {
+export function MentionInvocationChip({ label, labelContent, announcement, launch, shared, unavailable, onRetry, executions = [], notes, boundOrdinal }: {
   label: string;
   /** The address drawn with its own parts marked up; `label` still carries the plain text. */
   labelContent?: ReactNode;
@@ -119,6 +119,8 @@ export function MentionInvocationChip({ label, labelContent, announcement, launc
   unavailable?: boolean; onRetry?: (launch: SerializedAgentLaunch) => Promise<void>;
   /** What the Hub said about this summon's Runs, recorded on its message. */
   notes?: readonly CommandNotice[];
+  /** Bound `:N` ordinal written into the document declaration once the instance connected. */
+  boundOrdinal?: number;
 }) {
   const decision = parsePresentedRoutingDecision(launch.routingDecision);
   const summon = summonView(launch, executions, unavailable);
@@ -128,8 +130,12 @@ export function MentionInvocationChip({ label, labelContent, announcement, launc
   const activity = launch.activity;
   const execution = executions.find(record => record.executionId === view.executionId && record.runId === launch.runId);
   const face = launchFace({ ...launch, sourceMention: launch.sourceMention || `@${label}` }, launch.targetName || label);
-  return <InvocationChip label={label} labelContent={labelContent} announcement={announcement} name={launch.targetName || label} face={face}
-    view={view} sourceAddress={launch.sourceMention || `@${label}`}
+  return <InvocationChip label={label} labelContent={labelContent} announcement={announcement} name={launch.targetName || label}
+    instanceOrdinal={boundOrdinal !== undefined ? String(boundOrdinal) : undefined}
+    face={face}
+    view={view}
+    hideSettledStatus={boundOrdinal !== undefined && view.label === "Started"}
+    sourceAddress={launch.sourceMention || `@${label}`}
     subtitle={launch.activity?.hostName || "Selected machine"}
     invocationId={launch.launchId} errorCode={activity?.errorCode || launch.errorCode}
     diagnosticId={activity?.diagnosticId}
@@ -265,7 +271,7 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
     <Popover.Description className={INTENT_READING_CLASS}>
       This message names the Agent without asking it to start, so none was started.
     </Popover.Description>
-    {onStart && <button type="button" className="app-intent-launch inline-flex items-center gap-1.5 mb-[10px] px-3 py-[7px] border border-[color-mix(in_oklab,oklch(0.72_0.16_70)_45%,var(--border))] rounded-[10px] bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_12%,transparent)] text-foreground [font:inherit] font-semibold cursor-pointer transition-[background-color,transform] duration-160 hover:enabled:bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_22%,transparent)] active:enabled:scale-[.97] disabled:cursor-default disabled:opacity-80 [&_svg]:text-[oklch(0.68_0.16_70)] data-[state=launching]:[&_[data-slot=animated-icon]]:animate-[intent-zap_700ms_ease-in-out_infinite_alternate] motion-reduce:data-[state=launching]:[&_[data-slot=animated-icon]]:animate-none" data-state={starting}
+    {onStart && <button type="button" className="app-intent-launch inline-flex items-center gap-1.5 mb-[10px] px-3 py-[7px] border border-[color-mix(in_oklab,oklch(0.72_0.16_70)_45%,var(--border))] rounded-[10px] bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_12%,transparent)] text-foreground font-semibold cursor-pointer transition-[background-color,transform] duration-160 hover:enabled:bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_22%,transparent)] active:enabled:scale-[.97] disabled:cursor-default disabled:opacity-80 [&_svg]:text-[oklch(0.68_0.16_70)] data-[state=launching]:[&_[data-slot=animated-icon]]:animate-[intent-zap_700ms_ease-in-out_infinite_alternate] motion-reduce:data-[state=launching]:[&_[data-slot=animated-icon]]:animate-none" data-state={starting}
       disabled={starting === "starting" || starting === "sent"} onClick={() => void start()}>
       <AnimatedIcon icon={Zap} aria-hidden="true" size={14} />
       {starting === "starting" ? "Starting…" : starting === "sent" ? "Start requested" : "Start"}
@@ -510,7 +516,7 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
  *  parameters that arrive afterwards highlight once inside the same mention. */
 export function MentionSummonPending({ labelContent, starting, fillKey }: { labelContent: ReactNode; starting: boolean; fillKey?: string }) {
   useEffect(() => { if (starting && fillKey) noteJevReading(fillKey); }, [starting, fillKey]);
-  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`} data-reading={starting ? "true" : undefined}>
+  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`} data-reading={starting ? "true" : undefined}>
     <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
     {starting && <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
       <span aria-hidden="true">·</span><span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
@@ -549,13 +555,15 @@ export function MentionInstanceCallChip({ name, harness, conversation, busy, sen
 }
 
 export function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face: _face, sourceAddress, subtitle, invocationId, errorCode,
-  diagnosticId, view, lead, context, details, onRetry, action: offered, variant, jev, trailing }: {
+  diagnosticId, view, hideSettledStatus, lead, context, details, onRetry, action: offered, variant, jev, trailing }: {
   /** A handoff draws both Agents in its label, so it has no leading avatar. */
   variant?: "handoff";
   label: string; labelContent?: ReactNode; announcement?: string; name: string; instanceOrdinal?: string; destinationName?: string;
   /** Whose face leads the chip (protocol faces.ts). */
   face: FaceOf; sourceAddress: string; subtitle: string;
   invocationId?: string; errorCode?: OpaqueErrorCode | DetailsErrorCode | string; diagnosticId?: string; view: InvocationView;
+  /** When `:N` is bound into the declaration text itself, omit the redundant inline `· Started` suffix while keeping hover/click provenance. */
+  hideSettledStatus?: boolean;
   lead?: ReactNode; context?: ReactNode;
   /** Evidence behind the answer, folded away with the address and diagnostic IDs. */
   details?: ReactNode; onRetry?: () => Promise<void>;
@@ -605,7 +613,7 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
           author typed. A handoff names its destination inside that expression
           already, so the `→ @target` summary lives only in the popover title. */}
       {variant === "handoff" ? labelContent : <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>}
-      {variant !== "handoff" && <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
+      {variant !== "handoff" && !hideSettledStatus && <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
         <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[.9em]"} />
         {liveStage
           ? <span className={MENTION_INVOCATION_STEP_CLASS} data-state={liveStage.state}>{statusText}</span>

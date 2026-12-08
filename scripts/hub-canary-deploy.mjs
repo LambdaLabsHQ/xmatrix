@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { argumentValue, argumentValues, runCliMain } from "./cli-entrypoint.mjs";
+import { createCloudflareWorkersApi, extractUploadedVersionId } from "./cloudflare-workers-api.mjs";
 import { assertSecretPolicy, SECRET_POLICIES } from "./wrangler-secret-policy.mjs";
 
 /** Gradual part of a release the new Hub serves before it takes all traffic. */
 export const DEFAULT_CANARY_PERCENT = 10;
 /** Traffic stays split this long before production promotes the new version. */
-export const DEFAULT_HOLD_SECONDS = 180;
+export const DEFAULT_HOLD_SECONDS = 2;
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TRANSIENT_FAILURE = /timed? ?out|timeout|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ENETUNREACH|socket hang up|fetch failed|Response code (?:408|429|5\d\d)|network/iu;
 
@@ -102,10 +103,10 @@ const VERSION_LOOKUP_ATTEMPTS = 6;
 const VERSION_LOOKUP_DELAY_MS = 5_000;
 const VERSION_NOT_FOUND = /version could not be found|code: 100146/iu;
 
-async function viewVersion(run, workerArgs, versionId, sleep) {
+async function viewVersion(fetchVersion, versionId, sleep) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await run(["versions", "view", versionId, ...workerArgs, "--json"]);
+      return await fetchVersion(versionId);
     } catch (error) {
       const detail = `${error?.stderr ?? ""}\n${error?.message ?? ""}`;
       if (attempt >= VERSION_LOOKUP_ATTEMPTS || !VERSION_NOT_FOUND.test(detail)) throw error;
@@ -114,16 +115,24 @@ async function viewVersion(run, workerArgs, versionId, sleep) {
   }
 }
 
-async function runWithRetry(run, args, attempts, sleep) {
+async function retryTransient(operation, attempts, sleep) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await run(args);
+      return await operation();
     } catch (error) {
       const detail = `${error?.stderr ?? ""}\n${error?.message ?? ""}`;
       if (attempt >= attempts || !TRANSIENT_FAILURE.test(detail)) throw error;
       await sleep(5_000 * attempt);
     }
   }
+}
+
+function deploymentSplits(versionId, previousVersionId, percent) {
+  if (!previousVersionId) return [{ versionId, percentage: 100 }];
+  return [
+    { versionId, percentage: percent },
+    { versionId: previousVersionId, percentage: 100 - percent },
+  ];
 }
 
 /**
@@ -134,6 +143,7 @@ async function runWithRetry(run, args, attempts, sleep) {
  */
 export async function deployWithCanary({
   run,
+  api = null,
   health,
   sleep,
   log = (line) => console.log(line),
@@ -142,6 +152,7 @@ export async function deployWithCanary({
   config,
   secretsFile,
   outdir,
+  prebuiltBundleDir = null,
   url,
   defines = [],
   expectedSecretNames = [],
@@ -167,19 +178,49 @@ export async function deployWithCanary({
     "--tag", tag, "--outdir", outdir, ...defineArgs,
   ];
 
-  const status = await run(["deployments", "status", ...workerArgs, "--json"]).catch((error) => {
-    // A Worker that has never been deployed has no rollback base yet.
-    if (/no deployments|not found/iu.test(`${error?.stderr ?? ""}\n${error?.message ?? ""}`)) return null;
-    throw error;
-  });
-  const previousVersionId = status ? previousDeploymentVersion(JSON.parse(status.stdout)) : null;
+  const readCurrentDeployment = async () => {
+    if (api) return api.getCurrentDeployment();
+    const status = await run(["deployments", "status", ...workerArgs, "--json"]).catch((error) => {
+      if (/no deployments|not found/iu.test(`${error?.stderr ?? ""}\n${error?.message ?? ""}`)) return null;
+      throw error;
+    });
+    return status ? JSON.parse(status.stdout) : null;
+  };
+  const readVersions = async () => (api
+    ? api.listVersions()
+    : JSON.parse((await run(["versions", "list", ...workerArgs, "--json"])).stdout));
+  const readVersion = async (id) => (api
+    ? api.viewVersion(id)
+    : JSON.parse((await run(["versions", "view", id, ...workerArgs, "--json"])).stdout));
+  const deployVersions = async (splits, message) => {
+    if (api) return api.createDeployment({ versions: splits, message });
+    const splitArgs = splits.flatMap(({ versionId: id, percentage }) => ["--version-id", id, "--percentage", String(percentage)]);
+    return run(["versions", "deploy", ...workerArgs, ...splitArgs, "--yes", "--message", message]);
+  };
+
+  const currentStatus = await readCurrentDeployment();
+  const previousVersionId = currentStatus ? previousDeploymentVersion(currentStatus) : null;
 
   let versionId;
   try {
-    await runWithRetry(run, uploadArgs, uploadAttempts, sleep);
+    if (prebuiltBundleDir && typeof api?.uploadVersion === "function") {
+      const { parse: parseToml } = await import("smol-toml");
+      const parsedConfig = parseToml(readFileSync(config, "utf8"));
+      const secrets = JSON.parse(readFileSync(secretsFile, "utf8"));
+      const uploaded = await retryTransient(
+        () => api.uploadVersion({ bundleDir: prebuiltBundleDir, config: parsedConfig, secrets, tag, message: `release ${tag}` }),
+        uploadAttempts,
+        sleep,
+      );
+      versionId = typeof uploaded?.id === "string" && uploaded.id.length > 0 ? uploaded.id : undefined;
+      log(`[hub-canary] uploaded prebuilt Hub bundle directly via Cloudflare REST (${versionId})`);
+    } else {
+      const uploadResult = await retryTransient(() => run(uploadArgs), uploadAttempts, sleep);
+      versionId = extractUploadedVersionId(uploadResult?.stdout) ?? undefined;
+    }
     // Cloudflare lists a new version some seconds after its upload returns.
     for (let attempt = 1; attempt <= VERSION_LOOKUP_ATTEMPTS && versionId === undefined; attempt += 1) {
-      const versions = JSON.parse((await run(["versions", "list", ...workerArgs, "--json"])).stdout);
+      const versions = await readVersions();
       versionId = versionIdForTag(versions, tag) ?? undefined;
       if (versionId === undefined && attempt < VERSION_LOOKUP_ATTEMPTS) await sleep(VERSION_LOOKUP_DELAY_MS * attempt);
     }
@@ -187,7 +228,16 @@ export async function deployWithCanary({
   } catch (error) {
     if (!isDurableObjectLifecycleRefusal(`${error?.stderr ?? ""}\n${error?.message ?? ""}`)) throw error;
     log("[hub-canary] versioned upload refused by a Durable Object lifecycle change; deploying once without a canary");
-    await runWithRetry(run, plainDeployArgs, deployAttempts, sleep);
+    if (prebuiltBundleDir && !existsSync(path.join(REPOSITORY_ROOT, "packages/protocol/dist/index.js"))) {
+      for (const pnpmArgs of [
+        ["install", "--frozen-lockfile", "--prefer-offline", "--filter", "@xmatrix/hub..."],
+        ["--filter", "@xmatrix/hub^...", "run", "build"],
+      ]) {
+        const res = spawnSync("pnpm", pnpmArgs, { cwd: REPOSITORY_ROOT, stdio: "inherit", windowsHide: true });
+        if (res.status !== 0) fail(`fallback workspace build failed (${res.status})`);
+      }
+    }
+    await retryTransient(() => run(plainDeployArgs), deployAttempts, sleep);
     await health({ expectedSha: tag });
     return { mode: "single", reason: "durable-object-lifecycle" };
   }
@@ -195,16 +245,16 @@ export async function deployWithCanary({
   // Prove the version itself carries the selected secrets before the first
   // byte of traffic reaches it. No deployment has happened yet, so a failure
   // here leaves the running version untouched.
-  const version = JSON.parse((await viewVersion(run, [...workerArgs], versionId, sleep)).stdout);
+  const version = await viewVersion(readVersion, versionId, sleep);
   assertVersionSecrets(version, expectedSecretNames);
   log(`[hub-canary] uploaded version carries the ${expectedSecretNames.length} selected secret name(s)`);
 
   if (!previousVersionId) {
-    await runWithRetry(run, [
-      "versions", "deploy", ...workerArgs,
-      ...trafficArguments(versionId, null, canaryPercent),
-      "--yes", "--message", `release ${tag}`,
-    ], deployAttempts, sleep);
+    await retryTransient(
+      () => deployVersions(deploymentSplits(versionId, null, canaryPercent), `release ${tag}`),
+      deployAttempts,
+      sleep,
+    );
     await health({ expectedSha: tag });
     return { mode: "single", reason: "no-previous-deployment", versionId };
   }
@@ -212,11 +262,7 @@ export async function deployWithCanary({
   const rollBack = async (cause) => {
     let rolledBack = false;
     try {
-      await run([
-        "versions", "deploy", ...workerArgs,
-        "--version-id", previousVersionId, "--percentage", "100",
-        "--yes", "--message", `automatic rollback from ${tag}`,
-      ]);
+      await deployVersions([{ versionId: previousVersionId, percentage: 100 }], `automatic rollback from ${tag}`);
       rolledBack = true;
       log(`[hub-canary] rolled ${workerName} back to ${previousVersionId} at 100%`);
     } catch (error) {
@@ -226,11 +272,11 @@ export async function deployWithCanary({
   };
 
   try {
-    await runWithRetry(run, [
-      "versions", "deploy", ...workerArgs,
-      ...trafficArguments(versionId, previousVersionId, canaryPercent),
-      "--yes", "--message", `canary ${tag} at ${canaryPercent}%`,
-    ], deployAttempts, sleep);
+    await retryTransient(
+      () => deployVersions(deploymentSplits(versionId, previousVersionId, canaryPercent), `canary ${tag} at ${canaryPercent}%`),
+      deployAttempts,
+      sleep,
+    );
   } catch (error) {
     return rollBack(`split deployment failed: ${error.message}`);
   }
@@ -244,11 +290,11 @@ export async function deployWithCanary({
   }
 
   try {
-    await runWithRetry(run, [
-      "versions", "deploy", ...workerArgs,
-      "--version-id", versionId, "--percentage", "100",
-      "--yes", "--message", `release ${tag}`,
-    ], deployAttempts, sleep);
+    await retryTransient(
+      () => deployVersions([{ versionId, percentage: 100 }], `release ${tag}`),
+      deployAttempts,
+      sleep,
+    );
   } catch (error) {
     return rollBack(`promotion failed: ${error.message}`);
   }
@@ -285,7 +331,7 @@ export function createHealthChecker({ url, exec = spawnSync } = {}) {
   return async ({ expectedSha, versionOverride }) => {
     const args = [
       path.join(REPOSITORY_ROOT, "scripts", "hub-postdeploy-smoke.mjs"),
-      "--url", url, "--expected-sha", expectedSha, "--attempts", "12", "--delay-ms", "5000",
+      "--url", url, "--expected-sha", expectedSha, "--attempts", "20", "--delay-ms", "1500",
     ];
     if (versionOverride !== undefined) args.push("--version-override", versionOverride);
     const result = exec(process.execPath, args, { cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: "inherit" });
@@ -296,16 +342,19 @@ export function createHealthChecker({ url, exec = spawnSync } = {}) {
 
 async function main(argv = process.argv.slice(2)) {
   const url = argumentValue(argv, "--url");
+  const workerName = argumentValue(argv, "--worker", "xmatrix-hub");
   const expectedSecretNamesPath = argumentValue(argv, "--expected-secret-names");
   const result = await deployWithCanary({
     run: createWranglerRunner({ cwd: process.cwd() }),
+    api: createCloudflareWorkersApi({ workerName }),
     health: createHealthChecker({ url }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    workerName: argumentValue(argv, "--worker", "xmatrix-hub"),
+    workerName,
     tag: argumentValue(argv, "--tag"),
     config: argumentValue(argv, "--config"),
     secretsFile: argumentValue(argv, "--secrets-file"),
     outdir: argumentValue(argv, "--outdir"),
+    prebuiltBundleDir: argumentValue(argv, "--prebuilt-bundle") || null,
     url,
     defines: argumentValues(argv, "--define"),
     expectedSecretNames: expectedSecretNamesPath

@@ -1,4 +1,5 @@
 import { isClientDisconnect } from "./error-noise";
+import { currentWebRelease } from "./web-release-meta";
 
 /**
  * The web Worker's error reporting, started on first use. `register()` in
@@ -12,7 +13,7 @@ export async function webErrorReporting() {
   const reporting = await import("@xmatrix/protocol/error-reporting");
   reporting.startErrorReporting({
     dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-    release: process.env.NEXT_PUBLIC_SENTRY_RELEASE,
+    release: currentWebRelease() || undefined,
     component: "web",
     ignore: isClientDisconnect,
   });

@@ -1,3 +1,15 @@
+import {
+  abortLiveChannelBlockStream,
+  closeLiveChannelBlockStream,
+  deltaLiveChannelBlockStream,
+  openLiveChannelBlockStream,
+} from "../channel-block-session-sync";
+import { containsRawSayMarker } from "../raw-say-marker";
+import {
+  bindBirthplaceInstanceOnConnect,
+  createChannelCollaboratorReconcilePort,
+  reconcileChannelCollaboratorAction,
+} from "../channel-collaborators-reconcile";
 import { patchCommandResultControls } from "../command-result";
 import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
@@ -20,8 +32,11 @@ import {
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
 import {
+  BLOCK_STREAM_V1_CAPABILITY,
   normalizeAgentInstanceDurablePresentation,
   type AgentInstanceDurablePresentation,
+  type HumanChannelBlockStateMessage,
+  type MessageSender,
   AGENT_SIGNED_OUT_LIFECYCLE_REASON,
   AGENT_TURN_FAILURE_LIFECYCLE_LAYER,
   AGENT_TURN_FAILURE_LIFECYCLE_REASON,
@@ -45,9 +60,14 @@ import {
   isAgentUsageLimitLifecycle,
   isLiveAgentStatus,
   normalizeChannelActivity,
+  parseAgentBlockStreamAbort,
+  parseAgentBlockStreamClose,
+  parseAgentBlockStreamDelta,
+  parseAgentBlockStreamOpen,
   parseInstanceRecord,
   repoSummonReference,
   sha256Hex,
+  summonMentions,
 } from "@xmatrix/protocol";
 
 import { InvalidAuthTokenError, verifyAuthToken, type AgentRunPrincipal, type AuthUser } from "../auth";
@@ -91,7 +111,7 @@ import {
   shouldPersistAgentTurnFailureNotice,
 } from "./agent-turn-failure-notice";
 import {
-  usageLimitHandoffCommand,
+  usageLimitHandoffTarget,
   usageLimitHandoffIds,
 } from "./agent-usage-limit-handoff";
 import { recordInstancePresentation, runtimeRepository } from "../runtime";
@@ -99,8 +119,9 @@ import { deliverQuotaWakes } from "../quota-waits";
 import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
 import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
-import { normalizeNornCardPresentation, type NornRequestCardMetadata } from "@xmatrix/protocol";
-import type { RegistrationUsageLimit } from "@xmatrix/db";
+import { normalizeNornCardPresentation, type NornRequestCardMetadata, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1, HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 } from "@xmatrix/protocol";
+import { ControlError, type RegistrationUsageLimit } from "@xmatrix/db";
+import { resolveHubHandshakeIdentity, type HubHandshakeIdentity } from "./hub-handshake-metadata";
 
 type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
   AgentInstanceClientMessage,
@@ -116,7 +137,9 @@ type RuntimeSignalMessage = Exclude<
   PortMessage,
   HistoryMessage | Message<"unregister"> | Message<"channel_message"> | Message<"channel_activity"> |
   Message<"channel_message_ack"> | Message<"agent_turn_retry"> | Message<"harness_question_closed"> |
-  Message<"agent_parameter_control_result"> | Message<"agent_control_switch_applied">
+  Message<"agent_parameter_control_result"> | Message<"agent_control_switch_applied"> |
+  Message<"block_stream_open"> | Message<"block_stream_delta"> |
+  Message<"block_stream_close"> | Message<"block_stream_abort">
 >;
 type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServerMessage[] | undefined;
 
@@ -125,11 +148,13 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  * connect: a Hub closes the socket on an unknown type, so a newer runtime
  * sends one only when its Hub lists it.
  */
-export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "agent_turn_retry", "agent_turn_retry_channel_message",
+export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "block_evaluation_trace_v1", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
   AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
-  PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY] as const;
+  PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY,
+  HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1,
+  BLOCK_STREAM_V1_CAPABILITY] as const;
 
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
 const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
@@ -187,10 +212,28 @@ export interface PostgresAgentInstancePortDependencies {
   observeAgentLaunchStage?(stage: string, outcome: "ok" | "error", durationMs: number): void;
   /** Tell the Channel's people its summon chips changed (publishChannelInvocationsChanged). */
   invocationsChanged?(channelId: string): Promise<void>;
+  /** Materialize `:N` onto the connected Instance's birthplace declaration (`bindBirthplaceInstanceOnConnect`). */
+  bindBirthplaceInstance?(input: {
+    readonly channelId: string;
+    readonly instanceId: string;
+    readonly ordinal: number;
+    readonly actorUserId: string;
+    readonly agentName?: string;
+  }): Promise<unknown>;
   /** Where each connection's last written Instance record is kept for its live reports. */
   instanceRecords?: InstanceRecordCache;
   /** Offer to retry a turn refused for a quota narrower than the account (offerUsageLimitRecovery). */
   offerUsageLimitRetry?(input: UsageLimitRecovery): Promise<void>;
+  /** Declaratively hand off a usage-limited Instance to @auto via collaborator reconcile (zero chat commands). */
+  handoffUsageLimitedInstance?(input: {
+    channelId: string;
+    actorUserId: string;
+    requestId: string;
+    target: string;
+    ordinal: number;
+    instanceId: string;
+    sourceMessageId: string;
+  }): Promise<void>;
   /** The Run holds an open request of a Norn program (openNornRequests): the program hands that work on itself. */
   holdsNornRequest?(session: Readonly<AgentInstanceRuntimeSession>): Promise<boolean>;
   /** Update the original queued switch receipt in place and clear persisted wake choice. */
@@ -198,6 +241,15 @@ export interface PostgresAgentInstancePortDependencies {
     session: Readonly<AgentInstanceRuntimeSession>;
     message: Message<"agent_control_switch_applied">;
   }): Promise<void>;
+  /** Single-writer `ChannelBlockDoHost` stream RPC port (defaults to `env.RELAY_PAGE_SESSION` in `fromEnv`). */
+  blockStream?: {
+    open(input: Parameters<typeof openLiveChannelBlockStream>[1]): ReturnType<typeof openLiveChannelBlockStream>;
+    delta(input: Parameters<typeof deltaLiveChannelBlockStream>[1]): ReturnType<typeof deltaLiveChannelBlockStream>;
+    close(input: Parameters<typeof closeLiveChannelBlockStream>[1]): ReturnType<typeof closeLiveChannelBlockStream>;
+    abort(input: Parameters<typeof abortLiveChannelBlockStream>[1]): ReturnType<typeof abortLiveChannelBlockStream>;
+  };
+  /** Optional Hub version/channel identity returned on `agent_instance_connected`. */
+  hubIdentity?: HubHandshakeIdentity;
 }
 
 export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
@@ -229,6 +281,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
             ...(typeof command.status === "string" ? { status: command.status } : {}),
             ...(command.ordering ? { ordering: command.ordering as {
               expectedVersion: number; runId: string; presenceSequence: number } } : {}),
+            ...(typeof command.observeQuota === "boolean" ? { observeQuota: command.observeQuota } : {}),
             at: String(command.at) }).then(({ quotaWaitsReadyFor, ...recorded }) => {
             // The Instance's own reading cleared a refused summon's wait.
             if (quotaWaitsReadyFor) {
@@ -252,6 +305,23 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       },
       turnRetry: (session, message) => reportAgentTurnRetry(input.env, session, message),
       offerUsageLimitRetry: (recovery) => offerUsageLimitRecovery(input.env, recovery),
+      handoffUsageLimitedInstance: async (handoff) => {
+        await reconcileChannelCollaboratorAction({
+          action: {
+            kind: "handoff",
+            target: handoff.target,
+            ordinal: handoff.ordinal,
+            instanceId: handoff.instanceId,
+            to: { agent: "auto", ordinal: handoff.ordinal },
+          },
+          port: createChannelCollaboratorReconcilePort({
+            env: input.env,
+            channelId: handoff.channelId,
+            actorUserId: handoff.actorUserId,
+            requestId: handoff.requestId,
+          }),
+        });
+      },
       holdsNornRequest: async (session) => (await openNornRequests(input.env, { channelId: session.run.channelId,
         runId: session.principal.runId, instanceId: session.run.instanceId })).some(request => request.held),
       signedOutTurn: (session) => signedOutTurn(input.env, { runId: session.principal.runId,
@@ -293,7 +363,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         env: input.env, stage, outcome, durationMs,
       }),
       invocationsChanged: (channelId) => publishChannelInvocationsChanged(input.env, channelId),
+      bindBirthplaceInstance: (bound) => bindBirthplaceInstanceOnConnect({ env: input.env, ...bound }),
       ...(input.instanceRecords ? { instanceRecords: input.instanceRecords } : {}),
+      blockStream: {
+        open: (req) => openLiveChannelBlockStream(input.env, req),
+        delta: (req) => deltaLiveChannelBlockStream(input.env, req),
+        close: (req) => closeLiveChannelBlockStream(input.env, req),
+        abort: (req) => abortLiveChannelBlockStream(input.env, req),
+      },
+      hubIdentity: resolveHubHandshakeIdentity(input.env),
       ...(input.env.RELAY_RUNTIME
         ? { runtimeCells: (ownerUserId: string) => relayRuntimeCellsForOwners(input.env, [ownerUserId]) }
         : {}),
@@ -322,8 +400,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         ownerUserId: session.principal.ownerUserId, resting });
     } catch (error) {
       this.restingByInstance.delete(key);
-      console.error("Run rest state could not be recorded", {
-        runId: session.run.runId, error: error instanceof Error ? error.message : String(error) }, error);
+      // A coordinator wake that answers retryable 503 (HUB-8V) is for the next
+      // presence to retry; CaptureConsole must not open a Hub issue for it.
+      // Never pass the Error object as a console argument (it becomes the event).
+      const retryable = error instanceof ControlError && error.retryable === true;
+      (retryable ? console.warn : console.error)("Run rest state could not be recorded", {
+        runId: session.run.runId,
+        ...(error instanceof ControlError ? { code: error.code } : {}),
+        errorClass: error instanceof Error ? error.constructor.name : "unknown",
+      });
     }
   }
 
@@ -349,6 +434,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
 
   async authenticate(message: AgentInstanceConnectMessage, admit?: (ownerUserId: string) => void): Promise<AgentInstanceAuthorityAuthentication> {
     const binding = await this.authenticationBinding(message.token, message, undefined, admit);
+    const hubIdentity = this.dependencies.hubIdentity ?? resolveHubHandshakeIdentity();
     return {
       principal: binding.principal,
       run: binding.run,
@@ -363,6 +449,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           binding.presentation,
         ),
         peers: [],
+        ...(hubIdentity.hubVersion ? { hubVersion: hubIdentity.hubVersion } : {}),
+        hubReleaseChannel: hubIdentity.hubReleaseChannel,
         hubCapabilities: [...AGENT_INSTANCE_HUB_CAPABILITIES],
       },
     };
@@ -392,6 +480,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       case "get_channel_history": return this.dependencies.history.history(session, message);
       case "channel_message": return this.appendMessage(session, message);
       case "channel_activity": return this.appendActivity(session, message);
+      case "block_stream_open": return this.handleBlockStreamOpen(session, message);
+      case "block_stream_delta": return this.handleBlockStreamDelta(session, message);
+      case "block_stream_close": return this.handleBlockStreamClose(session, message);
+      case "block_stream_abort": return this.handleBlockStreamAbort(session, message);
       case "channel_message_ack": return this.acknowledgeMessage(session, message);
       case "unregister": return this.unregister(session, message.requestId);
       case "event_publish":
@@ -433,12 +525,20 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         const output = await this.dependencies.signals.publish(session, message);
         const presentation = mergeAgentInstancePresentation(session.presentation, message);
         const status = isLiveAgentStatus(message.status) ? message.status : session.run.instanceStatus;
+        const incomingUsage = Object.prototype.hasOwnProperty.call(message, "usage") ? message.usage : undefined;
+        // Only frames that carry a fresh `provider_api` reading can update
+        // account quota; status/activity/token-only frames skip quota binding
+        // and pool-lock contention (HUB-FN / HUB-C9 / HUB-CE / HUB-FP).
+        const observeQuota = Boolean(
+          incomingUsage && typeof incomingUsage === "object" && incomingUsage.quotaSource === "provider_api",
+        );
         await this.persistInstancePresentation(
           session,
           presentation,
           Object.prototype.hasOwnProperty.call(message, "models"),
           Object.prototype.hasOwnProperty.call(message, "parameters"),
           status,
+          observeQuota,
         );
         await this.recordResting(session, presenceRests(status, presentation?.runtimeState),
           presentation?.runtimeState?.updatedAtMillis);
@@ -482,6 +582,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     catalogReported = false,
     parametersReported = false,
     status?: string,
+    observeQuota = true,
   ): Promise<void> {
     if (!this.dependencies.atomicInstanceConnect) return;
     const instanceId = session.run.instanceId;
@@ -522,6 +623,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       presentation: snapshot,
       ...(liveStatus ? { status: liveStatus } : {}),
       ...(ordering ? { ordering } : {}),
+      ...(observeQuota ? {} : { observeQuota: false }),
       at,
     });
     // A refused report wrote nothing: the next one tries the same content again.
@@ -530,19 +632,29 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   }
 
   private machineReachable?: (session: Readonly<AgentInstanceRuntimeSession>) => boolean;
+  private publishBlockState?: (frame: HumanChannelBlockStateMessage) => void;
+  /** Active open block streams per Instance (`instanceId -> Map<blockId, channelId>`) for disconnect cleanup. */
+  private readonly activeBlockStreams = new Map<string, Map<string, string>>();
 
   observeMachineReachability(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
     this.machineReachable = reachable;
   }
 
+  observeBlockStatePublisher(publish: (frame: HumanChannelBlockStateMessage) => void): void {
+    this.publishBlockState = publish;
+  }
+
   async reproject(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
-    await this.persistInstancePresentation(session, session.presentation, false, false, session.run.instanceStatus);
+    // Only machine reachability changed; cached usage must not trigger
+    // quota-binding reads or registration quota pool locks across every live socket.
+    await this.persistInstancePresentation(session, session.presentation, false, false, session.run.instanceStatus, false);
   }
 
   async disconnected(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
     // Drop this connection's ephemeral state before awaiting the database. A
     // successor may register while its predecessor's offline CAS is in flight.
     this.persistedPresentationDigests.delete(session.run.instanceId);
+    await this.abortActiveBlockStreamsForInstance(session.run.instanceId);
     await this.dependencies.signals.disconnected?.(session);
     try {
       await this.persistTransportOffline(session);
@@ -663,10 +775,28 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         if (connectionVersion < 1) throw new Error("Agent connection version is invalid");
         if (this.dependencies.atomicInstanceConnect) this.dependencies.observeAgentLaunchStage?.(
           "instance_connect", "ok", performance.now() - connectStarted);
-        // Connected is the summon's next step: its chip reads it now.
+        // Connected is the summon's next step: its chip reads it now, and its
+        // birthplace declaration binds `:N` in place (idempotent on reconnects).
         const connectedChannelId = typeof value.channelId === "string" ? value.channelId : undefined;
         const pushed = connectedChannelId ? this.dependencies.invocationsChanged?.(connectedChannelId) : undefined;
         if (pushed) this.dependencies.runInBackground?.(pushed);
+        const rawChannelOrd = value.channelInstanceId === undefined || value.channelInstanceId === null
+          ? ""
+          : String(value.channelInstanceId).trim();
+        const boundOrdinal = /^[1-9]\d{0,8}$/u.test(rawChannelOrd) ? Number(rawChannelOrd) : undefined;
+        if (connectedChannelId && boundOrdinal !== undefined && this.dependencies.bindBirthplaceInstance) {
+          const agentName = typeof metadata.agentName === "string" && metadata.agentName.trim()
+            ? metadata.agentName.trim()
+            : undefined;
+          const bindTask = this.dependencies.bindBirthplaceInstance({
+            channelId: connectedChannelId,
+            instanceId: value.instanceId.trim(),
+            ordinal: boundOrdinal,
+            actorUserId: principal.ownerUserId,
+            ...(agentName ? { agentName } : {}),
+          }).catch(() => null);
+          this.dependencies.runInBackground?.(bindTask);
+        }
       } catch (error) {
         if (this.dependencies.atomicInstanceConnect) this.dependencies.observeAgentLaunchStage?.(
           "instance_connect", "error", performance.now() - connectStarted);
@@ -942,20 +1072,21 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // explains, waits on this one for a quota retry its owner chooses.
     if (limit?.usedUp === "scope" || limit?.usedUp === "unresolved") {
       await this.offerUsageLimitRetry(session, command.messageId, limit);
-    } else if (await this.holdsNornRequest(session)) {
-      // A Norn program's request this Run holds: the program hands it to a new
-      // Instance and lets this one go. A handoff besides would start a second
-      // successor that cannot answer the request and that nothing lets go.
-      return;
-    } else await this.handOffUsageLimitedInstance(session, command.messageId);
+    } else {
+      const target = usageLimitHandoffTarget(session.principal.agentName, session.run.channelInstanceId);
+      const holdsNorn = await this.holdsNornRequest(session);
+      if (target && !holdsNorn) {
+        await this.handOffUsageLimitedInstance(session, command.messageId, target);
+      }
+    }
   }
 
   /**
    * A turn was refused for its provider usage limit. What it used up (the
    * daemon's `quotaScope`) and the complete reading the daemon told it from
    * are recorded together: a used-up account holds the pool until the reset,
-   * then xMatrix posts `@<name>:<n>:handoff:@auto` as the owner, an ordinary
-   * handoff that picks the successor on any machine. The committed
+   * then xMatrix triggers declarative collaborator handoff reconciliation on
+   * behalf of the owner to pick the successor on any machine. The committed
    * turn-failure notice keys both, so a replayed lifecycle signal repeats
    * neither.
    */
@@ -1033,29 +1164,23 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   private async handOffUsageLimitedInstance(
     session: Readonly<AgentInstanceRuntimeSession>,
     sourceMessageId: string,
+    target: { readonly target: string; readonly ordinal: number },
   ): Promise<void> {
+    if (!this.dependencies.handoffUsageLimitedInstance) return;
     const ids = await usageLimitHandoffIds(sourceMessageId);
-    const channelId = session.run.channelId;
-    const ownerUserId = session.principal.ownerUserId;
-    const body = usageLimitHandoffCommand(session.principal.agentName, session.run.channelInstanceId);
-    if (!body) return;
     try {
-      // xMatrix's, posted as the owner like other continuation notices: by
-      // now the handoff may already be stopping the source Run, so that Run's
-      // proof can no longer vouch for a message.
-      await this.dependencies.messages.append({
-        commandId: runtimeCommandId("agent-append", ids.noticeMessageId),
-        messageId: ids.noticeMessageId,
-        channelId,
-        body,
-        principal: { kind: "user", id: ownerUserId },
-        senderSnapshot: productAgentSystemNoticeSenderSnapshot(ownerUserId),
-        residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
-          xmatrixUsageLimitHandoff: true, sourceMessageId } },
-      }, { actorUserId: ownerUserId });
+      await this.dependencies.handoffUsageLimitedInstance({
+        channelId: session.run.channelId,
+        actorUserId: session.principal.ownerUserId,
+        requestId: ids.commandId,
+        target: target.target,
+        ordinal: target.ordinal,
+        instanceId: session.run.instanceId,
+        sourceMessageId,
+      });
     } catch (error) {
       if (error instanceof RuntimeAuthorityOperationError && error.committedIdentityConflict) return;
-      console.error("Agent usage-limit handoff could not be posted", error);
+      console.error("Agent usage-limit handoff could not be reconciled", error);
     }
   }
 
@@ -1138,6 +1263,40 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
     const clientMessageId = validatedActivityMessageId(message.messageId, session.clientVersion);
     const messageId = clientMessageId ?? runtimeCommandId("activity", message.requestId);
+    if (activity.kind === "work" && this.dependencies.messages.upsertEvaluationTrace) {
+      const evaluationId = activity.evaluationId ?? clientMessageId ?? messageId;
+      const turnId = activity.turnId ?? clientMessageId ?? messageId;
+      const subjectBlockId = activity.subjectBlockId
+        ?? explicitUnderMessageId
+        ?? explicitAfterMessageId
+        ?? null;
+      const actorName = session.run.channelInstanceId
+        ? `${session.principal.agentName}:${session.run.channelInstanceId}`
+        : session.principal.agentName;
+      await this.dependencies.messages.upsertEvaluationTrace({
+        commandId: runtimeCommandId("agent-eval-trace", message.requestId),
+        channelId: message.channelId,
+        evaluationId,
+        subjectBlockId,
+        actorInstanceId: session.run.instanceId,
+        actorName,
+        principal: { kind: "agent", id: session.principal.agentId },
+        turn: {
+          turnId,
+          startedAt: activity.startedAt,
+          endedAt: activity.endedAt,
+          steps: activity.steps,
+          ...(activity.inProgress ? { inProgress: true as const } : {}),
+        },
+      });
+      return {
+        type: "channel_message_dispatched",
+        requestId: message.requestId,
+        messageId,
+        channelId: message.channelId,
+        recipients: [],
+      };
+    }
     if (activity.kind === "work" && clientMessageId && this.dependencies.messages.updateWorkActivity) {
       const updated = await this.dependencies.messages.updateWorkActivity({
         commandId: runtimeCommandId("agent-activity-update", message.requestId),
@@ -1262,6 +1421,316 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       channelId: input.channelId,
       recipients: [],
     };
+  }
+
+  private agentStreamSender(session: Readonly<AgentInstanceRuntimeSession>): MessageSender {
+    const pres = session.presentation;
+    return {
+      kind: "agent",
+      identityId: session.principal.agentId,
+      label: session.principal.agentName,
+      agentName: session.principal.agentName,
+      userId: session.principal.ownerUserId,
+      email: "",
+      instanceId: session.run.instanceId,
+      ...(session.run.channelInstanceId ? { channelInstanceId: session.run.channelInstanceId } : {}),
+      ...(pres?.gitBranch ? { gitBranch: pres.gitBranch } : {}),
+      ...(pres?.model ? { model: pres.model } : {}),
+      ...(pres?.effort ? { effort: pres.effort } : {}),
+    };
+  }
+
+  private agentStreamAuthorLabel(session: Readonly<AgentInstanceRuntimeSession>): string {
+    return session.run.channelInstanceId
+      ? `${session.principal.agentName}:${session.run.channelInstanceId}`
+      : session.principal.agentName;
+  }
+
+  private trackActiveBlockStream(instanceId: string, channelId: string, blockId: string): void {
+    let streams = this.activeBlockStreams.get(instanceId);
+    if (!streams) {
+      this.activeBlockStreams.set(instanceId, streams = new Map());
+    }
+    streams.set(blockId, channelId);
+  }
+
+  private untrackActiveBlockStream(instanceId: string, blockId: string): void {
+    const streams = this.activeBlockStreams.get(instanceId);
+    if (!streams) return;
+    streams.delete(blockId);
+    if (streams.size === 0) this.activeBlockStreams.delete(instanceId);
+  }
+
+  private async abortActiveBlockStreamsForInstance(instanceId: string): Promise<void> {
+    const streams = this.activeBlockStreams.get(instanceId);
+    if (!streams || !this.dependencies.blockStream) return;
+    this.activeBlockStreams.delete(instanceId);
+    await Promise.all(
+      [...streams.entries()].map(async ([blockId, channelId]) => {
+        const res = await this.dependencies.blockStream!.abort({
+          channelId,
+          blockId,
+          ownerId: instanceId,
+        }).catch(() => undefined);
+        if (res?.stateFrame) this.publishBlockState?.(res.stateFrame);
+      }),
+    );
+  }
+
+  private blockStreamResultMessage(input: {
+    readonly requestId?: string;
+    readonly channelId: string;
+    readonly blockId: string;
+    readonly action: "open" | "close" | "abort";
+    readonly ok: boolean;
+    readonly entityVersion?: number;
+    readonly sequence?: number;
+    readonly body?: string;
+    readonly notice?: string;
+    readonly code?: string;
+    readonly error?: string;
+  }): AgentInstanceServerMessage {
+    return {
+      type: "block_stream_result",
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      channelId: input.channelId,
+      blockId: input.blockId,
+      action: input.action,
+      ok: input.ok,
+      ...(typeof input.entityVersion === "number" ? { entityVersion: input.entityVersion } : {}),
+      ...(typeof input.sequence === "number" ? { sequence: input.sequence } : {}),
+      ...(typeof input.body === "string" ? { body: input.body } : {}),
+      ...(typeof input.notice === "string" ? { notice: input.notice } : {}),
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.error ? { error: input.error } : {}),
+    };
+  }
+
+  private blockStreamUnavailable(
+    action: "open" | "close",
+    requestId: string | undefined,
+    channelId: string,
+    blockId: string,
+  ): AgentInstanceServerMessage {
+    return this.blockStreamResultMessage({
+      requestId,
+      channelId,
+      blockId,
+      action,
+      ok: false,
+      code: "block_stream_unavailable",
+      error: "Block stream DO port is unavailable",
+    });
+  }
+
+  private invalidBlockStreamFrame(
+    action: "open" | "close",
+    message: { readonly requestId?: string; readonly channelId: string; readonly blockId?: unknown },
+  ): AgentInstanceServerMessage {
+    return this.blockStreamResultMessage({
+      requestId: message.requestId,
+      channelId: message.channelId,
+      blockId: typeof message.blockId === "string" ? message.blockId : "",
+      action,
+      ok: false,
+      code: `invalid_block_stream_${action}`,
+      error: `Invalid block_stream_${action} frame`,
+    });
+  }
+
+  private async handleBlockStreamOpen(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_open">,
+  ): Promise<AgentInstanceServerMessage | undefined> {
+    const parsed = parseAgentBlockStreamOpen(message);
+    if (!parsed) return this.invalidBlockStreamFrame("open", message);
+    if (!this.dependencies.blockStream) {
+      return this.blockStreamUnavailable("open", parsed.requestId, parsed.channelId, parsed.blockId);
+    }
+    const sender = this.agentStreamSender(session);
+    const authorLabel = this.agentStreamAuthorLabel(session);
+    const res = await this.dependencies.blockStream.open({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+      authorLabel,
+      mode: parsed.mode,
+      ...(parsed.initialText !== undefined ? { initialText: parsed.initialText } : {}),
+      ...(parsed.baseBody !== undefined ? { baseBody: parsed.baseBody } : {}),
+      ...(parsed.placement ? { placement: parsed.placement } : {}),
+      ...(parsed.mode === "create" ? { from: sender, since: Date.now() } : {}),
+      principal: {
+        kind: "agent",
+        id: session.principal.agentId,
+        agentSpaceId: session.principal.spaceId,
+        label: authorLabel,
+        actorSnapshot: sender as unknown as Record<string, unknown>,
+      },
+    });
+    if (res.ok) {
+      this.trackActiveBlockStream(session.run.instanceId, parsed.channelId, parsed.blockId);
+      if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    }
+    if (!parsed.requestId && res.ok) return undefined;
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      action: "open",
+      ok: res.ok,
+      code: res.code,
+      error: res.error,
+    });
+  }
+
+  private async handleBlockStreamDelta(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_delta">,
+  ): Promise<AgentInstanceServerMessage | undefined> {
+    const parsed = parseAgentBlockStreamDelta(message);
+    if (!parsed || !this.dependencies.blockStream) return undefined;
+    const res = await this.dependencies.blockStream.delta({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+      seq: parsed.seq,
+      append: parsed.append,
+    });
+    if (res.ok && !res.duplicate && res.stateFrame) {
+      this.publishBlockState?.(res.stateFrame);
+    }
+    return undefined;
+  }
+
+  private async handleBlockStreamClose(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_close">,
+  ): Promise<AgentInstanceServerMessage> {
+    const parsed = parseAgentBlockStreamClose(message);
+    if (!parsed) return this.invalidBlockStreamFrame("close", message);
+    if (!this.dependencies.blockStream) {
+      return this.blockStreamUnavailable("close", parsed.requestId, parsed.channelId, parsed.blockId);
+    }
+    const rejectAndAbort = async (code: string, error: string): Promise<AgentInstanceServerMessage> => {
+      this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+      const aborted = await this.dependencies.blockStream!.abort({
+        channelId: parsed.channelId,
+        blockId: parsed.blockId,
+        ownerId: session.run.instanceId,
+      }).catch(() => undefined);
+      if (aborted?.stateFrame) this.publishBlockState?.(aborted.stateFrame);
+      return this.blockStreamResultMessage({
+        requestId: parsed.requestId,
+        channelId: parsed.channelId,
+        blockId: parsed.blockId,
+        action: "close",
+        ok: false,
+        code,
+        error,
+      });
+    };
+    if (typeof parsed.finalBody === "string" && containsRawSayMarker(parsed.finalBody)) {
+      return rejectAndAbort(
+        "raw_say_marker_in_message_body",
+        "Refusing raw ⟦say⟧ reply markers in message body",
+      );
+    }
+    if (parsed.launch !== true && typeof parsed.finalBody === "string" && summonMentions(parsed.finalBody).length > 0) {
+      return rejectAndAbort(
+        "agent_instance_required",
+        "Mention an existing @agent:N instance or pass launch to start a new Agent",
+      );
+    }
+    const sender = this.agentStreamSender(session);
+    const presentation = agentMessagePresentation(session.presentation) ?? {};
+    const senderSnapshot = { ...sender, ...presentation };
+    const appMetadata = parsed.metadata ? callerMessageMetadata(parsed.metadata) : {};
+    const residual: Record<string, unknown> = Object.keys(appMetadata).length > 0
+      ? { appMetadata }
+      : {};
+    const principal = {
+      kind: "agent" as const,
+      id: session.principal.agentId,
+      agentSpaceId: session.principal.spaceId,
+    };
+    const createCommand: Record<string, unknown> = {
+      commandId: runtimeCommandId("agent-stream-create", parsed.requestId),
+      messageId: parsed.blockId,
+      channelId: parsed.channelId,
+      principal,
+      agentRunProof: {
+        runId: session.principal.runId,
+        executionKey: session.principal.executionKey,
+        instanceId: session.run.instanceId,
+      },
+      senderSnapshot,
+      ...(parsed.finalReplyExecutionId ? { finalReplyExecutionId: parsed.finalReplyExecutionId } : {}),
+      ...(parsed.readThroughSequence !== undefined ? { readThroughSequence: parsed.readThroughSequence } : {}),
+      ...(parsed.wait !== undefined ? { awaitsResponse: parsed.wait } : {}),
+      ...(parsed.launch !== undefined ? { launch: parsed.launch } : {}),
+      ...(parsed.attachments !== undefined ? { attachments: parsed.attachments } : {}),
+      ...(Object.keys(residual).length > 0 ? { residual } : {}),
+    };
+    const editCommand: Record<string, unknown> = {
+      commandId: runtimeCommandId("agent-stream-edit", parsed.requestId),
+      messageId: parsed.blockId,
+      channelId: parsed.channelId,
+      actorSnapshot: senderSnapshot,
+      ...(parsed.notifyAgents === true ? { notifyAgents: true } : {}),
+      principal,
+    };
+    const res = await this.dependencies.blockStream.close({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+      ...(parsed.finalBody !== undefined ? { finalBody: parsed.finalBody } : {}),
+      actorUserId: session.principal.ownerUserId,
+      senderInstanceId: session.run.instanceId,
+      senderRunId: session.principal.runId,
+      fallbackSender: sender as unknown as Record<string, unknown>,
+      createCommand,
+      editCommand,
+    });
+    this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      action: "close",
+      ok: res.ok,
+      entityVersion: res.entityVersion,
+      sequence: res.sequence,
+      body: res.body,
+      notice: res.notice,
+      code: res.code,
+      error: res.error,
+    });
+  }
+
+  private async handleBlockStreamAbort(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"block_stream_abort">,
+  ): Promise<AgentInstanceServerMessage | undefined> {
+    const parsed = parseAgentBlockStreamAbort(message);
+    if (!parsed || !this.dependencies.blockStream) return undefined;
+    this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    const res = await this.dependencies.blockStream.abort({
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      ownerId: session.run.instanceId,
+    });
+    if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
+    if (!parsed.requestId) return undefined;
+    return this.blockStreamResultMessage({
+      requestId: parsed.requestId,
+      channelId: parsed.channelId,
+      blockId: parsed.blockId,
+      action: "abort",
+      ok: res.ok,
+      code: res.code,
+      error: res.error,
+    });
   }
 
   private async acknowledgeMessage(

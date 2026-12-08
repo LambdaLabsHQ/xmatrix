@@ -30,7 +30,6 @@ import type {
 } from "react";
 import { UserFacingProblem } from "../../lib/user-facing-error";
 import type { CommandNotice } from "./command-notices";
-import type { SentLaunchDecision } from "./sent-launch-decision";
 import type { SentUpload } from "./sent-upload";
 
 export type ComposerSendSnapshot = {
@@ -42,10 +41,8 @@ export type ComposerSendSnapshot = {
   /** Draft identity key when sent from an inline block composer rather than the channel tail draft. */
   draftIdentity?: string;
   invocationSelections?: AgentInvocationSelections;
-  /** False when the author explicitly declined auto-start in the composer. */
+  /** False when the draft defers automatic Agent launch while still mid-typing. */
   launch?: boolean;
-  /** In-flight Jev decision handed over from the composer when Send was pressed before it settled. */
-  pendingLaunch?: SentLaunchDecision;
   attachments: ChannelAttachment[];
   /** Files still uploading when Send was pressed; the message is appended once they land. */
   uploads?: SentUpload[];
@@ -297,6 +294,26 @@ export type TimelineItem = {
    * single expandable row (conversation-activity-rows.ts).
    */
   connectorCalls?: TimelineItem[];
+  /**
+   * Execution traces (`kind: "work"`) attributed as block-level proof terms to this host block
+   * instead of taking standalone main-stream rows (conversation-activity-rows.ts).
+   */
+  attachedWorkTraces?: TimelineItem[];
+  /**
+   * Authoritative block-level evaluation traces from `data.block_evaluation_traces`
+   * explicitly bound to this host block via `subjectBlockId` (outside `channel_messages`).
+   */
+  ledgerEvaluationTraces?: readonly import("@xmatrix/protocol").BlockEvaluationTraceRecord[];
+  /**
+   * Unanchored legacy execution traces folded by actor into a single collapsed row when
+   * no causal host block exists (prevents multi-row `worked for` stacks).
+   */
+  foldedWorkTraces?: TimelineItem[];
+  /**
+   * Read-only connector calls (`xmatrixConnectorResultVisibility`) attributed as block-level
+   * proof terms to this host block instead of polluting the prose stream.
+   */
+  attachedConnectorTraces?: TimelineItem[];
   /** Hub receipts for the command this message wrote, drawn on that command (command-notices.ts). */
   commandNotices?: CommandNotice[];
   /**
@@ -324,12 +341,7 @@ export type TimelineItem = {
   /** Write-time anchor block id when positioned `after:<messageId>`. */
   afterMessageId?: string;
   /**
-   * Same sender moments later, but these header tags changed since `previous`:
-   * the header shows only those, old → new (conversation-activity-rows.ts).
-   */
-  retagged?: { keys: string[]; previous: TimelineItem };
-  /**
-   * A reply its Agent is still writing (instance-live-state.ts). The row is
+   * A block its Agent is still streaming (`channel-block-stream-store.ts`). The row is
    * the coming message's own row, by its id; its words are read live and it
    * cannot be answered, reacted to or copied until the message stands there.
    */
@@ -339,8 +351,6 @@ export type TimelineItem = {
   sendError?: string;
   /** Files of a pending row still uploading, drawn with their progress. */
   uploads?: SentUpload[];
-  /** In-flight Jev launch decision handed over from the composer to this pending row. */
-  pendingLaunch?: SentLaunchDecision;
   clientMessageId?: string;
 };
 

@@ -22,7 +22,7 @@ import type {
   ChannelSnapshot,
   LiveChannel,
 } from "@xmatrix/protocol";
-import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentStopInvocation, parseAutoLaunchMentions,
+import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentGoalInvocations, parseAgentInterruptInvocation, parseAgentStopInvocation, parseAutoLaunchMentions, parseBoundCollaboratorDeclarations,
   parseHandoffInstanceMentions, parseHarnessCapabilityMentions, parseRebornInstanceMentions, scanMentionAddresses } from "@xmatrix/protocol";
 
 import type { MentionCandidate, MentionInstanceTargetScope } from "./mention-complete";
@@ -389,6 +389,7 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
       ...(harness ? { face: { kind: "agent" as const, name: harness, harness } } : {}),
     };
   });
+  const boundDeclarations = parseBoundCollaboratorDeclarations(text);
   const spans: ComposerMentionSpan[] = [
     ...handoffs,
     ...autoLaunchMentions
@@ -398,6 +399,16 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
         ...(mention.error ? { invalid: true } : {}),
         ...(mention.tags.harness ? { face: { kind: "agent" as const, name: mention.tags.harness, harness: mention.tags.harness } } : {}),
       })),
+    ...boundDeclarations
+      .filter(decl => decl.parsed.conditions.length > 0 && !handoffs.some(span => decl.start >= span.start && decl.start < span.end))
+      .map(decl => {
+        const harness = decl.parsed.tags.harness ?? agentPresetForLauncher(decl.agent)?.id;
+        return {
+          start: decl.start, end: decl.end, kind: "summon" as const,
+          ...(decl.parsed.error ? { invalid: true } : {}),
+          ...(harness ? { face: { kind: "agent" as const, name: harness, harness } } : {}),
+        };
+      }),
   ];
   // A handoff still being written (`@codex:1:handoff:@`, as the Hand off button fills it) is a command to be,
   // not an address: it says nothing of interrupting while its successor is chosen.
@@ -407,7 +418,9 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
     !HANDOFF_INSTANCE_MENTION_AT_CARET_RE.test(text) &&
     parseRebornInstanceMentions(text).length === 0 &&
     !parseAgentStopInvocation(text) &&
-    parseAgentControlInvocations(text).length === 0;
+    !parseAgentInterruptInvocation(text) &&
+    parseAgentControlInvocations(text).length === 0 &&
+    parseAgentGoalInvocations(text).length === 0;
   const ranges = nonOperationalMentionRanges(text);
   const written = withWrittenInvocationTargets(index ?? { tokens: [], byToken: new Map() }, text);
   if (written.tokens.length) {

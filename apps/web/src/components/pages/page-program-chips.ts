@@ -61,14 +61,14 @@ function drawProgramOpenCards(
   for (const entry of openCards) {
     const { card } = entry;
     const slip = document.createElement("div");
-    slip.className = "rounded-xl border border-foreground/10 bg-[color-mix(in_oklch,var(--app-panel-paper,oklch(0.976_0.005_85))_92%,transparent)] px-3.5 py-3 text-left";
+    slip.className = "rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_35%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-4 py-3 text-left";
     slip.dataset.pageOpenCard = card.ref;
 
     const topRow = document.createElement("div");
     topRow.className = "flex flex-wrap items-center justify-between gap-2";
     const meta = document.createElement("span");
     meta.className = "inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground";
-    meta.textContent = card.header ?? card.about ?? "待规约";
+    meta.textContent = card.header ?? card.about ?? "待处理";
     topRow.append(meta);
 
     const openLink = document.createElement("button");

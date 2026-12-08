@@ -165,3 +165,23 @@ test("a condition can be a summon's first word: Auto narrowed by it", () => {
   const both = parseAutoLaunchMentions("@codex repo:a/b then @model:m");
   assert.deepEqual(both.map(item => item.text), ["@codex repo:a/b", "@model:m"]);
 });
+
+test("canonical unparenthesized @agent k:v syntax supports repo, model, effort, goal, and param.*", () => {
+  const [summon] = parseAutoLaunchMentions('请 @claude repo:LambdaLabsHQ/xmatrix model:opus effort:high goal:"修 bug" param.fast:on 看一下');
+  assert.equal(summon.error, undefined);
+  assert.equal(summon.text, '@claude repo:LambdaLabsHQ/xmatrix model:opus effort:high goal:"修 bug" param.fast:on');
+  assert.deepEqual(summon.tags, {
+    harness: "claude",
+    repo: "LambdaLabsHQ/xmatrix",
+    model: "opus",
+    effort: "high",
+    goal: "修 bug",
+    parameters: '{"fast":"on"}',
+  });
+
+  // Natural parenthetical prose after @agent stays ordinary prose.
+  const [proseParen] = parseAutoLaunchMentions("@claude(看这里) 请检查");
+  assert.equal(proseParen.error, undefined);
+  assert.equal(proseParen.text, "@claude");
+  assert.deepEqual(proseParen.tags, { harness: "claude" });
+});

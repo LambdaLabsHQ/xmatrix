@@ -1,45 +1,39 @@
-import { connectorEditShouldReplay } from "@xmatrix/core-mbt";
+import { connectorEditShouldReplay, hasNornRunLine } from "@xmatrix/core-mbt";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
-import { isXDurableAction, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
-  isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_LAUNCH_NOTICE,
+import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
+  isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND,
   preparationRejectionMessage, AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
-import { nameDiscussionByFirstMessage, startChannelAbout, startChannelAboutIfBehind } from "./channel-about";
+import { nameDiscussionByFirstMessage } from "./channel-about";
+import { scheduleChannelAbout } from "./channel-about-schedule";
+import type { ChannelAboutTriggerEvent } from "./channel-about-policy";
 import {
-  dispatchProductAgentMentionsAfterAuthorityMessage,
   dispatchProductNewConversationStart,
   dispatchProductAgentSystemNotice,
   type ProductAgentMentionAuthorityEnv,
 } from "./product-agent-mention-authority-adapter";
-import { startNornProgram } from "./norn-programs";
+import { startNornProgram, syncChannelMessageNornPrograms } from "./norn-programs";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import {
-  dispatchProductAgentInterventionAfterAuthorityMessage,
-} from "./product-agent-intervention-authority-adapter";
-import {
-  dispatchProductAgentTurnInterruptAfterAuthorityMessage,
-} from "./product-agent-turn-interrupt";
-import {
-  dispatchProductAgentControlAfterAuthorityMessage,
-} from "./product-agent-model-effort-authority-adapter";
+import { backfillBirthplaceLaunchConditionsFromPrepared } from "./channel-messages";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
 import {
   createChannelCollaboratorReconcilePort,
+  reconcileBirthplaceBlockDeleted,
+  reconcileBirthplaceSummonEditDelta,
   reconcileInlineCollaboratorBlockDelta,
 } from "./channel-collaborators-reconcile";
 import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { recordAgentLaunchStage } from "./postgres-observability";
-import { declineFirstMessageLaunch, dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
-import { getChannel } from "./spaces";
+import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
-import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { extractCollaboratorDeclarationBlocks, pageReferencesIn } from "@xmatrix/protocol";
-import { firstMessageSummonId, PostgresPageRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
+import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
+import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
+import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
 import { attachConversationToPage } from "./product-page-attachment";
@@ -48,7 +42,9 @@ import { attachConversationToPage } from "./product-page-attachment";
  * The upload itself runs independently in its durable executor. */
 export function productMessageControlFinishesBeforeResponse(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !!plan.stop || !!plan.interrupt || !!plan.blockRevision || plan.controls.length > 0 || plan.launches.length > 0 ||
+  return plan.refused === "retired_control_syntax" || plan.refused === "retired_launch_syntax" ||
+    !!plan.stop || !!plan.interrupt || !!plan.blockRevision ||
+    plan.controls.length > 0 || plan.collaborators.blocks.length > 0 || plan.launches.length > 0 ||
     plan.reborn.length > 0 || plan.handoff.length > 0 ||
     isXDurableAction("x", parseConnectorActionCommand("x", body)?.actionId ?? "");
 }
@@ -81,17 +77,24 @@ export interface ProductMessagePostCommitInput {
   replyOrigin?: CrossChannelReplyOrigin;
   /** Authoritative single-Agent work target decided at append for unaddressed messages. */
   workTarget?: { mode: "all_live" | "live" | "resting" | "none"; targetInstanceId: string | null };
+  /** True when this Agent message carries `finalReplyExecutionId` (completes a turn). */
+  isFinalReply?: boolean;
 }
 
 /**
- * When a conversation's About (summary, and its name while automatic) is
- * written: after every fifth message, and after the first one while nobody
- * has named the conversation (`unnamedOnly`), so a new conversation is named at once.
+ * Semantic Channel About scheduling trigger for a newly committed message:
+ * `#1` uses a short debounce so quick follow-up edits settle before first AI naming;
+ * an Agent's final reply uses a short turn-completion debounce; ordinary messages
+ * (`#2+`) coalesce onto a trailing debounce instead of waiting for multiples of 5.
  */
-export function channelAboutDue(sequence: number | undefined): { unnamedOnly: boolean } | undefined {
-  if (sequence === 1) return { unnamedOnly: true };
-  if (!Number.isInteger(sequence) || sequence! < 5 || sequence! % 5 !== 0) return undefined;
-  return { unnamedOnly: false };
+export function channelAboutEventForMessage(
+  sequence: number | undefined,
+  isFinalReply?: boolean,
+): ChannelAboutTriggerEvent | undefined {
+  if (!Number.isInteger(sequence) || sequence! < 1) return undefined;
+  if (sequence === 1) return { kind: "first_message" };
+  if (isFinalReply === true) return { kind: "final_turn" };
+  return { kind: "new_message" };
 }
 
 /**
@@ -103,7 +106,8 @@ export function channelAboutDue(sequence: number | undefined): { unnamedOnly: bo
  */
 export function productMessageWakesRestingInstances(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !plan.refused && !plan.stop && !plan.interrupt && !plan.blockRevision && plan.controls.length === 0 && plan.launches.length === 0 &&
+  return !plan.refused && !plan.stop && !plan.interrupt && !plan.blockRevision &&
+    plan.controls.length === 0 && !plan.collaborators.wholeMessage && plan.launches.length === 0 &&
     plan.reborn.length === 0 && plan.handoff.length === 0;
 }
 
@@ -115,19 +119,6 @@ export async function dispatchRestingInstanceWake(
   await wake(input.env, { commandId: `resting-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
     sourceMessageId: input.messageId, prompt: input.body, actorUserId: input.actorUserId,
     ...(input.targetInstanceId ? { targetInstanceId: input.targetInstanceId } : {}) });
-}
-
-function postCommitTaskInput(input: ProductMessagePostCommitInput) {
-  return {
-    env: input.env,
-    channelId: input.channelId,
-    messageId: input.messageId,
-    body: input.body,
-    actorUserId: input.actorUserId,
-    ...(input.committedAt ? { triggerCommittedAt: input.committedAt } : {}),
-    interpretStartedAt: new Date().toISOString(),
-    ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-  };
 }
 
 function logPostCommitFailure(operation: string, input: ProductMessagePostCommitInput, error: unknown) {
@@ -185,40 +176,41 @@ export function unconfirmedLaunchNoticeBody(error: unknown, diagnosticId: string
 export async function startNewConversation(input: Pick<ProductMessagePostCommitInput,
   "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage): Promise<void> {
-  const { harness, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
+  const { harness, declaration, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
     messageId: input.messageId, body: input.body, actorUserId: input.actorUserId,
     authorKind: input.senderKind === "agent" ? "agent" : "user" });
   if (harness) await summonFirstMessageHarness({ env: input.env, channelId: input.channelId,
-    messageId: input.messageId, actorUserId: input.actorUserId, harness });
+    messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}) });
   else if (refused === "registration_not_found" && input.senderKind === "user") await guide(input.env, input);
 }
 
 /**
- * The harness decided for a new conversation's first message, by its author
- * or by Jev, is summoned like any other: xMatrix replies `@<harness>` in the
- * Channel, and that message goes through this same post-commit pipeline. It
- * launches as the first message's author, whose decision the launch
- * authority checks. Its id derives from the first message, so a retry
- * appends and launches nothing new. Once dispatched it is marked summoned;
- * until then the Channel's coordinator retries it.
+ * Unified declarative auto-summon: inserts a normal collaborative summon block
+ * directly below the user's input (`afterMessageId: input.messageId`) using the
+ * canonical declaration syntax (`@<harness> machine:… model:… effort:… repo:…`),
+ * authored as the user so any collaborator can edit parameters or remove the
+ * line in place via `Runtime = f(Doc)`.
  */
 export async function summonFirstMessageHarness(input: { env: ProductMessagePostCommitEnv; channelId: string;
-  messageId: string; actorUserId: string; harness: string },
+  messageId: string; actorUserId: string; harness: string; declaration?: string },
   dependencies: { append: typeof dispatchProductMessageAppend; postCommit: typeof dispatchProductMessagePostCommit;
     summoned: typeof markFirstMessageSummoned } =
     { append: dispatchProductMessageAppend, postCommit: dispatchProductMessagePostCommit, summoned: markFirstMessageSummoned },
 ): Promise<void> {
-  // The decision already answered whether to start: the append asks to launch, as a person's send does.
-  const body = `@${input.harness}`;
+  const body = input.declaration?.trim() || `@${input.harness}`;
   const messageId = firstMessageSummonId(input.messageId);
   const response = await dependencies.append(input.env, input.channelId, {
-    commandId: `first-message-summon:${input.messageId}`.slice(0, 200), messageId, channelId: input.channelId, body,
-    principal: { kind: "user", id: input.actorUserId }, xmatrixAuthor: true, launch: true,
-    residual: { replyToMessageId: input.messageId },
+    commandId: `first-message-summon:${input.messageId}`.slice(0, 200),
+    messageId,
+    channelId: input.channelId,
+    body,
+    principal: { kind: "user", id: input.actorUserId },
+    launch: true,
+    afterMessageId: input.messageId,
   });
   if (!response.ok) throw new Error(`First message summon append failed (${response.status})`);
   await dependencies.postCommit({ env: input.env, channelId: input.channelId, messageId, body,
-    actorUserId: input.actorUserId, senderKind: "system", senderId: XMATRIX_SYSTEM_AUTHOR_ID,
+    actorUserId: input.actorUserId, senderKind: "user", senderId: input.actorUserId,
     committedAt: new Date().toISOString() });
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }
@@ -250,10 +242,12 @@ async function publishLaunchRejectionNotices(
       : PREPARATION_REJECTION_MESSAGES.registration_launch_rejected;
     const body = `Agent launch failed: ${reason} (${code})`;
     const noticeBody = item.quotaRetryId ? `${body}\n\n${item.sourceMention}\nRequest ${(item.selectionIndex ?? 0) + 1}` : body;
+    const specializedNoticeCode = code === "registration_daemon_offline" || code === "registration_quota_exhausted";
     if (!notices.has(noticeBody)) notices.set(noticeBody, item.quotaRetryId
       ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId }
       : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline,
         ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) }
+      : specializedNoticeCode ? undefined
       : { kind: LAUNCH_REJECTION_NOTICE_KIND, code,
         ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) });
   }
@@ -279,7 +273,15 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     { registration: dispatchRegistrationLaunchesAfterMessage },
   notice = dispatchProductAgentSystemNotice): Promise<boolean> {
   const interaction = parseMessageInteraction(input.body);
-  if (interaction.stop || interaction.interrupt || interaction.blockRevision || interaction.controls.length || interaction.refused === "message_too_long") return false;
+  if (
+    interaction.stop ||
+    interaction.interrupt ||
+    interaction.blockRevision ||
+    interaction.controls.length ||
+    interaction.collaborators.wholeMessage ||
+    interaction.refused === "message_too_long" ||
+    interaction.refused === "retired_control_syntax"
+  ) return false;
   const lifecycleRanges = [...interaction.reborn, ...interaction.handoff];
   const remainingInstanceMentions = filterOperationalMentions(input.body, createInstanceMentions(input.body))
     .filter(mention => !lifecycleRanges.some(range => mention.start >= range.start && mention.start < range.end));
@@ -330,7 +332,17 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     }
   };
   try {
-    const { selectionCount, rejected } = await registration();
+    const { selectionCount, prepared, rejected } = await registration();
+    if (prepared?.length) {
+      await backfillBirthplaceLaunchConditionsFromPrepared({
+        env: input.env as Env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        commandId: input.messageId,
+        prepared,
+      });
+    }
     // A successful dispatch can contain terminal preparation refusals without
     // allocating any Run. Persisted diagnose evidence alone is not a receipt.
     // The system notice is source-bound and idempotent across message retries.
@@ -342,36 +354,25 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     // xMatrix answers their summon with the step that brings one in instead.
     await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
     if (selectionCount > 0 || directMention) return selectionCount > 0;
-    // Nobody was summoned by the first message of a conversation: Jev reads
-    // whether its author wants an Agent to start (an unnamed one or a discussion),
-    // unless the author already declined auto-start in the composer (`launch: false`).
-    if (input.sequence === 1) {
-      if (input.skipFirstMessageAutoStart && input.senderKind === "user") {
-        const channel = await getChannel(input.env, {
-          channelId: input.channelId, principal: { kind: "user", id: input.actorUserId }, purpose: "first-message-decline",
-        }).then(result => result.channel as { archivedAt?: unknown; metadata?: Record<string, unknown> } | undefined).catch(() => undefined);
-        const metadata = channel?.metadata;
-        const discussion = Boolean(
-          (typeof metadata?.fromPageId === "string" && metadata.fromPageId.trim()) ||
-          (typeof metadata?.fromChannelId === "string" && metadata.fromChannelId.trim() &&
-            typeof metadata?.fromMessageId === "string" && metadata.fromMessageId.trim()),
-        );
-        if (channel && !channel.archivedAt && input.body.trim() && (metadata?.autoName === true || discussion)) {
-          await declineFirstMessageLaunch(input.env, {
-            actorUserId: input.actorUserId, channelId: input.channelId, messageId: input.messageId, body: input.body,
-          });
-        }
-      } else {
-        await (dispatch.newConversation ?? startNewConversation)(input);
-      }
-    }
     // The welcome conversation opens with xMatrix's own step, so a person's
     // first words there are never its first message. Nobody else reads it:
     // with no agent of theirs, they are answered with how to bring one in.
-    else if (input.senderKind === "user" && !connectorForCommand(input.body) &&
-        await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId)) {
+    const isWelcome = input.sequence !== 1 && input.senderKind === "user" && !connectorForCommand(input.body) &&
+      await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId);
+    if (isWelcome) {
       await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId,
         messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
+    } else if (
+      !input.skipFirstMessageAutoStart &&
+      (input.sequence === undefined || input.sequence <= 5) &&
+      (!input.workTarget || input.workTarget.mode === "none") &&
+      isAutoSummonCandidateBody(input.body)
+    ) {
+      // Nobody was summoned yet in this Channel: if an early block carries settled prose
+      // (not a half-finished draft or explicit `launch: false` mid-typing save) and
+      // no Agent is present (`workTarget.mode === "none"`), evaluate automatic
+      // declarative summon and insert the summon block directly below this block.
+      await (dispatch.newConversation ?? startNewConversation)(input);
     }
     // The append already certified recipient absence, in its commit transaction.
     // Successful interpretation only pushes its current projection; it never
@@ -430,12 +431,6 @@ export async function dispatchProductMessagePostCommit(
   // holds a launch's HTTP response: given a background scheduler, it runs there.
   const sideTasks: Promise<unknown>[] = [];
   const interaction = parseMessageInteraction(input.body);
-  const lifecycleMention = interaction.reborn.length > 0 || interaction.handoff.length > 0;
-  if (lifecycleMention) {
-    const committedMs = Date.parse(input.committedAt || "");
-    recordAgentLaunchStage({ env: input.env, stage: "message_commit_to_interpret", outcome: "ok",
-      durationMs: Number.isFinite(committedMs) ? Math.max(0, Date.now() - committedMs) : 0 });
-  }
   if (input.senderKind === "agent" && input.senderRunId) {
     const started = performance.now();
     sideTasks.push(recordAgentLaunchFirstReply(input.env, { requestId: crypto.randomUUID(),
@@ -509,56 +504,38 @@ export async function dispatchProductMessagePostCommit(
     );
   }
   // A message that carries `norn run` (or `norn 1 run`) blocks starts each program; its author reads why when one could not.
-  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body)) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
+  if (hasNornRunLine(input.body)) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
     logPostCommitFailure("post_commit.norn_start", input, error);
     return { refusal: "The program could not be started. Send it again." };
   }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({ ...input, sourceMessageId: input.messageId,
     body: started.refusal, replyToMessageId: input.messageId }) : undefined).catch((error) => {
     logPostCommitFailure("post_commit.norn_refusal_notice", input, error);
   }));
-  const about = channelAboutDue(input.sequence);
-  if (about) {
+  const aboutEvent = channelAboutEventForMessage(input.sequence, input.isFinalReply);
+  if (aboutEvent) {
     // A discussion's first message names it before the About reads it.
     const named = input.sequence === 1 ? nameDiscussionByFirstMessage(input.env, input).catch((error) => {
       logPostCommitFailure("post_commit.discussion_name", input, error);
     }) : Promise.resolve();
     sideTasks.push(
-      named.then(() => startChannelAbout(input.env, { channelId: input.channelId, unnamedOnly: about.unnamedOnly }))
+      named.then(() => scheduleChannelAbout(input.env, { channelId: input.channelId, event: aboutEvent }))
         .catch((error) => {
-          logPostCommitFailure("post_commit.channel_about", input, error);
+          logPostCommitFailure("post_commit.channel_about_schedule", input, error);
         }),
     );
-  } else if (Number.isInteger(input.sequence) && input.sequence! >= 2 && input.actorUserId) {
-    sideTasks.push(
-      startChannelAboutIfBehind(input.env, {
-        channelId: input.channelId, actorUserId: input.actorUserId, sequence: input.sequence!,
+  }
+  if (interaction.refused === "retired_control_syntax") {
+    refusals.push(RETIRED_AGENT_CONTROL_NOTICE);
+    tasks.push(
+      dispatchProductAgentSystemNotice({
+        ...input,
+        sourceMessageId: input.messageId,
+        body: RETIRED_AGENT_CONTROL_NOTICE,
+        ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
       }).catch((error) => {
-        logPostCommitFailure("post_commit.channel_about_catchup", input, error);
+        logPostCommitFailure("post_commit.retired_control_notice", input, error);
       }),
     );
-  }
-  if (interaction.stop) {
-    tasks.push(dispatchProductAgentInterventionAfterAuthorityMessage(input).then(async (result) => {
-      refusals.push(...result?.refusals ?? []);
-      // Stopped/fenced Runs immediately abandon any open Norn requests they held; reconcile now.
-      await wakeAgentLaunchCoordinator(input.env, input.channelId, ["norn"]).catch((error) => {
-        logPostCommitFailure("post_commit.norn_stop_wake", input, error);
-      });
-    }).catch((error) => {
-      logPostCommitFailure("post_commit.agent_intervention", input, error);
-    }));
-  }
-  if (interaction.interrupt) {
-    tasks.push(dispatchProductAgentTurnInterruptAfterAuthorityMessage(input).then((result) => {
-      refusals.push(...result.refusals);
-    }).catch((error) => {
-      logPostCommitFailure("post_commit.agent_turn_interrupt", input, error);
-    }));
-  }
-  if (interaction.controls.length) {
-    tasks.push(dispatchProductAgentControlAfterAuthorityMessage(input).catch((error) => {
-      logPostCommitFailure("post_commit.agent_control", input, error);
-    }));
   }
   if (productMessageWakesRestingInstances(input.body)) {
     if (!input.workTarget) {
@@ -590,19 +567,7 @@ export async function dispatchProductMessagePostCommit(
       }),
     );
   }
-  const skipCreateInstanceMentions = await dispatchProductMessageLaunches(input);
-  if (lifecycleMention) {
-    tasks.push(
-      dispatchProductAgentMentionsAfterAuthorityMessage({
-        ...postCommitTaskInput(input),
-        skipCreateInstanceMentions,
-      }).then((result) => {
-        refusals.push(...result.notices);
-      }).catch((error) => {
-        logPostCommitFailure("post_commit.agent_mention", input, error);
-      }),
-    );
-  }
+  await dispatchProductMessageLaunches(input);
   if (input.scheduleBackground) {
     try { input.scheduleBackground(Promise.all(sideTasks)); }
     catch { tasks.push(...sideTasks); }
@@ -620,6 +585,7 @@ export interface ProductMessageEditPostCommitInput {
   actorUserId: string;
   editedAt?: string;
   launchRejections?: readonly MessageLaunchRejection[];
+  wokenInstanceCount?: number;
 }
 
 /**
@@ -683,57 +649,121 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
-  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body) && !/\bnorn\b[^\n]*\brun\b/u.test(input.previousBody)) {
+  if (hasBirthplaceDeclarationCandidates(input.previousBody)) {
     tasks.push(
-      startNornProgram(baseInput).catch((error): { refusal: string } => {
-        logPostCommitFailure("edit_post_commit.norn_start", baseInput, error);
-        return { refusal: "The program could not be started. Send it again." };
-      }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({
-        ...baseInput, sourceMessageId: input.messageId, body: started.refusal, replyToMessageId: input.messageId,
+      reconcileBirthplaceSummonEditDelta({
+        sourceMessageId: input.messageId,
+        previousBody: input.previousBody,
+        body: input.body,
+        port: createChannelCollaboratorReconcilePort({
+          env: input.env as Env,
+          channelId: input.channelId,
+          actorUserId: input.actorUserId,
+          requestId: `birthplace-edit:${input.messageId}:${input.editedAt || ""}`,
+        }),
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.birthplace_summon", baseInput, error);
+      }),
+    );
+  }
+  if (hasNornRunLine(input.body) || hasNornRunLine(input.previousBody)) {
+    tasks.push(
+      syncChannelMessageNornPrograms({ ...baseInput, previousBody: input.previousBody }).catch((error): { refusal: string } => {
+        logPostCommitFailure("edit_post_commit.norn_sync", baseInput, error);
+        return { refusal: "The program could not be updated. Save the edit again." };
+      }).then(synced => synced?.refusal ? dispatchProductAgentSystemNotice({
+        ...baseInput, sourceMessageId: input.messageId, body: synced.refusal, replyToMessageId: input.messageId,
       }) : undefined).catch((error) => {
         logPostCommitFailure("edit_post_commit.norn_refusal_notice", baseInput, error);
       }),
     );
   }
-  if (nextInteraction.stop && !prevInteraction.stop) {
+  if (nextInteraction.refused === "retired_control_syntax" && prevInteraction.refused !== "retired_control_syntax") {
     tasks.push(
-      dispatchProductAgentInterventionAfterAuthorityMessage(baseInput).then(async () => {
-        await wakeAgentLaunchCoordinator(input.env, input.channelId, ["norn"]).catch((error) => {
-          logPostCommitFailure("edit_post_commit.norn_stop_wake", baseInput, error);
-        });
+      dispatchProductAgentSystemNotice({
+        ...baseInput,
+        sourceMessageId: input.messageId,
+        body: RETIRED_AGENT_CONTROL_NOTICE,
+        replyToMessageId: input.messageId,
       }).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_intervention", baseInput, error);
-      }),
-    );
-  }
-  if (nextInteraction.interrupt && !prevInteraction.interrupt) {
-    tasks.push(
-      dispatchProductAgentTurnInterruptAfterAuthorityMessage(baseInput).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_turn_interrupt", baseInput, error);
-      }),
-    );
-  }
-  if (nextInteraction.controls.length > prevInteraction.controls.length) {
-    tasks.push(
-      dispatchProductAgentControlAfterAuthorityMessage(baseInput).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_control", baseInput, error);
+        logPostCommitFailure("edit_post_commit.retired_control_notice", baseInput, error);
       }),
     );
   }
   if (
-    nextInteraction.reborn.length > prevInteraction.reborn.length ||
-    nextInteraction.handoff.length > prevInteraction.handoff.length
+    !input.launchRejections?.length &&
+    (input.wokenInstanceCount ?? 0) === 0 &&
+    summonMentions(input.body).length === 0 &&
+    isAutoSummonCandidateBody(input.body)
   ) {
     tasks.push(
-      dispatchProductAgentMentionsAfterAuthorityMessage({
-        ...postCommitTaskInput(baseInput),
-        skipCreateInstanceMentions: true,
+      startNewConversation({
+        env: input.env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        body: input.body,
+        actorUserId: input.actorUserId,
+        senderKind: "user",
       }).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_mention", baseInput, error);
+        logPostCommitFailure("edit_post_commit.auto_summon", baseInput, error);
       }),
     );
   }
   if (tasks.length > 0) {
     await Promise.all(tasks);
   }
+}
+
+export interface ProductMessageTombstonePostCommitInput {
+  readonly env: ProductAgentMentionAuthorityEnv;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly actorUserId: string;
+  readonly committedAt?: string;
+}
+
+/**
+ * Post-commit hook when a Human deletes or recalls a Channel block:
+ * stops any live Agent Instances whose birthplace was that block (`Doc -> Runtime` symmetry).
+ */
+export async function dispatchProductMessageTombstonePostCommit(
+  input: ProductMessageTombstonePostCommitInput,
+): Promise<void> {
+  if (!input.actorUserId || !input.messageId) return;
+  await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: input.messageId,
+    port: createChannelCollaboratorReconcilePort({
+      env: input.env as Env,
+      channelId: input.channelId,
+      actorUserId: input.actorUserId,
+      requestId: `birthplace-delete:${input.messageId}:${input.committedAt || ""}`,
+    }),
+    isHumanAuthor: true,
+  }).catch((error) => {
+    captureServerErrorDiagnostic("tombstone_post_commit.birthplace_stop", error, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      actorUserId: input.actorUserId,
+    });
+  });
+}
+
+/** Schedules a best-effort post-commit task on Cloudflare `executionCtx.waitUntil`, or awaits it in tests. */
+export async function scheduleBestEffortPostCommit(
+  ctx: { readonly executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } },
+  task: Promise<unknown>,
+): Promise<void> {
+  const safeTask = task.catch(() => {
+    /* best-effort post-commit reconciliation */
+  });
+  let scheduled = false;
+  try {
+    if (typeof ctx.executionCtx?.waitUntil === "function") {
+      ctx.executionCtx.waitUntil(safeTask);
+      scheduled = true;
+    }
+  } catch {
+    /* Hono throws when executionCtx is unavailable in unit tests */
+  }
+  if (!scheduled) await safeTask;
 }

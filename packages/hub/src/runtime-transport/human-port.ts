@@ -16,8 +16,14 @@ import {
   HUMAN_CLIENT_WORKING_PRESENCE,
 } from "@xmatrix/protocol/connections/human";
 import {
+  BLOCK_STREAM_V1_CAPABILITY,
+  HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN,
+  inferClientReleaseChannel,
+  normalizeClientPlatform,
   parseLiveBlockDraftInput,
   parseWorkingPresenceInput,
+  type ClientPlatform,
+  type ClientReleaseChannel,
   type LiveBlockDraftInput,
   type WorkingPresenceInput,
 } from "@xmatrix/protocol";
@@ -78,8 +84,11 @@ export interface HumanRuntimeSession {
   focusedChannelId: string | null;
   deviceClient?: string;
   deviceLabel?: string;
-  platform?: string;
+  /** Coarse normalized platform enum (`macos | windows | linux | ios | android`), never raw fingerprints. */
+  platform?: ClientPlatform;
   clientVersion?: string;
+  /** Coarse release track (`stable | beta | dev`) for ephemeral session alignment only. */
+  releaseChannel?: ClientReleaseChannel;
   clientProtocolVersion?: number;
   /** The client takes Agent presence for conversations it is not showing as a once-a-second digest. */
   presenceDigest?: true;
@@ -93,8 +102,12 @@ export interface HumanRuntimeSession {
   instanceLive?: true;
   /** The client consumes unified `working_presence` frames (Agents and Humans). */
   workingPresence?: true;
+  /** The client consumes character-exact `working_presence` spans (`charOffset`/`charEnd`). */
+  workingPresenceCharSpan?: true;
   /** The client consumes real-time transient `channel_live_block_draft` frames. */
   liveBlockDraft?: true;
+  /** The client consumes unified monotonic `channel_block_state` frames (`block_stream_v1`). */
+  blockStream?: true;
 }
 
 /**
@@ -111,6 +124,7 @@ export interface HumanSocketBackend {
   focusChannel(
     session: Readonly<HumanRuntimeSession>,
     message: Message<"user_focus_channel">,
+    sendExtra?: (message: HumanServerMessage) => void,
   ): Promise<AuthorityOutput>;
   disconnected(
     session: Readonly<HumanRuntimeSession>,
@@ -172,7 +186,14 @@ export class HumanRuntimeTransport {
     spaceId: string;
     instanceOwnerUserIds: readonly string[];
     canWrite?: boolean;
+    send?: (message: HumanServerMessage) => void;
+    skipLocalReplay?: boolean;
   }) => void;
+  private readonly onFastFocusReplay?: (input: {
+    userId: string;
+    channelId: string;
+    send: (message: HumanServerMessage) => void;
+  }) => boolean;
   /** Each socket's latest focus: what a focus started is shown only while it is still the latest. */
   private readonly focuses = new WeakMap<WebSocket, object>();
   /** Sockets whose persisted hibernation attachment changed on the last frame. */
@@ -200,7 +221,14 @@ export class HumanRuntimeTransport {
       spaceId: string;
       instanceOwnerUserIds: readonly string[];
       canWrite?: boolean;
+      send?: (message: HumanServerMessage) => void;
+      skipLocalReplay?: boolean;
     }) => void;
+    onFastFocusReplay?: (input: {
+      userId: string;
+      channelId: string;
+      send: (message: HumanServerMessage) => void;
+    }) => boolean;
   }) {
     this.backend = backend;
     this.refusedSignInCloseDelayMs = options?.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
@@ -211,6 +239,7 @@ export class HumanRuntimeTransport {
     this.onHumanLiveBlockDraft = options?.onHumanLiveBlockDraft;
     this.onHumanDisconnected = options?.onHumanDisconnected;
     this.onFocusLiveWatch = options?.onFocusLiveWatch;
+    this.onFastFocusReplay = options?.onFastFocusReplay;
 
     this.sockets = new RuntimeSocketState(
       "Human",
@@ -364,6 +393,7 @@ export class HumanRuntimeTransport {
         if (frame.type === "instance_live" && !session.instanceLive) continue;
         if (frame.type === "working_presence" && !session.workingPresence) continue;
         if (frame.type === "channel_live_block_draft" && !session.liveBlockDraft) continue;
+        if (frame.type === "channel_block_state" && !session.blockStream) continue;
         try {
           this.sockets.send(socket, frame);
           delivered += 1;
@@ -422,8 +452,9 @@ export class HumanRuntimeTransport {
         : {};
       const deviceClient = typeof device.client === "string" ? device.client.trim() : "";
       const deviceLabel = typeof device.label === "string" ? device.label.trim() : "";
-      const platform = typeof device.platform === "string" ? device.platform.trim() : "";
+      const platform = normalizeClientPlatform(device.platform);
       const clientVersion = typeof device.version === "string" ? device.version.trim() : "";
+      const releaseChannel = inferClientReleaseChannel(clientVersion, device.releaseChannel);
       const clientProtocolVersion = Number(device.protocolVersion);
       const presenceDigest = Array.isArray(device.capabilities) &&
         device.capabilities.includes(HUMAN_CLIENT_PRESENCE_DIGEST);
@@ -433,7 +464,10 @@ export class HumanRuntimeTransport {
       const browserRead = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_BROWSER_READ);
       const instanceLive = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_INSTANCE_LIVE);
       const workingPresence = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE);
+      const workingPresenceCharSpan = Array.isArray(device.capabilities) &&
+        device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN);
       const liveBlockDraft = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_LIVE_BLOCK_DRAFT);
+      const blockStream = Array.isArray(device.capabilities) && device.capabilities.includes(BLOCK_STREAM_V1_CAPABILITY);
       const session: HumanRuntimeSession = {
         user: authentication.user,
         connectedAt: now,
@@ -443,6 +477,7 @@ export class HumanRuntimeTransport {
         ...(deviceLabel ? { deviceLabel } : {}),
         ...(platform ? { platform } : {}),
         ...(clientVersion ? { clientVersion } : {}),
+        ...(releaseChannel ? { releaseChannel } : {}),
         ...(Number.isSafeInteger(clientProtocolVersion) ? { clientProtocolVersion } : {}),
         ...(presenceDigest ? { presenceDigest: true as const } : {}),
         ...(presenceCoverage ? { presenceCoverage: true as const } : {}),
@@ -450,7 +485,9 @@ export class HumanRuntimeTransport {
         ...(browserRead ? { browserRead: true as const } : {}),
         ...(instanceLive ? { instanceLive: true as const } : {}),
         ...(workingPresence ? { workingPresence: true as const } : {}),
+        ...(workingPresenceCharSpan ? { workingPresenceCharSpan: true as const } : {}),
         ...(liveBlockDraft ? { liveBlockDraft: true as const } : {}),
+        ...(blockStream ? { blockStream: true as const } : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);
       this.dirtyAttachments.add(ws);
@@ -515,28 +552,45 @@ export class HumanRuntimeTransport {
         message: "order must be sequence or position",
       });
     }
-    try {
-      const nextFocusedChannelId = message.channelId;
-      if (session.focusedChannelId === nextFocusedChannelId) {
-        this.sockets.sendOutput(ws, await this.backend.focusChannel(session, message));
-        return;
+    const nextFocusedChannelId = message.channelId;
+    const focus = {};
+    this.focuses.set(ws, focus);
+    const sameFocus = session.focusedChannelId === nextFocusedChannelId;
+    const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft || session.blockStream);
+    const sendIfCurrent = (outbound: HumanServerMessage) => {
+      const active = this.sockets.get(ws);
+      if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) {
+        this.sockets.send(ws, outbound);
       }
-      const output = await this.backend.focusChannel(session, message);
-      session.focusedChannelId = nextFocusedChannelId;
-      this.dirtyAttachments.add(ws);
-      this.sockets.sendOutput(ws, output);
-      const focus = {};
-      this.focuses.set(ws, focus);
-      if (nextFocusedChannelId !== null) {
+    };
+    try {
+      // 0ms fast-path: if this cell already holds an unexpired, non-invalidated local
+      // authorization for `(userId, nextFocusedChannelId)`, replay in-memory cursor
+      // snapshots immediately before awaiting PostgreSQL history.
+      const replayedLocally = nextFocusedChannelId !== null && wantsLive && this.onFastFocusReplay
+        ? this.onFastFocusReplay({ userId: session.user.id, channelId: nextFocusedChannelId, send: sendIfCurrent })
+        : false;
+      // Start agent/watch authorization in parallel with history instead of serially
+      // after it; on same-channel re-focus (e.g. SharedWorker reuse on reload), still
+      // replay when the local fast-path did not already satisfy it.
+      if (nextFocusedChannelId !== null && (!sameFocus || !replayedLocally)) {
         this.showChannelAgents(
           ws,
           focus,
           session.user.id,
           nextFocusedChannelId,
-          Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft),
+          wantsLive,
+          replayedLocally,
         );
       }
+      const output = await this.backend.focusChannel(session, message, sendIfCurrent);
+      if (!sameFocus) {
+        session.focusedChannelId = nextFocusedChannelId;
+        this.dirtyAttachments.add(ws);
+      }
+      this.sockets.sendOutput(ws, output);
     } catch (error) {
+      if (this.focuses.get(ws) === focus) this.focuses.delete(ws);
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
     }
   }
@@ -571,7 +625,7 @@ export class HumanRuntimeTransport {
     if (!ctx) return;
     // A watch costs a read and a request to each cell holding the Channel's
     // Agents; a socket that could not show the frames is not granted one.
-    if ((!ctx.session.instanceLive && !ctx.session.workingPresence && !ctx.session.liveBlockDraft) || !this.onChannelLiveWatch) {
+    if ((!ctx.session.instanceLive && !ctx.session.workingPresence && !ctx.session.liveBlockDraft && !ctx.session.blockStream) || !this.onChannelLiveWatch) {
       return ctx.refuse("Live output is not available on this connection");
     }
     try {
@@ -629,16 +683,24 @@ export class HumanRuntimeTransport {
    * The Channel just opened on `ws`, its Agents as they are now. A card that
    * arrives once the socket has moved on (another focus, or closed) is dropped.
    */
-  private showChannelAgents(ws: WebSocket, focus: object, userId: string, channelId: string, instanceLive: boolean): void {
+  private showChannelAgents(
+    ws: WebSocket,
+    focus: object,
+    userId: string,
+    channelId: string,
+    instanceLive: boolean,
+    skipLocalReplay = false,
+  ): void {
     if (!this.onChannelFocus) return;
     const current = () => this.focuses.get(ws) === focus && this.sockets.get(ws) !== undefined;
+    const send = (message: HumanServerMessage) => {
+      const session = this.sockets.get(ws);
+      if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
+    };
     void this.onChannelFocus({
       userId,
       channelId,
-      send: (message) => {
-        const session = this.sockets.get(ws);
-        if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
-      },
+      send,
       ...(instanceLive && this.onFocusLiveWatch ? {
         grantLiveWatch: ({ spaceId, instanceOwnerUserIds, canWrite }) => {
           if (current()) {
@@ -648,6 +710,8 @@ export class HumanRuntimeTransport {
               spaceId,
               instanceOwnerUserIds,
               ...(canWrite !== undefined ? { canWrite } : {}),
+              send,
+              ...(skipLocalReplay ? { skipLocalReplay: true } : {}),
             });
           }
         },
@@ -810,5 +874,6 @@ function humanSessionAcceptsFrame(session: HumanRuntimeSession, message: HumanSe
   if (message.type === "browser_read_requested") return session.browserRead === true;
   if (message.type === "working_presence") return session.workingPresence === true;
   if (message.type === "channel_live_block_draft") return session.liveBlockDraft === true;
+  if (message.type === "channel_block_state") return session.blockStream === true;
   return message.type !== "instance_records" && message.type !== "instance_activity" || session.instanceRecords === true;
 }

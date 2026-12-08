@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@a5fa3d268e29846ea4a9027e3b989a974d0aa8f8; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Standard capability interfaces `Events` (CloudEvents 1.0.2) and `Actions`,
  * and static connector manifest validation. Browser-safe.

@@ -169,16 +169,31 @@ same content hash verified under a policy at least as strict; any other
 lockfile or policy is checked in full.
 Only a job that runs `next build` restores the Next.js build cache. The unit
 tests and the lint/typecheck job do not, so they do not compete with the
-compile for that egress. Both `ci.yml` (`next-cache-`) and
-`ui-visual-review.yml` fall back across `pnpm-lock.yaml` updates to the newest
-`next-cache-` entry so unrelated lockfile edits do not force cold compiles,
-while `ci.yml` seeds the new lockfile prefix when a PR falls back. Production
+compile for that egress. Both `ci.yml` and `ui-visual-review.yml` restore only
+`next-cache-<lockfile>-*` (and production keeps an isolated
+`next-cache-prod-<lockfile>-*` family): a bare `next-cache-` / `next-cache-prod-`
+fallback was removed after CI Budget showed cross-lockfile restores still cold
+compiled (~115s webpack vs ~24s same-lockfile warm) while burning restore
+egress. After a lockfile change the first job seeds the new prefix; later jobs
+reuse it. `scripts/next-build-cache.mjs` also stamps a lockfile fingerprint into
+the carried cache and drops a stamped mismatch before the compile. Production
 Web builds (`server-release.yml`) enable `XMATRIX_WEB_SOURCE_MAPS=1`, which
-alters Next.js's webpack cache version, so they keep a separate
-`next-cache-prod-` family wrapped by `scripts/next-build-cache.mjs`, restored
-by both `web-prebuild` and fallback `web-build` and saved only by trusted
-`refs/heads/main` `web-prebuild` runs (pruned to the newest entry per ref by
-`actions-cache-prune.yml`).
+alters Next.js's webpack cache version, so they keep that separate
+`next-cache-prod-` family, restored by both `web-prebuild` and fallback
+`web-build` and saved only by trusted `refs/heads/main` `web-prebuild` runs
+(pruned to the newest entry per ref by `actions-cache-prune.yml`).
+Because pull requests can read `refs/heads/main` caches but not sibling PR
+caches — and `ci.yml` does not run on `push: main` while release trains skip
+ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
+incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
+`chrome-extension-build-app`, `test-pass-cache-Linux-node`), `web-build`
+(`next-cache-<lockfile>-*`, `turbo-Linux-product`), and `rust-clippy`
+(`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
+for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
+permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
+pruning via `actions-cache-prune.yml`. Full-tier `ci.yml` jobs guard exact-SHA
+saves with `cache-hit != 'true'` and `lookup-only` probes on `test-pass-cache`
+so release trains never collide with caches already warmed for that commit.
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
 to a JSON runner label or array, for example `'"ubuntu-24.04"'`. These inputs
 select compute only; they do not change the tests or release authorization.
@@ -340,6 +355,28 @@ line, each at least 6 characters), so the list itself is never public. The job
 fails closed when the secret is unreadable, which includes pull requests from
 forks. Findings name the file and a redacted value only. The private repository skips
 the job, since it legitimately holds the values the scan refuses.
+
+## CI budget guard and event-driven optimization
+
+`.github/workflows/ci-budget.yml` (`CI Budget`) runs on `main` after each
+completed pull-request `CI` run and records queue-separated active execution
+timings into the bounded orphan Git ref `refs/ci-metrics/history`
+(`scripts/ci-budget.mjs`). Recording separates runner queue delay (`changes`
+completion to job start) from pure job execution time, strips ledger-reused
+stub jobs, and evaluates sliding-window P50 budgets, step regressions, Hub
+shard skew, and ratchet opportunities against `scripts/ci-budgets.json`.
+
+When an actionable execution budget, step regression, or shard-skew rule
+breaches outside its per-rule cooldown window, `CI Budget` finishes with
+`conclusion: failure` on the default branch. GitHub delivers that
+`workflow_run.completed` event to xMatrix Hub as `GitHub.ciFailed`, waking the
+event-driven delivery-pipeline Norn program with the failing run summary and
+commit window rather than polling on a daily schedule. Runner queue capacity
+warnings remain informational so external concurrency bursts do not trigger
+code-optimization runs. Pull-request Hub runs also emit non-blocking warnings
+from `packages/hub/test/run-suite.mjs` when individual test files exceed
+`hubTestFileBudget.warnSec` or when untracked files drift beyond
+`hubTestFileBudget.maxUntrackedFiles` in `packages/hub/test/timing-history.json`.
 
 ## Shared Linux host admission
 

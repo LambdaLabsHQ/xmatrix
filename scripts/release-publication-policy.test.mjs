@@ -209,12 +209,12 @@ test("archival proves old or nested client publication and rejects ambiguous or 
   const script = Object.values(workflow.jobs).flatMap((job) => job.steps ?? [])
     .find((step) => step.name === "Require the completed exact-scope production train").with.script;
   const execute = new (Object.getPrototypeOf(async function () {}).constructor)("github", "context", "core", "process", script);
-  async function authorize(names, overrides = {}, receipt = { name: "deployment receipt (android)", status: "completed", conclusion: "success", steps: [] }) {
+  async function authorize(names, overrides = {}, receipt = { name: "deployment receipt (android)", status: "completed", conclusion: "success", steps: [] }, trainReceipt = { name: "selected train receipt", conclusion: "success" }) {
     const errors = [], outputs = {};
     const jobs = [
       ...[receipt].flat(),
       { name: "verify-production-postgres", conclusion: "skipped" },
-      { name: "selected train receipt", conclusion: "success" },
+      ...(trainReceipt ? [trainReceipt] : []),
       ...names.map((name) => ({ name, conclusion: "success" })),
     ];
     const run = { id: 42, path: ".github/workflows/production-release.yml", head_sha: "a".repeat(40), conclusion: "success", run_attempt: 2 };
@@ -229,6 +229,10 @@ test("archival proves old or nested client publication and rejects ambiguous or 
     assert.deepEqual(result.errors, []);
     assert.equal(result.outputs.recover_receipt, "false");
   }
+  // Unified deployment receipt (selected train receipt folded into deployment receipt) is accepted.
+  assert.deepEqual((await authorize(["android / release"], {}, undefined, null)).errors, []);
+  // If a separate selected train receipt exists, it must still have succeeded.
+  assert.equal((await authorize(["android / release"], {}, undefined, { name: "selected train receipt", conclusion: "failure" })).errors.length, 1);
   const desktopScope = { SOURCE_SCOPE: "cli,desktop" };
   const desktopReceipt = { name: "deployment receipt (cli,desktop)", status: "completed", conclusion: "success", steps: [] };
   const desktopPublishers = ["desktop / publish-desktop-release", "desktop / publish-desktop-release / release"];

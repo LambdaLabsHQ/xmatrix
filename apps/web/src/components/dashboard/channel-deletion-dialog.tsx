@@ -13,7 +13,7 @@ export function ChannelDeletionDialog({ channel, token, onCancel, onDeleted }: {
 }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const operation = useRef<AbortController | null>(null);
-  const stopMessageId = useRef<string | null>(null);
+  const stopRequestId = useRef<string | null>(null);
   useEffect(() => () => operation.current?.abort(), []);
 
   // The deletion is one request (after the stop it may need): whether it is on its way and how it failed are read
@@ -26,12 +26,11 @@ export function ChannelDeletionDialog({ channel, token, onCancel, onDeleted }: {
       const timeout = setTimeout(() => controller.abort(new DOMException("Deletion timed out", "TimeoutError")), 30_000);
       try {
         if (stopFirst) {
-          // Reuse the visible, authorized stop command and its daemon receipts.
-          // An uncertain append retries with the same id instead of stopping twice.
-          stopMessageId.current ??= crypto.randomUUID();
-          await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.channel_messages(channel.id), token, method: "POST", signal,
-            body: { body: "/stop all", clientMessageId: stopMessageId.current } });
-          stopMessageId.current = null;
+          // Stop every active/resting collaborator declaratively via Hub reconcile (zero chat commands).
+          stopRequestId.current ??= crypto.randomUUID();
+          await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(channel.id), token, method: "POST", signal,
+            body: { action: { kind: "stop_all", reason: "Channel deleted" }, requestId: stopRequestId.current } });
+          stopRequestId.current = null;
         }
         for (;;) {
           signal.throwIfAborted();

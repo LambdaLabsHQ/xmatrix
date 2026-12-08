@@ -1,6 +1,5 @@
 import type {
-  MachineHandoffContext, MachineHandoffContextRequest, MachineHandoffExport, MachineHandoffExportResult,
-  MachineHandoffPackageOffer,
+  MachineHandoffContext, MachineHandoffContextRequest, MachineHandoffPackageOffer,
 } from "../handoff-export.js";
 import type { AgentWorkingMode } from "../agent-registration-configuration.js";
 import type { AgentHarnessSpec, AgentRuntimeExecutionEvidence } from "../authority-foundation.js";
@@ -389,8 +388,6 @@ export interface MachineDaemonStopCommand {
   preserveInstanceForReborn?: boolean;
   /** Missing is legacy-compatible retain. Only explicit abandon may return a pooled slot. */
   worktreeDisposition?: MachineWorktreeDisposition;
-  /** Push the checkout to a handoff branch after the stop (`retain` only). */
-  handoffExport?: MachineHandoffExport;
   /** Export the stopped Run's conversation for a handoff successor. */
   handoffContext?: MachineHandoffContextRequest;
   relayLease?: MachineDaemonCommandLease;
@@ -414,8 +411,6 @@ export interface MachineDaemonStopResultReport {
   /** Stable, non-sensitive host outcome; omitted by legacy daemons. */
   cleanupReason?: "process_terminated" | "already_absent";
   error?: string;
-  /** What became of the stop's `handoffExport`; omitted by daemons that predate it. */
-  handoffExport?: MachineHandoffExportResult;
   /** The conversation a stop's `handoffContext` asked for; omitted by daemons that predate it. */
   handoffContext?: MachineHandoffContext;
   /** Opaque P2P E2EE workspace package offer created by a daemon declaring `machine_handoff_p2p_v1`. */
@@ -732,8 +727,12 @@ export interface MachineDaemonCodexVoiceCommand {
   sdpOffer?: string;
   voice?: string;
   instructions?: string;
+  brainInstructions?: string;
+  dynamicTools?: import("../codex-voice.js").CodexVoiceDynamicTool[];
   initialItems?: import("../codex-voice.js").CodexVoiceInitialItem[];
   role?: import("../codex-voice.js").CodexVoiceRole;
+  callId?: string;
+  success?: boolean;
   text?: string;
   afterSeq?: number;
   waitMs?: number;
@@ -754,6 +753,8 @@ export interface MachineDaemonTextTaskCommand {
   presetId: string;
   instruction: string;
   input: string;
+  model?: string;
+  effort?: string;
   relayLease?: MachineDaemonCommandLease;
 }
 

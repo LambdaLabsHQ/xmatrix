@@ -1,3 +1,4 @@
+import { nornMultiBlockPartition } from "@xmatrix/core-mbt";
 import { ControlError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
@@ -6,7 +7,7 @@ import { recordCommandResult } from "./command-result";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
-import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
+import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornEndDelivery, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
   nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornRequestResolution, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
 import { parseNornCardPresentation, parseNornFormAnswers, type NornRequestFormQuestion, type NornRequestResolution } from "@xmatrix/protocol";
@@ -15,7 +16,7 @@ import { loadSpaceLibraryCatalog } from "./norn-page-programs";
 import { nornEventDeliveryAllowed, parseNornEventDeliveryPayload } from "./norn-events";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { postgresMessageRoute } from "./postgres-message-authority";
+import { evictCachedMessageRoute, postgresCachedMessageRoute, postgresMessageRoute } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { boundedMessageCommandId, wakeRestingInstances } from "./registration-launch-dispatch";
 import { runtimeRepository } from "./runtime";
@@ -49,6 +50,17 @@ async function repository(env: Env, channelId: string, requestId: string): Promi
   const database = createPostgresAuthorityDatabase(env, { applicationName: "xmatrix-norn-programs",
     statementTimeoutMs: 5_000, transactionTimeoutMs: 15_000, lockTimeoutMs: 2_000 });
   return new PostgresNornProgramRepository(database, await postgresMessageRoute(env, channelId, requestId, { database }));
+}
+
+async function cachedRepository(
+  env: Env,
+  channelId: string,
+  requestId: string,
+): Promise<{ programs: PostgresNornProgramRepository; fromCache: boolean }> {
+  const database = createPostgresAuthorityDatabase(env, { applicationName: "xmatrix-norn-programs",
+    statementTimeoutMs: 5_000, transactionTimeoutMs: 15_000, lockTimeoutMs: 2_000 });
+  const { placement, fromCache } = await postgresCachedMessageRoute(env, channelId, requestId);
+  return { programs: new PostgresNornProgramRepository(database, placement), fromCache };
 }
 
 /**
@@ -113,10 +125,81 @@ function formatStartProblems(
       ? `- Block ${block.index + 1} (\`${block.name}\`):\n\n\`\`\`text\n${text}\n\`\`\``
       : `- Block ${block.index + 1} (\`${block.name}\`): ${text}`,
   ).join("\n\n");
-  const header = startedCount > 0
-    ? `Started ${startedCount} of ${total} programs; ${problems.length} ${problems.length === 1 ? "was" : "were"} not started:`
+  const partition = nornMultiBlockPartition(total, Math.max(problems.length, total - startedCount));
+  const header = partition.outcome === "partial_started"
+    ? `Started ${partition.started} of ${total} programs; ${problems.length} ${problems.length === 1 ? "was" : "were"} not started:`
     : `None of the ${total} programs were started:`;
   return `${header}\n\n${details}`;
+}
+
+async function loadMessageNornLibraries(
+  env: Env,
+  spaceId: string,
+  actorUserId: string,
+  blocks: readonly NornMessageBlock[],
+): Promise<{
+  spaceLibs?: Record<string, string>;
+  checkOpts?: { libraries?: Record<string, string>; libraryProblems?: Record<string, string> };
+}> {
+  if (!blocks.some(block => !block.problem && referencedLibraryNames(block.source).size > 0)) return {};
+  const catalog = await loadSpaceLibraryCatalog(env, {
+    spaceId,
+    principal: { kind: "user", id: actorUserId },
+  });
+  const spaceLibs = Object.keys(catalog.libraries).length ? catalog.libraries : undefined;
+  const libraryProblems = Object.keys(catalog.problems).length ? catalog.problems : undefined;
+  return {
+    ...(spaceLibs ? { spaceLibs } : {}),
+    ...(spaceLibs || libraryProblems ? { checkOpts: { ...(spaceLibs ? { libraries: spaceLibs } : {}), ...(libraryProblems ? { libraryProblems } : {}) } } : {}),
+  };
+}
+
+async function startBlockNornProgram(
+  repo: Awaited<ReturnType<typeof repository>>,
+  input: ProductMessagePostCommitInput,
+  block: NornMessageBlock,
+  requestId: string,
+  step: ReturnType<typeof nornStep>,
+): Promise<boolean> {
+  const authorKind: "user" | "agent" = input.senderKind === "agent" ? "agent" : "user";
+  const started = await repo.start({
+    requestId,
+    channelId: input.channelId,
+    programId: nornMessageProgramId(input.messageId, block.index),
+    sourceMessageId: input.messageId,
+    authorKind,
+    authorityUserId: input.actorUserId,
+    authorId: authorKind === "agent" ? input.senderInstanceId ?? input.senderId : input.senderId,
+    source: block.source,
+    ledger: nornStartLedger,
+  }, step);
+  return Boolean(started);
+}
+
+async function wakeChannelNornCoordinator(env: Env, channelId: string, messageId: string, context: string): Promise<void> {
+  await wakeAgentLaunchCoordinator(env, channelId, ["norn"]).catch((error: unknown) => {
+    console.warn(`${context} could not wake its Channel`, {
+      channelId,
+      messageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
+function prepareMessageNornBlock(
+  block: NornMessageBlock,
+  spaceLibs: Record<string, string> | undefined,
+  checkOpts: { libraries?: Record<string, string>; libraryProblems?: Record<string, string> } | undefined,
+  replacePinnedLibraries: boolean,
+): { problem: { block: NornMessageBlock; text: string; isCheckError: boolean } } | { step: ReturnType<typeof nornStep> } {
+  if (block.problem) return { problem: { block, text: block.problem, isCheckError: false } };
+  const checked = checkNornProgram(block.source, checkOpts);
+  if ("refusal" in checked) return { problem: { block, text: checked.refusal, isCheckError: true } };
+  const pinnedLibs = spaceLibs ? selectReferencedLibraries(block.source, spaceLibs) : undefined;
+  const opts = pinnedLibs && Object.keys(pinnedLibs).length
+    ? { libraries: pinnedLibs, ...(replacePinnedLibraries ? { replacePinnedLibraries: true } : {}) }
+    : (replacePinnedLibraries ? { replacePinnedLibraries: true } : undefined);
+  return { step: nornStep(undefined, undefined, opts) };
 }
 
 /**
@@ -138,52 +221,83 @@ export async function startNornProgram(input: ProductMessagePostCommitInput): Pr
   const env = input.env as Env;
   const baseRequestId = await boundedMessageCommandId("norn-start", input.messageId);
   const repo = await repository(env, input.channelId, baseRequestId);
-  let spaceLibs: Record<string, string> | undefined;
-  let libraryProblems: Record<string, string> | undefined;
-  if (found.some(block => !block.problem && referencedLibraryNames(block.source).size > 0)) {
-    const catalog = await loadSpaceLibraryCatalog(env, {
-      spaceId: repo.spaceId,
-      principal: { kind: "user", id: input.actorUserId },
-    });
-    if (Object.keys(catalog.libraries).length) spaceLibs = catalog.libraries;
-    if (Object.keys(catalog.problems).length) libraryProblems = catalog.problems;
-  }
-  const checkOpts = spaceLibs || libraryProblems ? { libraries: spaceLibs, libraryProblems } : undefined;
+  const { spaceLibs, checkOpts } = await loadMessageNornLibraries(env, repo.spaceId, input.actorUserId, found);
   let startedCount = 0;
   const problems: { block: NornMessageBlock; text: string; isCheckError: boolean }[] = [];
   for (const block of found) {
-    if (block.problem) {
-      problems.push({ block, text: block.problem, isCheckError: false });
+    const prepared = prepareMessageNornBlock(block, spaceLibs, checkOpts, false);
+    if ("problem" in prepared) {
+      problems.push(prepared.problem);
       continue;
     }
-    const checked = checkNornProgram(block.source, checkOpts);
-    if ("refusal" in checked) {
-      problems.push({ block, text: checked.refusal, isCheckError: true });
-      continue;
-    }
-    const pinnedLibs = spaceLibs ? selectReferencedLibraries(block.source, spaceLibs) : undefined;
     const programId = nornMessageProgramId(input.messageId, block.index);
     const requestId = block.index === 0 ? baseRequestId : await boundedMessageCommandId("norn-start", programId);
-    const started = await repo.start({
-      requestId,
-      channelId: input.channelId,
-      programId,
-      sourceMessageId: input.messageId,
-      authorKind: input.senderKind,
-      authorityUserId: input.actorUserId,
-      authorId: input.senderKind === "agent" ? input.senderInstanceId ?? input.senderId : input.senderId,
-      source: block.source,
-      ledger: nornStartLedger,
-    }, nornStep(undefined, undefined, pinnedLibs && Object.keys(pinnedLibs).length ? { libraries: pinnedLibs } : undefined));
-    if (started) startedCount++;
+    if (await startBlockNornProgram(repo, input, block, requestId, prepared.step)) startedCount++;
   }
   // Their first requests wait in the ledger; the Channel's coordinator delivers them. A wake that fails loses
   // nothing: they stay due, and the coordinator's next pass for this conversation delivers them.
-  if (startedCount > 0) await wakeAgentLaunchCoordinator(env, input.channelId, ["norn"]).catch((error: unknown) => {
-    console.warn("Norn program start could not wake its Channel", { channelId: input.channelId, messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error) });
-  });
+  if (startedCount > 0) await wakeChannelNornCoordinator(env, input.channelId, input.messageId, "Norn program start");
   return problems.length ? { refusal: formatStartProblems(found.length, startedCount, problems) } : {};
+}
+
+/**
+ * Reconciles `norn run` blocks in a Channel message edited in place (`Doc -> Runtime`):
+ * removed blocks stop their running program, edited blocks revise the live program
+ * against its ledger, and newly added blocks start fresh.
+ */
+export async function syncChannelMessageNornPrograms(
+  input: ProductMessagePostCommitInput & { readonly previousBody: string },
+): Promise<{ refusal?: string } | undefined> {
+  if (input.senderKind === "system") return undefined;
+  const prevFound = nornProgramsIn(input.previousBody);
+  const nextFound = nornProgramsIn(input.body);
+  if (nextFound && "refusal" in nextFound) return nextFound;
+  const prevBlocks = Array.isArray(prevFound) ? prevFound : [];
+  const nextBlocks = Array.isArray(nextFound) ? nextFound : [];
+  if (prevBlocks.length === 0 && nextBlocks.length === 0) return undefined;
+  if (prevBlocks.length === 0) return startNornProgram(input);
+
+  const env = input.env as Env;
+  const baseRequestId = await boundedMessageCommandId("norn-sync", `${input.messageId}:${input.committedAt || ""}`);
+  const repo = await repository(env, input.channelId, baseRequestId);
+  const { spaceLibs, checkOpts } = await loadMessageNornLibraries(env, repo.spaceId, input.actorUserId, nextBlocks);
+  const prevByIndex = new Map(prevBlocks.map(block => [block.index, block] as const));
+  const nextIndices = new Set(nextBlocks.map(block => block.index));
+  let mutatedCount = 0;
+
+  for (const prev of prevBlocks) {
+    if (nextIndices.has(prev.index)) continue;
+    const programId = nornMessageProgramId(input.messageId, prev.index);
+    const requestId = await boundedMessageCommandId("norn-remove", `${programId}:${input.committedAt || ""}`);
+    await repo.remove({ requestId, channelId: input.channelId, programId });
+    mutatedCount++;
+  }
+
+  const problems: { block: NornMessageBlock; text: string; isCheckError: boolean }[] = [];
+  for (const block of nextBlocks) {
+    const prior = prevByIndex.get(block.index);
+    if (prior && !prior.problem && !block.problem && prior.source === block.source) continue;
+    const prepared = prepareMessageNornBlock(block, spaceLibs, checkOpts, true);
+    if ("problem" in prepared) {
+      problems.push(prepared.problem);
+      continue;
+    }
+    const programId = nornMessageProgramId(input.messageId, block.index);
+    const reviseRequestId = await boundedMessageCommandId("norn-revise", `${programId}:${input.committedAt || ""}`);
+    const revised = await repo.revise(
+      { requestId: reviseRequestId, channelId: input.channelId, programId, source: block.source, authorityUserId: input.actorUserId },
+      prepared.step,
+    );
+    if (revised !== undefined) {
+      mutatedCount++;
+      continue;
+    }
+    const startRequestId = await boundedMessageCommandId("norn-start", programId);
+    if (await startBlockNornProgram(repo, input, block, startRequestId, prepared.step)) mutatedCount++;
+  }
+
+  if (mutatedCount > 0) await wakeChannelNornCoordinator(env, input.channelId, input.messageId, "Norn program edit sync");
+  return problems.length ? { refusal: formatStartProblems(nextBlocks.length, mutatedCount, problems) } : {};
 }
 
 /** Ensures any newly opened branch conversations exist and wakes all affected coordinators. */
@@ -247,7 +361,9 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     const stepResult = await programs.advance({ requestId, channelId, programId: meta.programId }, nornStep());
     await syncStepBranches(env, programs.spaceId, meta, stepResult);
   }
-  const work = await programs.channelWork({ requestId, channelId });
+  const work = (initialWork.eventDeliveries.length > 0 || initialWork.passMeta.length > 0)
+    ? await programs.channelWork({ requestId, channelId })
+    : initialWork;
   if (work.eventDeliveries.length > 0) moreEventDeliveries = true;
   let undeliverable = false;
   for (const delivery of work.deliveries) {
@@ -322,16 +438,20 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
       const otherwise = nornAsking({ authorMention: null, source: closing.source,
         askedWithCommand: closing.programId.startsWith(NORN_ASK_PREFIX) }).otherwise;
       const reply = closing.reply as Reply;
-      await recordCommandResult(env, { channelId, messageId: closing.deliveryMessageId, key: "norn-request",
-        entry: { note: {
-          text: nornOutcomeText(closing.holder, reply, otherwise),
-          nornResolution: nornRequestResolution({
-            holder: closing.holder, actorKind: "person", actorId: closing.holderUserId,
-            reply, otherwise, source: closing.source,
-          }),
-        } } });
+      await Promise.all([
+        recordCommandResult(env, { channelId, spaceId: programs.spaceId, messageId: closing.deliveryMessageId, key: "norn-request",
+          entry: { note: {
+            text: nornOutcomeText(closing.holder, reply, otherwise),
+            nornResolution: nornRequestResolution({
+              holder: closing.holder, actorKind: "person", actorId: closing.holderUserId,
+              reply, otherwise, source: closing.source,
+            }),
+          } } }),
+        markCardAnswered(env, channelId, closing.deliveryMessageId, closing.holderUserId, { spaceId: programs.spaceId }),
+      ]);
+    } else {
+      await markCardAnswered(env, channelId, closing.deliveryMessageId, closing.holderUserId, { spaceId: programs.spaceId });
     }
-    await markCardAnswered(env, channelId, closing.deliveryMessageId, closing.holderUserId);
     await programs.released({ requestId, channelId, programId: closing.programId, ledgerRequestId: closing.requestId });
   }
   // What a program says goes to its conversation as xMatrix, naming whom it is for; it starts and wakes nobody.
@@ -351,8 +471,12 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     // the people it worked for, and the Agent that stayed takes what they say next.
     const page = report.onPage ? nornPageEnd({ ended, requests: report.requests as Record<string, LedgerRequest> | null,
       people: report.people, authority: { userId: report.authorityUserId, name: report.authorityName } }) : undefined;
+    // End reports never registration-launch: Answered payloads can embed harness launcher
+    // tokens (e.g. `@agent` → cursor), which would hit invocation_source_unavailable on the
+    // norn-end message id (XMATRIX-HUB-FJ). Wake the author Instance directly when one wrote it.
     await say(env, postCommit, { channelId, messageId: `norn-end:${report.programId}`.slice(0, 300),
-      ...(page ? { quiet: true, waitsOn: page.waitsOn } : replyTo(report)),
+      ...nornEndDelivery(report, page),
+      ...(page ? {} : replyTo(report)),
       authorityUserId: report.authorityUserId,
       // An Agent that started the program is told by its address, so it wakes to read the result.
       body: page?.body ?? `${report.authorMention ? `${report.authorMention} ` : ""}${nornEndBody(ended)}` });
@@ -373,7 +497,7 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
           const otherwise = release.source ? nornAsking({ authorMention: null, source: release.source,
             askedWithCommand: release.programId.startsWith(NORN_ASK_PREFIX) }).otherwise : null;
           const holderLabel = release.mention ? `@${release.mention}` : (release.holder ?? "Agent");
-          await recordCommandResult(env, { channelId, messageId: release.deliveryMessageId, key: "norn-request",
+          await recordCommandResult(env, { channelId, spaceId: programs.spaceId, messageId: release.deliveryMessageId, key: "norn-request",
             entry: { note: {
               text: nornOutcomeText(holderLabel, reply, otherwise),
               nornResolution: nornRequestResolution({
@@ -484,6 +608,7 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
           });
       await recordCommandResult(env, {
         channelId: input.channelId,
+        spaceId: programs.spaceId,
         messageId: held.deliveryMessageId,
         key: "norn-request",
         entry: { note: {
@@ -511,7 +636,8 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
     // What the answer opened, or the program's end, is the coordinator's to deliver.
     await syncStepBranches(env, programs.spaceId, held, result, [input.channelId]);
   }
-  return result;
+  const { settledReply: _settledReply, ...publicResult } = result;
+  return publicResult;
 }
 
 /**
@@ -520,35 +646,105 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
  * undefined when they hold no such open request.
  */
 export async function answerNornRequestAsPerson(env: Env, input: { channelId: string; userId: string; requestRef: string;
-  outcome: "answered" | "refused"; text: string; answers?: Record<string, string[]> }): Promise<NornPassResult | undefined> {
+  outcome: "answered" | "refused"; text: string; answers?: Record<string, string[]>;
+  waitUntil?: (task: Promise<unknown>) => void }): Promise<NornPassResult | undefined> {
   const requestId = `norn-answer:${input.requestRef}:${crypto.randomUUID()}`;
-  const programs = await repository(env, input.channelId, requestId);
-  const held = await programs.personRequest({ requestId, requestRef: input.requestRef, userId: input.userId });
-  if (!held || held.channelId !== input.channelId) return undefined;
-  const result = await programs.advance({ requestId, channelId: input.channelId, programId: held.programId },
-    nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch,
-      reply: input.outcome === "answered" ? { typed: input.text } : { tag: "Refused", reason: input.text } }));
-  if (!result) return undefined;
+  const replyInput = input.outcome === "answered" ? { typed: input.text } : { tag: "Refused" as const, reason: input.text };
+  const runAdvance = (programs: PostgresNornProgramRepository) => programs.advancePersonRequest(
+    { requestId, channelId: input.channelId, requestRef: input.requestRef, userId: input.userId },
+    (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: replyInput }),
+  );
+  let { programs, fromCache } = await cachedRepository(env, input.channelId, requestId);
+  let advanced: Awaited<ReturnType<typeof runAdvance>>;
+  try {
+    advanced = await runAdvance(programs);
+  } catch (error) {
+    if (!fromCache) throw error;
+    evictCachedMessageRoute(env, input.channelId);
+    programs = await repository(env, input.channelId, requestId);
+    advanced = await runAdvance(programs);
+    fromCache = false;
+  }
+  if (!advanced && fromCache) {
+    evictCachedMessageRoute(env, input.channelId);
+    const fresh = await repository(env, input.channelId, requestId);
+    if (fresh.spaceId !== programs.spaceId) {
+      programs = fresh;
+      advanced = await runAdvance(programs);
+    }
+  }
+  if (!advanced) return undefined;
+  const { held, result } = advanced;
+  const { settledReply, ...publicResult } = result;
+  if (result.refusal) return publicResult;
   // A person who was delegated the request and declines gives it back: their card is closed here, since the
   // request now has a new holding, and the one who delegated it is delivered it again.
-  if (result.returnedTo) await closeCard(env, { channelId: input.channelId, messageId: held.deliveryMessageId, userId: input.userId,
-    text: `Given back to ${result.returnedTo.slice(1)}: ${input.text}`,
-    nornResolution: { status: "given_back", actorKind: "person", actorLabel: "You", actorId: input.userId,
-      delegatedBy: result.returnedTo, text: input.text } });
-  // If this request backs a parked harness questionnaire, bridge the structured answer back to the runtime.
-  if (!result.refusal && !result.returnedTo && input.outcome === "answered") {
-    await bridgeHarnessAnswerIfNeeded(env, {
-      channelId: input.channelId,
-      requestRef: input.requestRef,
-      source: held.source,
-      answerText: input.text,
-      explicitAnswers: input.answers,
-      principal: { kind: "user", id: input.userId },
-    });
+  if (result.returnedTo) {
+    await Promise.all([
+      closeCard(env, { channelId: input.channelId, spaceId: programs.spaceId, messageId: held.deliveryMessageId, userId: input.userId,
+        text: `Given back to ${result.returnedTo.slice(1)}: ${input.text}`,
+        nornResolution: { status: "given_back", actorKind: "person", actorLabel: "You", actorId: input.userId,
+          delegatedBy: result.returnedTo, text: input.text } }),
+      syncStepBranches(env, programs.spaceId, held, result, [input.channelId]),
+    ]);
+    return publicResult;
   }
-  // The card is closed and what the answer opened is delivered by the coordinator.
-  if (!result.refusal) await syncStepBranches(env, programs.spaceId, held, result, [input.channelId]);
-  return result;
+  // Settle the card annotation + clear Needs You immediately in parallel with waking the coordinator (and bridging
+  // any parked harness questionnaire), instead of making the viewer wait for a second async coordinator pass.
+  const otherwise = nornAsking({
+    authorMention: null,
+    source: held.source,
+    askedWithCommand: held.programId.startsWith(NORN_ASK_PREFIX),
+  }).otherwise;
+  const canonicalReply: Reply = settledReply
+    ?? (input.outcome === "answered"
+      ? { tag: "Answered", value: { type: "string", value: input.text } }
+      : { tag: "Refused", reason: input.text });
+  const closeTask = closeCard(env, {
+    channelId: input.channelId,
+    spaceId: programs.spaceId,
+    messageId: held.deliveryMessageId,
+    userId: input.userId,
+    text: nornOutcomeText(held.holder, canonicalReply, otherwise),
+    nornResolution: nornRequestResolution({
+      holder: held.holder,
+      actorKind: "person",
+      actorId: input.userId,
+      reply: canonicalReply,
+      otherwise,
+      source: held.source,
+      ...(input.answers ? { formAnswers: input.answers } : {}),
+    }),
+  }).then(() => true, (error: unknown) => {
+    console.warn("Norn person card immediate settlement failed; coordinator will retry", {
+      channelId: input.channelId, requestRef: input.requestRef,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  });
+  const bridgeTask = input.outcome === "answered"
+    ? bridgeHarnessAnswerIfNeeded(env, {
+        channelId: input.channelId,
+        requestRef: input.requestRef,
+        source: held.source,
+        answerText: input.text,
+        explicitAnswers: input.answers,
+        principal: { kind: "user", id: input.userId },
+      })
+    : Promise.resolve();
+  const [closed] = await Promise.all([
+    closeTask,
+    bridgeTask,
+    syncStepBranches(env, programs.spaceId, held, result, [input.channelId]),
+  ]);
+  if (closed) {
+    const releaseTask = programs.released({
+      requestId, channelId: input.channelId, programId: held.programId, ledgerRequestId: held.ledgerRequestId,
+    }).catch(() => undefined);
+    if (input.waitUntil) input.waitUntil(releaseTask);
+    else await releaseTask;
+  }
+  return publicResult;
 }
 
 /**
@@ -719,6 +915,7 @@ export async function reopenNornRequest(env: Env, input: {
   };
   await recordCommandResult(env, {
     channelId: input.channelId,
+    spaceId: programs.spaceId,
     messageId: settled.deliveryMessageId,
     key: "norn-request",
     entry: {
@@ -747,11 +944,14 @@ export async function reopenNornRequest(env: Env, input: {
 }
 
 /** A person's card that no longer waits on them, with a line saying why. */
-async function closeCard(env: Env, card: { channelId: string; messageId: string; userId: string; text: string;
+async function closeCard(env: Env, card: { channelId: string; spaceId?: string; messageId: string; userId: string; text: string;
   nornResolution?: NornRequestResolution }): Promise<void> {
-  await recordCommandResult(env, { channelId: card.channelId, messageId: card.messageId, key: "norn-request",
-    entry: { note: { text: card.text, ...(card.nornResolution ? { nornResolution: card.nornResolution } : {}) } } });
-  await markCardAnswered(env, card.channelId, card.messageId, card.userId);
+  await Promise.all([
+    recordCommandResult(env, { channelId: card.channelId, ...(card.spaceId ? { spaceId: card.spaceId } : {}),
+      messageId: card.messageId, key: "norn-request",
+      entry: { note: { text: card.text, ...(card.nornResolution ? { nornResolution: card.nornResolution } : {}) } } }),
+    markCardAnswered(env, card.channelId, card.messageId, card.userId, card.spaceId ? { spaceId: card.spaceId } : undefined),
+  ]);
 }
 
 /** Who delegates a request: the person it was delivered to, or the Agent Run that holds it, with its owner. */
@@ -798,7 +998,7 @@ export async function delegateNornRequest(env: Env, input: { channelId: string; 
   // The delegator's card no longer waits on them: it says to whom the request went. The delegate is delivered
   // the request as a new holding by the coordinator.
   if (input.delegator.kind === "person" && "cardMessageId" in held) await closeCard(env, { channelId: input.channelId,
-    messageId: held.cardMessageId, userId: input.delegator.userId,
+    spaceId: programs.spaceId, messageId: held.cardMessageId, userId: input.delegator.userId,
     text: `${NORN_DELEGATED_NOTE}${to.slice(1)}${input.reason ? `: ${input.reason}` : ""}`,
     nornResolution: { status: "delegated", actorKind: "person", actorLabel: "Delegated", actorId: input.delegator.userId,
       delegatedTo: to, ...(input.reason ? { text: input.reason } : {}) } });
@@ -820,7 +1020,8 @@ export async function reclaimNornRequest(env: Env, input: { channelId: string; r
   const result = await programs.advance({ requestId, channelId: input.channelId, programId: delegated.programId },
     nornStep({ requestId: delegated.ledgerRequestId, reclaim: true }));
   if (!result || result.refusal) return result;
-  if (delegated.delegate) await closeCard(env, { channelId: input.channelId, messageId: delegated.delegate.cardMessageId,
+  if (delegated.delegate) await closeCard(env, { channelId: input.channelId, spaceId: programs.spaceId,
+    messageId: delegated.delegate.cardMessageId,
     userId: delegated.delegate.userId, text: "Taken back by the one who delegated it to you." });
   await syncStepBranches(env, programs.spaceId, delegated, result, [input.channelId]);
   return result;

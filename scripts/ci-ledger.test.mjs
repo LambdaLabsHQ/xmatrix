@@ -17,6 +17,7 @@ import {
   ledgerRef,
   passedLedgerJobs,
   remoteCommits,
+  requiredReleaseLedgerJobs,
   sourceContainedInHead,
   subjectMatchesRun,
   unzipSingleFile,
@@ -244,8 +245,6 @@ test("a selector-gated ledgered job is never scheduled for content that already 
   const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   const changes = ci.slice(ci.indexOf("\n  changes:\n"), ci.indexOf("\n  node-checks:\n"));
   for (const job of LEDGER_JOBS) {
-    // The shared Node gate starts before the selector and looks itself up.
-    if (job === "node-checks") continue;
     const name = job === HUB_SUITE_LEDGER_JOB ? "hub" : job;
     const start = ci.indexOf(`\n  ${name}:\n`);
     const next = ci.slice(start + 1).search(/\n  [a-z][a-z0-9-]*:\n/u);
@@ -255,6 +254,13 @@ test("a selector-gated ledgered job is never scheduled for content that already 
     assert.ok(changes.includes(`jobs+=(`) && new RegExp(`jobs\\+=\\([^)]*\\b${job}\\b`, "u").test(changes), `selector looks up ${job}`);
   }
   assert.ok(changes.includes("node scripts/ci-ledger.mjs reused"));
+});
+
+test("release train ledger lookup requires the exact partition set for each scope and channel", () => {
+  assert.deepEqual(requiredReleaseLedgerJobs("hub", "beta"), ["node-checks", HUB_SUITE_LEDGER_JOB]);
+  assert.deepEqual(requiredReleaseLedgerJobs("hub,web", "beta"), ["node-checks", HUB_SUITE_LEDGER_JOB]);
+  assert.deepEqual(requiredReleaseLedgerJobs("web", "beta"), ["node-checks"]);
+  assert.deepEqual(requiredReleaseLedgerJobs("web,cli", "stable"), ["node-checks", "web", "rust-cli", "rust-cli-windows"]);
 });
 
 test("CI selects a release ref only after verifying its stamp with triggering-revision code", () => {
@@ -328,8 +334,11 @@ test("the Hub suite is recorded only from a run that passed all of it", () => {
 });
 
 test("a pull request's subset jobs never vouch for the full tier a release reuses", () => {
-  const fast = ["web-unit", "web-build", "web-check", "rust-clippy"];
+  const fast = ["web-unit", "web-build", "rust-clippy"];
   assert.deepEqual(passedLedgerJobs(fast.map((name) => ({ name, conclusion: "success" }))), []);
+  // `web-check` is recorded under its own auxiliary name so production Web
+  // builds can skip repeating lint/typecheck, while never vouching for `web` E2E.
+  assert.deepEqual(passedLedgerJobs([{ name: "web-check", conclusion: "success" }]), ["web-check"]);
 });
 
 test("a pull request vouches for the Node checks and Hub suite it ran in full", () => {
@@ -365,6 +374,16 @@ test("a job split over a matrix is recorded only when every entry passed", () =>
   assert.deepEqual(passedLedgerJobs([job("rust-cli (clippy)"), job("rust-cli (test)", "skipped")]), []);
   assert.equal(ledgerJobOf("rust-cli-windows"), "rust-cli-windows");
   assert.equal(ledgerJobOf("hub (static)"), HUB_SUITE_LEDGER_JOB);
+  assert.equal(ledgerJobOf("hub (packages)"), HUB_SUITE_LEDGER_JOB);
+  assert.equal(ledgerJobOf("hub (tests)"), HUB_SUITE_LEDGER_JOB);
+  assert.deepEqual(
+    passedLedgerJobs([job("hub (static)"), job("hub (packages)"), job("hub (tests)")]),
+    [HUB_SUITE_LEDGER_JOB],
+  );
+  assert.deepEqual(
+    passedLedgerJobs([job("hub (static)"), job("hub (packages)"), job("hub (tests)", "failure")]),
+    [],
+  );
   // The current hosted layout: the primary web shard also runs the unit tests.
   assert.deepEqual(
     passedLedgerJobs([1, 2, 3, 4].map((shard) => job(`web (${shard}/4)`))),

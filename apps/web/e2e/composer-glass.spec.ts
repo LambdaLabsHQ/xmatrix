@@ -121,7 +121,9 @@ test.describe("mock-auth app fixture", () => {
       mimeType: "video/mp4",
       buffer: Buffer.from("mobile video fixture"),
     });
-    await expect(page.getByTestId("live-block-attachments")).toContainText("mobile-bug.mp4");
+    await expect(editor.getByTestId("live-block-inline-video")).toBeVisible();
+    await expect(editor.locator("video")).toHaveAttribute("src", /^blob:/u);
+    await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
     await editor.press("ControlOrMeta+Enter");
 
     await expect
@@ -136,7 +138,7 @@ test.describe("mock-auth app fixture", () => {
         objectKey?: string;
       }>;
     }>;
-    expect(sentPayload.body).toBe("iOS video bug");
+    expect(sentPayload.body).toMatch(/iOS video bug[\s\S]*!\[mobile-bug\.mp4\]\(attachment:1\)/u);
     expect(sentPayload.attachments).toEqual([
       expect.objectContaining({
         attachmentId: expect.any(String),
@@ -224,9 +226,9 @@ test.describe("mobile channel list visual states", () => {
     await expect(list).toBeVisible();
     /* The dock names the tab, so the bar names the Space and the + sits
        beside the dock; no "Channels" plank sits between the bar and the rows. */
-    await expect(list.getByText("Channels", { exact: true })).toHaveCount(0);
+    await expect(list.getByText("Flow", { exact: true })).toHaveCount(0);
     const bar = page.locator(".app-topbar");
-    await expect(page.locator(".app-mobile-create-fab")).toHaveAccessibleName("New conversation");
+    await expect(page.locator(".app-mobile-create-fab")).toHaveAccessibleName("New flow");
 
     const material = list.locator(".app-material-scroll-content");
     const materialTexture = await material.evaluate((element) => ({

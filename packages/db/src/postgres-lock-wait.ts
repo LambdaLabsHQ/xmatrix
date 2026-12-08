@@ -135,8 +135,9 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
     "machine_control_scope_lock_v2",
     // HUB-BH: runtime commits also contend on the shared Space control head.
     // HUB-FD: instance presentation updates contend on the Instance row.
+    // HUB-FN: the following quota observation waits on the pool advisory lock.
     "runtime_control_head_advance_v1", "machine_lifecycle_head_advance_v1",
-    "runtime_instance_presentation_v6"].includes(queryName) ||
+    "runtime_instance_presentation_v6", "registration_quota_pools_lock_v1"].includes(queryName) ||
       // Every Channel capability check and lifecycle lock waits on the same Channel row (HUB-AZ, HUB-BA).
       /^channel_(capability|lifecycle_lock)_[a-z_]+_v[0-9]+$/u.test(queryName)) || !backendPid) return;
   return watch(backendPid, Math.min(500, Math.max(1, Math.floor(options.lockTimeoutMs / 2))), options);
@@ -145,12 +146,15 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
 /** A single read has no stable backend PID through transaction pooling. Match only
  * this attempt's ephemeral SQL prefix; never retain that prefix in the evidence. */
 export function watchPostgresReadWait(queryName: string, text: string,
-  options: { connectionString: string; clientFactory: (config: ClientConfig) => DiagnosticClient },
+  options: { connectionString: string; statementTimeoutMs?: number; clientFactory: (config: ClientConfig) => DiagnosticClient },
 ): { text: string; finish: () => Promise<PostgresLockWait | undefined> } | undefined {
   if (!["space_placement_resolve_v1", "auth_jwks_read_v1", "transfer_list_v2", "space_get_v5"].includes(queryName) &&
       !queryName.startsWith("channel_catalog_")) return;
   const prefix = `/* xmatrix-read-${crypto.randomUUID()} */`;
-  return { text: `${prefix} ${text}`, finish: watch(prefix, 500, options) };
+  const delayMs = options.statementTimeoutMs !== undefined
+    ? Math.min(500, Math.max(50, Math.floor(options.statementTimeoutMs / 2)))
+    : 500;
+  return { text: `${prefix} ${text}`, finish: watch(prefix, delayMs, options) };
 }
 
 function watch(selector: number | string, delayMs: number,

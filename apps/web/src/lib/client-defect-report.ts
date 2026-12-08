@@ -18,22 +18,44 @@ const reported = new Set<string>();
  * never leave (protocol diagnostic-events).
  */
 export function reportClientDefect(action: ClientDefectAction, error: unknown): void {
-  if (typeof window === "undefined" || reported.size >= PAGE_BUDGET) return;
+  void reportClientDefectWithReference(action, error);
+}
+
+/**
+ * Same contract as `reportClientDefect`, resolving to the error-reporting
+ * reference id the Worker issued when the report was accepted, or null when
+ * diagnostics are off, deduplicated, budgeted, or not reporting.
+ */
+export async function reportClientDefectWithReference(
+  action: ClientDefectAction,
+  error: unknown,
+): Promise<string | null> {
+  if (typeof window === "undefined" || reported.size >= PAGE_BUDGET) return null;
   const name = error instanceof Error ? error.name : typeof error;
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   const stack = error instanceof Error ? browserDefectStack(error) : "";
   const key = `${action}\n${name}\n${String(code)}\n${stack}`;
-  if (reported.has(key)) return;
+  if (reported.has(key)) return null;
   reported.add(key);
   const body = JSON.stringify({ action, name, ...(isDiagnosticCode(code) ? { code } : {}), stack });
-  void diagnosticsMaySendNow().then((send) => send
-    ? xmatrixRawResponse(CLIENT_DEFECT_ROUTE, {
+  try {
+    const send = await diagnosticsMaySendNow();
+    if (!send) {
+      reported.delete(key);
+      return null;
+    }
+    const response = await xmatrixRawResponse(CLIENT_DEFECT_ROUTE, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
       keepalive: true,
-    })
-    : undefined).catch(() => undefined);
+    });
+    if (!response.ok) return null;
+    const payload = (await response.json().catch(() => null)) as { reference?: unknown } | null;
+    return typeof payload?.reference === "string" && payload.reference.length > 0 ? payload.reference : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Matches Chrome/Edge/V8 (`at fn (url:line:col)` or `at url:line:col`) frames without importing Sentry into the root bundle. */

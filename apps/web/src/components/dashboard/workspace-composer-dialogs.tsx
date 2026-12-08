@@ -4,10 +4,6 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useChannelForComposer, useRealtimeChannel } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
-import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
-import { applyComposerLaunchToSend } from "./composer-launch-preview";
-import { useComposerLaunchPreview } from "./use-composer-launch-preview";
-import { ComposerLaunchBar } from "./composer-launch-bar";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "./row-frames";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
@@ -31,11 +27,14 @@ import {
 } from "./composer-draft-algebra";
 import { createComposerDraftAtom, type ComposerDraftAtom } from "./composer-draft-atom";
 import {
+  agentModelEntry,
   agentModelLabel,
   type AgentInvocationSelection,
+  type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
+import { channelCatalogContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { DetailBlock } from "./workspace-admin-views";
 
 
@@ -100,19 +99,29 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { createPortal, flushSync } from "react-dom";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 
 export { DialogPanelFooter, DialogPanelHeader } from "./centered-dialog-shell";
 
-import { AgentInstanceTagChips } from "./agent-instance-tag-chips";
+import { AgentInstanceTagChips, type AgentInstanceTagSelection } from "./agent-instance-tag-chips";
+import { buildCollaboratorAttributeUpdateDeclaration } from "./agent-instance-tag-edits";
 import { Face } from "./face";
 import { LoadingImage } from "./content-skeleton";
+import {
+  MESSAGE_IMAGE_ATTACHMENT_CLASS,
+  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
+  MESSAGE_VIDEO_ATTACHMENT_CLASS,
+  messageVideoAspectStyle,
+} from "./message-media-frame";
+import { channelAboutWatermarkStaleness } from "@xmatrix/core-mbt";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
 
 import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
+import { useConversationPages } from "@/components/pages/conversation-page-cards";
+import { pageApi } from "@/lib/pages/page-client";
 
 import {
   ChevronLeft,
@@ -188,6 +197,7 @@ import {
 } from "@/components/dashboard/channel-about-review-request";
 
 import {
+  absoluteChannelDocumentUrl,
   channelTitle,
 } from "@/components/dashboard/channel-links";
 
@@ -198,14 +208,27 @@ import {
 } from "@/lib/desktop/bridge";
 
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { DocumentHeadingOutline } from "./document-heading-outline";
+import {
+  mergeChannelOutlineEntries,
+  type DocumentOutlineEntry,
+  type OutlineHeadingSample,
+} from "./document-heading-outline-model";
+import { useDocumentOutlineScrollSpy } from "./use-document-outline-scrollspy";
+import { messageAnchorId } from "./timeline-view-model";
+import { findHeadingElementInMessageRow } from "./use-message-jump";
+import { scrollElementIntoContainerTop } from "./workspace-shell-helpers";
+import type { TimelineItem } from "./workspace-shell-message-model";
 
 import { cn } from "@/lib/utils";
 
-import { attachmentKind, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { attachmentKind, HUB_ROUTES, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
 import type {
   ChannelAttachment,
+  ChannelOutlineResponse,
   ChannelSummarySource,
   ObservabilityEvent,
   SerializedAgentInstance,
@@ -242,7 +265,7 @@ export type { AgentConfigDialogState } from "./agent-config-page";
 
 export type { ComposerSendSnapshot } from "./workspace-shell-message-model";
 
-export { agentInstanceStopBody } from "./agent-instance-stop";
+export { agentInstanceTargetAddress } from "./agent-instance-stop";
 
 export type AgentTraceGroup = {
   key: string;
@@ -278,10 +301,6 @@ type ComposerProps = {
    * to the Space as they arrive, as they do everywhere.
    */
   startsConversation?: boolean;
-  /** True when composing the first message of an already-created auto-named or discussion channel. */
-  isEmptyAutoConversation?: boolean;
-  /** True when the current channel already has messages for context-aware summon preview. */
-  hasChannelHistory?: boolean;
   space: SerializedSpace | null;
   token: string | null;
   workspaces: SerializedWorkspace[];
@@ -341,8 +360,6 @@ const ComposerVisit = memo(function ComposerVisit({
   panelPlacement = "above",
   draftIdentity,
   startsConversation = false,
-  isEmptyAutoConversation = false,
-  hasChannelHistory = false,
   space,
   token,
   workspaces,
@@ -566,28 +583,6 @@ const ComposerVisit = memo(function ComposerVisit({
     new Map<string, { upload: SentUpload; previewHandle: ManagedObjectUrl; sentScope: Scope<"task"> }>(),
   );
   const uploadGateRef = useRef(boundedConcurrency(ATTACHMENT_UPLOAD_CONCURRENCY));
-  const launchSpaceId = space?.id ?? channel?.spaceId;
-  const launchCatalog = useAgentRegistrationCatalog(launchSpaceId ?? "", token ?? "",
-    Boolean(writable && token && launchSpaceId));
-  const launchRegistrations = useMemo(
-    () => launchCatalog.data?.registrations ?? [],
-    [launchCatalog.data?.registrations],
-  );
-  const launchTargetsQuery = useQuery(spaceLaunchTargetsQuery(userId, token, launchSpaceId, Boolean(writable)));
-  const launchPreview = useComposerLaunchPreview({
-    draft: localDraft,
-    spaceId: launchSpaceId,
-    channelId: channel?.id,
-    token,
-    enabled: Boolean(writable),
-    startsConversation: startsConversation && !compact,
-    isEmptyAutoConversation: isEmptyAutoConversation && !compact,
-    hasChannelHistory,
-    composingIme,
-    registrations: launchRegistrations,
-    targets: launchTargetsQuery.data,
-    scopeKey: composerIdentity ?? undefined,
-  });
   // Separate "this WebView page still has an in-flight native open panel" from
   // "the currently visible draft is waiting on its own pick before Send".
   // Switching channels or closing New Conversation lets other drafts send text
@@ -1173,27 +1168,12 @@ const ComposerVisit = memo(function ComposerVisit({
       return uploaded;
     });
     const uploads = handOverUploads();
-    let pendingLaunch: ComposerSendSnapshot["pendingLaunch"];
     let handedOver = false;
     try {
-      const { body: draftedBody, selections } = sendDraft();
-      pendingLaunch = launchPreview.handOver(draftedBody) ?? undefined;
-      const launchApplied = pendingLaunch
-        ? { body: draftedBody, launch: true, rewritten: false }
-        : applyComposerLaunchToSend({
-          body: draftedBody,
-          intent: launchPreview.intent,
-          preview: launchPreview.preview,
-          overrides: launchPreview.overrides,
-          registrations: launchRegistrations,
-        });
-      const body = launchApplied.body;
-      const invocationSelections = launchApplied.rewritten
-        ? undefined
-        : await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
+      const { body, selections } = sendDraft();
+      const invocationSelections = await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
       if (!visitScope.alive) {
         // The composer moved to another conversation or unmounted, which ends its uploads.
-        pendingLaunch?.cancel();
         for (const upload of uploads) {
           sentUploadsRef.current.delete(upload.id);
           upload.cancel();
@@ -1210,12 +1190,9 @@ const ComposerVisit = memo(function ComposerVisit({
         ...(sendChannelId ? { channelId: sendChannelId } : {}),
         ...(draftIdentity ? { draftIdentity } : {}),
         ...(invocationSelections ? { invocationSelections } : {}),
-        ...(launchApplied.launch === false ? { launch: false } : {}),
-        ...(pendingLaunch ? { pendingLaunch } : {}),
         attachments: sentAttachments,
         ...(uploads.length ? { uploads } : {}),
       });
-      launchPreview.reset();
       draftRevisionRef.current += 1;
       handedOver = true;
       rememberInput({ userId, spaceId: historySpaceId }, sentDraft, sentText);
@@ -1224,7 +1201,6 @@ const ComposerVisit = memo(function ComposerVisit({
     } finally {
       if (!handedOver) {
         takeBackUploads(uploads);
-        pendingLaunch?.cancel();
       }
       preparingSendRef.current = false;
       if (visitScope.alive) setPreparingSend(false);
@@ -1482,28 +1458,40 @@ const ComposerVisit = memo(function ComposerVisit({
     if (kept.length !== lines.length) setDraftText(kept.join("\n"));
   }
 
-  /** A file of the draft as its card draws it, in the strip or, for a picture, where the draft put it. */
+  /** Same document media frames as Channel read/edit — no separate composer chip size. */
   function renderDraftAttachment(attachment: ChannelAttachment) {
     const replacement = pendingAttachments.find((pending) => pending.replacesId === attachment.id);
     if (replacement) return renderPendingAttachment(replacement, attachment.id);
     return attachment.kind === "video" ? (
       <div
         key={attachment.id}
-        className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+        className={cn("group/attachment min-w-0", MESSAGE_VIDEO_ATTACHMENT_CLASS)}
+        style={messageVideoAspectStyle(attachment.width, attachment.height)}
       >
-        <div className="relative flex size-20 shrink-0 items-center justify-center bg-black text-white">
-          {attachment.thumbnailUrl ? (
-            <LoadingImage
-              src={attachment.thumbnailUrl}
-              alt={attachment.name}
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <Video className="size-7" />
-          )}
-          {renderOriginalOption(attachment)}
-        </div>
-        <ReadyAttachmentDetails attachment={attachment} separator="·" onRemove={() => removeDraftFile(attachment.id)} />
+        {attachment.url ? (
+          <video
+            src={attachment.url}
+            poster={attachment.thumbnailUrl}
+            controls
+            playsInline
+            preload="metadata"
+            className="absolute inset-0 block h-full w-full bg-black object-contain"
+          />
+        ) : attachment.thumbnailUrl ? (
+          <LoadingImage src={attachment.thumbnailUrl} alt={attachment.name} className="absolute inset-0 h-full w-full object-cover" />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center bg-black text-white"><Video className="size-7" /></div>
+        )}
+        {renderOriginalOption(attachment)}
+        <button
+          type="button"
+          title="Remove attachment"
+          aria-label={`Remove ${attachment.name}`}
+          onClick={() => removeDraftFile(attachment.id)}
+          className={MESSAGE_MEDIA_REMOVE_BUTTON_CLASS}
+        >
+          <X className="size-3.5" />
+        </button>
       </div>
     ) : attachment.kind === "markdown" || attachment.kind === "file" ? (
       <div
@@ -1518,19 +1506,19 @@ const ComposerVisit = memo(function ComposerVisit({
     ) : (
       <div
         key={attachment.id}
-        className="composer-image-attachment group relative h-20 w-20 shrink-0 overflow-visible! rounded-2xl border border-border bg-transparent shadow-none before:content-none after:content-none [&_img]:block [&_img]:opacity-100 [&_img]:filter-none"
+        className={cn("composer-image-attachment group/img", MESSAGE_IMAGE_ATTACHMENT_CLASS)}
       >
         <button
           type="button"
           aria-label={`Open ${attachment.name}`}
-          className="block h-full w-full cursor-zoom-in rounded-md"
+          className="block h-full w-full cursor-zoom-in"
           data-lightbox-origin={attachment.id}
           onClick={() => setOpenComposerImageId(attachment.id)}
         >
           <LoadingImage
             src={attachment.url ?? attachment.dataUrl ?? ""}
             alt={attachment.name}
-            className="block h-full w-full rounded-md object-cover"
+            className="block aspect-square w-full rounded-[inherit] object-cover"
           />
         </button>
         {renderOriginalOption(attachment)}
@@ -1539,7 +1527,7 @@ const ComposerVisit = memo(function ComposerVisit({
           title="Remove attachment"
           aria-label={`Remove ${attachment.name}`}
           onClick={() => removeDraftFile(attachment.id)}
-          className="composer-image-remove absolute -right-2 -top-2 z-20 flex size-7 items-center justify-center rounded-full bg-background! text-foreground! opacity-100! shadow-[0_8px_18px_rgb(0_0_0/0.28)]! backdrop-filter-none! ring-1 ring-border hover:bg-muted"
+          className={cn("composer-image-remove opacity-100", MESSAGE_MEDIA_REMOVE_BUTTON_CLASS)}
         >
           <X className="size-3.5" />
         </button>
@@ -1769,7 +1757,7 @@ const ComposerVisit = memo(function ComposerVisit({
           ? "app-thread-composer w-full shrink-0 bg-transparent px-0 pb-0 pt-0"
           : documentBlockMode
             ? "app-composer app-composer-document-tail shrink-0 bg-transparent px-0 pb-2 pt-1"
-            : "app-composer shrink-0 bg-card px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            : "app-composer shrink-0 px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
       )}
     >
       {error && <p className="mb-2 text-sm font-medium text-destructive">{error}</p>}
@@ -1961,16 +1949,6 @@ const ComposerVisit = memo(function ComposerVisit({
           boxHeader={
             <>
               {boxLead}
-              <ComposerLaunchBar
-                intent={launchPreview.intent}
-                preview={launchPreview.preview}
-                loading={launchPreview.loading}
-                overrides={launchPreview.overrides}
-                options={launchPreview.options}
-                panelPlacement={panelPlacement}
-                onUpdateOverrides={launchPreview.updateOverrides}
-                onRestoreFocus={focusComposerTextarea}
-              />
               {browserPage && !isExtensionInlinePopover() && (
                 /* The page this message goes with: not a file, a page the Agent reads (`xmatrix browse`). It is
                    drawn as the conversation's page bookmarks are (conversation-page-cards.tsx). */
@@ -2064,10 +2042,23 @@ export function ComposerIcon({
   );
 }
 
-/** Messages landed since a summary was written; 0 when up to date or sequence is unknown. */
-function summaryBehindCount(source: ChannelSummarySource | undefined, historyHeadSequence: number | undefined): number {
-  if (!source?.throughSequence) return 0;
-  return Math.max(0, (historyHeadSequence ?? 0) - source.throughSequence);
+/** Messages or in-place edits landed since a summary was written (backed by MoonBit core). */
+function summaryStaleness(
+  source: ChannelSummarySource | undefined,
+  historyHeadSequence: number | undefined,
+  currentContentRevision: number | undefined,
+): { newerMessages: number; editedSince: boolean } {
+  const { newerMessages, editedSince } = channelAboutWatermarkStaleness({
+    hasSummary: true,
+    hasSource: source !== undefined,
+    currentSequence: historyHeadSequence ?? 0,
+    ...(source?.throughSequence !== undefined ? { throughSequence: source.throughSequence } : {}),
+    ...(currentContentRevision !== undefined ? { currentContentRevision } : {}),
+    ...(source?.throughContentRevision !== undefined
+      ? { throughContentRevision: source.throughContentRevision }
+      : {}),
+  });
+  return { newerMessages, editedSince };
 }
 
 export const ChannelDetails = memo(function ChannelDetails({
@@ -2079,10 +2070,12 @@ export const ChannelDetails = memo(function ChannelDetails({
   currentUserMemberId,
   currentUserId,
   timeline,
+  timelineScrollRef,
   events,
   stoppingAgentInstanceIds,
   reborningAgentInstanceIds,
   onStopAgentInstance,
+  onInterruptAgentInstance,
   onRebornAgentInstance,
   onHandoffAgentInstance,
   onOpenAgentTrace,
@@ -2096,6 +2089,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   updatingVisibility = false,
   onDeleteChannel,
   onOpenSearch,
+  onOpenPage,
   wideOnly = false,
   mobileOverlayOpen = false,
   mobileOverlayMode = "details",
@@ -2103,6 +2097,8 @@ export const ChannelDetails = memo(function ChannelDetails({
   canEditCollaborators = false,
   collaboratorMachines,
   webPages = [],
+  channelCreating = false,
+  hasOlderMessages = true,
 }: ChannelDetailsAgentControlsProps & {
   /**
    * The web pages this reader was on when they wrote here (the Chrome side panel's browserPage), latest first:
@@ -2118,6 +2114,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   connectorRevision?: string;
   currentUserMemberId: string;
   currentUserId?: string;
+  timelineScrollRef?: React.RefObject<HTMLDivElement | null>;
   /**
    * Post a command (`@github:subscribe:…`, `@agent:1 /model …`) as a message in
    * this channel. One decision is one message; a command that needs several
@@ -2131,6 +2128,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   updatingVisibility?: boolean;
   onDeleteChannel?: () => void;
   onOpenSearch?: () => void;
+  onOpenPage?: (pageId: string, blockId?: string | null) => void;
   wideOnly?: boolean;
   /** Mobile "More" or Collaborators entry: present this rail as a full-screen paper sheet. */
   mobileOverlayOpen?: boolean;
@@ -2138,6 +2136,8 @@ export const ChannelDetails = memo(function ChannelDetails({
   onCloseMobileOverlay?: () => void;
   canEditCollaborators?: boolean;
   collaboratorMachines?: readonly { readonly id?: string; readonly machineId?: string; readonly name?: string; readonly displayName?: string }[];
+  channelCreating?: boolean;
+  hasOlderMessages?: boolean;
 }) {
   // The catalog's copy carries no Instances; the Agents list reads the live store.
   const channel = useRealtimeChannel(catalogChannel);
@@ -2178,8 +2178,37 @@ export const ChannelDetails = memo(function ChannelDetails({
       : onRunChannelCommand,
     [closeOverlayOnPhoneOnly, mobileOverlayOpen, onCloseMobileOverlay, onRunChannelCommand],
   );
+  const handleSelectCollaboratorTagOption = useCallback(
+    async (instance: SerializedAgentInstance, selection: AgentInstanceTagSelection) => {
+      if (!token || !channel) return;
+      const declaration = buildCollaboratorAttributeUpdateDeclaration({
+        channel,
+        instance,
+        chipId: selection.chipId,
+        value: selection.value,
+        machines: collaboratorMachines,
+      });
+      if (!declaration) {
+        throw new Error(`Couldn't locate collaborator slot for ${selection.chipId}`);
+      }
+      const payload = await xmatrixApiRequest<CollaboratorReconcileResponse>({
+        url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(channel.id),
+        token,
+        method: "POST",
+        body: { declaration },
+      });
+      if (!payload.ok) {
+        const firstError =
+          payload.applied?.find((entry) => entry.status === "error")?.detail ||
+          payload.errors?.[0]?.message ||
+          `Couldn't update ${selection.chipId}`;
+        throw new Error(firstError);
+      }
+    },
+    [channel, collaboratorMachines, token],
+  );
   const renderAgentChips = useCallback(
-    ({ instance, usageLimit, mention, onAfterPrefill }: {
+    ({ instance, usageLimit }: {
       instance: SerializedAgentInstance;
       usageLimit?: UsageLimitSummary;
       mention?: string;
@@ -2188,12 +2217,14 @@ export const ChannelDetails = memo(function ChannelDetails({
       <LiveAgentPresentationChips
         instance={instance}
         usageLimit={usageLimit}
-        mention={mention}
-        onPrefillCommand={handlePrefillInDetails}
-        onAfterPrefill={onAfterPrefill}
+        onSelectTagOption={
+          canEditCollaborators && token
+            ? (selection) => handleSelectCollaboratorTagOption(instance, selection)
+            : undefined
+        }
       />
     ),
-    [handlePrefillInDetails],
+    [canEditCollaborators, handleSelectCollaboratorTagOption, token],
   );
   const connectorsQuery = useQuery({
     queryKey: xmatrixQueryKeys.domain(
@@ -2201,16 +2232,119 @@ export const ChannelDetails = memo(function ChannelDetails({
       "channel-app-connections",
       [channelSpaceId ?? null, channelId ?? null, connectorRevision ?? null],
     ),
-    queryFn: ({ signal }) => xmatrixApiRequest<{
+    staleTime: 60_000,
+    queryFn: ({ signal }) => xmatrixHubRead<{
       connections?: SerializedAppConnectorConnection[];
     }>({
-      url: WEB_PROXY_ROUTES.space_app_connections(channelSpaceId!, channelId!),
-      token,
+      hubPath: HUB_ROUTES.space_app_connections(channelSpaceId!, channelId!),
+      webUrl: WEB_PROXY_ROUTES.space_app_connections(channelSpaceId!, channelId!),
+      token: token ?? "",
       signal,
     }).then((payload) => payload.connections ?? []),
-    enabled: Boolean(token && channelId && channelSpaceId),
+    enabled: Boolean(token && channelId && channelSpaceId && !channelCreating),
   });
+  const queryClient = useQueryClient();
   const connectorConnections = connectorsQuery.data ?? [];
+  const linkedMemoryPages = useConversationPages({
+    spaceId: channelSpaceId ?? "",
+    conversationId: channelId ?? "",
+    token: channelSpaceId && channelId && !channelCreating ? (token ?? null) : null,
+  });
+  const unlinkMemoryMutation = useMutation({
+    mutationFn: (pageId: string) =>
+      pageApi.unlinkPage(channelSpaceId!, token!, { conversationId: channelId!, pageId }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: xmatrixQueryKeys.domain(
+          { userId: currentUserId ?? "anonymous" },
+          "conversation-page-links",
+          [channelSpaceId ?? "", channelId ?? ""],
+        ),
+      }),
+  });
+  const runsOnlyOverlay = Boolean(
+    mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
+  );
+  const channelOutlineQuery = useQuery({
+    queryKey: ["channel-outline", channelId],
+    enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && hasOlderMessages),
+    staleTime: 60_000,
+    retry: false,
+    queryFn: ({ signal }) =>
+      xmatrixHubRead<ChannelOutlineResponse>({
+        hubPath: HUB_ROUTES.channel_outline(channelId!),
+        webUrl: WEB_PROXY_ROUTES.channel_outline(channelId!),
+        token: token ?? "",
+        signal,
+      }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
+  });
+  const channelOutlineEntries = useMemo(
+    () => mergeChannelOutlineEntries(
+      channelOutlineQuery.data,
+      timeline ?? [],
+      (row) => messageAnchorId(row as TimelineItem),
+    ),
+    [channelOutlineQuery.data, timeline],
+  );
+  const timelineRowsByAnchorId = useMemo(() => {
+    const map = new Map<string, TimelineItem>();
+    for (const row of timeline ?? []) {
+      const anchorId = messageAnchorId(row);
+      if (anchorId) map.set(anchorId, row);
+    }
+    return map;
+  }, [timeline]);
+  const getChannelOutlineScrollContainer = useCallback(
+    () =>
+      timelineScrollRef?.current
+      ?? (typeof document !== "undefined" ? document.querySelector<HTMLElement>(".app-message-timeline") : null),
+    [timelineScrollRef],
+  );
+  const measureChannelOutlineHeadings = useCallback(
+    (container: HTMLElement): readonly OutlineHeadingSample[] => {
+      const containerTop = container.getBoundingClientRect().top;
+      const samples: OutlineHeadingSample[] = [];
+      const headingsByHost = new Map<string, NodeListOf<HTMLElement> | null>();
+      for (const entry of channelOutlineEntries) {
+        if (!entry.anchorId) continue;
+        let headings = headingsByHost.get(entry.anchorId);
+        if (headings === undefined) {
+          const host = document.getElementById(entry.anchorId);
+          headings = host && container.contains(host) ? host.querySelectorAll<HTMLElement>("h1, h2, h3") : null;
+          headingsByHost.set(entry.anchorId, headings);
+        }
+        if (!headings) continue;
+        const target = typeof entry.headingIndexInMessage === "number"
+          ? headings[entry.headingIndexInMessage] ?? null
+          : null;
+        if (!target) continue;
+        samples.push({ id: entry.id, topOffsetPx: target.getBoundingClientRect().top - containerTop });
+      }
+      return samples;
+    },
+    [channelOutlineEntries],
+  );
+  const getTopVisibleChannelRowOrder = useCallback(
+    (container: HTMLElement) => {
+      const containerTop = container.getBoundingClientRect().top;
+      const mountedRows = container.querySelectorAll<HTMLElement>("[id^='message:']");
+      for (const rowEl of mountedRows) {
+        if (rowEl.getBoundingClientRect().bottom <= containerTop + 4) continue;
+        const row = timelineRowsByAnchorId.get(rowEl.id);
+        if (row) return { position: row.position, sequence: row.sequence };
+      }
+      return null;
+    },
+    [timelineRowsByAnchorId],
+  );
+  const { activeId: activeChannelOutlineId, notifyJumpToEntry: notifyChannelOutlineJump } =
+    useDocumentOutlineScrollSpy({
+      entries: runsOnlyOverlay ? [] : channelOutlineEntries,
+      getScrollContainer: getChannelOutlineScrollContainer,
+      measureHeadings: measureChannelOutlineHeadings,
+      getTopVisibleRowOrder: getTopVisibleChannelRowOrder,
+      resyncKey: `${channelId ?? ""}:${timeline?.length ?? 0}:${channelOutlineEntries.length}`,
+    });
 
   const requestAboutSummary = useCallback(async () => {
     if (!token || !channel || aboutSummaryBusy) return;
@@ -2243,16 +2377,43 @@ export const ChannelDetails = memo(function ChannelDetails({
   const summaryParagraphs = channel.summary?.trim()
     ? channel.summary.trim().split(/\n{2,}/u)
     : [];
-  const summaryBehind = summaryBehindCount(channel.summarySource, channel.historyHeadSequence);
-  const runsOnlyOverlay = Boolean(
-    mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
+  const currentContentRevision = (() => {
+    const catalogRev = channelCatalogContentRevision(channel);
+    const appliedRev = latestChannelContentRevision(channel.id);
+    if (catalogRev === undefined) return appliedRev;
+    if (appliedRev === undefined) return catalogRev;
+    return Math.max(catalogRev, appliedRev);
+  })();
+  const { newerMessages: summaryBehind, editedSince: summaryEditedSince } = summaryStaleness(
+    channel.summarySource,
+    channel.historyHeadSequence,
+    currentContentRevision,
   );
   const handleJumpInDetails = mobileOverlayOpen && onCloseMobileOverlay && onJumpToMessage
-    ? (messageId: string) => {
+    ? (messageId: string, sequence?: number, actorKey?: string) => {
         onCloseMobileOverlay();
-        onJumpToMessage(messageId);
+        onJumpToMessage(messageId, sequence, actorKey);
       }
     : onJumpToMessage;
+  const handleSelectChannelOutlineEntry = (entry: DocumentOutlineEntry) => {
+    notifyChannelOutlineJump(entry.id);
+    closeOverlayOnPhoneOnly();
+    if (entry.messageId && onJumpToMessage) {
+      onJumpToMessage(entry.messageId, entry.sequence, undefined, {
+        kind: "heading",
+        headingIndexInMessage: entry.headingIndexInMessage ?? 0,
+      });
+      return;
+    }
+    if (entry.anchorId) {
+      const host = document.getElementById(entry.anchorId);
+      const container = host?.closest<HTMLElement>(".app-message-timeline") ?? null;
+      if (host && container) {
+        const target = findHeadingElementInMessageRow(host, entry.headingIndexInMessage) ?? host;
+        scrollElementIntoContainerTop(target, container);
+      }
+    }
+  };
   const handleOpenTraceInDetails = mobileOverlayOpen && onCloseMobileOverlay
     ? (target: AgentTraceTarget) => {
         closeOverlayOnPhoneOnly();
@@ -2351,6 +2512,14 @@ export const ChannelDetails = memo(function ChannelDetails({
                           <MessageSquarePlus className="size-3 shrink-0" aria-hidden="true" />
                           <span>{summaryBehind} newer</span>
                         </span>
+                      ) : summaryEditedSince ? (
+                        <span
+                          className="inline-flex items-center gap-1 font-medium text-[oklch(0.5_0.11_65)]"
+                          title="Edited since this summary"
+                        >
+                          <MessageSquarePlus className="size-3 shrink-0" aria-hidden="true" />
+                          <span>edited</span>
+                        </span>
                       ) : null}
                     </span>
                     <span
@@ -2368,6 +2537,78 @@ export const ChannelDetails = memo(function ChannelDetails({
               <p role="alert" className="mt-2.5 text-xs leading-relaxed text-destructive">{aboutSummaryError}</p>
             )}
           </DetailBlock>
+          )}
+
+          {!runsOnlyOverlay && channelOutlineEntries.length > 0 && (
+            <DocumentHeadingOutline
+              entries={channelOutlineEntries}
+              activeId={activeChannelOutlineId}
+              onSelect={handleSelectChannelOutlineEntry}
+              getEntryLink={(entry) =>
+                entry.sectionSlug
+                  ? absoluteChannelDocumentUrl(
+                      channel,
+                      space ? [space] : [],
+                      {
+                        kind: "section",
+                        slug: entry.sectionSlug,
+                        occurrence: entry.sectionOccurrence ?? 0,
+                      },
+                    )
+                  : null
+              }
+            />
+          )}
+
+          {!runsOnlyOverlay && linkedMemoryPages.length > 0 && onOpenPage && (
+            <DetailBlock
+              title="Memory"
+              icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+            >
+              <div className="space-y-1" data-testid="channel-details-memory">
+                {linkedMemoryPages.map((entry) => (
+                  <div
+                    key={entry.pageId}
+                    data-testid="channel-details-memory-row"
+                    className="group flex items-start gap-1.5 rounded-md px-1 py-1 hover:bg-foreground/5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeOverlayOnPhoneOnly();
+                        onOpenPage(entry.pageId, entry.blockId || null);
+                      }}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <FileText aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">
+                          {entry.page.title}
+                          {entry.section ? (
+                            <span className="font-normal text-muted-foreground"> › {entry.section.title}</span>
+                          ) : null}
+                        </span>
+                        {entry.quote ? (
+                          <span className="block truncate text-xs italic text-muted-foreground">“{entry.quote}”</span>
+                        ) : null}
+                      </span>
+                    </button>
+                    {token && channelSpaceId && channelId && (
+                      <button
+                        type="button"
+                        title={`Unlink ${entry.page.title}`}
+                        aria-label={`Unlink ${entry.page.title}`}
+                        disabled={unlinkMemoryMutation.isPending}
+                        onClick={() => unlinkMemoryMutation.mutate(entry.pageId)}
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:opacity-30"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </DetailBlock>
           )}
 
           {!runsOnlyOverlay && webPages.length > 0 && (
@@ -2409,6 +2650,7 @@ export const ChannelDetails = memo(function ChannelDetails({
             stoppingAgentInstanceIds={stoppingAgentInstanceIds}
             reborningAgentInstanceIds={reborningAgentInstanceIds}
             onStopAgentInstance={onStopAgentInstance}
+            onInterruptAgentInstance={onInterruptAgentInstance}
             onRebornAgentInstance={onRebornAgentInstance}
             onHandoffAgentInstance={handleHandoffInDetails}
             onRunChannelCommand={handleRunCommandInDetails}
@@ -2628,23 +2870,19 @@ export const ChannelDetails = memo(function ChannelDetails({
 const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   instance,
   usageLimit,
-  mention,
-  onPrefillCommand,
-  onAfterPrefill,
+  onSelectTagOption,
 }: {
   instance: SerializedAgentInstance;
   /** Shown on the tag of the window it is about, not as a tag of its own. */
   usageLimit?: UsageLimitSummary;
-  /** `@agent:<n>` — absent for an instance this channel cannot address. */
-  mention?: string;
-  onPrefillCommand?: (commandPrefix: string) => void;
-  onAfterPrefill?: () => void;
+  onSelectTagOption?: (selection: AgentInstanceTagSelection) => void | Promise<void>;
 }) {
   const limitChipId = usageLimit?.window ? `quota:${usageLimit.window.toLowerCase()}` : undefined;
   const noteTone = usageLimit?.credits ? "yellow" as const : usageLimit?.severity === "limit" ? "red" as const : undefined;
   const verdict = { ...(usageLimit?.note ? { note: usageLimit.note } : {}), ...(noteTone ? { noteTone } : {}) };
   const withVerdict = (tag: Omit<Tag, "title">): Tag => ({ ...tag, title: usageLimit?.title ?? "", ...verdict });
   const existingModelChip = instance.statusChips?.find((chip) => chip.id?.toLowerCase() === "model")?.value;
+  const activeModel = agentModelEntry(instance.models, instance.model);
   const modelLabel = instance.model ? agentModelLabel(instance.model, instance.models, existingModelChip) : undefined;
   const statusChips = cleanStatusChips(instance.statusChips, modelLabel, instance.effort)
     ?.map((chip) => chip.id === limitChipId ? { ...chip, ...verdict } : chip);
@@ -2654,7 +2892,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   // Preserve reported quota/context meters here too, so a partial presentation
   // update cannot make the live instance card look as if it has no usage.
   const usageMeterTags = instance.usage
-    ? tagsFromUsage(instance.usage).filter((tag) => {
+    ? tagsFromUsage(instance.usage, activeModel).filter((tag) => {
         if (tag.key === BALANCE_TAG_KEY) return true;
         if (tag.percent === undefined) return false;
         const statusChipId = tag.key === "ctx" ? "ctx" : `quota:${tag.label.toLowerCase()}`;
@@ -2682,9 +2920,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
         <AgentInstanceTagChips
           instance={instance}
           chips={statusChips}
-          mention={mention}
-          onPrefillCommand={onPrefillCommand}
-          onAfterPrefill={onAfterPrefill}
+          onSelectTagOption={onSelectTagOption}
         />
       ) : null}
       <TagRow tags={usageMeterTags} compact />

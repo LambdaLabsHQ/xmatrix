@@ -34,7 +34,7 @@ test("PostgreSQL Channel Presence keys each registered Run by its Instance", asy
   let query;
   const transaction = {
     async query(input) {
-      if (input.name === "channel_agent_resting_presence_v9") return [];
+      if (input.name === "channel_agent_resting_presence_v10") return [];
       query = input;
       return [
         row({ run_metadata_json: { machineId: "machine-runtime", hostname: "current-computer" } }),
@@ -74,7 +74,7 @@ test("PostgreSQL Channel Presence keys each registered Run by its Instance", asy
 test("an Instance is labelled by its registration, whatever its Run was routed as", async () => {
   const transaction = {
     async query(input) {
-      if (input.name === "channel_agent_resting_presence_v9") return [];
+      if (input.name === "channel_agent_resting_presence_v10") return [];
       return [row({
         run_metadata_json: { routedAs: "management_assistant_mention", managementSpaceId: "space-1" },
       })];
@@ -167,14 +167,14 @@ test("a resting Instance stays in its Channel's Presence as offline with its res
     { status: "offline", rest: "waking", restReason: undefined },
     { status: "offline", rest: "wake_failed", restReason: "reborn_spawn_failed: slot reclaimed" },
   ]);
-  const resting = queries.find((query) => query.name === "channel_agent_resting_presence_v9");
+  const resting = queries.find((query) => query.name === "channel_agent_resting_presence_v10");
   // Bounded per Channel.
   assert.deepEqual(resting.values, ["space-1", ["channel-1"], 12]);
 });
 
 test("a launched Instance that has not connected yet is waking from the summon onwards", async () => {
   const presence = await loadChannelAgentPresence({ async query(input) {
-    return input.name === "channel_agent_resting_presence_v9"
+    return input.name === "channel_agent_resting_presence_v10"
       ? [row({ instance_id: "launching", status: "offline", run_status: "starting", rest_state: null, waking: true,
         launch_in_flight: true })] : [];
   } }, "space-1", ["channel-1"]);
@@ -187,7 +187,7 @@ test("a launched Instance that has not connected yet is waking from the summon o
 test("a resting Presence row with a live or stopped state fails closed", async () => {
   for (const bad of [{ status: "online", rest_state: "sleeping" }, { status: "offline", rest_state: "stopped" }]) {
     const transaction = { async query(input) {
-      return input.name === "channel_agent_resting_presence_v9" ? [row(bad)] : [];
+      return input.name === "channel_agent_resting_presence_v10" ? [row(bad)] : [];
     } };
     await assert.rejects(loadChannelAgentPresence(transaction, "space-1", ["channel-1"]),
       (error) => error instanceof DatabaseContractError &&
@@ -211,7 +211,7 @@ test("sleeping and live catalogs keep Instance counters while discarding a legac
 test("durable presentation projects model, effort and chips, and drops a chip it cannot show", async () => {
   const chips = [{ id: "model", label: "Model", value: "gpt-5.4", source: "codex", parameterKind: "enum" }];
   const result = await loadChannelAgentPresence({ async query(input) {
-    if (input.name === "channel_agent_resting_presence_v9") return [];
+    if (input.name === "channel_agent_resting_presence_v10") return [];
     return [
       row({ instance_presentation: { model: "gpt-5.4", effort: "high", statusChips: chips } }),
       row({ instance_id: "instance-2", channel_instance_id: 7, instance_presentation: { statusChips: [{ id: "quota", label: "", percent: 120 }] } }),
@@ -259,7 +259,7 @@ test("live-only catalog reads keep active catalogs and omit resting catalogs fro
   } }, "space-1", ["channel-1"], { includeCatalogs: "live-only" });
   assert.deepEqual(statements.map((statement) => statement.name), [
     "channel_agent_presence_v13",
-    "channel_agent_resting_presence_compact_v1",
+    "channel_agent_resting_presence_compact_v2",
   ]);
   assert.equal(statements[0].text.includes("catalog_digest_"), true);
   assert.equal(statements[1].text.includes("catalog_digest_"), false,
@@ -285,13 +285,13 @@ test("visible live agents are the channels this principal may read", async () =>
       assert.deepEqual(input.values, ["space-1", "agent", "agent-1"]);
       return [{ channel_id: "channel-1" }];
     }
-    if (input.name === "channel_agent_resting_presence_v9") return [];
+    if (input.name === "channel_agent_resting_presence_v10") return [];
     return [row()];
   } }, "space-1", { kind: "agent", id: "agent-1" });
   assert.deepEqual(names, [
     "visible_live_agent_channels_v2",
     "channel_agent_presence_v13",
-    "channel_agent_resting_presence_v9",
+    "channel_agent_resting_presence_v10",
   ]);
   assert.equal(found.get("channel-1")["instance-1"].instances[0].id, "instance-1");
 });

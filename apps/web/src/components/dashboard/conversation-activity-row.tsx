@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, type ReactNode } from "react";
+import { prSlipCollapsedPrefixCount } from "@xmatrix/core-mbt";
 import {
   ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
   Timer, type LucideIcon,
@@ -19,6 +20,13 @@ import {
 import { RichMessageContent, WorkingCursorCaret } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import {
+  buildProofTermActorGroups,
+  formatActorProofLine,
+  formatProofDuration,
+  type ProofTermActorGroup,
+  type ProofTermSummary,
+} from "./proof-term-model";
 import { prFactKey, prReviewBadgeCopy, type PrReviewState } from "./timeline-auto-fold";
 import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-summary";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
@@ -345,6 +353,34 @@ export function PendingReviewsList({
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
+function collapsedSlipSummaryLabel(entries: readonly GitHubSlipEntry[]): string {
+  const refs: string[] = [];
+  let allMergedPrs = true;
+  for (const entry of entries) {
+    if (entry.kind === "pull_request") {
+      refs.push(`#${entry.ref.number}`);
+      const lastFact = [...entry.items].reverse().map(timelineItemGitHubFact).find(Boolean);
+      const isMerged = lastFact?.event === "merged"
+        || (lastFact?.event === "status" && (lastFact.state === "merged" || lastFact.state === "released"));
+      if (!isMerged) allMergedPrs = false;
+    } else {
+      allMergedPrs = false;
+      const fact = timelineItemWorkflowRun(entry.item);
+      if (fact?.kind === "group" && fact.commitSha) {
+        refs.push(fact.commitSha);
+      }
+    }
+  }
+  const preview = refs.slice(0, 5).join(", ");
+  const overflow = refs.length > 5 ? ` +${refs.length - 5}` : "";
+  if (allMergedPrs && refs.length > 0) {
+    return `较早 ${entries.length} 个已合并 PR（${preview}${overflow}）`;
+  }
+  return refs.length > 0
+    ? `较早 ${entries.length} 项（${preview}${overflow}）`
+    : `较早 ${entries.length} 项`;
+}
+
 export function PullRequestSlip({
   entries,
   reviewStatesByPr,
@@ -356,83 +392,106 @@ export function PullRequestSlip({
     .filter((entry): entry is Extract<GitHubSlipEntry, { kind: "pull_request" }> => entry.kind === "pull_request")
     .map((entry) => `#${entry.ref.number}`)
     .join(" ");
+
+  const collapsedCount = prSlipCollapsedPrefixCount(entries.length);
+  const collapsedEntries = collapsedCount > 0 ? entries.slice(0, collapsedCount) : [];
+  const visibleEntries = collapsedCount > 0 ? entries.slice(collapsedCount) : entries;
+
+  const renderEntry = (entry: GitHubSlipEntry) => {
+    if (entry.kind === "workflow_run") {
+      return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
+    }
+    const { ref, items, title } = entry;
+    const state = pullRequestState(items);
+    const pendingReviews = state.ended ? [] : (state.pendingReviews ?? []);
+    const hasPendingReviews = pendingReviews.length > 0;
+    const reviewState: PrReviewState = state.ended
+      ? "settled"
+      : hasPendingReviews
+        ? "changes_requested"
+        : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
+    const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
+    const unfinished = !state.ended && (pendingReview || state.tone === "alert");
+    const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length);
+    const headTone: StatusTone =
+      state.tone === "alert"
+        ? "alert"
+        : !state.ended && (hasPendingReviews || (pendingReview && state.icon === GitPullRequest))
+          ? "attention"
+          : state.tone;
+    const steps = items.filter(isPullRequestStep);
+    const resolvedCount = !hasPendingReviews ? (state.resolvedReviewCount ?? 0) : 0;
+    const lastVerdict = steps.reduce((found, item, index) => {
+      const event = timelineItemGitHubFact(item)?.event;
+      return event === "ci_passed" || event === "ci_failed" ? index : found;
+    }, -1);
+    const last = items[items.length - 1]!;
+    const time = entries.length > 1
+      || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
+    return (
+      <div
+        key={`${ref.repository}#${ref.number}`}
+        className="app-connector-receipt-entry"
+        data-pull-request={`#${ref.number}`}
+        data-pr-review-state={reviewState}
+        data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
+        data-pr-unfinished={unfinished ? "true" : undefined}
+      >
+        <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
+          <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
+          {reviewBadge && (
+            <span
+              data-testid="pr-pending-review-badge"
+              className={statusChipClass(reviewBadge.tone, "ml-1.5 align-middle")}
+            >
+              {reviewBadge.label}
+            </span>
+          )}
+        </SlipHead>
+        {items.filter((item) => !isPullRequestStep(item)).map((item) => (
+          <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
+        ))}
+        {(steps.length > 0 || resolvedCount > 0) && (
+          <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
+            {steps.map((item, index) => (
+              <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
+                {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
+              </span>
+            ))}
+            {resolvedCount > 0 && (
+              <span data-testid="pr-resolved-reviews-note">
+                {steps.length > 0 && " · "}已解决 {resolvedCount} 条审查
+              </span>
+            )}
+          </p>
+        )}
+        <PendingReviewsList items={pendingReviews} className={CONNECTOR_RECEIPT_DETAIL_CLASS} />
+      </div>
+    );
+  };
+
   return (
     <div className={CONNECTOR_RECEIPT_CLASS} data-pull-requests={pullRequests}>
-      {entries.map((entry) => {
-        if (entry.kind === "workflow_run") {
-          return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
-        }
-        const { ref, items, title } = entry;
-        const state = pullRequestState(items);
-        const pendingReviews = state.ended ? [] : (state.pendingReviews ?? []);
-        const hasPendingReviews = pendingReviews.length > 0;
-        const reviewState: PrReviewState = state.ended
-          ? "settled"
-          : hasPendingReviews
-            ? "changes_requested"
-            : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
-        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
-        const unfinished = !state.ended && (pendingReview || state.tone === "alert");
-        const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length);
-        const headTone: StatusTone =
-          state.tone === "alert"
-            ? "alert"
-            : !state.ended && (hasPendingReviews || (pendingReview && state.icon === GitPullRequest))
-              ? "attention"
-              : state.tone;
-        const steps = items.filter(isPullRequestStep);
-        const resolvedCount = !hasPendingReviews ? (state.resolvedReviewCount ?? 0) : 0;
-        const lastVerdict = steps.reduce((found, item, index) => {
-          const event = timelineItemGitHubFact(item)?.event;
-          return event === "ci_passed" || event === "ci_failed" ? index : found;
-        }, -1);
-        const last = items[items.length - 1]!;
-        // The message's header already says when the stretch began; an entry says its time only
-        // when the slip holds several entries, or when it moved on to a later minute.
-        const time = entries.length > 1
-          || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
-        return (
-          <div
-            key={`${ref.repository}#${ref.number}`}
-            className="app-connector-receipt-entry"
-            data-pull-request={`#${ref.number}`}
-            data-pr-review-state={reviewState}
-            data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
-            data-pr-unfinished={unfinished ? "true" : undefined}
+      {collapsedEntries.length > 0 ? (
+        <>
+          <details
+            className="group/collapsed"
+            data-testid="pr-slip-collapsed-group"
+            data-collapsed-count={collapsedEntries.length}
           >
-            <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
-              <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
-              {reviewBadge && (
-                <span
-                  data-testid="pr-pending-review-badge"
-                  className={statusChipClass(reviewBadge.tone, "ml-1.5 align-middle")}
-                >
-                  {reviewBadge.label}
-                </span>
-              )}
-            </SlipHead>
-            {/* The subscription keeps its anchor, so a link to its message still lands on this entry. */}
-            {items.filter((item) => !isPullRequestStep(item)).map((item) => (
-              <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
-            ))}
-            {(steps.length > 0 || resolvedCount > 0) && (
-              <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
-                {steps.map((item, index) => (
-                  <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
-                    {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
-                  </span>
-                ))}
-                {resolvedCount > 0 && (
-                  <span data-testid="pr-resolved-reviews-note">
-                    {steps.length > 0 && " · "}已解决 {resolvedCount} 条审查
-                  </span>
-                )}
-              </p>
-            )}
-            <PendingReviewsList items={pendingReviews} className={CONNECTOR_RECEIPT_DETAIL_CLASS} />
-          </div>
-        );
-      })}
+            <summary className="flex cursor-pointer list-none items-center gap-[7px] py-0.5 text-[12.5px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <ChevronRight aria-hidden="true" className="size-[15px] shrink-0 opacity-75 transition-transform group-open/collapsed:rotate-90" />
+              <span className="min-w-0 truncate">{collapsedSlipSummaryLabel(collapsedEntries)}</span>
+            </summary>
+            <div className="mt-2.5 flex flex-col gap-2.5 border-l border-border/50 pl-3">
+              {collapsedEntries.map(renderEntry)}
+            </div>
+          </details>
+          {visibleEntries.map(renderEntry)}
+        </>
+      ) : (
+        entries.map(renderEntry)
+      )}
     </div>
   );
 }
@@ -677,6 +736,175 @@ export function WorkActivityFold({ activity, who }: {
         <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
       </summary>
       <WorkFoldSteps steps={activity.steps} />
+    </details>
+  );
+}
+
+function ProofTermActorBody({ group }: { group: ProofTermActorGroup }) {
+  const showTurnHeaders = group.turns.length > 1;
+  return (
+    <div className="space-y-2" data-testid="block-proof-actor-group" data-actor={group.actorLabel}>
+      {group.turns.map((turn, index) => (
+        <div key={`${turn.turnId}:${index}`} className="space-y-1">
+          {showTurnHeaders && (
+            <div className="flex items-baseline gap-2 text-[11px] text-muted-foreground/80 tabular-nums">
+              <span className="font-medium text-foreground/75">Turn {index + 1}</span>
+              <span>{formatProofDuration(turn.durationMs)}</span>
+              {turn.steps.length > 0 && (
+                <span>{turn.steps.length} {turn.steps.length === 1 ? "action" : "actions"}</span>
+              )}
+              <Time value={turn.startedAt} className="ml-auto text-[10.5px]" />
+            </div>
+          )}
+          {turn.steps.length > 0 && <WorkFoldSteps steps={turn.steps} />}
+        </div>
+      ))}
+      {group.connectorReads.length > 0 && (
+        <ul className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3 text-[11.5px] text-muted-foreground">
+          {group.connectorReads.map((call) => (
+            <li key={call.id} className="flex min-w-0 items-baseline gap-2">
+              <Time value={call.sentAt} className="text-[11px]" />
+              <span className="min-w-0 truncate font-mono text-foreground/80" title={call.body}>{call.body}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function BlockProofTermInlineTrigger({
+  summary,
+  open,
+  onToggle,
+}: {
+  summary: ProofTermSummary;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="block-proof-term-inline-trigger"
+      aria-expanded={open}
+      title={summary.fullLabel}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 text-[11px] tabular-nums text-muted-foreground/80 hover:bg-foreground/[0.06] hover:text-foreground"
+    >
+      <span>· {summary.compactLabel}</span>
+    </button>
+  );
+}
+
+export function BlockProofTermMobileTrigger({
+  summary,
+  open,
+  onToggle,
+  hideOnDesktop,
+}: {
+  summary: ProofTermSummary;
+  open: boolean;
+  onToggle: () => void;
+  hideOnDesktop: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="block-proof-term-mobile-trigger"
+      aria-expanded={open}
+      title={summary.fullLabel}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className={cn(
+        "mt-1 inline-flex cursor-pointer items-center gap-1 text-[11px] leading-tight tabular-nums text-muted-foreground/75 hover:text-foreground",
+        hideOnDesktop && "@[540px]/doc-surface:hidden",
+      )}
+    >
+      <span>{summary.compactLabel}</span>
+      <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
+    </button>
+  );
+}
+
+/**
+ * Expandable per-actor, turn-grouped Proof Term drawer revealed on demand from
+ * the block's left-margin provenance gutter or context menu (zero height at rest).
+ */
+export function BlockProofTermPanel({
+  groups,
+}: {
+  groups: readonly ProofTermActorGroup[];
+}) {
+  if (groups.length === 0) return null;
+  return (
+    <div
+      data-testid="block-proof-term-panel"
+      data-proof-actors={groups.length}
+      className="mt-2 space-y-2.5 border-l-2 border-foreground/12 pl-3 text-[12px] leading-tight text-muted-foreground"
+    >
+      {groups.map((group) => (
+        <div key={group.actorKey} className="space-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className="max-w-[45%] shrink-0 truncate font-semibold text-foreground/80">
+              {group.actorLabel}
+            </span>
+            <span className="min-w-0 truncate tabular-nums">{formatActorProofLine(group)}</span>
+            <DiffStatSummary added={group.metrics.addedLines} removed={group.metrics.removedLines} />
+          </div>
+          <ProofTermActorBody group={group} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Single folded disclosure row for consecutive unanchored legacy work traces
+ * by one actor (host-less pagination windows or no-op checks) — prevents
+ * multi-row `worked for` vertical stacks.
+ */
+export function FoldedWorkActivityRow({
+  traces,
+}: {
+  traces: readonly TimelineItem[];
+}) {
+  const groups = buildProofTermActorGroups(traces);
+  const group = groups[0];
+  if (!group) return null;
+  const line = formatActorProofLine(group);
+  const hasDetail = group.turns.some((turn) => turn.steps.length > 0);
+  const head = (
+    <>
+      <span className="max-w-[45%] shrink-0 truncate font-semibold text-foreground/80">{group.actorLabel}</span>
+      <span className="min-w-0 truncate tabular-nums">{line}</span>
+      <DiffStatSummary added={group.metrics.addedLines} removed={group.metrics.removedLines} />
+    </>
+  );
+  if (!hasDetail) {
+    return (
+      <p className={WORK_FOLD} data-testid="folded-work-activity" data-work-turns={group.metrics.turnCount}>
+        <span className={WORK_FOLD_HEAD}>{head}</span>
+      </p>
+    );
+  }
+  return (
+    <details
+      className={cn(WORK_FOLD, "group")}
+      data-testid="folded-work-activity"
+      data-work-turns={group.metrics.turnCount}
+    >
+      <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
+        {head}
+        <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
+      </summary>
+      <div className="mt-1.5">
+        <ProofTermActorBody group={group} />
+      </div>
     </details>
   );
 }

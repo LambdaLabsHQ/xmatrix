@@ -1,5 +1,5 @@
 import { expectDraft } from "./composer-draft";
-import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startNewConversation } from "./workspace-fixtures";
+import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
@@ -50,17 +50,24 @@ test("a new conversation opens as borderless WYSIWYG paper identical to the crea
   expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
 });
 
-test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
+async function setupSeamlessNewConversation(
+  page: import("@playwright/test").Page,
+  opts: {
+    readonly messageId: string;
+    readonly firstBody: string;
+    readonly editedBody: string;
+    readonly delayMs: number;
+  },
+) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "first part" };
-  await fixtureConversationCreate(page, created);
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: opts.firstBody });
   const firstMessage = {
-    messageId: "m-seam",
+    messageId: opts.messageId,
     channelId: "echoed",
     sequence: 1,
     entityVersion: 1,
     from: E2E_USER_SENDER,
-    body: "first part",
+    body: opts.firstBody,
     sentAt: "2026-07-01T00:00:00.000Z",
   };
   await fixtureJson(
@@ -68,7 +75,7 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
     "conversation-first-message",
     new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
     { message: firstMessage },
-    { method: "POST", delayMs: 400, echoChannelId: true },
+    { method: "POST", delayMs: opts.delayMs, echoChannelId: true },
   );
   await fixtureJson(
     page,
@@ -80,21 +87,31 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   await fixtureJson(
     page,
     "conversation-first-message-edit",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/m-seam$`, "u"),
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages/${opts.messageId}$`, "u"),
     {
       message: {
         ...firstMessage,
         entityVersion: 2,
-        body: "first part while saving and after",
+        body: opts.editedBody,
         editedAt: "2026-07-01T00:00:05.000Z",
       },
     },
     { method: "PATCH", echoChannelId: true },
   );
+}
+
+test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
+  await setupSeamlessNewConversation(page, {
+    messageId: "m-seam",
+    firstBody: "first part",
+    editedBody: "first part while saving and after",
+    delayMs: 400,
+  });
 
   const composer = await startNewConversation(page);
   const draftEditor = composer.getByLabel("What should happen");
   await expect(draftEditor).toBeFocused();
+  const originalEditor = await draftEditor.elementHandle();
   const draftBox = (await draftEditor.boundingBox())!;
 
   await page.keyboard.type("first part");
@@ -109,6 +126,7 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-seam"]');
   await expect(liveEdit).toBeVisible({ timeout: 5_000 });
   await expect(liveEdit).toBeFocused();
+  expect(await liveEdit.evaluate((node, original) => node === original, originalEditor)).toBe(true);
   const promotedBox = (await liveEdit.boundingBox())!;
   expect(Math.abs(draftBox.x - promotedBox.x)).toBeLessThanOrEqual(2);
   expect(Math.abs(draftBox.width - promotedBox.width)).toBeLessThanOrEqual(2);
@@ -119,6 +137,48 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   await expect(liveEdit).toContainText("first part while saving and after");
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
     .toEqual([expect.objectContaining({ body: "first part while saving and after" })]);
+});
+
+test("text typed during first pause commit auto-commits and survives channel switch without reverting to first few chars", async ({ page }) => {
+  await setupSeamlessNewConversation(page, {
+    messageId: "m-mid-commit",
+    firstBody: "明明已经",
+    editedBody: "明明已经打进去字了，不能只剩前面几个字",
+    delayMs: 500,
+  });
+  await fixtureJson(
+    page,
+    "channel-general-history",
+    "**/api/xmatrix/channels/channel-general/history**",
+    { messages: channelHistoryFixture(1, "general"), hasMore: false },
+  );
+
+  const composer = await startNewConversation(page);
+  const draftEditor = composer.getByLabel("What should happen");
+  await expect(draftEditor).toBeFocused();
+
+  await page.keyboard.type("明明已经");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
+    .toEqual([expect.objectContaining({ body: "明明已经" })]);
+
+  // Type the rest while POST /messages is still in flight, then STOP typing completely (no post-bind keystrokes).
+  await page.keyboard.type("打进去字了，不能只剩前面几个字");
+
+  // Even with zero further keystrokes after bind_in_place, the follow-up PATCH must commit the full text.
+  const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-mid-commit"]');
+  await expect(liveEdit).toBeVisible({ timeout: 5_000 });
+  await expect(liveEdit).toContainText("明明已经打进去字了，不能只剩前面几个字");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
+    .toEqual([expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字" })]);
+
+  // Type a second edit and immediately switch to another channel without waiting for the 450ms pause timer:
+  // unmount cleanup must flush the bound block to the created channel instead of discarding the new text.
+  await page.keyboard.type("，切换频道也要保留");
+  await page.locator(".app-sidebar").getByText("general", { exact: false }).first().click();
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字，切换频道也要保留" }),
+    ]));
 });
 
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {
@@ -195,14 +255,14 @@ test("an open draft gives way to every other rail destination and does not come 
   // The Agents destination's page is headed System Overview (#1841).
   for (const [label, heading] of [["Agents", "System Overview"], ["Settings", "Settings"]] as const) {
     // A destination with a list of its own shows it in the conversation list's place.
-    await rail.getByRole("button", { name: "Channels", exact: true }).click();
+    await rail.getByRole("button", { name: "Flow", exact: true }).click();
     await page.locator(".app-sidebar .app-list-create").click();
     await expect(composer).toBeVisible();
     await rail.getByRole("button", { name: label, exact: true }).click();
     await expect(composer).toBeHidden();
     await expect(page.locator(".app-main").getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible();
   }
-  await rail.getByRole("button", { name: "Channels", exact: true }).click();
+  await rail.getByRole("button", { name: "Flow", exact: true }).click();
   await expect(composer).toBeHidden();
 });
 });
@@ -213,15 +273,12 @@ test.describe("on a phone", () => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "check the release" });
 
-    await page.goto("/app", { waitUntil: "domcontentloaded" });
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Channels" }).tap();
-    await page.getByRole("button", { name: "New conversation" }).tap();
-    const composer = page.getByTestId("new-conversation");
+    const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();
-    await expect(page.getByText("New conversation", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("New flow", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "Back to channels" }).tap();
     await expect(composer).toBeHidden();
-    await page.getByRole("button", { name: "New conversation" }).tap();
+    await page.getByRole("button", { name: "New flow" }).tap();
     const editor = composer.getByLabel("What should happen");
     await editor.tap();
     await page.keyboard.type("check the release");
@@ -238,7 +295,7 @@ test.describe("on a phone", () => {
     await expect(page.locator(".app-mobile-channel-list-pane")).toBeVisible();
   });
 
-  test("new conversation opens as a clean document surface on mobile with touch media attach and no starter pills", async ({ page }) => {
+  test("new conversation opens as a clean document surface on mobile with topbar controls and seamless paper", async ({ page }) => {
     const registrations = ["claude", "codex", "antigravity", "grok"].map((harness) => ({
       key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "mac-id", harness },
       displayName: harness,
@@ -246,15 +303,31 @@ test.describe("on a phone", () => {
       models: [],
     }));
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL], registrations });
-    await page.goto("/app", { waitUntil: "domcontentloaded" });
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Channels" }).tap();
-    await page.getByRole("button", { name: "New conversation" }).tap();
-
-    const composer = page.getByTestId("new-conversation");
+    const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();
     await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
     await expect(composer.getByText(/to paste images/u)).toHaveCount(0);
-    await expect(composer.getByTestId("live-block-attach-button")).toBeVisible();
+    // Paper canvas stays pure: no floating visibility pill or Photo / Video row inside the blank document.
+    await expect(composer.getByTestId("live-block-attach-button")).toHaveCount(0);
+    await expect(composer.getByTestId("mobile-new-conversation-visibility")).toHaveCount(0);
+    await expect(composer).not.toContainText("Photo / Video");
+    await expect(composer).not.toContainText("Open");
+    // Attach and visibility controls sit cleanly as quiet icons in the top bar right slot.
+    const topbar = page.locator(".app-topbar:not([aria-hidden=true])");
+    await expect(topbar.getByTestId("mobile-new-conversation-attach")).toBeVisible();
+    const visibilityButton = topbar.getByTestId("mobile-new-conversation-visibility");
+    await expect(visibilityButton).toBeVisible();
+    await expect(visibilityButton).toHaveAttribute("aria-pressed", "false");
+    // Top bar and paper surface share the exact same warm paper tone (no horizontal seam).
+    const [topbarBg, surfaceBg] = await Promise.all([
+      topbar.evaluate((el) => getComputedStyle(el).backgroundColor),
+      composer.evaluate((el) => getComputedStyle(el).backgroundColor),
+    ]);
+    expect(topbarBg).toBe(surfaceBg);
     await page.screenshot({ path: test.info().outputPath("new-conversation-clean-phone.png") });
+    await visibilityButton.tap();
+    await expect(visibilityButton).toHaveAttribute("aria-pressed", "true");
+    await visibilityButton.tap();
+    await expect(visibilityButton).toHaveAttribute("aria-pressed", "false");
   });
 });

@@ -193,6 +193,7 @@ async fn cmd_external_inner(
     // What a turn is doing is reported live to whoever watches its Channel
     // (runtime_live_output), as far as the backend reports it to this runtime.
     runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());
+    runtime_capabilities.push(protocol::BLOCK_STREAM_V1_CAPABILITY.to_string());
     runtime_capabilities.push(protocol::AGENT_RUNTIME_TURN_INTERRUPT.to_string());
     runtime_capabilities.push(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.to_string());
     if use_codex_app_backend(tool) {
@@ -1191,7 +1192,7 @@ fn report_local_turn_output(vendor: &str, local_output: &str, channel_id: Option
     eprintln!("{local_output}");
     if let Some(channel_id) = channel_id {
         eprintln!(
-            "{} {vendor} local output is not a channel message for {channel_id}; write `⟦say⟧ … ⟦/say⟧` for channel-visible replies.",
+            "{} {vendor} local output is not a channel message for {channel_id}; write `⟦doc <target> …⟧ … ⟦/doc⟧` for channel-visible replies.",
             "○".cyan().bold()
         );
     }
@@ -1314,28 +1315,47 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         .trusted_rules
         .and_then(|channel| acp_trusted_rules_for(auto_join_channel_id.as_deref(), channel));
     let (mut app, initial_presentation) = async {
+        let want_resume = resume_requested && !role_active;
         // A standby slot's harness is already past its handshake.
-        if let Some(mut app) = take_standby_acp_session() {
-            let presentation = app
+        let (mut app, opened) = if let Some(mut standby) = take_standby_acp_session() {
+            let opened = standby
                 .open_session(
                     cwd,
                     resume_session_key.as_deref(),
-                    resume_requested && !role_active,
+                    want_resume,
                     trusted_rules.as_deref(),
                 )
-                .await?;
-            return error::Result::Ok((app, presentation));
+                .await;
+            (standby, opened)
+        } else {
+            let mut spawned = AcpSession::spawn(cmd, cmd_args, cwd, config.clone()).await?;
+            let opened = spawned
+                .initialize(
+                    cwd,
+                    resume_session_key.as_deref(),
+                    want_resume,
+                    trusted_rules.as_deref(),
+                )
+                .await;
+            (spawned, opened)
+        };
+        match opened {
+            Ok(presentation) => error::Result::Ok((app, presentation)),
+            Err(err) if want_resume && acp_session_load_timed_out(&err) => {
+                eprintln!(
+                    "{} {} session/load timed out ({err}); respawning with a fresh session",
+                    "⚠".yellow().bold(),
+                    config.display_name
+                );
+                app.shutdown().await;
+                let mut fresh = AcpSession::spawn(cmd, cmd_args, cwd, config.clone()).await?;
+                let presentation = fresh
+                    .initialize(cwd, resume_session_key.as_deref(), false, trusted_rules.as_deref())
+                    .await?;
+                error::Result::Ok((fresh, presentation))
+            }
+            Err(err) => Err(err),
         }
-        let mut app = AcpSession::spawn(cmd, cmd_args, cwd, config.clone()).await?;
-        let presentation = app
-            .initialize(
-                cwd,
-                resume_session_key.as_deref(),
-                resume_requested && !role_active,
-                trusted_rules.as_deref(),
-            )
-            .await?;
-        error::Result::Ok((app, presentation))
     }
     .await?;
     let mut latest_usage = None;
@@ -1524,30 +1544,19 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 (payload, blocks, None)
             };
         write_current_run_status("turn_running", false, None);
-        let turn = submit_acp_turn_interruptible(
-            &mut run.app,
-            &mut events.rx,
-            &mut events.pending,
-            &payload,
-            initial_content_blocks,
-            run.latest_model.as_deref(),
-            goal_command.as_ref(),
-            false,
-            &agent,
-            Some(&relay),
-            auto_join_channel_id.as_deref(),
-            &runtime_state,
-            run.latest_usage.clone(),
-            &mut materialized_inbound_images,
-        )
-        .await;
-        let cancelled = run.settle_turn(
-            turn,
-            auto_join_channel_id.as_deref(),
-            None,
-            initial_runtime_turn.as_mut(),
-        )
-        .await?;
+        let cancelled = run
+            .execute_turn_with_recovery(
+                &mut events,
+                auto_join_channel_id.as_deref(),
+                None,
+                &payload,
+                initial_content_blocks,
+                goal_command.as_ref(),
+                false,
+                initial_runtime_turn.as_mut(),
+                &mut materialized_inbound_images,
+            )
+            .await?;
         if let Some(channel_id) = auto_join_channel_id.as_deref() {
             events.turn_ended(channel_id, cancelled);
         }
@@ -1641,29 +1650,17 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 if let Some(command) = goal_command.as_ref() {
                     log_acp_goal_command(&display_name, command);
                 }
-                let turn = submit_acp_turn_interruptible(
-                    &mut run.app,
-                    &mut events.rx,
-                    &mut events.pending,
-                    &payload,
-                    content_blocks,
-                    run.latest_model.as_deref(),
-                    goal_command.as_ref(),
-                    true,
-                    &agent,
-                    Some(&relay),
-                    Some(&primary_channel_id),
-                    &runtime_state,
-                    run.latest_usage.clone(),
-                    &mut materialized_inbound_images,
-                )
-                .await;
                 let cancelled = run
-                    .settle_turn(
-                        turn,
+                    .execute_turn_with_recovery(
+                        &mut events,
                         Some(&primary_channel_id),
                         Some(&primary_message_id),
+                        &payload,
+                        content_blocks,
+                        goal_command.as_ref(),
+                        true,
                         Some(&mut runtime_turn),
+                        &mut materialized_inbound_images,
                     )
                     .await?;
                 events.turn_ended(&primary_channel_id, cancelled);
@@ -1851,6 +1848,149 @@ impl AcpRun<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_turn_with_recovery(
+        &mut self,
+        events: &mut RunLoopEvents<'_>,
+        channel_id: Option<&str>,
+        message_id: Option<&str>,
+        prompt: &str,
+        content_blocks: Vec<Value>,
+        goal_command: Option<&GoalCommand>,
+        interrupt_history_replay: bool,
+        mut runtime_turn: Option<&mut AgentRuntimeTurnGuard>,
+        materialized_inbound_images: &mut Vec<LocalImageFiles>,
+    ) -> error::Result<bool> {
+        let mut active_prompt = prompt.to_string();
+        let mut active_blocks = content_blocks;
+        let mut active_goal = goal_command.cloned();
+        let mut recovery_attempts: u8 = 0;
+
+        loop {
+            let turn = submit_acp_turn_interruptible(
+                &mut self.app,
+                &mut events.rx,
+                &mut events.pending,
+                &active_prompt,
+                active_blocks,
+                self.latest_model.as_deref(),
+                active_goal.as_ref(),
+                interrupt_history_replay,
+                self.agent,
+                Some(self.relay),
+                channel_id,
+                self.runtime_state,
+                self.latest_usage.clone(),
+                materialized_inbound_images,
+            )
+            .await;
+
+            if let Ok(ref result) = turn
+                && result.failed
+            {
+                let cancelled = acp_turn_result_is_cancelled(result);
+                let has_queued_delivery = events.has_queued_interactive_channel_delivery();
+                if let AcpRecoveryAction::ContinueOnce {
+                    verify_side_effects,
+                } = decide_acp_turn_recovery(
+                    result.acp_recovery.as_ref(),
+                    recovery_attempts,
+                    cancelled,
+                    has_queued_delivery,
+                    result.failure_detail.as_deref(),
+                ) {
+                    let recovery_kind = result
+                        .acp_recovery
+                        .as_ref()
+                        .expect("recovery hint present when ContinueOnce is returned")
+                        .kind;
+                    let cause_detail = result
+                        .failure_detail
+                        .as_deref()
+                        .unwrap_or("ACP turn stalled or dropped");
+                    self.latest_usage =
+                        merge_llm_usage(self.latest_usage.take(), result.usage.clone());
+                    self.latest_model = result.model.clone().or(self.latest_model.take());
+                    recovery_attempts = recovery_attempts.saturating_add(1);
+                    eprintln!(
+                        "{} {} recovering interrupted turn (attempt {}/{}): {cause_detail}",
+                        "↻".cyan().bold(),
+                        self.config.display_name,
+                        recovery_attempts,
+                        ACP_MAX_AUTO_RECOVERY_ATTEMPTS
+                    );
+                    if let Some(channel_id) = channel_id {
+                        let trace = TurnTrace {
+                            relay: Some(self.relay),
+                            channel_id: Some(channel_id),
+                            source: &self.config.trace_source,
+                            agent: self.agent,
+                        };
+                        trace
+                            .send(
+                                "runtime_event",
+                                self.latest_usage.clone(),
+                                self.latest_model.clone(),
+                                serde_json::json!({
+                                    "category": "recovery",
+                                    "status": "info",
+                                    "summary": format!(
+                                        "{} recovering interrupted ACP turn ({}/{})",
+                                        self.config.display_name,
+                                        recovery_attempts,
+                                        ACP_MAX_AUTO_RECOVERY_ATTEMPTS
+                                    ),
+                                    "details": {
+                                        "attempt": recovery_attempts,
+                                        "maxAttempts": ACP_MAX_AUTO_RECOVERY_ATTEMPTS,
+                                        "restartingProcess": result.restart_after_turn,
+                                        "verifySideEffects": verify_side_effects,
+                                        "cause": cause_detail,
+                                    },
+                                }),
+                            )
+                            .await;
+                    }
+                    if result.restart_after_turn
+                        && let Err(restart_err) = self.restart().await
+                    {
+                        let combined = format!(
+                            "{cause_detail}; automatic recovery restart also failed: {restart_err}"
+                        );
+                        if let Some(guard) = runtime_turn.as_mut() {
+                            guard.finish_as("failed");
+                        }
+                        report_turn_failure(
+                            self.relay,
+                            channel_id,
+                            self.agent,
+                            &combined,
+                            false,
+                        );
+                        send_presence(self.relay, Some("idle"), self.presence());
+                        return Err(restart_err);
+                    }
+                    let continuation = acp_recovery_continuation_prompt(
+                        &self.config.display_name,
+                        recovery_kind,
+                        verify_side_effects,
+                        self.app.presentation.session_resumed || !result.restart_after_turn,
+                    );
+                    active_prompt = continuation.clone();
+                    active_blocks = vec![acp_text_block(&continuation)];
+                    active_goal = None;
+                    write_current_run_status("turn_running", false, message_id);
+                    send_presence(self.relay, Some("busy"), self.presence());
+                    continue;
+                }
+            }
+
+            return self
+                .settle_turn(turn, channel_id, message_id, runtime_turn)
+                .await;
+        }
+    }
+
     async fn run_text_turn(
         &mut self,
         events: &mut RunLoopEvents<'_>,
@@ -1866,24 +2006,19 @@ impl AcpRun<'_> {
         }
         send_presence(self.relay, Some("busy"), self.presence());
         write_current_run_status("turn_running", false, None);
-        let turn = submit_acp_turn_interruptible(
-            &mut self.app,
-            &mut events.rx,
-            &mut events.pending,
-            prompt,
-            vec![acp_text_block(prompt)],
-            self.latest_model.as_deref(),
-            goal_command,
-            true,
-            self.agent,
-            Some(self.relay),
-            Some(channel_id),
-            self.runtime_state,
-            self.latest_usage.clone(),
-            materialized_inbound_images,
-        )
-        .await;
-        let cancelled = self.settle_turn(turn, Some(channel_id), None, None).await?;
+        let cancelled = self
+            .execute_turn_with_recovery(
+                events,
+                Some(channel_id),
+                None,
+                prompt,
+                vec![acp_text_block(prompt)],
+                goal_command,
+                true,
+                None,
+                materialized_inbound_images,
+            )
+            .await?;
         events.turn_ended(channel_id, cancelled);
         Ok(())
     }
@@ -2005,18 +2140,22 @@ impl AcpRun<'_> {
                     write_current_run_status("turn_completed", true, message_id);
                 }
                 let presence_status = if subagents_active { "busy" } else { "idle" };
-                send_presence(self.relay, Some(presence_status), self.presence());
                 report_local_turn_output(&self.config.display_name, &turn.local_output, channel_id);
                 if turn.restart_after_turn {
-                    self.restart().await?;
+                    let restart_result = self.restart().await;
+                    send_presence(self.relay, Some(presence_status), self.presence());
+                    restart_result?;
+                } else {
+                    send_presence(self.relay, Some(presence_status), self.presence());
                 }
             }
             Err(err) => {
                 let error_message = format!("{} ACP turn failed: {err}", self.config.display_name);
                 report_turn_failure(self.relay, channel_id, self.agent, &error_message, true);
-                self.restart().await?;
+                let restart_result = self.restart().await;
                 finish_as("failed");
                 send_presence(self.relay, Some("idle"), self.presence());
+                restart_result?;
             }
         }
         Ok(cancelled)
@@ -2191,9 +2330,10 @@ impl ChannelControlledRuntime for AcpRun<'_> {
         if settle_now {
             self.finish_reactive_wakeup(false).await;
         } else if self.reactive_wakeup.is_none()
-            && (self.app.has_active_subagents() || self.subagent_wakeup_grace_deadline.is_some())
+            && (self.app.has_tracked_background_work()
+                || self.subagent_wakeup_grace_deadline.is_some())
         {
-            self.reconcile_between_turn_subagents();
+            self.reconcile_between_turn_background_work();
         }
     }
 }
@@ -2205,8 +2345,7 @@ impl AcpRun<'_> {
 
     #[cfg(test)]
     fn has_active_background_work(&self) -> bool {
-        !self.app.background_tasks.is_empty()
-            || self.app.has_active_subagents()
+        self.app.has_tracked_background_work()
             || self.subagent_wakeup_grace_deadline.is_some()
             || self.reactive_wakeup.is_some()
     }
@@ -2225,16 +2364,28 @@ impl AcpRun<'_> {
         if let Some(grace) = self.subagent_wakeup_grace_deadline {
             return Some(grace);
         }
-        if self.app.has_active_subagents() {
+        if self.app.has_tracked_background_work() {
             return Some(now + self.app.subagent_poll_interval);
         }
         None
     }
 
-    fn reconcile_between_turn_subagents(&mut self) {
-        let refresh = self.app.refresh_active_subagents();
-        if refresh.changed {
+    fn reconcile_between_turn_background_work(&mut self) {
+        let had_subagent_wait =
+            self.app.has_active_subagents() || self.subagent_wakeup_grace_deadline.is_some();
+        let (refresh, any_changed) = self.app.refresh_background_work();
+        if any_changed {
             self.app.publish_background_tasks();
+        }
+        if !had_subagent_wait {
+            if any_changed {
+                report_runtime_waiting(
+                    Some(self.relay),
+                    Some(self.runtime_state),
+                    self.app.background_tasks.waiting(),
+                );
+            }
+            return;
         }
         if refresh.active > 0 {
             self.subagent_wakeup_grace_deadline = None;
@@ -2563,7 +2714,7 @@ impl AcpRun<'_> {
                 &mut self.app.background_tasks,
             );
         }
-        self.app.refresh_active_subagents();
+        let _ = self.app.refresh_background_work();
         self.app.publish_background_tasks();
         if let Some(session_id) = self.app.session_id.clone() {
             self.send_background_trace(
@@ -2678,6 +2829,7 @@ async fn submit_acp_turn_interruptible(
         .or(model)
         .map(ToString::to_string);
     let active_effort = app.current_effort().map(ToString::to_string);
+    app.steered_prompts.reset_turn_cancellation();
     let interrupter = app.interrupter()?;
     let turn = app.submit_turn(
         text,
@@ -2783,9 +2935,38 @@ async fn restart_acp_app_session(
     trusted_rules: Option<&str>,
 ) -> error::Result<()> {
     let chosen = AcpSessionChoices::of(app);
+    let config = app.config.clone();
+    #[cfg(test)]
+    let control_timeout = app.control_request_timeout;
     app.shutdown().await;
-    *app = AcpSession::spawn(cmd, cmd_args, cwd, app.config.clone()).await?;
-    let _ = app.initialize(cwd, resume_session_key, true, trusted_rules).await?;
+    *app = AcpSession::spawn(cmd, cmd_args, cwd, config.clone()).await?;
+    #[cfg(test)]
+    if let Some(timeout) = control_timeout {
+        app.set_control_request_timeout(timeout);
+    }
+    if let Err(err) = app
+        .initialize(cwd, resume_session_key, true, trusted_rules)
+        .await
+    {
+        if acp_session_load_timed_out(&err) {
+            eprintln!(
+                "{} {} session/load timed out during restart ({err}); respawning with a fresh session",
+                "⚠".yellow().bold(),
+                config.display_name
+            );
+            app.shutdown().await;
+            *app = AcpSession::spawn(cmd, cmd_args, cwd, config).await?;
+            #[cfg(test)]
+            if let Some(timeout) = control_timeout {
+                app.set_control_request_timeout(timeout);
+            }
+            let _ = app
+                .initialize(cwd, resume_session_key, false, trusted_rules)
+                .await?;
+        } else {
+            return Err(err);
+        }
+    }
     chosen.restore(app).await;
     Ok(())
 }
@@ -2894,6 +3075,10 @@ struct AcpInterrupter {
     /// Shared tracker for mid-turn `session/prompt` steers across all ACP
     /// sessions; automatically disables itself if this session rejects one.
     steered_prompts: AcpSteeredPrompts,
+    /// False for ACP vendors whose concurrent `session/prompt` destructively
+    /// cancels the active prompt and runs immediately (Cursor CLI), rather than
+    /// injecting, queueing, or rejecting with a JSON-RPC error.
+    supports_mid_turn_steer: bool,
     /// True only for ACP vendors verified to inject concurrent `session/prompt`
     /// mid-turn (Antigravity), not vendors that queue until turn end (Grok).
     injects_mid_turn_steer: bool,
@@ -2984,7 +3169,7 @@ impl AcpInterrupter {
 
 impl ActiveTurnInterrupter for AcpInterrupter {
     fn can_steer(&self) -> bool {
-        self.steered_prompts.can_steer()
+        self.supports_mid_turn_steer && self.steered_prompts.can_steer()
     }
 
     fn has_parked_questions(&self) -> bool {
@@ -3026,7 +3211,14 @@ impl ActiveTurnInterrupter for AcpInterrupter {
     }
 
     async fn interrupt_active_turn(&self) -> error::Result<()> {
-        write_acp_message(&self.write, &acp_cancel_notification(&self.session_id)).await
+        let was_interrupted = self.steered_prompts.begin_interrupt();
+        if let Err(err) =
+            write_acp_message(&self.write, &acp_cancel_notification(&self.session_id)).await
+        {
+            self.steered_prompts.restore_interrupt(was_interrupted);
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Join structured ACP `session/prompt` content blocks to the running turn.
@@ -3165,11 +3357,20 @@ struct AcpVendorConfig {
     /// demand via `read_file`, so skipping eager inlining avoids media bloat
     /// across long resumed sessions and duplicate image ingestion.
     pub(crate) inline_prompt_images: bool,
+    /// Whether this ACP vendor supports mid-turn concurrent `session/prompt`
+    /// steering (either by injecting, queueing behind the active prompt, or
+    /// cleanly rejecting with a JSON-RPC error). Disabled for Cursor CLI, which
+    /// immediately cancels the running prompt and executes the concurrent prompt.
+    pub(crate) supports_mid_turn_steer: bool,
     /// Whether this ACP vendor genuinely injects concurrent `session/prompt`
     /// into an active turn (Antigravity), rather than queuing it behind turn
     /// completion (Grok). Only true-injection vendors receive automatic
     /// mid-turn live-sync nudges.
     pub(crate) injects_mid_turn_steer: bool,
+    /// Whether this ACP vendor needs child-process liveness tracking for
+    /// background shells that report `completed` immediately and then wait
+    /// silently without ACP events (Cursor CLI `Shell` + `AwaitShell`).
+    pub(crate) tracks_child_process_waits: bool,
     /// A URL of the vendor's sign-in service. When a credential retry hangs,
     /// a machine that cannot reach it is offline, not waiting for a sign-in.
     service_probe_url: Option<&'static str>,
@@ -3223,7 +3424,9 @@ impl AcpVendorConfig {
             supports_background_tasks: false,
             uses_antigravity_transcript: false,
             inline_prompt_images: true,
+            supports_mid_turn_steer: true,
             injects_mid_turn_steer: false,
+            tracks_child_process_waits: false,
             service_probe_url: None,
         }
     }
@@ -3275,7 +3478,9 @@ impl AcpVendorConfig {
             supports_background_tasks: stem == "antigravity",
             uses_antigravity_transcript: stem == "antigravity",
             inline_prompt_images: stem != "antigravity",
+            supports_mid_turn_steer: stem != "cursor",
             injects_mid_turn_steer: stem == "antigravity",
+            tracks_child_process_waits: stem == "cursor",
             // Google accounts refresh their tokens here.
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
                 .then_some("https://oauth2.googleapis.com/"),
@@ -3432,12 +3637,17 @@ struct AcpSession {
     questions: crate::runtime_harness_questions::PendingQuestions<(Value, Value)>,
     /// Non-daemon tool calls still running after their turn ended (Antigravity).
     background_tasks: crate::runtime_waiting::AcpBackgroundTasks,
+    /// Live background shell processes that outlived a completed execute tool
+    /// call while Cursor waits silently in `AwaitShell`.
+    cursor_bg_commands: crate::runtime_waiting::CursorBackgroundCommands,
     /// Pull request creation activity observed from ACP shell tool calls.
     activity: crate::runtime_channel_activity::AcpActivityObserver,
     /// Active Antigravity subagents detected from local session files.
     active_subagents: u32,
     /// Number of subagent report messages already marked read for this session.
     subagent_read_reports: usize,
+    /// Antigravity background commands still running, from local session files.
+    running_background_commands: u32,
     /// How long an in-turn tool call must stay open before reading as a wait.
     tool_wait_threshold: Duration,
     /// Quiet window after a reactive wakeup's `usage_update` before settling.
@@ -3447,6 +3657,11 @@ struct AcpSession {
     /// Grace window after a subagent's report is read before settling if no
     /// reactive wakeup arrives.
     subagent_wakeup_grace: Duration,
+    /// Grace window after `session/cancel` on a turn timeout to allow clean
+    /// unwinding without SIGKILLing the ACP process tree.
+    timeout_cancel_grace: Duration,
+    /// Optional per-instance override for control-plane RPC timeouts (tests).
+    control_request_timeout: Option<Duration>,
     /// True once the child's stdout stream returned EOF.
     inbox_closed: bool,
     /// Prompts joined to the running turn whose `session/prompt` has not
@@ -3570,12 +3785,32 @@ struct AcpSteeredPromptEntry {
     rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
 }
 
+struct AcpSteerRollback {
+    joined_source_message_id: Option<String>,
+    rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
+}
+
+impl AcpSteeredPromptEntry {
+    fn rollback(&self) -> AcpSteerRollback {
+        AcpSteerRollback {
+            joined_source_message_id: self.joined_source_message_id.clone(),
+            rollback_goal: self.rollback_goal.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct AcpSteeredPromptsInner {
     open: Vec<AcpSteeredPromptEntry>,
     /// Set once this ACP session rejects a mid-turn `session/prompt` with a
-    /// JSON-RPC error while the main turn is still running.
+    /// non-transient JSON-RPC error while another prompt is still running.
     disabled: bool,
+    /// Set for the active turn once `session/cancel` is issued so subsequent
+    /// mid-turn steers (including live-sync nudges) do not race cancellation.
+    interrupt_requested: bool,
+    /// Set while the ACP session reports its running prompt is being cancelled
+    /// so steers back off without permanently disabling session steering.
+    cancelling_busy: bool,
     /// Original events whose mid-turn `session/prompt` was rejected (or left
     /// open when the main turn cancelled), replayed on the next turn.
     deferred: Vec<agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -3586,14 +3821,55 @@ struct AcpSteeredPromptsInner {
 #[derive(Clone, Default)]
 pub(crate) struct AcpSteeredPrompts(Arc<std::sync::Mutex<AcpSteeredPromptsInner>>);
 
+/// Clears per-turn cancellation guards when an ACP turn exits (normally, via
+/// error, or when dropped), leaving session-wide `disabled` and `deferred`
+/// intact.
+struct AcpTurnSteerGuard(AcpSteeredPrompts);
+
+impl Drop for AcpTurnSteerGuard {
+    fn drop(&mut self) {
+        self.0.reset_turn_cancellation();
+    }
+}
+
 impl AcpSteeredPrompts {
     fn can_steer(&self) -> bool {
-        !self.0.lock_unpoisoned().disabled
+        let inner = self.0.lock_unpoisoned();
+        !inner.disabled && !inner.interrupt_requested && !inner.cancelling_busy
+    }
+
+    fn begin_interrupt(&self) -> bool {
+        let mut inner = self.0.lock_unpoisoned();
+        let was = inner.interrupt_requested;
+        inner.interrupt_requested = true;
+        was
+    }
+
+    fn restore_interrupt(&self, was: bool) {
+        self.0.lock_unpoisoned().interrupt_requested = was;
+    }
+
+    fn is_interrupt_requested(&self) -> bool {
+        self.0.lock_unpoisoned().interrupt_requested
+    }
+
+    fn set_cancelling_busy(&self, busy: bool) {
+        self.0.lock_unpoisoned().cancelling_busy = busy;
+    }
+
+    fn reset_turn_cancellation(&self) {
+        let mut inner = self.0.lock_unpoisoned();
+        inner.interrupt_requested = false;
+        inner.cancelling_busy = false;
+    }
+
+    fn turn_guard(&self) -> AcpTurnSteerGuard {
+        AcpTurnSteerGuard(self.clone())
     }
 
     fn open(&self, entry: AcpSteeredPromptEntry) -> bool {
         let mut inner = self.0.lock_unpoisoned();
-        if inner.disabled {
+        if inner.disabled || inner.interrupt_requested || inner.cancelling_busy {
             return false;
         }
         inner.open.push(entry);
@@ -3618,21 +3894,30 @@ impl AcpSteeredPrompts {
         }
     }
 
-    /// Preserve any still-open steered events if the primary prompt ended with
-    /// a cancellation so they are neither leaked nor lost.
-    fn defer_open_on_cancel(&self) -> Vec<String> {
+    /// Pause mid-turn steering for the rest of this cancelling turn and retain
+    /// the rejected event for the next turn without permanently disabling
+    /// mid-turn steering for the session.
+    fn defer_while_cancelling(&self, entry: AcpSteeredPromptEntry) {
         let mut inner = self.0.lock_unpoisoned();
-        let mut unjoined_ids = Vec::new();
+        inner.cancelling_busy = true;
+        if let Some(event) = entry.fallback_event {
+            inner.deferred.push(event);
+        }
+    }
+
+    /// Preserve any still-open steered events if the active prompt ended with
+    /// a cancellation so they are neither leaked nor lost.
+    fn defer_open_on_cancel(&self) -> Vec<AcpSteerRollback> {
+        let mut inner = self.0.lock_unpoisoned();
+        let mut rollbacks = Vec::new();
         let open = std::mem::take(&mut inner.open);
         for entry in open {
-            if let Some(msg_id) = entry.joined_source_message_id {
-                unjoined_ids.push(msg_id);
-            }
+            rollbacks.push(entry.rollback());
             if let Some(event) = entry.fallback_event {
                 inner.deferred.push(event);
             }
         }
-        unjoined_ids
+        rollbacks
     }
 
     fn take_deferred(&self) -> Vec<agent_instance_connection::AgentInstanceConnectionEvent> {
@@ -3643,11 +3928,13 @@ impl AcpSteeredPrompts {
         !self.0.lock_unpoisoned().open.is_empty()
     }
 
-    /// Reset per-turn open/deferred tracking while keeping any learned
-    /// `disabled` verdict for the lifetime of this ACP session.
+    /// Reset per-turn open/cancellation/deferred tracking while keeping any
+    /// learned `disabled` verdict for the lifetime of this ACP session.
     fn clear_open(&self) {
         let mut inner = self.0.lock_unpoisoned();
         inner.open.clear();
+        inner.interrupt_requested = false;
+        inner.cancelling_busy = false;
         inner.deferred.clear();
     }
 }
@@ -3748,9 +4035,10 @@ fn acp_initialize_params() -> Value {
 }
 
 /// JSON-RPC error with its numeric code preserved so callers can react to
-/// authRequired (-32000) without parsing display strings.
+/// authRequired (-32000) and control-plane RPC timeouts without parsing display strings.
 struct AcpRequestError {
     code: Option<i64>,
+    timed_out: bool,
     detail: String,
 }
 

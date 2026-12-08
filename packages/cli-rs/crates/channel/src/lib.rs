@@ -2,6 +2,8 @@
 
 mod cross_space_access;
 pub use cross_space_access::cmd_access;
+mod document;
+pub use document::cmd_channel_doc;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
@@ -10,8 +12,8 @@ mod marked_question;
 pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
 pub use marked_reply::{
-    EditMessageOptions, MarkedReply, ReplyAuthor, edit_marked_reply,
-    edit_marked_reply_with_options, send_marked_reply,
+    EditMessageOptions, MarkedReply, ReplyAuthor, edit_marked_reply_with_options,
+    send_marked_reply,
 };
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
@@ -708,6 +710,26 @@ struct OutgoingMessage<'a> {
     attachments: Vec<serde_json::Value>,
 }
 
+/// Single source of truth for keys permitted on journaled channel message
+/// append payloads (shared with `runtime_daemon_message_send::private_payload`).
+pub const JOURNALED_MESSAGE_PAYLOAD_FIELDS: &[&str] = &[
+    "body",
+    "clientMessageId",
+    "senderAgentId",
+    "senderAgentName",
+    "senderAgentInstanceId",
+    "senderRunId",
+    "senderExecutionKey",
+    "attachments",
+    "finalReplyExecutionId",
+    "replyToMessageId",
+    "afterMessageId",
+    "underMessageId",
+    "awaitsResponse",
+    "readThroughSequence",
+    "launch",
+];
+
 /// The body of the append request for `message` from `sender`.
 fn message_payload(
     sender: AgentSenderIdentity,
@@ -989,8 +1011,8 @@ pub(crate) async fn cmd_send(
 fn command_refusal_message(refusals: &[String]) -> String {
     format!(
         "The message was sent, but its command did nothing:\n{}\nAddress an Instance by its \
-         number in this Channel, as in `@deepseek:3:reborn`, never by its full Instance id. \
-         Send the corrected command as a new message.",
+         number in this Channel, as in `@deepseek:3`, never by its full Instance id, or update \
+         collaborators declaratively.",
         refusals
             .iter()
             .map(|refusal| format!("- {refusal}"))
@@ -1644,6 +1666,7 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             cmd_channel_chat(hub_url, token, &channel_id, limit).await
         }
+        ChannelCommand::Doc { command } => cmd_channel_doc(hub_url, token, command).await,
     }
 }
 
@@ -1821,6 +1844,24 @@ fn channel_create_body(
     body
 }
 
+pub(crate) fn edit_message_payload(
+    body: &str,
+    options: EditMessageOptions<'_>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("body".into(), serde_json::Value::String(body.to_string()));
+    if let Some(base_body) = options.base_body {
+        payload.insert(
+            "baseBody".into(),
+            serde_json::Value::String(base_body.to_string()),
+        );
+    }
+    if options.notify_agents {
+        payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
+    }
+    payload
+}
+
 pub(crate) async fn edit_channel_message(
     hub_url: &str,
     token: &str,
@@ -1835,17 +1876,7 @@ pub(crate) async fn edit_channel_message(
     }
     let message_id = message_receipt::validated_message_id(message_id.trim())?;
     let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
-    let mut payload = serde_json::Map::new();
-    payload.insert("body".into(), serde_json::Value::String(body.to_string()));
-    if let Some(base_body) = options.base_body {
-        payload.insert(
-            "baseBody".into(),
-            serde_json::Value::String(base_body.to_string()),
-        );
-    }
-    if options.notify_agents {
-        payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
-    }
+    let payload = edit_message_payload(body, options);
     let response = http::request_json::<serde_json::Value>(
         &with_route(
             hub_url,
@@ -3244,7 +3275,7 @@ mod tests {
         ]);
         assert!(message.starts_with("The message was sent, but its command did nothing:\n"));
         assert!(message.contains("- xMatrix could not find @deepseek:45789d7f:3 to reborn.\n"));
-        assert!(message.contains("`@deepseek:3:reborn`"));
+        assert!(message.contains("`@deepseek:3`"));
     }
     use xmatrix_cli_core::protocol::{
         ChannelAttachment, ChannelMessage, MessageSender, SerializedChannel,
@@ -4213,5 +4244,35 @@ mod tests {
             super::CHANNEL_HISTORY_PAGE_SIZE + 1
         )));
         assert!(super::should_use_daemon_history_cache(None));
+    }
+
+    #[test]
+    fn message_payload_keys_are_all_listed_in_journaled_allowlist() {
+        let sender = super::AgentSenderIdentity {
+            agent_name: Some("antigravity".to_string()),
+            agent_id: Some("agent:1".to_string()),
+            instance_id: Some("ch-1:1".to_string()),
+            run_id: Some("ch-1:1#1".to_string()),
+            execution_key: Some("exec-key".to_string()),
+        };
+        let message = super::OutgoingMessage {
+            channel_id: "ch-1",
+            client_message_id: "client-1",
+            body: "hello".to_string(),
+            final_for: Some("exec-1"),
+            reply_to: Some("msg-0"),
+            after: Some("msg-1"),
+            under: Some("msg-2"),
+            wait: true,
+            launch: true,
+            attachments: vec![serde_json::json!({ "attachmentId": "att-1" })],
+        };
+        let payload = super::message_payload(sender, message);
+        for key in payload.keys() {
+            assert!(
+                super::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()),
+                "message_payload emitted key `{key}` missing from JOURNALED_MESSAGE_PAYLOAD_FIELDS"
+            );
+        }
     }
 }

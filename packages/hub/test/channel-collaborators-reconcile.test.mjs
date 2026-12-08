@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  applyResolvedLaunchConditionsToBody,
+  reconcileBirthplaceBlockDeleted,
+  reconcileBirthplaceSummonEditDelta,
+  reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
   reconcileInlineCollaboratorBlockDelta,
 } from "../src/channel-collaborators-reconcile.ts";
 
-function createFakePort({ canWrite = true, facts = [] } = {}) {
+function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} } = {}) {
   const calls = [];
   const port = {
     async readCurrentFacts() {
@@ -31,8 +35,39 @@ function createFakePort({ canWrite = true, facts = [] } = {}) {
       calls.push({ op: "stop", ...input });
       return { kind: "stop", target: input.target, status: "applied", instanceId: input.instanceId };
     },
+    async interrupt(input) {
+      calls.push({ op: "interrupt", ...input });
+      return { kind: "interrupt", target: input.target, status: "applied", instanceId: input.instanceId };
+    },
+    async reborn(input) {
+      calls.push({ op: "reborn", ...input });
+      return { kind: "reborn", target: input.target, status: "queued", instanceId: input.instanceId };
+    },
+    async syncBirthplace(input) {
+      calls.push({ op: "syncBirthplace", ...input });
+      return { sourceMessageId: "msg-birthplace", updated: true };
+    },
+    async listBirthplaceInstances(sourceMessageId) {
+      return birthplaceByMessage[sourceMessageId] ?? [];
+    },
   };
   return { port, calls };
+}
+
+function createReadTrackedPort(options) {
+  let readCalls = 0;
+  const { port, calls } = createFakePort(options);
+  return {
+    calls,
+    getReadCalls: () => readCalls,
+    port: {
+      ...port,
+      async readCurrentFacts() {
+        readCalls += 1;
+        return port.readCurrentFacts();
+      },
+    },
+  };
 }
 
 test("reconcileChannelCollaborators applies stop, handoff, reconfigure (model/effort/goal), and spawn atomically", async () => {
@@ -57,18 +92,31 @@ test("reconcileChannelCollaborators applies stop, handoff, reconfigure (model/ef
   assert.equal(result.body.ok, true);
   assert.deepEqual(
     calls.map((c) => c.op),
-    ["stop", "handoff", "switchControl", "switchControl", "setGoal", "spawn"],
+    [
+      "stop",
+      "syncBirthplace",
+      "handoff",
+      "syncBirthplace",
+      "switchControl",
+      "switchControl",
+      "setGoal",
+      "syncBirthplace",
+      "spawn",
+    ],
   );
   assert.equal(calls[0].target, "codex:7");
-  assert.equal(calls[1].target, "antigravity:6");
-  assert.equal(calls[1].to.machine, "srv-b");
-  assert.equal(calls[2].kind, "model");
-  assert.equal(calls[2].value, "sonnet");
-  assert.equal(calls[3].kind, "effort");
-  assert.equal(calls[3].value, "high");
-  assert.equal(calls[4].goal, null);
-  assert.equal(calls[5].spec.agent, "claude");
-  assert.equal(calls[5].spec.goal, "build tests");
+  assert.deepEqual(calls[1].mode, { kind: "remove" });
+  assert.equal(calls[2].target, "antigravity:6");
+  assert.equal(calls[2].to.machine, "srv-b");
+  assert.deepEqual(calls[3].mode, { kind: "update", clearOrdinal: true, agent: "antigravity", machine: "srv-b", model: "opus" });
+  assert.equal(calls[4].kind, "model");
+  assert.equal(calls[4].value, "sonnet");
+  assert.equal(calls[5].kind, "effort");
+  assert.equal(calls[5].value, "high");
+  assert.equal(calls[6].goal, null);
+  assert.deepEqual(calls[7].mode, { kind: "update", model: "sonnet", effort: "high", goal: null });
+  assert.equal(calls[8].spec.agent, "claude");
+  assert.equal(calls[8].spec.goal, "build tests");
 });
 
 test("reconcileChannelCollaborators fails closed on syntax errors, unknown ordinals, and read-only callers with zero side effects", async () => {
@@ -165,4 +213,320 @@ test("reconcileInlineCollaboratorBlockDelta short-circuits prose edits and scope
   assert.deepEqual(calls.map((c) => c.op), ["stop", "spawn"]);
   assert.equal(calls[0].target, "antigravity:5");
   assert.equal(calls[1].spec.agent, "claude");
+});
+
+test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birthplace blocks without re-writing", async () => {
+  const { port: trackedPort, calls, getReadCalls } = createReadTrackedPort({
+    facts: [
+      { agent: "antigravity", ordinal: 6, instanceId: "ch:6", machine: "srv-a", model: "gemini-3-pro", effort: "high" },
+    ],
+    birthplaceByMessage: {
+      "msg-birth-6": [
+        { instanceId: "ch:6", sourceMessageId: "msg-birth-6", selectionIndex: 0, agentName: "antigravity", ordinal: 6 },
+      ],
+    },
+  });
+
+  // Non-summon block -> short-circuits with zero DB reads.
+  const noSummon = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-birth-6",
+    previousBody: "plain prose",
+    body: "updated prose",
+    port: trackedPort,
+  });
+  assert.equal(noSummon.ok, true);
+  assert.equal(getReadCalls(), 0);
+  assert.equal(calls.length, 0);
+
+  // Non-birthplace message -> short-circuits after listBirthplaceInstances (zero readCurrentFacts).
+  const notBirthplace = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-other",
+    previousBody: "@antigravity effort:high",
+    body: "@antigravity effort:xhigh",
+    port: trackedPort,
+  });
+  assert.equal(notBirthplace.ok, true);
+  assert.equal(getReadCalls(), 0);
+  assert.equal(calls.length, 0);
+
+  // Editing effort in place at birthplace -> reconciles live instance WITHOUT calling syncBirthplace.
+  const res = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-birth-6",
+    previousBody: "@antigravity effort:high 帮我看看",
+    body: "@antigravity effort:xhigh 帮我看看",
+    port: trackedPort,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(getReadCalls(), 1);
+  assert.deepEqual(calls, [
+    { op: "switchControl", target: "antigravity:6", kind: "effort", value: "xhigh" },
+  ]);
+});
+
+test("applyResolvedLaunchConditionsToBody materializes inferred launch parameters onto bare summons in place", () => {
+  // Bare @antigravity after Chinese prose gets inferred machine/model/effort/repo written into body.
+  const bare = "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity";
+  assert.equal(
+    applyResolvedLaunchConditionsToBody(bare, [
+      {
+        selectionIndex: 0,
+        agent: "antigravity",
+        machine: "MacBook",
+        model: "gemini-3-pro",
+        effort: "high",
+        repo: "LambdaLabsHQ/xmatrix",
+      },
+    ]),
+    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-3-pro effort:high repo:LambdaLabsHQ/xmatrix",
+  );
+
+  // @auto materializes to the chosen harness + inferred parameters.
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@auto 修一下", [
+      {
+        selectionIndex: 0,
+        agent: "codex",
+        machine: "LinuxBox",
+        model: "gpt-5.4",
+      },
+    ]),
+    "@codex machine:LinuxBox model:gpt-5.4 修一下",
+  );
+
+  // Partial author conditions preserve author fields and backfill missing inferred parameters.
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@claude repo:LambdaLabsHQ/xmatrix 修一下", [
+      {
+        selectionIndex: 0,
+        agent: "claude",
+        machine: "srv-demo",
+        model: "opus",
+        effort: "high",
+      },
+    ]),
+    "@claude repo:LambdaLabsHQ/xmatrix machine:srv-demo model:opus effort:high 修一下",
+  );
+
+  // @auto with all conditions written still materializes the chosen harness.
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@auto repo:LambdaLabsHQ/xmatrix 修一下", [
+      {
+        selectionIndex: 0,
+        agent: "codex",
+      },
+    ]),
+    "@codex repo:LambdaLabsHQ/xmatrix 修一下",
+  );
+
+  // Already-materialized summon with no new inferred fields returns null (no-op).
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@antigravity machine:MacBook effort:high", [
+      { selectionIndex: 0, agent: "antigravity" },
+    ]),
+    null,
+  );
+});
+
+test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, handoff, and reconfigure declaratively", async () => {
+  const { port, calls } = createFakePort({
+    facts: [
+      { agent: "claude", ordinal: 1, instanceId: "ch:1", machine: "Mac", model: "opus", effort: "high", goal: "ship" },
+    ],
+  });
+
+  const stopped = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop", target: "@claude:1" },
+    port,
+  });
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.body.ok, true);
+
+  const interrupted = await reconcileChannelCollaboratorAction({
+    action: { kind: "interrupt", target: "claude:1" },
+    port,
+  });
+  assert.equal(interrupted.status, 200);
+
+  const reborn = await reconcileChannelCollaboratorAction({
+    action: { kind: "reborn", target: "claude:1" },
+    port,
+  });
+  assert.equal(reborn.status, 200);
+
+  const handedOff = await reconcileChannelCollaboratorAction({
+    action: { kind: "handoff", target: "claude:1", to: { agent: "codex", machine: "srv-b", model: "gpt-5.4" } },
+    port,
+  });
+  assert.equal(handedOff.status, 200);
+
+  const reconfigured = await reconcileChannelCollaboratorAction({
+    action: { kind: "reconfigure", target: "claude:1", model: "sonnet", effort: null, goal: null },
+    port,
+  });
+  assert.equal(reconfigured.status, 200);
+
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    [
+      "stop",
+      "syncBirthplace",
+      "interrupt",
+      "reborn",
+      "handoff",
+      "syncBirthplace",
+      "switchControl",
+      "setGoal",
+      "syncBirthplace",
+    ],
+  );
+  assert.deepEqual(calls[1].mode, { kind: "remove" });
+  // Reborn is an operational restart and never mutates document spec.
+  assert.deepEqual(calls[5].mode, { kind: "update", clearOrdinal: true, agent: "codex", machine: "srv-b", model: "gpt-5.4" });
+  assert.equal(calls[6].kind, "model");
+  assert.equal(calls[6].value, "sonnet");
+  assert.equal(calls[7].goal, null);
+  assert.deepEqual(calls[8].mode, { kind: "update", model: "sonnet", effort: null, goal: null });
+
+  const missingOrdinal = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop", target: "claude" },
+    port,
+  });
+  assert.equal(missingOrdinal.status, 400);
+  assert.equal(missingOrdinal.body.ok, false);
+
+  const ro = createFakePort({ canWrite: false });
+  const forbidden = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop", target: "claude:1" },
+    port: ro.port,
+  });
+  assert.equal(forbidden.status, 403);
+
+  const stopAllPort = createFakePort({
+    facts: [
+      { agent: "claude", ordinal: 1, instanceId: "ch:1" },
+      { agent: "codex", ordinal: 2, instanceId: "ch:2" },
+    ],
+  });
+  const stoppedAll = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop_all", reason: "Channel deleted" },
+    port: stopAllPort.port,
+  });
+  assert.equal(stoppedAll.status, 200);
+  assert.equal(stoppedAll.body.ok, true);
+  assert.deepEqual(
+    stopAllPort.calls.filter((c) => c.op === "stop").map((c) => c.target),
+    ["claude:1", "codex:2"],
+  );
+
+  // Port with dedicated stopAll also syncs birthplaces cleanly for every stopped instance.
+  const bulkCalls = [];
+  const bulkStopAllPort = {
+    ...stopAllPort.port,
+    async stopAll() {
+      bulkCalls.push({ op: "stopAll" });
+      return [
+        { kind: "stop", target: "claude:1", status: "applied", instanceId: "ch:1" },
+        { kind: "stop", target: "codex:2", status: "applied", instanceId: "ch:2" },
+      ];
+    },
+    async syncBirthplace(input) {
+      bulkCalls.push({ op: "syncBirthplace", ...input });
+      return { sourceMessageId: "msg-birthplace", updated: true };
+    },
+  };
+  const bulkResult = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop_all", reason: "Clean stop all" },
+    port: bulkStopAllPort,
+  });
+  assert.equal(bulkResult.status, 200);
+  assert.equal(bulkResult.body.ok, true);
+  assert.deepEqual(
+    bulkCalls.map((c) => (c.op === "syncBirthplace" ? `${c.op}:${c.target}:${c.mode.kind}` : c.op)),
+    ["stopAll", "syncBirthplace:claude:1:remove", "syncBirthplace:codex:2:remove"],
+  );
+});
+
+test("reconcileBirthplaceBlockDeleted symmetrically stops live born instances without calling syncBirthplace", async () => {
+  const { port: trackedPort, calls, getReadCalls } = createReadTrackedPort({
+    facts: [
+      { agent: "cursor", ordinal: 1, instanceId: "ch:1", machine: "srv-a", model: "default" },
+      { agent: "codex", ordinal: 2, instanceId: "ch:2", machine: "srv-a", model: "gpt-5.4" },
+    ],
+    birthplaceByMessage: {
+      "msg-birth-1": [
+        { instanceId: "ch:1", sourceMessageId: "msg-birth-1", selectionIndex: 0, agentName: "cursor", ordinal: 1 },
+        { instanceId: "ch:99", sourceMessageId: "msg-birth-1", selectionIndex: 1, agentName: "claude", ordinal: 99 },
+      ],
+    },
+  });
+
+  // Non-human origin -> no-op.
+  const nonHuman = await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: "msg-birth-1",
+    port: trackedPort,
+    isHumanAuthor: false,
+  });
+  assert.equal(nonHuman.ok, true);
+  assert.equal(getReadCalls(), 0);
+  assert.equal(calls.length, 0);
+
+  // Non-birthplace block -> short-circuits after listBirthplaceInstances with zero readCurrentFacts.
+  const ordinary = await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: "msg-ordinary",
+    port: trackedPort,
+  });
+  assert.equal(ordinary.ok, true);
+  assert.equal(getReadCalls(), 0);
+  assert.equal(calls.length, 0);
+
+  // Deleting a birthplace block stops only its live born instances and NEVER calls syncBirthplace.
+  const deleted = await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: "msg-birth-1",
+    port: trackedPort,
+  });
+  assert.equal(deleted.ok, true);
+  assert.equal(getReadCalls(), 1);
+  assert.deepEqual(calls, [
+    { op: "stop", target: "cursor:1", ordinal: 1, instanceId: "ch:1" },
+  ]);
+});
+
+test("reconcileBirthplaceSummonEditDelta matches bound :N declarations cleanly without sibling drift", async () => {
+  const { port, calls } = createReadTrackedPort({
+    facts: [
+      { agent: "antigravity", ordinal: 2, instanceId: "ch:2", machine: "srv", model: "gemini-3-pro" },
+      { agent: "codex", ordinal: 3, instanceId: "ch:3", machine: "Mac", model: "gpt-5.4" },
+    ],
+    birthplaceByMessage: {
+      "msg-bound": [
+        { instanceId: "ch:2", sourceMessageId: "msg-bound", selectionIndex: 0, agentName: "antigravity", ordinal: 2 },
+        { instanceId: "ch:3", sourceMessageId: "msg-bound", selectionIndex: 1, agentName: "codex", ordinal: 3 },
+      ],
+    },
+  });
+
+  // Deleting `@antigravity:2` stops ONLY `:2`, never touching `:3`.
+  const deleted = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-bound",
+    previousBody: "讨论正文\n\n@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
+    body: "讨论正文\n\n@codex:3 machine:Mac model:gpt-5.4",
+    port,
+  });
+  assert.equal(deleted.ok, true);
+  assert.deepEqual(calls, [
+    { op: "stop", target: "antigravity:2", ordinal: 2, instanceId: "ch:2" },
+  ]);
+
+  calls.length = 0;
+  // Editing `model:` on bound `@codex:3` reconfigures `:3` in place.
+  const reconfigured = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-bound",
+    previousBody: "讨论正文\n\n@codex:3 machine:Mac model:gpt-5.4",
+    body: "讨论正文\n\n@codex:3 machine:Mac model:o3",
+    port,
+  });
+  assert.equal(reconfigured.ok, true);
+  assert.deepEqual(calls, [
+    { op: "switchControl", target: "codex:3", kind: "model", value: "o3" },
+  ]);
 });

@@ -1,6 +1,6 @@
 import { defaultMessagePosition } from "@xmatrix/protocol";
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -163,9 +163,9 @@ test("multiple blocks growing simultaneously above the viewport keep the reader'
   expect(afterUserScrollTop).toBeLessThan(afterWave2Top - 80);
 });
 
-test("agent-edited human block shows restrained paper inline diff and one-click undo while normal blocks have zero noise", async ({ page }) => {
-  const originalHumanText = "Ship Track C today and verify scroll lock manually.";
-  const agentRevisedText = "Ship Track C with <= 1px scroll anchor compensation and one-click undo.";
+test("edited human and agent blocks render no edit-diff whisper, View diff, or Undo buttons", async ({ page }) => {
+  const agentRevisedText = "Ship Track C with <= 1px scroll anchor compensation.";
+  const humanRevisedAgentText = "Agent summary refined in place by human.";
 
   const messages = [
     {
@@ -186,6 +186,7 @@ test("agent-edited human block shows restrained paper inline diff and one-click 
       sequence: 2,
       position: defaultMessagePosition(2),
       body: "Human block edited by the human themselves.",
+      previousBody: "Human block before edit.",
       sentAt: new Date(Date.parse(E2E_NOW) + 60_000).toISOString(),
       editedAt: new Date(Date.parse(E2E_NOW) + 90_000).toISOString(),
       editedBy: E2E_USER_SENDER,
@@ -200,6 +201,7 @@ test("agent-edited human block shows restrained paper inline diff and one-click 
       sequence: 3,
       position: defaultMessagePosition(3),
       body: "Agent block edited by the agent.",
+      previousBody: "Agent block before edit.",
       sentAt: new Date(Date.parse(E2E_NOW) + 120_000).toISOString(),
       editedAt: new Date(Date.parse(E2E_NOW) + 150_000).toISOString(),
       editedBy: AGENT_EDITOR,
@@ -214,6 +216,7 @@ test("agent-edited human block shows restrained paper inline diff and one-click 
       sequence: 4,
       position: defaultMessagePosition(4),
       body: agentRevisedText,
+      previousBody: "Ship Track C today and verify scroll lock manually.",
       sentAt: new Date(Date.parse(E2E_NOW) + 180_000).toISOString(),
       editedAt: new Date(Date.parse(E2E_NOW) + 210_000).toISOString(),
       editedBy: AGENT_EDITOR,
@@ -221,6 +224,21 @@ test("agent-edited human block shows restrained paper inline diff and one-click 
       annotations: [],
       attachments: [],
       from: E2E_USER_SENDER,
+    },
+    {
+      messageId: "m-agent-human-edited",
+      channelId: E2E_CHANNEL.id,
+      sequence: 5,
+      position: defaultMessagePosition(5),
+      body: humanRevisedAgentText,
+      previousBody: "Agent summary.",
+      sentAt: new Date(Date.parse(E2E_NOW) + 240_000).toISOString(),
+      editedAt: new Date(Date.parse(E2E_NOW) + 270_000).toISOString(),
+      editedBy: E2E_USER_SENDER,
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: AGENT_EDITOR,
     },
   ];
 
@@ -231,89 +249,17 @@ test("agent-edited human block shows restrained paper inline diff and one-click 
     hasMore: false,
     messages,
   });
-  await fixtureJson(
-    page,
-    "track-c-block-revisions",
-    `**/api/xmatrix/channels/${channel.id}/messages/m-human-agent-edited/revisions**`,
-    {
-      blockId: "m-human-agent-edited",
-      channelId: channel.id,
-      homeContainerId: channel.id,
-      currentVersion: 2,
-      recalledAt: null,
-      revisions: [
-        {
-          revision: 2,
-          kind: "edit",
-          basedOnRevision: 1,
-          authors: [{ kind: "agent", id: "agent:claude", label: "claude:1" }],
-          body: agentRevisedText,
-          createdAt: new Date(Date.parse(E2E_NOW) + 210_000).toISOString(),
-          updatedAt: new Date(Date.parse(E2E_NOW) + 210_000).toISOString(),
-        },
-        {
-          revision: 1,
-          kind: "create",
-          basedOnRevision: null,
-          authors: [{ kind: "user", id: "e2e-user", label: E2E_USER_SENDER.label }],
-          body: originalHumanText,
-          createdAt: new Date(Date.parse(E2E_NOW) + 180_000).toISOString(),
-          updatedAt: new Date(Date.parse(E2E_NOW) + 180_000).toISOString(),
-        },
-      ],
-    },
-  );
-  await fixtureRule(page, {
-    id: "track-c-block-undo",
-    pattern: `**/api/xmatrix/channels/${channel.id}/messages/m-human-agent-edited/undo`,
-    method: "POST",
-    responder: {
-      kind: "json",
-      json: {
-        ok: true,
-        entityVersion: 3,
-        restoredFromRevision: 1,
-        message: {
-          ...messages[3]!,
-          body: originalHumanText,
-          editedAt: new Date(Date.parse(E2E_NOW) + 240_000).toISOString(),
-          editedBy: E2E_USER_SENDER,
-        },
-      },
-    },
-  });
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
   await conversationOpened(page);
 
-  // Zero visual noise on normal human, human-self-edited, and agent-own-edited blocks.
-  await expect(page.locator('[id="message:m-human-normal"] [data-testid="agent-block-edit-whisper"]')).toHaveCount(0);
-  await expect(page.locator('[id="message:m-human-self-edited"] [data-testid="agent-block-edit-whisper"]')).toHaveCount(0);
-  await expect(page.locator('[id="message:m-agent-own-edited"] [data-testid="agent-block-edit-whisper"]')).toHaveCount(0);
+  await expect(page.locator('[id="message:m-human-agent-edited"]')).toContainText(agentRevisedText);
+  await expect(page.locator('[id="message:m-agent-human-edited"]')).toContainText(humanRevisedAgentText);
 
-  // Restrained paper whisper appears ONLY on the human block edited in place by an Agent.
-  const targetRow = page.locator('[id="message:m-human-agent-edited"]');
-  const whisper = targetRow.getByTestId("agent-block-edit-whisper");
-  await expect(whisper).toBeVisible();
-  await expect(whisper).toContainText("Edited by claude:1");
-
-  // Expand inline paper diff and verify pure-paper <del> / <ins> rendering.
-  await whisper.locator('[data-action="toggle-agent-edit-diff"]').click();
-  const diffBox = targetRow.getByTestId("agent-block-edit-diff");
-  await expect(diffBox).toBeVisible();
-  await expect(diffBox).toContainText("v1 → v2");
-  await expect(diffBox.locator("del").first()).toBeVisible();
-  await expect(diffBox.locator("ins").first()).toBeVisible();
-
-  if (process.env.TRACK_C_SCREENSHOT_PATH) {
-    await page.screenshot({ path: process.env.TRACK_C_SCREENSHOT_PATH, fullPage: false });
-  }
-
-  // One-click Undo restores the original human text and clears the agent-edit whisper.
-  await whisper.locator('[data-action="undo-agent-edit"]').click();
-  await expect(targetRow).toContainText(originalHumanText);
-  await expect(targetRow.getByTestId("agent-block-edit-whisper")).toHaveCount(0);
-
-  const undoBodies = await fixtureRequestBodies(page, "track-c-block-undo");
-  expect(undoBodies).toEqual([{ targetRevision: 1, expectedEntityVersion: 2 }]);
+  await expect(page.getByTestId("agent-block-edit-whisper")).toHaveCount(0);
+  await expect(page.getByTestId("agent-block-edit-diff")).toHaveCount(0);
+  await expect(page.locator('[data-action="toggle-agent-edit-diff"]')).toHaveCount(0);
+  await expect(page.locator('[data-action="undo-agent-edit"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "View diff" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
 });

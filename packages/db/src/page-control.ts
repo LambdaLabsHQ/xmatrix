@@ -28,9 +28,15 @@ import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory } from "
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
-  PageAuthor, PageBlame, PageBlockAwareness, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
+  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
   PageGuest, PageReaderAudience, PageSharing,
 } from "@xmatrix/protocol";
+import {
+  createPageCommentInTx,
+  listPageCommentsInTx,
+  replyPageCommentInTx,
+  updatePageCommentInTx,
+} from "./page-comments.js";
 
 export type { PageAuthor, PageDocument, PageLink, PageRevision, PageSummary, PublicPage };
 
@@ -53,6 +59,13 @@ export type { PageAuthor, PageDocument, PageLink, PageRevision, PageSummary, Pub
 export type PagePrincipal =
   | { kind: "user"; id: string; label?: string; application?: PageAuthor["application"] }
   | { kind: "agent"; id: string; label?: string; runProof: AgentChannelRunProof };
+
+interface PageScopeInput {
+  requestId: string;
+  spaceId: string;
+  pageId: string;
+  principal: PagePrincipal;
+}
 
 export class PageControlError extends MessageAuthorityError {
   constructor(code: string, status: number, message = code, readonly detail?: Record<string, unknown>) {
@@ -694,12 +707,12 @@ export class PostgresPageRepository {
    * it did; nothing else is said in the conversation. Only pages the reader can open are named.
    */
   async conversationPageEdits(input: { requestId: string; conversationId: string; messageIds: readonly string[];
-    principal: PagePrincipal }): Promise<{ spaceId: string; edits: PageMessageEdit[] }> {
+    principal: PagePrincipal; spaceId?: string }): Promise<{ spaceId: string; edits: PageMessageEdit[] }> {
     const messageIds = [...new Set(input.messageIds.map((id) => bounded(id, "messageId")))];
     if (messageIds.length > MAX_PAGE_EDIT_MESSAGES) {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
-    return this.inConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
+    return this.readInConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
       if (messageIds.length === 0) return { spaceId, edits: [] };
       const edited = new Set((await linkRows(tx, spaceId, null, input.conversationId))
         .filter((link) => link.source === "edit").map((link) => link.page_id));
@@ -746,6 +759,31 @@ export class PostgresPageRepository {
           basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
       }
       return { spaceId, edits: [...edits.values()] };
+    });
+  }
+
+  /** Runs a lock-free read `callback` in the conversation's Space, as a reader who may read the conversation. */
+  private async readInConversation<T>(
+    input: { requestId: string; conversationId: string; principal: PagePrincipal; spaceId?: string },
+    operation: string,
+    callback: (tx: DatabaseTransaction, spaceId: string, actor: Actor) => Promise<T>,
+  ): Promise<T> {
+    const conversationId = bounded(input.conversationId, "conversationId");
+    const requestId = bounded(input.requestId, "requestId");
+    let spaceId = input.spaceId ? bounded(input.spaceId, "spaceId") : undefined;
+    if (!spaceId) {
+      const route = await new PostgresChannelSpaceDirectory(this.database).resolve(
+        { requestId, operation: "page.conversation.resolve" }, conversationId);
+      if (!route) throw new PageControlError("channel_not_found", 404);
+      spaceId = route.spaceId;
+    }
+    const resolvedSpaceId = spaceId;
+    return this.readInSpace(requestId, operation, resolvedSpaceId, async (tx) => {
+      const actor = await pageActor(tx, resolvedSpaceId, input.principal, false);
+      await requireChannelCapability(tx, { capability: "message_content_read", channelId: conversationId,
+        spaceId: resolvedSpaceId, principal: { kind: "user", id: actor.userId },
+        error: (failure) => new PageControlError(failure.code, failure.status) });
+      return callback(tx, resolvedSpaceId, actor);
     });
   }
 
@@ -2450,7 +2488,7 @@ export class PostgresPageRepository {
         text: "SELECT 1 FROM data.pages WHERE space_id=$1 AND parent_page_id=$2 LIMIT 1",
         values: [spaceId, pageId], maxRows: 1 });
       if (child.length) throw new PageControlError("page_has_children", 409, "Move or remove its child pages first");
-      for (const table of ["data.page_links", "data.page_unlinks", "data.page_access", "data.page_guests", "data.page_reads",
+      for (const table of ["data.page_links", "data.page_unlinks", "data.page_comments", "data.page_access", "data.page_guests", "data.page_reads",
         "data.page_co_writing", "data.page_result_marks", "data.page_results", "data.page_revisions"]) {
         await tx.query({ name: `page_remove_${table.slice(5)}_v1`,
           text: `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, values: [spaceId, pageId], maxRows: 0 });
@@ -2575,6 +2613,95 @@ export class PostgresPageRepository {
         values: [spaceId, linkId, input.resolved], maxRows: 1,
       }))[0]!;
       return { link: linkOf(row) };
+    });
+  }
+
+  /** Lists in-place comments anchored directly on a Page without creating a Channel. */
+  async listComments(input: PageScopeInput & { includeResolved?: boolean }): Promise<{ comments: PageComment[] }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.comments.list", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      await this.page(tx, spaceId, actor, pageId, "read");
+      const comments = await listPageCommentsInTx(tx, spaceId, pageId, Boolean(input.includeResolved));
+      return { comments };
+    });
+  }
+
+  /** Creates an in-place comment anchored directly on a Page passage. */
+  async createComment(input: PageScopeInput & {
+    blockId?: string;
+    anchor?: PageLinkAnchor | null;
+    body: unknown;
+  }): Promise<{ comment: PageComment }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const anchor = input.anchor ? linkAnchor(input.anchor) : null;
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.create", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      await this.page(tx, spaceId, actor, pageId, "read");
+      const comment = await createPageCommentInTx(tx, {
+        spaceId, pageId, blockId: blockId(input.blockId), anchor, body: input.body, author: actor.author,
+      });
+      return { comment };
+    });
+  }
+
+  /** Appends an in-place reply to an existing Page comment. */
+  async replyComment(input: PageScopeInput & { commentId: string; body: unknown }): Promise<{ comment: PageComment }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const commentId = bounded(input.commentId, "commentId");
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.reply", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      await this.page(tx, spaceId, actor, pageId, "read");
+      const comment = await replyPageCommentInTx(tx, {
+        spaceId, pageId, commentId, body: input.body, author: actor.author,
+      });
+      return { comment };
+    });
+  }
+
+  /** Updates a Page comment's status (`open | resolving | resolved`) or records its promoted Channel. */
+  async updateComment(input: PageScopeInput & {
+    commentId: string;
+    status?: PageCommentStatus;
+    promotedConversationId?: string;
+  }): Promise<{ comment: PageComment }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const commentId = bounded(input.commentId, "commentId");
+    const promotedConversationId = input.promotedConversationId !== undefined
+      ? bounded(input.promotedConversationId, "promotedConversationId")
+      : undefined;
+    const needsEdit = input.status !== undefined;
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.update", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const { canEdit } = await this.page(tx, spaceId, actor, pageId, needsEdit ? "edit" : "read");
+      if (promotedConversationId !== undefined) {
+        const readers = input.principal.kind === "agent"
+          ? [{ kind: "agent" as const, id: input.principal.id }, { kind: "user" as const, id: actor.userId }]
+          : [{ kind: "user" as const, id: actor.userId }];
+        for (const reader of readers) {
+          await requireChannelCapability(tx, {
+            capability: "message_content_read",
+            channelId: promotedConversationId,
+            spaceId,
+            principal: reader,
+            error: (failure) => new PageControlError(failure.code, failure.status),
+          });
+        }
+      }
+      const comment = await updatePageCommentInTx(tx, {
+        spaceId,
+        pageId,
+        commentId,
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(promotedConversationId !== undefined ? { promotedConversationId } : {}),
+        canEdit,
+        actorLabel: actor.author.label,
+      });
+      return { comment };
     });
   }
 

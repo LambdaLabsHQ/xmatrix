@@ -26,6 +26,7 @@ export function stripeEvent(payload: Record<string, unknown>): ConnectorEvent {
     words.reason ? `${language === "zh" ? "原因：" : "Reason: "}${oneLine(words.reason[language])}` : undefined] });
   return { ...connectorEvent({
     eventId: `stripe:${text(payload.id)}`,
+    ...(id ? { factKey: `object:${id}` } : {}),
     sourceRef: `stripe:${sourceToken(type.split(".")[0]) || "*"}`,
     feature: "events",
     summary: `${words.label.en}${words.amount ? ` ${words.amount}` : ""} ${id}${account ? ` (${account})` : ""}`,

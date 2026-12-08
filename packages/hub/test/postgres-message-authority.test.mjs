@@ -9,6 +9,7 @@ import {
   postgresMessageAcknowledge,
   postgresMessageErrorResponse,
   postgresMessageHistory,
+  postgresMessageMutation,
   postgresMessageUpdateWorkActivity,
   postgresProductMessage,
 } from "../src/postgres-message-authority.ts";
@@ -40,7 +41,7 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
           placement_shard_id: "shard-0", placement_placement_epoch: 1, placement_state: "active",
           placement_target_shard_id: null, placement_plan_class: "shared",
         }];
-        if (query.name === "message_history_page_v5") return [{
+        if (query.name === "message_history_sequence_tail_v6") return [{
           history_authorized: true, acknowledged_sequence: 0, content_revision: 3,
           history_head_sequence: 30, message_id: null,
         }];
@@ -54,12 +55,12 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
   // A warm history request is two statements: the directory read that selects
   // the shard, then the fenced page read that authorizes the reader.
   assert.deepEqual(statements.map((statement) => statement.name),
-    ["channel_space_directory_resolve_placed_v1", "message_history_page_v5"]);
+    ["channel_space_directory_resolve_placed_v1", "message_history_sequence_tail_v6"]);
   assert.equal(statements[0].context.placement, undefined);
   assert.deepEqual(statements[1].context.placement,
     { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 });
   assert.equal(statements[1].context.statement, "single_read");
-  assert.deepEqual(statements[1].values.slice(6, 8), ["user", "user-1"],
+  assert.deepEqual(statements[1].values.slice(2, 4), ["user", "user-1"],
     "the page authorizes the caller's own principal");
   assert.deepEqual(result, {
     channelId: "channel-1", messages: [], hasMore: false, historyHeadSequence: 30,
@@ -718,7 +719,7 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
     if (query.name === "message_mutation_candidate_read_v1" || query.name === "message_mutation_candidate_lock_v1") {
       return storedRow ? [storedRow] : [];
     }
-    if (query.name === "message_mutation_content_revision_v2") {
+    if (query.name === "message_mutation_content_revision_v2" || query.name === "message_mutation_finalize_v1") {
       contentRevisionBumps += 1;
       return [{ content_revision: contentRevisionBumps }];
     }
@@ -770,4 +771,100 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
   const afterDone = await call("c-4", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", inProgress: true, steps: [step1, step2] });
   assert.equal(afterDone.unchanged, true);
   assert.equal(updates, 2);
+});
+
+test("single persistence boundary rejects retired imperative controls before DB write on both append and edit", async () => {
+  const { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } = await import(
+    "../src/relay-v2-message-record.ts"
+  );
+  const { base64UrlEncodeBytes } = await import("../src/relay-v2-primitives.ts");
+
+  let appendQueries = 0;
+  const untouchedDb = sessionAuthorityDatabase(() => {
+    appendQueries += 1;
+    throw new Error("DB must not be touched when retired control syntax is rejected at admission");
+  });
+
+  for (const body of ["@grok:1:stop", "/stop all", "@claude:1:reborn", "@claude:1:handoff:@auto", "@claude:1 /model opus"]) {
+    await assert.rejects(
+      postgresMessageAppend(
+        {},
+        "channel-1",
+        {
+          commandId: "cmd-reject-1",
+          messageId: "msg-reject-1",
+          channelId: "channel-1",
+          body,
+          principal: { kind: "agent", id: "antigravity" },
+        },
+        { database: untouchedDb, spaceId: "space-1" },
+      ),
+      (error) => error.code === "retired_control_syntax" && error.status === 400,
+    );
+  }
+  assert.equal(appendQueries, 0, "retired controls must fail closed before opening any DB query");
+
+  // Edit mutation must also reject retired imperative controls before persisting message_edit_update_v1.
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId: "msg-edit-1",
+    channelId: "channel-1",
+    timelineSequence: 2,
+    senderKind: "user",
+    senderId: "user-1",
+    messageKind: "xmatrix.message.text",
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: 1,
+    sentAt: "2026-12-05T17:00:00.000Z",
+    body: "Initial declarative text",
+    senderSnapshot: { identityId: "user:user-1", kind: "user", label: "Daniel", userId: "user-1" },
+  });
+  let editUpdates = 0;
+  const candidateRow = {
+    message_id: "msg-edit-1", channel_id: "channel-1", timeline_sequence: 2, entity_version: 1,
+    author_kind: "user", author_id: "user-1", message_kind: "xmatrix.message.text",
+    content_hash: prepared.bodyHash, payload_kind: "inline", payload_ref: "inline:1",
+    reactions_json: [], annotations_json: [], attachments_json: [],
+    sent_at: "2026-12-05T17:00:00.000Z", edited_at: null, recalled_at: null, deleted_at: null,
+    updated_at: "2026-12-05T17:00:00.000Z", search_rank_sequence: 2,
+    codec_id: prepared.codecId, payload_schema_version: prepared.payloadSchemaVersion,
+    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+    body_hash: prepared.bodyHash, sender_snapshot_digest: prepared.senderSnapshotDigest,
+    record_digest: prepared.recordDigest, record_encoded_bytes: prepared.recordEncodedBytes,
+  };
+  const editDb = sessionAuthorityDatabase((query) => {
+    switch (query.name) {
+      case "channel_space_directory_resolve_v2":
+        return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
+      case "space_placement_resolve_v1":
+        return [activePlacementRow()];
+      case "message_mutation_candidate_read_v1":
+      case "message_mutation_candidate_lock_v1":
+        return [candidateRow];
+      case "message_edit_update_v1":
+        editUpdates += 1;
+        return [{ message_id: "msg-edit-1" }];
+      default:
+        return query.name?.startsWith("channel_capability_message_")
+          ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
+          : [];
+    }
+  });
+
+  await assert.rejects(
+    postgresMessageMutation(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      "edit-message",
+      {
+        commandId: "cmd-edit-reject-1",
+        channelId: "channel-1",
+        messageId: "msg-edit-1",
+        body: "@grok:1:stop",
+        principal: { kind: "user", id: "user-1" },
+      },
+      { database: editDb, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } },
+    ),
+    (error) => error.code === "retired_control_syntax" && error.status === 400,
+  );
+  assert.equal(editUpdates, 0, "edit-message must reject retired control syntax before any UPDATE");
 });

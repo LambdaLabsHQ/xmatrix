@@ -58,6 +58,8 @@ export interface ChannelBlockYjsSessionInput {
   readonly blockId: string;
   readonly token: string;
   readonly user: ChannelBlockYjsUser;
+  /** When true, connects and syncs Y.Doc silently without publishing local awareness until `resume(user)` is called. */
+  readonly startParked?: boolean;
   readonly requestTicket?: (input: ChannelBlockYjsTicketRequest) => Promise<ChannelBlockYjsTicketResponse>;
   readonly createSocket?: (url: string, protocol: string) => SocketTransport;
 }
@@ -167,6 +169,8 @@ export class ChannelBlockYjsSession {
 
   private destroyed = false;
   private draining = false;
+  private parked = false;
+  private pendingFlushCount = 0;
   private composing = false;
   private pendingLocalUpdates: Uint8Array[] = [];
   private deferredSyncReplyOnSettle = false;
@@ -176,10 +180,16 @@ export class ChannelBlockYjsSession {
   private awaitingEpochCheck = false;
   private readonly heartbeatSockets = new WeakSet<SocketTransport>();
   private readonly listeners = new Set<(event: ChannelBlockYjsEvent) => void>();
+  private readonly evictionListeners = new Set<() => void>();
   private readonly connection: ReconnectingSocket<SocketTransport>;
 
   constructor(private readonly input: ChannelBlockYjsSessionInput) {
-    this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
+    if (input.startParked) {
+      this.parked = true;
+      this.awareness.setLocalState(null);
+    } else {
+      this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
+    }
 
     this.doc.on("update", this.handleLocalDocUpdate);
     this.awareness.on("update", this.handleLocalAwarenessUpdate);
@@ -196,9 +206,11 @@ export class ChannelBlockYjsSession {
           return;
         }
         socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-        socket.send(
-          encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
-        );
+        if (!this.parked) {
+          socket.send(
+            encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
+          );
+        }
         this.emit({ type: "status", connected: true });
       },
       onMessage: (_socket, event) => {
@@ -218,6 +230,7 @@ export class ChannelBlockYjsSession {
         if (this.destroyed || this.draining) return "stop";
         if (event.code === 4003 || event.code === 4004) {
           this.emit({ type: "closed", reason: event.code === 4004 ? "deleted" : "forbidden" });
+          this.notifyEvicted();
           return "stop";
         }
         if (!this.hasSyncedOnce) {
@@ -246,6 +259,60 @@ export class ChannelBlockYjsSession {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Subscribes to terminal invalidation (`closed`, `fallback`, `destroy`) so a keep-alive pool evicts immediately. */
+  onEvict(listener: () => void): () => void {
+    this.evictionListeners.add(listener);
+    return () => {
+      this.evictionListeners.delete(listener);
+    };
+  }
+
+  get isParked(): boolean {
+    return this.parked;
+  }
+
+  /** True when a `FLUSH` frame has been sent and its Hub `committed` notice has not yet arrived. */
+  get hasPendingFlush(): boolean {
+    return this.pendingFlushCount > 0;
+  }
+
+  /** True when this session is healthy and eligible to stay warm in the LRU keep-alive pool. */
+  canPark(): boolean {
+    return !this.destroyed && !this.draining && !this.fallback;
+  }
+
+  /**
+   * Parks this session in the keep-alive pool after the editor unmounts:
+   * flushes any pending local updates, immediately removes local awareness
+   * so collaborators stop seeing our cursor, detaches UI listeners, and
+   * keeps the hibernatable WebSocket + live `Y.Doc` warm for 0ms re-entry.
+   */
+  park(): void {
+    if (!this.canPark()) {
+      this.closeNow();
+      return;
+    }
+    this.composing = false;
+    this.flushPendingLocalUpdates();
+    this.listeners.clear();
+    this.parked = true;
+    awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
+  }
+
+  /** Resumes a parked or prewarmed session for an active `LiveBlockEditor` and publishes local awareness. */
+  resume(user: ChannelBlockYjsUser): void {
+    if (!this.canPark()) return;
+    this.parked = false;
+    const nextUser = { ...user, kind: "user" as const };
+    // `y-protocols/awareness` ignores `setLocalStateField` when local state is `null`
+    // (which `startParked` and `park()` set via `setLocalState(null)` / `removeAwarenessStates`).
+    if (this.awareness.getLocalState() === null) {
+      this.awareness.setLocalState({ user: nextUser });
+    } else {
+      this.awareness.setLocalStateField("user", nextUser);
+    }
   }
 
   /**
@@ -277,6 +344,7 @@ export class ChannelBlockYjsSession {
     const socket = this.connection.current;
     if (!isSocketOpen(socket)) return false;
     this.flushPendingLocalUpdates();
+    this.pendingFlushCount += 1;
     socket.send(encodeChannelBlockFlush(payload));
     return true;
   }
@@ -290,8 +358,9 @@ export class ChannelBlockYjsSession {
     if (this.destroyed) return;
     if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
       if (this.draining) return;
-      this.draining = true;
       this.composing = false;
+      this.flushPendingLocalUpdates();
+      this.draining = true;
       this.pendingLocalUpdates = [];
       this.deferredSyncReplyOnSettle = false;
       this.listeners.clear();
@@ -299,6 +368,7 @@ export class ChannelBlockYjsSession {
       awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
       this.awareness.off("update", this.handleLocalAwarenessUpdate);
       this.drainTimer = setTimeout(() => this.closeNow(), FLUSH_DRAIN_MS);
+      (this.drainTimer as unknown as { unref?: () => void }).unref?.();
       return;
     }
     this.closeNow();
@@ -352,6 +422,13 @@ export class ChannelBlockYjsSession {
     if (isSocketOpen(socket)) socket.send(bytes);
   }
 
+  private notifyEvicted(): void {
+    if (this.evictionListeners.size === 0) return;
+    const listeners = Array.from(this.evictionListeners);
+    this.evictionListeners.clear();
+    for (const listener of listeners) listener();
+  }
+
   private triggerFallback(reason: string): void {
     if (this.fallback || this.destroyed) return;
     this.fallback = true;
@@ -361,6 +438,7 @@ export class ChannelBlockYjsSession {
     this.deferredSyncReplyOnSettle = false;
     this.connection.stop();
     this.emit({ type: "fallback", reason });
+    this.notifyEvicted();
   }
 
   private async openSocket(): Promise<SocketTransport> {
@@ -464,15 +542,24 @@ export class ChannelBlockYjsSession {
           const socket = this.connection.current;
           if (isSocketOpen(socket)) {
             socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-            socket.send(
-              encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
-            );
+            if (!this.parked) {
+              socket.send(
+                encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
+              );
+            }
           }
         }
       } else if (notice.type === "committed" || notice.type === "external_sync") {
         this.entityVersion = notice.entityVersion;
+        if (notice.type === "committed" && this.pendingFlushCount > 0) {
+          this.pendingFlushCount -= 1;
+        }
+      } else if (notice.type === "error") {
+        this.pendingFlushCount = 0;
       } else if (notice.type === "closed") {
+        this.pendingFlushCount = 0;
         this.connection.stop();
+        this.notifyEvicted();
       }
       this.emit(notice);
     }
@@ -480,8 +567,13 @@ export class ChannelBlockYjsSession {
 
   private closeNow(): void {
     if (this.destroyed) return;
+    if (!this.draining && !this.fallback && this.synced && !this.composing) {
+      this.flushPendingLocalUpdates();
+    }
     this.destroyed = true;
     this.draining = false;
+    this.parked = false;
+    this.pendingFlushCount = 0;
     this.composing = false;
     this.pendingLocalUpdates = [];
     this.deferredSyncReplyOnSettle = false;
@@ -490,6 +582,7 @@ export class ChannelBlockYjsSession {
       this.drainTimer = undefined;
     }
     this.listeners.clear();
+    this.notifyEvicted();
     this.doc.off("update", this.handleLocalDocUpdate);
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
     this.awareness.off("update", this.handleLocalAwarenessUpdate);

@@ -2445,11 +2445,11 @@ async fn acp_turn_joins_a_mid_turn_prompt_instead_of_ending() {
     .await;
 }
 
-async fn run_acp_interruptible_turn_with_mid_turn_event(
+async fn run_acp_interruptible_turn_with_mid_turn_events(
     session: &mut AcpSession,
     agent: &protocol::SerializedAgent,
     runtime_state: &AgentRuntimeStateTracker,
-    mid_turn_event: xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent,
+    events: Vec<(Duration, xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent)>,
 ) -> (
     crate::CodexTurnResult,
     VecDeque<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -2458,8 +2458,10 @@ async fn run_acp_interruptible_turn_with_mid_turn_event(
     let mut pending_events = VecDeque::new();
     let mut materialized_images = Vec::new();
     let emitter = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let _ = event_tx.send(mid_turn_event);
+        for (delay, event) in events {
+            tokio::time::sleep(delay).await;
+            let _ = event_tx.send(event);
+        }
     });
     let turn = crate::submit_acp_turn_interruptible(
         session,
@@ -2481,6 +2483,24 @@ async fn run_acp_interruptible_turn_with_mid_turn_event(
     .expect("interruptible ACP fixture turn");
     emitter.await.expect("emitter finished");
     (turn, pending_events)
+}
+
+async fn run_acp_interruptible_turn_with_mid_turn_event(
+    session: &mut AcpSession,
+    agent: &protocol::SerializedAgent,
+    runtime_state: &AgentRuntimeStateTracker,
+    mid_turn_event: xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent,
+) -> (
+    crate::CodexTurnResult,
+    VecDeque<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
+) {
+    run_acp_interruptible_turn_with_mid_turn_events(
+        session,
+        agent,
+        runtime_state,
+        vec![(Duration::from_millis(120), mid_turn_event)],
+    )
+    .await
 }
 
 /// Drives one mid-turn `LocalCommand` goal steer against the Antigravity ACP
@@ -2631,6 +2651,82 @@ async fn acp_grok_queues_mid_turn_prompt_without_vendor_whitelist() {
     .expect("Grok ACP queued mid-turn prompt test should not hang");
 }
 
+fn begin_acp_test_primary_turn(
+    runtime_state: &AgentRuntimeStateTracker,
+    channel_id: &str,
+    message_id: &str,
+) -> crate::AgentRuntimeTurnGuard {
+    let primary_source = protocol::AgentRuntimeMessageSource {
+        channel_id: channel_id.to_string(),
+        message_id: message_id.to_string(),
+        sequence: 1,
+        entity_version: 1,
+        body_hash: "a".repeat(64),
+    };
+    runtime_state.begin_message_turn(
+        Some(channel_id),
+        Some(message_id),
+        1,
+        vec![primary_source],
+    )
+}
+
+fn active_execution_source_ids(runtime_state: &AgentRuntimeStateTracker) -> Vec<String> {
+    runtime_state
+        .snapshot()
+        .execution
+        .expect("active execution")
+        .sources
+        .into_iter()
+        .map(|source| source.message_id)
+        .collect()
+}
+
+fn pending_channel_message_ids(
+    pending_events: &VecDeque<AgentInstanceConnectionEvent>,
+) -> Vec<String> {
+    pending_events
+        .iter()
+        .filter_map(|event| match event {
+            AgentInstanceConnectionEvent::Server(
+                AgentInstanceServerMessage::ChannelMessageReceived { message, .. },
+            ) => Some(message.message_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn run_acp_steer_fixture(
+    provider: &str,
+    launcher: &str,
+    agent_name: &str,
+    trace_source: &str,
+    event: AgentInstanceConnectionEvent,
+) -> (
+    crate::AcpSession,
+    crate::AcpInterrupter,
+    Vec<String>,
+    crate::CodexTurnResult,
+    VecDeque<AgentInstanceConnectionEvent>,
+) {
+    require_node_fixture_runtime();
+    let cwd = env!("CARGO_MANIFEST_DIR");
+    let mut session = spawn_generic_acp_fixture(provider, launcher).await;
+    session
+        .initialize(Some(cwd), None, false, None)
+        .await
+        .expect("initialize ACP steer fixture");
+    let interrupter = session.interrupter().expect("ACP interrupter");
+    let agent = test_serialized_agent(agent_name);
+    let runtime_state = AgentRuntimeStateTracker::new(trace_source);
+    let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
+    let (turn, pending_events) =
+        run_acp_interruptible_turn_with_mid_turn_event(&mut session, &agent, &runtime_state, event)
+            .await;
+    let active_sources = active_execution_source_ids(&runtime_state);
+    (session, interrupter, active_sources, turn, pending_events)
+}
+
 /// When an ACP agent rejects a concurrent mid-turn `session/prompt` with a
 /// JSON-RPC error, the active turn completes undisturbed, mid-turn steering
 /// disables itself for the rest of the session, the joined execution source is
@@ -2639,36 +2735,15 @@ async fn acp_grok_queues_mid_turn_prompt_without_vendor_whitelist() {
 #[tokio::test]
 async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_steering() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-steer-rejected", "kimi").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize rejected-steer ACP fixture");
-        let interrupter = session.interrupter().expect("ACP interrupter");
-        assert!(
-            interrupter.can_steer(),
-            "every ACP session starts with unified mid-turn steering enabled"
-        );
-        let agent = test_serialized_agent("kimi-fixture");
-        let runtime_state = AgentRuntimeStateTracker::new("kimi_acp");
-        let primary_source = protocol::AgentRuntimeMessageSource {
-            channel_id: "channel-1".to_string(),
-            message_id: "m1".to_string(),
-            sequence: 1,
-            entity_version: 1,
-            body_hash: "a".repeat(64),
-        };
-        let _turn_guard =
-            runtime_state.begin_message_turn(Some("channel-1"), Some("m1"), 1, vec![primary_source]);
-        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
-            &mut session,
-            &agent,
-            &runtime_state,
-            steering_channel_message_event("m2", "channel-1", "what is the progress"),
-        )
-        .await;
+        let (mut session, interrupter, active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-rejected",
+                "kimi",
+                "kimi-fixture",
+                "kimi_acp",
+                steering_channel_message_event("m2", "channel-1", "what is the progress"),
+            )
+            .await;
         assert!(!turn.failed, "{:?}", turn.failure_detail);
         assert_eq!(turn.local_output, "primary-done");
         assert!(
@@ -2682,25 +2757,13 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
                 .expect("declined steer"),
             "subsequent steers decline immediately without re-probing"
         );
-        assert!(
-            matches!(
-                pending_events.front(),
-                Some(AgentInstanceConnectionEvent::Server(
-                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-                )) if message.message_id == "m2"
-            ),
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
             "rejected mid-turn event must be deferred to pending_events, got {pending_events:?}"
         );
-        let execution = runtime_state
-            .snapshot()
-            .execution
-            .expect("active execution");
         assert_eq!(
-            execution
-                .sources
-                .iter()
-                .map(|s| s.message_id.as_str())
-                .collect::<Vec<_>>(),
+            active_sources,
             vec!["m1"],
             "rejected steer message must be unjoined from the primary execution"
         );
@@ -2708,6 +2771,233 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
     })
     .await
     .expect("rejected ACP steer fallback test should not hang");
+}
+
+/// Cursor CLI cancels the active prompt and immediately executes a concurrent
+/// `session/prompt`, so xMatrix disables mid-turn steer for Cursor and leaves
+/// non-interrupt messages queued in `pending_events` for the next turn.
+#[tokio::test]
+async fn cursor_acp_disables_mid_turn_steer_and_queues_non_interrupt_messages() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let non_interrupt = channel_live_event(
+            test_channel_message("m2", "channel-1", "follow-up context"),
+            Some(false),
+            Some(true),
+        );
+        let (mut session, interrupter, active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-preempt-cancel",
+                "cursor-agent",
+                "cursor-fixture",
+                "cursor_acp",
+                non_interrupt,
+            )
+            .await;
+        assert!(
+            !interrupter.can_steer(),
+            "Cursor ACP must disable mid-turn concurrent session/prompt steering"
+        );
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(turn.local_output, "working;primary-done");
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
+            "non-interrupt mid-turn message on Cursor must queue cleanly for the next turn, got {pending_events:?}"
+        );
+        assert_eq!(
+            active_sources,
+            vec!["m1"],
+            "queued mid-turn message must not join the running Cursor execution"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("cursor mid-turn steer disable test should not hang");
+}
+
+/// Even for an ACP server not named `cursor`, if a concurrent steered
+/// `session/prompt` causes the server to cancel the primary prompt without
+/// xMatrix sending `session/cancel`, `submit_turn` must wait for the open
+/// steered prompt to finish instead of rolling it back and re-sending it.
+#[tokio::test]
+async fn acp_preemptive_steer_cancel_waits_for_open_steer_instead_of_requeuing() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (mut session, _interrupter, _active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-preempt-cancel",
+                "kimi",
+                "kimi-fixture",
+                "kimi_acp",
+                steering_channel_message_event("m2", "channel-1", "steer while running"),
+            )
+            .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(turn.local_output, "working;preempted-steer-done");
+        assert!(
+            pending_events.is_empty(),
+            "running steered prompt must not be rolled back and re-queued, got {pending_events:?}"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("preemptive steer cancel test should not hang");
+}
+
+/// Regression test for Antigravity ACP `-32603` cancel-race after a first steer
+/// took over the turn (making `prompt_answered == true`): a second mid-turn
+/// steer rejected with "the running prompt is being cancelled" must NOT fail
+/// the turn or permanently disable steering; it must unjoin & defer the second
+/// message, wait for the active cancelling steer to settle as cancelled, and
+/// leave session steering enabled for the next turn.
+#[tokio::test]
+async fn acp_second_steer_rejected_while_cancelling_preserves_turn_and_keeps_steering_enabled() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let cwd = env!("CARGO_MANIFEST_DIR");
+        let mut session = spawn_generic_acp_fixture("acp-steer-cancel-race", "antigravity").await;
+        session
+            .initialize(Some(cwd), None, false, None)
+            .await
+            .expect("initialize cancel-race ACP fixture");
+        let interrupter = session.interrupter().expect("ACP interrupter");
+        let agent = test_serialized_agent("antigravity-fixture");
+        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
+        let versioned_steer = |id: &str, body: &str| {
+            let mut msg = test_channel_message(id, "channel-1", body);
+            msg.entity_version = Some(1);
+            msg.body_hash = Some("b".repeat(64));
+            channel_live_event(msg, Some(true), Some(true))
+        };
+        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_events(
+            &mut session,
+            &agent,
+            &runtime_state,
+            vec![
+                (
+                    Duration::from_millis(80),
+                    versioned_steer("m2", "first steer"),
+                ),
+                (
+                    Duration::from_millis(80),
+                    versioned_steer("m3", "second steer during cancel"),
+                ),
+            ],
+        )
+        .await;
+        assert!(
+            crate::acp_turn_result_is_cancelled(&turn),
+            "turn must settle as cancelled instead of failing with -32603, got {:?}",
+            turn.failure_detail
+        );
+        assert!(
+            interrupter.can_steer(),
+            "transient cancelling rejection must not permanently disable session mid-turn steering"
+        );
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m3"],
+            "rejected steer during cancel must be deferred to pending_events, got {pending_events:?}"
+        );
+        assert_eq!(
+            active_execution_source_ids(&runtime_state),
+            vec!["m1", "m2"],
+            "m3 must be unjoined while accepted m2 remains joined"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("cancel-race ACP steer test should not hang");
+}
+
+/// Issuing `session/cancel` via `AgentTurnInterruptRequested` must immediately
+/// pause mid-turn steering (including live-sync nudges) for the remainder of
+/// that cancelling turn, preserving subsequent messages in `pending_events`,
+/// and restoring steering once the cancelled turn settles.
+#[tokio::test]
+async fn acp_interrupt_blocks_subsequent_mid_turn_steers_until_turn_ends() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let cwd = env!("CARGO_MANIFEST_DIR");
+        let mut session = spawn_generic_acp_fixture("acp-cancel-window", "antigravity").await;
+        session
+            .initialize(Some(cwd), None, false, None)
+            .await
+            .expect("initialize cancel-window ACP fixture");
+        let interrupter = session.interrupter().expect("ACP interrupter");
+        assert!(interrupter.supports_live_sync_nudge());
+        let agent = test_serialized_agent("antigravity-fixture");
+        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+        let interrupt_event = AgentInstanceConnectionEvent::Server(
+            AgentInstanceServerMessage::AgentTurnInterruptRequested {
+                request_id: "int-1".into(),
+                channel_id: "channel-1".into(),
+                reason: Some("stop turn".into()),
+            },
+        );
+        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_events(
+            &mut session,
+            &agent,
+            &runtime_state,
+            vec![
+                (Duration::from_millis(60), interrupt_event),
+                (
+                    Duration::from_millis(30),
+                    steering_channel_message_event("m2", "channel-1", "arrived during cancel"),
+                ),
+            ],
+        )
+        .await;
+        assert!(
+            crate::acp_turn_result_is_cancelled(&turn),
+            "interrupted turn must settle as cancelled, got {:?}",
+            turn.failure_detail
+        );
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
+            "message arriving during cancel window must queue in pending_events, got {pending_events:?}"
+        );
+        assert!(
+            interrupter.can_steer() && interrupter.supports_live_sync_nudge(),
+            "per-turn cancel guard must reset after turn exit"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("cancel-window ACP test should not hang");
+}
+
+/// If a new turn's primary `session/prompt` arrives before the previous prompt
+/// finishes cancelling (`-32603: the running prompt is being cancelled`),
+/// `submit_turn` must drain stale updates, wait for cancellation teardown, and
+/// retry cleanly without exposing a turn failure.
+#[tokio::test]
+async fn acp_primary_prompt_retries_after_previous_prompt_finishes_cancelling() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let cwd = env!("CARGO_MANIFEST_DIR");
+        let mut session = spawn_generic_acp_fixture("acp-retry-cancelling", "antigravity").await;
+        session
+            .initialize(Some(cwd), None, false, None)
+            .await
+            .expect("initialize retry-cancelling ACP fixture");
+        let interrupter = session.interrupter().expect("ACP interrupter");
+        let agent = test_serialized_agent("antigravity-fixture");
+        let turn = submit_acp_text_turn(&mut session, "try again", None, &agent).await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(
+            turn.local_output, "recovered-after-cancel",
+            "stale chunks emitted during cancellation must not leak into the retried turn"
+        );
+        assert!(
+            interrupter.can_steer(),
+            "mid-turn steering must be re-enabled once the retried prompt runs"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("primary ACP cancelling-retry test should not hang");
 }
 
 /// Current Cursor CLI answers authRequired until `authenticate` names the

@@ -92,12 +92,8 @@ jobs:
         shell: bash
         run: git sparse-checkout disable || true
 
-      # The selector only runs dependency-free Node scripts: no PNPM.
-      - &setup_node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          package-manager-cache: false
+      # The selector runs zero-dependency ESM scripts using the runner's
+      # preinstalled Node (saving actions/setup-node on the serial gate).
 
       # Validate with the triggering revision's code before any target code or
       # local action can run with this branch's Actions cache scope. A beta is
@@ -191,6 +187,8 @@ jobs:
         name: Leave jobs that already passed this content unscheduled
         env:
           FORCE_FULL_MATRIX: ${{ inputs.force_full_matrix }}
+          NODE: ${{ steps.filter.outputs.node }}
+          DUPLICATES: ${{ steps.filter.outputs.duplicates }}
           WEB: ${{ steps.filter.outputs.web }}
           HUB: ${{ steps.filter.outputs.hub }}
           DESKTOP: ${{ steps.filter.outputs.desktop }}
@@ -202,6 +200,7 @@ jobs:
           set -euo pipefail
           jobs=()
           selected() { [ "$FORCE_FULL_MATRIX" = true ] || [ "$1" = true ]; }
+          if selected "$NODE" || selected "$DUPLICATES"; then jobs+=(node-checks); fi
           if selected "$WEB"; then jobs+=(web); fi
           if selected "$HUB"; then jobs+=(hub-suite); fi
           if selected "$DESKTOP"; then jobs+=(desktop); fi
@@ -237,11 +236,12 @@ jobs:
     # A pull request names the job `node-tests`, which scripts/ci-ledger.mjs
     # maps to `node-checks` so a release train of the tested tree reuses it.
     needs: changes
+    if: needs.changes.result == 'success' && !contains(needs.changes.outputs.reused, ' node-checks ')
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"node-tests","partitions":"node-checks duplicates"}]' || '[{"name":"node-checks","partitions":"node-checks duplicates"}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"node-tests","partitions":"node-checks"},{"name":"node-tests (static)","partitions":"duplicates"}]' || '[{"name":"node-checks","partitions":"node-checks"},{"name":"node-checks (static)","partitions":"duplicates"}]') }}
     runs-on: *offload_runner
     steps:
       - &checkout_selected_ref
@@ -256,7 +256,11 @@ jobs:
           git clean -ffdx
       # The ledger is dependency-free. On an identical-content release train,
       # installing the workspace before this lookup was the gate's serial tail.
-      - *setup_node
+      - &setup_node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
       - id: ledger
@@ -264,34 +268,34 @@ jobs:
         run: node scripts/ci-ledger.mjs lookup node-checks
       - uses: ./.github/actions/setup-pnpm-node
         if: steps.ledger.outputs.hit != 'true'
+        with:
+          setup-node: "false"
       - uses: ./.github/actions/setup-moonbit-prover
         if: steps.ledger.outputs.hit != 'true' && contains(matrix.partitions, 'node-checks')
-      # The Chrome extension test packages apps/web through Babel's React
-      # Compiler (~500 TSX modules, ~75s cold on hosted runners). Persist the
-      # content-addressed transform cache outside node_modules and trim by LRU
-      # before saving so node-tests stays fast and bounded.
-      - name: Restore the Chrome extension React Compiler cache
-        id: chrome-extension-cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks')
-        uses: actions/cache/restore@v6
+      - id: node-caches
+        name: Restore hosted Node checks caches
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./.github/actions/node-checks-caches-restore
         with:
-          path: ~/.cache/xmatrix/chrome-extension-build-app
-          key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
-          restore-keys: |
-            chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-
-            chrome-extension-build-app-
+          include-node-checks: ${{ contains(matrix.partitions, 'node-checks') }}
+          restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main' }}
+          test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Run shared Node checks
         if: steps.ledger.outputs.hit != 'true'
+        env:
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
-      - name: Trim the Chrome extension React Compiler cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && steps.chrome-extension-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.chrome-extension-cache.outputs.cache-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
-        run: node apps/chrome-extension/scripts/build-app-cache.mjs prune --max-mb 24
-      - name: Save the Chrome extension React Compiler cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && steps.chrome-extension-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.chrome-extension-cache.outputs.cache-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
-        uses: actions/cache/save@v6
+      - name: Save hosted Node checks caches
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success()
+        uses: ./.github/actions/node-checks-caches-save
         with:
-          path: ~/.cache/xmatrix/chrome-extension-build-app
-          key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          save-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main' }}
+          turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
+          turbo-matched-key: ${{ steps.node-caches.outputs.turbo-matched-key }}
+          chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
+          chrome-extension-matched-key: ${{ steps.node-caches.outputs.chrome-extension-matched-key }}
+          test-pass-cache-hit: ${{ steps.node-caches.outputs.test-pass-cache-hit }}
 
   web:
     needs: changes
@@ -310,7 +314,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"web-build","partitions":"web","shard":"","primary":true,"scope":"product","next":true}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"web","partitions":"web","shard":"","primary":true,"scope":"product","next":true},{"name":"web (performance)","partitions":"web-browser","shard":"performance","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 1/4)","partitions":"web-browser","shard":"1/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 2/4)","partitions":"web-browser","shard":"2/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 3/4)","partitions":"web-browser","shard":"3/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 4/4)","partitions":"web-browser","shard":"4/4","primary":false,"scope":"web-browser","next":true}]' || '[{"name":"web","partitions":"web web-browser","shard":"","primary":true,"scope":"product","next":true}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"web-build","partitions":"web-build","shard":"","primary":true,"scope":"product","next":true},{"name":"web-unit","partitions":"web-unit","shard":"","primary":true,"scope":"web-unit","next":false},{"name":"web-check","partitions":"web-check","shard":"","primary":true,"scope":"web-check","next":false}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"web","partitions":"web","shard":"","primary":true,"scope":"product","next":true},{"name":"web (performance)","partitions":"web-browser","shard":"performance","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 1/4)","partitions":"web-browser","shard":"1/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 2/4)","partitions":"web-browser","shard":"2/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 3/4)","partitions":"web-browser","shard":"3/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 4/4)","partitions":"web-browser","shard":"4/4","primary":false,"scope":"web-browser","next":true}]' || '[{"name":"web","partitions":"web web-browser","shard":"","primary":true,"scope":"product","next":true}]') }}
     # Long tests must not occupy production upload/deploy runners.
     runs-on: &linux_runner ${{ fromJSON(inputs.linux_runner || '"ubuntu-24.04"') }}
     env:
@@ -322,6 +326,9 @@ jobs:
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
+          pnpm-filter: ". @xmatrix/web..."
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup web
@@ -341,7 +348,6 @@ jobs:
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: |
             next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
-            next-cache-
       # Turbo's content-addressed cache replays an unchanged build or unit
       # test run instead of repeating it. Product jobs share one scope;
       # browser shards keep another. Actions matches restore-keys by prefix
@@ -356,10 +362,12 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-${{ matrix.scope }}-
+          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-${{ matrix.scope }}-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prepare
       - name: Restore Playwright browsers and Linux libraries
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.shard != ''
@@ -374,7 +382,7 @@ jobs:
         # Keep the complete browser matrix required remotely while allowing
         # developers to run/retry it independently of the commit hook.
         run: node scripts/ci.mjs ${{ matrix.partitions }}
-      # One writer per run; main refreshes it, and a branch seeds a cold cache or new lockfile prefix.
+      # One writer per run; main refreshes it. A branch seeds when the restore missed or matched a different lockfile prefix.
       - name: Save the Next.js build cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next && matrix.primary && success() && steps.next-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.next-cache.outputs.cache-matched-key, format('next-cache-{0}-', hashFiles('pnpm-lock.yaml'))))
         uses: actions/cache/save@v6
@@ -382,14 +390,14 @@ jobs:
           path: ~/.cache/xmatrix/next-cache/hosted
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
       - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prune --max-mb 160
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
 
   hub:
     # The complete Hub suite, in both tiers. A release train that ships the
@@ -400,12 +408,14 @@ jobs:
     # the ledgered names, so a train whose content is the tree this pull
     # request tested reuses the result instead of running the suite again.
     # Waiting for the selector costs seconds and keeps the hosted jobs free
-    # for other runs: the account runs at most 20 at once. Hosted runners
-    # split it into a static job and four duration-balanced shards of the
-    # test files; together they run exactly the `hub` partition. With pure
-    # unit test batching and once-per-shard Worker prebundling, four shards
-    # match the previous eight-shard wall time while freeing four hosted
-    # runner slots per PR and release train against the 20-runner account cap.
+    # for other runs: the account runs at most 20 at once. Hosted runners run
+    # three orthogonal non-sharded jobs (`hub (static)`, `hub (packages)`, and
+    # `hub (tests)`); together they run the complete `hub` partition. With
+    # in-process HTTP+PostgreSQL E2Es, DO-aware shared pre-warmed Workerd
+    # batches, pure/PG/error-reporting batching, and overlapped Worker
+    # prebundling, the entire 501-file Hub test suite runs un-sharded on one
+    # runner — freeing seven hosted runner slots per PR vs the original 8-shard
+    # layout and keeping queue waits under five seconds.
     # A persistent runner's file pool widens with the host's headroom
     # (packages/hub/test/hub-test-pool.mjs).
     needs: changes
@@ -414,7 +424,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-static","shard":""},{"name":"hub (1/2)","partition":"hub-files","shard":"1/2"},{"name":"hub (2/2)","partition":"hub-files","shard":"2/2"}]' || '[{"name":"hub","partition":"hub","shard":""}]') }}
+        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (tests)","partition":"hub-files","shard":"","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
     runs-on: *linux_runner
     permissions:
       contents: read
@@ -424,6 +434,9 @@ jobs:
       - *setup_node
       - *select_ci_ref
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
+          pnpm-filter: ". @xmatrix/hub... @xmatrix/db... @xmatrix/billing-official..."
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup hub-suite
@@ -433,35 +446,71 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-hub-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-hub-
+          key: turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-hub-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-static' && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prepare
       - name: Restore PostgreSQL 17 test tools on a GitHub-hosted runner
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
         uses: actions/cache@v6
         with:
           path: ~/.cache/xmatrix-test-postgres
           key: test-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf') }}
+      - name: Restore pre-migrated PostgreSQL 17 template cluster
+        id: pg-seed-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix-test-postgres-seeded
+          key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
+      - name: Restore content-addressed test pass cache
+        id: test-pass-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/test-pass-cache
+          key: test-pass-cache-${{ runner.os }}-${{ matrix.partition }}-${{ github.sha }}
+          restore-keys: test-pass-cache-${{ runner.os }}-${{ matrix.partition }}-
+          lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
       - name: Build isolated PostgreSQL 17 test tools
-        if: steps.ledger.outputs.hit != 'true'
+        if: steps.ledger.outputs.hit != 'true' && matrix.postgres
         timeout-minutes: 15
         run: bash scripts/setup-test-postgres.sh
       - name: Run shared Hub checks
         if: steps.ledger.outputs.hit != 'true'
         env:
           XMATRIX_HUB_TEST_SHARD: ${{ matrix.shard }}
+          XMATRIX_HUB_TEST_CONCURRENCY: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && '6' || '' }}
+          XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
+          XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ runner.environment == 'github-hosted' && matrix.postgres && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
+          XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && steps.pg-seed-cache.outputs.cache-hit != 'true' && '1' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
+      - name: Save content-addressed test pass cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres && success() && steps.test-pass-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix/test-pass-cache
+          key: test-pass-cache-${{ runner.os }}-${{ matrix.partition }}-${{ github.sha }}
+      - name: Save pre-migrated PostgreSQL 17 template cluster
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && success() && steps.pg-seed-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix-test-postgres-seeded
+          key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
       - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-static' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prune --max-mb 32
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-static' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && steps.turbo-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-hub-${{ github.sha }}
+          key: turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
 
   desktop:
     needs: changes
@@ -527,18 +576,10 @@ jobs:
       # index from the Actions cache; a persistent runner keeps its own.
       # v2 archives only persistent payloads after the cache writer exits;
       # restore and save must name identical paths for Actions cache versions.
-      - name: Restore the kache store on a GitHub-hosted runner
-        id: kache-cache
+      - id: kache-cache
+        name: Restore hosted Linux Rust CLI kache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/kache/store
-            ~/.cache/kache/index.db*
-          key: kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
-            kache-${{ runner.os }}-rust-cli-v2-
+        uses: ./.github/actions/rust-cli-kache-restore
       - uses: ./.github/actions/setup-rust-kache
       # Node only for scripts/ci.mjs; cargo tests do not need a pnpm install.
       - uses: ./.github/actions/setup-pnpm-node
@@ -550,29 +591,12 @@ jobs:
       - name: Run Rust CLI checks
         if: steps.ledger.outputs.hit != 'true'
         run: node scripts/ci.mjs ${{ needs.changes.outputs.tier == 'fast' && 'rust-clippy' || 'rust-cli' }}
-      # A restored cache from an older lockfile is only a fallback: seed this
-      # lockfile on the PR too, so corrective pushes reuse their new artifacts.
-      # Trim beyond the cap and stop the daemon before archiving, because Cargo
-      # exiting alone leaves kache's SQLite writer active.
-      - name: Trim and stop the kache cache writer
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
-        env:
-          KACHE_MAX_SIZE: 640MiB
-        run: |
-          set -euo pipefail
-          "$RUSTC_WRAPPER" gc
-          bash .github/scripts/stop-kache-daemon.sh
-      # Persist artifacts and the closed SQLite index, not daemon state,
-      # sockets, locks or logs. Archiving the live root failed with tar exit
-      # code 1 ("file changed as we read it"), leaving Linux on a stale cache.
-      - name: Save the kache store
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
-        uses: actions/cache/save@v6
+      - name: Save hosted Linux Rust CLI kache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success()
+        uses: ./.github/actions/rust-cli-kache-save
         with:
-          path: |
-            ~/.cache/kache/store
-            ~/.cache/kache/index.db*
-          key: kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+          cache-hit: ${{ steps.kache-cache.outputs.cache-hit }}
+          cache-matched-key: ${{ steps.kache-cache.outputs.cache-matched-key }}
 
   rust-cli-windows:
     needs: changes
@@ -716,7 +740,6 @@ jobs:
           git config --local --unset-all core.sparseCheckoutCone || true
           git read-tree -mu HEAD
           test -f .github/scripts/check-ci-partitions.sh
-      - *setup_node
       - *select_ci_ref
       - name: Check partitioned CI result
         env:

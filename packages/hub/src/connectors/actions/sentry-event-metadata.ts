@@ -1,7 +1,8 @@
-import { parseDatabaseFailureEvidence } from "@xmatrix/db";
+import { parseDatabaseFailureExtras } from "@xmatrix/db";
 import { clientDefectAction } from "@xmatrix/protocol";
 import { machineDaemonCredentialFailureMetadata } from "../../connections/machine-daemon/credential-failure";
 import { parseHarnessReleaseWatchEvidence } from "../../harness-release-watch-failure";
+import { parseScheduledMinuteEvidence } from "../../scheduled-minute-failure";
 import { parseCliReleaseNoticeEvidence } from "../../cli-release-notice-failure";
 import { parseAppleCommerceWatchEvidence } from "../apple-commerce-watch-failure";
 import { postgresConflictMetadata } from "../../postgres-conflict-diagnostic";
@@ -56,7 +57,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&
-          /^scheduled: (?:Account deletion maintenance|Channel deletion maintenance|Sentry event recovery|Gmail notification recovery and renewal|Harness release watch|CLI release notice|Machine load history maintenance|Apple commerce recovery|(?:Teams|Google Chat|Feishu|Telegram) lifecycle maintenance)$/u.test(tag.value)) {
+          /^scheduled: (?:Scheduled minute|Account deletion maintenance|Channel deletion maintenance|Admin activity rollup|Quota wait redelivery|Sentry event recovery|Gmail notification recovery and renewal|Gmail snapshot cleanup|Harness release watch|CLI release notice|Page briefings due|Machine load history maintenance|Apple commerce recovery|(?:Teams|Google Chat|Feishu|Telegram) lifecycle maintenance)$/u.test(tag.value)) {
         lines.push(`Scheduled task: ${tag.value.slice("scheduled: ".length)}`);
       }
       // The browser defect endpoint sets this prefix. Only fixed application copy is readable.
@@ -113,29 +114,34 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
         `HTTP ${evidence.responseStatus || "unavailable"} · retryable=${evidence.retryable} · overloaded=${evidence.overloaded}`);
     } catch { /* Malformed optional diagnostics do not fail the issue read. */ }
   }
-  const attempts = extra && typeof extra === "object" ? (extra as Record<string, unknown>).database_failure_attempts : undefined;
-  if (typeof attempts === "string" && attempts.length <= 8192) {
+  const scheduledMinute = extra && typeof extra === "object" ? (extra as Record<string, unknown>).scheduled_minute_failure : undefined;
+  if (typeof scheduledMinute === "string" && scheduledMinute.length <= 512) {
     try {
-      for (const [index, failure] of parseDatabaseFailureEvidence(JSON.parse(attempts)).entries()) {
-        lines.push(`Database failure ${index + 1}: ${failure.operation} · ${failure.shardId} · ${failure.statement} · ` +
-          `${failure.phase} · ${failure.queryName} · ${failure.code} · ${failure.durationMs} ms`);
-        if (failure.driverReason) lines.push(`Database driver reason ${index + 1}: ${failure.driverReason}`);
-        const session = failure.session;
-        if (session) lines.push(`Database session ${index + 1}: wall=${session.wallMs} ms · queue=${session.queueMs} ms · ` +
-          `checkout=${session.checkoutMs} ms · begin=${session.beginMs} ms · sql=${session.sqlMs} ms · ` +
-          `max_sql=${session.sqlMaxMs} ms · commit=${session.commitMs} ms · round_trips=${session.roundTrips} · queries=${session.queries}`);
-        for (const [label, wait] of [["lock wait", failure.lockWait], ["read wait", failure.queryWait]] as const) {
-          if (!wait) continue;
-          const backend = (value: NonNullable<typeof wait.waiter>) =>
-            `${value.owner}/${value.state}/${value.wait}/age=${value.ageMs} ms` +
-            (value.queryName ? `/query=${value.queryName}` : "") +
-            (value.queryAgeMs !== undefined ? `/query_age=${value.queryAgeMs} ms` : "") +
-            (value.stateAgeMs !== undefined ? `/state_age=${value.stateAgeMs} ms` : "");
-          lines.push(`Database ${label} ${index + 1}: ${wait.status}` +
-            (wait.waiter ? ` · waiter=${backend(wait.waiter)} · blockers=${wait.blockers.map(backend).join(";") || "none"}` : ""));
-        }
-      }
+      const evidence = parseScheduledMinuteEvidence(JSON.parse(scheduledMinute));
+      if (evidence) lines.push(`Scheduled minute failure: ${evidence.phase} · ${evidence.durationMs} ms · ` +
+        `HTTP ${evidence.responseStatus || "unavailable"} · retryable=${evidence.retryable} · overloaded=${evidence.overloaded} · remote=${evidence.remote}`);
     } catch { /* Malformed optional diagnostics do not fail the issue read. */ }
+  }
+  if (extra && typeof extra === "object") {
+    for (const [index, failure] of parseDatabaseFailureExtras(extra as Record<string, unknown>).entries()) {
+      lines.push(`Database failure ${index + 1}: ${failure.operation} · ${failure.shardId} · ${failure.statement} · ` +
+        `${failure.phase} · ${failure.queryName} · ${failure.code} · ${failure.durationMs} ms`);
+      if (failure.driverReason) lines.push(`Database driver reason ${index + 1}: ${failure.driverReason}`);
+      const session = failure.session;
+      if (session) lines.push(`Database session ${index + 1}: wall=${session.wallMs} ms · queue=${session.queueMs} ms · ` +
+        `checkout=${session.checkoutMs} ms · begin=${session.beginMs} ms · sql=${session.sqlMs} ms · ` +
+        `max_sql=${session.sqlMaxMs} ms · commit=${session.commitMs} ms · round_trips=${session.roundTrips} · queries=${session.queries}`);
+      for (const [label, wait] of [["lock wait", failure.lockWait], ["read wait", failure.queryWait]] as const) {
+        if (!wait) continue;
+        const backend = (value: NonNullable<typeof wait.waiter>) =>
+          `${value.owner}/${value.state}/${value.wait}/age=${value.ageMs} ms` +
+          (value.queryName ? `/query=${value.queryName}` : "") +
+          (value.queryAgeMs !== undefined ? `/query_age=${value.queryAgeMs} ms` : "") +
+          (value.stateAgeMs !== undefined ? `/state_age=${value.stateAgeMs} ms` : "");
+        lines.push(`Database ${label} ${index + 1}: ${wait.status}` +
+          (wait.waiter ? ` · waiter=${backend(wait.waiter)} · blockers=${wait.blockers.map(backend).join(";") || "none"}` : ""));
+      }
+    }
   }
   const sdk = event.sdk;
   if (sdk && typeof sdk === "object") {

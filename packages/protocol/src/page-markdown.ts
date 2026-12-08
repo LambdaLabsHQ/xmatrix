@@ -1,3 +1,4 @@
+import { trimJsWhitespaceEndIndex, trimOuterChar } from "@xmatrix/core-mbt";
 import { diff3Merge, diffComm, diffIndices } from "node-diff3";
 import { trimEnd } from "./field-validation.js";
 import { stripHtmlTags } from "./html-text.js";
@@ -153,7 +154,8 @@ export function pageOutline(markdown: string): PageOutlineEntry[] {
 export function replacePageSection(markdown: string, id: string, text: string): string | null {
   const section = pageSection(markdown, id);
   if (!section) return null;
-  const tail = /\s*$/u.exec(markdown.slice(section.start, section.end))![0];
+  const sectionSlice = markdown.slice(section.start, section.end);
+  const tail = sectionSlice.slice(trimJsWhitespaceEndIndex(sectionSlice));
   const written = trimEnd(text, " \t\r\n");
   return `${markdown.slice(0, section.start)}${written}${tail || (section.end < markdown.length ? "\n" : "")}${markdown.slice(section.end)}`;
 }
@@ -394,98 +396,51 @@ export function mergePageWords(base: string, ours: string, theirs: string, prefe
         continue;
       }
       const [kept, added] = prefer === "ours" ? [mine, other] : [other, mine];
-      if (startsWithWords(added, was)) text += [...kept, ...added.slice(was.length)].join("");
-      else if (endsWithWords(added, was)) text += [...added.slice(0, added.length - was.length), ...kept].join("");
+      if (kept.length > 0 && startsWithWords(added, was)) text += [...kept, ...added.slice(was.length)].join("");
+      else if (kept.length > 0 && endsWithWords(added, was)) text += [...added.slice(0, added.length - was.length), ...kept].join("");
       else text += kept.join("");
     }
   }
   return conflicts ? { ok: false, conflicts } : { ok: true, text };
 }
 
-export interface PageConflictMergeResult {
+function hasBalancedFences(text: string): boolean {
+  let fence: string | null = null;
+  for (const raw of text.split("\n")) {
+    fence = nextFenceState(fence, raw).fence;
+  }
+  return fence === null;
+}
+
+export interface PageConvergingMergeResult {
   text: string;
-  conflicts: number;
+  overlaps: number;
 }
 
 /**
- * Three-way merge that never refuses an overlapping concurrent edit. Clean line
- * and word merges succeed with `conflicts: 0`. Where both sides rewrote the
- * same words from `base`, both versions are kept side-by-side (multi-value
- * preservation) so neither writer's work is lost and the next human or Agent
- * reading the page can reconcile them into one.
+ * Conflict-marker-free three-way merge for CRDT-first collaborative editing.
+ * Clean line and word/CJK merges succeed with `overlaps: 0`. Where both sides
+ * concurrently rewrote the exact same words, `prefer` resolves the overlap
+ * cleanly (preserving non-overlapping edits and edge additions from both sides,
+ * keeping fenced code blocks balanced, and NEVER injecting conflict markers
+ * into document content; superseded revisions stay in revision history).
  */
-export function mergePagePreservingConflicts(
+export function mergePageConverging(
   base: string,
   ours: string,
   theirs: string,
-  incomingAuthor?: string,
-): PageConflictMergeResult {
+  prefer: "ours" | "theirs" = "ours",
+): PageConvergingMergeResult {
   const lineMerge = mergePageText(base, ours, theirs);
-  if (lineMerge.ok) return { text: lineMerge.text, conflicts: 0 };
+  if (lineMerge.ok) return { text: lineMerge.text, overlaps: 0 };
   const wordMerge = mergePageWords(base, ours, theirs);
-  if (wordMerge.ok) return { text: wordMerge.text, conflicts: 0 };
-
-  const label = incomingAuthor?.replace(/[\r\n]/gu, " ").trim();
-  const note = label ? `Concurrent edit by ${label}` : "Concurrent edit";
-  let conflicts = 0;
-  let text = "";
-  let fence: string | null = null;
-  const advanceFence = (chunk: string) => {
-    for (const raw of chunk.split("\n")) {
-      fence = nextFenceState(fence, raw).fence;
-    }
-  };
-  const fenceCount = (chunk: string) =>
-    chunk.split("\n").filter((raw) => FENCE.test(raw)).length;
-  const hasTableOrFence = (chunk: string) =>
-    chunk.split("\n").some((raw) => FENCE.test(raw) || /^\s*\|/u.test(raw));
-
-  for (const region of diff3Merge(lines(ours), lines(base), lines(theirs), { excludeFalseConflicts: true })) {
-    if (region.ok) {
-      const okText = region.ok.join("");
-      text += okText;
-      advanceFence(okText);
-      continue;
-    }
-    const { a, o, b } = region.conflict!;
-    const oursPart = a.join("");
-    const basePart = o.join("");
-    const theirsPart = b.join("");
-    const localWords = mergePageWords(basePart, oursPart, theirsPart);
-    if (localWords.ok) {
-      text += localWords.text;
-      advanceFence(localWords.text);
-      continue;
-    }
-    conflicts++;
-    if (fenceCount(oursPart) % 2 !== 0 || fenceCount(theirsPart) % 2 !== 0) {
-      const safe = mergePageWords(basePart, oursPart, theirsPart, "ours").text;
-      text += safe;
-      advanceFence(safe);
-      continue;
-    }
-    if (fence !== null || hasTableOrFence(oursPart) || hasTableOrFence(theirsPart)) {
-      text += oursPart;
-      if (oursPart && !oursPart.endsWith("\n") && theirsPart) text += "\n";
-      text += theirsPart;
-      advanceFence(oursPart);
-      advanceFence(theirsPart);
-      continue;
-    }
-    const keptOurs = oursPart.trimEnd();
-    const keptTheirs = theirsPart.trimEnd();
-    if (keptOurs) text += `${keptOurs}\n\n`;
-    if (keptTheirs) {
-      const quoted = keptTheirs
-        .split("\n")
-        .map((raw) => (raw ? `> ${raw}` : ">"))
-        .join("\n");
-      text += `> [${note}]\n${quoted}\n`;
-    } else {
-      text += `> [${note} removed this block]\n`;
-    }
+  if (wordMerge.ok) return { text: wordMerge.text, overlaps: 0 };
+  const converged = mergePageWords(base, ours, theirs, prefer);
+  let text = converged.text;
+  if (hasBalancedFences(ours) && hasBalancedFences(theirs) && !hasBalancedFences(text)) {
+    text = prefer === "ours" ? ours : theirs;
   }
-  return { text, conflicts };
+  return { text, overlaps: wordMerge.conflicts };
 }
 
 /** A revision's change as lines kept, removed and added, for showing it as a diff. */
@@ -790,7 +745,7 @@ export function gitHubFileReferenceFrom(text: string): GitHubFileReference | nul
     return null;
   }
   if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname)) return null;
-  const parts = url.pathname.replace(/^\/+|\/+$/gu, "").split("/").map(decodedSegment);
+  const parts = trimOuterChar(url.pathname, "/").split("/").map(decodedSegment);
   if (parts.length < 5 || parts.some((part) => part === null) || parts[2] !== "blob") return null;
   const [owner, repo, , ref, ...path] = parts as string[];
   return gitHubFileReferenceOf(owner!, repo!, path, ref!);

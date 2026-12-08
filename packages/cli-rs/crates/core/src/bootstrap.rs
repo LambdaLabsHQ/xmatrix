@@ -374,15 +374,17 @@ mod tests {
         assert!(prompt.contains("xMatrix channel contract:"));
         assert!(prompt.contains("xmatrix send <channel-id>"));
         assert!(prompt.contains("Working mode: autonomous"));
-        assert!(prompt.contains("⟦say goal set⟧"));
+        assert!(prompt.contains("⟦doc goal set⟧"));
         assert!(
             !bootstrap_prompt("node", "demo", "", false)
                 .unwrap()
-                .contains("⟦say goal set⟧")
+                .contains("⟦doc goal set⟧")
         );
+        assert!(prompt.contains("Pages (Memory)"));
+        assert!(prompt.contains("governance/suggest-only"));
         // Launch token budget: keep the full command reference out of context.
         assert!(
-            prompt.len() < 9_000,
+            prompt.len() < 10_000,
             "launch prompt has {} bytes",
             prompt.len()
         );
@@ -487,7 +489,10 @@ mod tests {
             "⟦doc goal set⟧",
             "⟦doc ask @person⟧",
             "⟦doc confirm @person⟧",
-            "⟦doc choose @person option:Approve option:Decline⟧",
+            "⟦doc choose @person option:\"Label :: Desc\"⟧",
+            "⟦doc choose-many @person header:\"...\" other⟧",
+            "living progress block",
+            "cursor-only",
             "xmatrix channel subscribe channel-1",
             "skip context-only messages and others' progress",
         ] {

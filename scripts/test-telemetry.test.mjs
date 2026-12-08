@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -537,4 +538,40 @@ test("in-process pure batches load imports once and record pass and fail telemet
       { file: "test/ok.test.mjs", status: "passed" },
     ],
   );
+});
+
+test("runLaneAsync reaps hung process trees when hardTimeoutMs expires even if a grandchild holds stdout open", async (context) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "xmatrix-lane-hang-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const testDirectory = path.join(root, "test");
+  const outputDirectory = path.join(root, "artifacts");
+  mkdirSync(testDirectory);
+  writeFileSync(path.join(testDirectory, "hung.test.mjs"), [
+    'import { spawn } from "node:child_process";',
+    'import { test } from "node:test";',
+    'test("spawns orphan holding stdout", async () => {',
+    '  spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });',
+    '  await new Promise(() => {});',
+    '});',
+  ].join("\n"));
+
+  const telemetry = createNodeSuiteTelemetry({
+    suite: "hang-fixture",
+    rootDirectory: root,
+    allFiles: ["test/hung.test.mjs"],
+    concurrency: 1,
+    timeoutMs: 60_000,
+    ...telemetryFixturePaths(root, outputDirectory),
+  });
+  const started = Date.now();
+  const result = await telemetry.runLaneAsync(
+    "test/hung.test.mjs",
+    1,
+    ["test/hung.test.mjs"],
+    { hardTimeoutMs: 600, postExitGraceMs: 250 },
+  );
+  const elapsedMs = Date.now() - started;
+  assert.equal(result.timedOut, true);
+  assert.equal(result.status, 124);
+  assert.ok(elapsedMs < 10_000, `expected fast hard-timeout termination, took ${elapsedMs}ms`);
 });

@@ -210,6 +210,11 @@ export function connectorEventMessageId(providerId: string, eventId: string, cha
   return `app:${providerId}:${eventId}:${channelId}`.slice(0, 200);
 }
 
+/** The stable Channel fact block id for a stateful connector entity updated in place. */
+export function connectorFactMessageId(providerId: string, factKey: string, channelId: string): string {
+  return `app:${providerId}:fact:${factKey}:${channelId}`.slice(0, 200);
+}
+
 export async function appendToRoutes(
   env: Env,
   append: typeof dispatchProductMessageAppend,
@@ -224,15 +229,25 @@ export async function appendToRoutes(
   for (let offset = 0; offset < routes.length; offset += APPEND_BATCH) {
     const results = await Promise.all(routes.slice(offset, offset + APPEND_BATCH).map(async (route) => {
       const key = `${providerId}:${event.eventId}:${route.channelId}`;
+      const isFactUpsert = Boolean(event.factKey);
+      const messageId = event.factKey
+        ? connectorFactMessageId(providerId, event.factKey, route.channelId)
+        : connectorEventMessageId(providerId, event.eventId, route.channelId);
+      const mergedMetadata: Record<string, unknown> = {
+        ...appMetadata,
+        ...(event.card ? { [EVENT_CARD_METADATA_KEY]: event.card } : {}),
+        ...(event.factKey ? { xmatrixFactKey: event.factKey, xmatrixFactEventId: event.eventId } : {}),
+      };
+      const hasMetadata = Object.keys(mergedMetadata).length > 0;
       const response = await append(env, route.channelId, {
         commandId: `product:connector-event:${key}`.slice(0, 200),
-        messageId: connectorEventMessageId(providerId, event.eventId, route.channelId),
+        messageId,
         channelId: route.channelId,
         body: (spaceLanguage(route.spaceMetadata) === "zh" ? event.localizedBody?.zh : undefined) ?? event.body,
         principal: { kind: "user", id: route.authorityRootUserId },
         appAuthorId: providerId,
-        ...(appMetadata || event.card ? { residual: { appMetadata: { ...appMetadata,
-          ...(event.card ? { [EVENT_CARD_METADATA_KEY]: event.card } : {}) } } } : {}),
+        ...(isFactUpsert ? { upsertFact: true } : {}),
+        ...(hasMetadata ? { residual: { appMetadata: mergedMetadata } } : {}),
       }).catch(() => undefined);
       return response?.ok ? 1 : 0;
     }));

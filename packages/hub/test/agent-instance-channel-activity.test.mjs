@@ -211,6 +211,53 @@ test("a Hub that accepts activity says so when an Instance connects", async () =
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity"));
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work"));
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work_progress"));
+  assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("block_evaluation_trace_v1"));
+});
+
+test("work activity routes exclusively to block_evaluation_traces without writing channel_messages", async () => {
+  const upserts = [];
+  const { commands, port, session } = harness({
+    upsertEvaluationTrace: async (input) => {
+      upserts.push(input);
+      return {
+        spaceId: "space",
+        channelId: input.channelId,
+        evaluationId: input.evaluationId,
+        subjectBlockId: input.subjectBlockId ?? null,
+        actorInstanceId: input.actorInstanceId,
+        actorName: input.actorName,
+        status: input.turn.inProgress ? "running" : "settled",
+        turns: [{ ...input.turn, durationMs: 5000 }],
+        totalDurationMs: 5000,
+        actionCount: input.turn.steps.length,
+        addedLines: 0,
+        removedLines: 0,
+        createdAt: "2026-12-06T10:00:00Z",
+        updatedAt: "2026-12-06T10:00:05Z",
+      };
+    },
+  });
+  const receipt = await port.execute(session, {
+    type: "channel_activity",
+    requestId: "r-ledger-1",
+    channelId: "channel",
+    messageId: "770e8400-e29b-41d4-a716-446655440000",
+    activity: {
+      kind: "work",
+      startedAt: "2026-12-06T10:00:00Z",
+      endedAt: "2026-12-06T10:00:05Z",
+      evaluationId: "eval-block-13",
+      turnId: "turn-1",
+      subjectBlockId: "block-13",
+      steps: [{ tool: "Read", detail: "file.ts", at: "2026-12-06T10:00:02Z" }],
+    },
+  });
+  assert.equal(receipt.type, "channel_message_dispatched");
+  assert.deepEqual(commands.map((c) => c.family), ["upsert-evaluation-trace"]);
+  assert.equal(upserts.length, 1);
+  assert.equal(upserts[0].evaluationId, "eval-block-13");
+  assert.equal(upserts[0].subjectBlockId, "block-13");
+  assert.equal(upserts[0].turn.turnId, "turn-1");
 });
 
 test("work activity anchors to explicit afterMessageId or inferred activeMessageId and falls back cleanly if inferred target is gone", async () => {

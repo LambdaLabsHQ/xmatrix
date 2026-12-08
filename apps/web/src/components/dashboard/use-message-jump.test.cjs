@@ -5,11 +5,20 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   armJump,
   beginJumpSeek,
+  findTimelineJumpRowIndex,
   finishJumpSeek,
+  isTimelineJumpTargetLanded,
   promoteLocationHashJump,
+  promoteLocationHashSectionJump,
   reconcileJumpForChannel,
+  resolveTimelineJumpTarget,
+  shouldHighlightMessageJump,
   stepJumpSettle,
 } = require("./use-message-jump.ts");
+const {
+  scrollElementIntoContainerTop,
+  TIMELINE_HEADING_TOP_OFFSET_PX,
+} = require("./workspace-shell-helpers.tsx");
 
 test("Law 1 (No Return-Visit Scroll Hijack): leaving channel A for B (or null) drops A's unlanded jump so returning to A never hijacks scroll", () => {
   const armed = armJump(0, "ch-a", "msg-1", 42);
@@ -82,9 +91,120 @@ test("Law 5 (No Same-Commit Stale-Hash Re-Arm): cold hash promotes only when win
   assert.equal(promoteLocationHashJump(null, "#message:msg-1", null), null);
   assert.equal(promoteLocationHashJump("ch-a", "#channel-details", null), null);
 
-  // A live cold deep link promotes when not yet armed for the selected channel.
-  assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", null), "msg-1");
+  // A live cold deep link promotes when not yet armed for the selected channel
+  // across canonical `#doc:…`, `#doc:…:h<n>`, and legacy `#message:…` fragments.
+  assert.deepEqual(promoteLocationHashJump("ch-a", "#doc:msg-1", null), {
+    blockId: "msg-1",
+    target: { kind: "message" },
+  });
+  assert.deepEqual(promoteLocationHashJump("ch-a", "#doc:msg-1:h2", null), {
+    blockId: "msg-1",
+    target: { kind: "heading", headingIndexInMessage: 2 },
+  });
+  assert.deepEqual(promoteLocationHashJump("ch-a", "#message:msg-1", null), {
+    blockId: "msg-1",
+    target: { kind: "message" },
+  });
   const armed = armJump(0, "ch-a", "msg-1");
-  assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", armed), null);
-  assert.equal(promoteLocationHashJump("ch-b", "#message:msg-1", armed), "msg-1");
+  assert.equal(promoteLocationHashJump("ch-a", "#doc:msg-1", armed), null);
+  assert.deepEqual(promoteLocationHashJump("ch-b", "#doc:msg-1", armed), {
+    blockId: "msg-1",
+    target: { kind: "message" },
+  });
+
+  // `#section:<slug>` promotes through the dedicated section resolver (not block jump).
+  assert.equal(promoteLocationHashJump("ch-a", "#section:2-rollout-plan", null), null);
+  assert.deepEqual(promoteLocationHashSectionJump("ch-a", "#section:2-rollout-plan", null), {
+    slug: "2-rollout-plan",
+    occurrence: 0,
+  });
+  assert.equal(promoteLocationHashSectionJump("ch-a", "#section:2-rollout-plan", armed), null);
+});
+
+test("Law 6 (Cursor-Targeted Jump): armJump carries cursor target and trims empty values", () => {
+  const withActor = armJump(0, "ch-a", "msg-1", undefined, "agent:inst-2");
+  assert.deepEqual(withActor.target, { kind: "cursor", actorKey: "agent:inst-2" });
+  assert.equal(shouldHighlightMessageJump(withActor), true);
+
+  const withBlank = armJump(1, "ch-a", "msg-1", 10, "   ");
+  assert.deepEqual(withBlank.target, { kind: "message" });
+  assert.equal(withBlank.sequence, 10);
+  assert.equal(shouldHighlightMessageJump(withBlank), true);
+});
+
+test("Law 8 (Document Heading Jump): heading targets never highlight the host message row and land at the viewport top", () => {
+  const headingJump = armJump(0, "ch-a", "msg-1", 12, undefined, {
+    kind: "heading",
+    headingIndexInMessage: 2,
+  });
+  assert.deepEqual(headingJump.target, { kind: "heading", headingIndexInMessage: 2 });
+  assert.equal(shouldHighlightMessageJump(headingJump), false);
+
+  // Build minimal DOM geometry stubs to verify heading resolution + top-edge scroll & settle contract.
+  let scrollTop = 200;
+  const containerTop = 60;
+  const headingY = [240, 620, 980];
+  const makeHeading = (index) => ({
+    getBoundingClientRect: () => ({ top: containerTop + headingY[index] - scrollTop, bottom: containerTop + headingY[index] - scrollTop + 28 }),
+  });
+  const headings = [makeHeading(0), makeHeading(1), makeHeading(2)];
+  const rowEl = {
+    id: "message:msg-1",
+    querySelectorAll: () => headings,
+    getBoundingClientRect: () => ({ top: containerTop + 200 - scrollTop, bottom: containerTop + 1200 - scrollTop }),
+  };
+  const container = {
+    get scrollTop() { return scrollTop; },
+    set scrollTop(v) { scrollTop = v; },
+    scrollHeight: 2400,
+    clientHeight: 600,
+    contains: (el) => el === rowEl || headings.includes(el),
+    querySelector: (sel) => (sel === "#message\\:msg-1" ? rowEl : null),
+    getBoundingClientRect: () => ({ top: containerTop, bottom: containerTop + 600, height: 600 }),
+  };
+
+  const prevDocument = globalThis.document;
+  globalThis.document = {
+    getElementById: (id) => (id === "message:msg-1" ? rowEl : null),
+  };
+  try {
+    const resolved = resolveTimelineJumpTarget(container, { id: "message:msg-1", messageId: "msg-1" }, "msg-1", headingJump.target);
+    assert.equal(resolved.rowEl, rowEl);
+    assert.equal(resolved.focusEl, headings[2]);
+    assert.equal(resolved.hasHeadingEl, true);
+    assert.equal(isTimelineJumpTargetLanded(resolved, container, headingJump.target), false);
+
+    scrollElementIntoContainerTop(resolved.focusEl, container);
+    assert.equal(scrollTop, headingY[2] - TIMELINE_HEADING_TOP_OFFSET_PX);
+    assert.equal(isTimelineJumpTargetLanded(resolved, container, headingJump.target), true);
+  } finally {
+    if (prevDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDocument;
+    }
+  }
+});
+
+test("Law 7 (Complete Row Lookup): findTimelineJumpRowIndex matches direct id, attached traces, autoFold items, and filtered aliases", () => {
+  const rows = [
+    {
+      id: "fold:pr-1",
+      messageId: "pr-latest",
+      autoFold: { items: [{ id: "message:pr-early", messageId: "pr-early" }] },
+    },
+    {
+      id: "message:host-1",
+      messageId: "host-1",
+      attachedWorkTraces: [{ id: "message:work-1", messageId: "work-1" }],
+      attachedConnectorTraces: [{ id: "message:conn-1", messageId: "conn-1" }],
+    },
+  ];
+  const aliases = new Map([["comment-1", "host-1"]]);
+  assert.equal(findTimelineJumpRowIndex(rows, "fold:pr-1", aliases), 0);
+  assert.equal(findTimelineJumpRowIndex(rows, "pr-early", aliases), 0);
+  assert.equal(findTimelineJumpRowIndex(rows, "work-1", aliases), 1);
+  assert.equal(findTimelineJumpRowIndex(rows, "conn-1", aliases), 1);
+  assert.equal(findTimelineJumpRowIndex(rows, "comment-1", aliases), 1);
+  assert.equal(findTimelineJumpRowIndex(rows, "missing", aliases), -1);
 });

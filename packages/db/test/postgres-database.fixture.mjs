@@ -26,11 +26,11 @@ export function postgresDiagnosticClients() {
 }
 
 /** Independent bounded commands plus a direct connection for connector fixture setup. */
-export async function connectorDatabase(applicationName) {
-  assert.ok(connectionString, "XMATRIX_TEST_POSTGRES_URL is required for connector tests");
-  const client = new Client({ connectionString });
+export async function connectorDatabase(applicationName, targetUrl = connectionString) {
+  assert.ok(targetUrl, "XMATRIX_TEST_POSTGRES_URL is required for connector tests");
+  const client = new Client({ connectionString: targetUrl });
   await client.connect();
-  const database = createAuthorityDatabase({ connectionString, shardId: "shard-0", applicationName,
+  const database = createAuthorityDatabase({ connectionString: targetUrl, shardId: "shard-0", applicationName,
     statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 });
   return { client, database, sql: (text, values) => client.query(text, values) };
 }
@@ -119,9 +119,16 @@ export async function applyTestMigrations(client, files, rewrite) {
 }
 
 const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
-// Serializes CREATE DATABASE ... TEMPLATE across concurrent test files sharing
-// one cluster so PostgreSQL never rejects overlapping clones with SQLSTATE 55006.
-const TEMPLATE_CLONE_LOCK_KEY = 0x786d6174;
+// Serializes CREATE DATABASE ... TEMPLATE per template name across concurrent
+// callers so PostgreSQL never rejects overlapping clones with SQLSTATE 55006
+// while distinct per-lane templates clone in parallel.
+function templateCloneLockKey(templateName) {
+  let hash = 0x786d6174;
+  for (let index = 0; index < templateName.length; index += 1) {
+    hash = ((hash * 31) ^ templateName.charCodeAt(index)) | 0;
+  }
+  return hash;
+}
 
 /** A uniquely named database and runtime role, removed even if setup fails. */
 export async function isolatedPostgres(
@@ -163,12 +170,13 @@ export async function isolatedPostgres(
   };
   try {
     if (cleanTemplate) {
-      await admin.query("SELECT pg_advisory_lock($1)", [TEMPLATE_CLONE_LOCK_KEY]);
+      const lockKey = templateCloneLockKey(cleanTemplate);
+      await admin.query("SELECT pg_advisory_lock($1)", [lockKey]);
       try {
         await admin.query(`CREATE DATABASE ${name} TEMPLATE ${cleanTemplate}`);
         created = true;
       } finally {
-        await admin.query("SELECT pg_advisory_unlock($1)", [TEMPLATE_CLONE_LOCK_KEY]);
+        await admin.query("SELECT pg_advisory_unlock($1)", [lockKey]);
       }
     } else {
       await admin.query(`CREATE DATABASE ${name}`);

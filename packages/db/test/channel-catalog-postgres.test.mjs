@@ -763,14 +763,19 @@ integration("xMatrix renames a conversation only while its name is automatic; a 
   }
 });
 
+async function channelAboutHarness(prefix) {
+  const { client, db, repository } = await seededSpaceControl();
+  const current = await autoNamedChild(client);
+  let step = 0;
+  const write = async (fields, actorUserId = "user-1") => repository.mutateChannel({
+    requestId: `${prefix}-${++step}`, commandId: `${prefix}-${step}`, kind: "channel_configure", channelId: "child",
+    actorUserId, expectedVersion: Number((await current()).version), at: now, ...fields });
+  return { client, db, current, write, stepNumber: () => step };
+}
+
 integration("xMatrix writes a task's About for a member's Machine, never over a person's change or a further reading", async () => {
-  const { client, repository } = await seededSpaceControl();
+  const { client, current, write, stepNumber } = await channelAboutHarness("task");
   try {
-    const current = await autoNamedChild(client);
-    let step = 0;
-    const write = async (fields, actorUserId = "user-1") => repository.mutateChannel({
-      requestId: `task-${++step}`, commandId: `task-${step}`, kind: "channel_configure", channelId: "child",
-      actorUserId, expectedVersion: Number((await current()).version), at: now, ...fields });
     const task = (readRevision, throughSequence, summary, name) => ({ summary,
       ...(name ? { name, automaticName: true } : {}),
       summaryAuthor: { taskId: `channel-about:child:${readRevision}:${throughSequence}`, agentName: "codex",
@@ -787,7 +792,7 @@ integration("xMatrix writes a task's About for a member's Machine, never over a 
       author: { kind: "task", agentName: "codex" }, generatedAt: now, throughSequence: 1 });
     const [revision] = (await client.query(`SELECT source_json FROM data.channel_metadata_revisions
       WHERE channel_id='child' ORDER BY revision DESC LIMIT 1`)).rows;
-    assert.deepEqual(revision.source_json, { kind: "about_task", actorUserId: "user-1", commandId: `task-${step}`,
+    assert.deepEqual(revision.source_json, { kind: "about_task", actorUserId: "user-1", commandId: `task-${stepNumber()}`,
       taskId: "channel-about:child:0:1", agentName: "codex", readRevision: 0, throughSequence: 1 });
 
     // Two readings of the same revision: one that read further replaces an older one, never the reverse.
@@ -811,6 +816,75 @@ integration("xMatrix writes a task's About for a member's Machine, never over a 
   }
 });
 
+integration("Channel About content revision watermarking, autoNameSettled, and debounced schedule CAS", async () => {
+  const { client, db, current, write } = await channelAboutHarness("rev-task");
+  try {
+    const revTask = (readRevision, throughSequence, throughContentRevision, summary, name, settleAutomaticName = false) => ({
+      summary,
+      ...(name ? { name, automaticName: true } : {}),
+      ...(settleAutomaticName ? { settleAutomaticName: true } : {}),
+      summaryAuthor: {
+        taskId: `channel-about:child:${readRevision}:${throughSequence}:r${throughContentRevision}`,
+        agentName: "codex",
+        readRevision,
+        throughSequence,
+        throughContentRevision,
+      },
+    });
+    const conflict = (error) => error.code === "metadata_revision_conflict";
+
+    // Reading at (seq=1, rev=0), then concurrent reading after an in-place edit on #1 (seq=1, rev=1) supersedes it.
+    await write(revTask(0, 1, 0, "Partial #1", "Partial"));
+    await write(revTask(0, 1, 1, "Edited #1 full prompt", "Channel title & summary"));
+    let row = await current();
+    assert.equal(row.name, "Channel title & summary");
+    assert.equal(row.metadata_json.summarySource.throughContentRevision, 1);
+    assert.equal(row.metadata_json.autoNameSettled, undefined, "#1 does not settle autoName yet");
+    // Stale reading at (seq=1, rev=0) is rejected after (seq=1, rev=1).
+    await assert.rejects(write(revTask(0, 1, 0, "Stale #1")), conflict);
+
+    // Calibrating at seq=2 settles autoName; a human rename clears both autoName and autoNameSettled.
+    await write(revTask(2, 2, 1, "Calibrated summary", "Calibrated title", true));
+    row = await current();
+    assert.equal(row.metadata_json.autoName, true);
+    assert.equal(row.metadata_json.autoNameSettled, true);
+    await write({ name: "Human title" }, "admin");
+    row = await current();
+    assert.equal(row.metadata_json.autoName, undefined);
+    assert.equal(row.metadata_json.autoNameSettled, undefined);
+
+    // Debounced schedule upsert caps dueAt by dirtySince + maxWaitMs and clears/defers atomically by scheduleVersion.
+    const {
+      scheduleChannelAboutUpdate,
+      readChannelAboutSchedule,
+      deferChannelAboutSchedule,
+      clearChannelAboutSchedule,
+    } = await import("../dist/index.js");
+    const t0 = "2026-12-07T10:00:00.000Z";
+    const s1 = await scheduleChannelAboutUpdate(db, {
+      spaceId: "space-a", channelId: "child", now: t0, dueAt: "2026-12-07T10:00:18.000Z", maxWaitMs: 30_000,
+    });
+    const s2 = await scheduleChannelAboutUpdate(db, {
+      spaceId: "space-a", channelId: "child", now: "2026-12-07T10:00:25.000Z", dueAt: "2026-12-07T10:00:43.000Z", maxWaitMs: 30_000,
+    });
+    assert.equal(s2.dueAt, "2026-12-07T10:00:30.000Z", "trailing debounce is capped at dirtySince + maxWaitMs");
+    assert.ok(s2.scheduleVersion > s1.scheduleVersion);
+    // Stale clear with s1.scheduleVersion does not clear s2.
+    await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s1.scheduleVersion });
+    assert.ok(await readChannelAboutSchedule(db, "child"));
+    // Defer with current scheduleVersion advances dueAt.
+    await deferChannelAboutSchedule(db, {
+      spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion, nextDueAt: "2026-12-07T10:00:45.000Z",
+    });
+    assert.equal((await readChannelAboutSchedule(db, "child")).aboutDueAt, Date.parse("2026-12-07T10:00:45.000Z"));
+    // Clear with current scheduleVersion clears it completely.
+    await clearChannelAboutSchedule(db, { spaceId: "space-a", channelId: "child", scheduleVersion: s2.scheduleVersion });
+    assert.equal(await readChannelAboutSchedule(db, "child"), null);
+  } finally {
+    await client.end();
+  }
+});
+
 /** The `child` conversation, still named automatically, and a reader of its row. */
 async function autoNamedChild(client) {
   await client.query(`UPDATE data.channels SET metadata_json = metadata_json || '{"autoName":true}'::jsonb
@@ -828,7 +902,7 @@ async function seededSpaceControl() {
   try {
     await client.query(`INSERT INTO control.channel_space_directory
       SELECT channel_id,space_id,updated_at FROM data.channels`);
-    return { client, repository };
+    return { client, db, repository };
   } catch (error) { await client.end(); throw error; }
 }
 
@@ -1092,10 +1166,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v20");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v20");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v20");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v20");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v21");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v21");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v21");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v21");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1294,8 +1368,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v20");
-    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v19");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v21");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v20");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");
       for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {

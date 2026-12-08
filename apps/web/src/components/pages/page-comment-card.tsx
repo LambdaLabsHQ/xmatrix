@@ -1,0 +1,238 @@
+"use client";
+
+import { useState } from "react";
+import { Check, Loader2, Reply, Send } from "lucide-react";
+import type { PageComment } from "@/lib/pages/page-client";
+import { cn } from "@/lib/utils";
+import { actionClass } from "@/components/ui/action-tone";
+import { PaperPopover } from "@/components/ui/material-surfaces";
+import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
+import { inlineCommentCardChrome } from "@/components/dashboard/reduction-request-card";
+import {
+  CommentAuthorMeta,
+  CommentBubbleIcon,
+  CommentPromoteButton,
+  commentAuthorFace,
+} from "@/components/ui/comment-thread-primitives";
+
+export function PageResolvingBadge({
+  onForceResolve,
+  forceAction,
+  forceLabel,
+}: {
+  onForceResolve?: () => void;
+  forceAction?: string;
+  forceLabel: string;
+}) {
+  return (
+    <div className="absolute top-2 right-2 flex items-center gap-1" data-page-resolve-state="resolving">
+      <span className="inline-flex h-6 items-center gap-1 rounded-full bg-card/95 px-2 text-[11px] font-medium text-muted-foreground shadow-xs ring-1 ring-border/60">
+        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+        <span>结晶中…</span>
+      </span>
+      {onForceResolve && (
+        <button
+          type="button"
+          data-action={forceAction}
+          onClick={onForceResolve}
+          title="不等待 AI，直接标记为已解决"
+          aria-label={forceLabel}
+          className="inline-flex size-6 items-center justify-center rounded-full bg-card/95 text-muted-foreground shadow-xs ring-1 ring-border/60 hover:bg-foreground/10 hover:text-foreground"
+        >
+          <Check className="size-3" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Persisted in-place comment card anchored directly on a Page passage.
+ * Reuses shared paper comment primitives with Channel inline comments.
+ */
+export function PageCommentCard({
+  comment,
+  focused,
+  canResolve,
+  resolving: resolvingPending = false,
+  promoting = false,
+  hasAiResolver = false,
+  alignment,
+  onFocus,
+  onReply,
+  onResolve,
+  onForceResolve,
+  onPromote,
+  onOpenPromoted,
+}: {
+  comment: PageComment;
+  focused: boolean;
+  canResolve: boolean;
+  resolving?: boolean;
+  promoting?: boolean;
+  hasAiResolver?: boolean;
+  alignment?: InlineCommentAnchorAlignment;
+  onFocus: (focused: boolean) => void;
+  onReply: (commentId: string, body: string) => Promise<void> | void;
+  onResolve: (comment: PageComment) => Promise<void> | void;
+  onForceResolve?: (commentId: string) => Promise<void> | void;
+  onPromote: (comment: PageComment) => Promise<void> | void;
+  onOpenPromoted: (conversationId: string) => void;
+}) {
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [submittingReply, setSubmittingReply] = useState(false);
+  const resolving = comment.status === "resolving";
+  const chrome = inlineCommentCardChrome(alignment);
+
+  const submitReply = async () => {
+    const trimmed = replyDraft.trim();
+    if (!trimmed || submittingReply) return;
+    setSubmittingReply(true);
+    try {
+      await onReply(comment.commentId, trimmed);
+      setReplyDraft("");
+      setReplyOpen(false);
+    } finally {
+      setSubmittingReply(false);
+    }
+  };
+
+  return (
+    <PaperPopover
+      data-testid="page-comment-card"
+      data-comment-id={comment.commentId}
+      data-comment-status={comment.status}
+      {...chrome.dataAttrs}
+      style={chrome.style}
+      onMouseDown={(event) => event.stopPropagation()}
+      onMouseEnter={() => onFocus(true)}
+      onMouseLeave={() => onFocus(false)}
+      className={cn(
+        "page-comment-card group text-left transition-[box-shadow,ring-color]",
+        chrome.className,
+        focused && "ring-1 ring-[#f2b632]/70",
+      )}
+    >
+      {chrome.pointerNode}
+      <div className="flex items-start gap-2 pr-7">
+        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center text-[#f2b632]">
+          <CommentBubbleIcon className="page-comment-icon h-[13px] w-[15px]" />
+        </span>
+        <div className="min-w-0 flex-1">
+          {comment.anchor?.quote && (
+            <p className="truncate text-[11.5px] leading-4 text-muted-foreground">
+              “{comment.anchor.quote}”
+            </p>
+          )}
+          <div className="mt-0.5">
+            <CommentAuthorMeta
+              author={comment.authorLabel}
+              face={commentAuthorFace(comment)}
+              timestamp={comment.createdAt}
+              authorClassName="text-[12.5px]"
+            />
+          </div>
+          <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-[1.45] text-foreground/90">
+            {comment.body}
+          </p>
+        </div>
+      </div>
+
+      {canResolve && (
+        resolving ? (
+          <PageResolvingBadge
+            {...(onForceResolve ? { onForceResolve: () => void onForceResolve(comment.commentId) } : {})}
+            forceAction="force-resolve-page-comment"
+            forceLabel="Mark comment resolved directly"
+          />
+        ) : (
+          <button
+            type="button"
+            data-action="resolve-page-comment"
+            disabled={resolvingPending}
+            onClick={() => void onResolve(comment)}
+            title={hasAiResolver || comment.promotedConversationId ? "发起解决：让 AI 总结并结晶到页面" : "标记为已解决"}
+            aria-label="Resolve comment"
+            className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-80 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-50"
+          >
+            {resolvingPending ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+          </button>
+        )
+      )}
+
+      {comment.replies.length > 0 && (
+        <div className="mt-2 space-y-1.5 border-l-2 border-border/60 pl-2.5">
+          {comment.replies.map((reply) => (
+            <div key={reply.id} data-testid="page-comment-reply" className="text-[12.5px] leading-[1.4]">
+              <CommentAuthorMeta
+                author={reply.authorLabel}
+                face={commentAuthorFace(reply)}
+                timestamp={reply.createdAt}
+                authorClassName="text-[12.5px]"
+              />
+              <p className="whitespace-pre-wrap break-words text-foreground/85">{reply.body}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {replyOpen && (
+        <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-background/80 px-2 py-1 ring-1 ring-border/60">
+          <input
+            type="text"
+            autoFocus
+            value={replyDraft}
+            disabled={submittingReply}
+            aria-label="Reply to comment"
+            placeholder="写下回复…"
+            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+            onChange={(event) => setReplyDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setReplyOpen(false);
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                void submitReply();
+              }
+            }}
+          />
+          <button
+            type="button"
+            data-action="submit-page-comment-reply"
+            disabled={submittingReply || !replyDraft.trim()}
+            onClick={() => void submitReply()}
+            aria-label="Send reply"
+            className={actionClass({ variant: "primary", size: "icon-sm" }, "rounded-full")}
+          >
+            <Send className="size-3" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-0.5 text-[11.5px]">
+        <button
+          type="button"
+          data-action="reply-page-comment"
+          onClick={() => setReplyOpen((open) => !open)}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground"
+        >
+          <Reply className="size-3" aria-hidden="true" />
+          <span>回复</span>
+        </button>
+        <CommentPromoteButton
+          promoted={Boolean(comment.promotedConversationId)}
+          busy={promoting}
+          dataAction="promote-page-comment"
+          openDataAction="open-promoted-page-comment"
+          onPromote={() => void onPromote(comment)}
+          onOpenPromoted={comment.promotedConversationId ? () => onOpenPromoted(comment.promotedConversationId!) : undefined}
+          usePlusIcon
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground disabled:opacity-50"
+        />
+      </div>
+    </PaperPopover>
+  );
+}

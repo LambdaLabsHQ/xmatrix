@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as coreMbt from "@xmatrix/core-mbt";
 import * as protocol from "@xmatrix/protocol";
 import * as connectorDelivery from "../src/connector-message-delivery.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
@@ -46,6 +47,7 @@ test("committed Connector messages wake their recipients, without interpreting p
 test("post-commit Connector dispatch uses the authenticated Instance rather than its Agent id", async () => {
   const commands = [];
   const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
+    if (name === "@xmatrix/core-mbt") return coreMbt;
     if (name === "@xmatrix/protocol") return protocol;
     if (name === "./connectors/registry") return { connectorForCommand: () => ({ id: "gmail",
       commands: { run: async input => { commands.push(input); } } }) };
@@ -59,17 +61,14 @@ test("post-commit Connector dispatch uses the authenticated Instance rather than
   assert.equal(commands[0].actorUserId, "owner");
 });
 
-// A stop or reborn that did nothing is recorded on its message, which an Agent
-// sending through the CLI never sees; the send's answer must carry it back.
-test("post-commit returns every lifecycle command that did nothing, for its sender", async () => {
+// Retired imperative control commands return the declarative refusal notice to the sender without executing.
+test("post-commit returns retired control refusal notices to the sender without executing imperative commands", async () => {
+  const notices = [];
   const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
+    if (name === "@xmatrix/core-mbt") return coreMbt;
     if (name === "@xmatrix/protocol") return protocol;
-    if (name === "./product-agent-intervention-authority-adapter") return {
-      dispatchProductAgentInterventionAfterAuthorityMessage: async () => ({ considered: 1, stopped: 0, failures: [],
-        refusals: ["xMatrix could not find a live instance for `@deepseek:45789d7f:1`."] }) };
     if (name === "./product-agent-mention-authority-adapter") return {
-      dispatchProductAgentMentionsAfterAuthorityMessage: async () => ({ considered: 1, spawned: 0,
-        notices: ["xMatrix could not find @deepseek:45789d7f:3 to reborn."] }) };
+      dispatchProductAgentSystemNotice: async (input) => { notices.push(input.body); } };
     if (name === "./registration-launch-dispatch") return { wakeRestingInstances: async () => ({}),
       dispatchRegistrationLaunchesAfterMessage: async () => false };
     if (name === "./postgres-observability") return { recordAgentLaunchStage: () => {} };
@@ -79,9 +78,8 @@ test("post-commit returns every lifecycle command that did nothing, for its send
   });
   const send = body => postCommit.dispatchProductMessagePostCommit({ env: {}, channelId: "channel",
     messageId: "command", body, senderKind: "agent", senderId: "registration", actorUserId: "owner" });
-  assert.deepEqual((await send("@deepseek:45789d7f:1:stop")).refusals,
-    ["xMatrix could not find a live instance for `@deepseek:45789d7f:1`."]);
-  assert.deepEqual((await send("@deepseek:45789d7f:3:reborn")).refusals,
-    ["xMatrix could not find @deepseek:45789d7f:3 to reborn."]);
+  assert.deepEqual((await send("@deepseek:45789d7f:1:stop")).refusals, [protocol.RETIRED_AGENT_CONTROL_NOTICE]);
+  assert.deepEqual((await send("@deepseek:45789d7f:3:reborn")).refusals, [protocol.RETIRED_AGENT_CONTROL_NOTICE]);
+  assert.equal(notices.length, 2);
   assert.deepEqual((await send("plain text")).refusals, []);
 });

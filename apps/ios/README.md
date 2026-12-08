@@ -65,7 +65,7 @@ The injected bridge mirrors the Electron preload API used by `apps/web/src/lib/d
 
 ## Native mobile tab dock
 
-On iPhone the bottom tab dock is rendered by a native UIKit tab bar instead of the web surface. The dock has Pages, Channels, Agents, and More, in the web dock's order.
+On iPhone the bottom tab dock is rendered by a native UIKit tab bar instead of the web surface. The dock has Memory, Flow, Agents, and More, in the web dock's order.
 
 - The app targets iOS 26 and uses the system `UITabBar` without a custom appearance. It is hosted by a transparent controller with no content child, so the native dock never covers the `WKWebView`. iOS supplies the native selection treatment and accessibility adaptations; the app does not simulate those with gradients, materials, overlays, or shaders.
 - The dock floats on the screen bottom, not on the home-indicator inset. Its side and bottom gap is the display corner radius minus the capsule's own corner radius (never under 12pt, and never so wide that the capsule is under 240pt), so the capsule shares a center with the device corners. The web layer receives that gap and the capsule's height above the home indicator.

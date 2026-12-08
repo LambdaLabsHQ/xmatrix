@@ -151,7 +151,7 @@ function claimedCommand(value: unknown, capabilities: readonly string[]): Machin
   if (type === "machine_codex_voice") {
     const request = parseCodexVoiceRequest(payload);
     if (request.requestId !== requestId ||
-        Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text", "afterSeq", "waitMs", "relayLease"].includes(key))) {
+        Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "brainInstructions", "dynamicTools", "initialItems", "role", "callId", "success", "text", "afterSeq", "waitMs", "relayLease"].includes(key))) {
       throw new Error("PostgreSQL returned an invalid Codex voice command");
     }
     return { type, ...request };
@@ -169,10 +169,14 @@ function claimedCommand(value: unknown, capabilities: readonly string[]): Machin
   if (type === "machine_text_task") {
     const task = parseTextTaskRequest(payload);
     if (task.requestId !== requestId || Object.keys(payload).some(key =>
-        !["type", "requestId", "presetId", "instruction", "input", "relayLease"].includes(key))) {
+        !["type", "requestId", "presetId", "instruction", "input", "model", "effort", "relayLease"].includes(key))) {
       throw new Error("PostgreSQL returned an invalid text task command");
     }
-    return { type, requestId, presetId: task.presetId, instruction: task.instruction, input: task.input };
+    return {
+      type, requestId, presetId: task.presetId, instruction: task.instruction, input: task.input,
+      ...(task.model ? { model: task.model } : {}),
+      ...(task.effort ? { effort: task.effort } : {}),
+    };
   }
   if (type === "machine_worktree_action") {
     const action = parseWorktreeActionRequest(payload);

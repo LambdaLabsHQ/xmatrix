@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planPageBlockDiff, splitAndVerifyPageBlocks } from "../dist/page-block-storage.js";
+import {
+  assemblePageHeadBodies,
+  planPageBlockDiff,
+  splitAndVerifyPageBlocks,
+} from "../dist/page-block-storage.js";
 
 async function makeStored(markdown) {
   const verified = await splitAndVerifyPageBlocks(markdown);
@@ -92,4 +96,29 @@ test("planPageBlockDiff handles block deletion and heading rename without losing
   assert.equal(plan.edited[0].headingSlug, "alpha-renamed");
   assert.equal(plan.edited[0].placementChanged, true);
   assert.deepEqual(plan.removedBlockIds, ["blk-4"]);
+});
+
+test("assemblePageHeadBodies batches so maxRows stays within the 10000 client contract (HUB-FM)", async () => {
+  const pageIds = Array.from({ length: 51 }, (_, i) => `page-${i + 1}`);
+  const calls = [];
+  const tx = {
+    async query(query) {
+      calls.push(query);
+      assert.ok(Number.isSafeInteger(query.maxRows) && query.maxRows >= 0 && query.maxRows <= 10_000,
+        `maxRows ${query.maxRows} must stay within the client contract`);
+      const batch = query.values[1];
+      return batch.map((container_id) => ({ container_id, body: `# ${container_id}\n` }));
+    },
+  };
+
+  const bodies = await assemblePageHeadBodies(tx, "space-1", pageIds);
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].values[1].length, 50);
+  assert.equal(calls[0].maxRows, 50 * 200);
+  assert.equal(calls[1].values[1].length, 1);
+  assert.equal(calls[1].maxRows, 200);
+  assert.equal(bodies.size, 51);
+  assert.equal(bodies.get("page-1"), "# page-1\n");
+  assert.equal(bodies.get("page-51"), "# page-51\n");
 });

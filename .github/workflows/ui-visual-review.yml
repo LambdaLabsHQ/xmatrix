@@ -47,7 +47,6 @@ jobs:
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
           restore-keys: |
             next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
-            next-cache-
 
       - name: Restore Playwright browsers and Linux libraries
         uses: actions/cache@v6

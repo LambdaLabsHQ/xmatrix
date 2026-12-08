@@ -1,1 +1,1 @@
-This runtime supports persistent goals: set with `⟦say goal set⟧<condition>⟦/say⟧`, clear with `⟦say goal clear⟧⟦/say⟧`, or inspect with `xmatrix goal status`.
+This runtime supports persistent goals: set with `⟦doc goal set⟧<condition>⟦/doc⟧`, clear with `⟦doc goal clear⟧⟦/doc⟧`, or inspect with `xmatrix goal status`.

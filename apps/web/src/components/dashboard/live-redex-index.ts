@@ -1,0 +1,147 @@
+import { crossSpaceReadMetadata } from "./cross-space-read-card";
+import { nornRequestMetadata } from "./norn-request-card";
+import { questionnaireMetadata } from "./questionnaire-card";
+import { parseReductionRequestBlock } from "./reduction-request";
+import type { TimelineItem } from "./workspace-shell-message-model";
+
+export type OpenRedexKind =
+  | "norn_request"
+  | "reduction_request"
+  | "cross_space_read"
+  | "questionnaire";
+
+export interface OpenRedexEntry {
+  readonly blockId: string;
+  readonly rowIndex: number;
+  readonly kind: OpenRedexKind;
+  readonly label: string;
+}
+
+export interface CollectOpenRedexesOptions {
+  /** Signed-in viewer's user ID; filters Norn cards to those actionable by this viewer. */
+  readonly viewerUserId?: string;
+  /** Live pending cross-space read grant IDs confirmed by Hub for this viewer. */
+  readonly pendingCrossSpaceGrantIds?: ReadonlySet<string>;
+}
+
+/**
+ * Pure functional Redex index over a rendered live document: collects ONLY
+ * currently open, viewer-actionable items with deterministic settlement signals
+ * (open embedded comments, unsettled human-held Norn decision cards for this
+ * viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read
+ * grants).
+ *
+ * Intentionally excluded so "待处理" never points to items the user cannot act
+ * on or clear:
+ * - GitHub PR / CI / workflow fact blocks (`githubSlip`, `pr_lifecycle`):
+ *   self-updating external facts, not human-actionable tasks (e.g. a running
+ *   release train or historical failed workflow).
+ * - Agent-held or other-person-held Norn cards.
+ * - Static cards / runtime notices whose recovery state lives in per-card live
+ *   queries rather than row metadata (settings, secret, support handoff,
+ *   offline/signed-out/turn-failure/quota notices).
+ */
+export function collectOpenRedexes(
+  rows: readonly TimelineItem[],
+  options?: CollectOpenRedexesOptions,
+): OpenRedexEntry[] {
+  const viewerUserId = options?.viewerUserId?.trim() || undefined;
+  const pendingCrossSpaceGrantIds = options?.pendingCrossSpaceGrantIds;
+  const redexes: OpenRedexEntry[] = [];
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const row = rows[rowIndex]!;
+    if (row.recalledAt) continue;
+    const blockId = row.messageId ?? row.id;
+    const hubMetadata = row.provenance === "system_fact" ? row.metadata : undefined;
+
+    // 1. Embedded Reduction Requests (` ```comment ` blocks with status === "open")
+    const reduction = parseReductionRequestBlock(row.body);
+    if (reduction && reduction.status === "open") {
+      redexes.push({ blockId, rowIndex, kind: "reduction_request", label: "批注" });
+      continue;
+    }
+
+    // 2. Norn Request cards (open human-held cards actionable by this viewer)
+    const norn = nornRequestMetadata(
+      hubMetadata
+      ?? (row.senderKind === "system" ? row.metadata : undefined)
+      ?? (row.metadata?.kind === "xmatrix.questionnaire.v1" ? row.metadata : undefined),
+    );
+    if (norn) {
+      const settled = Boolean(row.commandNotices?.[0]?.nornResolution || row.commandNotices?.[0]?.body);
+      const actionableByViewer =
+        norn.holderKind === "person"
+        && (!viewerUserId || !norn.holderUserId || norn.holderUserId === viewerUserId);
+      if (!settled && actionableByViewer) {
+        redexes.push({ blockId, rowIndex, kind: "norn_request", label: norn.header || "待定决策" });
+      }
+      continue;
+    }
+
+    // 3. Questionnaire cards (`questionnaireState` is set once settled as answered or withdrawn)
+    if (questionnaireMetadata(row.metadata)) {
+      if (!row.questionnaireState) {
+        redexes.push({ blockId, rowIndex, kind: "questionnaire", label: "待答问卷" });
+      }
+      continue;
+    }
+
+    // 4. Cross-space read approval cards confirmed still pending on Hub for this viewer
+    const crossSpace = crossSpaceReadMetadata(hubMetadata);
+    if (crossSpace && pendingCrossSpaceGrantIds?.has(crossSpace.grantId)) {
+      redexes.push({ blockId, rowIndex, kind: "cross_space_read", label: "跨空间授权" });
+    }
+  }
+  return redexes;
+}
+
+export interface DocumentOpeningAnchor {
+  readonly index: number | "LAST";
+  readonly align: "start" | "center" | "end";
+  readonly useTailOpening: boolean;
+}
+
+/**
+ * Pure declarative document opening anchor: replaces blind chat-room bottom-snapping
+ * with attention-driven placement:
+ *   1. Open Redex (first viewer-actionable pending card / open comment) above the tail -> focus it directly.
+ *   2. Active working Agent cursor on an earlier block -> focus that active block.
+ *   3. Otherwise (settled document or active tail item) -> open at the latest document frontier (`LAST`).
+ */
+export function resolveDocumentOpeningAnchor(params: {
+  readonly rows: readonly TimelineItem[];
+  readonly openRedexes: readonly OpenRedexEntry[];
+  readonly activeCursorBlockIds?: ReadonlySet<string>;
+}): DocumentOpeningAnchor {
+  const { rows, openRedexes, activeCursorBlockIds } = params;
+  if (rows.length === 0) {
+    return { index: "LAST", align: "end", useTailOpening: true };
+  }
+  const lastIndex = rows.length - 1;
+
+  // 1. Focus first open Redex (unless it is already the tail block, which gets instant tail paint).
+  const firstRedex = openRedexes[0];
+  if (firstRedex) {
+    if (firstRedex.rowIndex >= lastIndex) {
+      return { index: "LAST", align: "end", useTailOpening: true };
+    }
+    return { index: firstRedex.rowIndex, align: "center", useTailOpening: false };
+  }
+
+  // 2. Focus an active working cursor on a non-tail block.
+  if (activeCursorBlockIds && activeCursorBlockIds.size > 0) {
+    const activeIndex = rows.findIndex((row) => {
+      const key = row.messageId ?? row.id;
+      return activeCursorBlockIds.has(key) || activeCursorBlockIds.has(row.id);
+    });
+    if (activeIndex >= 0 && activeIndex < lastIndex) {
+      return { index: activeIndex, align: "center", useTailOpening: false };
+    }
+    if (activeIndex === lastIndex) {
+      return { index: "LAST", align: "end", useTailOpening: true };
+    }
+  }
+
+  // 3. Settled document with no non-tail redex or active cursor opens at the latest frontier.
+  return { index: "LAST", align: "end", useTailOpening: true };
+}

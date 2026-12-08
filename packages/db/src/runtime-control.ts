@@ -1,8 +1,9 @@
+import { fenceChannelRunsForStop } from "./channel-stop-fence.js";
 import { cleanRepositoryBaseline, localLlmUsage } from "@xmatrix/protocol";
 import { modelQuotaScopes } from "./agent-registration-quota-probe.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
-import { readFirstMessageLaunchChoices } from "./first-message-launch-choice.js";
-import { readMessageAsks } from "./message-asks.js";
+import { firstMessageLaunchChoicesSelectSql, serializeFirstMessageLaunchChoice } from "./first-message-launch-choice.js";
+import { messageAsksSelectSql, serializeMessageAsk } from "./message-asks.js";
 import { readInitialMessageSource } from "./runtime-initial-input.js";
 import { publicLaunchFailureCode, publicLaunchFailureMessage, publicRuntimeErrorCode } from "./runtime-public-failure.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
@@ -12,8 +13,8 @@ import { loadAgentInstanceRecordsById, type AgentInstanceRecord } from "./channe
 import { decodeInvocationPageCursor, encodeInvocationPageCursor, type InvocationPagePosition } from "./runtime-invocation-cursor.js";
 import { readInvocationProgress } from "./runtime-invocation-progress.js";
 import { readContinuationMachineConstraint, readContinuationSource } from "./runtime-continuation-source.js";
-import { queryMessageAgentTargets } from "./message-agent-targets.js";
-import { queryMessageExecutions, selectRunExecutionSources } from "./runtime-message-executions.js";
+import { messageAgentTargetsSelectSql, serializeMessageAgentTargetRows } from "./message-agent-targets.js";
+import { messageExecutionsSelectSql, selectRunExecutionSources, serializeMessageExecutionRows } from "./runtime-message-executions.js";
 import { ACTIVE_RUN_STATUS_SQL, asOpaqueErrorCode, isActiveRunStatus, isRunStatus, isTerminalRunStatus, validRunTransition, type RunStatus, PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES, preparationRejectionMessage, parseDecisionAnswerFailure, parseHarnessTooOld, parseHarnessSignedOut, parseOfflineMachines, parseMachineAgents, parseQuotaExhausted,
   parsePresentedRoutingDecision, rebornFailureReason, isAgentStatus,
   isLiveAgentStatus, LIVE_AGENT_STATUS_SQL, agentPresetById, type HarnessSignedOut, normalizeAgentPresetRuntime, type AgentStatus, type AgentLaunchState,
@@ -26,6 +27,7 @@ import { writeOutbox } from "./outbox.js";
 import { advanceSpaceControlHead } from "./space-control-head.js";
 import { storedObject } from "./stored-values.js";
 import {
+  channelCapabilityCte,
   lockChannelLifecycle,
   requireChannelCapability,
   type ChannelCapability,
@@ -41,7 +43,22 @@ import {
    NaturalKeyError, reserveNaturalKey } from "./natural-keys.js";
 import { commandFields } from "./command-fields.js";
 import { ControlError } from "./control-error.js";
+import { lostBeforeCommit } from "./client.js";
+import { DatabaseCircuitOpenError } from "./connectivity-breaker.js";
 import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
+
+/**
+ * HUB-FP / HUB-CE: after the presentation write has committed, a follow-up
+ * quota-binding read may still meet a lost wire, answered capacity refusal, or
+ * open breaker. Those must not undo the write's answer; the next presence
+ * retries quota. Contract and SQL defects still surface.
+ */
+function presentationQuotaFollowUpOutage(error: unknown): boolean {
+  if (lostBeforeCommit(error) || error instanceof DatabaseCircuitOpenError) return true;
+  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code.toUpperCase() : "";
+  return code === "53300" || code === "57P03" || code === "DATABASE_CIRCUIT_OPEN";
+}
 
 /** Runtime catalogs an Instance report keeps from the row when it omits them, each with its observation stamp. */
 const RETAINED_INSTANCE_CATALOGS: readonly (readonly [string, string?])[] = [
@@ -410,6 +427,38 @@ function serializedInstance(row: QueryResultRow) {
 /** A Run names at most this many repositories it checked out itself. */
 const MAX_RUN_CHECKOUTS = 32;
 
+export interface InstanceBirthplace {
+  readonly instanceId: string;
+  readonly sourceMessageId: string;
+  readonly selectionIndex?: number;
+  readonly agentName?: string;
+  readonly ordinal?: number;
+}
+
+function birthplaceFromRow(row: QueryResultRow | undefined): InstanceBirthplace | null {
+  if (!row || typeof row.instance_id !== "string" || typeof row.source_message_id !== "string") return null;
+  const sourceMessageId = row.source_message_id.trim();
+  if (!sourceMessageId) return null;
+  const selectionIndex = typeof row.selection_index === "number" && Number.isInteger(row.selection_index)
+    ? row.selection_index
+    : typeof row.selection_index === "string" && /^\d+$/u.test(row.selection_index)
+      ? Number(row.selection_index)
+      : undefined;
+  const ordinal = typeof row.channel_instance_id === "number" && Number.isInteger(row.channel_instance_id)
+    ? row.channel_instance_id
+    : typeof row.channel_instance_id === "string" && /^[1-9]\d*$/u.test(row.channel_instance_id)
+      ? Number(row.channel_instance_id)
+      : undefined;
+  const agentName = typeof row.agent_name === "string" && row.agent_name.trim() ? row.agent_name.trim() : undefined;
+  return {
+    instanceId: row.instance_id,
+    sourceMessageId,
+    ...(selectionIndex !== undefined ? { selectionIndex } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(ordinal !== undefined ? { ordinal } : {}),
+  };
+}
+
 export class PostgresRuntimeRepository {
   private readonly channelDirectory: PostgresChannelSpaceDirectory;
   private readonly entityDirectory: PostgresEntitySpaceDirectory;
@@ -751,6 +800,8 @@ export class PostgresRuntimeRepository {
     expectedVersion?: number;
     runId?: string;
     presenceSequence?: number;
+    /** Whether this presentation write carries a fresh provider quota reading to observe (default true). */
+    observeQuota?: boolean;
     at: string;
   }): Promise<{ instanceId: string; recorded: boolean; registration?: { ownerUserId: string; machineId: string; harness: string };
     record?: AgentInstanceRecord }> {
@@ -817,12 +868,19 @@ export class PostgresRuntimeRepository {
     }), { lockTimeout: true });
     const { rows, record } = written;
     // Lock-free: this read must not wait on the Instance row the write just released.
-    const binding = rows[0] && input.presentation?.usage ? await this.database.transaction({
-      requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, tx => tx.query<QueryResultRow>({ name: "runtime_instance_quota_binding_v1", text: `SELECT
-        b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b
-        WHERE b.run_id=$1 AND b.space_id=$2`, values: [rows[0].run_id, spaceId], maxRows: 1 })) : [];
+    let binding: readonly QueryResultRow[] = [];
+    if (input.observeQuota !== false && rows[0] && input.presentation?.usage) {
+      try {
+        binding = await this.database.transaction({
+          requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
+          placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+        }, tx => tx.query<QueryResultRow>({ name: "runtime_instance_quota_binding_v1", text: `SELECT
+            b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b
+            WHERE b.run_id=$1 AND b.space_id=$2`, values: [rows[0].run_id, spaceId], maxRows: 1 }));
+      } catch (error) {
+        if (!presentationQuotaFollowUpOutage(error)) throw error;
+      }
+    }
     const key = binding[0];
     return { instanceId, recorded: rows.length > 0, ...(key ? { registration: {
       ownerUserId: String(key.owner_user_id), machineId: String(key.machine_id), harness: String(key.harness),
@@ -1190,9 +1248,11 @@ export class PostgresRuntimeRepository {
   }
 
   async queryAgentLaunches(input: { requestId: string; channelId: string;
-    sourceMessageIds: readonly string[]; actorUserId: string; cursor?: string | null; pageSize?: number; runId?: string }): Promise<AgentInvocationQueryPage> {
+    sourceMessageIds: readonly string[]; actorUserId: string; cursor?: string | null; pageSize?: number; runId?: string;
+    resolvedPlacement?: { spaceId: string; shardId: string; placementEpoch: number } }): Promise<AgentInvocationQueryPage> {
     const requestId = text(input.requestId, "requestId", 200);
     const channelId = text(input.channelId, "channelId", 300);
+    const actorUserId = text(input.actorUserId, "actorUserId", 300);
     if (!Array.isArray(input.sourceMessageIds) || input.sourceMessageIds.length > 100) throw new RuntimeControlError(
       "invalid_runtime_request", 400, "sourceMessageIds exceeds its 100-item bound");
     const sourceMessageIds = [...new Set(input.sourceMessageIds.map((id) => text(id, "sourceMessageId", 300)))];
@@ -1201,151 +1261,176 @@ export class PostgresRuntimeRepository {
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new RuntimeControlError(
       "invalid_runtime_request", 400, "pageSize must be between 1 and 100");
     const runFilter = input.runId === undefined ? undefined : text(input.runId, "runId", 300);
-    const scope = await digest([channelId, input.actorUserId, [...sourceMessageIds].sort(), ...(runFilter ? [runFilter] : [])]);
+    const scope = await digest([channelId, actorUserId, [...sourceMessageIds].sort(), ...(runFilter ? [runFilter] : [])]);
     let position: InvocationPagePosition;
     try { position = decodeInvocationPageCursor(input.cursor, scope); }
     catch { throw new RuntimeControlError("invalid_runtime_request", 400, "Invocation cursor does not match this query"); }
     if (sourceMessageIds.length === 0) return { launches: [], ...(paginated ? { nextCursor: null } : {}) };
-    const placement = await this.channelPlacement(requestId, channelId,
+    const placement = input.resolvedPlacement ?? await this.channelPlacement(requestId, channelId,
       "runtime.agent-launches.channel.locate", "runtime.agent-launches.placement");
-    // Only database reads and the current Channel capability check happen here,
-    // so a connection lost before COMMIT cannot have changed anything: one
-    // fresh session replays it (XMATRIX-HUB-C6).
+    const includeLaunches = position.launch !== null;
+    const includeRejections = position.rejection !== null && !runFilter;
+    const includeContinuations = position.continuation !== null;
+    const includeExecutions = paginated && position.execution !== null;
+    const includeTargets = paginated && position.target !== null;
+    const includeFirstPage = !input.cursor && !runFilter;
+    const replayCommandIds = includeRejections
+      ? sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`, `resting-wake-rejections:${id}`])
+      : [];
+    // Single fenced lock-free multi-CTE read: skips BEGIN/COMMIT and collapses
+    // capability + 8 independent reads into 1 PostgreSQL round trip (XMATRIX-HUB-C6).
     return retryTransactionBeforeCommit(this.database, {
-      requestId, operation: "runtime.agent-launches.query",
+      requestId, operation: "runtime.agent-launches.query", statement: "single_read",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId,
         placementEpoch: placement.placementEpoch },
     }, async (tx) => {
-      await runtimeChannelCapability(tx, channelId,
-        text(input.actorUserId, "actorUserId", 300), "runtime_history_read");
-      const rows = position.launch === null ? [] : await tx.query<QueryResultRow>({ name: "runtime_agent_launches_query_v5", text: `SELECT
-        launch.*,to_char(launch.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
-        COALESCE(registration.display_name,run.metadata_json->>'agentName','Agent') AS target_name,
-        binding.harness AS target_runtime,
-        run.status AS run_status,run.updated_at AS run_updated_at,run.finished_at AS run_finished_at,
-        run.metadata_json AS run_metadata_json,instance.status AS instance_status FROM data.agent_launches launch
-        LEFT JOIN data.run_agent_registrations binding ON binding.run_id=launch.run_id
-        LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-          AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-          AND registration.harness=binding.harness
-        JOIN data.runs run ON run.run_id=launch.run_id AND run.channel_id=launch.channel_id
-        LEFT JOIN data.instances instance ON instance.instance_id=launch.instance_id
-          AND instance.run_id=launch.run_id
-        WHERE launch.channel_id=$1 AND launch.trigger_id=ANY($2::text[])
-          AND ($3::timestamptz IS NULL OR (launch.created_at,launch.launch_id)>($3::timestamptz,$4::text))
-          AND ($6::text IS NULL OR launch.run_id=$6::text)
-        ORDER BY launch.created_at,launch.launch_id LIMIT $5`, values: [channelId, sourceMessageIds,
-          position.launch?.[0] ?? null, position.launch?.[1] ?? null, pageSize + 1, runFilter ?? null], maxRows: pageSize + 1 });
-      // These are bounded recent command outcomes, not a substitute Run or a
-      // replay-based authorization decision. Current Channel access was checked above.
-      const outcomes = position.rejection === null || runFilter ? [] : await tx.query<QueryResultRow>({
-        name: "runtime_invocation_rejections_v5", text: `SELECT replay.command_id,
-          replay.created_at,to_char(replay.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,replay.expires_at,
-          item.ordinality AS rejection_ordinal,
-          jsonb_build_object('channelId',replay.result_json->'channelId',
-            'sourceMessageId',replay.result_json->'sourceMessageId',
-            'rejected',jsonb_build_array(item.value)) AS result_json
-        FROM control.scoped_control_command_replays replay CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(replay.result_json->'rejected')='array'
-            THEN replay.result_json->'rejected' ELSE '[]'::jsonb END) WITH ORDINALITY AS item(value,ordinality)
-        WHERE replay.scope_kind='space' AND replay.scope_id=$1 AND replay.command_kind IN ('summon_prepare_resolved_batch_v2','routing_preflight_rejections_v1')
-          AND (replay.command_kind<>'routing_preflight_rejections_v1' OR EXISTS (SELECT 1 FROM data.messages source
-            WHERE source.space_id=$1 AND source.channel_id=$3 AND source.message_id=replay.result_json->>'sourceMessageId'
-              AND source.deleted_at IS NULL AND source.recalled_at IS NULL
-              AND (CASE WHEN replay.result_json ? 'sourceInputVersion'
-                THEN COALESCE(source.invocation_input_version,source.entity_version)::text=replay.result_json->>'sourceInputVersion'
-                  AND (NOT (replay.result_json ? 'sourceBodyHash') OR source.body_hash=replay.result_json->>'sourceBodyHash')
-                  AND (COALESCE(source.invocation_input_version,source.entity_version)>1 OR source.edited_at IS NULL)
-                ELSE COALESCE(source.invocation_input_version,source.entity_version)=1
-                  AND source.edited_at IS NULL END)))
-          AND replay.command_id=ANY($2::text[]) AND replay.expires_at>clock_timestamp()
-          AND replay.result_json->>'channelId'=$3 AND replay.result_json->>'sourceMessageId'=ANY($4::text[])
-          AND item.ordinality<=50
-          AND ($5::timestamptz IS NULL OR (replay.created_at,replay.command_id,item.ordinality)>
-            ($5::timestamptz,$6::text,$7::bigint))
-        ORDER BY replay.created_at,replay.command_id,item.ordinality LIMIT $8`, values: [placement.spaceId,
-          sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`, `resting-wake-rejections:${id}`]),
-          channelId, sourceMessageIds, position.rejection?.[0] ?? null,
-          position.rejection?.[1] ?? null, position.rejection?.[2] ?? null, pageSize + 1], maxRows: pageSize + 1 });
-      const continuations = position.continuation === null ? [] : await tx.query<QueryResultRow>({
-        // A continuation is read from its durable intent from the moment it is
-        // accepted. The chip names the successor registration stored on that
-        // intent: a handoff's harness is the one that takes over, a reborn's
-        // is its own. The predecessor registration is only the fallback for an
-        // intent that predates that key. The Instance is the one on the
-        // successor Run: a handoff inserts a new Instance, a reborn rebinds
-        // the predecessor. Continuations accepted before intents recorded
-        // their source are read from the successor Run below.
-        name: "runtime_continuation_invocations_v4", text: `SELECT continuation.*,
-          to_char(continuation.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at FROM (
-          SELECT intent.successor_run_id AS run_id,intent.channel_id,intent.created_at,
-          run.created_at AS run_created_at,run.status AS run_status,run.updated_at AS run_updated_at,
-          run.finished_at AS run_finished_at,run.metadata_json AS run_metadata_json,
-          intent.run_input_json->'invocationSource' AS invocation_source_json,instance.status AS instance_status,
-          COALESCE(successor_registration.display_name,intent.run_input_json->'metadata'->>'agentName',
-            registration.display_name,intent.run_input_json->'invocationSource'->>'sourceName','Agent') AS target_name,
-          COALESCE(successor_registration.harness,intent.run_input_json->'registration'->'key'->>'harness',
-            source_binding.harness) AS target_runtime,
-          previous.metadata_json AS predecessor_metadata_json,
-          intent.state AS reborn_state,intent.stop_required AS reborn_stop_required,
-          intent.error_code AS reborn_error_code,intent.updated_at AS reborn_updated_at
-          FROM data.agent_reborn_intents intent
-          LEFT JOIN data.runs run ON run.run_id=intent.successor_run_id AND run.channel_id=intent.channel_id
-          LEFT JOIN data.run_agent_registrations source_binding ON source_binding.run_id=intent.source_run_id
-          LEFT JOIN data.space_agent_registrations registration ON registration.space_id=source_binding.space_id
-            AND registration.owner_user_id=source_binding.owner_user_id
-            AND registration.machine_id=source_binding.machine_id AND registration.harness=source_binding.harness
-          LEFT JOIN data.space_agent_registrations successor_registration
-            ON successor_registration.space_id=intent.run_input_json->'registration'->'key'->>'spaceId'
-            AND successor_registration.owner_user_id=intent.run_input_json->'registration'->'key'->>'ownerUserId'
-            AND successor_registration.machine_id=intent.run_input_json->'registration'->'key'->>'machineId'
-            AND successor_registration.harness=intent.run_input_json->'registration'->'key'->>'harness'
-          JOIN data.messages message ON message.space_id=$7 AND message.channel_id=intent.channel_id
-            AND message.message_id=intent.run_input_json->'invocationSource'->>'sourceMessageId'
-            AND (intent.run_input_json->'invocationSource'->>'sourceMessageVersion')::bigint
-              BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
-            AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-          LEFT JOIN data.instances instance ON instance.run_id=intent.successor_run_id
-          LEFT JOIN data.runs previous ON previous.run_id=intent.source_run_id AND previous.channel_id=intent.channel_id
-          WHERE intent.space_id=$7 AND intent.channel_id=$1 AND intent.run_input_json ? 'invocationSource'
-            AND intent.run_input_json->'invocationSource'->>'sourceMessageId'=ANY($2::text[])
-          UNION ALL
-          SELECT run.run_id,run.channel_id,run.created_at,run.created_at AS run_created_at,
-          run.status AS run_status,run.updated_at AS run_updated_at,run.finished_at AS run_finished_at,
-          run.metadata_json AS run_metadata_json,run.invocation_source_json,instance.status AS instance_status,
-          COALESCE(registration.display_name,run.invocation_source_json->>'targetNameAtCreation','Agent') AS target_name,
-          binding.harness AS target_runtime,
-          previous.metadata_json AS predecessor_metadata_json,
-          NULL::text AS reborn_state,NULL::boolean AS reborn_stop_required,
-          NULL::text AS reborn_error_code,NULL::timestamptz AS reborn_updated_at
-          FROM data.runs run
-          LEFT JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
-          LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-            AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-            AND registration.harness=binding.harness
-          JOIN data.messages message ON message.space_id=$7 AND message.channel_id=run.channel_id
-            AND message.message_id=run.invocation_source_json->>'sourceMessageId'
-            AND (run.invocation_source_json->>'sourceMessageVersion')::bigint
-              BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
-            AND message.body_hash=run.invocation_source_json->>'sourceContentHash'
-            AND message.author_kind=run.invocation_source_json->>'sourceAuthorKind'
-            AND message.author_id=run.invocation_source_json->>'sourceAuthorId'
-            AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-          LEFT JOIN data.instances instance ON instance.run_id=run.run_id
-            AND instance.instance_id=run.invocation_source_json->>'targetInstanceId'
-          LEFT JOIN data.runs previous ON previous.run_id=run.invocation_source_json->>'sourceRunId'
-            AND previous.channel_id=run.channel_id
-          WHERE run.channel_id=$1 AND run.invocation_source_json IS NOT NULL
-            AND run.invocation_source_json->>'sourceMessageId'=ANY($2::text[])
-            AND NOT EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=run.run_id)
-            AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent WHERE intent.successor_run_id=run.run_id
-              AND intent.run_input_json ? 'invocationSource')
-          ) continuation
-          WHERE ($3::timestamptz IS NULL OR (continuation.created_at,continuation.run_id)>($3::timestamptz,$4::text))
-            AND ($5::text IS NULL OR continuation.run_id=$5)
-          ORDER BY continuation.created_at,continuation.run_id LIMIT $6`, values: [channelId, sourceMessageIds,
-            position.continuation?.[0] ?? null, position.continuation?.[1] ?? null,
-            runFilter ?? null, pageSize + 1, placement.spaceId], maxRows: pageSize + 1 });
+      const envelopes = await tx.query<QueryResultRow & {
+        authorized: boolean;
+        launches: QueryResultRow[];
+        outcomes: QueryResultRow[];
+        continuations: QueryResultRow[];
+        executions: QueryResultRow[];
+        targets: QueryResultRow[];
+        launch_choices: QueryResultRow[];
+        asks: QueryResultRow[];
+        stops: QueryResultRow[];
+      }>({
+        name: "runtime_agent_launches_envelope_v1",
+        text: `WITH launch_input AS (
+            SELECT $1::text AS space_id, $2::text AS channel_id,
+              'user'::text AS principal_kind, $3::text AS principal_id
+          ), ${channelCapabilityCte({ capability: "runtime_history_read", inputCte: "launch_input" })},
+          launches_cte AS (
+            SELECT (to_jsonb(launch) - 'spawn_payload_json' - 'initial_source_json') || jsonb_build_object(
+              'cursor_created_at', to_char(launch.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+              'target_name', COALESCE(registration.display_name,run.metadata_json->>'agentName','Agent'),
+              'target_runtime', binding.harness,
+              'run_status', run.status,
+              'run_updated_at', run.updated_at,
+              'run_finished_at', run.finished_at,
+              'run_metadata_json', ${slimRunMetadataSql("run")},
+              'instance_status', instance.status
+            ) AS row_json, launch.created_at AS sort_at, launch.launch_id AS sort_id
+            FROM data.agent_launches launch
+            LEFT JOIN data.run_agent_registrations binding ON binding.run_id=launch.run_id
+            LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
+              AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
+              AND registration.harness=binding.harness
+            JOIN data.runs run ON run.run_id=launch.run_id AND run.channel_id=launch.channel_id
+            LEFT JOIN data.instances instance ON instance.instance_id=launch.instance_id
+              AND instance.run_id=launch.run_id
+            WHERE $7::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
+              AND launch.channel_id=$2 AND launch.trigger_id=ANY($4::text[])
+              AND ($8::timestamptz IS NULL OR (launch.created_at,launch.launch_id)>($8::timestamptz,$9::text))
+              AND ($6::text IS NULL OR launch.run_id=$6::text)
+            ORDER BY launch.created_at,launch.launch_id LIMIT $5
+          ),
+          outcomes_cte AS (
+            SELECT replay.command_id,
+              replay.created_at,to_char(replay.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,replay.expires_at,
+              item.ordinality AS rejection_ordinal,
+              jsonb_build_object('channelId',replay.result_json->'channelId',
+                'sourceMessageId',replay.result_json->'sourceMessageId',
+                'rejected',jsonb_build_array(item.value)) AS result_json
+            FROM control.scoped_control_command_replays replay CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(replay.result_json->'rejected')='array'
+                THEN replay.result_json->'rejected' ELSE '[]'::jsonb END) WITH ORDINALITY AS item(value,ordinality)
+            WHERE $10::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
+              AND replay.scope_kind='space' AND replay.scope_id=$1 AND replay.command_kind IN ('summon_prepare_resolved_batch_v2','routing_preflight_rejections_v1')
+              AND (replay.command_kind<>'routing_preflight_rejections_v1' OR EXISTS (SELECT 1 FROM data.messages source
+                WHERE source.space_id=$1 AND source.channel_id=$2 AND source.message_id=replay.result_json->>'sourceMessageId'
+                  AND source.deleted_at IS NULL AND source.recalled_at IS NULL
+                  AND (CASE WHEN replay.result_json ? 'sourceInputVersion'
+                    THEN COALESCE(source.invocation_input_version,source.entity_version)::text=replay.result_json->>'sourceInputVersion'
+                      AND (NOT (replay.result_json ? 'sourceBodyHash') OR source.body_hash=replay.result_json->>'sourceBodyHash')
+                      AND (COALESCE(source.invocation_input_version,source.entity_version)>1 OR source.edited_at IS NULL)
+                    ELSE COALESCE(source.invocation_input_version,source.entity_version)=1
+                      AND source.edited_at IS NULL END)))
+              AND replay.command_id=ANY($11::text[]) AND replay.expires_at>clock_timestamp()
+              AND replay.result_json->>'channelId'=$2 AND replay.result_json->>'sourceMessageId'=ANY($4::text[])
+              AND item.ordinality<=50
+              AND ($12::timestamptz IS NULL OR (replay.created_at,replay.command_id,item.ordinality)>
+                ($12::timestamptz,$13::text,$14::bigint))
+            ORDER BY replay.created_at,replay.command_id,item.ordinality LIMIT $5
+          ),
+          continuations_cte AS (
+            ${continuationInvocationsSelectSql({
+              spaceId: "$1", channelId: "$2", messageIds: "$4",
+              cursorAt: "$16", cursorId: "$17", limit: "$5", runId: "$6",
+              extraWhere: "$15::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
+            })}
+          ),
+          executions_cte AS (
+            ${messageExecutionsSelectSql({
+              spaceId: "$1", channelId: "$2", messageIds: "$4",
+              cursorAt: "$19", cursorId: "$20", limit: "$5", runId: "$6",
+              extraWhere: "$18::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
+            })}
+          ),
+          targets_cte AS (
+            ${messageAgentTargetsSelectSql({
+              spaceId: "$1", channelId: "$2", messageIds: "$4",
+              cursorAt: "$22", cursorId: "$23", limit: "$5", runId: "$6",
+              extraWhere: "$21::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
+            })}
+          ),
+          launch_choices_cte AS (
+            SELECT * FROM (${firstMessageLaunchChoicesSelectSql("$2", "$4")}) c
+            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
+          ),
+          asks_cte AS (
+            SELECT * FROM (${messageAsksSelectSql("$2", "$4", "$3")}) a
+            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
+          ),
+          stops_cte AS (
+            SELECT r.run_id,r.channel_id,r.status,r.updated_at,${slimStopMetadataSql("r")} AS metadata_json,
+              COALESCE(registration.display_name,r.metadata_json->>'agentName','Agent') AS target_name,
+              binding.harness AS target_runtime,machine.name AS machine_name,instance.channel_instance_id
+            FROM data.runs r
+            JOIN data.messages message ON message.space_id=$1 AND message.channel_id=r.channel_id
+              AND message.message_id=r.metadata_json->'stopRequest'->>'sourceMessageId'
+              AND message.deleted_at IS NULL AND message.recalled_at IS NULL AND message.edited_at IS NULL
+            LEFT JOIN data.run_agent_registrations binding ON binding.run_id=r.run_id
+            LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
+              AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
+              AND registration.harness=binding.harness
+            LEFT JOIN data.machines machine ON machine.owner_user_id=binding.owner_user_id
+              AND machine.machine_id=binding.machine_id
+            LEFT JOIN data.instances instance ON instance.run_id=r.run_id
+            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
+              AND r.channel_id=$2 AND r.metadata_json ? 'stopRequest'
+              AND r.metadata_json->'stopRequest'->>'sourceMessageId'=ANY($4::text[])
+            ORDER BY r.updated_at,r.run_id LIMIT 500
+          )
+          SELECT
+            EXISTS (SELECT 1 FROM authorized_channel) AS authorized,
+            COALESCE((SELECT jsonb_agg(row_json ORDER BY sort_at, sort_id) FROM launches_cte), '[]'::jsonb) AS launches,
+            COALESCE((SELECT jsonb_agg(to_jsonb(outcomes_cte) ORDER BY created_at, command_id, rejection_ordinal) FROM outcomes_cte), '[]'::jsonb) AS outcomes,
+            COALESCE((SELECT jsonb_agg(to_jsonb(continuations_cte) ORDER BY created_at, run_id) FROM continuations_cte), '[]'::jsonb) AS continuations,
+            COALESCE((SELECT jsonb_agg(to_jsonb(executions_cte) ORDER BY created_at, binding_id) FROM executions_cte), '[]'::jsonb) AS executions,
+            COALESCE((SELECT jsonb_agg(to_jsonb(targets_cte) ORDER BY sent_at, id) FROM targets_cte), '[]'::jsonb) AS targets,
+            COALESCE((SELECT jsonb_agg(to_jsonb(launch_choices_cte) ORDER BY message_id) FROM launch_choices_cte), '[]'::jsonb) AS launch_choices,
+            COALESCE((SELECT jsonb_agg(to_jsonb(asks_cte) ORDER BY message_id) FROM asks_cte), '[]'::jsonb) AS asks,
+            COALESCE((SELECT jsonb_agg(to_jsonb(stops_cte) ORDER BY updated_at, run_id) FROM stops_cte), '[]'::jsonb) AS stops`,
+        values: [
+          placement.spaceId, channelId, actorUserId, sourceMessageIds, pageSize + 1, runFilter ?? null,
+          includeLaunches, position.launch?.[0] ?? null, position.launch?.[1] ?? null,
+          includeRejections, replayCommandIds,
+          position.rejection?.[0] ?? null, position.rejection?.[1] ?? null, position.rejection?.[2] ?? null,
+          includeContinuations, position.continuation?.[0] ?? null, position.continuation?.[1] ?? null,
+          includeExecutions, position.execution?.[0] ?? null, position.execution?.[1] ?? null,
+          includeTargets, position.target?.[0] ?? null, position.target?.[1] ?? null,
+          includeFirstPage,
+        ],
+        maxRows: 1,
+      });
+      const envelope = envelopes[0];
+      if (!envelope?.authorized) {
+        throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
+      }
+      const rows = Array.isArray(envelope.launches) ? envelope.launches : [];
+      const outcomes = Array.isArray(envelope.outcomes) ? envelope.outcomes : [];
+      const continuations = Array.isArray(envelope.continuations) ? envelope.continuations : [];
       if (!paginated && (rows.length > pageSize || outcomes.length > pageSize || continuations.length > pageSize)) throw new RuntimeControlError(
         "agent_launch_query_too_large", 409, "This invocation query requires pagination");
       const launchPage = rows.slice(0, pageSize);
@@ -1354,12 +1439,11 @@ export class PostgresRuntimeRepository {
       const lastLaunch = launchPage.at(-1);
       const lastRejection = rejectionPage.at(-1);
       const lastContinuation = continuationPage.at(-1);
-      const executionPage = paginated ? await queryMessageExecutions(tx, { spaceId: placement.spaceId,
-        channelId, messageIds: sourceMessageIds, limit: pageSize, position: position.execution,
-        runId: runFilter, viewerUserId: input.actorUserId })
+      const executionPage = paginated
+        ? serializeMessageExecutionRows(Array.isArray(envelope.executions) ? envelope.executions : [], pageSize, actorUserId)
         : { records: [], next: null };
-      const targetPage = paginated ? await queryMessageAgentTargets(tx, { spaceId: placement.spaceId,
-        channelId, messageIds: sourceMessageIds, limit: pageSize, position: position.target, runId: runFilter })
+      const targetPage = paginated
+        ? serializeMessageAgentTargetRows(Array.isArray(envelope.targets) ? envelope.targets : [], channelId, pageSize)
         : { records: [], next: null };
       const nextCursor = encodeInvocationPageCursor({
         launch: rows.length > pageSize && lastLaunch
@@ -1370,30 +1454,11 @@ export class PostgresRuntimeRepository {
           ? [String(lastContinuation.cursor_created_at), String(lastContinuation.run_id)] : null,
         execution: executionPage.next, target: targetPage.next,
       }, scope);
-      // A first message's launch choice is one row per message: the first page carries them all.
-      const launchChoices = input.cursor || runFilter ? [] : await readFirstMessageLaunchChoices(tx, channelId, sourceMessageIds);
-      const asks = input.cursor || runFilter ? [] : await readMessageAsks(tx, channelId, sourceMessageIds, input.actorUserId);
-      // The stop chip reads the same first page. A command fences at most 200
-      // Runs; 500 covers a page of messages without a second cursor.
-      const stopRows = input.cursor || runFilter ? [] : await tx.query<QueryResultRow>({
-        name: "runtime_stop_receipts_v1", text: `SELECT r.run_id,r.channel_id,r.status,r.updated_at,r.metadata_json,
-          COALESCE(registration.display_name,r.metadata_json->>'agentName','Agent') AS target_name,
-          binding.harness AS target_runtime,machine.name AS machine_name,instance.channel_instance_id
-          FROM data.runs r
-          JOIN data.messages message ON message.space_id=$3 AND message.channel_id=r.channel_id
-            AND message.message_id=r.metadata_json->'stopRequest'->>'sourceMessageId'
-            AND message.deleted_at IS NULL AND message.recalled_at IS NULL AND message.edited_at IS NULL
-          LEFT JOIN data.run_agent_registrations binding ON binding.run_id=r.run_id
-          LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-            AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-            AND registration.harness=binding.harness
-          LEFT JOIN data.machines machine ON machine.owner_user_id=binding.owner_user_id
-            AND machine.machine_id=binding.machine_id
-          LEFT JOIN data.instances instance ON instance.run_id=r.run_id
-          WHERE r.channel_id=$1 AND r.metadata_json ? 'stopRequest'
-            AND r.metadata_json->'stopRequest'->>'sourceMessageId'=ANY($2::text[])
-          ORDER BY r.updated_at,r.run_id LIMIT 500`,
-        values: [channelId, sourceMessageIds, placement.spaceId], maxRows: 500 });
+      const launchChoices = includeFirstPage && Array.isArray(envelope.launch_choices)
+        ? envelope.launch_choices.map(serializeFirstMessageLaunchChoice) : [];
+      const asks = includeFirstPage && Array.isArray(envelope.asks)
+        ? envelope.asks.map((row) => serializeMessageAsk(channelId, row)) : [];
+      const stopRows = includeFirstPage && Array.isArray(envelope.stops) ? envelope.stops : [];
       const stops = stopRows.flatMap(row => {
         const stop = serializeAgentStop(row);
         return stop && stop.channelId === channelId && sourceMessageIds.includes(stop.sourceMessageId) ? [stop] : [];
@@ -1919,4 +1984,289 @@ export class PostgresRuntimeRepository {
       return { instance: serializedInstance(rows[0]) };
     });
   }
+
+  /**
+   * Locates the document block where a Channel Agent Instance was originally
+   * summoned (`source_message_id` + optional `selection_index`), so declarative
+   * state edits can rewrite its expression in place at its birthplace.
+   */
+  async findInstanceBirthplace(input: {
+    requestId: string;
+    channelId: string;
+    instanceId?: string;
+    ordinal?: number;
+  }): Promise<InstanceBirthplace | null> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const channelId = text(input.channelId, "channelId", 300);
+    const effectiveInstanceId = input.instanceId?.trim()
+      || (input.ordinal !== undefined && Number.isInteger(input.ordinal) && input.ordinal >= 1
+        ? `${channelId}:${input.ordinal}`
+        : "");
+    if (!effectiveInstanceId) return null;
+    const placement = await this.channelPlacement(
+      requestId,
+      channelId,
+      "runtime.birthplace.locate",
+      "runtime.birthplace.placement",
+    );
+    return this.spaces.transaction(
+      requestId,
+      "runtime.birthplace.find",
+      placement,
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow>({
+          name: "runtime_find_instance_birthplace_v1",
+          text: `SELECT
+            i.instance_id,
+            i.channel_instance_id,
+            COALESCE(
+              NULLIF(intent.source_message_id, ''),
+              NULLIF(launch.initial_source_json->>'sourceMessageId', ''),
+              NULLIF(launch.trigger_id, '')
+            ) AS source_message_id,
+            intent.selection_index,
+            COALESCE(
+              NULLIF(intent.display_name, ''),
+              NULLIF(launch.spawn_payload_json->>'agentName', ''),
+              NULLIF(r.metadata_json->>'agentName', '')
+            ) AS agent_name
+          FROM data.instances i
+          JOIN data.runs r ON r.run_id = i.run_id
+          LEFT JOIN data.agent_launches launch
+            ON launch.instance_id = i.instance_id AND launch.channel_id = i.channel_id
+          LEFT JOIN data.registration_launch_intents intent
+            ON intent.instance_id = i.instance_id AND intent.channel_id = i.channel_id AND intent.state <> 'aborted'
+          WHERE i.channel_id = $1 AND i.instance_id = $2
+          LIMIT 1`,
+          values: [channelId, effectiveInstanceId],
+          maxRows: 1,
+        });
+        return birthplaceFromRow(rows[0]);
+      },
+    );
+  }
+
+  /**
+   * Immediately fences an active Run (`status = 'stopping'`) and records
+   * `stopRequest.sourceMessageId` so declarative stops prevent in-flight
+   * Agent appends and attach daemon stop outcomes onto the birthplace block.
+   */
+  async fenceRunForStop(input: {
+    requestId: string;
+    channelId: string;
+    actorUserId: string;
+    runId: string;
+    sourceMessageId: string;
+    at: string;
+  }): Promise<number> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const channelId = text(input.channelId, "channelId", 300);
+    const actorUserId = text(input.actorUserId, "actorUserId", 300);
+    const runId = text(input.runId, "runId", 300);
+    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
+    const placement = await this.channelPlacement(
+      requestId,
+      channelId,
+      "runtime.stop-fence.locate",
+      "runtime.stop-fence.placement",
+    );
+    return this.spaces.transaction(
+      requestId,
+      "runtime.stop-fence.apply",
+      placement,
+      (tx) => fenceChannelRunsForStop(tx, {
+        spaceId: placement.spaceId,
+        channelId,
+        actorUserId,
+        sourceMessageId,
+        at: input.at,
+        scope: { kind: "run", runId },
+      }),
+    );
+  }
+
+  /**
+   * Lists all Agent Instances born from a given document block (`sourceMessageId`),
+   * using index-driven lookups on `registration_launch_intents` and `agent_launches`.
+   */
+  async listBirthplaceInstances(input: {
+    requestId: string;
+    channelId: string;
+    sourceMessageId: string;
+  }): Promise<InstanceBirthplace[]> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const channelId = text(input.channelId, "channelId", 300);
+    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
+    const placement = await this.channelPlacement(
+      requestId,
+      channelId,
+      "runtime.birthplace-list.locate",
+      "runtime.birthplace-list.placement",
+    );
+    return this.spaces.transaction(
+      requestId,
+      "runtime.birthplace.list",
+      placement,
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow>({
+          name: "runtime_list_birthplace_instances_v1",
+          text: `WITH born AS (
+            SELECT
+              intent.instance_id,
+              intent.source_message_id,
+              intent.selection_index,
+              intent.display_name AS agent_name
+            FROM data.registration_launch_intents intent
+            WHERE intent.channel_id = $1
+              AND intent.source_message_id = $2
+              AND intent.state <> 'aborted'
+            UNION ALL
+            SELECT
+              launch.instance_id,
+              COALESCE(NULLIF(launch.initial_source_json->>'sourceMessageId', ''), launch.trigger_id) AS source_message_id,
+              NULL::integer AS selection_index,
+              launch.spawn_payload_json->>'agentName' AS agent_name
+            FROM data.agent_launches launch
+            WHERE launch.channel_id = $1
+              AND (launch.trigger_id = $2 OR launch.initial_source_json->>'sourceMessageId' = $2)
+          ),
+          dedup AS (
+            SELECT DISTINCT ON (instance_id)
+              instance_id,
+              source_message_id,
+              selection_index,
+              agent_name
+            FROM born
+            ORDER BY instance_id, selection_index ASC NULLS LAST
+          )
+          SELECT
+            d.instance_id,
+            i.channel_instance_id,
+            d.source_message_id,
+            d.selection_index,
+            COALESCE(NULLIF(d.agent_name, ''), NULLIF(r.metadata_json->>'agentName', '')) AS agent_name
+          FROM dedup d
+          JOIN data.instances i ON i.instance_id = d.instance_id AND i.channel_id = $1
+          JOIN data.runs r ON r.run_id = i.run_id
+          ORDER BY d.selection_index ASC NULLS LAST, i.created_at ASC
+          LIMIT 32`,
+          values: [channelId, sourceMessageId],
+          maxRows: 32,
+        });
+        return rows.flatMap((row) => {
+          const parsed = birthplaceFromRow(row);
+          return parsed ? [parsed] : [];
+        });
+      },
+    );
+  }
+}
+
+function slimRunMetadataSql(alias: string): string {
+  return `jsonb_strip_nulls(jsonb_build_object(
+    'invocationProgress', ${alias}.metadata_json->'invocationProgress',
+    'repositoryBaseline', ${alias}.metadata_json->'repositoryBaseline',
+    'hostname', ${alias}.metadata_json->'hostname',
+    'hostName', ${alias}.metadata_json->'hostName',
+    'hostId', ${alias}.metadata_json->'hostId',
+    'sourceMention', ${alias}.metadata_json->'sourceMention',
+    'routingDecision', ${alias}.metadata_json->'routingDecision',
+    'machineReconnect', ${alias}.metadata_json->'machineReconnect'
+  ))`;
+}
+
+function slimPrevMetadataSql(alias: string): string {
+  return `jsonb_strip_nulls(jsonb_build_object(
+    'daemonTerminalEvidence', ${alias}.metadata_json->'daemonTerminalEvidence',
+    'instanceHandoff', ${alias}.metadata_json->'instanceHandoff'
+  ))`;
+}
+
+function slimStopMetadataSql(alias: string): string {
+  return `jsonb_strip_nulls(jsonb_build_object(
+    'stopRequest', ${alias}.metadata_json->'stopRequest',
+    'daemonStopEvidence', ${alias}.metadata_json->'daemonStopEvidence'
+  ))`;
+}
+
+/** @testonly */
+export function continuationInvocationsSelectSql(params: {
+  spaceId: string;
+  channelId: string;
+  messageIds: string;
+  cursorAt: string;
+  cursorId: string;
+  limit: string;
+  runId: string;
+  extraWhere?: string;
+}): string {
+  const extra = params.extraWhere ? `${params.extraWhere} AND ` : "";
+  return `SELECT continuation.*,
+    to_char(continuation.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at FROM (
+    SELECT intent.successor_run_id AS run_id,intent.channel_id,intent.created_at,
+    run.created_at AS run_created_at,run.status AS run_status,run.updated_at AS run_updated_at,
+    run.finished_at AS run_finished_at,${slimRunMetadataSql("run")} AS run_metadata_json,
+    intent.run_input_json->'invocationSource' AS invocation_source_json,instance.status AS instance_status,
+    COALESCE(successor_registration.display_name,intent.run_input_json->'metadata'->>'agentName',
+      registration.display_name,intent.run_input_json->'invocationSource'->>'sourceName','Agent') AS target_name,
+    COALESCE(successor_registration.harness,intent.run_input_json->'registration'->'key'->>'harness',
+      source_binding.harness) AS target_runtime,
+    ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
+    intent.state AS reborn_state,intent.stop_required AS reborn_stop_required,
+    intent.error_code AS reborn_error_code,intent.updated_at AS reborn_updated_at
+    FROM data.agent_reborn_intents intent
+    LEFT JOIN data.runs run ON run.run_id=intent.successor_run_id AND run.channel_id=intent.channel_id
+    LEFT JOIN data.run_agent_registrations source_binding ON source_binding.run_id=intent.source_run_id
+    LEFT JOIN data.space_agent_registrations registration ON registration.space_id=source_binding.space_id
+      AND registration.owner_user_id=source_binding.owner_user_id
+      AND registration.machine_id=source_binding.machine_id AND registration.harness=source_binding.harness
+    LEFT JOIN data.space_agent_registrations successor_registration
+      ON successor_registration.space_id=intent.run_input_json->'registration'->'key'->>'spaceId'
+      AND successor_registration.owner_user_id=intent.run_input_json->'registration'->'key'->>'ownerUserId'
+      AND successor_registration.machine_id=intent.run_input_json->'registration'->'key'->>'machineId'
+      AND successor_registration.harness=intent.run_input_json->'registration'->'key'->>'harness'
+    JOIN data.messages message ON message.space_id=${params.spaceId} AND message.channel_id=intent.channel_id
+      AND message.message_id=intent.run_input_json->'invocationSource'->>'sourceMessageId'
+      AND (intent.run_input_json->'invocationSource'->>'sourceMessageVersion')::bigint
+        BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
+      AND message.deleted_at IS NULL AND message.recalled_at IS NULL
+    LEFT JOIN data.instances instance ON instance.run_id=intent.successor_run_id
+    LEFT JOIN data.runs previous ON previous.run_id=intent.source_run_id AND previous.channel_id=intent.channel_id
+    WHERE ${extra}intent.space_id=${params.spaceId} AND intent.channel_id=${params.channelId} AND intent.run_input_json ? 'invocationSource'
+      AND intent.run_input_json->'invocationSource'->>'sourceMessageId'=ANY(${params.messageIds}::text[])
+    UNION ALL
+    SELECT run.run_id,run.channel_id,run.created_at,run.created_at AS run_created_at,
+    run.status AS run_status,run.updated_at AS run_updated_at,run.finished_at AS run_finished_at,
+    ${slimRunMetadataSql("run")} AS run_metadata_json,run.invocation_source_json,instance.status AS instance_status,
+    COALESCE(registration.display_name,run.invocation_source_json->>'targetNameAtCreation','Agent') AS target_name,
+    binding.harness AS target_runtime,
+    ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
+    NULL::text AS reborn_state,NULL::boolean AS reborn_stop_required,
+    NULL::text AS reborn_error_code,NULL::timestamptz AS reborn_updated_at
+    FROM data.runs run
+    LEFT JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
+    LEFT JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
+      AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
+      AND registration.harness=binding.harness
+    JOIN data.messages message ON message.space_id=${params.spaceId} AND message.channel_id=run.channel_id
+      AND message.message_id=run.invocation_source_json->>'sourceMessageId'
+      AND (run.invocation_source_json->>'sourceMessageVersion')::bigint
+        BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
+      AND message.body_hash=run.invocation_source_json->>'sourceContentHash'
+      AND message.author_kind=run.invocation_source_json->>'sourceAuthorKind'
+      AND message.author_id=run.invocation_source_json->>'sourceAuthorId'
+      AND message.deleted_at IS NULL AND message.recalled_at IS NULL
+    LEFT JOIN data.instances instance ON instance.run_id=run.run_id
+      AND instance.instance_id=run.invocation_source_json->>'targetInstanceId'
+    LEFT JOIN data.runs previous ON previous.run_id=run.invocation_source_json->>'sourceRunId'
+      AND previous.channel_id=run.channel_id
+    WHERE ${extra}run.channel_id=${params.channelId} AND run.invocation_source_json IS NOT NULL
+      AND run.invocation_source_json->>'sourceMessageId'=ANY(${params.messageIds}::text[])
+      AND NOT EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=run.run_id)
+      AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent WHERE intent.successor_run_id=run.run_id
+        AND intent.run_input_json ? 'invocationSource')
+    ) continuation
+    WHERE (${params.cursorAt}::timestamptz IS NULL OR (continuation.created_at,continuation.run_id)>(${params.cursorAt}::timestamptz,${params.cursorId}::text))
+      AND (${params.runId}::text IS NULL OR continuation.run_id=${params.runId})
+    ORDER BY continuation.created_at,continuation.run_id LIMIT ${params.limit}`;
 }

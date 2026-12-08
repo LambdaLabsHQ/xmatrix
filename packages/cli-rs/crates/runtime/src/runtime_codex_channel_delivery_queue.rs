@@ -92,13 +92,22 @@ struct InboundChannelMessage {
 }
 
 impl InboundChannelMessage {
-    /// Whether this inbound message represents an in-place mid-channel action
-    /// (inline edit of an existing block, or an anchored mid-channel insert)
-    /// whose plain Agent replies should grow in place (`under:<id>`).
-    fn is_in_place_mid_channel_trigger(&self) -> bool {
-        self.after_message_id.is_some()
-            || self.parent_message_id.is_some()
+    fn reply_anchor(&self) -> Option<crate::runtime_live_output::ReplyAnchor<'_>> {
+        use crate::runtime_live_output::ReplyAnchor;
+        let id = self.message_id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        if self.parent_message_id.is_some() {
+            // `under` on a child appends to its parent's entire group.
+            Some(ReplyAnchor::After(id))
+        } else if self.after_message_id.is_some()
             || self.entity_version.is_some_and(|version| version > 1)
+        {
+            Some(ReplyAnchor::Under(id))
+        } else {
+            None
+        }
     }
 
     /// This message as `agent` reads it in a turn prompt. The first message
@@ -110,13 +119,6 @@ impl InboundChannelMessage {
         agent: &protocol::SerializedAgent,
         local_files: Option<&LocalImageFiles>,
     ) -> String {
-        let default_under = self
-            .is_in_place_mid_channel_trigger()
-            .then_some(self.message_id.as_str());
-        crate::runtime_live_output::set_default_reply_under(
-            Some(&self.channel_id),
-            default_under,
-        );
         let mut text = match &self.hub_prompt {
             // The Hub wrote the message; this machine adds only where it put its files.
             Some(prompt) => format!(
@@ -147,6 +149,12 @@ impl InboundChannelMessage {
         {
             text.push_str("\n\n[Edit diff]\n");
             text.push_str(&diff);
+        }
+        if let Some(anchor) = self.reply_anchor() {
+            let (placement, anchor) = anchor.marker();
+            text.push_str(&format!(
+                "\n\n[xMatrix document placement] Address this input at block {anchor}. Write an explanation with `⟦doc {placement}:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `{placement}:{anchor}`."
+            ));
         }
         // Exclude the waking message itself when a prior `channel_message_updated`
         // for the same in-place edited block landed right before this turn.
@@ -322,6 +330,25 @@ fn is_channel_delivery_connection_event(
     )
 }
 
+/// Whether a queued channel delivery comes from a person or another Agent
+/// (rather than a passive app/integration notification such as GitHub CI/PR
+/// webhooks). Only interactive deliveries should supersede automatic ACP
+/// turn recovery; passive app updates stay queued for after recovery finishes.
+fn is_interactive_channel_delivery_connection_event(
+    event: &agent_instance_connection::AgentInstanceConnectionEvent,
+) -> bool {
+    match event {
+        agent_instance_connection::AgentInstanceConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
+            | protocol::AgentInstanceServerMessage::ChannelHistoryReplay { message, .. },
+        ) => {
+            let kind = message.from.kind.trim();
+            kind.eq_ignore_ascii_case("user") || kind.eq_ignore_ascii_case("agent")
+        }
+        _ => false,
+    }
+}
+
 /// Shared accept / batch-drain prefix for vendor run loops.
 async fn prepare_channel_delivery_batch(
     auto_join_channel_id: Option<&str>,
@@ -342,6 +369,12 @@ async fn prepare_channel_delivery_batch(
         &mut inbound_messages,
         Some(agent),
     );
+    crate::runtime_live_output::set_default_reply_anchor(
+        Some(&primary_channel_id),
+        inbound_messages
+            .first()
+            .and_then(InboundChannelMessage::reply_anchor),
+    );
     ChannelDeliveryPrep::Ready {
         primary_channel_id,
         inbound_messages,
@@ -360,10 +393,21 @@ async fn prepare_channel_delivery_from_event(
         .await
 }
 
-/// Drains queued events into the batch. Returns true when draining stopped in
-/// front of an instance-directed slash command, which must seed its own
-/// delivery instead of being buried in a batch (see
-/// [`drain_ready_inbound_channel_messages`]).
+/// Inputs in one turn must share a reply location. An instance-directed slash
+/// command also needs its own delivery because it bypasses normal prompting.
+fn starts_new_delivery(
+    messages: &[InboundChannelMessage],
+    candidate: &InboundChannelMessage,
+    passthrough_agent: Option<&protocol::SerializedAgent>,
+) -> bool {
+    messages
+        .first()
+        .is_some_and(|first| first.reply_anchor() != candidate.reply_anchor())
+        || passthrough_agent
+            .is_some_and(|agent| is_instance_slash_passthrough_message(candidate, agent))
+}
+
+/// Drains queued events into the batch and returns true at a delivery boundary.
 fn drain_pending_inbound_channel_messages(
     pending_events: &mut VecDeque<agent_instance_connection::AgentInstanceConnectionEvent>,
     channel_id: &str,
@@ -376,9 +420,9 @@ fn drain_pending_inbound_channel_messages(
     }
 
     let mut restored = VecDeque::with_capacity(pending_events.len());
-    let mut slash_boundary = false;
+    let mut delivery_boundary = false;
     while let Some(event) = pending_events.pop_front() {
-        if slash_boundary {
+        if delivery_boundary {
             restored.push_back(event);
             continue;
         }
@@ -386,10 +430,8 @@ fn drain_pending_inbound_channel_messages(
             Ok(message)
                 if message.channel_id == channel_id && messages.len() < batch_max_messages =>
             {
-                if passthrough_agent
-                    .is_some_and(|agent| is_instance_slash_passthrough_message(&message, agent))
-                {
-                    slash_boundary = true;
+                if starts_new_delivery(messages, &message, passthrough_agent) {
+                    delivery_boundary = true;
                     restored.push_back(event);
                 } else {
                     messages.push(message);
@@ -400,7 +442,7 @@ fn drain_pending_inbound_channel_messages(
         }
     }
     *pending_events = restored;
-    slash_boundary
+    delivery_boundary
 }
 
 fn drain_ready_inbound_channel_messages(
@@ -437,9 +479,7 @@ fn drain_ready_inbound_channel_messages(
         };
         match inbound_channel_message_from_event(event.clone()) {
             Ok(message) if message.channel_id == channel_id => {
-                if passthrough_agent
-                    .is_some_and(|agent| is_instance_slash_passthrough_message(&message, agent))
-                {
+                if starts_new_delivery(messages, &message, passthrough_agent) {
                     pending_events.push_back(event);
                     break;
                 }

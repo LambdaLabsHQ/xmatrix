@@ -14,7 +14,8 @@ use crate::harness_parameters::ParameterCommand;
 use crate::{
     InboundChannelMessage, PresencePatch, TerminationSignals, ack_inbound_channel_messages,
     agent_instance_connection, emit_agent_connection_reconnected_lifecycle, error,
-    is_channel_delivery_connection_event, next_agent_event_or_termination, next_channel_delivery,
+    is_channel_delivery_connection_event, is_interactive_channel_delivery_connection_event,
+    next_agent_event_or_termination, next_channel_delivery,
     protocol, send_presence,
 };
 
@@ -172,6 +173,18 @@ impl<'a> RunLoopEvents<'a> {
     /// turn can be resumed after a switch; any other outcome settles it.
     pub(crate) fn turn_ended(&mut self, channel_id: &str, interrupted: bool) {
         self.interrupted_turn = interrupted.then(|| channel_id.to_string());
+    }
+
+    /// Whether a newer channel delivery from a human or peer Agent is already
+    /// queued locally (ignoring passive app/webhook notifications such as GitHub
+    /// CI status updates so they do not suppress automatic ACP turn recovery).
+    pub(crate) fn has_queued_interactive_channel_delivery(&mut self) -> bool {
+        while let Ok(event) = self.rx.try_recv() {
+            self.pending.push_back(event);
+        }
+        self.pending
+            .iter()
+            .any(is_interactive_channel_delivery_connection_event)
     }
 
     /// The resume owed after a switch, once no other event is waiting. Waiting

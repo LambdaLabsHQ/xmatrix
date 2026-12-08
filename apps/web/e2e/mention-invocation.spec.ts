@@ -616,6 +616,22 @@ test("the invocation chip renders cleanly in its pill without an avatar circle",
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".app-mention-invocation")).toHaveCount(3);
   await expect(page.locator(".rich-message .app-mention-invocation .app-mention-chip-avatar-face")).toHaveCount(0);
+  const styles = await page.locator(".rich-message .app-mention-invocation").evaluateAll((els) =>
+    els.map((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        inHandoff: Boolean(el.closest(".app-mention-handoff")),
+        display: cs.display,
+        fontWeight: Number(cs.fontWeight),
+        borderTopLeftRadius: cs.borderTopLeftRadius,
+      };
+    }),
+  );
+  for (const style of styles) {
+    if (!style.inHandoff) expect(style.display).toBe("inline");
+    expect(style.fontWeight).toBeGreaterThanOrEqual(600);
+    expect(style.borderTopLeftRadius).toBe("5px");
+  }
 });
 
 

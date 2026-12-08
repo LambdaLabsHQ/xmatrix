@@ -66,8 +66,22 @@ function selectionText(value: unknown): value is string {
 export function isOperationalInvocationSpan(body: string, start: number, end: number,
   ranges: readonly NonOperationalMentionRange[] = nonOperationalMentionRanges(body)): boolean {
   return (start === 0 || /[\s([{]/u.test(body[start - 1]!)) &&
-    (end === body.length || /[\s\]}).,!?;，。！？；]/u.test(body[end]!)) &&
+    (end === body.length || /[\s\]})(.!?;,，。！？；]/u.test(body[end]!)) &&
     isOperationalMentionStart(start, ranges);
+}
+
+/**
+ * Whether one selection's offsets and mention text are wire-ready for `body`.
+ * Composer send and envelope building use this before hashing so a retired or
+ * mistyped pick never reaches fail-closed parse as a client defect.
+ */
+export function agentInvocationSelectionWireOk(body: string, selection: {
+  start: number; end: number; text: string;
+}, ranges: readonly NonOperationalMentionRange[] = nonOperationalMentionRanges(body)): boolean {
+  return Number.isSafeInteger(selection.start) && Number.isSafeInteger(selection.end) &&
+    selection.start >= 0 && selection.end > selection.start && selection.end <= body.length &&
+    selectionText(selection.text) && body.slice(selection.start, selection.end) === selection.text &&
+    isOperationalInvocationSpan(body, selection.start, selection.end, ranges);
 }
 
 /** The server supplies the authoritative body hash/revision, not values copied
@@ -88,13 +102,16 @@ export function parseAgentInvocationSelections(value: unknown, source: {
   let previousEnd = 0;
   const selections = row.selections.map(value => {
     const item = record(value, ["start", "end", "text", "target"]);
-    if (typeof item.start !== "number" || typeof item.end !== "number" ||
-        !Number.isSafeInteger(item.start) || !Number.isSafeInteger(item.end) ||
-        item.start < previousEnd || item.end <= item.start || item.end > source.body.length ||
-        !selectionText(item.text) || source.body.slice(item.start, item.end) !== item.text ||
-        !isOperationalInvocationSpan(source.body, item.start, item.end, ranges)) throw new Error("Invalid invocation selection span");
-    previousEnd = item.end;
-    return { start: item.start, end: item.end, text: item.text, target: target(item.target, source.spaceId) };
+    const start = item.start;
+    const end = item.end;
+    const text = item.text;
+    if (typeof start !== "number" || typeof end !== "number" || typeof text !== "string" ||
+        start < previousEnd ||
+        !agentInvocationSelectionWireOk(source.body, { start, end, text }, ranges)) {
+      throw new Error("Invalid invocation selection span");
+    }
+    previousEnd = end;
+    return { start, end, text, target: target(item.target, source.spaceId) };
   });
   return { schemaVersion: 1, sourceRevision: source.revision, sourceBodyHash: source.bodyHash, selections };
 }

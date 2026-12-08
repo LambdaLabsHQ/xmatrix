@@ -5,9 +5,11 @@ import type { Env } from "./types";
 import { registerAgentRebornRoutes } from "./index-routes-agent-reborn";
 import { registerAgentRegistrationRoutes } from "./index-routes-agent-registration";
 import { registerAgentRoutingRoutes } from "./index-routes-agent-routing";
+import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
 import { actorUserId, requireAuth, requireHumanAuth, jsonErrors } from "./index-shared";
 import { claimFirstMessageLaunch, dispatchRegistrationLaunchAnyway, messageAskAction, showFirstMessageLaunch } from "./registration-launch-dispatch";
 import { runtimePlacement, runtimeRepository } from "./runtime";
+import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
 import { summonFirstMessageHarness } from "./product-message-post-commit";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
@@ -55,6 +57,10 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post("/api/channels/:channelId/agent-launches/query", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
+    if (authUser.agentRun) {
+      const denied = await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]);
+      if (denied) return denied;
+    }
     const body = await c.req.json().catch(() => ({})) as { sourceMessageIds?: unknown; cursor?: unknown; pageSize?: unknown };
     if (!Array.isArray(body.sourceMessageIds) || body.sourceMessageIds.length > 100 ||
         body.sourceMessageIds.some((value) => typeof value !== "string")) {
@@ -66,11 +72,28 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
           Number(body.pageSize) < 1 || Number(body.pageSize) > 100))) {
       return c.json({ error: "Invalid invocation pagination" }, 400);
     }
-    return c.json(await runtimeRepository(c.env).queryAgentLaunches({ requestId: crypto.randomUUID(),
-      channelId, sourceMessageIds: body.sourceMessageIds as string[],
+    const requestId = crypto.randomUUID();
+    const { placement, fromCache } = await postgresCachedMessageRoute(c.env, channelId, `agent-launches-route:${requestId}`);
+    const queryInput = {
+      requestId,
+      channelId,
+      sourceMessageIds: body.sourceMessageIds as string[],
       ...(body.cursor === undefined ? {} : { cursor: body.cursor as string | null }),
       ...(body.pageSize === undefined ? {} : { pageSize: Number(body.pageSize) }),
-      actorUserId: actorUserId(authUser) }), 200, NO_STORE);
+      actorUserId: actorUserId(authUser),
+    };
+    try {
+      return c.json(await runtimeRepository(c.env).queryAgentLaunches({
+        ...queryInput,
+        resolvedPlacement: placement,
+      }), 200, NO_STORE);
+    } catch (error) {
+      if (fromCache && (error as { status?: unknown })?.status !== 403) {
+        evictCachedMessageRoute(c.env, channelId);
+        return c.json(await runtimeRepository(c.env).queryAgentLaunches(queryInput), 200, NO_STORE);
+      }
+      throw error;
+    }
   }));
 
   /* "Start": the author starts one summon its send did not launch. The
@@ -140,6 +163,10 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: "channelId is required" }, 400);
     }
     const channelId = body.channelId.trim();
+    if (authUser.agentRun) {
+      const denied = await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]);
+      if (denied) return denied;
+    }
     const retried = await runtimeRepository(c.env).retryAgentLaunch({ requestId: crypto.randomUUID(),
       launchId: c.req.param("launchId"), channelId, actorUserId: actorUserId(authUser), at: new Date().toISOString() });
     await dispatchPreparedAgentLaunches({ env: c.env, channelId, launchIds: [c.req.param("launchId")] });

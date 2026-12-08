@@ -10,11 +10,13 @@
  * zero client-side history parking guesses, zero synthetic `liveWork` rows.
  */
 
+import { evalTraceSurfaceMode } from "@xmatrix/core-mbt";
 import {
   isActiveWorkingPresenceVerb,
   pipeValue,
   workingPresenceActorKey,
   type AgentInstancePresence,
+  type BlockEvaluationTraceRecord,
   type ChannelActivity,
   type FaceOf,
   type WorkingPresenceRecord,
@@ -44,6 +46,8 @@ export interface InlineRowCursorDescriptor {
   readonly face?: FaceOf;
   readonly liveInstanceId?: string;
   readonly persistedWorkStartedAt?: string;
+  readonly charOffset?: number;
+  readonly charEnd?: number;
   readonly selectionStart?: number;
   readonly selectionEnd?: number;
 }
@@ -86,9 +90,32 @@ export interface BlockCursorAssignment {
 }
 
 function isRenderableHostBlock(row: TimelineItem): boolean {
-  if (row.autoFold || row.recalledAt) return false;
+  if (row.recalledAt) return false;
   if (timelineItemActivity(row)?.kind === "work") return false;
   return Boolean(row.messageId || row.id);
+}
+
+function registerRowAliases(row: TimelineItem, hostKey: string, aliasToHostBlock: Map<string, string>): void {
+  aliasToHostBlock.set(hostKey, hostKey);
+  if (row.id !== hostKey) aliasToHostBlock.set(row.id, hostKey);
+  if (row.messageId && row.messageId !== hostKey) aliasToHostBlock.set(row.messageId, hostKey);
+  const registerChild = (child: TimelineItem) => {
+    if (child.messageId) aliasToHostBlock.set(child.messageId, hostKey);
+    if (child.id) aliasToHostBlock.set(child.id, hostKey);
+    for (const receipt of child.connectorResults ?? []) {
+      if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
+      if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
+    }
+  };
+  for (const child of row.folded ?? []) registerChild(child);
+  for (const child of row.autoFold?.items ?? []) registerChild(child);
+  for (const call of row.connectorCalls ?? []) registerChild(call);
+  for (const trace of row.attachedWorkTraces ?? []) registerChild(trace);
+  for (const trace of row.attachedConnectorTraces ?? []) registerChild(trace);
+  for (const receipt of row.connectorResults ?? []) {
+    if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
+    if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
+  }
 }
 
 function rowBlockKey(row: TimelineItem): string {
@@ -124,7 +151,8 @@ function resolveAgentDisplay(
 
 interface TimelineHostIndex {
   readonly hostBlockIds: ReadonlySet<string>;
-  readonly workRowToHostBlock: ReadonlyMap<string, string>;
+  readonly aliasToHostBlock: ReadonlyMap<string, string>;
+  readonly knownNonHostIds: ReadonlySet<string>;
   readonly lastHostBlockId?: string;
   readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
   readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
@@ -132,46 +160,120 @@ interface TimelineHostIndex {
 
 function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const hostBlockIds = new Set<string>();
-  const workRowToHostBlock = new Map<string, string>();
+  const aliasToHostBlock = new Map<string, string>();
+  const knownNonHostIds = new Set<string>();
   const persistedWorkStartedAtByInstance = new Map<string, string>();
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>();
   let lastHostBlockId: string | undefined;
 
   for (const row of rows) {
+    const recordLiveWork = (trace: TimelineItem) => {
+      const traceActivity = trace.recalledAt ? undefined : timelineItemActivity(trace);
+      if (traceActivity?.kind === "work" && traceActivity.inProgress && trace.senderInstanceId) {
+        if (traceActivity.startedAt) persistedWorkStartedAtByInstance.set(trace.senderInstanceId, traceActivity.startedAt);
+        persistedWorkByInstance.set(trace.senderInstanceId, {
+          activity: traceActivity,
+          ...(trace.messageId ? { messageId: trace.messageId } : {}),
+        });
+      }
+    };
     if (isRenderableHostBlock(row)) {
       const key = rowBlockKey(row);
       hostBlockIds.add(key);
-      if (row.id !== key) hostBlockIds.add(row.id);
+      registerRowAliases(row, key, aliasToHostBlock);
+      for (const trace of row.attachedWorkTraces ?? []) recordLiveWork(trace);
       lastHostBlockId = key;
       continue;
     }
-    const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-    if (activity?.kind === "work") {
-      if (activity.inProgress && row.senderInstanceId) {
-        if (activity.startedAt) persistedWorkStartedAtByInstance.set(row.senderInstanceId, activity.startedAt);
-        persistedWorkByInstance.set(row.senderInstanceId, {
-          activity,
-          ...(row.messageId ? { messageId: row.messageId } : {}),
-        });
+    const key = rowBlockKey(row);
+    knownNonHostIds.add(key);
+    if (row.id !== key) knownNonHostIds.add(row.id);
+    if (row.foldedWorkTraces?.length) {
+      for (const trace of row.foldedWorkTraces) {
+        if (trace.messageId) knownNonHostIds.add(trace.messageId);
+        if (trace.id) knownNonHostIds.add(trace.id);
+        recordLiveWork(trace);
       }
-      if (lastHostBlockId) {
-        const key = rowBlockKey(row);
-        workRowToHostBlock.set(key, lastHostBlockId);
-        if (row.id !== key) workRowToHostBlock.set(row.id, lastHostBlockId);
-      }
+    } else {
+      recordLiveWork(row);
+    }
+    if (lastHostBlockId) {
+      aliasToHostBlock.set(key, lastHostBlockId);
+      if (row.id !== key) aliasToHostBlock.set(row.id, lastHostBlockId);
     }
   }
-  // If a work row appeared before any host block, map it to the last host block once known.
+  // If a work/recalled row appeared before any host block, map it to the last host block once known.
   if (lastHostBlockId) {
-    for (const row of rows) {
-      const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-      if (activity?.kind !== "work") continue;
-      const key = rowBlockKey(row);
-      if (!workRowToHostBlock.has(key)) workRowToHostBlock.set(key, lastHostBlockId);
+    for (const id of knownNonHostIds) {
+      if (!aliasToHostBlock.has(id)) aliasToHostBlock.set(id, lastHostBlockId);
     }
   }
 
-  return { hostBlockIds, workRowToHostBlock, lastHostBlockId, persistedWorkStartedAtByInstance, persistedWorkByInstance };
+  return {
+    hostBlockIds,
+    aliasToHostBlock,
+    knownNonHostIds,
+    lastHostBlockId,
+    persistedWorkStartedAtByInstance,
+    persistedWorkByInstance,
+  };
+}
+
+export interface HostedCommentThreadLike {
+  readonly id: string;
+  readonly targetMessageId: string;
+  readonly root: { readonly id?: string; readonly messageId?: string; readonly clientMessageId?: string };
+  readonly replies: readonly { readonly id?: string; readonly messageId?: string; readonly clientMessageId?: string }[];
+}
+
+/**
+ * Filters non-rendered timeline messages while recording `loadedMessageIds` and
+ * `blockAliases` (hosted inline comments -> target block, other filtered messages
+ * -> nearest preceding visible block) so `projectChannelAttention` and jumps never
+ * mistake loaded-but-filtered rows for unloaded older history.
+ */
+export function filterTimelineForAttention(params: {
+  readonly timeline: readonly TimelineItem[];
+  readonly hostedThreads: Iterable<HostedCommentThreadLike>;
+  readonly hostedMessageIds: ReadonlySet<string>;
+  readonly isFilteredOut: (item: TimelineItem) => boolean;
+}): {
+  readonly visibleTimeline: readonly TimelineItem[];
+  readonly loadedMessageIds: ReadonlySet<string>;
+  readonly blockAliases: ReadonlyMap<string, string>;
+} {
+  const { timeline, hostedThreads, hostedMessageIds, isFilteredOut } = params;
+  const loadedMessageIds = new Set<string>();
+  const blockAliases = new Map<string, string>();
+  for (const thread of hostedThreads) {
+    const rootHosted = hostedMessageIds.has(thread.id)
+      || Boolean(thread.root.id && hostedMessageIds.has(thread.root.id))
+      || Boolean(thread.root.messageId && hostedMessageIds.has(thread.root.messageId));
+    if (!rootHosted) continue;
+    blockAliases.set(thread.id, thread.targetMessageId);
+    if (thread.root.id) blockAliases.set(thread.root.id, thread.targetMessageId);
+    if (thread.root.messageId) blockAliases.set(thread.root.messageId, thread.targetMessageId);
+    for (const reply of thread.replies) {
+      if (reply.messageId) blockAliases.set(reply.messageId, thread.targetMessageId);
+      if (reply.id) blockAliases.set(reply.id, thread.targetMessageId);
+    }
+  }
+  const visibleTimeline: TimelineItem[] = [];
+  let lastVisibleKey: string | undefined;
+  for (const item of timeline) {
+    if (item.id) loadedMessageIds.add(item.id);
+    if (item.messageId) loadedMessageIds.add(item.messageId);
+    if (isFilteredOut(item)) {
+      if (lastVisibleKey) {
+        if (item.messageId && !blockAliases.has(item.messageId)) blockAliases.set(item.messageId, lastVisibleKey);
+        if (item.id && !blockAliases.has(item.id)) blockAliases.set(item.id, lastVisibleKey);
+      }
+      continue;
+    }
+    lastVisibleKey = item.messageId || item.id;
+    visibleTimeline.push(item);
+  }
+  return { visibleTimeline, loadedMessageIds, blockAliases };
 }
 
 /**
@@ -182,22 +284,87 @@ export function projectChannelAttention(params: {
   readonly foldedRows: readonly TimelineItem[];
   readonly workingCursors: readonly WorkingPresenceRecord[];
   readonly onlineInstances: readonly AgentInstancePresence[];
+  /**
+   * True when the Channel's authoritative presence roster has hydrated (so an empty
+   * `onlineInstances` means zero live Agents rather than "roster not loaded yet").
+   */
+  readonly rosterKnown?: boolean;
   readonly cursorDirectory: CursorDirectoryLike;
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly viewerUserId?: string | null;
+  readonly hasOlderMessages?: boolean;
+  /** Optional mapping from filtered/hosted message IDs (e.g. inline comments, recalled rows) to a visible host message ID. */
+  readonly blockAliases?: ReadonlyMap<string, string>;
+  /** Optional set of all loaded message IDs in `timeline` so filtered-out loaded rows are never misclassified as unloaded older history. */
+  readonly loadedMessageIds?: ReadonlySet<string>;
+  /** Authoritative block-level evaluation traces from `data.block_evaluation_traces` (outside `channel_messages`). */
+  readonly evaluationTraces?: readonly BlockEvaluationTraceRecord[];
 }): ChannelAttentionProjection {
   const {
     foldedRows,
     workingCursors,
     onlineInstances,
+    rosterKnown,
     cursorDirectory,
     workingCursorColors,
     viewerUserId,
+    hasOlderMessages = false,
+    blockAliases,
+    loadedMessageIds,
+    evaluationTraces = [],
   } = params;
 
   const index = indexTimelineHosts(foldedRows);
+  const resolveHostBlock = (rawBlockId: string | undefined): string | undefined => {
+    if (!rawBlockId) return undefined;
+    const direct = index.aliasToHostBlock.get(rawBlockId);
+    if (direct) return direct;
+    const aliased = blockAliases?.get(rawBlockId);
+    return aliased ? index.aliasToHostBlock.get(aliased) : undefined;
+  };
+  const isKnownLoadedNonHost = (rawBlockId: string): boolean =>
+    index.knownNonHostIds.has(rawBlockId) || Boolean(loadedMessageIds?.has(rawBlockId));
   const onlineById = new Map<string, AgentInstancePresence>();
   for (const inst of onlineInstances) onlineById.set(inst.id, inst);
+  const rosterAuthoritative = rosterKnown ?? onlineById.size > 0;
+  const isOnlineAgent = (instanceId: string): boolean =>
+    rosterAuthoritative ? onlineById.has(instanceId) : true;
+
+  const persistedWorkStartedAtByInstance = new Map<string, string>(index.persistedWorkStartedAtByInstance);
+  const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>(index.persistedWorkByInstance);
+  const ledgerTracesByHostKey = new Map<string, BlockEvaluationTraceRecord[]>();
+
+  for (const trace of evaluationTraces) {
+    const hasActiveCursorForActor = Boolean(
+      trace.actorInstanceId && isOnlineAgent(trace.actorInstanceId),
+    );
+    const activeTurn = trace.status === "running"
+      ? ([...trace.turns].reverse().find((t) => t.inProgress) ?? trace.turns[trace.turns.length - 1])
+      : undefined;
+    if (activeTurn && trace.actorInstanceId) {
+      if (activeTurn.startedAt) persistedWorkStartedAtByInstance.set(trace.actorInstanceId, activeTurn.startedAt);
+      persistedWorkByInstance.set(trace.actorInstanceId, {
+        activity: {
+          kind: "work",
+          startedAt: activeTurn.startedAt,
+          endedAt: activeTurn.endedAt,
+          steps: [...activeTurn.steps],
+          inProgress: true,
+        },
+        messageId: trace.evaluationId,
+      });
+    }
+    const resolvedSubject = trace.subjectBlockId ? resolveHostBlock(trace.subjectBlockId) : undefined;
+    const mode = evalTraceSurfaceMode({
+      isRunning: trace.status === "running",
+      hasActiveCursorForActor,
+      hasSubjectBlock: Boolean(resolvedSubject),
+    });
+    if (mode !== "block_provenance_badge" || !resolvedSubject) continue;
+    const list = ledgerTracesByHostKey.get(resolvedSubject);
+    if (list) list.push(trace);
+    else ledgerTracesByHostKey.set(resolvedSubject, [trace]);
+  }
 
   const agentCursorsByBlock = new Map<string, PlacedAgentCursor[]>();
   const tailAgentCursors: PlacedAgentCursor[] = [];
@@ -212,13 +379,23 @@ export function projectChannelAttention(params: {
         if (record.actor.kind === "user") {
           return !viewerUserId || record.actor.id !== viewerUserId;
         }
-        return onlineById.size === 0 || onlineById.has(record.actor.id);
+        return isOnlineAgent(record.actor.id);
       }),
     // 2. Place each record onto at most one block (or tail slot on an empty channel).
     (records) => {
       for (const record of records) {
         if (record.actor.kind === "user") {
-          effectiveWorkingCursors.push(record);
+          const resolvedUserBlockId = record.blockId
+            ? (resolveHostBlock(record.blockId)
+              ?? (hasOlderMessages && !isKnownLoadedNonHost(record.blockId)
+                ? record.blockId
+                : (isActiveWorkingPresenceVerb(record.verb) ? index.lastHostBlockId : undefined)))
+            : undefined;
+          effectiveWorkingCursors.push(
+            resolvedUserBlockId !== record.blockId
+              ? (resolvedUserBlockId ? { ...record, blockId: resolvedUserBlockId } : { ...record, blockId: undefined })
+              : record,
+          );
           continue;
         }
         const instanceId = record.actor.id;
@@ -226,23 +403,36 @@ export function projectChannelAttention(params: {
         seenAgentIds.add(instanceId);
 
         const active = isActiveWorkingPresenceVerb(record.verb);
+        const allowTailHostFallback = active && record.verb !== "reading";
         const rawBlockId = record.blockId;
-        const resolvedBlockId = rawBlockId
-          ? (index.hostBlockIds.has(rawBlockId)
-            ? rawBlockId
-            : (index.workRowToHostBlock.get(rawBlockId) ?? rawBlockId))
-          : (active ? index.lastHostBlockId : undefined);
+        let resolvedBlockId: string | undefined;
+        if (rawBlockId) {
+          resolvedBlockId = resolveHostBlock(rawBlockId);
+          if (!resolvedBlockId) {
+            if (hasOlderMessages && !isKnownLoadedNonHost(rawBlockId)) {
+              // Unloaded older history block: preserve rawBlockId so offscreen viewport
+              // partitioning surfaces it at the top edge until older history is loaded.
+              resolvedBlockId = rawBlockId;
+            } else if (allowTailHostFallback) {
+              // All history is loaded (or rawBlockId was a loaded filtered/recalled/comment row):
+              // keep active non-reading cursors anchored to a visible host block instead of vanishing.
+              resolvedBlockId = index.lastHostBlockId;
+            }
+          }
+        } else if (allowTailHostFallback) {
+          resolvedBlockId = index.lastHostBlockId;
+        }
 
         const effectiveRecord: WorkingPresenceRecord =
-          resolvedBlockId && resolvedBlockId !== record.blockId
-            ? { ...record, blockId: resolvedBlockId }
+          resolvedBlockId !== record.blockId
+            ? (resolvedBlockId ? { ...record, blockId: resolvedBlockId } : { ...record, blockId: undefined })
             : record;
         if (effectiveRecord.blockId) {
           effectiveWorkingCursors.push(effectiveRecord);
         }
 
         const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
-        const persistedStartedAt = index.persistedWorkStartedAtByInstance.get(instanceId);
+        const persistedStartedAt = persistedWorkStartedAtByInstance.get(instanceId);
         const isReading = record.verb === "reading";
         const showCaret = active && !isReading;
         const verbText = !active
@@ -263,6 +453,8 @@ export function projectChannelAttention(params: {
           face: display.face,
           ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
           ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
+          ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+          ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
         };
 
         const placed: PlacedAgentCursor = {
@@ -277,8 +469,8 @@ export function projectChannelAttention(params: {
           const list = agentCursorsByBlock.get(resolvedBlockId);
           if (list) list.push(placed);
           else agentCursorsByBlock.set(resolvedBlockId, [placed]);
-        } else if (!rawBlockId && active && !index.lastHostBlockId) {
-          // Brand-new empty channel with no content blocks yet: render in the single tail slot.
+        } else if (active && !index.lastHostBlockId && (!rawBlockId || !hasOlderMessages || index.knownNonHostIds.has(rawBlockId))) {
+          // Brand-new empty channel (or only non-host rows): render in the single tail slot.
           tailAgentCursors.push(placed);
         }
       }
@@ -286,21 +478,68 @@ export function projectChannelAttention(params: {
     },
   );
 
-  const visibleRows = foldedRows.filter((row) => {
-    const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-    if (activity?.kind === "work" && activity.inProgress && row.senderInstanceId) {
-      return !(onlineById.size === 0 || onlineById.has(row.senderInstanceId));
+  const isWorkTraceExcludedFromDocumentFlow = (item: TimelineItem, hasSubjectBlock: boolean): boolean => {
+    const activity = item.recalledAt ? undefined : timelineItemActivity(item);
+    if (activity?.kind !== "work") return false;
+    const hasActiveCursorForActor = Boolean(
+      item.senderInstanceId && isOnlineAgent(item.senderInstanceId),
+    );
+    const mode = evalTraceSurfaceMode({
+      isRunning: Boolean(activity.inProgress),
+      hasActiveCursorForActor,
+      hasSubjectBlock,
+    });
+    return mode !== "block_provenance_badge";
+  };
+
+  const visibleRows: TimelineItem[] = [];
+  for (const row of foldedRows) {
+    // Unanchored work rows (standalone or folded) failed causal host attachment in
+    // `buildConversationRows`, so `hasSubjectBlock` is false: `evalTraceSurfaceMode`
+    // routes them strictly to `cursor_only` or `instance_popover_only` — never into the
+    // document prose stream or document tail.
+    if (row.foldedWorkTraces?.length) {
+      const visibleFolded = row.foldedWorkTraces.filter(
+        (trace) => !isWorkTraceExcludedFromDocumentFlow(trace, false),
+      );
+      if (visibleFolded.length === 0) continue;
+      if (visibleFolded.length === row.foldedWorkTraces.length) {
+        visibleRows.push(row);
+      } else if (visibleFolded.length === 1) {
+        visibleRows.push({ ...visibleFolded[0]!, continuation: true });
+      } else {
+        visibleRows.push({ ...row, folded: visibleFolded, foldedWorkTraces: visibleFolded });
+      }
+      continue;
     }
-    return true;
-  });
+    if (isWorkTraceExcludedFromDocumentFlow(row, false)) continue;
+    const hostKey = rowBlockKey(row);
+    const ledgerTraces = ledgerTracesByHostKey.get(hostKey);
+    const rowHasSubject = Boolean(row.messageId || row.id);
+    const visibleTraces = row.attachedWorkTraces?.length
+      ? row.attachedWorkTraces.filter((trace) => !isWorkTraceExcludedFromDocumentFlow(trace, rowHasSubject))
+      : undefined;
+    const tracesChanged = Boolean(
+      row.attachedWorkTraces?.length && visibleTraces && visibleTraces.length !== row.attachedWorkTraces.length,
+    );
+    if (!tracesChanged && !ledgerTraces?.length) {
+      visibleRows.push(row);
+    } else {
+      visibleRows.push({
+        ...row,
+        ...(tracesChanged ? { attachedWorkTraces: visibleTraces && visibleTraces.length > 0 ? visibleTraces : undefined } : {}),
+        ...(ledgerTraces?.length ? { ledgerEvaluationTraces: ledgerTraces } : {}),
+      });
+    }
+  }
 
   return {
     visibleRows,
     agentCursorsByBlock,
     tailAgentCursors,
     effectiveWorkingCursors,
-    persistedWorkStartedAtByInstance: index.persistedWorkStartedAtByInstance,
-    persistedWorkByInstance: index.persistedWorkByInstance,
+    persistedWorkStartedAtByInstance,
+    persistedWorkByInstance,
   };
 }
 
@@ -336,6 +575,8 @@ export function resolveBlockCursorAssignment(params: {
       verbText: formatWorkingCursorAction(record, viewerUserId),
       showCaret,
       face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
+      ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+      ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
       ...selection,
     };
   });

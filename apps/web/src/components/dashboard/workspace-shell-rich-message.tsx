@@ -9,6 +9,8 @@ import {
   Fragment,
   memo,
   useContext,
+  useLayoutEffect,
+  useRef,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -32,12 +34,15 @@ import {
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
+  INLINE_COMMENT_SLOT_TAG,
   applyCollaborativeSelectionsToHast,
+  collectVisibleHastText,
   normalizeSelectionRange,
   sliceHastTextNode,
   type CollaborativeSelectionRange,
   type SelectionHastNode,
 } from "./collaborative-selection";
+import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
 
@@ -94,6 +99,118 @@ const CARET_BLOCK_CONTAINERS = new Set([
 ]);
 const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 const CollaborativeCursorContext = createContext<RichMessageCollaborativeCursor | undefined>(undefined);
+export type InlineCommentSlotRenderFn = (
+  commentIds: readonly string[],
+  anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+) => ReactNode;
+
+export interface InlineCommentSlotContextValue {
+  readonly renderSlot: InlineCommentSlotRenderFn;
+  readonly getPortalHost?: (commentId: string) => HTMLDivElement | null;
+  readonly alignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>;
+}
+
+const InlineCommentSlotContext = createContext<InlineCommentSlotContextValue | undefined>(undefined);
+
+export function InlineCommentSlotProvider({
+  value,
+  children,
+}: {
+  readonly value: InlineCommentSlotRenderFn | InlineCommentSlotContextValue | undefined;
+  readonly children: ReactNode;
+}) {
+  const normalized: InlineCommentSlotContextValue | undefined =
+    typeof value === "function" ? { renderSlot: value } : value;
+  return <InlineCommentSlotContext.Provider value={normalized}>{children}</InlineCommentSlotContext.Provider>;
+}
+
+function attachPortalHostsPreservingFocus(
+  slotEl: HTMLDivElement,
+  hosts: readonly HTMLDivElement[],
+): void {
+  const doc = slotEl.ownerDocument;
+  const active = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+  const restoreFocus = Boolean(active && hosts.some((host) => host.contains(active)));
+  const selection =
+    restoreFocus && (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement)
+      ? {
+          start: active.selectionStart,
+          end: active.selectionEnd,
+          direction: active.selectionDirection ?? undefined,
+        }
+      : null;
+
+  let unchanged = slotEl.childElementCount === hosts.length;
+  if (unchanged) {
+    for (let i = 0; i < hosts.length; i += 1) {
+      if (slotEl.children[i] !== hosts[i]) {
+        unchanged = false;
+        break;
+      }
+    }
+  }
+  if (unchanged) return;
+
+  for (let i = 0; i < hosts.length; i += 1) {
+    const host = hosts[i]!;
+    const current = slotEl.children[i];
+    if (current !== host) {
+      slotEl.insertBefore(host, current ?? null);
+    }
+  }
+  while (slotEl.childElementCount > hosts.length) {
+    slotEl.lastElementChild?.remove();
+  }
+
+  if (restoreFocus && active && doc.activeElement !== active) {
+    active.focus({ preventScroll: true });
+    if (selection && (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement)) {
+      active.setSelectionRange(selection.start, selection.end, selection.direction);
+    }
+  }
+}
+
+function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
+  const ctx = useContext(InlineCommentSlotContext);
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  const ids = rawIds ? rawIds.split(",").map((id) => id.trim()).filter(Boolean) : [];
+  const usePortalHosts = Boolean(ctx?.getPortalHost);
+
+  useLayoutEffect(() => {
+    if (!usePortalHosts || !ctx?.getPortalHost || !slotRef.current) return;
+    const hosts: HTMLDivElement[] = [];
+    for (const id of ids) {
+      const host = ctx.getPortalHost(id);
+      if (host) hosts.push(host);
+    }
+    attachPortalHostsPreservingFocus(slotRef.current, hosts);
+  });
+
+  if (!ctx || ids.length === 0) return null;
+  if (usePortalHosts) {
+    return (
+      <div
+        ref={slotRef}
+        data-inline-comment-slot="true"
+        data-comment-slot-ids={ids.join(",")}
+        className="block w-full"
+        onClick={(event) => event.stopPropagation()}
+      />
+    );
+  }
+  const content = ctx.renderSlot(ids, ctx.alignments);
+  if (!content) return null;
+  return (
+    <div
+      data-inline-comment-slot="true"
+      data-comment-slot-ids={ids.join(",")}
+      className="block w-full"
+      onClick={(event) => event.stopPropagation()}
+    >
+      {content}
+    </div>
+  );
+}
 
 function CollaborativeCursorSlot() {
   const cursor = useContext(CollaborativeCursorContext);
@@ -101,21 +218,6 @@ function CollaborativeCursorSlot() {
 }
 
 type HastNode = SelectionHastNode;
-
-const CURSOR_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
-
-function collectRenderedText(node: HastNode, out: string[] = []): string {
-  if (!Array.isArray(node.children)) return "";
-  if (node.type === "element" && node.tagName && CURSOR_SKIP_TAGS.has(node.tagName)) return "";
-  for (const child of node.children) {
-    if (child.type === "text" && typeof child.value === "string") {
-      out.push(child.value);
-    } else {
-      collectRenderedText(child, out);
-    }
-  }
-  return out.join("");
-}
 
 function collectActiveSelections(
   cursor: RichMessageCollaborativeCursor | undefined,
@@ -126,7 +228,7 @@ function collectActiveSelections(
   const add = (range: CollaborativeSelectionRange) => {
     const valid = normalizeSelectionRange(range.start, range.end);
     if (!valid) return;
-    const key = `${range.color}:${valid.start}:${valid.end}`;
+    const key = `${range.color}:${valid.start}:${valid.end}:${range.commentId ?? ""}`;
     if (seen.has(key)) return;
     seen.add(key);
     ranges.push({ ...range, start: valid.start, end: valid.end });
@@ -171,6 +273,7 @@ function rehypeCollaborativeCursor(
   options?: {
     readonly rawSource?: string;
     readonly selections?: readonly CollaborativeSelectionRange[];
+    readonly visualLineBreaks?: ReadonlyMap<string, number>;
   },
 ) {
   return (tree: HastNode) => {
@@ -187,7 +290,7 @@ function rehypeCollaborativeCursor(
 
       let insertedMidBlock = false;
       if (targetRange) {
-        const renderedText = collectRenderedText(tree);
+        const renderedText = collectVisibleHastText(tree);
         const totalRendered = renderedText.length;
         const mapped = options?.rawSource
           ? mapRawRangeToRendered(options.rawSource, renderedText, targetRange.start, targetRange.end)
@@ -200,7 +303,6 @@ function rehypeCollaborativeCursor(
           let offset = 0;
           const visit = (node: HastNode) => {
             if (insertedMidBlock || !Array.isArray(node.children)) return;
-            if (node.type === "element" && node.tagName && CURSOR_SKIP_TAGS.has(node.tagName)) return;
             const nextChildren: HastNode[] = [];
             for (const child of node.children) {
               if (!insertedMidBlock && child.type === "text" && typeof child.value === "string") {
@@ -267,6 +369,9 @@ function rehypeCollaborativeCursor(
       applyCollaborativeSelectionsToHast(tree, activeSelections, {
         rawSource: options?.rawSource,
         mapRawRange: mapRawRangeToRendered,
+        ...(options?.visualLineBreaks && options.visualLineBreaks.size > 0
+          ? { visualLineBreaks: options.visualLineBreaks }
+          : {}),
       });
     }
   };
@@ -331,6 +436,8 @@ type RichMessageInput = {
   collaborativeCursor?: RichMessageCollaborativeCursor;
   /** Remote collaborators' active text selections (`start < end`) to highlight in ~22% cursor color. */
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
+  /** Measured block-local visual line-end offsets so inline comments open directly below their highlighted line. */
+  visualLineBreaks?: ReadonlyMap<string, number>;
 };
 
 export const RichMessageContent = memo(function RichMessageContent(input: RichMessageInput) {
@@ -356,9 +463,9 @@ interface CachedStableBlock {
   readonly nornRunBlockCount: number;
 }
 
-const STABLE_BLOCK_CACHE_LIMIT = 256;
+const STABLE_BLOCK_CACHE_LIMIT = 1024;
 const stableBlockCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
-const STATIC_MESSAGE_CACHE_LIMIT = 256;
+const STATIC_MESSAGE_CACHE_LIMIT = 1024;
 const staticMessageCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
 
 function getComponentsMarkdownCache(
@@ -465,6 +572,7 @@ export function prepareRichMessageContent({
   connectorChip,
   collaborativeCursor,
   collaborativeSelections,
+  visualLineBreaks,
 }: RichMessageInput) {
   const picturedPlaces = new Set<number>();
   const nornRunBlocks = { count: 0 };
@@ -497,13 +605,15 @@ export function prepareRichMessageContent({
     : renderedBody;
 
   const baseComponents = picturingComponents(components);
-  const resolvedComponents = collaborativeCursor
+  const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
+  const hasCommentAnchors = activeSelections.some((selection) => selection.kind === "anchor" && Boolean(selection.commentId));
+  const resolvedComponents = collaborativeCursor || hasCommentAnchors
     ? ({
         ...baseComponents,
-        [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot,
+        ...(collaborativeCursor ? { [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot } : {}),
+        ...(hasCommentAnchors ? { [INLINE_COMMENT_SLOT_TAG]: InlineCommentSlot } : {}),
       } as Components)
     : baseComponents;
-  const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
   const useIncrementalBlocks = streaming && !collapsed && !renderPlainText && !command
     && activeSelections.length === 0
     && (!collaborativeCursor || typeof collaborativeCursor.editEndOffset !== "number");
@@ -533,6 +643,7 @@ export function prepareRichMessageContent({
             {
               ...(rawSource ? { rawSource } : {}),
               ...(activeSelections.length > 0 ? { selections: activeSelections } : {}),
+              ...(visualLineBreaks && visualLineBreaks.size > 0 ? { visualLineBreaks } : {}),
             },
           ],
         ]

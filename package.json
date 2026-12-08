@@ -10,7 +10,7 @@
     "dev:stack": "node scripts/dev-stack.mjs",
     "build": "turbo build",
     "ci": "node scripts/ci.mjs",
-    "check": "pnpm check:reachability && pnpm check:unused-imports && pnpm check:css-duplicate-rules && pnpm check:duplicates && pnpm check:line-limit && pnpm check:lifecycle && pnpm check:problem-surface",
+    "check": "pnpm check:reachability && pnpm check:unused-imports && pnpm check:css-duplicate-rules && pnpm check:duplicates && pnpm check:line-limit && pnpm check:lifecycle && pnpm check:declarative-controls && pnpm check:formal-hygiene && pnpm check:problem-surface",
     "check:reachability": "node scripts/check-reachability.mjs",
     "check:css-duplicate-rules": "node scripts/check-css-duplicate-rules.mjs",
     "check:duplicates": "node scripts/check-duplicates.mjs",
@@ -46,6 +46,8 @@
     "mock:agent": "pnpm --filter @xmatrix/mock-agent start",
     "check:line-limit": "node scripts/check-line-limit.mjs",
     "check:lifecycle": "node scripts/check-lifecycle-ratchet.mjs",
+    "check:declarative-controls": "node scripts/check-declarative-control-invariants.mjs",
+    "check:formal-hygiene": "node scripts/check-formal-verification-hygiene.mjs",
     "check:problem-surface": "node scripts/check-problem-surface.mjs",
     "check:unused-imports": "node scripts/check-unused-imports.mjs",
     "moon:build": "node scripts/verify-moonbit.mjs --write",
@@ -54,8 +56,6 @@
     "lint:clippy": "cargo clippy --manifest-path packages/cli-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings"
   },
   "devDependencies": {
-    "@aws-sdk/client-s3": "3.984.0",
-    "@aws-sdk/lib-storage": "3.984.0",
     "concurrently": "9.2.1",
     "electron-builder": "26.8.1",
     "embedded-postgres": "17.10.0-beta.17",

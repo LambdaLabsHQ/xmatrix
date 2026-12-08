@@ -1,4 +1,10 @@
-import { isTransientSocketFetchInternalFailure } from "./durable-object-request-failure";
+import {
+  durableObjectResetForCodeUpdate,
+  isPlatformInternalError,
+  isTransientSocketFetchInternalFailure,
+} from "./durable-object-request-failure";
+
+export { durableObjectResetForCodeUpdate };
 
 /**
  * A Durable Object call that failed because the object was moving, not
@@ -6,19 +12,12 @@ import { isTransientSocketFetchInternalFailure } from "./durable-object-request-
  * connection dropped (or its instance was replaced under the stub), or it
  * was briefly overloaded. The runtime marks the
  * first two `retryable`; the messages are matched too because an error that
- * crossed another object loses its properties.
+ * crossed another object loses its properties. Cloudflare's unflagged
+ * `internal error; reference = …` is the same platform blip on HTTP DO
+ * stubs (HUB-FH) as on socket upgrades (HUB-FC).
  */
-const DURABLE_OBJECT_CODE_UPDATE_RESET = /Durable Object reset because its code was updated/u;
-
 const TRANSIENT_DURABLE_OBJECT_MESSAGE =
   /Network connection lost|Durable Object is overloaded|this Durable Object instance is no longer active/u;
-
-/** True only when a deploy evicted the Durable Object mid-call, never overload or storage failure. */
-export function durableObjectResetForCodeUpdate(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const message = (error as { message?: unknown }).message;
-  return typeof message === "string" && DURABLE_OBJECT_CODE_UPDATE_RESET.test(message);
-}
 
 export function transientDurableObjectFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -26,6 +25,7 @@ export function transientDurableObjectFailure(error: unknown): boolean {
   if (flags.retryable === true || flags.overloaded === true) return true;
   return durableObjectResetForCodeUpdate(error) ||
     isTransientSocketFetchInternalFailure(error) ||
+    isPlatformInternalError(error) ||
     (typeof flags.message === "string" && TRANSIENT_DURABLE_OBJECT_MESSAGE.test(flags.message));
 }
 

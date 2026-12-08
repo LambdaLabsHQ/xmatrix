@@ -3,11 +3,18 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  COEDIT_TRACE_ALPHA,
+  COEDIT_TRACE_UNDERLINE_ALPHA,
   COLLABORATIVE_SELECTION_ALPHA,
+  INLINE_COMMENT_SLOT_TAG,
+  REDUCTION_ANCHOR_ALPHA,
+  REDUCTION_ANCHOR_COLOR,
+  REDUCTION_ANCHOR_UNDERLINE_ALPHA,
   READING_SELECTION_ALPHA,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
   applyCollaborativeSelectionsToHast,
+  collectVisibleHastText,
   collaborativeSelectionBackground,
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
@@ -15,6 +22,12 @@ const {
   resolveReadingSelectionPhase,
   sliceHastTextNode,
 } = require("./collaborative-selection.ts");
+const {
+  extractCoEditInsertedRanges,
+  isPendingHumanCoEdit,
+  isSameHumanEditor,
+  resolveCoEditBaselineBody,
+} = require("./coedit-inline-trace.ts");
 const {
   collaborativeSelectionsForBlock,
   createWorkingCursorStore,
@@ -251,4 +264,556 @@ test("extractReadingFocusRange selects explicit range, mention clause, or restra
   assert.equal(pChildren[0].children[0].position.end.offset, 31);
   assert.equal(pChildren[1].position.start.offset, 31);
   assert.equal(pChildren[1].position.end.offset, 10 + fullText.length);
+});
+
+test("isPendingHumanCoEdit highlights only cross-author human edits and dissolves on agent crystallization", () => {
+  // Human inserting an inline question into an Agent block => pending co-edit.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "agent",
+      senderId: "agent:antigravity",
+      author: "antigravity:2",
+      editedAt: "2026-12-05T12:24:37Z",
+      editedBy: { kind: "user", userId: "u-daniel", label: "Daniel" },
+    }),
+    true,
+  );
+  // Another human co-editing a human block => pending co-edit.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "user",
+      senderId: "u-alice",
+      author: "Alice",
+      editedAt: "2026-12-05T12:24:37Z",
+      editedBy: { kind: "user", userId: "u-bob", label: "Bob" },
+    }),
+    true,
+  );
+  // Human editing their own block (including "user:" prefixed identityId) => zero highlight.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "user",
+      senderId: "u-daniel",
+      author: "Daniel",
+      editedAt: "2026-12-05T12:24:37Z",
+      editedBy: { kind: "user", identityId: "user:u-daniel", label: "Daniel" },
+    }),
+    false,
+  );
+  // Agent reducing/crystallizing any block => dissolves pending highlight.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "agent",
+      senderId: "agent:antigravity",
+      author: "antigravity:2",
+      editedAt: "2026-12-05T15:25:44Z",
+      editedBy: { kind: "agent", instanceId: "ch:3", label: "codex:3" },
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "user",
+      senderId: "u-daniel",
+      author: "Daniel",
+      editedAt: "2026-12-05T15:25:44Z",
+      editedBy: { kind: "agent", instanceId: "ch:2", label: "antigravity:2" },
+    }),
+    false,
+  );
+  // Unedited or system blocks => false.
+  assert.equal(isPendingHumanCoEdit({ senderKind: "agent", author: "antigravity:2" }), false);
+  assert.equal(
+    isSameHumanEditor(
+      { kind: "user", userId: "u-daniel", label: "Daniel" },
+      { kind: "user", identityId: "user:u-daniel", label: "Daniel" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameHumanEditor(
+      { kind: "user", userId: "u-daniel", label: "Daniel" },
+      { kind: "agent", instanceId: "ch:2", label: "antigravity:2" },
+    ),
+    false,
+  );
+});
+
+test("extractCoEditInsertedRanges isolates single and multi-spot inline questions while ignoring blank-line noise", () => {
+  // 1. Exact single-spot mid-block question insertion.
+  const prevSingle = "推到频道流里，新动静天然落在最新处，而锚点负责把人/Agent 带回原文定位。\n\n---";
+  const currSingle = "推到频道流里，新动静天然落在最新处，而锚点负责把人/Agent 带回原文定位。这是什么意思？\n\n---";
+  const singleSpans = extractCoEditInsertedRanges(prevSingle, currSingle);
+  assert.equal(singleSpans.length, 1);
+  assert.equal(currSingle.slice(singleSpans[0].start, singleSpans[0].end), "这是什么意思？");
+
+  // 2. Two separate inline questions + ProseMirror blank-line normalization in between.
+  const prevMulti = [
+    "### 原因",
+    "- 第一点：定位原文。",
+    "- 第二点：保留上下文。",
+    "- 第三点：不打断阅读。",
+  ].join("\n");
+  const currMulti = [
+    "### 原因",
+    "",
+    "- 第一点：定位原文。这是什么意思？",
+    "- 第二点：保留上下文。",
+    "",
+    "- 第三点：不打断阅读。如果能直接回复呢？",
+  ].join("\n");
+  const multiSpans = extractCoEditInsertedRanges(prevMulti, currMulti);
+  assert.deepEqual(
+    multiSpans.map((span) => currMulti.slice(span.start, span.end)),
+    ["这是什么意思？", "如果能直接回复呢？"],
+  );
+
+  // 3. Pure ProseMirror blank-line formatting change => zero stray highlights.
+  const blankOnlyCurr = [
+    "### 原因",
+    "",
+    "- 第一点：定位原文。",
+    "- 第二点：保留上下文。",
+    "- 第三点：不打断阅读。",
+  ].join("\n");
+  assert.deepEqual(extractCoEditInsertedRanges(prevMulti, blankOnlyCurr), []);
+
+  // 4. Pure deletion or empty baseline => zero highlights.
+  assert.deepEqual(extractCoEditInsertedRanges("Keep this. Drop this.", "Keep this."), []);
+  assert.deepEqual(extractCoEditInsertedRanges("", "Brand new message"), []);
+});
+
+test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint, underline, and tooltip", () => {
+  assert.equal(COEDIT_TRACE_ALPHA, 0.12);
+  assert.equal(COEDIT_TRACE_UNDERLINE_ALPHA, 0.65);
+  const raw = "锚点负责带回原文定位。这是什么意思？";
+  const spans = extractCoEditInsertedRanges("锚点负责带回原文定位。", raw);
+  const tree = paragraphTree(raw);
+  const applied = applyCollaborativeSelectionsToHast(
+    tree,
+    spans.map((span) => ({
+      start: span.start,
+      end: span.end,
+      color: "#2563eb",
+      actorId: "u-daniel",
+      actorKind: "user",
+      label: "Daniel",
+      kind: "coedit",
+    })),
+    { rawSource: raw, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(applied, true);
+  const highlighted = findSelectionSpans(tree);
+  assert.equal(highlighted.length, 1);
+  assert.equal(textOf(highlighted[0]), "这是什么意思？");
+  assert.equal(highlighted[0].properties.dataCoeditTrace, "true");
+  assert.equal(highlighted[0].properties.title, "Edited by Daniel");
+  assert.deepEqual(highlighted[0].properties.className, [
+    "app-collaborative-selection",
+    "app-coedit-inline-trace",
+  ]);
+  assert.match(String(highlighted[0].properties.style), /rgba\(37, 99, 235, 0\.12\)/);
+  assert.match(String(highlighted[0].properties.style), /border-bottom: 1\.5px solid rgba\(37, 99, 235, 0\.65\)/);
+});
+
+test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold comment highlight", () => {
+  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.13);
+  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.64);
+  const raw = "必须长得和正文不一样，用户心智上还是要像是批注。";
+  const tree = paragraphTree(raw);
+  const applied = applyCollaborativeSelectionsToHast(
+    tree,
+    [{ start: 0, end: 10, color: REDUCTION_ANCHOR_COLOR, label: "Daniel", kind: "anchor", commentId: "c-1", active: true }],
+    { rawSource: raw, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(applied, true);
+  const spans = findSelectionSpans(tree);
+  assert.equal(spans.length, 1);
+  assert.equal(textOf(spans[0]), "必须长得和正文不一样");
+  assert.equal(spans[0].properties.dataReductionAnchor, "true");
+  assert.equal(spans[0].properties.dataCommentId, "c-1");
+  assert.equal(spans[0].properties.dataCommentActive, "true");
+  assert.equal(spans[0].properties.title, "Daniel 的评论");
+  assert.deepEqual(spans[0].properties.className, [
+    "app-collaborative-selection",
+    "app-reduction-anchor",
+  ]);
+  // In-flow comment slot is embedded immediately after the highlighted paragraph (always visible, never a popover pin).
+  assert.equal(tree.children.length, 2);
+  assert.equal(tree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(tree.children[1].properties.dataCommentIds, "c-1");
+
+  // AST-position exact mapping stays accurate even when Markdown links/URLs sit before and after the target passage.
+  const rawWithLinks = "See [docs](https://example.com/very/long/path/target) first.\n\nSecond paragraph target phrase here with [more](https://example.com/target).";
+  const targetStart = rawWithLinks.indexOf("target phrase");
+  const targetEnd = targetStart + "target phrase".length;
+  const p2Text = "Second paragraph target phrase here with ";
+  const p2Start = rawWithLinks.indexOf(p2Text);
+  const linkTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        children: [
+          { type: "text", value: "See ", position: { start: { offset: 0 }, end: { offset: 4 } } },
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: "https://example.com/very/long/path/target" },
+            children: [{ type: "text", value: "docs", position: { start: { offset: 5 }, end: { offset: 9 } } }],
+          },
+          { type: "text", value: " first.", position: { start: { offset: 53 }, end: { offset: 60 } } },
+        ],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        children: [
+          { type: "text", value: p2Text, position: { start: { offset: p2Start }, end: { offset: p2Start + p2Text.length } } },
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: "https://example.com/target" },
+            children: [{ type: "text", value: "more", position: { start: { offset: rawWithLinks.indexOf("[more]") + 1 }, end: { offset: rawWithLinks.indexOf("[more]") + 5 } } }],
+          },
+          { type: "text", value: ".", position: { start: { offset: rawWithLinks.length - 1 }, end: { offset: rawWithLinks.length } } },
+        ],
+      },
+    ],
+  };
+  const linkApplied = applyCollaborativeSelectionsToHast(
+    linkTree,
+    [{ start: targetStart, end: targetEnd, color: REDUCTION_ANCHOR_COLOR, label: "Daniel", kind: "anchor", commentId: "c-link" }],
+    { rawSource: rawWithLinks, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(linkApplied, true);
+  const linkSpans = findSelectionSpans(linkTree);
+  assert.equal(linkSpans.length, 1);
+  assert.equal(textOf(linkSpans[0]), "target phrase");
+  // Slot is embedded directly after paragraph 2 (index 2), never after paragraph 1.
+  assert.equal(linkTree.children.length, 3);
+  assert.equal(linkTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(linkTree.children[2].properties.dataCommentIds, "c-link");
+
+  // Completeness fallback: even if an anchor's raw span cannot be mapped onto visible text, its slot is still emitted.
+  const emptyMapTree = paragraphTree("Short text");
+  const fallbackApplied = applyCollaborativeSelectionsToHast(
+    emptyMapTree,
+    [{ start: 500, end: 510, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-fallback" }],
+    { rawSource: "Short text", mapRawRange: () => ({ start: 0, end: 0 }) },
+  );
+  assert.equal(fallbackApplied, true);
+  assert.equal(emptyMapTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(emptyMapTree.children[1].properties.dataCommentIds, "c-fallback");
+
+  // Exact in-place positioning on inline `<code>`: highlights the code span inside paragraph 2
+  // and injects the comment slot directly after paragraph 2 (NEVER at the bottom of the message).
+  const rawInlineCode = [
+    "第一段概览。",
+    "",
+    "初扫已暴露一批明显远离目标的仓库：`alpha-service`（PR 4.4m）、`beta-worker`（CI 3.1m）。",
+    "",
+    "下一步：精读 `xmatrix` 形式化验证实践。",
+  ].join("\n");
+  const icP1Start = 0;
+  const icP1End = rawInlineCode.indexOf("\n\n");
+  const icP2Start = icP1End + 2;
+  const icP2End = rawInlineCode.indexOf("\n\n", icP2Start);
+  const icP3Start = icP2End + 2;
+  const codeStart = rawInlineCode.indexOf("`alpha-service`");
+  const codeEnd = codeStart + "`alpha-service`".length;
+  const codeTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: icP1Start }, end: { offset: icP1End } },
+        children: [{ type: "text", value: "第一段概览。", position: { start: { offset: icP1Start }, end: { offset: icP1End } } }],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: icP2Start }, end: { offset: icP2End } },
+        children: [
+          {
+            type: "text",
+            value: "初扫已暴露一批明显远离目标的仓库：",
+            position: { start: { offset: icP2Start }, end: { offset: codeStart } },
+          },
+          {
+            type: "element",
+            tagName: "code",
+            properties: {},
+            // Matches mdast-util-to-hast: `<code>` carries position including backticks; child text has no position.
+            position: { start: { offset: codeStart }, end: { offset: codeEnd } },
+            children: [{ type: "text", value: "alpha-service" }],
+          },
+          {
+            type: "text",
+            value: "（PR 4.4m）、",
+            position: { start: { offset: codeEnd }, end: { offset: rawInlineCode.indexOf("`beta-worker`") } },
+          },
+          {
+            type: "element",
+            tagName: "code",
+            properties: {},
+            position: {
+              start: { offset: rawInlineCode.indexOf("`beta-worker`") },
+              end: { offset: rawInlineCode.indexOf("`beta-worker`") + "`beta-worker`".length },
+            },
+            children: [{ type: "text", value: "beta-worker" }],
+          },
+          {
+            type: "text",
+            value: "（CI 3.1m）。",
+            position: {
+              start: { offset: rawInlineCode.indexOf("（CI 3.1m）。") },
+              end: { offset: icP2End },
+            },
+          },
+        ],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: icP3Start }, end: { offset: rawInlineCode.length } },
+        children: [{ type: "text", value: "下一步：精读 xmatrix 形式化验证实践。" }],
+      },
+    ],
+  };
+  // Exact in-place embedded slot on inline `<code>`: highlights the code span inside paragraph 2
+  // and injects the always-visible comment slot directly after paragraph 2 (BEFORE paragraph 3).
+  const settledCodeTree = structuredClone(codeTree);
+  const inlineCodeApplied = applyCollaborativeSelectionsToHast(
+    codeTree,
+    [{
+      start: codeStart + 1,
+      end: codeEnd - 1,
+      color: REDUCTION_ANCHOR_COLOR,
+      label: "Daniel",
+      kind: "anchor",
+      commentId: "__draft__",
+      active: true,
+    }],
+    { rawSource: rawInlineCode, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(inlineCodeApplied, true);
+  const inlineCodeSpans = findSelectionSpans(codeTree);
+  assert.equal(inlineCodeSpans.length, 1);
+  assert.equal(textOf(inlineCodeSpans[0]), "alpha-service");
+  assert.equal(inlineCodeSpans[0].properties.dataCommentId, "__draft__");
+  // Draft composer slot MUST sit at index 2 (immediately after paragraph 2, BEFORE paragraph 3), NEVER at index 3!
+  assert.equal(codeTree.children.length, 4);
+  assert.equal(codeTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(codeTree.children[2].properties.dataCommentIds, "__draft__");
+  assert.equal(codeTree.children[3].tagName, "p");
+
+  // Settled comment on inline `<code>` also embeds its in-flow slot directly after paragraph 2 (BEFORE paragraph 3).
+  const settledCodeApplied = applyCollaborativeSelectionsToHast(
+    settledCodeTree,
+    [{
+      start: codeStart + 1,
+      end: codeEnd - 1,
+      color: REDUCTION_ANCHOR_COLOR,
+      label: "Daniel",
+      kind: "anchor",
+      commentId: "c-code-1",
+    }],
+    { rawSource: rawInlineCode, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(settledCodeApplied, true);
+  assert.equal(settledCodeTree.children.length, 4);
+  assert.equal(settledCodeTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(settledCodeTree.children[2].properties.dataCommentIds, "c-code-1");
+  assert.equal(settledCodeTree.children[3].tagName, "p");
+
+  // Fenced `<pre>` code block comment also attaches directly after the `<pre>` block (never message bottom).
+  const rawFenced = "Intro.\n\n```ts\nconst x = 1;\n```\n\nTrailing paragraph.";
+  const fenceStart = rawFenced.indexOf("```ts");
+  const fenceEnd = rawFenced.indexOf("\n\nTrailing");
+  const fencedTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: 0 }, end: { offset: 6 } },
+        children: [{ type: "text", value: "Intro.", position: { start: { offset: 0 }, end: { offset: 6 } } }],
+      },
+      {
+        type: "element",
+        tagName: "pre",
+        properties: {},
+        position: { start: { offset: fenceStart }, end: { offset: fenceEnd } },
+        children: [{ type: "element", tagName: "code", properties: {}, children: [{ type: "text", value: "const x = 1;\n" }] }],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: fenceEnd + 2 }, end: { offset: rawFenced.length } },
+        children: [{ type: "text", value: "Trailing paragraph.", position: { start: { offset: fenceEnd + 2 }, end: { offset: rawFenced.length } } }],
+      },
+    ],
+  };
+  const fencedApplied = applyCollaborativeSelectionsToHast(
+    fencedTree,
+    [{
+      start: rawFenced.indexOf("const x = 1;"),
+      end: rawFenced.indexOf("const x = 1;") + "const x = 1;".length,
+      color: REDUCTION_ANCHOR_COLOR,
+      kind: "anchor",
+      commentId: "c-fence",
+    }],
+    { rawSource: rawFenced, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(fencedApplied, true);
+  assert.equal(fencedTree.children.length, 4);
+  assert.equal(fencedTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(fencedTree.children[2].properties.dataCommentIds, "c-fence");
+  assert.equal(fencedTree.children[3].tagName, "p");
+});
+
+test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
+  const makeRevision = (revision, kind, basedOnRevision, authors, body, ts) => ({
+    revision,
+    kind,
+    basedOnRevision,
+    authors,
+    body,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  const daniel = { kind: "user", userId: "user-1", label: "Daniel" };
+  const humanAuthor = [{ kind: "user", id: "user-1", label: "Daniel" }];
+  const agentAuthor = [{ kind: "agent", id: "agent:antigravity", label: "antigravity:2" }];
+  const baseline = resolveCoEditBaselineBody(
+    {
+      revisions: [
+        makeRevision(3, "edit", 2, humanAuthor, "Original sentence. Question one? Question two?", "2026-12-05T12:24:10.000Z"),
+        makeRevision(2, "edit", 1, humanAuthor, "Original sentence. Question one?", "2026-12-05T12:24:00.000Z"),
+        makeRevision(1, "create", null, agentAuthor, "Original sentence.", "2026-12-05T12:22:00.000Z"),
+      ],
+    },
+    "Original sentence. Question one? Question two?",
+    daniel,
+  );
+  assert.equal(baseline, "Original sentence.");
+
+  // Returns null once an Agent reduces the block as the latest revision.
+  assert.equal(
+    resolveCoEditBaselineBody(
+      {
+        revisions: [
+          makeRevision(4, "edit", 3, agentAuthor, "Clarified original sentence.", "2026-12-05T12:25:00.000Z"),
+        ],
+      },
+      "Clarified original sentence.",
+      daniel,
+    ),
+    null,
+  );
+});
+
+test("visualLineBreaks splits multi-line paragraphs cleanly at exact visual line end without breaking inline tags or final lines", () => {
+  const { commentInlineAnchorAlignment, commentVisualLineSlotPos } = require("@xmatrix/core-mbt");
+
+  const line12 = "正在排查前端状态机、请求链路与 Hub 历史查询路径，确认卡死或超长";
+  const line3 = "阻塞的根因。";
+  const full = line12 + line3;
+  const quoteStart = full.indexOf("前端状态机");
+  const quoteEnd = quoteStart + "前端状态机".length;
+
+  // 1. Mid-paragraph visual line break splits <p> into first + slot + cont siblings.
+  const splitTree = paragraphTree(full);
+  splitTree.children[0].position = { start: { offset: 0 }, end: { offset: full.length } };
+  splitTree.children[0].children[0].position = { start: { offset: 0 }, end: { offset: full.length } };
+  applyCollaborativeSelectionsToHast(
+    splitTree,
+    [{ start: quoteStart, end: quoteEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-mid" }],
+    { visualLineBreaks: new Map([["c-mid", line12.length]]) },
+  );
+  assert.equal(splitTree.children.length, 3);
+  assert.equal(splitTree.children[0].tagName, "p");
+  assert.equal(splitTree.children[0].properties.dataCommentSplitPart, "first");
+  assert.equal(splitTree.children[0].properties.dataCommentSplitGroup, "g0");
+  assert.equal(collectVisibleHastText(splitTree.children[0]), line12);
+  assert.equal(splitTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(splitTree.children[1].properties.dataCommentIds, "c-mid");
+  assert.equal(splitTree.children[2].tagName, "p");
+  assert.equal(splitTree.children[2].properties.dataCommentSplitPart, "cont");
+  assert.equal(splitTree.children[2].properties.dataCommentSplitGroup, "g0");
+  assert.equal(collectVisibleHastText(splitTree.children[2]), line3);
+
+  // 2. Final visual line (offset == full.length) leaves <p> unsplit and emits slot after <p>.
+  const lastLineTree = paragraphTree(full);
+  applyCollaborativeSelectionsToHast(
+    lastLineTree,
+    [{ start: quoteStart, end: quoteEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-last" }],
+    { visualLineBreaks: new Map([["c-last", full.length]]) },
+  );
+  assert.equal(lastLineTree.children.length, 2);
+  assert.equal(lastLineTree.children[0].tagName, "p");
+  assert.equal(lastLineTree.children[0].properties.dataCommentSplitPart, undefined);
+  assert.equal(lastLineTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+
+  // 3. Tight <li> splits inline children cleanly directly inside <li>.
+  const tightLiTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "ul",
+        properties: {},
+        children: [
+          {
+            type: "element",
+            tagName: "li",
+            properties: {},
+            children: [{ type: "text", value: full }],
+          },
+        ],
+      },
+    ],
+  };
+  applyCollaborativeSelectionsToHast(
+    tightLiTree,
+    [{ start: quoteStart, end: quoteEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-li" }],
+    { visualLineBreaks: new Map([["c-li", line12.length]]) },
+  );
+  const liChildren = tightLiTree.children[0].children[0].children;
+  const slotIdx = liChildren.findIndex((n) => n.tagName === INLINE_COMMENT_SLOT_TAG);
+  assert.ok(slotIdx > 0 && slotIdx < liChildren.length - 1, "tight li slot must sit between upper and lower inline halves");
+  assert.equal(liChildren[slotIdx].properties.dataCommentIds, "c-li");
+
+  // 4. Z3-proved horizontal alignment & pointer bounds.
+  const midAlign = commentInlineAnchorAlignment({
+    hasAnchor: true,
+    anchorLeft: 325,
+    anchorRight: 400,
+    containerWidth: 760,
+    cardWidth: 448,
+    pointerInset: 18,
+  });
+  assert.equal(midAlign.cardLeft, 312);
+  assert.equal(midAlign.pointerLeft, 50);
+  assert.equal(midAlign.showPointer, true);
+
+  const visualMid = commentVisualLineSlotPos({
+    canSplitBlock: true,
+    anchorEndPos: quoteEnd,
+    lineEndPos: line12.length,
+    blockEndPos: full.length,
+    blockAfterPos: full.length + 1,
+  });
+  assert.equal(visualMid.splitInline, true);
+  assert.equal(visualMid.slotPos, line12.length);
 });

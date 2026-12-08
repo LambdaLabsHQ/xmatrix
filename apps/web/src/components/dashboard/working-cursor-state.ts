@@ -18,6 +18,7 @@ import {
 } from "@xmatrix/protocol";
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
 import { createChannelFrameStream } from "./channel-frame-stream";
+import { commonAffixLengths } from "./coedit-inline-trace";
 import {
   extractWorkingPresenceSelection,
   type CollaborativeSelectionRange,
@@ -249,28 +250,7 @@ export function collaborativeInkRange(previousBody: string | undefined, currentB
   if (!previousBody) return { start: 0, end: currentBody.length };
   if (previousBody === currentBody) return { start: 0, end: currentBody.length };
 
-  const minLen = Math.min(previousBody.length, currentBody.length);
-  let prefix = 0;
-  while (prefix < minLen && previousBody.charCodeAt(prefix) === currentBody.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-  if (prefix > 0 && prefix < currentBody.length) {
-    const code = currentBody.charCodeAt(prefix);
-    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
-  }
-
-  let suffix = 0;
-  const maxSuffix = minLen - prefix;
-  while (
-    suffix < maxSuffix &&
-    previousBody.charCodeAt(previousBody.length - 1 - suffix) === currentBody.charCodeAt(currentBody.length - 1 - suffix)
-  ) {
-    suffix += 1;
-  }
-  if (suffix > 0 && currentBody.length - suffix < currentBody.length) {
-    const code = currentBody.charCodeAt(currentBody.length - suffix);
-    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
-  }
+  const { prefix, suffix } = commonAffixLengths(previousBody, currentBody);
 
   // If an in-place edit only deleted characters (empty span), place the caret at `start`.
   return cursorInkSpanBounds(currentBody.length, prefix, suffix);
@@ -401,12 +381,6 @@ export interface OffscreenActivityItem {
   readonly face: FaceOf;
   readonly action: string;
   readonly blockId: string;
-  /** Optional message sequence for jump targets outside the loaded history window. */
-  readonly sequence?: number;
-  /** Optional test id when the pill represents a merged navigation jump (e.g. `timeline-human-above`). */
-  readonly testId?: string;
-  /** Optional explicit accessible label override. */
-  readonly ariaLabel?: string;
   readonly color: string;
   readonly waitingOnViewer: boolean;
   /** True when the actor is actively mutating/working. */
@@ -617,14 +591,16 @@ export interface BlockVerticalBounds {
 }
 
 /**
- * Splits active records into above / in-view / below buckets using each target block's
- * vertical bounds inside the scroll container, counting distinct blocks at each edge.
+ * Splits active records into above / in-view / below buckets using each actor's exact
+ * rendered cursor bounds when mounted (falling back to its target block's vertical bounds
+ * inside the scroll container), counting distinct blocks at each edge.
  */
 export function partitionWorkingCursorsByViewport(
   records: readonly WorkingPresenceRecord[],
   blockBounds: ReadonlyMap<string, BlockVerticalBounds>,
   viewportTop: number,
   viewportBottom: number,
+  actorBounds?: ReadonlyMap<string, BlockVerticalBounds>,
 ): WorkingCursorViewportPartition {
   const above: WorkingPresenceRecord[] = [];
   const inView: WorkingPresenceRecord[] = [];
@@ -635,12 +611,15 @@ export function partitionWorkingCursorsByViewport(
 
   for (const record of records) {
     if (!isActiveWorkingPresenceVerb(record.verb)) continue;
-    const bounds = record.blockId ? blockBounds.get(record.blockId) : undefined;
-    if (!bounds) {
+    const actorKey = workingPresenceActorKey(record.actor);
+    const exactBounds = actorBounds?.get(actorKey);
+    const rowBounds = record.blockId ? blockBounds.get(record.blockId) : undefined;
+    const effectiveBounds = exactBounds ?? rowBounds;
+    if (!effectiveBounds) {
       inView.push(record);
       continue;
     }
-    const bucket = cursorViewportBucket(bounds.top, bounds.bottom, viewportTop, viewportBottom);
+    const bucket = cursorViewportBucket(effectiveBounds.top, effectiveBounds.bottom, viewportTop, viewportBottom);
     if (bucket === "above") {
       above.push(record);
       if (record.blockId) aboveBlocks.add(record.blockId);
@@ -649,7 +628,10 @@ export function partitionWorkingCursorsByViewport(
       if (record.blockId) belowBlocks.add(record.blockId);
     } else {
       inView.push(record);
-      if (bucket === "in_view_top_clipped" && record.blockId) {
+      const blockBucket = rowBounds
+        ? cursorViewportBucket(rowBounds.top, rowBounds.bottom, viewportTop, viewportBottom)
+        : bucket;
+      if (blockBucket === "in_view_top_clipped" && record.blockId) {
         topClippedBlocks.add(record.blockId);
       }
     }
@@ -692,7 +674,11 @@ interface WorkingCursorStoreOptions {
  * Zero dual-track `receiveLive`, zero debounce timer state machine, zero mutable Map state.
  */
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
-  let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: new Set() };
+  let live: { channelId: string | null; ids: ReadonlySet<string>; rosterKnown: boolean } = {
+    channelId: null,
+    ids: new Set(),
+    rosterKnown: false,
+  };
   let knownNames = new Map<string, string>();
 
   function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
@@ -702,13 +688,21 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     return { ...record, actor: { ...record.actor, name: known } };
   }
 
+  function isAllowedByKnownRoster(record: WorkingPresenceRecord): boolean {
+    if (record.actor.kind !== "agent") return true;
+    const focused = stream.focusedChannelId();
+    if (!focused || live.channelId !== focused) return true;
+    if (!live.rosterKnown && live.ids.size === 0) return true;
+    return live.ids.has(record.actor.id);
+  }
+
   const stream = createChannelFrameStream<WorkingPresenceRecord>({
     parse: (frame, channelId) => {
       const parsed = parseWorkingPresenceFrame(frame, channelId);
       return parsed ? enrichActorName(parsed) : undefined;
     },
     keyOf: (record) => workingPresenceActorKey(record.actor),
-    shouldKeep: shouldKeepWorkingPresence,
+    shouldKeep: (record) => shouldKeepWorkingPresence(record) && isAllowedByKnownRoster(record),
     isAlive: isWorkingPresenceAlive,
     now: options.now,
   });
@@ -718,11 +712,19 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     receive: stream.receive,
     focus(channelId: string | null): void {
       if (channelId === stream.focusedChannelId()) return;
+      if (live.channelId !== channelId) {
+        live = { channelId: null, ids: new Set(), rosterKnown: false };
+      }
       knownNames = new Map();
       stream.focus(channelId);
     },
-    instances(channelId: string | null, ids: ReadonlySet<string>, names?: ReadonlyMap<string, string>): void {
-      live = { channelId, ids };
+    instances(
+      channelId: string | null,
+      ids: ReadonlySet<string>,
+      names?: ReadonlyMap<string, string>,
+      rosterKnown = true,
+    ): void {
+      live = { channelId, ids, rosterKnown };
       if (channelId !== stream.focusedChannelId()) return;
       if (names) {
         knownNames = new Map();
@@ -732,7 +734,9 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
         }
       }
       stream.transform((records) => {
-        const liveOnly = filterRecords(records, (record) => record.actor.kind !== "agent" || ids.has(record.actor.id));
+        const liveOnly = !rosterKnown && ids.size === 0
+          ? records
+          : filterRecords(records, (record) => record.actor.kind !== "agent" || ids.has(record.actor.id));
         let changed = false;
         const enriched = liveOnly.map((record) => {
           const next = enrichActorName(record);
@@ -744,7 +748,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     },
     subscribe: stream.subscribe,
     clear(): void {
-      live = { channelId: null, ids: new Set() };
+      live = { channelId: null, ids: new Set(), rosterKnown: false };
       knownNames = new Map();
       stream.clear();
     },

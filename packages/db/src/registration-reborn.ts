@@ -4,7 +4,7 @@ import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits, PERMANENT_WAKE_REFUSAL_CODES,
-  parseSpaceAgentConfiguration, registrationLaunchBindingForDaemon, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
+  parseSpaceAgentConfiguration, rebornReuseSessionKey, registrationLaunchBindingForDaemon, routingDefaultCatalogRow, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
   type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted, hasControlCharacter,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
@@ -31,6 +31,31 @@ interface RebornRegistration {
   key: SpaceAgentRegistrationKey; actorUserId: string; requested: RegistrationResourceLimits;
   authorizationDigest: string; grantRevision: number; grantExecutionRevision: number;
   policyRevision: number; policyExecutionRevision: number; model: string;
+}
+
+/**
+ * Current authoritative `entity_version` of a continuation's source block.
+ * Declarative birthplace edits (e.g. materializing inferred launch parameters
+ * or rewriting attributes in place) advance `entity_version` past 1, so
+ * continuations bound to that birthplace must record its current version.
+ */
+async function readSourceMessageVersion(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  sourceMessageId: string,
+): Promise<number> {
+  const row = (await tx.query<QueryResultRow>({
+    name: "registration_continuation_source_message_version_v2",
+    text: `SELECT entity_version FROM data.messages
+      WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
+        AND deleted_at IS NULL AND recalled_at IS NULL
+      LIMIT 1`,
+    values: [spaceId, channelId, sourceMessageId],
+    maxRows: 1,
+  }))[0];
+  const version = Number(row?.entity_version);
+  return Number.isSafeInteger(version) && version >= 1 ? version : 1;
 }
 
 /**
@@ -609,8 +634,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const catalog = facts.modelCatalog ?? [];
     const runtimeModel = runtimeDefault ? original : facts.modelAliases?.[original] ?? original;
     const row = runtimeModel ? catalog.find(option => routingModelOptionNamed(option, runtimeModel))
-      : catalog.find(option => option.isDefault)
-        ?? (facts.parameterModel ? catalog.find(option => routingModelOptionNamed(option, facts.parameterModel!)) : undefined);
+      : routingDefaultCatalogRow(catalog, facts.parameterModel);
     const now = Date.now();
     return row !== undefined && routingQuotaVerdict(facts.observations?.quota?.usage, now, { model: row }).state === "open";
   }
@@ -638,11 +662,14 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     return this.database.transaction({ requestId: input.commandId, operation: `registration.${kind}.prepare`,
       placement: this.placement }, async tx => {
       const { source, successor } = await this.resumeSuccessor(tx, input, located, physical, at, returning || chosen !== undefined);
+      const sourceMessageVersion = kind === "reborn"
+        ? await readSourceMessageVersion(tx, spaceId, input.channelId, input.sourceMessageId)
+        : 1;
       // The written mention binds this reborn's status to its source message.
       const invocationSource = kind === "reborn" ? readContinuationSource({ schemaVersion: 1, kind: "reborn",
-        sourceMessageId: input.sourceMessageId, sourceMessageVersion: 1, sourceMention: input.sourceMention,
+        sourceMessageId: input.sourceMessageId, sourceMessageVersion, sourceMention: input.sourceMention,
         sourceInstanceId: input.sourceInstanceId, sourceRunId: source.runId,
-        sourceName: /^[@＠](.+):[1-9]\d*:reborn$/iu.exec(input.sourceMention ?? "")?.[1],
+        sourceName: /^[@＠](.+):[1-9]\d*(?::reborn)?$/iu.exec(input.sourceMention ?? "")?.[1],
         sourceOrdinal: source.channelInstanceId, targetInstanceId: input.sourceInstanceId }) : undefined;
       const run = { ...successor.run, ...(invocationSource ? { invocationSource } : {}),
         ...(input.quotaRetry ? { quotaRetry: input.quotaRetry } : {}) };
@@ -695,7 +722,12 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const launch = physical.environment.launch;
     // Preserve a hostname observation independently of the execution target.
     const hostId = continuationHost(source, physical);
-    const runMetadata = { machineId: key.machineId, hostname: hostId || undefined, hostId, executionKey, resumeSessionKey: source.resumeSessionKey,
+    const resumeSessionKey = rebornReuseSessionKey({
+      isDeleted: false,
+      hasPriorSessionKey: Boolean(source.resumeSessionKey),
+      continuityCompatible: true,
+    }) ? source.resumeSessionKey : undefined;
+    const runMetadata = { machineId: key.machineId, hostname: hostId || undefined, hostId, executionKey, resumeSessionKey,
       spawnControlId: `reborn:1-spawn:${suffix}`, resumeInstanceId: input.sourceInstanceId, identityKind: "instance",
       agentName: displayName, summonedByUserId: input.actorUserId,
       sourceMessageId: input.sourceMessageId, useRuntimeDefaultModel: !model, requestedRuntimeModel: model || null, modelResource: modelResource ?? null,
@@ -964,8 +996,9 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         ...(source.managedWorkspaceKey ? { managedWorkspaceKey: source.managedWorkspaceKey } : {}),
         ...(source.remoteRepo ? { remoteRepo: source.remoteRepo, runWorktree: true } : {}) };
       const workspace = source.canonicalCwd ? { machineId: key.machineId, canonicalCwd: source.canonicalCwd } : undefined;
+      const handoffSourceMessageVersion = await readSourceMessageVersion(tx, spaceId, input.channelId, input.sourceMessageId);
       const invocationSource = readContinuationSource({ schemaVersion: 1, kind: "handoff",
-        sourceMessageId: input.sourceMessageId, sourceMessageVersion: 1, sourceMention: input.sourceMention,
+        sourceMessageId: input.sourceMessageId, sourceMessageVersion: handoffSourceMessageVersion, sourceMention: input.sourceMention,
         sourceInstanceId: input.sourceInstanceId, sourceRunId: source.runId,
         sourceName: source.agentName, sourceOrdinal: source.channelInstanceId, targetInstanceId: instanceId });
       const run = { runId, channelId: input.channelId, status: "starting", spaceId, handoff: true,

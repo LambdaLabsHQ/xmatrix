@@ -10,12 +10,16 @@ import type {
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
-import { ArrowDown, Check, Loader2, Target } from "lucide-react";
+import { ArrowDown, Check, Hash, Loader2, Lock, PanelRightClose, PanelRightOpen, Target } from "lucide-react";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { SearchGlyph } from "@/components/ui/search-glyph";
 import { cn } from "@/lib/utils";
+import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
+import { sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
-import type { TimelineItem } from "./workspace-shell-message-model";
+import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
+import type { ComposerSendSnapshot, TimelineItem } from "./workspace-shell-message-model";
 import type { DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
 export type DocumentInlinePlacement = "under" | "after";
@@ -30,16 +34,186 @@ export interface InlineMentionCandidate {
 }
 
 export interface InlineBlockCommitInput {
+  /** Authoritative channel captured when the inline editor opened (immune to mid-unmount channel switches). */
+  readonly channelId?: string;
   readonly body: string;
   readonly afterMessageId?: string;
   readonly underMessageId?: string;
   readonly replyTarget?: TimelineItem | null;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
+  /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
+  readonly launch?: boolean;
   /** Caller-allocated client id so single-owner insert suppression tracks the same row through WS/HTTP arrival. */
   readonly clientMessageId?: string;
   /** Suppresses the optimistic `pending` row while the live insert editor stays mounted for in-place promotion. */
   readonly silentPending?: boolean;
+}
+
+/** Builds a canonical first-message `ComposerSendSnapshot` for a newly created conversation. */
+export async function prepareNewConversationSendSnapshot(input: {
+  readonly channelId: string;
+  readonly spaceId: string | null | undefined;
+  readonly body: string;
+  readonly attachments: readonly ChannelAttachment[];
+  readonly selections?: readonly AgentInvocationSelection[];
+  readonly launch?: boolean;
+}): Promise<ComposerSendSnapshot> {
+  const attachments = [...input.attachments];
+  const normalized = attachments.length > 0 && input.body.includes("](attachment:")
+    ? sentPictures(
+        { body: input.body, selections: input.selections ? [...input.selections] : [] },
+        (ref) => {
+          const at = attachments.findIndex((item) => item.id === ref);
+          return at < 0 ? undefined : at + 1;
+        },
+      )
+    : { body: input.body, selections: input.selections ? [...input.selections] : [] };
+  const invocationSelections = normalized.selections.length && input.spaceId
+    ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, input.spaceId)
+    : undefined;
+  return {
+    body: normalized.body,
+    rawText: normalized.body,
+    channelId: input.channelId,
+    attachments,
+    ...(invocationSelections ? { invocationSelections } : {}),
+    ...(input.launch === false ? { launch: false } : {}),
+  };
+}
+
+/** Shared header bar for drafting a new conversation inside the unified channel surface or companion panel. */
+export function DraftChannelHeaderBar({
+  mode,
+  modeLabel,
+  headingLabel,
+  hasDraftText,
+  disabled,
+  detailsOpen = false,
+  onToggleMode,
+  onToggleDetails,
+  onOpenSearch,
+}: {
+  readonly mode: "open" | "closed";
+  readonly modeLabel: string;
+  readonly headingLabel: string;
+  readonly hasDraftText: boolean;
+  readonly disabled: boolean;
+  readonly detailsOpen?: boolean;
+  readonly onToggleMode: () => void;
+  readonly onToggleDetails?: () => void;
+  readonly onOpenSearch?: () => void;
+}) {
+  return (
+    <div
+      className={CHANNEL_HEADER_BAR_CLASS_NAME}
+      style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]">
+          <button
+            type="button"
+            title={modeLabel}
+            aria-label={modeLabel}
+            disabled={disabled}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onToggleMode}
+            className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+          >
+            {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
+          </button>
+          <span className={cn("truncate", !hasDraftText && "text-muted-foreground/75")}>{headingLabel}</span>
+        </div>
+      </div>
+      <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
+        {onToggleDetails && (
+          <button
+            type="button"
+            title="Channel details"
+            aria-label="Channel details"
+            aria-expanded={detailsOpen}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onToggleDetails}
+            className={cn(
+              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+              detailsOpen && "text-foreground",
+            )}
+          >
+            {detailsOpen
+              ? <PanelRightClose className="size-4" aria-hidden="true" />
+              : <PanelRightOpen className="size-4" aria-hidden="true" />}
+          </button>
+        )}
+        {onOpenSearch && (
+          <button
+            type="button"
+            title="Search (⌘F / Ctrl+F)"
+            aria-label="Search"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onOpenSearch}
+            data-search-anchor=""
+            className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
+          >
+            <SearchGlyph className="size-4" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Resolves a bound block's TimelineItem (or synthesizes a minimal handle before the WS echo arrives). */
+export function resolveBoundTimelineItem(
+  timeline: readonly TimelineItem[],
+  blockId: string,
+  channelId: string | undefined,
+  currentUserIdentityId: string,
+): TimelineItem {
+  const existing = timeline.find((item) => item.messageId === blockId);
+  if (existing) return existing;
+  const userId = currentUserIdentityId.startsWith("user:") ? currentUserIdentityId.slice(5) : currentUserIdentityId;
+  return {
+    id: blockId,
+    messageId: blockId,
+    ...(channelId ? { channelId } : {}),
+    author: "",
+    body: "",
+    sentAt: new Date().toISOString(),
+    face: { kind: "user", id: userId, name: "" },
+    own: true,
+    senderKind: "user",
+    senderId: currentUserIdentityId,
+  };
+}
+
+/** Projects `LiveBlockCommitMeta` into `onEdit` options for an in-place bound block editor. */
+export function buildBoundEditOptions(meta: {
+  readonly notifyAgents: boolean;
+  readonly baseBody?: string;
+  readonly attachments?: readonly ChannelAttachment[];
+  readonly selections?: AgentInvocationSelection[];
+}) {
+  return {
+    notifyAgents: meta.notifyAgents,
+    ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
+    ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
+    ...(meta.selections?.length ? { selections: meta.selections } : {}),
+  };
+}
+
+/** Builds an `InlineBlockCommitInput` from a `LiveBlockEditor` commit callback and placement context. */
+export function buildInlineBlockCommitInput(
+  body: string,
+  meta: Pick<InlineBlockCommitInput, "selections" | "attachments" | "launch">,
+  extra?: Omit<InlineBlockCommitInput, "body" | "selections" | "attachments" | "launch">,
+): InlineBlockCommitInput {
+  return {
+    body,
+    selections: meta.selections,
+    attachments: meta.attachments,
+    ...(meta.launch === false ? { launch: false } : {}),
+    ...extra,
+  };
 }
 
 export type DocumentComposeContextValue = Readonly<{
@@ -82,39 +256,64 @@ export function isTimelineItemSuppressedByLiveInsert(
 export function useLiveInsertCommitOwner(resetKey: string | undefined) {
   const [suppressedIds, setSuppressedIds] = useState<ReadonlySet<string>>(() => new Set());
   const activeClientIdRef = useRef<string | null>(null);
+  const activeBoundBlockIdRef = useRef<string | null>(null);
 
-  const add = useCallback((clientId: string) => {
+  const add = useCallback((id: string) => {
     setSuppressedIds((current) => {
-      if (current.has(clientId)) return current;
+      if (current.has(id)) return current;
       const next = new Set(current);
-      next.add(clientId);
+      next.add(id);
       return next;
     });
   }, []);
 
-  const release = useCallback((clientId?: string | null) => {
-    const target = clientId === undefined ? activeClientIdRef.current : clientId;
-    if (!target) return;
-    if (activeClientIdRef.current === target) activeClientIdRef.current = null;
+  const bindBlock = useCallback((blockId: string) => {
+    if (!blockId) return;
+    activeBoundBlockIdRef.current = blockId;
+    add(blockId);
+  }, [add]);
+
+  const release = useCallback((targetId?: string | null) => {
+    const toRemove = new Set<string>();
+    if (targetId) toRemove.add(targetId);
+    if (targetId === undefined || targetId === activeBoundBlockIdRef.current || targetId === activeClientIdRef.current) {
+      if (activeClientIdRef.current) {
+        toRemove.add(activeClientIdRef.current);
+        activeClientIdRef.current = null;
+      }
+      if (activeBoundBlockIdRef.current) {
+        toRemove.add(activeBoundBlockIdRef.current);
+        activeBoundBlockIdRef.current = null;
+      }
+    }
+    if (toRemove.size === 0) return;
     setSuppressedIds((current) => {
-      if (!current.has(target)) return current;
+      let changed = false;
+      for (const id of toRemove) {
+        if (current.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return current;
       const next = new Set(current);
-      next.delete(target);
+      for (const id of toRemove) next.delete(id);
       return next;
     });
   }, []);
 
   useEffect(() => {
     activeClientIdRef.current = null;
+    activeBoundBlockIdRef.current = null;
     setSuppressedIds((current) => (current.size > 0 ? new Set() : current));
   }, [resetKey]);
 
   const runCommit = useCallback(async (
-    seamlessPromote: boolean,
+    seamlessBind: boolean,
     dismissEditorNow: () => void,
     send: (options: { clientMessageId?: string; silentPending: boolean }) => Promise<string | null | void>,
   ): Promise<string | null> => {
-    const plan = liveInsertCommitStart(seamlessPromote);
+    const plan = liveInsertCommitStart(seamlessBind);
     let clientMessageId: string | undefined;
     if (plan.dismissEditorNow) {
       dismissEditorNow();
@@ -136,7 +335,7 @@ export function useLiveInsertCommitOwner(resetKey: string | undefined) {
     }
   }, [add, release]);
 
-  return { suppressedIds, release, runCommit };
+  return { suppressedIds, bindBlock, release, runCommit };
 }
 
 const GOAL_ACTION_LABEL: Record<GoalSubcommand, string> = {

@@ -45,6 +45,7 @@ import type { BlockActorRef, BlockRevisionRecord } from "./block-store.js";
 import {
   allocateBlockPosition,
   bumpChannelContentRevision,
+  parseContentRevision,
   effectiveMessagePosition,
   finalizeMoveCommit,
   lockChannelMoves,
@@ -54,6 +55,18 @@ import {
   type MessageMoveRecord,
   type MovedChildTransition,
 } from "./message-move.js";
+
+import {
+  runMessageEditRowUpdate,
+  runMessageTombstoneRowUpdate,
+  type PostgresDocumentPatchBatchInput,
+  type PostgresDocumentPatchBatchResult,
+} from "./message-document-patch.js";
+export type {
+  PostgresDocumentPatchBatchInput,
+  PostgresDocumentPatchBatchResult,
+  PostgresDocumentPatchOperation,
+} from "./message-document-patch.js";
 
 const messageCapabilityError = (failure: {
   code: "channel_not_found"; status: 404; message: string;
@@ -69,6 +82,7 @@ export { MessageAuthorityError } from "./message-authority-error.js";
 
 const MAX_HISTORY_PAGE = 200;
 const MAX_SEARCH_CANDIDATE_PAGE = 1_000;
+const MAX_OUTLINE_CANDIDATE_SCAN = 2_000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 
 export type MessagePrincipal = { kind: "user" | "agent"; id: string };
@@ -277,6 +291,12 @@ export type PostgresMessageCollectionMutation = PostgresMessageMutationBase & (
       namespace?: string;
       payload?: Record<string, unknown>;
       authorLabel?: string;
+    }
+  | {
+      kind: "document-comment";
+      annotationId: string;
+      payload: Record<string, unknown>;
+      authorLabel: string;
     }
   | {
       kind: "attachment";
@@ -636,6 +656,48 @@ async function effectiveAppendPrincipal(
  */
 export type MessageMutationAccess = "author" | "participant" | "coedit" | "coedit_or_admin";
 
+export type MessageEditFamily =
+  | "edit-message"
+  | "message-rich-reply-app-metadata"
+  | "work-activity-update"
+  | "github-fact-update"
+  | "app-fact-update";
+
+export type MessageMutationFamily =
+  | MessageEditFamily
+  | "message-attachment"
+  | "block-undo"
+  | "message-reaction"
+  | "recall-message"
+  | "delete-message"
+  | "message-annotation"
+  | "document-comment-annotation";
+
+/**
+ * Single exhaustive policy table mapping every message mutation family to its
+ * access class, grouped by what part of the block is modified. There is no
+ * default fallback: adding a new family without classifying it fails compilation.
+ *
+ * - Block content (`edit-message`, `message-attachment`, `block-undo`): `coedit`
+ * - Participant response / document comments / Hub-validated app facts (`message-reaction`, `document-comment-annotation`, `github-fact-update`, `app-fact-update`): `participant`
+ * - Collaborative removal (`recall-message`, `delete-message`): `coedit_or_admin`
+ * - Receipt / author-owned metadata (`message-annotation`, `message-rich-reply-app-metadata`, `work-activity-update`): `author`
+ */
+export const MESSAGE_MUTATION_ACCESS: Record<MessageMutationFamily, MessageMutationAccess> = {
+  "edit-message": "coedit",
+  "message-attachment": "coedit",
+  "block-undo": "coedit",
+  "message-reaction": "participant",
+  "document-comment-annotation": "participant",
+  "github-fact-update": "participant",
+  "app-fact-update": "participant",
+  "recall-message": "coedit_or_admin",
+  "delete-message": "coedit_or_admin",
+  "message-annotation": "author",
+  "message-rich-reply-app-metadata": "author",
+  "work-activity-update": "author",
+};
+
 function preparedDigests(prepared: PreparedPostgresMessageRecord) {
   return {
     bodyHash: digest(prepared.bodyHash, "prepared.bodyHash"),
@@ -710,7 +772,7 @@ async function mutableMessage(
   transaction: DatabaseTransaction,
   input: { spaceId: string; channelId: string; messageId: string; principal: MessagePrincipal },
   lock: boolean,
-  access: MessageMutationAccess = "author",
+  access: MessageMutationAccess,
   includeDeleted = false,
 ): Promise<MutableMessageRow> {
   const channel = await messageChannelCapability(transaction, input,
@@ -802,6 +864,76 @@ export async function normalizeMessageCreateEvent(
   });
 }
 
+async function applyMessageEditRowUpdate(
+  transaction: DatabaseTransaction,
+  input: Omit<Parameters<typeof runMessageEditRowUpdate>[1], "previewJson">,
+): Promise<void> {
+  const ok = await runMessageEditRowUpdate(transaction, {
+    ...input,
+    previewJson: storedMessagePreview(input.prepared.preview),
+  });
+  if (!ok) requireMessageUpdate([]);
+}
+
+async function applyMessageTombstoneRowUpdate(
+  transaction: DatabaseTransaction,
+  input: Parameters<typeof runMessageTombstoneRowUpdate>[1],
+): Promise<void> {
+  if (!(await runMessageTombstoneRowUpdate(transaction, input))) requireMessageUpdate([]);
+}
+
+function optionalMutationLiveRouting(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  principal: MessagePrincipal,
+  includeLiveRouting: boolean | undefined,
+): Promise<MessageLiveRouting | undefined> {
+  if (includeLiveRouting !== true) return Promise.resolve(undefined);
+  return messageLiveRouting(
+    transaction, spaceId, channelId, [],
+    principal.kind === "user" ? principal.id : undefined,
+    { optionalOnEmptyRow: true },
+  );
+}
+
+async function recordMessageMutationAndOutbox(
+  transaction: DatabaseTransaction,
+  input: {
+    spaceId: string;
+    channelId: string;
+    messageId: string;
+    entityVersion: number;
+    mutationKind: "edit" | "recall" | "delete" | "reaction" | "annotation" | "attachment";
+    mutation: Record<string, unknown>;
+    principal: MessagePrincipal | { kind: "system"; id: string };
+    result: Record<string, unknown>;
+    now: string;
+  },
+): Promise<void> {
+  await normalizeMessageCreateEvent(transaction, input);
+  await transaction.query({
+    name: "message_mutation_ledger_v1",
+    text: `INSERT INTO data.message_mutations
+      (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+       actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)`,
+    values: [input.spaceId, input.channelId, input.messageId, input.entityVersion,
+      input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
+      input.principal.id, input.now], maxRows: 0,
+  });
+  await writeOutbox(transaction, {
+    name: "message_mutation_outbox_v1",
+    outboxId: `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`,
+    spaceId: input.spaceId,
+    topic: "message",
+    aggregateKind: "message",
+    aggregateId: input.messageId,
+    aggregateSequence: input.entityVersion,
+    payload: input.result,
+    at: input.now,
+  });
+}
+
 async function finalizeMutation(
   transaction: DatabaseTransaction,
   input: {
@@ -822,48 +954,72 @@ async function finalizeMutation(
     bumpContentRevision?: boolean;
   },
 ): Promise<number | undefined> {
+  // Normalize any retained pre-fix create outbox row before inserting the new
+  // entityVersion outbox row so unique (space_id, aggregate_id, aggregate_sequence)
+  // sees the updated row first.
   await normalizeMessageCreateEvent(transaction, input);
-  await transaction.query({
-    name: "message_mutation_ledger_v1",
-    text: `INSERT INTO data.message_mutations
-      (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
-       actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)`,
-    values: [input.spaceId, input.channelId, input.messageId, input.entityVersion,
-      input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
-      input.principal.id, input.now], maxRows: 0,
+  const outboxId = `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`;
+  const mutationJson = JSON.stringify(input.mutation);
+  const resultJson = JSON.stringify(input.result);
+  const expiresAt = new Date(Date.parse(input.now) + IDEMPOTENCY_TTL_MS).toISOString();
+  const values = [
+    input.spaceId, input.channelId, input.messageId, input.entityVersion,
+    input.mutationKind, mutationJson, input.principal.kind, input.principal.id,
+    input.now, outboxId, resultJson, input.commandId, input.commandKind,
+    input.requestDigest, expiresAt,
+  ];
+  if (input.bumpContentRevision === false) {
+    await transaction.query({
+      name: "message_mutation_finalize_no_bump_v1",
+      text: `WITH ledger AS (
+          INSERT INTO data.message_mutations
+            (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+             actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+        ), outbox AS (
+          INSERT INTO data.outbox
+            (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+             payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+          VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
+        )
+        INSERT INTO data.idempotency_keys
+          (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
+        VALUES ($1,$12,$13,$14,$11::jsonb,NULL,$9,$15)`,
+      values,
+      maxRows: 0,
+    });
+    return undefined;
+  }
+  const rows = await transaction.query<{ content_revision: string | number }>({
+    name: "message_mutation_finalize_v1",
+    text: `WITH ledger AS (
+        INSERT INTO data.message_mutations
+          (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+           actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+      ), outbox AS (
+        INSERT INTO data.outbox
+          (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+           payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+        VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
+      ), rev AS (
+        INSERT INTO data.channel_content_counters
+          (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,1,$9)
+        ON CONFLICT (space_id, channel_id) DO UPDATE SET
+          content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
+          updated_at = EXCLUDED.updated_at
+        RETURNING content_revision
+      ), replay AS (
+        INSERT INTO data.idempotency_keys
+          (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
+        SELECT $1,$12,$13,$14,
+          $11::jsonb || jsonb_build_object('contentRevision', rev.content_revision),
+          NULL,$9,$15
+        FROM rev
+      )
+      SELECT content_revision FROM rev`,
+    values,
+    maxRows: 1,
   });
-  const contentRevision = input.bumpContentRevision === false
-    ? undefined
-    : await bumpChannelContentRevision(transaction, {
-        name: "message_mutation_content_revision_v2",
-        spaceId: input.spaceId,
-        channelId: input.channelId,
-        delta: 1,
-        now: input.now,
-      });
-  await writeOutbox(transaction, {
-    name: "message_mutation_outbox_v1",
-    outboxId: `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`,
-    spaceId: input.spaceId,
-    topic: "message",
-    aggregateKind: "message",
-    aggregateId: input.messageId,
-    aggregateSequence: input.entityVersion,
-    payload: input.result,
-    at: input.now,
-  });
-  const storedResult = contentRevision !== undefined ? { ...input.result, contentRevision } : input.result;
-  await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
-    spaceId: input.spaceId,
-    commandId: input.commandId,
-    commandKind: input.commandKind,
-    requestDigest: input.requestDigest,
-    result: storedResult,
-    commitSequence: null,
-    at: input.now,
-    ttlMs: IDEMPOTENCY_TTL_MS,
-  });
-  return contentRevision;
+  return parseContentRevision(rows[0]?.content_revision);
 }
 
 /** The empty-body hash every delete tombstone records. */
@@ -1038,9 +1194,27 @@ async function messageLiveRouting(
   spaceId: string,
   channelId: string,
   attention: readonly { subject_id: string; kind: string }[],
-): Promise<MessageLiveRouting> {
-  // Read live recipients, active Run owners, and notified attention summaries in
-  // one statement so every append delivers immediately without three tail round trips.
+  holderUserId?: string,
+): Promise<MessageLiveRouting>;
+async function messageLiveRouting(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  attention: readonly { subject_id: string; kind: string }[],
+  holderUserId: string | undefined,
+  options: { optionalOnEmptyRow: true },
+): Promise<MessageLiveRouting | undefined>;
+async function messageLiveRouting(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  attention: readonly { subject_id: string; kind: string }[],
+  holderUserId?: string,
+  options?: { optionalOnEmptyRow?: boolean },
+): Promise<MessageLiveRouting | undefined> {
+  // Read live recipients, active Run owners, notified attention summaries, and
+  // any open question cards waiting on the sending/editing Human in one
+  // statement so every append/edit delivers immediately with zero extra DB RTTs.
   const row = (await transaction.query<QueryResultRow & {
     recipient_count: string | number;
     recipient_user_ids: string[] | null;
@@ -1048,6 +1222,9 @@ async function messageLiveRouting(
     attention_summaries: Array<{
       subject_id: string; unread_count: string | number; message_id: string; kind: string;
       timeline_sequence: string | number; created_at: Date | string; kinds: string[];
+    }> | null;
+    open_questions?: Array<{
+      request_ref: string; asker_instance_id: string; text: string | null;
     }> | null;
   }>({
     name: "message_live_routing_v1",
@@ -1076,6 +1253,16 @@ async function messageLiveRouting(
         WHERE (${declaredWaitStandsSql("a")} OR a.timeline_sequence>COALESCE((SELECT acknowledged_sequence FROM data.delivery_cursors cursor_row
           WHERE cursor_row.space_id=$1 AND cursor_row.channel_id=$2 AND cursor_row.subject_id=subject.subject_id), 0))
         GROUP BY subject.subject_id
+      ), open_questions AS (
+        SELECT r.request_ref, p.author_id AS asker_instance_id,
+          p.ledger_json->'requests'->r.request_id->>'text' AS text
+        FROM data.norn_requests r
+        JOIN data.norn_programs p ON p.space_id = r.space_id AND p.program_id = r.program_id
+        WHERE $4::text IS NOT NULL AND EXISTS (SELECT 1 FROM owners)
+          AND r.space_id = $1 AND r.channel_id = $2 AND r.holder_user_id = $4
+          AND r.settled_at IS NULL AND p.author_kind = 'agent'
+          AND p.program_id LIKE 'norn-ask:%'
+        ORDER BY r.created_at DESC LIMIT 20
       )
       SELECT
         COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
@@ -1085,10 +1272,14 @@ async function messageLiveRouting(
           'subject_id', s.subject_id, 'unread_count', s.unread_count, 'message_id', s.message_id,
           'kind', s.kind, 'timeline_sequence', s.timeline_sequence,
           'created_at', s.created_at, 'kinds', s.kinds
-        )) FROM summaries s), '[]'::jsonb) AS attention_summaries`,
-    values: [spaceId, channelId, attention.map((item) => item.subject_id)],
+        )) FROM summaries s), '[]'::jsonb) AS attention_summaries,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+          'request_ref', q.request_ref, 'asker_instance_id', q.asker_instance_id, 'text', q.text
+        )) FROM open_questions q), '[]'::jsonb) AS open_questions`,
+    values: [spaceId, channelId, attention.map((item) => item.subject_id), holderUserId ?? null],
     maxRows: 1,
   }))[0];
+  if (!row && options?.optionalOnEmptyRow) return undefined;
   if (Number(row?.recipient_count ?? 0) > 10_000) throw new MessageAuthorityError(
     "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000",
   );
@@ -1114,10 +1305,27 @@ async function messageLiveRouting(
     notifications.set(item.subject_id.slice("user:".length), { userId: item.subject_id.slice("user:".length),
       notification: { reason: item.kind, ...(attentionSummary ? { attention: attentionSummary } : {}) } });
   }
+  const openQuestionsByInstance: Record<string, { requestRef: string; text: string }[]> | undefined =
+    holderUserId && instanceOwnerUserIds.length > 0 && Array.isArray(row?.open_questions)
+      ? (() => {
+          const byAsker: Record<string, { requestRef: string; text: string }[]> = {};
+          for (const q of row.open_questions) {
+            const asker = typeof q?.asker_instance_id === "string" ? q.asker_instance_id.trim() : "";
+            const requestRef = typeof q?.request_ref === "string" ? q.request_ref.trim() : "";
+            if (!asker || !requestRef) continue;
+            const list = (byAsker[asker] ??= []);
+            if (list.length < 5) {
+              list.push({ requestRef, text: String(q.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 120) });
+            }
+          }
+          return byAsker;
+        })()
+      : undefined;
   return {
     recipientUserIds,
     recipientNotifications: [...notifications.values()],
     instanceOwnerUserIds,
+    ...(openQuestionsByInstance !== undefined ? { openQuestionsByInstance } : {}),
   };
 }
 
@@ -1126,6 +1334,8 @@ export interface MessageLiveRouting {
   recipientNotifications: Record<string, unknown>[];
   /** Owners of the Channel's active Runs: the cells its Agent Instances are reached in. */
   instanceOwnerUserIds: string[];
+  /** Open question cards waiting on the sending/editing Human, read in the same transaction when available. */
+  openQuestionsByInstance?: Record<string, { requestRef: string; text: string }[]>;
 }
 
 /** Who a live delivery about a Channel is for: its readers and the owners of its active Runs. */
@@ -1221,6 +1431,25 @@ function attachmentNamesOf(value: unknown): string[] {
     if (typeof name === "string" && name.trim()) names.push(name);
   }
   return names;
+}
+
+export interface MessageOutlineCandidatesInput {
+  requestId: string;
+  spaceId: string;
+  channelId: string;
+  principal: MessagePrincipal;
+  resolvedPlacement?: SpacePlacement;
+  limit?: number;
+}
+
+export interface MessageOutlineCandidate {
+  messageId: string;
+  timelineSequence: number;
+  position: string | null;
+  authorKind: string;
+  messageKind: string;
+  payloadBundleBase64: string | null;
+  legacyBody: string | null;
 }
 
 export interface MessageHistoryInput {
@@ -2374,7 +2603,8 @@ export class PostgresMessageRepository {
       // stored receipt; a replay reads it again (liveDeliveryRouting).
       const liveRouting = await messageLiveRouting(transaction, spaceId, channelId,
         [...targets].filter(([subjectId]) => subjectId.startsWith("user:")).sort(([left], [right]) =>
-          left < right ? -1 : left > right ? 1 : 0).map(([subject_id, kind]) => ({ subject_id, kind })));
+          left < right ? -1 : left > right ? 1 : 0).map(([subject_id, kind]) => ({ subject_id, kind })),
+        principal.kind === "user" ? principal.id : undefined);
       return { ...published, liveRouting };
     });
   }
@@ -2495,14 +2725,18 @@ export class PostgresMessageRepository {
     channelId: string;
     messageId: string;
     principal: MessagePrincipal;
+    family?: MessageMutationFamily;
     access?: MessageMutationAccess;
     /** Only delete retry preflight may inspect an already-deleted row; current authorization still applies. */
     includeDeleted?: boolean;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId, principal, messageId } = messageIdentity(input);
+    const access = input.family !== undefined
+      ? MESSAGE_MUTATION_ACCESS[input.family]
+      : (input.access ?? "author");
     return this.inSpace(requestId, "message.mutation-candidate", spaceId, async (transaction) => {
       const row = await mutableMessage(
-        transaction, { spaceId, channelId, messageId, principal }, false, input.access, input.includeDeleted,
+        transaction, { spaceId, channelId, messageId, principal }, false, access, input.includeDeleted,
       );
       await hydrateTombstoneSenders(transaction, spaceId, [row]);
       return serializeMessage(row);
@@ -2620,7 +2854,7 @@ export class PostgresMessageRepository {
   async updatePrepared(input: PostgresMessageMutationBase & {
     prepared: PreparedPostgresMessageRecord;
     editedAt: string;
-    access?: MessageMutationAccess;
+    family?: MessageEditFamily;
     recordBlockRevision?: boolean;
     sourceExecutionId?: string | null;
     previousBody?: string | null;
@@ -2629,10 +2863,12 @@ export class PostgresMessageRepository {
     launch?: boolean;
     invocationSelections?: unknown;
     bumpContentRevision?: boolean;
+    includeLiveRouting?: boolean;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
-    return this.mutateMessage(mutation, "message.edit", "message-edit", input.access ?? "author", async (transaction, candidate) => {
+    const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
+    return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
         throw new MessageAuthorityError("message_not_editable", 409, "Message cannot be edited");
       }
@@ -2669,25 +2905,11 @@ export class PostgresMessageRepository {
             editorUserId: principal.id,
           })
         : undefined;
-      const editValues = [spaceId, channelId, messageId, entityVersion, bodyHash, now,
-        input.prepared.codecId, input.prepared.payloadSchemaVersion,
-        input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
-        senderSnapshotDigest, recordDigest, input.prepared.recordEncodedBytes, expectedVersion,
-        storedMessagePreview(input.prepared.preview)];
-      const hasLaunchTargets = agentInvocationTargetsJson !== undefined;
-      const updated = await transaction.query({
-        name: hasLaunchTargets ? "message_edit_update_with_launch_v1" : "message_edit_update_v1",
-        text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, content_hash = $5, edited_at = $6,
-          updated_at = $6, codec_id = $7, payload_schema_version = $8,
-          field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
-          sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
-          preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $16::jsonb" : ""}
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            AND entity_version = $14 RETURNING message_id`,
-        values: hasLaunchTargets ? [...editValues, agentInvocationTargetsJson] : editValues,
-        maxRows: 1,
+      await applyMessageEditRowUpdate(transaction, {
+        spaceId, channelId, messageId, expectedVersion, entityVersion,
+        bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
+        ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}),
       });
-      requireMessageUpdate(updated);
       if (input.recordBlockRevision === true) {
         await recordMessageBlockRevision(transaction, mutation, candidate, {
           entityVersion, kind: "edit",
@@ -2709,7 +2931,14 @@ export class PostgresMessageRepository {
         entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
         ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
       });
-      return contentRevision !== undefined ? { ...result, contentRevision } : result;
+      const liveRouting = await optionalMutationLiveRouting(
+        transaction, spaceId, channelId, principal, input.includeLiveRouting,
+      );
+      return {
+        ...result,
+        ...(contentRevision !== undefined ? { contentRevision } : {}),
+        ...(liveRouting !== undefined ? { liveRouting } : {}),
+      };
     });
   }
 
@@ -3036,7 +3265,8 @@ export class PostgresMessageRepository {
 
   async tombstone(input: PostgresMessageMutationBase & {
     kind: "recall" | "delete";
-    access?: MessageMutationAccess;
+    /** Non-prose blocks escalated by Hub's tombstone gate require original-author or Space admin authority. */
+    escalatedAuthorOnly?: boolean;
     redactedContentHash: string;
     recordBlockRevision?: boolean;
     sourceExecutionId?: string | null;
@@ -3047,25 +3277,17 @@ export class PostgresMessageRepository {
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
     const redactedContentHash = digest(input.redactedContentHash, "redactedContentHash");
     const commandKind = `message-${input.kind}`;
-    return this.mutateMessage(mutation, commandKind, commandKind, input.access ?? "author", async (transaction, candidate) => {
+    const family: "recall-message" | "delete-message" = input.kind === "recall" ? "recall-message" : "delete-message";
+    const access: MessageMutationAccess = input.escalatedAuthorOnly === true
+      ? "author"
+      : MESSAGE_MUTATION_ACCESS[family];
+    return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = input.occurredAt === undefined ? new Date().toISOString() : timestamp(input.occurredAt, "occurredAt");
       const entityVersion = expectedVersion + 1;
-      const field = input.kind === "recall" ? "recalled_at" : "deleted_at";
-      const updated = await transaction.query({
-        name: input.kind === "recall" ? "message_recall_update_v1" : "message_delete_update_v1",
-        text: `UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5, updated_at = $4,
-          content_hash = $6, payload_kind = 'redacted', payload_ref = $8,
-          archive_source_json = NULL, field_presence_base64 = NULL,
-          payload_bundle_base64 = NULL, legacy_body = NULL, body_hash = NULL,
-          sender_snapshot_digest = NULL, record_digest = NULL, record_encoded_bytes = NULL,
-          preview_json = NULL
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            AND entity_version = $7 RETURNING message_id`,
-        values: [spaceId, channelId, messageId, now, entityVersion, redactedContentHash,
-          expectedVersion, `redacted:${redactedContentHash}`],
-        maxRows: 1,
+      await applyMessageTombstoneRowUpdate(transaction, {
+        spaceId, channelId, messageId, expectedVersion, entityVersion,
+        kind: input.kind, now, redactedContentHash,
       });
-      requireMessageUpdate(updated);
       if (input.recordBlockRevision === true) {
         await recordMessageBlockRevision(transaction, mutation, candidate, {
           entityVersion, kind: input.kind,
@@ -3087,6 +3309,178 @@ export class PostgresMessageRepository {
         mutationKind: input.kind, mutation: { redacted: true }, principal, result, now,
       });
       return contentRevision !== undefined ? { ...result, contentRevision } : result;
+    });
+  }
+
+  /**
+   * Executes a planned continuous-document patch (`edit` / `recall` across one
+   * or more underlying storage chunks) inside one atomic PostgreSQL transaction
+   * with deadlock-free sorted row locking, single-command idempotency, and zero
+   * partial commits on failure.
+   */
+  async applyDocumentPatchBatch(
+    input: PostgresDocumentPatchBatchInput,
+  ): Promise<PostgresDocumentPatchBatchResult> {
+    const scope = messageScope(input);
+    const { requestId, spaceId, channelId, principal } = scope;
+    const commandId = bounded(input.commandId, "commandId");
+    const requestDigest = digest(input.requestDigest, "requestDigest");
+    if (!Array.isArray(input.operations) || input.operations.length === 0) {
+      throw new MessageAuthorityError("invalid_command", 400, "Document patch requires at least one operation");
+    }
+    const normalizedOps = input.operations.map((op) => ({
+      ...op,
+      messageId: bounded(op.messageId, "messageId"),
+      expectedEntityVersion: positive(op.expectedEntityVersion, "expectedEntityVersion"),
+    }));
+    const seenIds = new Set<string>();
+    for (const op of normalizedOps) {
+      if (seenIds.has(op.messageId)) {
+        throw new MessageAuthorityError("invalid_command", 400, "Document patch operations must target distinct messages");
+      }
+      seenIds.add(op.messageId);
+    }
+    const lockOrder = normalizedOps.slice().sort((left, right) => left.messageId.localeCompare(right.messageId));
+    return this.retryInSpace(requestId, "message.document-patch", spaceId, async (transaction) => {
+      const replay = await mutationReplay(transaction, {
+        spaceId, commandId, commandKind: "message-document-patch", requestDigest,
+      });
+      if (replay) return replay as unknown as PostgresDocumentPatchBatchResult;
+
+      const lockedCandidates = new Map<string, MutableMessageRow>();
+      for (const op of lockOrder) {
+        const access: MessageMutationAccess = op.kind === "edit"
+          ? MESSAGE_MUTATION_ACCESS["edit-message"]
+          : op.escalatedAuthorOnly === true
+            ? "author"
+            : MESSAGE_MUTATION_ACCESS["recall-message"];
+        const candidate = await mutableMessage(
+          transaction,
+          { spaceId, channelId, messageId: op.messageId, principal },
+          true,
+          access,
+        );
+        if (Number(candidate.entity_version) !== op.expectedEntityVersion) {
+          throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
+        }
+        if (op.kind === "edit" && (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null)) {
+          throw new MessageAuthorityError("message_not_editable", 409, "Message cannot be edited");
+        }
+        lockedCandidates.set(op.messageId, candidate);
+      }
+
+      const batchCommittedAt = new Date().toISOString();
+      const opResults: Record<string, unknown>[] = [];
+      for (const op of normalizedOps) {
+        const candidate = lockedCandidates.get(op.messageId)!;
+        const expectedVersion = op.expectedEntityVersion;
+        const entityVersion = expectedVersion + 1;
+        const now = op.kind === "edit"
+          ? timestamp(op.editedAt, "editedAt")
+          : op.occurredAt === undefined ? batchCommittedAt : timestamp(op.occurredAt, "occurredAt");
+        let result: Record<string, unknown>;
+        let mutationPayload: Record<string, unknown>;
+        let nextBody: string | null = null;
+        let nextPayloadBundleBase64: string | null = null;
+        let nextContentHash: string;
+
+        if (op.kind === "edit") {
+          const { bodyHash, recordDigest, senderSnapshotDigest } = preparedDigests(op.prepared);
+          await applyMessageEditRowUpdate(transaction, {
+            spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
+            bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared,
+          });
+          nextBody = op.nextBody ?? null;
+          nextPayloadBundleBase64 = op.prepared.payloadBundleBase64;
+          nextContentHash = bodyHash;
+          mutationPayload = { recordDigest };
+          result = {
+            kind: "edit",
+            messageId: op.messageId,
+            channelId,
+            sequence: Number(candidate.timeline_sequence),
+            entityVersion,
+            editedAt: now,
+            committedAt: now,
+            bodyHash,
+            senderSnapshotDigest,
+            recordDigest,
+          };
+        } else {
+          const redactedContentHash = digest(op.redactedContentHash, "redactedContentHash");
+          await applyMessageTombstoneRowUpdate(transaction, {
+            spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
+            kind: "recall", now, redactedContentHash,
+          });
+          nextContentHash = redactedContentHash;
+          mutationPayload = { redacted: true };
+          result = {
+            kind: "recall",
+            messageId: op.messageId,
+            channelId,
+            spaceId,
+            visibilityScopeId: channelVisibilityScope({ mode: candidate.channel_mode, channelId, spaceId }),
+            sequence: Number(candidate.timeline_sequence),
+            entityVersion,
+            committedAt: now,
+            recalledAt: now,
+          };
+        }
+        if (op.recordBlockRevision === true) {
+          await recordMessageBlockRevision(
+            transaction,
+            { spaceId, channelId, messageId: op.messageId, expectedVersion, principal },
+            candidate,
+            {
+              entityVersion,
+              kind: op.kind,
+              previousBody: op.previousBody ?? null,
+              nextBody,
+              nextPayloadBundleBase64,
+              nextContentHash,
+              sourceExecutionId: op.sourceExecutionId ?? null,
+              now,
+            },
+          );
+        }
+        await recordMessageMutationAndOutbox(transaction, {
+          spaceId, channelId, messageId: op.messageId, entityVersion,
+          mutationKind: op.kind, mutation: mutationPayload, principal, result, now,
+        });
+        opResults.push(result);
+      }
+
+      const contentRevision = await bumpChannelContentRevision(transaction, {
+        name: "message_mutation_content_revision_v2",
+        spaceId,
+        channelId,
+        delta: 1,
+        now: batchCommittedAt,
+      });
+      const storedReceipt: PostgresDocumentPatchBatchResult = {
+        channelId,
+        spaceId,
+        committedAt: batchCommittedAt,
+        ...(contentRevision !== undefined ? { contentRevision } : {}),
+        operations: opResults,
+      };
+      await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
+        spaceId,
+        commandId,
+        commandKind: "message-document-patch",
+        requestDigest,
+        result: storedReceipt as unknown as Record<string, unknown>,
+        commitSequence: null,
+        at: batchCommittedAt,
+        ttlMs: IDEMPOTENCY_TTL_MS,
+      });
+      const liveRouting = await optionalMutationLiveRouting(
+        transaction, spaceId, channelId, principal, input.includeLiveRouting,
+      );
+      return {
+        ...storedReceipt,
+        ...(liveRouting !== undefined ? { liveRouting } : {}),
+      };
     });
   }
 
@@ -3174,7 +3568,7 @@ export class PostgresMessageRepository {
         transaction,
         { spaceId, channelId, messageId: blockId, principal },
         false,
-        "author",
+        MESSAGE_MUTATION_ACCESS["block-undo"],
       );
       assertRecallUndoAuthor(row, principal);
       const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
@@ -3233,7 +3627,7 @@ export class PostgresMessageRepository {
         transaction,
         { spaceId, channelId, messageId, principal },
         true,
-        "author",
+        MESSAGE_MUTATION_ACCESS["block-undo"],
       );
       assertRecallUndoAuthor(candidate, principal);
       const homeContainerId = typeof candidate.home_container_id === "string" && candidate.home_container_id.length > 0
@@ -3316,8 +3710,10 @@ export class PostgresMessageRepository {
   async mutateCollection(input: PostgresMessageCollectionMutation): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
-    const commandKind = `message-${input.kind}`;
-    const access = input.kind === "reaction" ? "participant" : "author";
+    const commandKind = input.kind === "document-comment"
+      ? ("document-comment-annotation" as const)
+      : (`message-${input.kind}` as const);
+    const access = MESSAGE_MUTATION_ACCESS[commandKind];
     return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = new Date().toISOString();
       const entityVersion = expectedVersion + 1;
@@ -3378,41 +3774,52 @@ export class PostgresMessageRepository {
           });
         }
         result = { messageId, channelId, reactions: collection };
-      } else if (input.kind === "annotation") {
-        if (principal.kind !== "user") throw new MessageAuthorityError(
-          "forbidden", 403, "Annotation actor is invalid",
-        );
+      } else if (input.kind === "annotation" || input.kind === "document-comment") {
         column = "annotations_json";
         collection = structuredClone(candidate.annotations_json) as Record<string, unknown>[];
         const annotationId = bounded(input.annotationId, "annotationId");
         const index = collection.findIndex((entry) => entry.id === annotationId);
-        // Reserved namespaces hold the Hub's own judgments (annotateAsSystem):
-        // no principal writes, replaces or removes one.
-        if ((index >= 0 && isReservedAnnotationNamespace(String(collection[index]!.namespace ?? ""))) ||
-            (input.action !== "remove" && typeof input.namespace === "string" &&
-              isReservedAnnotationNamespace(input.namespace))) {
-          throw new MessageAuthorityError("forbidden", 403, "Annotation namespace is reserved");
-        }
-        if (input.action === "remove") {
-          if (index < 0) throw new MessageAuthorityError(
-            "annotation_not_found", 404, "Annotation not found",
-          );
-          collection.splice(index, 1);
-          await transaction.query({
-            name: "message_annotation_remove_v1",
-            text: "DELETE FROM data.message_annotations WHERE space_id = $1 AND annotation_id = $2",
-            values: [spaceId, annotationId], maxRows: 0,
+        if (input.kind === "document-comment") {
+          const docCommentNamespace = "xmatrix.doc_comment.v1";
+          if (index >= 0 && String(collection[index]!.namespace ?? "") !== docCommentNamespace) {
+            throw new MessageAuthorityError("forbidden", 403, "Annotation belongs to another namespace");
+          }
+          const authorLabel = bounded(input.authorLabel, "authorLabel");
+          result = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
+            spaceId, channelId, messageId, annotationId, namespace: docCommentNamespace, collection, index,
+            authorUserId: principal.id, authorLabel, payload: input.payload, now,
           });
-          result = { annotationId, messageId, channelId, removed: true };
         } else {
-          const namespace = bounded(input.namespace, "namespace", 160);
-          const authorLabel = bounded(input.authorLabel ?? principal.id, "authorLabel");
-          const payload = input.payload ?? {};
-          const annotation = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
-            spaceId, channelId, messageId, annotationId, namespace, collection, index,
-            authorUserId: principal.id, authorLabel, payload, now,
-          });
-          result = annotation;
+          if (principal.kind !== "user") throw new MessageAuthorityError(
+            "forbidden", 403, "Annotation actor is invalid",
+          );
+          // Reserved namespaces hold the Hub's own judgments (annotateAsSystem):
+          // no principal writes, replaces or removes one.
+          if ((index >= 0 && isReservedAnnotationNamespace(String(collection[index]!.namespace ?? ""))) ||
+              (input.action !== "remove" && typeof input.namespace === "string" &&
+                isReservedAnnotationNamespace(input.namespace))) {
+            throw new MessageAuthorityError("forbidden", 403, "Annotation namespace is reserved");
+          }
+          if (input.action === "remove") {
+            if (index < 0) throw new MessageAuthorityError(
+              "annotation_not_found", 404, "Annotation not found",
+            );
+            collection.splice(index, 1);
+            await transaction.query({
+              name: "message_annotation_remove_v1",
+              text: "DELETE FROM data.message_annotations WHERE space_id = $1 AND annotation_id = $2",
+              values: [spaceId, annotationId], maxRows: 0,
+            });
+            result = { annotationId, messageId, channelId, removed: true };
+          } else {
+            const namespace = bounded(input.namespace, "namespace", 160);
+            const authorLabel = bounded(input.authorLabel ?? principal.id, "authorLabel");
+            const payload = input.payload ?? {};
+            result = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
+              spaceId, channelId, messageId, annotationId, namespace, collection, index,
+              authorUserId: principal.id, authorLabel, payload, now,
+            });
+          }
         }
       } else {
         column = "attachments_json";
@@ -3481,7 +3888,7 @@ export class PostgresMessageRepository {
       });
       await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind, requestDigest, entityVersion,
-        mutationKind: input.kind, mutation: result, principal, result, now,
+        mutationKind: input.kind === "document-comment" ? "annotation" : input.kind, mutation: result, principal, result, now,
       });
       return result;
     });
@@ -4094,7 +4501,10 @@ export class PostgresMessageRepository {
           ORDER BY subject_id LIMIT 10000`,
         values: [spaceId, channelId, messageId], maxRows: 10_000,
       });
-      return messageLiveRouting(transaction, spaceId, channelId, attention);
+      return messageLiveRouting(
+        transaction, spaceId, channelId, attention,
+        messages[0].author_kind === "user" ? messages[0].author_id : undefined,
+      );
     });
   }
 
@@ -4291,17 +4701,16 @@ export class PostgresMessageRepository {
       updated_at, search_rank_sequence, codec_id, payload_schema_version, field_presence_base64,
       payload_bundle_base64, body_hash, sender_snapshot_digest, record_digest, record_encoded_bytes`;
     const effectivePositionSql = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+    const baseValues: unknown[] = [
+      spaceId, channelId, principal.kind, principal.id, limit, limit + 1, `${principal.kind}:${principal.id}`,
+    ];
     const buildHistoryQuery = (params: {
-      principalKindParam: string;
-      principalIdParam: string;
-      limitParam: string;
-      subjectParam: string;
       historyPageSql: string;
       shownOrderSql: string;
       outerOrderSql: string;
     }) => `WITH history_input AS (
           SELECT $1::text AS space_id,$2::text AS channel_id,
-            ${params.principalKindParam}::text AS principal_kind,${params.principalIdParam}::text AS principal_id
+            $3::text AS principal_kind,$4::text AS principal_id
         ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "history_input" })},
         history_page AS MATERIALIZED (
           ${params.historyPageSql}
@@ -4316,9 +4725,9 @@ export class PostgresMessageRepository {
             AND c.metadata_json->>'kind'='thread'
             AND c.metadata_json->>'threadRootMessageId' IN (
               SELECT shown.message_id FROM history_page shown
-              ORDER BY ${params.shownOrderSql} LIMIT ${params.limitParam})
+              ORDER BY ${params.shownOrderSql} LIMIT $5)
             AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-              principalKindSql: `${params.principalKindParam}::text`, principalIdSql: `${params.principalIdParam}::text` })}
+              principalKindSql: "$3::text", principalIdSql: "$4::text" })}
           ORDER BY c.metadata_json->>'threadRootMessageId',
             c.updated_at DESC,c.channel_id
         ), thread_summaries AS MATERIALIZED (
@@ -4345,7 +4754,7 @@ export class PostgresMessageRepository {
           SELECT COALESCE(granted.authorized, FALSE) AS history_authorized,
             CASE WHEN granted.authorized THEN COALESCE((SELECT acknowledged_sequence
               FROM data.delivery_cursors
-              WHERE space_id=$1 AND channel_id=$2 AND subject_id=${params.subjectParam} LIMIT 1), 0) END
+              WHERE space_id=$1 AND channel_id=$2 AND subject_id=$7 LIMIT 1), 0) END
               AS acknowledged_sequence,
             CASE WHEN granted.authorized THEN COALESCE((SELECT content_revision
               FROM data.channel_content_counters
@@ -4363,59 +4772,81 @@ export class PostgresMessageRepository {
         LEFT JOIN history_page page ON meta.history_authorized
         LEFT JOIN thread_summaries thread ON thread.root_message_id=page.message_id
         ORDER BY ${params.outerOrderSql}`;
-    const rows = order === "position"
-      ? await read((transaction) => transaction.query<HistoryPageRow>({
-          name: "message_history_position_page_v1",
-          text: buildHistoryQuery({
-            principalKindParam: "$8",
-            principalIdParam: "$9",
-            limitParam: "$10",
-            subjectParam: "$11",
-            historyPageSql: `SELECT ${selectColumns}
-              FROM data.messages
-              WHERE EXISTS (SELECT 1 FROM authorized_channel)
-                AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-                AND ($3::text IS NULL OR (
-                  ($4::text IS NULL AND ${effectivePositionSql} < ($3::text COLLATE "C"))
-                  OR ($4::text IS NOT NULL AND (${effectivePositionSql}, message_id COLLATE "C") < ($3::text COLLATE "C", $4::text COLLATE "C"))
-                ))
-                AND ($5::text IS NULL OR (
-                  ($6::text IS NULL AND ${effectivePositionSql} > ($5::text COLLATE "C"))
-                  OR ($6::text IS NOT NULL AND (${effectivePositionSql}, message_id COLLATE "C") > ($5::text COLLATE "C", $6::text COLLATE "C"))
-                ))
-                AND ($12::text IS NULL OR author_kind = $12)
-              ORDER BY ${effectivePositionSql} ${direction}, (message_id COLLATE "C") ${direction} LIMIT $7`,
-            shownOrderSql: `(COALESCE(shown.position, lpad(shown.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (shown.message_id COLLATE "C") ${direction}`,
-            outerOrderSql: `(COALESCE(page.position, lpad(page.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (page.message_id COLLATE "C") ${direction}`,
-          }),
-          values: [spaceId, channelId, beforePosition, beforeMessageId, afterPosition, afterMessageId,
-            limit + 1, principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`,
-            input.authorKind ?? null],
-          maxRows: limit + 1,
-        }))
-      : await read((transaction) => transaction.query<HistoryPageRow>({
-          name: "message_history_page_v5",
-          text: buildHistoryQuery({
-            principalKindParam: "$7",
-            principalIdParam: "$8",
-            limitParam: "$9",
-            subjectParam: "$10",
-            historyPageSql: `SELECT ${selectColumns}
-              FROM data.messages
-              WHERE EXISTS (SELECT 1 FROM authorized_channel)
-                AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-                AND ($3::bigint IS NULL OR timeline_sequence < $3)
-                AND ($4::bigint IS NULL OR timeline_sequence > $4)
-                AND ($5::timestamptz IS NULL OR sent_at < $5)
-                AND ($11::text IS NULL OR author_kind = $11)
-              ORDER BY timeline_sequence ${direction} LIMIT $6`,
-            shownOrderSql: `shown.timeline_sequence ${direction}`,
-            outerOrderSql: `page.timeline_sequence ${direction}`,
-          }),
-          values: [spaceId, channelId, before, after, beforeTime?.toISOString() ?? null, limit + 1,
-            principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`, input.authorKind ?? null],
-          maxRows: limit + 1,
-        }));
+    // Emit branch-free, cursor-specific prepared statements so PostgreSQL uses
+    // `messages_channel_position_idx` / `messages_channel_history_idx` as a direct
+    // B-tree Index Cond even under cached generic plans (no `IS NULL OR` filters
+    // and no ASC/DESC prepared-statement name collisions).
+    const authorSuffix = input.authorKind !== undefined ? "_author" : "";
+    const extraPredicates: string[] = [];
+    const extraValues: unknown[] = [];
+    const pushParam = (value: unknown): string => {
+      extraValues.push(value);
+      return `$${baseValues.length + extraValues.length}`;
+    };
+    let queryName: string;
+    let shownOrderSql: string;
+    let outerOrderSql: string;
+    let pageOrderSql: string;
+    if (order === "position") {
+      if (beforePosition !== null && beforeMessageId !== null) {
+        const posParam = pushParam(beforePosition);
+        const idParam = pushParam(beforeMessageId);
+        extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") < (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);
+        queryName = `message_history_position_before_pair${authorSuffix}_v2`;
+      } else if (beforePosition !== null) {
+        const posParam = pushParam(beforePosition);
+        extraPredicates.push(`AND ${effectivePositionSql} < (${posParam}::text COLLATE "C")`);
+        queryName = `message_history_position_before_pos${authorSuffix}_v2`;
+      } else if (afterPosition !== null && afterMessageId !== null) {
+        const posParam = pushParam(afterPosition);
+        const idParam = pushParam(afterMessageId);
+        extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") > (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);
+        queryName = `message_history_position_after_pair${authorSuffix}_v2`;
+      } else if (afterPosition !== null) {
+        const posParam = pushParam(afterPosition);
+        extraPredicates.push(`AND ${effectivePositionSql} > (${posParam}::text COLLATE "C")`);
+        queryName = `message_history_position_after_pos${authorSuffix}_v2`;
+      } else {
+        queryName = `message_history_position_tail${authorSuffix}_v2`;
+      }
+      pageOrderSql = `${effectivePositionSql} ${direction}, (message_id COLLATE "C") ${direction}`;
+      shownOrderSql = `(COALESCE(shown.position, lpad(shown.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (shown.message_id COLLATE "C") ${direction}`;
+      outerOrderSql = `(COALESCE(page.position, lpad(page.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (page.message_id COLLATE "C") ${direction}`;
+    } else {
+      if (before !== null) {
+        extraPredicates.push(`AND timeline_sequence < ${pushParam(before)}::bigint`);
+        queryName = `message_history_sequence_before${authorSuffix}_v6`;
+      } else if (after !== null) {
+        extraPredicates.push(`AND timeline_sequence > ${pushParam(after)}::bigint`);
+        queryName = `message_history_sequence_after${authorSuffix}_v6`;
+      } else if (beforeTime !== null) {
+        extraPredicates.push(`AND sent_at < ${pushParam(beforeTime.toISOString())}::timestamptz`);
+        queryName = `message_history_sequence_before_time${authorSuffix}_v6`;
+      } else {
+        queryName = `message_history_sequence_tail${authorSuffix}_v6`;
+      }
+      pageOrderSql = `timeline_sequence ${direction}`;
+      shownOrderSql = `shown.timeline_sequence ${direction}`;
+      outerOrderSql = `page.timeline_sequence ${direction}`;
+    }
+    if (input.authorKind !== undefined) {
+      extraPredicates.push(`AND author_kind = ${pushParam(input.authorKind)}::text`);
+    }
+    const rows = await read((transaction) => transaction.query<HistoryPageRow>({
+      name: queryName,
+      text: buildHistoryQuery({
+        historyPageSql: `SELECT ${selectColumns}
+          FROM data.messages
+          WHERE EXISTS (SELECT 1 FROM authorized_channel)
+            AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
+            ${extraPredicates.join("\n            ")}
+          ORDER BY ${pageOrderSql} LIMIT $6`,
+        shownOrderSql,
+        outerOrderSql,
+      }),
+      values: [...baseValues, ...extraValues],
+      maxRows: limit + 1,
+    }));
     const head = rows[0];
     requireAuthorizedChannel(head?.history_authorized, messageCapabilityError);
     const pageRows = rows.filter((row): row is HistoryPageRow & MessageRow => row.message_id !== null);
@@ -4446,6 +4877,83 @@ export class PostgresMessageRepository {
       contentRevision: Number(head?.content_revision ?? 0),
       historyHeadSequence: Number(head?.history_head_sequence ?? 0),
     };
+  }
+
+  /**
+   * One fenced read of every live non-system message in document order for
+   * Channel Table of Contents projection. Authorization matches `history()`,
+   * while skipping attachment/thread/tombstone hydration for low latency.
+   */
+  async outlineCandidates(input: MessageOutlineCandidatesInput): Promise<MessageOutlineCandidate[]> {
+    if (this.ownsRequestSession) return this.outlineCandidatesInSession(input);
+    const session = this.database.openSession();
+    try {
+      return await new PostgresMessageRepository(session, true).outlineCandidatesInSession(input);
+    } finally {
+      await session.close();
+    }
+  }
+
+  private async outlineCandidatesInSession(input: MessageOutlineCandidatesInput): Promise<MessageOutlineCandidate[]> {
+    const { requestId, spaceId, channelId, principal } = messageScope(input);
+    const limit = Math.min(input.limit ?? MAX_OUTLINE_CANDIDATE_SCAN, MAX_OUTLINE_CANDIDATE_SCAN);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new MessageAuthorityError("invalid_request", 400, "Outline limit is invalid");
+    }
+    const placement = input.resolvedPlacement
+      ? activeMessagePlacement(spaceId, input.resolvedPlacement)
+      : await this.placement(requestId, "message.outline", spaceId);
+    const effectivePositionSql = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+    const rows = await this.database.transaction({
+      requestId, operation: "message.outline", statement: "single_read",
+      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, (transaction) => transaction.query<QueryResultRow>({
+      name: "message_outline_candidates_v1",
+      text: `WITH outline_input AS (
+          SELECT $1::text AS space_id, $2::text AS channel_id,
+            $3::text AS principal_kind, $4::text AS principal_id
+        ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "outline_input" })},
+        outline_meta AS MATERIALIZED (
+          SELECT COALESCE(granted.authorized, FALSE) AS outline_authorized
+          FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
+        ),
+        outline_rows AS MATERIALIZED (
+          SELECT message_id, timeline_sequence, position, author_kind, message_kind,
+            payload_bundle_base64, legacy_body
+          FROM data.messages
+          WHERE EXISTS (SELECT 1 FROM authorized_channel)
+            AND space_id = $1 AND channel_id = $2
+            AND deleted_at IS NULL AND recalled_at IS NULL
+            AND author_kind <> 'system'
+          ORDER BY ${effectivePositionSql} ASC, (message_id COLLATE "C") ASC
+          LIMIT $5
+        )
+        SELECT meta.outline_authorized,
+          r.message_id, r.timeline_sequence, r.position, r.author_kind, r.message_kind,
+          r.payload_bundle_base64, r.legacy_body
+        FROM outline_meta meta
+        LEFT JOIN outline_rows r ON meta.outline_authorized
+        ORDER BY (COALESCE(r.position, lpad(r.timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
+          (r.message_id COLLATE "C") ASC`,
+      values: [spaceId, channelId, principal.kind, principal.id, limit],
+      maxRows: limit + 1,
+    }));
+    const head = rows[0];
+    requireAuthorizedChannel(head?.outline_authorized, messageCapabilityError);
+    const candidates: MessageOutlineCandidate[] = [];
+    for (const row of rows) {
+      if (row.message_id === null || row.message_id === undefined) continue;
+      candidates.push({
+        messageId: String(row.message_id),
+        timelineSequence: Number(row.timeline_sequence),
+        position: typeof row.position === "string" && row.position.length > 0 ? row.position : null,
+        authorKind: String(row.author_kind),
+        messageKind: String(row.message_kind),
+        payloadBundleBase64: typeof row.payload_bundle_base64 === "string" ? row.payload_bundle_base64 : null,
+        legacyBody: typeof row.legacy_body === "string" ? row.legacy_body : null,
+      });
+    }
+    return candidates;
   }
 }
 

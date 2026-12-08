@@ -111,6 +111,26 @@ test("reasoning started settles the summon; the Run's later outcome never rewrit
     assert.equal(summonView({ ...base, activity: { ...activity, updatedAt: at } }).label, "Started", JSON.stringify(activity));
   }
 });
+
+test("segmentMessageInteraction binds @agent:N declarations strictly by ordinal without colliding on same harness", () => {
+  const { segmentMessageInteraction } = require("./mention-invocation-state.ts");
+  const launch2 = { ...base, launchId: "l-2", instanceId: "ch:2", targetHarness: "antigravity", sourceMention: "@antigravity" };
+  const launch3 = { ...base, launchId: "l-3", instanceId: "ch:3", targetHarness: "antigravity", sourceMention: "@antigravity" };
+  const segs = segmentMessageInteraction(
+    "分工 @antigravity:2 machine:srv model:gemini-3-pro 和 @antigravity:3 machine:Mac model:opus",
+    { launches: [launch2, launch3] },
+  );
+  const launchSegs = segs.filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(launchSegs.length, 2);
+  assert.equal(launchSegs[0].boundOrdinal, 2);
+  assert.equal(launchSegs[0].launch.launchId, "l-2");
+  assert.equal(launchSegs[1].boundOrdinal, 3);
+  assert.equal(launchSegs[1].launch.launchId, "l-3");
+
+  // Outside the birthplace block (no matching launch in `records.launches`), `@antigravity:2` stays plain/mention.
+  const outsideSegs = segmentMessageInteraction("@antigravity:2 看这里", { launches: [] });
+  assert.equal(outsideSegs.some((s) => s.presentationRef === "launch.v1"), false);
+});
 test("an execution record for the summoning message is reasoning evidence", () => {
   const execution = { id: "record", executionId: "initial", channelId: base.channelId, sourceMessageId: base.sourceMessageId,
     runId: base.runId, instanceId: base.instanceId, state: "accepted",

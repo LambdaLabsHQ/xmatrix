@@ -1,6 +1,12 @@
 "use client";
 
-import { liveInsertScopeEditAction } from "@xmatrix/core-mbt";
+import {
+  channelDocClampCharSpan,
+  channelEditRowSlotVisible,
+  channelEditSeedFromDisplay,
+  channelEditSurfaceMode,
+  liveInsertScopeEditAction,
+} from "@xmatrix/core-mbt";
 import {
   memo,
   startTransition,
@@ -27,9 +33,8 @@ import {
   eventCardOf,
   existingInstanceMentionScanner,
   faceKey,
-  firstMessageDecisionWindow,
-  harnessLaunchOption,
   harnessSignedOutNoticeOf,
+  isLiveAgentStatus,
   launchRejectionNoticeOf,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
@@ -54,8 +59,6 @@ import {
   type ConnectorInvocation,
   type FaceOf,
   type LiveBlockDraftRecord,
-  type InteractionDecisionWindow,
-  type InteractionLaunchOption,
   type PageMessageEdit,
   type SerializedAgentContinuation,
   type SerializedAgentInvocationRejection,
@@ -71,7 +74,6 @@ import {
   Download,
   FileText,
   Globe,
-  Hash,
   ImagePlus,
   Loader2,
   Maximize2,
@@ -89,25 +91,37 @@ import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteR
 import { cn } from "@/lib/utils";
 import { setBounded } from "../../lib/bounded-collection";
 import { sameValue, shareByKey } from "../../lib/same-value";
-import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { AttachmentLightbox, ImageGalleryLightbox, LIGHTBOX_BUTTON_CLASS, type GalleryImage } from "./attachment-lightbox";
 import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
-import { PendingLaunchDecisionLine } from "./composer-launch-bar";
+import { channelWaitingMessageId, MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
-import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
+  BlockProofTermInlineTrigger,
+  BlockProofTermMobileTrigger,
+  BlockProofTermPanel,
+  FoldedWorkActivityRow,
+  GitHubWordsSlip,
+  PullRequestSlip,
+  WorkActivityFold,
+} from "./conversation-activity-row";
+import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { buildProofTermActorGroups, summarizeProofTermGroups } from "./proof-term-model";
+import { useChannelEvaluationTraces } from "./use-channel-evaluation-traces";
+import {
+  buildBoundEditOptions,
+  buildInlineBlockCommitInput,
   DocumentComposeContext,
   DocumentJumpToTail,
   GoalCommandReceiptBar,
   isTimelineItemSuppressedByLiveInsert,
+  resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
   type DocumentInlinePlacement,
 } from "./document-block-controls";
@@ -115,19 +129,28 @@ import {
   hasNonEmptyDocumentSelection,
   isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
+import { useBlockEditPrewarmHandlers, useChannelBlockYjsPool } from "./use-channel-block-yjs-pool";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
+  preloadLiveBlockEditor,
+  useLiveBlockEditorReady,
   type LiveBlockCaretTarget,
   type LiveBlockCommitMeta,
   type LiveBlockCrdtSessionConfig,
 } from "./lazy-live-block-editor";
-import { toggleMarkdownTaskCheckbox } from "./live-block-node-views";
+import {
+  captureTableScrollOffsets,
+  restoreTableScrollOffsets,
+  toggleMarkdownTaskCheckbox,
+} from "./live-block-node-views";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
 import {
   remoteEditDraftForBlock,
   remoteInsertDraftsByAnchor,
+  resolveOptimisticBlockBody,
   TAIL_INSERT_ANCHOR_KEY,
+  type OptimisticBlockBodyState,
 } from "./live-block-draft-state";
 import { RemoteLiveInsertBlock } from "./live-block-slots";
 import {
@@ -139,12 +162,12 @@ import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-c
 import { CursorInstancePopover, type CursorInstanceDetails } from "./cursor-instance-popover";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
-import { FirstMessageLaunchChoice } from "./first-message-launch-choice";
 import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
 import { LaunchRejectionNotice } from "./launch-rejection-notice";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
+import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
 import { InvocationAccessError } from "./mention-invocation-query";
 import {
@@ -159,7 +182,6 @@ import {
   withInvocationMentionTargets,
   type MentionReadIndex,
 } from "./mention-read-state";
-import { MessageAskLine } from "./message-ask-line";
 import {
   clearMessageAttachmentMediaProgress,
   commitMessageAttachmentMedia,
@@ -169,6 +191,7 @@ import {
   noteMessageAttachmentMediaProgress,
 } from "./message-attachment-media-store";
 import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
+import { collectOpenRedexes, resolveDocumentOpeningAnchor } from "./live-redex-index";
 import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
@@ -181,7 +204,6 @@ import {
   MessageTimestamp,
   NamedAgentIdentityLabels,
   NamedMachineRunFailureNotice,
-  RetaggedHeaderTags,
   TimelineHeightProbe,
 } from "./message-row-chrome";
 import { normalizeMessageBodyForDisplay } from "./message-text";
@@ -192,14 +214,24 @@ import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
-import { useChannelForComposer } from "./realtime-channels";
+import { useChannelForComposer, useRealtimeChannelValue } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
-import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { resolveBlockStreamView } from "./channel-block-stream-store";
+import { useBlockStreamEntry } from "./use-channel-live";
 import {
+  filterTimelineForAttention,
   projectChannelAttention,
   resolveBlockCursorAssignment,
   type InlineRowCursorDescriptor,
 } from "./channel-attention-projection";
+import {
+  findTimelineJumpRowIndex,
+  isTimelineJumpTargetLanded,
+  resolveTimelineJumpTarget,
+  scrollTimelineJumpTarget,
+  timelineJumpKey,
+  type TimelineJumpTarget,
+} from "./use-message-jump";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
   useLiveBlockDrafts,
@@ -208,7 +240,12 @@ import {
   useWorkingCursors,
   useWorkingCursorViewportPartition,
 } from "./use-working-cursor";
-import { WorkingCursorEdgeCounter } from "./working-cursor-row";
+import {
+  BlockAttachedCursors,
+  collectBlockAttachedCursors,
+  WorkingCursorEdgeCounter,
+  type BlockAttachedCursorItem,
+} from "./working-cursor-row";
 import {
   activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
@@ -217,16 +254,31 @@ import {
   isOpaqueWorkingActorId,
   resolveWorkingCursorColor,
   collaborativeSelectionsForBlock,
-  type OffscreenActivityItem,
 } from "./working-cursor-state";
+import { extractCoEditInsertedRanges, isPendingHumanCoEdit } from "./coedit-inline-trace";
 import {
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
-  READING_SELECTION_DURATION_MS,
-  READING_SELECTION_FADE_MS,
-  resolveReadingSelectionPhase,
+  REDUCTION_ANCHOR_COLOR,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
+import {
+  useCoEditBaselineBody,
+  useTransientReadingSelection,
+  type ReadingFocusDescriptor,
+} from "./message-row-selection-hooks";
+import {
+  collectInlineCommentThreads,
+  commentItemIdentity,
+  findAnchorQuoteRange,
+  isHostedCommentItem,
+  parseReductionRequestBlock,
+  selectedAnchorQuoteRange,
+  type CommentDraftAnchor,
+  type ReductionAnchorReference,
+} from "./reduction-request";
+import { useChannelInlineComments } from "./use-channel-inline-comments";
+import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -255,7 +307,8 @@ import { SettingsCard } from "./settings-card";
 import { BranchBadge, tagClass } from "./status-tag";
 import { SupportHandoffCard, SupportHandoffOffer } from "./support-handoff-card";
 import { threadChipState } from "./thread-chip-state";
-import { TIMELINE_ROW_ID_ATTRIBUTE, useHumanAboveViewTarget } from "./timeline-human-above";
+/** Marks a timeline row with its row id, so what is on screen can be read back. */
+const TIMELINE_ROW_ID_ATTRIBUTE = "data-timeline-row-id";
 import {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
@@ -270,7 +323,6 @@ import {
   type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
-import { AgentBlockEditDiff } from "./agent-block-edit-diff";
 import { beginTimelineSendRise, isJustSentRow, playSentRowEntrance } from "./timeline-send-rise";
 import {
   attachmentCopyLabel,
@@ -286,6 +338,7 @@ import {
   messageCopyText,
   resolveNextFirstItemIndex,
   shareMapValues,
+  timelineRowMemberKeys,
   useChannelAgentLaunches,
 } from "./timeline-view-model";
 import { TimelineVirtuosoScroller } from "./timeline-virtuoso-scroller";
@@ -294,7 +347,6 @@ import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
   COUNT_CHIP_MATERIAL_CLASS,
-  EVENT_ICONS,
   TIMELINE_OPENING_ROW_MIN_PX,
   TIMELINE_OPENING_TAIL_ROWS,
   TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS,
@@ -315,11 +367,8 @@ import {
   presentationAttachmentKind,
   productMessageAttachmentMediaClient,
   relayV2AttachmentMediaIdentity,
-  resolveTimelineAnchor,
   scrollTimelineToBottom,
   timelineRowIsInFullView,
-  timelineRowIsOnScreen,
-  timelineRowIsSettled,
   useStableCallback,
   type MessageRowChannel,
   type MessageRowProps,
@@ -337,16 +386,25 @@ import {
   StatusChipBadge,
 } from "./workspace-shell-recovered";
 import {
+  InlineCommentSlotProvider,
   prepareRichMessageContent,
   RichMessageContent,
+  type InlineCommentSlotRenderFn,
   type RichMessageCollaborativeCursor,
 } from "./workspace-shell-rich-message";
+import { useReadInlineCommentLayout } from "./use-read-inline-comment-layout";
 
 export type { TimelineItem } from "./workspace-shell-message-model";
 export { timelineBelongsToChannel } from "./timeline-view-model";
 
 export type TimelineJumpOutcome = "landed" | "settling" | "opening" | "unavailable";
-export type TimelineJumpHandle = { scrollToMessage: (messageId: string) => TimelineJumpOutcome };
+export type TimelineJumpOptions = {
+  readonly target?: TimelineJumpTarget;
+  readonly requestId?: number;
+};
+export type TimelineJumpHandle = {
+  scrollToMessage: (messageId: string, options?: TimelineJumpOptions) => TimelineJumpOutcome;
+};
 
 interface TimelineVirtuosoContext {
   header: ReactNode;
@@ -370,6 +428,17 @@ interface CursorFlagClickActor {
   readonly workMessageId?: string;
 }
 
+function toCursorFlagActor(cursor: BlockAttachedCursorItem): CursorFlagClickActor {
+  return {
+    actorKind: cursor.actorKind,
+    actorId: cursor.actorId,
+    label: cursor.label,
+    ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
+    face: cursor.face,
+    color: cursor.color,
+  };
+}
+
 const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVirtuosoContext> = {
   Header: ({ context }) => context.header,
   Footer: ({ context }) => context.footer,
@@ -381,7 +450,6 @@ const OPENING_SCREEN_ROWS_SPARE = 2;
 const TIMELINE_ARRIVAL_FRESH_MS = 1_500;
 const openingScreenRows = new Map<string, number>();
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
-const NO_LAUNCH_OPTIONS: readonly InteractionLaunchOption[] = [];
 const NO_IDS: readonly string[] = [];
 const NO_REJECTIONS: readonly SerializedAgentInvocationRejection[] = [];
 const NO_CONTINUATIONS: readonly SerializedAgentContinuation[] = [];
@@ -401,6 +469,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   hasChannels,
   hasOlderMessages,
   olderLoading,
+  olderLoadFailed = false,
   error,
   timelineScrollRef,
   timelineJumpRef,
@@ -411,13 +480,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   onNearTop,
   onOpenAgentTrace,
   onRunChannelCommand,
+  onInterruptAgentInstance,
+  onHandoffCursorInstance,
   onComposeMention,
   onOpenHumanProfile,
   currentUserIdentityId,
   onReact,
   onEdit,
   onRecall,
-  onUndoBlock,
   onUnsentAction,
   writeTargetMessageId,
   onOpenThread,
@@ -436,15 +506,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout = false,
   mobileHeaderSlot,
   desktopDocumentFlow = false,
+  draftChannelMode = false,
   suppressedClientMessageIds,
   tailSlot,
   onOpenTailDraft,
   onAttachTailFiles,
   onInlineDraftOpenChange,
+  onInlineDraftStateChange,
   onFocusTailComposer,
   timelineEditBridgeRef,
   consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
+  onMarkDone,
+  onPromoteCommentToChannel,
+  pendingCrossSpaceGrantIds,
 }: {
   channel: ChannelSnapshot | null;
   space: SerializedSpace | null;
@@ -457,6 +532,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   hasChannels: boolean;
   hasOlderMessages: boolean;
   olderLoading: boolean;
+  olderLoadFailed?: boolean;
   error: string | null;
   timelineScrollRef: React.RefObject<HTMLDivElement | null>;
   timelineJumpRef: React.RefObject<TimelineJumpHandle | null>;
@@ -467,13 +543,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   onNearTop: () => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
   onRunChannelCommand?: (body: string) => Promise<void>;
+  onInterruptAgentInstance?: (target: string, instanceId?: string, ordinal?: number) => void;
+  onHandoffCursorInstance?: (instanceId: string, name: string) => void;
   onComposeMention?: (mention: string) => void;
   onOpenHumanProfile: (userId: string) => void;
   currentUserIdentityId: string;
   writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
-  onJumpToMessage: (messageId: string, sequence?: number) => void;
+  onJumpToMessage: (
+    messageId: string,
+    sequence?: number,
+    actorKey?: string,
+    target?: TimelineJumpTarget,
+  ) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
@@ -482,11 +565,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
   desktopDocumentFlow?: boolean;
+  /** True while drafting a brand-new conversation inside this unified channel surface. */
+  draftChannelMode?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
   onOpenTailDraft?: () => void;
   onAttachTailFiles?: (files: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
+  onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
   onFocusTailComposer?: () => void;
   timelineEditBridgeRef?: React.MutableRefObject<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
@@ -505,11 +591,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialBaselineBody?: string;
   } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
+  onMarkDone?: (channelId: string) => void;
+  onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
+  pendingCrossSpaceGrantIds?: ReadonlySet<string>;
 } & Pick<MessageRowProps,
-  "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
+  "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink"
 >) {
   const channel = useChannelForComposer(catalogChannel);
+  const rosterKnown = useRealtimeChannelValue(catalogChannel, (live) => Boolean(live?.presence));
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
   const expandedInvocationScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
@@ -543,9 +633,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     continuations: Map<string, SerializedAgentContinuation[]>;
     targets: Map<string, NonNullable<AgentInvocationQueryPage["targets"]>>;
     evidence: Map<string, { executions: NonNullable<AgentInvocationQueryPage["executions"]> }>;
-    launchChoices: Map<string, NonNullable<AgentInvocationQueryPage["launchChoices"]>[number]>;
-    asks: Map<string, NonNullable<AgentInvocationQueryPage["asks"]>[number]>;
-    launchWindows: Map<string, InteractionDecisionWindow>;
   }>({
     launches: new Map(),
     rejections: new Map(),
@@ -553,9 +640,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     continuations: new Map(),
     targets: new Map(),
     evidence: new Map(),
-    launchChoices: new Map(),
-    asks: new Map(),
-    launchWindows: new Map(),
   });
   const agentLaunchesByMessage = useMemo(
     () => (heldInvocationMapsRef.current.launches = shareMapValues(heldInvocationMapsRef.current.launches, groupBySourceMessageId(invocationQueryData?.launches))),
@@ -585,35 +669,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       new Map([...byMsg].map(([k, executions]) => [k, { executions }] as const)),
     ));
   }, [invocationQueryData]);
-  const launchChoicesByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.launchChoices = shareMapValues(
-      heldInvocationMapsRef.current.launchChoices,
-      new Map((invocationQueryData?.launchChoices ?? []).map((c) => [c.messageId, c] as const)),
-    )),
-    [invocationQueryData],
-  );
-  const asksByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.asks = shareMapValues(
-      heldInvocationMapsRef.current.asks,
-      new Map((invocationQueryData?.asks ?? []).map((a) => [a.messageId, a] as const)),
-    )),
-    [invocationQueryData],
-  );
-
-  const registrationCatalog = useAgentRegistrationCatalog(
-    channel?.spaceId ?? "", token ?? "",
-    Boolean(token && channel?.spaceId && (channel.metadata?.autoName === true || launchChoicesByMessage.size || asksByMessage.size)),
-  );
-  const launchOptions = useMemo(() => (registrationCatalog.data?.capabilities ?? [])
-    .filter((g) => g.locations.some((l) => l.state === "enabled" && l.routingReady))
-    .map((g) => harnessLaunchOption(g.harness)), [registrationCatalog.data]);
-  const launchWindowsByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.launchWindows = shareMapValues(
-      heldInvocationMapsRef.current.launchWindows,
-      new Map([...launchChoicesByMessage].map(([id, choice]) => [id, firstMessageDecisionWindow(choice, launchOptions)] as const)),
-    )),
-    [launchChoicesByMessage, launchOptions],
-  );
 
   const channelId = channel?.id;
   const channelSpaceId = channel?.spaceId;
@@ -638,18 +693,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!opts.refetchBeforeThrow) await refetchAgentLaunches();
   }, [channelId, refetchAgentLaunches, token]);
 
-  const chooseFirstLaunch = useCallback(
-    (messageId: string, body: string, harness: string | null) =>
-      channelId ? postInvocation(WEB_PROXY_ROUTES.channel_message_launch_choice(channelId, messageId),
-        { body, ...(harness ? { harness } : {}) }, { allowConflict: true }) : Promise.resolve(),
-    [channelId, postInvocation],
-  );
-  const askAgent = useCallback(
-    (messageId: string, body: string, harness: string) =>
-      channelId ? postInvocation(WEB_PROXY_ROUTES.channel_message_launch_choice(channelId, messageId),
-        { body, harness, ask: true }, { refetchBeforeThrow: true }) : Promise.resolve(),
-    [channelId, postInvocation],
-  );
   const retryAgentLaunch = useCallback(
     (launch: SerializedAgentLaunch) =>
       channelId ? postInvocation(WEB_PROXY_ROUTES.agent_launch_retry(launch.launchId), { channelId }) : Promise.resolve(),
@@ -712,6 +755,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     seed: number;
   } | null>(() => nextPendingLiveEdit(channel?.id));
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
+    anchorChannelId: string;
     anchorBlockId: string;
     placement: DocumentInlinePlacement;
     initialBody?: string;
@@ -719,9 +763,18 @@ export const MessageTimeline = memo(function MessageTimeline({
     draftId: string;
     seed: number;
   } | null>(null);
+  const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
+  const inlineComments = useMemo(() => collectInlineCommentThreads(timeline), [timeline]);
+  const messageById = useMemo(
+    () => new Map(timeline.filter((item) => item.messageId && !item.recalledAt).map((item) => [item.messageId!, item])),
+    [timeline],
+  );
   const inlineEditingActiveRef = useRef(false);
-  inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert);
+  inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert || activeReductionComposer);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
+  const stableOnInlineDraftStateChange = useStableCallback((state: { readonly editOpen: boolean; readonly insertOpen: boolean }) =>
+    onInlineDraftStateChange?.(state),
+  );
   const inlineInsertOwner = useLiveInsertCommitOwner(`${channel?.id ?? ""}:${unifiedDocumentFlow ? 1 : 0}`);
   const prevChannelScopeRef = useRef<{ channelId: string | undefined; unified: boolean }>({
     channelId: channel?.id,
@@ -735,14 +788,19 @@ export const MessageTimeline = memo(function MessageTimeline({
     const pending = nextPendingLiveEdit(channel?.id);
     const action = liveInsertScopeEditAction(true, Boolean(pending));
     setActiveLiveInsert(null);
+    setActiveReductionComposer(null);
     setActiveLiveEdit(action === "adopt_pending" ? pending : null);
   }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
-  useEffect(() => {
-    stableOnInlineDraftOpenChange(Boolean(activeLiveEdit || activeLiveInsert));
-  }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange]);
+  useLayoutEffect(() => {
+    const editOpen = Boolean(activeLiveEdit);
+    const insertOpen = Boolean(activeLiveInsert);
+    stableOnInlineDraftOpenChange(editOpen || insertOpen);
+    stableOnInlineDraftStateChange({ editOpen, insertOpen });
+  }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange, stableOnInlineDraftStateChange]);
   useEffect(() => () => {
     stableOnInlineDraftOpenChange(false);
-  }, [stableOnInlineDraftOpenChange]);
+    stableOnInlineDraftStateChange({ editOpen: false, insertOpen: false });
+  }, [stableOnInlineDraftOpenChange, stableOnInlineDraftStateChange]);
   const openLiveEditBlock = useStableCallback((
     blockId: string,
     caret?: LiveBlockCaretTarget,
@@ -771,6 +829,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveEdit(null);
     const seed = (inlineSeedRef.current += 1);
     setActiveLiveInsert({
+      anchorChannelId: channel.id,
       anchorBlockId: options.anchorBlockId,
       placement: options.placement,
       ...(options.initialBody !== undefined ? { initialBody: options.initialBody } : {}),
@@ -784,23 +843,23 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveInsert(null);
   });
   const commitActiveInsert = useStableCallback(async (
-    insert: { placement: DocumentInlinePlacement },
+    insert: { anchorChannelId: string; placement: DocumentInlinePlacement },
     anchorId: string,
     body: string,
     meta: LiveBlockCommitMeta,
   ): Promise<string | null> => (
     await inlineInsertOwner.runCommit(
-      meta.reason === "pause" || meta.reason === "keepup",
+      meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
       closeLiveInsert,
       ({ clientMessageId, silentPending }) => (
-        composeContext?.commitInlineBlock?.({
-          body,
-          ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
-          selections: meta.selections,
-          attachments: meta.attachments,
-          ...(clientMessageId ? { clientMessageId } : {}),
-          ...(silentPending ? { silentPending: true } : {}),
-        }) ?? Promise.resolve(null)
+        composeContext?.commitInlineBlock?.(
+          buildInlineBlockCommitInput(body, meta, {
+            channelId: insert.anchorChannelId,
+            ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
+            ...(clientMessageId ? { clientMessageId } : {}),
+            ...(silentPending ? { silentPending: true } : {}),
+          }),
+        ) ?? Promise.resolve(null)
       ),
     )
   ));
@@ -824,14 +883,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
 
   const stableOnReact = useStableCallback(onReact);
+  const stableOnMarkDone = useStableCallback((channelId: string) => onMarkDone?.(channelId));
+  const hasOnMarkDone = Boolean(onMarkDone);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
-  const stableOnUndoBlock = useStableCallback(async (
-    message: TimelineItem,
-    options?: { targetRevision?: number; expectedEntityVersion?: number },
-  ) => {
-    if (onUndoBlock) await onUndoBlock(message, options);
-  });
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
   const stableOnOpenThread = useStableCallback(onOpenThread);
   const stableOnMentionSender = useStableCallback(onMentionSender);
@@ -840,6 +895,29 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnOpenAgentTrace = useStableCallback(onOpenAgentTrace);
   const stableOnOpenHumanProfile = useStableCallback(onOpenHumanProfile);
   const stableOnOpenInternalAppLink = useStableCallback(onOpenInternalAppLink);
+  const {
+    resolveRowCommentState,
+    renderInlineCommentSlot,
+  } = useChannelInlineComments({
+    channel,
+    token,
+    isJoined,
+    inPageMargin,
+    mediaStore,
+    composeContext,
+    activeReductionComposer,
+    setActiveReductionComposer,
+    messageById,
+    threadById: inlineComments.threadById,
+    threadsByTarget: inlineComments.threadsByTarget,
+    onEdit: stableOnEdit,
+    onUnsentAction: stableOnUnsentAction,
+    onPromoteCommentToChannel,
+    onOpenInternalAppLink: stableOnOpenInternalAppLink,
+  });
+  const handleStartLiveEditorComment = useStableCallback((targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => {
+    setActiveReductionComposer({ targetMessageId, quote: anchor.quote, range: anchor.range });
+  });
   const stableOnMessageExposed = useStableCallback(onMessageExposed);
   const stableOnJumpToMessage = useStableCallback(onJumpToMessage);
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
@@ -851,7 +929,28 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
   const timelineUserGestureRef = useRef(false);
   const [timelineFirstItemIndex, setTimelineFirstItemIndex] = useState(1_000_000);
-  const previousTimelineRef = useRef<{ channelId?: string; itemIds: string[] }>({ itemIds: [] });
+  const previousTimelineRef = useRef<{
+    channelId?: string;
+    itemIds: string[];
+    itemMemberKeys?: string[][];
+  }>({ itemIds: [] });
+  const prependSettlingRef = useRef(false);
+  const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
+  const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
+  const autoFillBottomPinRef = useRef(false);
+  const autoFillPinFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
+  const cancelAutoFillPin = useCallback(() => {
+    autoFillBottomPinRef.current = false;
+    cancelAnimationFrame(autoFillPinFramesRef.current.f1);
+    cancelAnimationFrame(autoFillPinFramesRef.current.f2);
+    autoFillPinFramesRef.current = { f1: 0, f2: 0 };
+  }, []);
+  const cancelPrependSettle = useCallback(() => {
+    cancelAnimationFrame(prependSettleFramesRef.current.f1);
+    cancelAnimationFrame(prependSettleFramesRef.current.f2);
+    prependSettleFramesRef.current = { f1: 0, f2: 0 };
+    prependSettlingRef.current = false;
+  }, []);
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
   const workingCursors = useWorkingCursors();
@@ -880,28 +979,6 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   // Capture the viewer's arrival read watermark once per channel open so live exposure
   // advancing `channel.readSequence` does not collapse unread PR lifecycle rows under the reader.
-  // For brand-new channels (`readSequence === 0`), seed `foldReadSequence` from the
-  // arrival head (`0` when empty, or the existing head on first visit to an old channel)
-  // so replies arriving during the current session never auto-fold out from under the reader.
-  const arrivalWatermarkRef = useRef<{
-    channelId?: string;
-    foldReadSequence?: number;
-  }>({});
-  if (arrivalWatermarkRef.current.channelId !== channel?.id) {
-    const initialRead = typeof channel?.readSequence === "number" && channel.readSequence > 0 ? channel.readSequence : 0;
-    const initialHead =
-      typeof channel?.historyHeadSequence === "number" && Number.isFinite(channel.historyHeadSequence) && channel.historyHeadSequence >= 0
-        ? channel.historyHeadSequence
-        : typeof channel?.messageCount === "number" && Number.isFinite(channel.messageCount) && channel.messageCount >= 0
-          ? channel.messageCount
-          : undefined;
-    arrivalWatermarkRef.current = {
-      channelId: channel?.id,
-      foldReadSequence: initialRead > 0 ? initialRead : initialHead,
-    };
-  }
-  const arrivalFoldReadSequence = arrivalWatermarkRef.current.foldReadSequence;
-
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const [openCursorPopover, setOpenCursorPopover] = useState<{
     point: { x: number; y: number };
@@ -1010,6 +1087,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       ),
     [cursorDirectory.names, viewerUserId, workingCursorColors],
   );
+  const { pool: crdtSessionPool, prewarmBlock: prewarmBlockCrdt } = useChannelBlockYjsPool({
+    channelId: channel?.id,
+    token,
+    viewerUserId,
+    viewerDisplayName: cursorDirectory.names.get(`user:${viewerUserId}`) ?? "You",
+    localCrdtUserColor,
+  });
   const liveEditCrdtConfig = useMemo<LiveBlockCrdtSessionConfig | undefined>(
     () =>
       channel?.id && token
@@ -1017,46 +1101,59 @@ export const MessageTimeline = memo(function MessageTimeline({
             channelId: channel.id,
             token,
             userColor: localCrdtUserColor,
+            sessionPool: crdtSessionPool,
             resolveCursorFace: resolveCrdtCursorFace,
           }
         : undefined,
-    [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
+    [channel?.id, crdtSessionPool, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
+  const evaluationTraces = useChannelEvaluationTraces(channel?.id, token, !draftChannelMode);
+  const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
     rows,
+    filteredBlockAliases,
     persistedWorkStartedAtByInstance,
     persistedWorkByInstance,
     agentCursorsByBlock,
     tailAgentCursors,
     effectiveWorkingCursors,
   } = useMemo(() => {
-    const baseRows = buildConversationRows(
-      timeline.filter((m) => {
-        if (isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)) {
-          return false;
-        }
-        const repliedId = m.replyToMessageId ?? m.replyTo?.messageId;
-        return !(onboardingStageOf(m.metadata) === "connect-agents" && repliedId && asksByMessage.has(repliedId));
-      }),
-    );
+    const { visibleTimeline, loadedMessageIds, blockAliases } = filterTimelineForAttention({
+      timeline,
+      hostedThreads: inlineComments.threadById.values(),
+      hostedMessageIds: inlineComments.hostedMessageIds,
+      isFilteredOut: (m) => Boolean(
+        m.recalledAt
+        || continuedTurnFailures.has(m.id)
+        || isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)
+        || isHostedCommentItem(m, inlineComments.hostedMessageIds),
+      ),
+    });
+    const baseRows = buildConversationRows(visibleTimeline);
     const foldedRows = inPageMargin
       ? baseRows
       : applyAutoFoldToTimelineRows(baseRows, {
-        ...(arrivalFoldReadSequence !== undefined ? { lastReadSequence: arrivalFoldReadSequence } : {}),
         expandedGroupIds: expandedAutoFoldIds,
         prCollapseMode: "multi_event",
       });
 
-    const onlineInstances = channel ? channelPresenceInstances(channel.presence) : [];
+    const onlineInstances = channel
+      ? channelPresenceInstances(channel.presence).filter((instance) => isLiveAgentStatus(instance.status))
+      : [];
     const projection = projectChannelAttention({
       foldedRows,
       workingCursors,
       onlineInstances,
+      rosterKnown,
       cursorDirectory,
       workingCursorColors,
       viewerUserId,
+      hasOlderMessages,
+      blockAliases,
+      loadedMessageIds,
+      evaluationTraces,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1066,6 +1163,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ));
     return {
       rows: sharedRows,
+      filteredBlockAliases: blockAliases,
       persistedWorkStartedAtByInstance: projection.persistedWorkStartedAtByInstance,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
@@ -1074,17 +1172,18 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
   }, [
     timeline,
+    continuedTurnFailures,
     suppressedClientMessageIds,
     inlineInsertOwner.suppressedIds,
-    asksByMessage,
+    inlineComments,
     inPageMargin,
     workingCursors,
     channel,
-    arrivalFoldReadSequence,
+    rosterKnown,
     expandedAutoFoldIds,
     cursorDirectory,
     workingCursorColors,
-    viewerUserId,
+    viewerUserId, hasOlderMessages, evaluationTraces,
   ]);
 
   const remoteInsertDraftsMap = useMemo(
@@ -1102,17 +1201,51 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined),
     [activeLiveInsert, rows],
   );
-  const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
+  const openRedexes = useMemo(
+    () => collectOpenRedexes(rows, { viewerUserId, pendingCrossSpaceGrantIds }),
+    [rows, viewerUserId, pendingCrossSpaceGrantIds],
+  );
+  const activeCursorBlockIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [blockId, placed] of agentCursorsByBlock) {
+      if (placed.some((entry) => !entry.resting)) ids.add(blockId);
+    }
+    return ids;
+  }, [agentCursorsByBlock]);
+  const openingAnchor = useMemo(
+    () => resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes,
+      activeCursorBlockIds,
+    }),
+    [rows, openRedexes, activeCursorBlockIds],
+  );
+  const redexJumpCursorRef = useRef(0);
+  const jumpToNextOpenRedex = useCallback(() => {
+    if (openRedexes.length === 0) return;
+    const idx = redexJumpCursorRef.current % openRedexes.length;
+    redexJumpCursorRef.current = (idx + 1) % openRedexes.length;
+    stableOnJumpToMessage(openRedexes[idx]!.blockId);
+  }, [openRedexes, stableOnJumpToMessage]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
 
   const timelineListKey = channel?.id || "channel";
+  const openingDecisionRef = useRef<{ listKey: string; anchor: typeof openingAnchor } | null>(null);
+  if (rows.length === 0 && openingDecisionRef.current?.listKey === timelineListKey) {
+    openingDecisionRef.current = null;
+  } else if (rows.length > 0 && openingDecisionRef.current?.listKey !== timelineListKey) {
+    openingDecisionRef.current = { listKey: timelineListKey, anchor: openingAnchor };
+  }
+  const initialOpeningAnchor = openingDecisionRef.current?.listKey === timelineListKey
+    ? openingDecisionRef.current.anchor
+    : openingAnchor;
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
-  const opening = rows.length > 0 && listStep !== "open";
+  const opening = rows.length > 0 && initialOpeningAnchor.useTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
   const tailMounted = opening || tailHandedOver;
@@ -1185,8 +1318,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [timelineListKey]);
 
   const effectiveTailSlot = activeLiveInsert ? undefined : tailSlot;
+  const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
   const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
-  const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && channel);
+  const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && (channel || draftChannelMode));
   if (keepTailDraftHost && typeof document !== "undefined" && !tailDraftHostRef.current) {
     tailDraftHostRef.current = document.createElement("div");
   }
@@ -1204,7 +1338,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     flushSync(() => setListProgress({ listKey: timelineListKey, step: "settling" }));
   }, [timelineListKey]);
   const handleOpeningSettled = useCallback(() => {
-    if (tailDraftHostRef.current && virtuosoTailSlotRef.current) {
+    if (rows.length > 0 && tailDraftHostRef.current && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
     }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
@@ -1212,10 +1346,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!jumpAwaitsOpeningRef.current) return;
     jumpAwaitsOpeningRef.current = false;
     stableOnJumpCanLand();
-  }, [stableOnJumpCanLand, timelineListKey]);
+  }, [rows.length, stableOnJumpCanLand, timelineListKey]);
+
+  useLayoutEffect(() => {
+    if (rows.length === 0 || initialOpeningAnchor.useTailOpening || listStep === "open") return;
+    setListProgress({ listKey: timelineListKey, step: "open" });
+    if (jumpAwaitsOpeningRef.current) {
+      jumpAwaitsOpeningRef.current = false;
+      stableOnJumpCanLand();
+    }
+  }, [initialOpeningAnchor.useTailOpening, listStep, rows.length, stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
     if (hasTimelineContent) return;
+    openingDecisionRef.current = null;
     openingHostsRef.current.hosts.clear();
     if (listProgress !== null) setListProgress(null);
   }, [hasTimelineContent, listProgress]);
@@ -1227,17 +1371,24 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const wasNearBottomRef = useRef(true);
   const jumpScrollTargetRef = useRef<string | null>(null);
-  const jumpStartRef = useRef<{ messageId: string; wasInView: boolean } | null>(null);
+  const jumpStartRef = useRef<{ key: string; wasInView: boolean } | null>(null);
   useLayoutEffect(() => {
     wasNearBottomRef.current = true;
     timelineUserGestureRef.current = false;
+    cancelPrependSettle();
+    cancelAutoFillPin();
+    autoFillStateRef.current = { channelId: channel?.id, count: 0 };
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
     jumpStartRef.current = null;
     arrivalsRef.current = { at: new Map() };
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
-  }, [channel?.id, readingAnchor]);
+    return () => {
+      cancelPrependSettle();
+      cancelAutoFillPin();
+    };
+  }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, readingAnchor]);
 
   useLayoutEffect(() => {
     readingAnchor.setReadingMode(!opening && !settling && !wasNearBottomRef.current);
@@ -1264,55 +1415,61 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => resize.disconnect();
   }, [messagesEndRef, opening, rows.length, settling, stableOnScrollPositionChange, timelineScrollRoot]);
 
-  const scrollToMessage = useStableCallback((messageId: string): TimelineJumpOutcome => {
+  const scrollToMessage = useStableCallback((
+    messageId: string,
+    options?: TimelineJumpOptions,
+  ): TimelineJumpOutcome => {
     const container = timelineScrollRef.current;
-    const anchorHash = `#message:${messageId}`;
-    if (jumpStartRef.current?.messageId !== messageId) {
-      jumpStartRef.current = { messageId, wasInView: timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container) };
-    }
-    const index = rows.findIndex((i) => i.messageId === messageId
-      || i.folded?.some((e) => e.messageId === messageId || e.connectorResults?.some((r) => r.messageId === messageId))
-      || i.connectorResults?.some((e) => e.messageId === messageId));
+    const target: TimelineJumpTarget = options?.target ?? { kind: "message" };
+    const isHeadingJump = target.kind === "heading";
+    const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index < 0) return "unavailable";
-    const matchedRow = rows[index];
-    if (matchedRow?.autoFold?.collapsed) {
-      expandAutoFoldGroup(matchedRow.autoFold.id);
+    const matchedRow = rows[index]!;
+    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target);
+    const jumpKey = timelineJumpKey(options?.requestId, messageId, target);
+    if (jumpStartRef.current?.key !== jumpKey) {
+      jumpScrollTargetRef.current = null;
+      const initial = resolveTarget();
+      jumpStartRef.current = {
+        key: jumpKey,
+        wasInView:
+          !isHeadingJump
+          && (target.kind !== "cursor" || initial.hasCursorEl)
+          && timelineRowIsInFullView(initial.focusEl, container),
+      };
     }
-    if (matchedRow?.connectorCalls?.length) {
-      expandAutoFoldGroup(matchedRow.id);
-    }
+    if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
+    if (matchedRow.connectorCalls?.length) expandAutoFoldGroup(matchedRow.id);
+    readingAnchor.setReadingMode(false);
     readingAnchor.release();
     if (opening) {
-      if (jumpStartRef.current.wasInView && timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container)) {
+      const current = resolveTarget();
+      if (!isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
         jumpStartRef.current = null;
         return "landed";
       }
       jumpAwaitsOpeningRef.current = true;
       return "opening";
     }
-    const list = timelineVirtuosoRef.current;
-    if (!list) {
-      const element = resolveTimelineAnchor(anchorHash, container);
-      if (!element) return "unavailable";
-      element.scrollIntoView({ block: "center" });
-      return timelineRowIsOnScreen(element, container) ? "landed" : "settling";
-    }
-    const row = resolveTimelineAnchor(anchorHash, container);
-    if (jumpScrollTargetRef.current === messageId
-      ? timelineRowIsOnScreen(row, container) && timelineRowIsSettled(row, container)
-      : jumpStartRef.current.wasInView && timelineRowIsInFullView(row, container)) {
+    const holdLanded = (rowEl: HTMLElement | null) => {
       jumpScrollTargetRef.current = null;
       jumpStartRef.current = null;
-      if (row) readingAnchor.hold(row.id);
+      if (rowEl?.id) readingAnchor.hold(rowEl.id);
+    };
+    const list = timelineVirtuosoRef.current;
+    const current = resolveTarget();
+    if (!list && (!current.focusEl || !container)) return "unavailable";
+    if (list && (jumpScrollTargetRef.current === jumpKey
+      ? isTimelineJumpTargetLanded(current, container, target)
+      : !isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container))) {
+      holdLanded(current.rowEl);
       return "landed";
     }
-    list.scrollToIndex({ index, align: "center" });
-    jumpScrollTargetRef.current = messageId;
-    const placed = resolveTimelineAnchor(anchorHash, container);
-    if (timelineRowIsOnScreen(placed, container) && timelineRowIsSettled(placed, container)) {
-      jumpScrollTargetRef.current = null;
-      jumpStartRef.current = null;
-      if (placed) readingAnchor.hold(placed.id);
+    scrollTimelineJumpTarget({ list, index, container, target, current, resolveTarget });
+    if (list) jumpScrollTargetRef.current = jumpKey;
+    const placed = list ? resolveTarget() : current;
+    if (isTimelineJumpTargetLanded(placed, container, target)) {
+      holdLanded(placed.rowEl);
       return "landed";
     }
     return "settling";
@@ -1324,15 +1481,31 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [scrollToMessage, timelineJumpRef]);
 
   const olderPrefetchThresholdPx = Math.max(
-    1_200,
-    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 1.6),
+    2_400,
+    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3),
   );
   const lastObservedTimelineScrollTopRef = useRef(0);
 
+  const requestOlderHistoryIfEligible = useStableCallback(() => {
+    if (
+      loading ||
+      olderLoading ||
+      olderLoadFailed ||
+      prependSettlingRef.current ||
+      !hasOlderMessages ||
+      timeline.length === 0 ||
+      !timelineUserGestureRef.current
+    ) return;
+    stableOnNearTop();
+  });
+
   const handleTimelineScrollGesture = useStableCallback(() => {
     timelineUserGestureRef.current = true;
+    cancelAutoFillPin();
     stableOnScrollGesture();
-    if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) stableOnNearTop();
+    if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) {
+      requestOlderHistoryIfEligible();
+    }
   });
   const handleTimelineScrollStart = useStableCallback(() => { if (settling) handleOpeningSettled(); });
   const handleTimelineKeyDown = useStableCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1355,24 +1528,186 @@ export const MessageTimeline = memo(function MessageTimeline({
   const nonTailStructureChanged = hasNonTailRowStructureChange(
     previousTimelineRef.current, channel?.id, rows,
   );
-  if (prependedCount > 0 || (nonTailStructureChanged && !opening && !wasNearBottomRef.current)) {
+  const autoFillBottomPin =
+    !opening &&
+    autoFillBottomPinRef.current &&
+    !timelineUserGestureRef.current &&
+    wasNearBottomRef.current;
+  if (
+    !autoFillBottomPin &&
+    (prependedCount > 0 || (nonTailStructureChanged && !opening && (!wasNearBottomRef.current || timelineUserGestureRef.current)))
+  ) {
     readingAnchor.snapshot(rows);
   }
   useLayoutEffect(() => {
-    previousTimelineRef.current = { channelId: channel?.id, itemIds: rows.map((m) => m.id) };
-    readingAnchor.apply(rows);
+    previousTimelineRef.current = {
+      channelId: channel?.id,
+      itemIds: rows.map((m) => m.id),
+      itemMemberKeys: rows.map(timelineRowMemberKeys),
+    };
+    const isPrependCommit = prependedCount > 0 || (nonTailStructureChanged && !opening);
+    if (prependedCount > 0) {
+      // Hold near-top pagination until Virtuoso's 2-frame prepend `scrollBy` +
+      // `recalcInProgress` settle completes so pre-shift `scrollTop` cannot chain
+      // a runaway second page load. Stored in a ref so the synchronous
+      // `setTimelineFirstItemIndex` re-render below never cancels the settle guard.
+      cancelPrependSettle();
+      prependSettlingRef.current = true;
+      prependSettleFramesRef.current.f1 = requestAnimationFrame(() => {
+        prependSettleFramesRef.current.f2 = requestAnimationFrame(() => {
+          prependSettlingRef.current = false;
+        });
+      });
+    }
+    if (autoFillBottomPin && isPrependCommit) {
+      cancelAutoFillPin();
+      readingAnchor.release();
+      const pinBottom = () => {
+        if (timelineUserGestureRef.current || !timelineScrollRoot) return;
+        timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+        scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
+      };
+      pinBottom();
+      autoFillPinFramesRef.current.f1 = requestAnimationFrame(() => {
+        pinBottom();
+        autoFillPinFramesRef.current.f2 = requestAnimationFrame(pinBottom);
+      });
+      if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
+      return;
+    }
+    readingAnchor.apply(rows, {
+      resolveRowId: (rowId) => {
+        if (!rowId.startsWith("message:")) return rowId;
+        if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
+        const rawId = rowId.slice("message:".length);
+        const hostRow = rows.find((row) => timelineRowMemberKeys(row).includes(rawId));
+        return (hostRow && messageAnchorId(hostRow)) || rowId;
+      },
+      onMissingAnchor: (rowId, offset) => {
+        const list = timelineVirtuosoRef.current;
+        if (!list || !rowId.startsWith("message:")) return;
+        const rawId = rowId.slice("message:".length);
+        const index = rows.findIndex(
+          (row) => messageAnchorId(row) === rowId || timelineRowMemberKeys(row).includes(rawId),
+        );
+        if (index < 0) return;
+        list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
+      },
+    });
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
-  }, [channel?.id, nextTimelineFirstItemIndex, readingAnchor, rows, timelineFirstItemIndex]);
+  }, [
+    autoFillBottomPin,
+    cancelAutoFillPin,
+    cancelPrependSettle,
+    channel?.id,
+    messagesEndRef,
+    nextTimelineFirstItemIndex,
+    nonTailStructureChanged,
+    opening,
+    prependedCount,
+    readingAnchor,
+    rows,
+    timelineFirstItemIndex,
+    timelineScrollRoot,
+  ]);
 
-  const requestOlderHistoryIfEligible = useStableCallback(() => {
-    if (loading || olderLoading || !hasOlderMessages || timeline.length === 0 || !timelineUserGestureRef.current) return;
-    stableOnNearTop();
-  });
   const hasTimelineRows = timeline.length > 0;
+  // When an initial 10-message tail folds/filters down to fewer lines than the
+  // viewport while older history exists, automatically fill the viewport using
+  // the pre-warmed older page while keeping the newest messages anchored at the bottom.
   useEffect(() => {
-    if (!hasOlderMessages || loading || olderLoading || opening || !hasTimelineRows || !timelineScrollRoot || timelineScrollRoot.scrollTop > olderPrefetchThresholdPx) return;
-    requestOlderHistoryIfEligible();
-  }, [hasOlderMessages, hasTimelineRows, loading, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
+    if (
+      !hasOlderMessages ||
+      loading ||
+      olderLoading ||
+      olderLoadFailed ||
+      opening ||
+      settling ||
+      !hasTimelineRows ||
+      !timelineScrollRoot ||
+      timelineUserGestureRef.current ||
+      !wasNearBottomRef.current
+    ) return;
+    if (autoFillStateRef.current.channelId !== channel?.id) {
+      autoFillStateRef.current = { channelId: channel?.id, count: 0 };
+    }
+    if (autoFillStateRef.current.count >= 2) return;
+    let cancelled = false;
+    let f1 = 0;
+    let f2 = 0;
+    f1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      f2 = requestAnimationFrame(() => {
+        if (
+          cancelled ||
+          prependSettlingRef.current ||
+          timelineUserGestureRef.current ||
+          !wasNearBottomRef.current ||
+          autoFillStateRef.current.count >= 2
+        ) return;
+        if (timelineScrollRoot.scrollHeight <= timelineScrollRoot.clientHeight + 120) {
+          autoFillStateRef.current.count += 1;
+          autoFillBottomPinRef.current = true;
+          stableOnNearTop();
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(f1);
+      cancelAnimationFrame(f2);
+    };
+  }, [
+    channel?.id,
+    hasOlderMessages,
+    hasTimelineRows,
+    loading,
+    olderLoadFailed,
+    olderLoading,
+    opening,
+    rows.length,
+    settling,
+    stableOnNearTop,
+    timelineScrollRoot,
+  ]);
+
+  // Chained near-top pagination after a page finishes or eligibility arrives:
+  // wait 3 frames so Virtuoso's 2-frame prepend `scrollBy` + `recalcInProgress`
+  // settle updates `scrollTop` before checking whether the reader is still near top.
+  useEffect(() => {
+    if (
+      !hasOlderMessages ||
+      loading ||
+      olderLoading ||
+      olderLoadFailed ||
+      opening ||
+      !hasTimelineRows ||
+      !timelineScrollRoot ||
+      !timelineUserGestureRef.current
+    ) return;
+    let cancelled = false;
+    let f1 = 0;
+    let f2 = 0;
+    let f3 = 0;
+    f1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      f2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        f3 = requestAnimationFrame(() => {
+          if (cancelled || prependSettlingRef.current) return;
+          if (timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) {
+            requestOlderHistoryIfEligible();
+          }
+        });
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(f1);
+      cancelAnimationFrame(f2);
+      cancelAnimationFrame(f3);
+    };
+  }, [hasOlderMessages, hasTimelineRows, loading, olderLoadFailed, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
 
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => { if (atTop) requestOlderHistoryIfEligible(); });
 
@@ -1443,18 +1778,23 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [space?.id, channel?.spaceId, token, onOpenPage]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
+  const coEditBaselineCache = useMemo(
+    () => (channel?.id || token ? new Map<string, string | null>() : new Map<string, string | null>()),
+    [channel?.id, token],
+  );
   const sharedRowProps = useMemo(() => ({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
-    currentUserIdentityId, token, mediaStore, isJoined,
+    onMarkDone: hasOnMarkDone ? stableOnMarkDone : undefined,
+    currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
-    onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
     onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
   }), [
-    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
-    stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnOpenThread,
+    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, hasOnMarkDone, stableOnMarkDone, currentUserIdentityId, token, mediaStore, isJoined,
+    coEditBaselineCache,
+    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
   ]);
@@ -1553,7 +1893,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
-    { excludeUserId: viewerUserId },
+    { excludeUserId: viewerUserId, hasOlderMessages },
   );
   const recentOffscreenUpdates = useRecentOffscreenUpdates({
     channelId: channel?.id,
@@ -1561,14 +1901,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     scrollRoot: timelineScrollRoot,
     rows,
     currentUserIdentityId,
-  });
-  const humanAboveTarget = useHumanAboveViewTarget({
-    scrollRoot: timelineScrollRoot,
-    rows,
-    hidden: inPageMargin || !channel || opening || settling,
-    channelId: channel?.id,
-    token,
-    hasOlderMessages,
   });
   const resolveOffscreenActor = useCallback(
     (actor: { kind: "agent" | "user"; id: string; name?: string }): { name: string; face: FaceOf } => {
@@ -1586,8 +1918,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     },
     [cursorDirectory],
   );
-  const aboveOffscreenItems = useMemo(() => {
-    const items = buildOffscreenActivityItems({
+  const aboveOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
       records: cursorPartition.above,
       recentUpdates: recentOffscreenUpdates,
       direction: "above",
@@ -1596,47 +1928,17 @@ export const MessageTimeline = memo(function MessageTimeline({
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
       resolveActor: resolveOffscreenActor,
-    });
-    if (!humanAboveTarget) return items;
-    const humanActorId = (humanAboveTarget.senderId ?? humanAboveTarget.author).replace(/^user:/, "");
-    const humanActorKey = `user:${humanActorId}`;
-    if (items.some((item) => item.actorKey === humanActorKey || item.blockId === humanAboveTarget.messageId)) {
-      return items;
-    }
-    const color = resolveWorkingCursorColor(
-      { kind: "user", id: humanActorId, name: humanAboveTarget.author },
+    }),
+    [
+      cursorPartition.above,
+      cursorPartition.anchorXByActor,
+      persistedWorkStartedAtByInstance,
+      recentOffscreenUpdates,
+      viewerUserId,
       workingCursorColors,
-    );
-    const humanItem: OffscreenActivityItem = {
-      actorKey: humanActorKey,
-      actorKind: "user",
-      actorId: humanActorId,
-      name: humanAboveTarget.author,
-      face: humanAboveTarget.face,
-      action: "",
-      blockId: humanAboveTarget.messageId,
-      sequence: humanAboveTarget.sequence,
-      testId: "timeline-human-above",
-      ariaLabel: `Back to ${humanAboveTarget.author}'s last message`,
-      color,
-      waitingOnViewer: false,
-      active: false,
-      anchorX: 0,
-      since: 0,
-    };
-    const waitingItems = items.filter((item) => item.waitingOnViewer);
-    const otherItems = items.filter((item) => !item.waitingOnViewer);
-    return [...waitingItems, humanItem, ...otherItems];
-  }, [
-    cursorPartition.above,
-    cursorPartition.anchorXByActor,
-    humanAboveTarget,
-    persistedWorkStartedAtByInstance,
-    recentOffscreenUpdates,
-    viewerUserId,
-    workingCursorColors,
-    resolveOffscreenActor,
-  ]);
+      resolveOffscreenActor,
+    ],
+  );
   const belowOffscreenItems = useMemo(
     () => buildOffscreenActivityItems({
       records: cursorPartition.below,
@@ -1658,13 +1960,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       resolveOffscreenActor,
     ],
   );
-  const renderLeafTimelineRow = (
-    _index: number,
-    message: TimelineItem,
-    options?: { readonly insideFold?: boolean },
-  ) => {
+  const resolveTimelineRowCursors = (message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
-    const launchWindow = launchWindowsByMessage.get(messageKey);
     const blockAgentSlots = agentCursorsByBlock.get(messageKey)
       ?? (message.id !== messageKey ? agentCursorsByBlock.get(message.id) : undefined);
     const blockHumanRecords = humanCursorsByBlock.get(messageKey)
@@ -1680,6 +1977,19 @@ export const MessageTimeline = memo(function MessageTimeline({
           cursorDirectory,
         })
       : undefined;
+    return { messageKey, cursorAssignment };
+  };
+  const handleTimelineAttachedCursorClick = (
+    cursor: BlockAttachedCursorItem,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => handleCursorFlagClick(toCursorFlagActor(cursor), event);
+
+  const renderLeafTimelineRow = (
+    _index: number,
+    message: TimelineItem,
+    options?: { readonly insideFold?: boolean },
+  ) => {
+    const { messageKey, cursorAssignment } = resolveTimelineRowCursors(message);
     const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
     const primaryWorkingCursor = cursorAssignment?.primaryWorkingCursor;
     const extraActiveCursors = cursorAssignment?.extraActiveCursors;
@@ -1693,6 +2003,20 @@ export const MessageTimeline = memo(function MessageTimeline({
             ?? (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
         })
       : undefined;
+    const coEditEditorColor = isPendingHumanCoEdit(message) && message.editedBy
+      ? resolveWorkingCursorColor(
+          {
+            kind: "user",
+            id: message.editedBy.userId || message.editedBy.identityId || message.editedBy.label || "editor",
+            name: message.editedBy.label,
+          },
+          workingCursorColors,
+        )
+      : undefined;
+    const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
+    const { openReductionAnchors } = resolveRowCommentState(message.messageId, rowCommentThreads);
+    const rowCommentKey = commentItemIdentity(message);
+    const isOrphanCommentRow = Boolean(rowCommentKey && inlineComments.threadById.has(rowCommentKey));
     const readingAgentRecord = cursorAssignment?.readingAgentRecord;
     const readingFocus: ReadingFocusDescriptor | undefined = readingAgentRecord
       ? (() => {
@@ -1713,6 +2037,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           };
         })()
       : undefined;
+    const waitsOnReader = Boolean(message.messageId && message.messageId === channelWaitingMessageId(channel));
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
@@ -1753,8 +2078,18 @@ export const MessageTimeline = memo(function MessageTimeline({
           call.messageId === highlightMessageId
           || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
       );
+      const groupAttachedCursors = collectBlockAttachedCursors(
+        primaryWorkingCursor,
+        extraActiveCursors,
+        parkedCursors,
+      );
       return (
-        <div key={message.id} {...rowTrackingProps} className={cn("flow-root", arrivalClass)}>
+        <div
+          key={message.id}
+          {...rowTrackingProps}
+          data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
+          className={cn("flow-root", arrivalClass)}
+        >
           <ConnectorCallsFoldRow
             message={message}
             calls={groupCalls}
@@ -1766,6 +2101,23 @@ export const MessageTimeline = memo(function MessageTimeline({
             onToggle={toggleAutoFoldGroup}
             renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
           />
+          {groupAttachedCursors.length > 0 && (
+            <div
+              className={cn(
+                !compactLayout && !inPageMargin && !options?.insideFold && DOCUMENT_COLUMN_CLASS_NAME,
+                options?.insideFold
+                  ? (compactLayout ? "pl-3 pr-4" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
+                  : (compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"),
+                "pb-1",
+              )}
+            >
+              <BlockAttachedCursors
+                blockId={messageKey}
+                cursors={groupAttachedCursors}
+                onCursorClick={handleTimelineAttachedCursorClick}
+              />
+            </div>
+          )}
         </div>
       );
     }
@@ -1863,23 +2215,23 @@ export const MessageTimeline = memo(function MessageTimeline({
           launchStatusUnavailable={agentLaunchQuery.isError}
           onLaunchAnyway={launchAnyway} onRunCommand={onRunChannelCommand}
           onResendRefusedSummon={resendRefusedSummon} ownsRefusedSummon={ownsRefusedSummon}
-          askOffered={asksByMessage.get(messageKey)?.canAsk === true}
-          askCatalogReady={registrationCatalog.isSuccess}
-          askHasRegistrations={Boolean(registrationCatalog.data?.registrations.length)}
-          onAskAgent={askAgent} launchWindow={launchWindow} launchOptions={launchOptions} onLaunchChoice={chooseFirstLaunch}
-          followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
-          onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
+          initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
           foldsDiscussionHead={inPageMargin}
           inPageMargin={inPageMargin}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
+          waitsOnReader={waitsOnReader}
           attachedWorkRow={attachedWorkRow}
           hideAuthorGutter={Boolean(options?.insideFold)}
           workingCursor={primaryWorkingCursor}
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
+          coEditEditorColor={coEditEditorColor}
+          openReductionAnchors={openReductionAnchors}
+          renderInlineCommentSlot={openReductionAnchors || isOrphanCommentRow ? renderInlineCommentSlot : undefined}
+          onStartInlineComment={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleStartLiveEditorComment : undefined}
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
@@ -1894,6 +2246,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           liveEditCrdtConfig={isLiveEditingRow ? liveEditCrdtConfig : undefined}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
           onRequestLiveEdit={openLiveEditBlock}
+          onPrewarmLiveEdit={prewarmBlockCrdt}
           onCancelLiveEdit={closeLiveEditBlock}
           onMergeBlockWithPrevious={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             if (!message.own || message.recalledAt) return false;
@@ -1901,6 +2254,9 @@ export const MessageTimeline = memo(function MessageTimeline({
             if (!prev?.messageId) return false;
             const trimmedCurrent = currentBody.trim();
             const merged = trimmedCurrent ? `${prev.body.trimEnd()}\n${currentBody}` : prev.body;
+            if (channel?.id) {
+              crdtSessionPool.evict(channel.id, prev.messageId);
+            }
             if (trimmedCurrent) {
               void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
             }
@@ -1982,19 +2338,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onCommit={async (body, meta) => (
                   await commitActiveInsert(activeLiveInsert, activeLiveInsert.anchorBlockId, body, meta)
                 )}
-                onPromotedToBlock={(blockId, handoff) => {
-                  flushSync(() => {
-                    closeLiveInsert();
-                    if (handoff.hadFocus) {
-                      openLiveEditBlock(
-                        blockId,
-                        { kind: "offset", offset: handoff.caretOffset },
-                        handoff.unsyncedBody,
-                        handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-                      );
-                    }
-                  });
-                }}
+                onBindBlock={(blockId) => inlineInsertOwner.bindBlock(blockId)}
+                onEditBoundBlock={(blockId, body, meta) => stableOnEdit(
+                  resolveBoundTimelineItem(timeline, blockId, activeLiveInsert.anchorChannelId, currentUserIdentityId),
+                  body,
+                  buildBoundEditOptions(meta),
+                )}
+                onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId)}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
                   if (currentBody.trim().length > 0) return false;
@@ -2046,20 +2396,45 @@ export const MessageTimeline = memo(function MessageTimeline({
       0,
       ...fold.items.map((item) => (typeof item.sequence === "number" && Number.isFinite(item.sequence) ? item.sequence : 0)),
     );
+    const { messageKey, cursorAssignment: foldCursorAssignment } = resolveTimelineRowCursors(message);
+    const foldAttachedCursors = foldCursorAssignment
+      ? collectBlockAttachedCursors(
+          foldCursorAssignment.primaryWorkingCursor,
+          foldCursorAssignment.extraActiveCursors,
+          foldCursorAssignment.parkedCursors,
+        )
+      : [];
+    const foldCompact = compactLayout || inPageMargin;
     return (
       <div
         key={message.id}
         id={messageAnchorId(message)}
         {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
         ref={handleTimelineRowMount}
+        data-working-cursor-active={foldCursorAssignment?.hasWorkingCursor ? "true" : undefined}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={maxSeq > 0 ? maxSeq : undefined}
       >
         <PrLifecycleFoldRow
           entry={fold}
-          compactLayout={compactLayout || inPageMargin}
+          compactLayout={foldCompact}
           onToggle={toggleAutoFoldGroup}
         />
+        {foldAttachedCursors.length > 0 && (
+          <div
+            className={cn(
+              !foldCompact && DOCUMENT_COLUMN_CLASS_NAME,
+              foldCompact ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+              "pb-1",
+            )}
+          >
+            <BlockAttachedCursors
+              blockId={messageKey}
+              cursors={foldAttachedCursors}
+              onCursorClick={handleTimelineAttachedCursorClick}
+            />
+          </div>
+        )}
       </div>
     );
   };
@@ -2069,7 +2444,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, h) => sum + h, 0) / measuredRowHeights.length : 64;
 
-  const tailInList = Boolean(tailDraftHost && hasTimelineContent && timelineScrollRoot);
+  // A first message still owned by its editor may already be in history.
+  // Keep the focused host in place until there is a separate visible row.
+  const tailInList = Boolean(tailDraftHost && rows.length > 0 && timelineScrollRoot);
   const [parkedInEmpty, setParkedInEmpty] = useState(true);
   if (tailInList && parkedInEmpty) {
     setParkedInEmpty(false);
@@ -2283,10 +2660,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [tailDraftHost]);
   const attachVirtuosoTailSlot = useCallback((slot: HTMLDivElement | null) => {
     virtuosoTailSlotRef.current = slot;
-    if (slot && tailDraftHost && !openingRef.current) {
+    if (slot && tailDraftHost && tailInList && !openingRef.current) {
       adoptTimelineRowHost(slot, tailDraftHost);
     }
-  }, [tailDraftHost]);
+  }, [tailDraftHost, tailInList]);
 
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
@@ -2302,6 +2679,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       closeInlineDrafts: () => {
         setActiveLiveEdit(null);
         setActiveLiveInsert(null);
+        setActiveReductionComposer(null);
       },
       focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
         for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -2340,11 +2718,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (hasNonEmptyDocumentSelection()) return;
     if (effectiveTailSlot) {
       const editor = timelineScrollRoot?.querySelector<HTMLElement & {
-        composerField?: { focus: () => void; value: string; setSelectionRange: (start: number, end: number) => void };
+        composerField?: {
+          focus: () => void;
+          value: string;
+          setSelectionRange: (start: number, end: number) => void;
+          focusEndWithoutCompletion?: () => void;
+        };
       }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
       if (editor) {
-        editor.focus();
         const field = editor.composerField;
+        if (field?.focusEndWithoutCompletion) {
+          field.focusEndWithoutCompletion();
+          return;
+        }
+        editor.focus();
         if (field) {
           const end = field.value.length;
           field.setSelectionRange(end, end);
@@ -2467,12 +2854,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                   openTailMediaPicker();
                 }}
                 className={cn(
-                  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground",
+                  "-mr-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-muted/60 hover:text-foreground",
                   !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:inline-flex",
                 )}
               >
                 <ImagePlus className="size-4" aria-hidden="true" />
-                <span>Photo / Video</span>
               </button>
             </>
           )}
@@ -2565,13 +2951,14 @@ export const MessageTimeline = memo(function MessageTimeline({
               data-timeline-frame
               data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
               style={bottomDockReserveStyle}
-              className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card"
+              className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"
             >
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
+                  data-open-redex-count={openRedexes.length || undefined}
                   className={cn(
-                    "z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
+                    "z-20 flex shrink-0 items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >
@@ -2581,6 +2968,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                     items={aboveOffscreenItems}
                     onJump={stableOnJumpToMessage}
                   />
+                  {openRedexes.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="open-redex-jump-pill"
+                      onClick={jumpToNextOpenRedex}
+                      className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
+                      title={openRedexes.map((entry) => entry.label).join(" · ")}
+                    >
+                      <span>{openRedexes.length} 项待处理</span>
+                    </button>
+                  )}
                 </div>
               )}
               <div
@@ -2600,6 +2998,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   wasNearBottomRef.current = nearBottom;
                   if (!opening && !settling && !nearBottom && movedUp) {
                     timelineUserGestureRef.current = true;
+                    cancelAutoFillPin();
                   }
                   readingAnchor.setReadingMode(!opening && !settling && !nearBottom);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
@@ -2607,26 +3006,26 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
                 className={cn(
-                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card [overflow-anchor:none]",
+                  "app-message-timeline min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]",
                   hasWorkDock && "app-message-timeline-work-dock-offset",
                   compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
                 )}
               >
-                {loading && !hasTimelineContent && (
+                {!draftChannelMode && loading && !hasTimelineContent && (
                   <MessageTimelineSkeleton
                     messageCount={channel?.messageCount}
                     compactLayout={compactLayout}
                     reserveDesktopTail={showDesktopTailTrigger}
                   />
                 )}
-                {!loading && !hasChannels && (
-                  <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
+                {!draftChannelMode && !loading && !hasChannels && (
+                  <EmptyConversation title="No flows yet" body="Start one with New flow, then mention an agent in it." />
                 )}
-                {!loading && hasChannels && !channel && (
+                {!draftChannelMode && !loading && hasChannels && !channel && (
                   <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
                 )}
-                {!loading && hasChannels && channel && !hasTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
@@ -2646,7 +3045,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                   </div>
                 )}
                 {tailDraftHost && (
-                  <section ref={emptyTailSlotRef} data-tail-empty-slot="" />
+                  <section
+                    ref={emptyTailSlotRef}
+                    data-tail-empty-slot=""
+                    className={cn(
+                      (draftChannelMode || hasSuppressedTailBlock)
+                        && !tailInList
+                        && !compactLayout
+                        && !inPageMargin
+                        && TIMELINE_TOP_PADDING_CLASS_NAME,
+                    )}
+                  />
                 )}
                 {(tailMounted || (keepListForTailHandover && heldOpeningForHandoverRef.current)) && timelineScrollRoot && (
                   <TimelineOpeningTail
@@ -2680,7 +3089,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
-                    initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                    initialTopMostItemIndex={{ index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}
@@ -2695,7 +3104,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   aria-label="Below view"
                   data-timeline-bottom-slot
                   className={cn(
-                    "z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]",
+                    "z-20 flex shrink-0 items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >
@@ -2710,6 +3119,21 @@ export const MessageTimeline = memo(function MessageTimeline({
                   {tailDraftBelowViewport && <DocumentJumpToTail onClick={jumpToTailDraft} />}
                 </nav>
               )}
+              <ReductionRequestSelectionPopover
+                containerRef={timelineScrollRef}
+                enabled={Boolean(isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
+                onStartAnnotation={(anchor) => {
+                  const message = messageById.get(anchor.targetMessageId);
+                  if (!message) return;
+                  const range = selectedAnchorQuoteRange(
+                    message.body, anchor.quote, anchor.passageStart, anchor.passageEnd, anchor.textBeforeSelection,
+                  );
+                  if (!range) return;
+                  setActiveLiveEdit(null);
+                  setActiveLiveInsert(null);
+                  setActiveReductionComposer({ targetMessageId: anchor.targetMessageId, quote: anchor.quote, range });
+                }}
+              />
               {openCursorPopover && (
                 <CursorInstancePopover
                   channelId={channel?.id}
@@ -2732,8 +3156,22 @@ export const MessageTimeline = memo(function MessageTimeline({
                     });
                   }}
                   onMention={onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}`) : undefined}
-                  onInterrupt={onRunChannelCommand ? () => void onRunChannelCommand(`@${openCursorPopover.details.name}:interrupt`) : undefined}
-                  onHandoff={onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}:handoff:@`) : undefined}
+                  onInterrupt={
+                    onInterruptAgentInstance
+                      ? () => onInterruptAgentInstance(
+                          openCursorPopover.details.name,
+                          openCursorPopover.details.instanceId,
+                        )
+                      : undefined
+                  }
+                  onHandoff={
+                    onHandoffCursorInstance
+                      ? () => onHandoffCursorInstance(
+                          openCursorPopover.details.instanceId,
+                          openCursorPopover.details.name,
+                        )
+                      : undefined
+                  }
                 />
               )}
             </div>
@@ -2743,69 +3181,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     </PageReferenceScopeProvider>
   );
 });
-
-interface ReadingFocusDescriptor {
-  readonly actorId: string;
-  readonly actorName: string;
-  readonly color: string;
-  readonly since: number;
-  readonly selectionStart?: number;
-  readonly selectionEnd?: number;
-}
-
-function useTransientReadingSelection(
-  focus: ReadingFocusDescriptor | undefined,
-  span: { readonly start: number; readonly end: number } | undefined,
-): CollaborativeSelectionRange | undefined {
-  const triggerKey = focus ? `${focus.actorId}:${focus.since}` : null;
-  const [dwellState, setDwellState] = useState<{
-    readonly key: string;
-    readonly phase: "visible" | "fading" | "expired";
-  } | null>(null);
-
-  useEffect(() => {
-    if (!triggerKey) return;
-    const reducedMotion = typeof window !== "undefined"
-      && typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const startedAt = Date.now();
-    const fadeDelay = Math.max(0, READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS);
-    const fadeTimer = reducedMotion
-      ? null
-      : window.setTimeout(() => {
-          setDwellState({
-            key: triggerKey,
-            phase: resolveReadingSelectionPhase(Math.max(fadeDelay, Date.now() - startedAt), { reducedMotion }),
-          });
-        }, fadeDelay);
-    const expireTimer = window.setTimeout(() => {
-      setDwellState({
-        key: triggerKey,
-        phase: resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS, { reducedMotion }),
-      });
-    }, READING_SELECTION_DURATION_MS);
-    return () => {
-      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
-      window.clearTimeout(expireTimer);
-    };
-  }, [triggerKey]);
-
-  return useMemo<CollaborativeSelectionRange | undefined>(() => {
-    if (!focus || !triggerKey || !span) return undefined;
-    const phase = dwellState?.key === triggerKey ? dwellState.phase : "visible";
-    if (phase === "expired") return undefined;
-    return {
-      start: span.start,
-      end: span.end,
-      color: focus.color,
-      actorId: focus.actorId,
-      actorKind: "agent",
-      label: focus.actorName,
-      kind: "reading",
-      ...(phase === "fading" ? { fading: true } : {}),
-    };
-  }, [dwellState, focus, span, triggerKey]);
-}
 
 const MessageRow = memo(function MessageRow({
   message,
@@ -2823,15 +3198,6 @@ const MessageRow = memo(function MessageRow({
   onRunCommand,
   onResendRefusedSummon,
   ownsRefusedSummon,
-  askOffered = false,
-  askCatalogReady = false,
-  askHasRegistrations = false,
-  onAskAgent,
-  launchWindow,
-  launchOptions = NO_LAUNCH_OPTIONS,
-  onLaunchChoice,
-  followed = false,
-  onComposeMention,
   contextOnly = false,
   initiallyExpanded = false,
   foldsDiscussionHead = false,
@@ -2841,11 +3207,18 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand,
   isWriteTarget = false,
   isJumpHighlighted = false,
+  waitsOnReader = false,
+  onMarkDone,
   attachedWorkRow = false,
   hideAuthorGutter = false,
   workingCursor,
   extraActiveCursors,
   collaborativeSelections,
+  coEditEditorColor,
+  coEditBaselineCache,
+  openReductionAnchors,
+  renderInlineCommentSlot,
+  onStartInlineComment,
   readingFocus,
   parkedCursors,
   onCursorFlagClick,
@@ -2861,6 +3234,7 @@ const MessageRow = memo(function MessageRow({
   liveEditCrdtConfig,
   remoteEditDraft,
   onRequestLiveEdit,
+  onPrewarmLiveEdit,
   onCancelLiveEdit,
   onMergeBlockWithPrevious,
   onNavigateAdjacentBlock,
@@ -2872,7 +3246,6 @@ const MessageRow = memo(function MessageRow({
   onReact,
   onEdit,
   onRecall,
-  onUndoBlock,
   onUnsentAction,
   onOpenThread,
   onMentionSender,
@@ -2898,15 +3271,6 @@ const MessageRow = memo(function MessageRow({
   onRunCommand?: (body: string) => Promise<void>;
   onResendRefusedSummon?: (sourceMessageId: string, sourceMention: string) => Promise<boolean>;
   ownsRefusedSummon?: (sourceMessageId: string) => boolean;
-  askOffered?: boolean;
-  askCatalogReady?: boolean;
-  askHasRegistrations?: boolean;
-  onAskAgent?: (messageId: string, body: string, harness: string) => Promise<void>;
-  launchWindow?: InteractionDecisionWindow;
-  launchOptions?: readonly InteractionLaunchOption[];
-  onLaunchChoice?: (messageId: string, body: string, harness: string | null) => Promise<void>;
-  followed?: boolean;
-  onComposeMention?: (mention: string) => void;
   contextOnly?: boolean;
   initiallyExpanded?: boolean;
   foldsDiscussionHead?: boolean;
@@ -2916,11 +3280,18 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
+  waitsOnReader?: boolean;
+  onMarkDone?: (channelId: string) => void;
   attachedWorkRow?: boolean;
   hideAuthorGutter?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
   extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
+  coEditEditorColor?: string;
+  coEditBaselineCache?: Map<string, string | null>;
+  openReductionAnchors?: readonly ReductionAnchorReference[];
+  renderInlineCommentSlot?: InlineCommentSlotRenderFn;
+  onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
@@ -2943,7 +3314,13 @@ const MessageRow = memo(function MessageRow({
     readonly label: string;
     readonly face: FaceOf;
   };
-  onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+  onRequestLiveEdit?: (
+    blockId: string,
+    caret?: LiveBlockCaretTarget,
+    initialBodyOverride?: string,
+    initialBaselineBody?: string,
+  ) => void;
+  onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
   onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
@@ -2955,6 +3332,13 @@ const MessageRow = memo(function MessageRow({
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
   const [expanded, setExpanded] = useState(initiallyExpanded || Boolean(message.writing));
+  const [proofOpen, setProofOpen] = useState(false);
+  const toggleProof = useCallback(() => setProofOpen((open) => !open), []);
+  const proofGroups = useMemo(
+    () => buildProofTermActorGroups(message.attachedWorkTraces, message.attachedConnectorTraces, message.ledgerEvaluationTraces),
+    [message.attachedWorkTraces, message.attachedConnectorTraces, message.ledgerEvaluationTraces],
+  );
+  const proofSummary = useMemo(() => summarizeProofTermGroups(proofGroups), [proofGroups]);
   const [copied, setCopied] = useState(false);
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
@@ -2965,7 +3349,23 @@ const MessageRow = memo(function MessageRow({
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
   const [rebornSenderArmed, setRebornSenderArmed] = useState(false);
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
-  const [crdtCommittedBody, setCrdtCommittedBody] = useState<{ base: string; body: string } | null>(null);
+  const [crdtCommittedBody, setCrdtCommittedBody] = useState<OptimisticBlockBodyState | null>(null);
+  useEffect(() => {
+    setCrdtCommittedBody(null);
+  }, [message.messageId]);
+  useEffect(() => {
+    if (!crdtCommittedBody) return;
+    if (
+      message.body.trim() === crdtCommittedBody.body.trim()
+      || (
+        crdtCommittedBody.entityVersion !== undefined
+        && message.entityVersion !== undefined
+        && message.entityVersion > crdtCommittedBody.entityVersion
+      )
+    ) {
+      setCrdtCommittedBody(null);
+    }
+  }, [crdtCommittedBody, message.body, message.entityVersion]);
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -3005,24 +3405,20 @@ const MessageRow = memo(function MessageRow({
   const identityShown = !writing || liveIdentityOpen;
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
-  // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
-  const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
-  const writingBody = liveStream.text;
-  const liveBlockEdit = useLiveBlockEdit(!writing && !liveEditActive ? message.messageId : undefined);
-  const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
-  const liveEditDisplayedBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveBlockEdit.mode === "append" && message.body
-        ? `${message.body}\n\n${liveEditStream.text}`
-        : liveEditStream.text)
+  // Unified `block_stream_v1` monotonic lattice overlay (single-writer DO truth).
+  const blockStreamView = resolveBlockStreamView(
+    useBlockStreamEntry(!liveEditActive ? message.messageId : undefined),
+    message.entityVersion,
+  );
+  const unifiedStream = useSmoothStreamState(blockStreamView?.streaming ? blockStreamView.text : undefined);
+  const unifiedBody = blockStreamView
+    ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
     : undefined;
-  const optimisticCrdtBody = crdtCommittedBody && crdtCommittedBody.base === message.body
-    ? crdtCommittedBody.body
-    : undefined;
-  const messageBody = writing
-    ? writingBody ?? ""
-    : (!liveEditActive && remoteEditDraft
-        ? remoteEditDraft.draft.body
-        : (liveEditDisplayedBody ?? optimisticCrdtBody ?? message.body));
+  const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
+  const messageBody = unifiedBody
+    ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
+    ?? optimisticCrdtBody
+    ?? message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -3311,7 +3707,17 @@ const MessageRow = memo(function MessageRow({
   }
 
   const requestEdit = () => {
-    if (message.messageId) onRequestLiveEdit?.(message.messageId, { kind: "end" });
+    if (!message.messageId) return;
+    const seedFromDisplay = channelEditSeedFromDisplay(
+      Boolean(remoteEditDraft || unifiedBody !== undefined),
+      displayBody !== message.body,
+    );
+    onRequestLiveEdit?.(
+      message.messageId,
+      { kind: "end" },
+      seedFromDisplay ? displayBody : undefined,
+      seedFromDisplay ? message.body : undefined,
+    );
   };
   const cancelEdit = () => {
     onCancelLiveEdit?.(message.messageId);
@@ -3453,7 +3859,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <button type="button" aria-label={`Open ${display.name}`}
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
-            className="message-image-attachment relative block w-full! max-w-[min(18rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-transparent! text-left shadow-none! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none">
+            className={MESSAGE_IMAGE_ATTACHMENT_CLASS}>
             {upload && <SentUploadProgress upload={upload} media />}
             {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
@@ -3487,6 +3893,17 @@ const MessageRow = memo(function MessageRow({
   const subtleSupportOffer = canReportFailure && channel ? (
     <SupportHandoffOffer channelId={channel.id} subtle onHandleInSidePanel={handleThisCardInSidePanel} />
   ) : undefined;
+  const attachedCursors = useMemo(
+    () => (recalled ? [] : collectBlockAttachedCursors(workingCursor, extraActiveCursors, parkedCursors)),
+    [recalled, workingCursor, extraActiveCursors, parkedCursors],
+  );
+  const handleAttachedCursorClick = useCallback(
+    (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => {
+      onCursorFlagClick?.(toCursorFlagActor(cursor), event);
+    },
+    [onCursorFlagClick],
+  );
+  const cursorBlockId = message.messageId ?? message.id;
   let baseCardBody: ReactNode = null;
   let supportOfferInCard = false;
   if (onboardingStage) {
@@ -3499,34 +3916,43 @@ const MessageRow = memo(function MessageRow({
   } else if (crossSpaceRead) {
     baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (nornRequest && channel) {
-    const activeCardCursors: NornCardLiveCursor[] = [];
-    for (const cursor of [workingCursor, ...(extraActiveCursors ?? [])]) {
-      if (!cursor) continue;
-      activeCardCursors.push({
-        actorKind: cursor.actorKind,
-        actorId: cursor.actorId,
-        color: cursor.color,
-        label: cursor.label,
-        verbText: cursor.verbText,
-        live: true,
-        onClick: onCursorFlagClick
-          ? (event) => onCursorFlagClick({
-              actorKind: cursor.actorKind,
-              actorId: cursor.actorId,
-              label: cursor.label,
-              statusText: cursor.verbText,
-              face: cursor.face,
-              color: cursor.color,
-            }, event)
-          : undefined,
-      });
-    }
+    const activeCardCursors: NornCardLiveCursor[] = attachedCursors.map((cursor) => ({
+      actorKind: cursor.actorKind,
+      actorId: cursor.actorId,
+      color: cursor.color,
+      label: cursor.label,
+      verbText: cursor.verbText,
+      face: cursor.face,
+      liveInstanceId: cursor.liveInstanceId,
+      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
+      live: cursor.showCaret,
+      onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
+    }));
     const nornNotice = message.commandNotices?.[0];
     baseCardBody = (
       <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
         render={(text) => <RichMessageContent body={text} components={markdownComponents} />}
         onHandleInSidePanel={handleThisCardInSidePanel}
-        {...(activeCardCursors.length ? { liveCursors: activeCardCursors } : {})}
+        {...(activeCardCursors.length ? {
+          liveCursors: activeCardCursors,
+          renderAttachedCursors: (remaining) => (
+            <BlockAttachedCursors
+              blockId={cursorBlockId}
+              cursors={remaining.map((cursor) => ({
+                actorKind: cursor.actorKind,
+                actorId: cursor.actorId,
+                color: cursor.color,
+                label: cursor.label,
+                verbText: cursor.verbText,
+                showCaret: cursor.live,
+                face: cursor.face,
+                liveInstanceId: cursor.liveInstanceId,
+                persistedWorkStartedAt: cursor.persistedWorkStartedAt,
+              }))}
+              onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+            />
+          ),
+        } : {})}
         {...(nornNotice?.body ? { outcome: nornNotice.body } : {})}
         {...(nornNotice?.nornResolution ? { resolution: nornNotice.nornResolution } : {})}
         {...(onJumpToMessage ? { onJumpToMessage: (targetId: string) => onJumpToMessage(targetId) } : {})} />
@@ -3544,7 +3970,17 @@ const MessageRow = memo(function MessageRow({
   } else if (questionnaire) {
     baseCardBody = <QuestionnaireMessage questionnaire={questionnaire} message={message} onAnswer={onQuestionnaireAnswer} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (routingDecision) {
-    baseCardBody = <RoutingDecisionBoard decision={routingDecision} />;
+    baseCardBody = (
+      <details className="group/routing text-xs text-muted-foreground" data-testid="routing-decision-proof">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-0.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronDown aria-hidden="true" className="size-3 shrink-0 -rotate-90 transition-transform group-open/routing:rotate-0" />
+          <span>Routing decision</span>
+        </summary>
+        <div className="mt-1.5">
+          <RoutingDecisionBoard decision={routingDecision} />
+        </div>
+      </details>
+    );
   } else if (quotaRetryId && channel) {
     supportOfferInCard = true;
     baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={subtleSupportOffer} />;
@@ -3585,7 +4021,9 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
     const who = { name: message.author, face: message.face };
-    baseCardBody = <WorkActivityFold activity={workActivity} who={who} />;
+    baseCardBody = message.foldedWorkTraces?.length
+      ? <FoldedWorkActivityRow traces={message.foldedWorkTraces} />
+      : <WorkActivityFold activity={workActivity} who={who} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
@@ -3625,9 +4063,12 @@ const MessageRow = memo(function MessageRow({
     && message.senderKind !== "app"
     && message.messageId,
   );
+  const editorChunkReady = useLiveBlockEditorReady();
   // Once a block is already open in edit mode, never forcibly unmount the editor
   // because an Agent attached liveWork/activity or an outbound pending flag flickered.
-  const editing = Boolean(
+  // Never unmount Read mode into a collapsed loading stub while the editor chunk loads
+  // (proved in `channel_edit_surface_mode`).
+  const editRequested = Boolean(
     liveEditActive
     && isJoined
     && !inPageMargin
@@ -3636,7 +4077,26 @@ const MessageRow = memo(function MessageRow({
     && !message.isEvent
     && message.messageId,
   );
+  useEffect(() => {
+    if (editRequested && !editorChunkReady) {
+      void preloadLiveBlockEditor();
+    }
+  }, [editRequested, editorChunkReady]);
+  const editing = channelEditSurfaceMode(editRequested, editorChunkReady) === "edit";
   const canEditMessage = canCoEditBlock;
+
+  const viewBodyRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
+  const prewarmHandlers = useBlockEditPrewarmHandlers(
+    Boolean(canCoEditBlock && !editing),
+    message.messageId,
+    onPrewarmLiveEdit,
+  );
+
+  useLayoutEffect(() => {
+    if (editing || !tableScrollOffsetsRef.current?.length) return;
+    restoreTableScrollOffsets(viewBodyRef.current, tableScrollOffsetsRef.current);
+  }, [editing, displayBody]);
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
@@ -3656,8 +4116,23 @@ const MessageRow = memo(function MessageRow({
       }
       return;
     }
-    if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
-    onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
+    if (
+      isInlineEditBypassTarget(event.target)
+      || hasNonEmptyDocumentSelection()
+      || Boolean(openReductionAnchors?.some((anchor) => anchor.commentMessageId === "__draft__"))
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
+    ) return;
+    tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
+    const seedFromDisplay = channelEditSeedFromDisplay(
+      Boolean(remoteEditDraft || unifiedBody !== undefined),
+      displayBody !== message.body,
+    );
+    onRequestLiveEdit?.(
+      message.messageId,
+      { kind: "coords", left: event.clientX, top: event.clientY },
+      seedFromDisplay ? displayBody : undefined,
+      seedFromDisplay ? message.body : undefined,
+    );
   };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
@@ -3699,6 +4174,9 @@ const MessageRow = memo(function MessageRow({
       };
     }
     if (workingCursor?.showCaret) {
+      const clampedChar = typeof workingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
+        : undefined;
       return {
         actorId: workingCursor.actorId,
         color: workingCursor.color,
@@ -3708,6 +4186,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: workingCursor.liveInstanceId,
         persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
+        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
         ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
           ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
           : {}),
@@ -3729,7 +4208,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, writing, message.senderKind, message.senderId, message.author, message.face]);
+  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
 
   const baselineBodyRef = useRef<string | undefined>(undefined);
   const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
@@ -3760,11 +4239,96 @@ const MessageRow = memo(function MessageRow({
     }) ?? undefined;
   }, [displayBody, stableReadingFocus]);
   const activeReadingSelection = useTransientReadingSelection(stableReadingFocus, readingFocusSpan);
+  const coEditTraceEnabled = Boolean(
+    !recalled
+    && !editing
+    && !hasCardBody
+    && !writing
+    && coEditEditorColor
+    && isPendingHumanCoEdit(message),
+  );
+  const coEditBaselineBody = useCoEditBaselineBody(
+    coEditTraceEnabled,
+    coEditBaselineCache,
+    channel?.id,
+    message.messageId,
+    message.previousBody,
+    message.entityVersion,
+    message.editedAt,
+    message.editedBy,
+    displayBody,
+    token,
+  );
+  const coEditSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (!coEditTraceEnabled || !coEditBaselineBody || !coEditEditorColor || !message.editedBy) return undefined;
+    const spans = extractCoEditInsertedRanges(coEditBaselineBody, displayBody);
+    if (spans.length === 0) return undefined;
+    const actorId = message.editedBy.userId || message.editedBy.identityId;
+    const label = message.editedBy.label?.trim() || undefined;
+    return spans.map((span) => ({
+      start: span.start,
+      end: span.end,
+      color: coEditEditorColor,
+      actorKind: "user" as const,
+      ...(actorId ? { actorId } : {}),
+      ...(label ? { label } : {}),
+      kind: "coedit" as const,
+    }));
+  }, [coEditBaselineBody, coEditEditorColor, coEditTraceEnabled, displayBody, message.editedBy]);
+  const parsedReductionRequest = useMemo(
+    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
+    [displayBody, hasCardBody, recalled],
+  );
+  const { anchorSelections, matchedAnchors, unmatchedAnchorIds } = useMemo(() => {
+    if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
+      return {
+        anchorSelections: undefined as readonly CollaborativeSelectionRange[] | undefined,
+        matchedAnchors: [] as readonly ReductionAnchorReference[],
+        unmatchedAnchorIds: [] as string[],
+      };
+    }
+    const out: CollaborativeSelectionRange[] = [];
+    const matched: ReductionAnchorReference[] = [];
+    const unmatched: string[] = [];
+    for (const anchor of openReductionAnchors) {
+      const span = findAnchorQuoteRange(displayBody, anchor.quote, anchor.range);
+      if (!span) {
+        unmatched.push(anchor.commentMessageId);
+        continue;
+      }
+      matched.push(anchor);
+      out.push({
+        start: span.start,
+        end: span.end,
+        color: REDUCTION_ANCHOR_COLOR,
+        ...(anchor.author ? { label: anchor.author } : {}),
+        kind: "anchor",
+        commentId: anchor.commentMessageId,
+        ...(anchor.commentMessageId === "__draft__" ? { active: true } : {}),
+      });
+    }
+    return {
+      anchorSelections: out.length > 0 ? out : undefined,
+      matchedAnchors: matched,
+      unmatchedAnchorIds: unmatched,
+    };
+  }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled]);
+  const readCommentBodyRef = useRef<HTMLDivElement | null>(null);
+  const readInlineComments = useReadInlineCommentLayout({
+    containerRef: readCommentBodyRef,
+    enabled: Boolean(!editing && !hasCardBody && !parsedReductionRequest && matchedAnchors.length > 0),
+    matchedAnchors,
+    bodyKey: displayBody,
+    renderSlot: renderInlineCommentSlot,
+  });
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
-    if (!activeReadingSelection) return collaborativeSelections;
-    if (!collaborativeSelections || collaborativeSelections.length === 0) return [activeReadingSelection];
-    return [activeReadingSelection, ...collaborativeSelections];
-  }, [activeReadingSelection, collaborativeSelections]);
+    const out: CollaborativeSelectionRange[] = [];
+    if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
+    if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
+    if (activeReadingSelection) out.push(activeReadingSelection);
+    if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
+    return out.length > 0 ? out : undefined;
+  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
@@ -3781,18 +4345,7 @@ const MessageRow = memo(function MessageRow({
       persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: true,
       onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) =>
-            onCursorFlagClick(
-              {
-                actorKind: cursor.actorKind,
-                actorId: cursor.actorId,
-                label: cursor.label,
-                statusText: cursor.verbText,
-                face: cursor.face,
-                color: cursor.color,
-              },
-              event,
-            )
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
     });
     const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
@@ -3806,18 +4359,7 @@ const MessageRow = memo(function MessageRow({
       live: false,
       parked: true,
       onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) =>
-            onCursorFlagClick(
-              {
-                actorKind: cursor.actorKind,
-                actorId: cursor.actorId,
-                label: cursor.label,
-                ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
-                face: cursor.face,
-                color: cursor.color,
-              },
-              event,
-            )
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
     });
     const restingAgentWorkingCursor =
@@ -3863,7 +4405,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: activeInlineCursor.liveInstanceId,
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
-        typing: writing && liveStream.advancing,
+        typing: Boolean(blockStreamView?.streaming && unifiedStream.advancing),
         ...(typeof activeInlineCursor.caretOffset === "number"
           ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
           : activeEditRange && activeEditRange.end < displayBody.length
@@ -3895,10 +4437,18 @@ const MessageRow = memo(function MessageRow({
         `${restingAgentWorkingCursor.actorKind}:${restingAgentWorkingCursor.actorId}`,
         false,
       );
-      const readingAnchor =
-        stableReadingFocus
-        && readingFocusSpan
-        && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
+      const explicitCharAnchor = typeof restingAgentWorkingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(
+            displayBody.length,
+            restingAgentWorkingCursor.charOffset,
+            restingAgentWorkingCursor.charEnd ?? restingAgentWorkingCursor.charOffset,
+          )
+        : undefined;
+      const readingAnchor = explicitCharAnchor
+        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
+        : stableReadingFocus
+          && readingFocusSpan
+          && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
           ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
           : {};
       return {
@@ -3916,11 +4466,11 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, workingCursor, writing]);
+  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({
-      body: hasCardBody ? "" : displayBody,
+      body: hasCardBody ? "" : (parsedReductionRequest ? parsedReductionRequest.content : displayBody),
       collapsed: false,
       streaming: writing,
       components: markdownComponents,
@@ -3928,32 +4478,45 @@ const MessageRow = memo(function MessageRow({
       connectorChip,
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
+      ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
     }),
-    [hasCardBody, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
+    [hasCardBody, parsedReductionRequest, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
     return attachment ? renderAttachment(attachment) : null;
   };
-  const presentedBody = cardBody ?? (
+  const renderedProseContent = (
     <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
-      <div {...(message.messageId && !recalled ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
+      <div
+        ref={readCommentBodyRef}
+        {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}
+      >
         <MessagePicturesContext.Provider value={drawPicture}>
-          {programSpaceId && token && message.messageId ? (
-            <MessageProgramFlowProvider
-              spaceId={programSpaceId}
-              programId={message.messageId}
-              token={token}
-              userId={viewerUserId}
-              hasRunBlocks={richMessage.nornRunBlockCount > 0}
-              render={renderProgramText}
-            >
-              {richMessage.content}
-            </MessageProgramFlowProvider>
-          ) : richMessage.content}
+          <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
+            {programSpaceId && token && message.messageId ? (
+              <MessageProgramFlowProvider
+                spaceId={programSpaceId}
+                programId={message.messageId}
+                token={token}
+                userId={viewerUserId}
+                hasRunBlocks={richMessage.nornRunBlockCount > 0}
+                render={renderProgramText}
+              >
+                {richMessage.content}
+              </MessageProgramFlowProvider>
+            ) : richMessage.content}
+          </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
+        {readInlineComments.portals}
       </div>
     </MentionReadMessageScopeProvider>
+  );
+  const orphanCommentId = parsedReductionRequest ? commentItemIdentity(message) : null;
+  const presentedBody = cardBody ?? (
+    orphanCommentId && renderInlineCommentSlot
+      ? (renderInlineCommentSlot([orphanCommentId]) ?? renderedProseContent)
+      : renderedProseContent
   );
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
   const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
@@ -3962,17 +4525,6 @@ const MessageRow = memo(function MessageRow({
     () => (message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined),
     [message.editedAt],
   );
-
-  if (message.isEvent) {
-    const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
-    return (
-      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}>
-        <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
-        <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
-        <MessageTimestamp value={message.sentAt} />
-      </div>
-    );
-  }
 
   const onAuthorClick = writing
     ? () => setLiveIdentityOpen((open) => !open)
@@ -4053,9 +4605,9 @@ const MessageRow = memo(function MessageRow({
         {!writing && !recalled && message.editedAt && (
           <BlockEditedTimestamp value={message.editedAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
         )}
+        {!recalled && proofSummary && <BlockProofTermInlineTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} />}
         <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
-          {message.senderKind === "agent" && !message.reservedSystemAgent
-            && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
+          {message.senderKind === "agent" && !message.reservedSystemAgent && (
             <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />
           )}
           {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
@@ -4071,15 +4623,9 @@ const MessageRow = memo(function MessageRow({
               instance offline
             </span>
           )}
-          {message.retagged ? (
-            <RetaggedHeaderTags message={message} previous={message.retagged.previous} keys={message.retagged.keys} />
-          ) : (
-            <>
-              {message.senderKind === "agent" && <GoalStatusBadge goal={message.senderGoal} />}
-              {message.senderKind === "agent" && message.senderGitBranch && <BranchBadge branch={message.senderGitBranch} />}
-              {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
-            </>
-          )}
+          {message.senderKind === "agent" && <GoalStatusBadge goal={message.senderGoal} />}
+          {message.senderKind === "agent" && message.senderGitBranch && <BranchBadge branch={message.senderGitBranch} />}
+          {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
         </span>
       </div>
   );
@@ -4103,13 +4649,19 @@ const MessageRow = memo(function MessageRow({
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
-          onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
+          onRecall={canRecallMessage ? () => onRecall(message) : undefined}
+          proofLabel={proofSummary?.compactLabel}
+          proofOpen={proofOpen}
+          onToggleProof={proofSummary ? toggleProof : undefined} />
       )}
       {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
           authors={gutterAuthors}
           timestamp={message.sentAt}
           meta={gutterMeta}
+          proofSummary={proofSummary}
+          proofOpen={proofOpen}
+          onToggleProof={proofSummary ? toggleProof : undefined}
           className={cn(
             "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.25rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
             message.continuation ? "top-[6px]" : "top-[16px]",
@@ -4136,6 +4688,17 @@ const MessageRow = memo(function MessageRow({
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
+              initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
+              commentAnchors={openReductionAnchors}
+              renderCommentSlot={renderInlineCommentSlot}
+              onStartComment={
+                onStartInlineComment && message.messageId
+                  ? (anchor) => onStartInlineComment(message.messageId!, anchor)
+                  : undefined
+              }
+              onCaptureTableScrollOffsets={(offsets) => {
+                tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
+              }}
               existingAttachments={(message.attachments ?? []).map((attachment) => {
                 const mediaId = relayV2AttachmentMediaIdentity(attachment);
                 const resolved = mediaId ? mediaStore.resolved.get(mediaId) ?? attachment : attachment;
@@ -4149,10 +4712,16 @@ const MessageRow = memo(function MessageRow({
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
-                    onCommitted: (committedBody) => {
-                      if (committedBody.trim()) {
-                        setCrdtCommittedBody({ base: message.body, body: committedBody });
-                      }
+                    onAttachAttachments: (attachments) => Promise.resolve(
+                      onEdit(message, "", { attachments, attachmentsOnly: true }),
+                    ),
+                    onCommitted: (committedBody, entityVersion) => {
+                      setCrdtCommittedBody({
+                        body: committedBody,
+                        entityVersion,
+                        baseEditedAt: message.editedAt,
+                        setAt: Date.now(),
+                      });
                     },
                   }
                 : undefined}
@@ -4166,7 +4735,13 @@ const MessageRow = memo(function MessageRow({
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 let pending: void | Promise<void> = undefined;
                 if (meta.crdtFlushed) {
-                  if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
+                  if (trimmed) {
+                    setCrdtCommittedBody({
+                      body: trimmed,
+                      baseEditedAt: message.editedAt,
+                      setAt: Date.now(),
+                    });
+                  }
                 } else if (
                   (trimmed || hasEditAttachments) && (
                     trimmed !== (optimisticCrdtBody ?? displayBody)
@@ -4174,14 +4749,29 @@ const MessageRow = memo(function MessageRow({
                     || hasEditSelections
                   )
                 ) {
-                  pending = onEdit(message, effectiveBody, {
+                  if (effectiveBody.trim()) {
+                    setCrdtCommittedBody({
+                      body: effectiveBody,
+                      baseEditedAt: message.editedAt,
+                      setAt: Date.now(),
+                    });
+                  }
+                  const editResult = onEdit(message, effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
                   });
+                  if (editResult && typeof (editResult as Promise<void>).then === "function") {
+                    pending = (editResult as Promise<void>).catch((err) => {
+                      setCrdtCommittedBody((current) => (current?.body === effectiveBody ? null : current));
+                      throw err;
+                    });
+                  } else {
+                    pending = editResult;
+                  }
                 }
-                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate") {
+                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;
@@ -4192,19 +4782,60 @@ const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
+            {channelEditRowSlotVisible(
+              "attached_cursors",
+              editing,
+              hasCardBody,
+              !recalled && !(nornRequest && channel) && attachedCursors.some((cursor) => cursor.actorKind === "agent"),
+            ) && (
+              <BlockAttachedCursors
+                blockId={cursorBlockId}
+                cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent")}
+                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+              />
+            )}
           </div>
         ) : (
           <div
+            ref={viewBodyRef}
+            {...prewarmHandlers}
             onClick={handleProseClick}
             data-coeditable-block={canCoEditBlock ? "true" : undefined}
             className={cn(
               "relative",
               canCoEditBlock && "[@media(hover:hover)]:cursor-text",
+              canCoEditBlock && !displayBody.trim() && underWords.length === 0 && !hasCardBody && "min-h-[1.75em]",
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
             {presentedBody}
-            {!recalled && !editing && !isOutboundPending && goalCommand && (
+            {unmatchedAnchorIds.length > 0 && renderInlineCommentSlot && (
+              <div
+                data-inline-comment-slot="true"
+                className="block w-full"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {renderInlineCommentSlot(unmatchedAnchorIds)}
+              </div>
+            )}
+            {channelEditRowSlotVisible(
+              "attached_cursors",
+              editing,
+              hasCardBody,
+              !recalled && !(nornRequest && channel) && attachedCursors.length > 0,
+            ) && (
+              <BlockAttachedCursors
+                blockId={cursorBlockId}
+                cursors={attachedCursors}
+                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+              />
+            )}
+            {channelEditRowSlotVisible(
+              "goal_receipt",
+              editing,
+              hasCardBody,
+              Boolean(!recalled && !isOutboundPending && goalCommand),
+            ) && goalCommand && (
               <GoalCommandReceiptBar
                 statement={goalCommand}
                 launches={agentLaunches}
@@ -4224,19 +4855,10 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {!recalled && !editing && !writing && !isOutboundPending && (message.senderKind === "user" || message.senderKind === "agent") && message.editedAt && (message.editedBy || message.previousBody) && message.messageId && channel && (
-          <AgentBlockEditDiff
-            channelId={channel.id}
-            messageId={message.messageId}
-            currentBody={message.body}
-            livePreviousBody={message.previousBody}
-            entityVersion={message.entityVersion}
-            editedBy={message.editedBy ?? { kind: message.senderKind, label: message.author }}
-            token={token}
-            canUndo={Boolean(isJoined)}
-            onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}
-          />
+        {!recalled && proofSummary && !foldsDiscussionHead && (
+          <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
         )}
+        {!recalled && proofOpen && proofGroups.length > 0 ? <BlockProofTermPanel groups={proofGroups} /> : null}
         {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
@@ -4256,17 +4878,6 @@ const MessageRow = memo(function MessageRow({
             <Globe aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="truncate">{browserPage.title || new URL(browserPage.href).host}</span>
           </a>
-        )}
-        {!recalled && !editing && !contextOnly && message.pendingLaunch && <PendingLaunchDecisionLine decision={message.pendingLaunch} />}
-        {!recalled && !editing && !contextOnly && !askOffered && message.messageId && onLaunchChoice && launchWindow && (
-          <FirstMessageLaunchChoice messageId={message.messageId} window={launchWindow} own={Boolean(message.own)}
-            followed={followed} options={launchOptions} onSummon={message.own ? onRunCommand : undefined}
-            onCompose={onComposeMention} onChoose={(h) => onLaunchChoice(message.messageId!, message.body, h)} />
-        )}
-        {!recalled && !editing && !contextOnly && message.own && askOffered && message.messageId && onAskAgent && channel && (
-          <MessageAskLine options={launchOptions} catalogReady={askCatalogReady} hasRegistrations={askHasRegistrations}
-            spaceId={channel.spaceId} token={token} userId={viewerUserId}
-            onAsk={(h) => onAskAgent(message.messageId!, message.body, h)} />
         )}
         {!contextOnly && !recalled && threadChip.present && !!message.threadReplies?.length && (
           <div className="app-thread-reply-preview mt-2 max-w-xl space-y-2 border-l-2 border-border pl-3">
@@ -4296,6 +4907,9 @@ const MessageRow = memo(function MessageRow({
         )}
         {unsentStatus && !contextOnly && (
           <MessageUnsentNotice status={unsentStatus} error={message.sendError} onAction={(action) => onUnsentAction(message, action)} />
+        )}
+        {waitsOnReader && !hasCardBody && !recalled && !isOutboundPending && !contextOnly && onMarkDone && channel && (
+          <MessageNeedsYouBar onDone={() => onMarkDone(channel.id)} />
         )}
         {!recalled && !isOutboundPending && (
           <MessageReactions message={message} currentUserIdentityId={currentUserIdentityId} onReact={(emoji) => onReact(message, emoji)} />

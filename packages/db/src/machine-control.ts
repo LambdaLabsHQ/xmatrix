@@ -243,6 +243,24 @@ function activationReceipt(row: QueryResultRow, receiptId?: string): Record<stri
 /** The commands whose result gives the daemon its own record, metadata included. */
 const DAEMON_RECORD_ACTIONS: ReadonlySet<string> = new Set(["enroll", "connect", "recover_connect"]);
 
+/**
+ * One round trip for the account-deletion fence and the daemon row lock.
+ * A deleted account must refuse before any effect, and a separate fence read
+ * was a round trip on every command (the connection budget counts each one).
+ * The fence is a single boolean beside the lock, so a missing daemon is still
+ * one row with a null id rather than an empty result.
+ */
+function daemonLockSql(lean: boolean): string {
+  const locked = lean
+    ? `SELECT (jsonb_populate_record(NULL::data.machine_daemons, to_jsonb(d)-'metadata_json')).*
+      FROM data.machine_daemons d WHERE d.daemon_id=$1 FOR UPDATE`
+    : "SELECT * FROM data.machine_daemons WHERE daemon_id=$1 FOR UPDATE";
+  return `WITH fence AS (
+    SELECT EXISTS(SELECT 1 FROM data.account_deletion_fences WHERE user_id=$2 AND committed) AS account_deleted
+  ), locked AS (${locked})
+  SELECT fence.account_deleted, locked.* FROM fence LEFT JOIN locked ON true`;
+}
+
 function daemon(row: QueryResultRow) {
   return { id: String(row.daemon_id), userId: String(row.owner_user_id), email: String(row.owner_email),
     name: row.display_name ? String(row.display_name) : `xmatrix-daemon-${String(row.hostname ?? "")}`,
@@ -566,9 +584,8 @@ export class PostgresMachineControlRepository {
       if (input.requireMachineName === true && ["enroll", "connect", "recover_connect"].includes(action)) {
         await requireMachineName(tx, { ownerUserId, machineId });
       }
-      const deleted = await tx.query({ name: "machine_control_account_deleted_v1",
-        text: "SELECT 1 FROM data.account_deletion_fences WHERE user_id=$1 AND committed", values: [ownerUserId], maxRows: 1 });
-      if (deleted.length) throw new MachineControlError("machine_retired", 410, "The owner's account was deleted");
+      // A retired Machine refuses enrollment before its daemon row is read.
+      // Stops the coordinator still issues for that Machine's Runs are not in this set.
       if (RETIRED_REFUSED_ACTIONS.has(action)) {
         const retired = await tx.query<QueryResultRow>({ name: "machine_control_retired_v1", text: `SELECT 1
           FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2 AND retired_at IS NOT NULL`,
@@ -576,20 +593,11 @@ export class PostgresMachineControlRepository {
         if (retired[0]) throw new MachineControlError("machine_retired", 410, MACHINE_RETIRED_MESSAGE);
       }
       // Only a connection answers the daemon with its own record, inventory
-      // included. Every other command (reports, claims, renewals, results,
-      // issues: about 125,000 a day) locks the row without its metadata, which
+      // included. Every other command locks the row without its metadata, which
       // is kilobytes of harness inventory and resources nobody reads from a
-      // command's result or its replay.
-      const currentRows = await tx.query<QueryResultRow>(DAEMON_RECORD_ACTIONS.has(action)
-        ? { name: "machine_control_daemon_lock_v1",
-          text: "SELECT * FROM data.machine_daemons WHERE daemon_id=$1 FOR UPDATE",
-          values: [daemonId], maxRows: 1 }
-        : { name: "machine_control_daemon_lock_lean_v2",
-          // Every column the row has, whatever its schema, with metadata left null.
-          text: `SELECT (jsonb_populate_record(NULL::data.machine_daemons, to_jsonb(d)-'metadata_json')).*
-            FROM data.machine_daemons d WHERE d.daemon_id=$1 FOR UPDATE`,
-          values: [daemonId], maxRows: 1 });
-      let current: QueryResultRow | undefined = currentRows[0];
+      // command's result or its replay. The account-deletion fence travels with
+      // that lock: it used to be its own round trip on every command.
+      let current = await this.lockDaemon(tx, action, daemonId, ownerUserId);
       if (!current && hostDerived && action === "enroll") {
         current = await this.recoverLegacyDaemonKey(tx, { ownerUserId, machineId, daemonId });
       }
@@ -679,9 +687,15 @@ export class PostgresMachineControlRepository {
       // authorized here, and the stored response lets the caller finish the
       // downstream Launch/Run reconciliation. A completion that was not
       // already committed still reaches the epoch and lease fences below.
+      // A completion's replay and its command lock are one statement. They
+      // used to be two round trips on every result, which put this operation
+      // on the 12-round-trip connection budget by itself.
+      let completionCommand: QueryResultRow | null | undefined;
       if (action === "complete") {
-        const prior = await replay(tx, ownerUserId, commandId, requestDigest, true);
-        if (prior) return prior;
+        const opened = await this.openCompletion(tx, ownerUserId, commandId, requestDigest,
+          text(input.controlId, "controlId", 200), machineId);
+        if (opened.replay) return opened.replay;
+        completionCommand = opened.command;
       }
       if (current && connectionEpoch !== undefined &&
           !["activation_prepare", "activation_advance"].includes(action) &&
@@ -738,7 +752,8 @@ export class PostgresMachineControlRepository {
         "host_command_requests_retired", 410,
         "Host command approval is retired; update the xMatrix CLI on this machine");
       const completion = action === "complete"
-        ? await this.complete(tx, input, ownerUserId, machineId, hostId, connectionEpoch!, payload, at)
+        ? await this.complete(tx, input, ownerUserId, machineId, hostId, connectionEpoch!, payload, at,
+          completionCommand ?? null)
         : undefined;
       if (action === "retry") await this.retry(tx, input, ownerUserId, machineId,
         connectionEpoch!);
@@ -1338,7 +1353,7 @@ export class PostgresMachineControlRepository {
       try {
         const task = parseTextTaskRequest(payload);
         if (payload.type !== "machine_text_task" || task.requestId !== controlId ||
-            Object.keys(payload).some(key => !["type", "requestId", "presetId", "instruction", "input"].includes(key))) {
+            Object.keys(payload).some(key => !["type", "requestId", "presetId", "instruction", "input", "model", "effort"].includes(key))) {
           throw new Error("Invalid text task envelope");
         }
       } catch {
@@ -1378,7 +1393,7 @@ export class PostgresMachineControlRepository {
       try {
         const request = parseCodexVoiceRequest(payload);
         if (payload.type !== "machine_codex_voice" || request.requestId !== controlId ||
-            Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text", "afterSeq", "waitMs"].includes(key))) {
+            Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "brainInstructions", "dynamicTools", "initialItems", "role", "callId", "success", "text", "afterSeq", "waitMs"].includes(key))) {
           throw new Error("Invalid Codex voice envelope");
         }
       } catch {
@@ -1736,6 +1751,61 @@ export class PostgresMachineControlRepository {
     ...(unansweredRunChannelIds.length ? { unansweredRunChannelIds } : {}) };
   }
 
+  /** Account-deletion fence and daemon row lock, in one round trip. */
+  private async lockDaemon(tx: DatabaseTransaction, action: string, daemonId: string, ownerUserId: string) {
+    const lean = !DAEMON_RECORD_ACTIONS.has(action);
+    const [row] = await tx.query<QueryResultRow>({
+      name: lean ? "machine_control_daemon_lock_lean_v3" : "machine_control_daemon_lock_v2",
+      text: daemonLockSql(lean), values: [daemonId, ownerUserId], maxRows: 1,
+    });
+    if (row?.account_deleted === true) throw new MachineControlError(
+      "machine_retired", 410, "The owner's account was deleted");
+    if (!row || row.daemon_id == null) return undefined;
+    const current = { ...row };
+    delete current.account_deleted;
+    return current;
+  }
+
+  /**
+   * The stored completion replay and the command row lock, in one round trip.
+   * A matching replay answers before the epoch fence (a reconnect may already
+   * have advanced it). A digest that does not match is not this request; the
+   * locked command, when there is one, is what the completion then decides.
+   */
+  private async openCompletion(tx: DatabaseTransaction, ownerUserId: string, commandId: string,
+    requestDigest: string, controlId: string, machineId: string): Promise<{
+    replay: Record<string, unknown> | null; command: QueryResultRow | null;
+  }> {
+    const [row] = await tx.query<QueryResultRow>({ name: "machine_control_complete_open_v1", text: `WITH replay AS (
+      SELECT request_digest, result_json FROM control.scoped_control_command_replays
+      WHERE scope_kind=$1 AND scope_id=$2 AND command_id=$3 AND command_kind=$4
+        AND expires_at>clock_timestamp()
+      LIMIT 1
+    ), locked AS MATERIALIZED (
+      SELECT * FROM data.machine_daemon_commands
+      WHERE command_id=$5 AND owner_user_id=$6 AND machine_id=$7 FOR UPDATE
+    )
+    SELECT replay.request_digest AS replay_request_digest, replay.result_json AS replay_result_json,
+      locked.*, clock_timestamp() AS lease_observed_at,
+      locked.lease_until>clock_timestamp()
+        AND (locked.command_type<>'quota_probe' OR locked.expires_at>clock_timestamp()) AS lease_live
+    FROM (SELECT 1) AS anchor LEFT JOIN replay ON true LEFT JOIN locked ON true`,
+    values: ["user", ownerUserId, commandId, "machine-daemon-control", controlId, ownerUserId, machineId],
+    maxRows: 1 });
+    if (!row) return { replay: null, command: null };
+    const digest = row.replay_request_digest;
+    const stored = row.replay_result_json;
+    const replay = typeof digest === "string" && digest === requestDigest && stored && typeof stored === "object"
+      ? { ...stored as Record<string, unknown>, reused: true } : null;
+    // A missed left join nulls every command column. command_id is the primary
+    // key; command_type is what a partial fixture still carries.
+    if (row.command_id == null && row.command_type == null) return { replay, command: null };
+    const command = { ...row };
+    delete command.replay_request_digest;
+    delete command.replay_result_json;
+    return { replay, command };
+  }
+
   private async lockCommand(tx: DatabaseTransaction, controlId: string, ownerUserId: string, machineId: string) {
     // Sample the lease clock after locking the row, including when a writer held it.
     const [command] = await tx.query<QueryResultRow>({ name: "machine_control_lease_lock_v4", text: `WITH locked AS MATERIALIZED (
@@ -1846,9 +1916,11 @@ export class PostgresMachineControlRepository {
   }
 
   private async complete(tx: DatabaseTransaction, input: Record<string, unknown>, ownerUserId: string,
-    machineId: string, hostId: string, connectionEpoch: number, payload: Record<string, unknown>, at: string) {
+    machineId: string, hostId: string, connectionEpoch: number, payload: Record<string, unknown>, at: string,
+    lockedCommand: QueryResultRow | null) {
     const controlId = text(input.controlId, "controlId", 200);
-    const prior = await this.lockCommand(tx, controlId, ownerUserId, machineId);
+    const prior = lockedCommand;
+    if (!prior) throw new MachineControlError("machine_command_not_found", 404, "Machine command not found");
     if (prior.command_type === "quota_probe" &&
         parseRoutingQuotaProbeRequest((prior.payload_json as Record<string, unknown>).probe).connectionEpoch !== connectionEpoch) {
       throw new MachineResultMismatchError("Quota probe connection changed", "complete.quota_probe.connection", "quota_probe");

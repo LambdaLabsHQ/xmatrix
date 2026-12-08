@@ -22,6 +22,7 @@ import type { ComponentType, ReactNode, SVGProps } from "react";
 import { LiquidGlassPill } from "@/components/ui/material-surfaces";
 import { isBetaWeb } from "@/lib/site-url";
 import { cn } from "@/lib/utils";
+import { currentWebVersion } from "@/lib/web-release-meta";
 import canonicalVersion from "../../../../../version.json" with { type: "json" };
 
 import { COUNT_CHIP_MATERIAL_CLASS } from "./workspace-shell-constants";
@@ -123,7 +124,7 @@ export function BetaTag({ className }: { className?: string }) {
   if (!isBetaWeb) return null;
   return (
     <Tag icon={FlaskConical} nowrap className={className}
-      title={`Beta: xMatrix ${canonicalVersion.version}, released before stable`}>
+      title={`Beta: xMatrix ${currentWebVersion(canonicalVersion.version)}, released before stable`}>
       Beta
     </Tag>
   );

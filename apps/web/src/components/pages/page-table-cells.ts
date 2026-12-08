@@ -1,18 +1,18 @@
+import { tableCellIsShort } from "@xmatrix/core-mbt";
+
 /**
  * A table's columns fit what they hold, so a long cell would squeeze its
  * short neighbours until "10/28 三" or "16:00 租板" broke in two. A cell
  * about as wide as a date or a time keeps to one line; longer cells wrap.
  * CJK characters count double, as they are drawn about twice as wide.
+ *
+ * Backed by the Z3-proved MoonBit classifier `table_cell_is_short_codes`
+ * in `packages/core-mbt/mbt/table_scroll_and_cursor.mbt` so Channel view,
+ * Channel edit, Page live editor, Page static render, and Public Page all
+ * share one identical classification rule.
  */
-const SHORT_CELL_WIDTH = 14;
-
 export function isShortCell(text: string): boolean {
-  let width = 0;
-  for (const char of text.trim()) {
-    width += /[⺀-鿿가-힯＀-￯]/u.test(char) ? 2 : 1;
-    if (width > SHORT_CELL_WIDTH) return false;
-  }
-  return true;
+  return tableCellIsShort(text);
 }
 
 export const SHORT_CELL_CLASS = "page-cell-short";

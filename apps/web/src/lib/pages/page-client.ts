@@ -1,7 +1,8 @@
 import {
   HUB_ROUTES, PAGE_MEDIA_OWNER_KIND, WEB_PROXY_ROUTES, pageMediaRefId,
   spaceVisibilityScope,
-  type PageAwareness, type PageBlame, type PageBriefingRead, type PageConversation, type PageDocument,
+  type PageAwareness, type PageBlame, type PageBriefingRead, type PageComment, type PageCommentReply, type PageCommentStatus,
+  type PageConversation, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
   type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead,
@@ -11,7 +12,7 @@ import {
 export type PublicPagePresentRow = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
 export type {
-  PageAwareness, PageBlame, PageConversation, PageDocument, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
+  PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
   PageRevisionMoment, PageSummary, PageTreeActivity, PageTreeAgent,
 };
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -90,6 +91,19 @@ export const pageApi = {
     access?: Array<{ userId: string; access: "read" | "edit" }> }) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: WEB_PROXY_ROUTES.space_page(spaceId, pageId), token,
       method: "PATCH", body: input }),
+  /** Edits a page (or a single named section) through the page's live session so all viewers update in real time. */
+  editSection: (spaceId: string, pageId: string, token: string, input: {
+    baseRevision: number;
+    body: string;
+    sectionId?: string;
+    conversationIds?: string[];
+  }) =>
+    xmatrixApiRequest<{ page?: PageDocument; revision?: number; headRevision?: number }>({
+      url: WEB_PROXY_ROUTES.space_page(spaceId, pageId),
+      token,
+      method: "PUT",
+      body: input,
+    }),
   publish: (spaceId: string, pageId: string, token: string, published: boolean) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
       token, method: "PUT", body: { published } }),
@@ -222,6 +236,44 @@ export const pageApi = {
     xmatrixApiRequest<{ link: PageLink }>({
       url: `${WEB_PROXY_ROUTES.space_page_links(spaceId)}/${encodeURIComponent(linkId)}/resolution`, token,
       method: "PUT", body: { resolved } }),
+  /** In-place comments anchored directly on the page (never creating a Channel until explicitly promoted). */
+  comments: (spaceId: string, pageId: string, token: string, includeResolved = false, signal?: AbortSignal) => {
+    const query = includeResolved ? "?includeResolved=1" : "";
+    return xmatrixHubRead<{ comments: PageComment[] }>({
+      hubPath: `${hubPage(spaceId, pageId, "comments")}${query}`,
+      webUrl: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/comments${query}`,
+      token,
+      signal,
+    });
+  },
+  createComment: (spaceId: string, pageId: string, token: string, input: {
+    blockId?: string;
+    anchor?: PageLinkAnchor | null;
+    body: string;
+  }) =>
+    xmatrixApiRequest<{ comment: PageComment }>({
+      url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/comments`,
+      token,
+      method: "POST",
+      body: input,
+    }),
+  replyComment: (spaceId: string, pageId: string, commentId: string, token: string, input: { body: string }) =>
+    xmatrixApiRequest<{ comment: PageComment }>({
+      url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/comments/${encodeURIComponent(commentId)}/replies`,
+      token,
+      method: "POST",
+      body: input,
+    }),
+  updateComment: (spaceId: string, pageId: string, commentId: string, token: string, input: {
+    status?: PageCommentStatus;
+    promotedConversationId?: string;
+  }) =>
+    xmatrixApiRequest<{ comment: PageComment }>({
+      url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/comments/${encodeURIComponent(commentId)}`,
+      token,
+      method: "PATCH",
+      body: input,
+    }),
 };
 
 /** Page tree as parent → ordered children. */

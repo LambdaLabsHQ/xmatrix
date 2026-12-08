@@ -27,7 +27,7 @@ export function stalledTurnNotice(input: {
     key: `${input.instanceId}:${replyToMessageId}:${issue.sinceMillis}`,
     replyToMessageId,
     body: `${input.address} has shown no progress on this for ${minutes} minute${minutes === 1 ? "" : "s"}. ` +
-      `It may be stuck: wait for it, stop it with ${input.address}:stop, or ask another Agent.`,
+      `It may be stuck: wait for it, stop it from the Collaborators panel or by removing its declaration, or ask another Agent.`,
   };
 }
 

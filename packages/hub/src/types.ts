@@ -223,6 +223,8 @@ export interface Env {
   GITHUB_API_BASE_URL?: string;
   /** Release channel stamped at Hub render time ("beta" for -beta.* tags, "stable" otherwise). */
   XMATRIX_RELEASE_CHANNEL?: string;
+  /** Release tag injected at Hub deploy time so prebuilt Hub bundles stay content-addressed across releases. */
+  XMATRIX_SENTRY_RELEASE?: string;
   /** Phase 2 block revision history global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in BLOCK_REVISIONS_SPACE_IDS). */
   BLOCK_REVISIONS_ENABLED?: string;
   /** Comma-separated Space ids allowed to write/read Phase 2 block_revisions when BLOCK_REVISIONS_ENABLED is unset. */
@@ -241,5 +243,9 @@ export interface Env {
   BLOCK_PLACEMENTS_ENABLED?: string;
   /** Comma-separated Space ids allowed to use Phase 4 cross-container block placements when BLOCK_PLACEMENTS_ENABLED is unset. */
   BLOCK_PLACEMENTS_SPACE_IDS?: string;
+  /** Layer-2 async Memory Organizer global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in MEMORY_ORGANIZER_SPACE_IDS). */
+  MEMORY_ORGANIZER_ENABLED?: string;
+  /** Comma-separated Space ids allowed to run Layer-2 async Memory Organizer when MEMORY_ORGANIZER_ENABLED is unset. */
+  MEMORY_ORGANIZER_SPACE_IDS?: string;
   XMATRIX_SECRET_CATALOG_KEY?: string;
 }

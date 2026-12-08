@@ -1584,5 +1584,82 @@ integration("launch survives a hostname change with stale Workspace metadata and
     const racingIntent = (await sql(`SELECT state FROM data.registration_launch_intents WHERE command_id='registration-launch:edited-race:v2:0'`)).rows[0];
     assert.equal(racingIntent?.state, "aborted");
 
+    // 2026-12-05: a newer resumed instance omitting `isDefault` must not erase a fresh
+    // instance's `isDefault: true` catalog, and runtime-default model backfill/preview must
+    // prefer `isDefault` over an earlier `parameterModel` entry from another switched instance.
+    await sql(`UPDATE data.runs SET status='completed';
+      UPDATE data.registration_execution_allocations SET state='released',released_at=COALESCE(released_at,now()),release_reason=COALESCE(release_reason,'process_terminal') WHERE state<>'released';
+      UPDATE data.agent_launches SET created_at=now()-interval '5 minutes';
+      UPDATE data.instances SET presentation_json='{}'::jsonb`);
+    const freshObservedAt = new Date(Date.now() - 60_000).toISOString();
+    const newerObservedAt = new Date(Date.now() - 5_000).toISOString();
+    const freshDefaultPresentation = {
+      model: "gemini-4-neon-high",
+      modelsObservedAt: freshObservedAt,
+      models: [
+        { id: "claude-opus-5-5", model: "claude-opus-5-5", displayName: "Claude Opus 5.5", quotaScopes: ["Claude & GPT"] },
+        { id: "gemini-4-neon-high", model: "gemini-4-neon-high", displayName: "Gemini 4 Neon (High)", isDefault: true, quotaScopes: ["Gemini"] },
+      ],
+      parametersObservedAt: freshObservedAt,
+      parameters: [{ id: "thought_level", kind: "enum", label: "Thinking Level", options: ["low", "high"], currentValue: "high" }],
+    };
+    const newerResumedSwitchedPresentation = {
+      model: "claude-opus-5-5",
+      modelsObservedAt: newerObservedAt,
+      models: [
+        { id: "claude-opus-5-5", model: "claude-opus-5-5", displayName: "Claude Opus 5.5", quotaScopes: ["Claude & GPT"] },
+        { id: "gemini-4-neon-high", model: "gemini-4-neon-high", displayName: "Gemini 4 Neon (High)", quotaScopes: ["Gemini"] },
+      ],
+      parametersObservedAt: newerObservedAt,
+      parameters: [{ id: "thought_level", kind: "enum", label: "Thinking Level", options: ["low", "high"], currentValue: "high" }],
+    };
+    await sql(`UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1`,
+      [editedV2Launch.prepared[0].instanceId, JSON.stringify(freshDefaultPresentation)]);
+    await sql(`UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1`,
+      [editedV3Launch.prepared[0].instanceId, JSON.stringify(newerResumedSwitchedPresentation)]);
+    const offeredDefaultCheck = (await launches.candidatesFor({ managedWorkspace: true, checkoutAtRun: true })).offered
+      .find(c => c.key.harness === "codex");
+    assert.equal(offeredDefaultCheck?.parameterModel, "claude-opus-5-5");
+    assert.equal(
+      offeredDefaultCheck?.modelCatalog?.find(m => m.isDefault)?.model,
+      "gemini-4-neon-high",
+      "latest_models must prefer a fresh catalog with isDefault over a newer catalog without isDefault",
+    );
+    const previewDefault = await launches.previewLaunch(
+      { actorUserId: "caller", body: "@codex check default", tags: { harness: "codex" } },
+      chooseEdited,
+    );
+    assert.equal(previewDefault.defaultModel, "gemini-4-neon-high");
+    const defaultBackfillBody = "@codex default backfill check";
+    const defaultBackfillHash = await digestCanonicalCloneCborV1(defaultBackfillBody);
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','default-backfill','user','caller',$1,1,1,53,$2,NULL,NULL,NULL)`,
+      [defaultBackfillHash, { entityVersion: 1, bodyHash: defaultBackfillHash, targets: [], launch: true }]);
+    const defaultBackfillLaunch = await launches.dispatchFromMessage({
+      commandId: "registration-launch:default-backfill", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "default-backfill", body: defaultBackfillBody,
+    }, chooseEdited);
+    assert.deepEqual(defaultBackfillLaunch.rejected, []);
+    assert.equal(defaultBackfillLaunch.prepared.length, 1);
+    assert.equal(
+      defaultBackfillLaunch.prepared[0].resolvedConditions?.model,
+      "gemini-4-neon-high",
+      "runtime-default backfill must resolve the isDefault model, never an earlier switched parameterModel",
+    );
+
+    // When a multi-model harness has no authoritative isDefault row at all, runtime-default
+    // preview/backfill must leave model unset rather than fabricating another instance's parameterModel.
+    await sql(`UPDATE data.instances SET presentation_json='{}'::jsonb`);
+    await sql(`UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1`,
+      [editedV3Launch.prepared[0].instanceId, JSON.stringify(newerResumedSwitchedPresentation)]);
+    const previewWithoutDefault = await launches.previewLaunch(
+      { actorUserId: "caller", body: "@codex check unknown default", tags: { harness: "codex" } },
+      chooseEdited,
+    );
+    assert.equal(
+      previewWithoutDefault.defaultModel,
+      undefined,
+      "multi-model preview without authoritative isDefault must not fabricate switched parameterModel",
+    );
+
   } finally { await setup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await setup.end(); }
 });

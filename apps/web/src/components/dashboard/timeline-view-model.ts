@@ -1,8 +1,10 @@
 "use client";
 
 import { useMemo, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { readBundledAgentLaunches } from "./channel-open-bundle-cache";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { prSlipTailVisibleRowCount } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
   lowercaseHex,
@@ -217,31 +219,141 @@ export function collectVisibleRowScopes(
   return { invocationIds, agentIds };
 }
 
+export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
+  messageId?: string;
+  folded?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
+  autoFold?: { items: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[] };
+  connectorCalls?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
+  connectorResults?: readonly Pick<TimelineItem, "id" | "messageId">[];
+  attachedWorkTraces?: readonly Pick<TimelineItem, "id" | "messageId">[];
+  attachedConnectorTraces?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
+};
+
+/** Stable identity keys carried by one rendered row, including folded/absorbed member messages. */
+export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
+  const keys = new Set<string>();
+  const add = (value: string | undefined) => {
+    if (value) keys.add(value);
+  };
+  add(row.id);
+  add(row.messageId);
+  const visitChild = (child: Pick<TimelineItem, "id" | "messageId" | "connectorResults">) => {
+    add(child.id);
+    add(child.messageId);
+    for (const receipt of child.connectorResults ?? []) {
+      add(receipt.id);
+      add(receipt.messageId);
+    }
+  };
+  for (const child of row.folded ?? []) visitChild(child);
+  for (const child of row.autoFold?.items ?? []) visitChild(child);
+  for (const call of row.connectorCalls ?? []) visitChild(call);
+  for (const trace of row.attachedWorkTraces ?? []) visitChild(trace);
+  for (const trace of row.attachedConnectorTraces ?? []) visitChild(trace);
+  for (const receipt of row.connectorResults ?? []) {
+    add(receipt.id);
+    add(receipt.messageId);
+  }
+  return Array.from(keys);
+}
+
 /**
  * Pure prepend-anchoring invariant for Virtuoso's inverse timeline:
  * - Switching channels resets `firstItemIndex` to `defaultIndex` with `prependedCount = 0`.
- * - Prepending `k` rows ahead of the exact previous window shifts `firstItemIndex` down by `k`.
- * - Any non-prepend update leaves `firstItemIndex` unchanged.
+ * - Prepending `k` rows ahead of the previous window shifts `firstItemIndex` down by `k`,
+ *   including when boundary rows merge into a GitHub slip / connector-calls stretch,
+ *   absorb a connector receipt, collapse into a multi-event PR auto-fold, or interleave
+ *   document-placed blocks (`position`).
+ * - Pure appends, shrinks, or mid-list replacements without a prepend leave `firstItemIndex` unchanged.
  */
 export function resolveNextFirstItemIndex(
-  previous: { channelId?: string; itemIds: readonly string[] },
+  previous: {
+    channelId?: string;
+    itemIds: readonly string[];
+    itemMemberKeys?: readonly (readonly string[])[];
+  },
   channelId: string | undefined,
-  rows: readonly Pick<TimelineItem, "id">[],
+  rows: readonly TimelineRowIdentityLike[],
   currentFirstItemIndex: number,
   defaultIndex = 1_000_000,
 ): { prependedCount: number; nextFirstItemIndex: number } {
   if (previous.channelId !== channelId) {
     return { prependedCount: 0, nextFirstItemIndex: defaultIndex };
   }
+  if (previous.itemIds.length === 0 || rows.length <= previous.itemIds.length) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
   const firstPrevId = previous.itemIds[0];
-  const offset = firstPrevId !== undefined ? rows.findIndex((row) => row.id === firstPrevId) : -1;
-  const prependedCount =
-    offset > 0 && previous.itemIds.every((id, index) => rows[offset + index]?.id === id)
-      ? offset
-      : 0;
+  const exactOffset = firstPrevId !== undefined ? rows.findIndex((row) => row.id === firstPrevId) : -1;
+  if (exactOffset > 0 && previous.itemIds.every((id, index) => rows[exactOffset + index]?.id === id)) {
+    const prependedCount = Math.min(exactOffset, currentFirstItemIndex);
+    return {
+      prependedCount,
+      nextFirstItemIndex: currentFirstItemIndex - prependedCount,
+    };
+  }
+
+  // Fallback for real prepends where boundary folding/absorption, PR auto-fold,
+  // document placement interleaving, or a simultaneously hidden work row changed
+  // some top-level row ids. Match each previous row by its stable identity keys.
+  const nextIndexByKey = new Map<string, number>();
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    for (const key of timelineRowMemberKeys(rows[rowIndex]!)) {
+      if (!nextIndexByKey.has(key)) nextIndexByKey.set(key, rowIndex);
+    }
+  }
+  const matched: Array<{ prevIndex: number; nextIndex: number; shift: number }> = [];
+  for (let prevIndex = 0; prevIndex < previous.itemIds.length; prevIndex += 1) {
+    const keys = previous.itemMemberKeys?.[prevIndex] ?? [previous.itemIds[prevIndex]!];
+    let foundIndex = -1;
+    for (const key of keys) {
+      const candidate = nextIndexByKey.get(key);
+      if (candidate !== undefined) {
+        foundIndex = candidate;
+        break;
+      }
+    }
+    if (foundIndex >= 0) {
+      matched.push({ prevIndex, nextIndex: foundIndex, shift: foundIndex - prevIndex });
+    }
+  }
+
+  const allSurvived = matched.length === previous.itemIds.length;
+  const majoritySurvived = matched.length >= 2 && matched.length * 2 >= previous.itemIds.length;
+  if (!allSurvived && !majoritySurvived) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
+
+  // Pick the dominant positive index shift (breaking ties by earliest surviving row
+  // so the reader's top-of-window anchor drives Virtuoso's prepend offset).
+  const shiftStats = new Map<number, { count: number; earliestPrevIndex: number }>();
+  for (const entry of matched) {
+    if (entry.shift <= 0) continue;
+    const existing = shiftStats.get(entry.shift);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      shiftStats.set(entry.shift, { count: 1, earliestPrevIndex: entry.prevIndex });
+    }
+  }
+  let bestShift = 0;
+  let bestCount = 0;
+  let bestEarliest = Number.POSITIVE_INFINITY;
+  for (const [shift, stats] of shiftStats) {
+    if (stats.count > bestCount || (stats.count === bestCount && stats.earliestPrevIndex < bestEarliest)) {
+      bestShift = shift;
+      bestCount = stats.count;
+      bestEarliest = stats.earliestPrevIndex;
+    }
+  }
+  if (bestShift <= 0 || (!allSurvived && bestCount < 2)) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
+
+  const prependedCount = Math.min(bestShift, currentFirstItemIndex);
   return {
     prependedCount,
-    nextFirstItemIndex: prependedCount > 0 ? currentFirstItemIndex - prependedCount : currentFirstItemIndex,
+    nextFirstItemIndex: currentFirstItemIndex - prependedCount,
   };
 }
 
@@ -275,7 +387,10 @@ export function estimateTimelineRowHeight(item: TimelineItem): number {
   const activity = channelActivityOf(item.metadata);
   if (activity?.kind === "work") return 26;
   if (item.autoFold || item.connectorCalls?.length) return 38;
-  if (item.githubSlip?.length) return 110 + Math.min(item.githubSlip.length - 1, 4) * 32;
+  if (item.githubSlip?.length) {
+    const visibleCount = prSlipTailVisibleRowCount(item.githubSlip.length);
+    return 96 + Math.min(Math.max(visibleCount - 1, 0), 4) * 32;
+  }
   const body = item.body ?? "";
   let lines = 0;
   for (const rawLine of body.split("\n")) {
@@ -287,12 +402,16 @@ export function estimateTimelineRowHeight(item: TimelineItem): number {
 
 /** Pure high-water exposure fold across rendered timeline items. */
 export function computeExposedHighWater(
-  items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence" | "connectorResults"> }>,
+  items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence" | "connectorResults" | "attachedWorkTraces" | "attachedConnectorTraces"> }>,
   fallbackChannelId: string | undefined,
 ): Map<string, number> {
   const highWater = new Map<string, number>();
-  // A connector result drawn on its command is seen with that command.
-  for (const message of items.flatMap(({ data }) => data ? [data, ...(data.connectorResults ?? [])] : [])) {
+  // A connector result or attached proof-term trace drawn on its host is seen with that host.
+  for (const message of items.flatMap(({ data }) => {
+    if (!data) return [];
+    const nestedConnectors = (data.attachedConnectorTraces ?? []).flatMap((call) => [call, ...(call.connectorResults ?? [])]);
+    return [data, ...(data.connectorResults ?? []), ...(data.attachedWorkTraces ?? []), ...nestedConnectors];
+  })) {
     const channelId = message.channelId ?? fallbackChannelId;
     const sequence = message.sequence;
     if (!channelId || typeof sequence !== "number" || !Number.isFinite(sequence) || sequence <= 0) continue;
@@ -347,10 +466,14 @@ export function useChannelAgentLaunches(
     return (askedRef.current = { channelId, ids: shownMessageIds, revisions: shownRevisionKey });
   }, [channelId, shownMessageIds, shownRevisionKey]);
 
+  const queryClient = useQueryClient();
+  const bundledLaunches = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
   return useQuery<AgentInvocationQueryPage>({
     queryKey: ["agent-launches", channel?.id, viewerIdentity, sourceMessageIds, sourceRevisionKey],
     enabled: Boolean(token && viewerIdentity && channel?.id && shownMessageIds.length),
+    staleTime: 30_000,
     retry: false,
+    ...(bundledLaunches ? { initialData: bundledLaunches, initialDataUpdatedAt: Date.now() } : {}),
     placeholderData: (previous, previousQuery) => {
       if (!previous || !previousQuery || previousQuery.queryKey[1] !== channel?.id
         || previousQuery.queryKey[2] !== viewerIdentity || previousQuery.state.error instanceof InvocationAccessError) {
@@ -362,6 +485,10 @@ export function useChannelAgentLaunches(
       const selected = new Set(sourceMessageIds.filter((id, i) => priorVersions.get(id) === JSON.stringify(sourceRevisionKey[i])));
       return selectInvocationPlaceholderData(previous, selected);
     },
-    queryFn: ({ signal }) => readChannelInvocations(channel!.id, token!, sourceMessageIds, signal),
+    queryFn: ({ signal }) => {
+      const freshBundled = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
+      if (freshBundled) return freshBundled;
+      return readChannelInvocations(channel!.id, token!, sourceMessageIds, signal);
+    },
   });
 }

@@ -105,6 +105,11 @@ test("a selected partition the ledger reused may be skipped", () => {
   assert.match(reused.stdout, /web: reused the passing result/u);
   // The Hub partition is ledgered as the whole suite.
   assert.equal(run({ HUB_CHANGED: "true", HUB_RESULT: "skipped", REUSED: " hub-suite " }).status, 0);
+  assert.equal(run({
+    NODE_CHANGED: "true", NODE_CHECKS_RESULT: "skipped",
+    DUPLICATES_CHANGED: "true", DUPLICATES_RESULT: "skipped",
+    REUSED: " node-checks ",
+  }).status, 0);
   const retiredName = run({ HUB_CHANGED: "true", HUB_RESULT: "skipped", REUSED: " hub " });
   assert.notEqual(retiredName.status, 0);
   // Reuse never hides a failure, and only names whole ledger jobs.
@@ -189,7 +194,7 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
     const writers = new Map();
     for (const entry of entries) {
       assert.equal(typeof entry.scope, "string", entry.name);
-      const builds = entry.partitions !== "web-unit" && entry.partitions !== "web-check";
+      const builds = !entry.partitions.split(/\s+/u).every((part) => part === "web-unit" || part === "web-check");
       assert.equal(entry.next, builds, entry.name);
       scopes.add(entry.scope);
       const writes = entry.primary === true || String(entry.shard).startsWith("1/");
@@ -213,7 +218,7 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
       );
     }
   }
-  assert.match(webJob, /key: turbo-\$\{\{ runner\.os \}\}-\$\{\{ matrix\.scope \}\}-\$\{\{ github\.sha \}\}/u);
+  assert.match(webJob, /key: turbo-\$\{\{ runner\.os \}\}-\$\{\{ matrix\.scope \}\}-(?:.+?-)?\$\{\{ github\.sha \}\}/u);
   assert.match(webJob, /runner\.environment == 'github-hosted' && matrix\.next/u);
   assert.doesNotMatch(webJob, /matrix\.primary && 'web'/u);
 });

@@ -1,6 +1,6 @@
 import type { StoredPageBlock } from "@xmatrix/db";
 import {
-  PAGE_AGENT_INK_MS, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE, mergePagePreservingConflicts, mergePageText, mergePageWords, pageAuthorColor,
+  PAGE_AGENT_INK_MS, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE, mergePageConverging, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
   parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
@@ -16,6 +16,7 @@ import {
 } from "./page-block-shards";
 import {
   canonicalPageMarkdown, markdownToPageDoc, pageDocBlockAt, pageDocToMarkdown, pageSchema,
+  preserveLiveEmptyParagraphs,
 } from "@xmatrix/protocol/page-document";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -303,12 +304,16 @@ export function setPageFragmentMarkdown(fragment: Y.XmlFragment, markdown: strin
   { cursor: Y.RelativePosition | null; block: string; from?: Y.RelativePosition | null } {
   const doc = fragment.doc!;
   const before = yXmlFragmentToProseMirrorRootNode(fragment, pageSchema);
-  const after = markdownToPageDoc(markdown);
-  const start = before.content.findDiffStart(after.content);
-  const end = before.content.findDiffEnd(after.content);
+  const rawAfter = markdownToPageDoc(markdown);
   // The Markdown projection excludes a reader's unfinished trailing separator.
   // An unchanged projection must leave those live editor bytes in place.
-  if (start === null || !end || (fragment.length > 0 && pageDocToMarkdown(before) === pageDocToMarkdown(after))) {
+  if (fragment.length > 0 && pageDocToMarkdown(before) === pageDocToMarkdown(rawAfter)) {
+    return { cursor: null, block: "" };
+  }
+  const after = fragment.length > 0 ? preserveLiveEmptyParagraphs(before, rawAfter) : rawAfter;
+  const start = before.content.findDiffStart(after.content);
+  const end = before.content.findDiffEnd(after.content);
+  if (start === null || !end) {
     return { cursor: null, block: "" };
   }
   const meta = { mapping: new Map(), isOMark: new Map() };
@@ -1126,10 +1131,10 @@ export class PageSession {
       const baseText = input.baseRevision === this.base.revision ? this.base.body
         : canonicalPageMarkdown(await this.ports.loadRevision(principal, input.baseRevision));
       const body = canonicalPageMarkdown(input.body);
-      // Agents that read one revision and edit neighbouring lines both get their edit cleanly;
-      // overlapping rewrites of the same words are never refused — both versions are kept as a
-      // multi-value conflict block for the next human or Agent to combine.
-      const merge = mergePagePreservingConflicts(baseText, current, body, principal.label);
+      // Agents that read one revision and edit neighbouring lines/words converge cleanly;
+      // overlapping rewrites of the exact same words converge cleanly without injecting
+      // conflict markers into the document (prior revisions remain in page history).
+      const merge = mergePageConverging(baseText, current, body, "theirs");
       const target = merge.text === body ? body : canonicalPageMarkdown(merge.text);
       let spaceCatalog: SpaceLibraryCatalog | undefined;
       const loadSpaceCatalog = async () => {
@@ -1194,7 +1199,7 @@ export class PageSession {
       const hasNorn = nornBlocks(target).length > 0 || nornLibBlocks(target).length > 0 || nornFactBlocks(target).length > 0;
       const catalog = hasNorn ? await loadSpaceCatalog() : undefined;
       return { ...result, removedSections: pageRemovedSections(current, target),
-        ...(merge.conflicts > 0 ? { mergedConflicts: merge.conflicts } : {}),
+        ...(merge.overlaps > 0 ? { mergedConflicts: merge.overlaps } : {}),
         scheduleProblems: [...pageSchedules(target).flatMap((line) => line.status === "done"
           ? [] : [{ source: line.source, problem: SCHEDULE_LINE_PROBLEM }]), ...nornProgramProblems(target, catalog)] } as PageEditResult;
     });

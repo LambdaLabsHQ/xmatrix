@@ -14,7 +14,7 @@ import {
   type HumanSocketBackend,
 } from "./human-port";
 import type { RuntimeSocketAdmit } from "./runtime-socket-admission";
-import type { AgentRuntimeWaiting, AgentStatus } from "@xmatrix/protocol";
+import { isLiveAgentStatus, type AgentRuntimeWaiting, type AgentStatus } from "@xmatrix/protocol";
 import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "@xmatrix/protocol/connections/machine-daemon";
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
 import { ChannelLiveOutput, type ChannelLiveWatch, type LiveWatchStorage } from "./live-output-watches";
@@ -114,6 +114,8 @@ export interface RelayRuntimeLiveOutputPort {
   inAnotherCell(userId: string): boolean;
   /** Sends one frame, as its JSON text, to a person's own cell. */
   deliverFrame(userId: string, encodedFrame: string): void;
+  /** Sends an urgent snapshot batch immediately without the cross-cell coalescing delay. */
+  deliverFramesImmediate?(userId: string, encodedFrames: readonly string[]): void;
   /** Optional cached list of Human userIds authorized to view `channelId` for cross-cell Human fan-out. */
   resolveChannelViewers?(channelId: string): Promise<readonly string[]>;
   /** Resolves structured `waitingOn` (pending user card, `⟦say wait⟧`, CI subscription) for a waiting Run. */
@@ -165,6 +167,10 @@ export function createRelayRuntimeProductAdapter(
     ...(cells ? { remote: {
       holds: (userId) => cells.inAnotherCell(userId),
       deliver: (userId, encodedFrame) => cells.deliverFrame(userId, encodedFrame),
+      ...(cells.deliverFramesImmediate ? {
+        deliverImmediate: (userId: string, encodedFrames: readonly string[]) =>
+          cells.deliverFramesImmediate!(userId, encodedFrames),
+      } : {}),
     } } : {}),
   });
   const grantAuthorizedWatch = (
@@ -172,14 +178,25 @@ export function createRelayRuntimeProductAdapter(
     instanceOwnerUserIds: readonly string[],
     now: number,
     canWrite?: boolean,
+    direct?: {
+      send?: (message: import("@xmatrix/protocol/connections/human").HumanServerMessage) => void;
+      skipLocalReplay?: boolean;
+    },
   ): void => {
     const localOnly = !cells || instanceOwnerUserIds.every((owner) => !cells.inAnotherCell(owner));
     // This cell holds the watcher's own Instances, now or once one starts.
+    const skipDeliver = Boolean(direct?.send || direct?.skipLocalReplay);
     liveOutput.grant(watch, now, {
       authAt: now,
       localOnly,
       ...(canWrite !== undefined ? { canWrite } : {}),
+      ...(skipDeliver ? { skipDeliver: true } : {}),
     });
+    if (direct?.send && !direct.skipLocalReplay) {
+      for (const frame of liveOutput.snapshotFrames(watch.channelId, now)) {
+        direct.send(frame);
+      }
+    }
     cells?.registerWatch(watch, instanceOwnerUserIds);
   };
   /** Short-lived in-cell viewer snapshot for disconnect/commit draft cleanup without extra DB reads. */
@@ -208,8 +225,26 @@ export function createRelayRuntimeProductAdapter(
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
     ...(cells ? {
-      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds, canWrite }) => {
-        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now(), canWrite);
+      onFastFocusReplay: ({ userId, channelId, send }) => {
+        const now = Date.now();
+        const localRenewal = liveOutput.canRenewLocally(channelId, userId, now);
+        if (!localRenewal) return false;
+        liveOutput.grant({ channelId, spaceId: localRenewal.spaceId, userId }, now, {
+          authAt: localRenewal.authAt,
+          localOnly: true,
+          skipDeliver: true,
+        });
+        for (const frame of liveOutput.snapshotFrames(channelId, now)) send(frame);
+        return true;
+      },
+      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds, canWrite, send, skipLocalReplay }) => {
+        grantAuthorizedWatch(
+          { channelId, spaceId, userId },
+          instanceOwnerUserIds,
+          Date.now(),
+          canWrite,
+          { ...(send ? { send } : {}), ...(skipLocalReplay ? { skipLocalReplay: true } : {}) },
+        );
       },
       onChannelLiveWatch: async ({ userId, channelId }) => {
         const now = Date.now();
@@ -263,7 +298,7 @@ export function createRelayRuntimeProductAdapter(
     const instanceId = session.run.instanceId;
     const channelId = session.run.channelId;
     if (reason === "disconnect" || status === "offline") {
-      liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: false });
+      liveOutput.clearAgentByInstanceId(instanceId);
     } else if (status === "idle") {
       // Only transition active working traces to resting idle when the Agent
       // left a busy/active work state. A periodic idle->idle presence heartbeat
@@ -317,6 +352,9 @@ export function createRelayRuntimeProductAdapter(
   };
   const agentBackend = factory.agentInstance();
   agentBackend.observeMachineReachability?.((session) => machineReachable(liveAgentMachineRoute(session)));
+  agentBackend.observeBlockStatePublisher?.((frame) => {
+    liveOutput.publishBlockState(frame);
+  });
   agentInstance = new AgentInstanceRuntimeTransport(
     agentBackend,
     undefined,
@@ -547,7 +585,8 @@ export class RelayRuntimeProductCallbackAdapter {
   recordAgentAttention(delivery: AgentAttentionDelivery): boolean {
     if (!this.liveOutput) return false;
     const live = this.agentInstance.liveSessions().find((s) => s.run.instanceId === delivery.instanceId);
-    const actorName = live?.principal.agentName
+    if (!live || !isLiveAgentStatus(live.run.instanceStatus)) return false;
+    const actorName = live.principal.agentName
       ? `${live.principal.agentName}:${live.run.channelInstanceId || "1"}`
       : delivery.actorName;
     return this.liveOutput.updateAgentAttention(
@@ -559,6 +598,8 @@ export class RelayRuntimeProductCallbackAdapter {
       },
       {
         blockId: delivery.blockId,
+        ...(delivery.charOffset !== undefined ? { charOffset: delivery.charOffset } : {}),
+        ...(delivery.charEnd !== undefined ? { charEnd: delivery.charEnd } : {}),
         verb: delivery.verb,
         source: delivery.source,
         ...(delivery.object ? { object: delivery.object } : {}),
@@ -634,6 +675,13 @@ export class RelayRuntimeProductCallbackAdapter {
    * frames this cell should hand to that user's sockets.
    */
   deliverChannelAgentPresence(delivery: ChannelAgentPresenceDelivery): number {
+    if (this.liveOutput && delivery.records?.length) {
+      for (const record of delivery.records) {
+        if (!isLiveAgentStatus(record.status)) {
+          this.liveOutput.clearAgentByInstanceId(record.id);
+        }
+      }
+    }
     let delivered = 0;
     // An Instance's record, then its activity, ahead of every legacy frame.
     const facts: import("@xmatrix/protocol/connections/human").HumanServerMessage[] = [
@@ -667,9 +715,11 @@ export class RelayRuntimeProductCallbackAdapter {
     return delivered;
   }
 
-  /** Restores active live watches saved before this cell hibernated. */
+  /** Restores active live watches and Agent attention loci saved before this cell hibernated. */
   hydrateLiveWatches(now = Date.now()): Promise<void> {
-    return this.liveOutput?.hydrate(now) ?? Promise.resolve();
+    if (!this.liveOutput) return Promise.resolve();
+    const liveIds = new Set(this.agentInstance.liveSessions().map((session) => session.run.instanceId));
+    return this.liveOutput.hydrate(now, liveIds);
   }
 
   /**

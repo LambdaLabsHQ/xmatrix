@@ -4,7 +4,7 @@ import {
   clientErrorReport, diagnosticStackFrame, parseClientDefectReport, parseDesktopDaemonFailureReport,
   parseOnboardingFunnelEvent, parseStartupTimingReport,
 } from "../dist/index.js";
-import { scrubDiagnosticText, serverErrorReport } from "../dist/error-report-contract.js";
+import { redactAppShellLocation, scrubDiagnosticText, serverErrorReport } from "../dist/error-report-contract.js";
 
 // Privacy contract (docs/guide/privacy.md): a diagnostic event is its declared
 // fields, each an enum, number, boolean, opaque id, code or version. Text a
@@ -69,6 +69,42 @@ test("a browser error report is the error's class, code and code locations; noth
   assert.equal(clientErrorReport({ type: undefined, message: SENTINEL }, undefined), null, "a captured message is not sent");
 });
 
+test("XMATRIX-WEB-17: browser stack frames and script extras redact app-shell Space and Channel ids", () => {
+  assert.equal(
+    redactAppShellLocation("/app/example-space/channels/example-channel-7cf7b84cf8e0"),
+    "/app/*/channels/*",
+  );
+  const report = clientErrorReport({
+    type: undefined,
+    exception: { values: [{ type: "Error",
+      stacktrace: { frames: [{
+        filename: "/app/example-space/channels/example-channel-7cf7b84cf8e0",
+        function: "app/example-space/channels/example-channel",
+        lineno: 1777,
+        colno: 34,
+      }] } }] },
+    extra: {
+      script: "/app/example-space/channels/example-channel-7cf7b84cf8e0",
+      line: 1777,
+      emptyMessage: true,
+      hasError: true,
+      routeFrame: true,
+    },
+  }, new Error(""));
+  assert.ok(report);
+  assert.equal(report.exception.values[0].stacktrace.frames[0].filename, "/app/*/channels/*");
+  assert.equal(report.exception.values[0].stacktrace.frames[0].function, "app/*/channels/*");
+  assert.deepEqual(report.extra, {
+    script: "/app/*/channels/*",
+    line: 1777,
+    emptyMessage: true,
+    hasError: true,
+    routeFrame: true,
+  });
+  assert.ok(!JSON.stringify(report).includes("example-space"));
+  assert.ok(!JSON.stringify(report).includes("example-channel"));
+});
+
 // The Hub's structured evidence (attempts, phases, codes, durations) leaves in
 // the JSON shape its reporters wrote; a leaf the contract does not declare, or
 // a declared leaf holding text, is dropped however deep it sits.
@@ -80,10 +116,17 @@ const serverExtras = {
     phase: "begin", queryName: "database_phase_begin_v1", code: "40P01", durationMs: 12,
     driverReason: "pg_connection_terminated", lockWait, queryWait: lockWait,
     session: { wallMs: 1, queueMs: 2, checkoutMs: 3, beginMs: 4, sqlMs: 5, sqlMaxMs: 6, commitMs: 7, roundTrips: 8, queries: 9 } }],
+  database_failure_1: { operation: "auth.jwks.read", shardId: "shard-0", statement: "single_read",
+    phase: "sql", queryName: "auth_jwks_read_v1", code: "CONNECTION_TERMINATED", durationMs: 2006,
+    driverReason: "hyperdrive_egress_severed",
+    session: { wallMs: 2008, queueMs: 0, checkoutMs: 2, beginMs: 0, sqlMs: 2006, sqlMaxMs: 2006, commitMs: 0, roundTrips: 1, queries: 1 } },
+  database_lock_wait_1: lockWait,
+  database_read_wait_1: lockWait,
   message_search_failure: { channelFiltered: true, authorFilter: "agent", resumed: false, cursorPresent: true, scanned: 200, requested: 50 },
   cli_release_notice_failure: [{ channel: "dev", phase: "feed_body", attempt: 2, durationMs: 30, responseStatus: 503 }],
   apple_commerce_watch_failure: [{ phase: "grant", status: 0, kind: "transport", code: "TimeoutError", retryRecorded: true }],
   harness_release_watch_failure: { phase: "runtime_fetch", durationMs: 10, responseStatus: 0, retryable: true, overloaded: false },
+  scheduled_minute_failure: { phase: "runtime_fetch", durationMs: 12000, responseStatus: 0, retryable: true, overloaded: false, remote: "unavailable" },
   durable_object_failure: { operation: "POST /api/spaces/:id", retryable: true, overloaded: false,
     socket: { cell: "owner", durationMs: 9, remote: "unavailable", reason: "request_count" } },
   platform_failure: { operation: "POST /api/channels/:channelId/messages", retryable: false, overloaded: false,

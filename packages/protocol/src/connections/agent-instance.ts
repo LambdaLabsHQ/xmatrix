@@ -17,6 +17,14 @@ import type {
 import type { ChannelActivity } from "../channel-activity.js";
 import type { LlmUsage } from "../authority-runtime.js";
 import type { WorkingPresenceInput } from "../working-presence.js";
+import type { ClientPlatform, ClientReleaseChannel } from "./client-metadata.js";
+import type {
+  AgentInstanceBlockStreamAbortMessage,
+  AgentInstanceBlockStreamCloseMessage,
+  AgentInstanceBlockStreamDeltaMessage,
+  AgentInstanceBlockStreamOpenMessage,
+  AgentInstanceBlockStreamResultMessage,
+} from "../block-stream.js";
 
 /**
  * Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
@@ -47,6 +55,10 @@ export interface AgentInstanceConnectMessage {
   runtime: {
     kind: string;
     clientVersion?: string;
+    /** Coarse release track (`stable | beta | dev`), derived from `clientVersion` if omitted. */
+    releaseChannel?: ClientReleaseChannel;
+    /** Coarse OS family (`macos | windows | linux | ios | android`), zero host/hardware identifiers. */
+    platform?: ClientPlatform | string;
     protocolVersion?: number;
     capabilities?: string[];
   };
@@ -441,6 +453,10 @@ export type AgentInstanceClientMessage =
   | AgentInstanceNetworkSampleMessage
   | AgentInstanceEventPublishMessage
   | AgentInstanceLiveOutputMessage
+  | AgentInstanceBlockStreamOpenMessage
+  | AgentInstanceBlockStreamDeltaMessage
+  | AgentInstanceBlockStreamCloseMessage
+  | AgentInstanceBlockStreamAbortMessage
   | AgentInstanceTraceHistoryResultMessage;
 
 /**
@@ -505,10 +521,14 @@ export type AgentInstanceServerMessage =
       type: "agent_instance_connected";
       agent: SerializedAgent;
       peers: SerializedAgent[];
+      /** Canonical xMatrix Hub release semver when known (e.g. `4.16.1-beta.343`). */
+      hubVersion?: string;
+      /** Hub release track (`stable | beta | dev`) for runtime-to-Hub alignment. */
+      hubReleaseChannel?: ClientReleaseChannel;
       /**
-       * Client message types this Hub accepts beyond the original set. A Hub
-       * closes the socket on a type it does not know, so a runtime sends a
-       * newer type only when it is listed here.
+       * Client message types and features this Hub accepts beyond the original
+       * set. A Hub closes the socket on a type it does not know, so a runtime
+       * sends a newer type only when it is listed here.
        */
       hubCapabilities?: string[];
     }
@@ -585,6 +605,7 @@ export type AgentInstanceServerMessage =
       messages: ChannelMessage[];
     }
   | { type: "enhanced_presence"; agent: SerializedAgent }
+  | AgentInstanceBlockStreamResultMessage
   | { type: "rate_limited"; requestId?: string; retryAfterMs: number; message: string }
   | { type: "observable_event"; event: ObservabilityEvent };
 

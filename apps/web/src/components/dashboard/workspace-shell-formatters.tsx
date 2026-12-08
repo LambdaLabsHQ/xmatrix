@@ -2,6 +2,7 @@
 import { usageWithoutQuota, accountQuotaUsageFromCandidates, agentModelEntry, formatQuotaBalance, mergeUsageAttributes, quotaAccountBalance, routingQuotaScopeConstrains, type AgentModelInfo } from "@xmatrix/protocol";
 export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
 export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
+import { commentBodyForPreview } from "./reduction-request";
 import { directMediaLink } from "./attachment-media-type";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
 import { useMessageProgramFlow } from "./message-program-flow";
@@ -33,6 +34,8 @@ export type {
 } from "./workspace-shell-domain-types";
 
 import {
+  Children,
+  isValidElement,
   useEffect,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -63,6 +66,9 @@ import {
   type DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 
+import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
+import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
+import { isShortCell } from "../pages/page-table-cells";
 import { RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { AGENT_PRESETS } from "@xmatrix/protocol";
 
@@ -91,7 +97,19 @@ export function collapsedMessagePreview(body: string): string {
   return lineLimited.slice(0, COLLAPSED_MESSAGE_PREVIEW_LENGTH);
 }
 
+function isTaskCheckboxElement(child: React.ReactNode): boolean {
+  return isValidElement<{ type?: unknown }>(child) && child.props.type === "checkbox";
+}
+
 const markdownComponentsByHandler = new WeakMap<(href: string) => boolean, Components>();
+
+function commentPassageProps(node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } }) {
+  const start = node?.position?.start?.offset;
+  const end = node?.position?.end?.offset;
+  return typeof start === "number" && typeof end === "number" && end > start
+    ? { "data-comment-passage": `${start}:${end}` }
+    : {};
+}
 
 export function createMessageMarkdownComponents(
   onOpenInternalAppLink?: (href: string) => boolean
@@ -102,13 +120,13 @@ export function createMessageMarkdownComponents(
   }
   const components: Components = {
   // Typography matches `.page-document` (page-document.css) so Channels read like Pages.
-  h1: ({ children, node }) => <h1 className="mt-[1.2em] text-[1.75em] font-extrabold leading-[1.3] first:mt-0">{renderMentionChildren(children, node)}</h1>,
-  h2: ({ children, node }) => <h2 className="mt-[1.1em] text-[1.35em] font-[750] leading-[1.35] first:mt-0">{renderMentionChildren(children, node)}</h2>,
-  h3: ({ children, node }) => <h3 className="mt-[1em] text-[1.12em] font-bold leading-[1.4] first:mt-0">{renderMentionChildren(children, node)}</h3>,
-  h4: ({ children, node }) => <h4 className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h4>,
-  h5: ({ children, node }) => <h5 className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h5>,
-  h6: ({ children, node }) => <h6 className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h6>,
-  hr: () => <hr className="my-[1.5em] border-0 border-t border-border" />,
+  h1: ({ children, node }) => <h1 {...commentPassageProps(node)} className="mt-[1.2em] text-[1.75em] font-extrabold leading-[1.3] first:mt-0">{renderMentionChildren(children, node)}</h1>,
+  h2: ({ children, node }) => <h2 {...commentPassageProps(node)} className="mt-[1.1em] text-[1.35em] font-[750] leading-[1.35] first:mt-0">{renderMentionChildren(children, node)}</h2>,
+  h3: ({ children, node }) => <h3 {...commentPassageProps(node)} className="mt-[1em] text-[1.12em] font-bold leading-[1.4] first:mt-0">{renderMentionChildren(children, node)}</h3>,
+  h4: ({ children, node }) => <h4 {...commentPassageProps(node)} className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h4>,
+  h5: ({ children, node }) => <h5 {...commentPassageProps(node)} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h5>,
+  h6: ({ children, node }) => <h6 {...commentPassageProps(node)} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h6>,
+  hr: () => <hr className="my-[1.5em] border-0 border-t border-border first:mt-0" />,
   // Mentions carry read state, so body text runs pass through the mention
   // renderer. Code spans keep their children untouched.
   p: ({ children, node }) => {
@@ -116,20 +134,64 @@ export function createMessageMarkdownComponents(
     const delivered = /^Request\s+(request:\S+)$/u.exec(markdownTextContent(children).trim());
     const span = delivered && node?.children.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
     if (span?.kind === "request") return <RequestReferenceBlock requestRef={span.requestRef} />;
-    return <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>{renderMentionChildren(children, node)}</p>;
+    const splitGroup = typeof node?.properties?.dataCommentSplitGroup === "string"
+      ? node.properties.dataCommentSplitGroup
+      : undefined;
+    const splitPart = typeof node?.properties?.dataCommentSplitPart === "string"
+      ? node.properties.dataCommentSplitPart
+      : undefined;
+    return (
+      <p
+        {...commentPassageProps(node)}
+        {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
+        {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
+        className={splitPart === "cont" ? "mt-0 whitespace-pre-wrap" : RICH_MESSAGE_PARAGRAPH_CLASS_NAME}
+      >
+        {renderMentionChildren(children, node)}
+      </p>
+    );
   },
   blockquote: ({ children }) => (
-    <blockquote className="message-quote mt-3 border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
+    <blockquote className="message-quote mt-2 min-w-0 max-w-full border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
       <NonOperationalMentions>{children}</NonOperationalMentions>
     </blockquote>
   ),
-  ul: ({ children }) => <ul className="mt-2.5 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
-  ol: ({ children, start }) => <ol start={start} className="mt-2.5 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
-  li: ({ children, node, className }) => (
-    <li className={className?.includes("task-list-item") ? "list-none -ml-[1.5em] flex items-start gap-[0.5em]" : undefined}>
-      {renderMentionChildren(children, node)}
-    </li>
-  ),
+  ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
+  ol: ({ children, start }) => <ol start={start} className="mt-2 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
+  li: ({ children, node, className }) => {
+    const rendered = renderMentionChildren(children, node);
+    if (!className?.includes("task-list-item")) {
+      return <li {...commentPassageProps(node)}>{rendered}</li>;
+    }
+    const items = Children.toArray(rendered);
+    if (items.length > 0 && isTaskCheckboxElement(items[0])) {
+      const checked = isValidElement<{ checked?: unknown }>(items[0]) && Boolean(items[0].props.checked);
+      return (
+        <li {...commentPassageProps(node)} className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]" data-checked={String(checked)}>
+          {items[0]}
+          <div className={checked ? "min-w-0 flex-1 text-muted-foreground" : "min-w-0 flex-1"}>{items.slice(1)}</div>
+        </li>
+      );
+    }
+    const looseFirstChild = items[0];
+    const looseCheckbox = isValidElement<{ children?: React.ReactNode }>(looseFirstChild)
+      ? Children.toArray(looseFirstChild.props.children).find(isTaskCheckboxElement)
+      : undefined;
+    const looseChecked = isValidElement<{ checked?: unknown }>(looseCheckbox) && Boolean(looseCheckbox.props.checked);
+    return (
+      <li
+        {...commentPassageProps(node)}
+        className={
+          looseChecked
+            ? "task-list-item list-none -ml-[1.5em] pl-[1.55em] text-muted-foreground [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
+            : "task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
+        }
+        data-checked={String(looseChecked)}
+      >
+        {rendered}
+      </li>
+    );
+  },
   a: ({ href, children }) => {
     const safeHref = typeof href === "string" && isSafeRichTextHref(href) ? href : undefined;
     if (!safeHref) return <>{children}</>;
@@ -168,13 +230,13 @@ export function createMessageMarkdownComponents(
     return <code className="rounded-[4px] border-0! bg-muted px-[0.3em] py-0 font-mono text-[0.9em] [overflow-wrap:anywhere]">{children}</code>;
   },
   pre: MarkdownPre,
-  table: ({ children }) => (
-    <div className="message-table-scroll mt-3 max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0">
-      <table className="message-table w-full min-w-max border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0">{children}</table>
+  table: ({ children, node }) => (
+    <div {...commentPassageProps(node)} className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
+      <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
     </div>
   ),
-  th: ({ children, node }) => <th scope="col" className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
-  td: ({ children, node }) => <td className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
+  th: ({ children, node }) => <th {...commentPassageProps(node)} scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
+  td: ({ children, node }) => <td {...commentPassageProps(node)} data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
   del: ({ children }) => <del className="text-muted-foreground"><NonOperationalMentions>{children}</NonOperationalMentions></del>,
   span: ({ children, node: _node, ...props }) => {
     const isSelection = "data-collaborative-selection" in props;
@@ -272,7 +334,13 @@ function MarkdownCodeLanguage({ language }: { language: string }) {
   );
 }
 
-export function MarkdownPre({ children }: { children?: React.ReactNode }) {
+export function MarkdownPre({
+  children,
+  node,
+}: {
+  children?: React.ReactNode;
+  node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } };
+}) {
   const [codeCopied, setCodeCopied] = useState(false);
 
   useEffect(() => {
@@ -296,7 +364,7 @@ export function MarkdownPre({ children }: { children?: React.ReactNode }) {
   // inline span's chip and gets a rim on every line.
   return (<>
     {programFlow}
-    <div className="message-code-block group/code relative mt-4 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
+    <div {...commentPassageProps(node)} className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
       {language ? <MarkdownCodeLanguage language={language} /> : null}
       <button
         type="button"
@@ -453,10 +521,14 @@ export type Tag = {
 /**
  * Read the wire usage payload into tags — one per attribute it actually
  * reports. An attribute the payload omits produces no tag; no tag ever stands
- * in for a missing one.
+ * in for a missing one. When `model` is given, scoped windows are narrowed to
+ * the pools that constrain that model (the same rule `usageLimitSummary` uses).
  */
-export function tagsFromUsage(usage: LlmUsage): Tag[] {
-  const tags: Tag[] = providerQuotaUsages(usage).map((quota) => ({
+export function tagsFromUsage(usage: LlmUsage, model?: Pick<AgentModelInfo, "quotaScopes">): Tag[] {
+  const quotaUsages = model
+    ? providerQuotaUsages(usage).filter((quota) => !quota.scope || routingQuotaScopeConstrains(quota.scope, model))
+    : providerQuotaUsages(usage);
+  const tags: Tag[] = quotaUsages.map((quota) => ({
     key: quotaTagKey(quota),
     label: quotaLabel(quota),
     title: quotaTitle(quota),
@@ -547,7 +619,11 @@ export function usageContextPercent(usage: LlmUsage): number | undefined {
 export function normalizeQuotaUsageList(value: LlmQuotaUsage[] | undefined): LlmQuotaUsage[] {
   if (!value) return [];
   const quotaUsages = value
-    .map((quota) => ({ ...quota, percent: quotaPercent(quota) }))
+    .map((quota) => ({
+      ...quota,
+      percent: quotaPercent(quota),
+      ...(quota.resetAt && !parseQuotaResetAt(quota.resetAt) ? { resetAt: undefined } : {}),
+    }))
     .filter((quota) => !quotaResetHasPassed(quota))
     // A percentage on its own does not identify a window. Keeping those meant an
     // unnamed quota reached the renderers, which then had to invent a name for
@@ -894,13 +970,14 @@ export function parseQuotaResetAt(value: string): Date | null {
 
   const numeric = Number(trimmed);
   if (Number.isFinite(numeric)) {
+    if (numeric <= 0) return null;
     const milliseconds = numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
     const date = new Date(milliseconds);
-    return Number.isNaN(date.getTime()) ? null : date;
+    return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
   }
 
   const date = new Date(trimmed);
-  return Number.isNaN(date.getTime()) ? null : date;
+  return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
 }
 
 export function formatPercent(value: number): string {
@@ -935,9 +1012,10 @@ export function optimisticDesktopUpdateInstallStatus(status: DesktopUpdateStatus
 export function channelLastMessagePreviewFromEntry(
   entry: ChannelMessage
 ): ChannelSnapshot["lastMessage"] {
+  const content = commentBodyForPreview(entry.body || "");
   const body = entry.recalledAt
     ? "Message recalled"
-    : (withoutDiscussionHeads(entry.body || "") || entry.body || "").trim().replace(/\s+/g, " ");
+    : (withoutDiscussionHeads(content) || content).trim().replace(/\s+/g, " ");
   const bodyPreview = body
     ? body.length > 240
       ? `${body.slice(0, 237)}...`

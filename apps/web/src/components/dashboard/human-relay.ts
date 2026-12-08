@@ -1,7 +1,7 @@
 import type { TailContiguity } from "./tail-contiguity";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import type { QueryClient } from "@tanstack/react-query";
-import type { ChannelAttachment, ChannelMessage, SerializedSpace } from "@xmatrix/protocol";
+import type { BlockEvaluationTraceRecord, ChannelAttachment, ChannelMessage, SerializedSpace } from "@xmatrix/protocol";
 import type { AuthUser } from "@/lib/auth-context";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { DesktopBridge } from "@/lib/desktop/bridge";
@@ -16,7 +16,7 @@ import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isLiveAgentStatus, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
@@ -30,9 +30,21 @@ import { setHumanPushConnected, invalidateWorkspaceResources, markHumanPushRetry
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
 import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
 import { applyMemberReadEvent } from "./mention-read-state";
-import { commandResultHistoryMessage, filterHistoryForChannel, editedHistoryMessage } from "@/components/dashboard/channel-history";
+import {
+  commandResultHistoryMessage,
+  earliestPositionCursor,
+  editedHistoryMessage,
+  filterHistoryForChannel,
+  historyPageProvesSequenceHead,
+  type HistoryPositionCursor,
+} from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import { patchChannelsRegistrationQuota } from "./registration-quota-patch";
+import {
+  applyChannelOpenBundleToCaches,
+  invalidateChannelOpenBundleSidecars,
+} from "./channel-open-bundle-cache";
+import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
 import { maybePushRecipientScopedNativeMessageNotification } from "./recipient-scoped-native-message-notification";
 import { noteAgentAnswered } from "@/lib/star-prompt";
@@ -69,7 +81,12 @@ export interface HumanRelayContext {
   productTailCacheGapRef: React.RefObject<Map<string, number>>;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
-  applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
+  applyChannelHistory: (
+    channelId: string,
+    messages: ChannelMessage[],
+    nextHasOlderMessages: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+  ) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
@@ -92,6 +109,7 @@ export interface HumanRelayContext {
   mergeAndRememberChannelHistory: (channelId: string, incoming: ChannelMessage[], nextHasOlderMessages?: boolean | undefined, summarize?: boolean) => ChannelMessage[];
   nativeNotifiedMessageIdsRef: React.RefObject<Set<string>>;
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
+  noteConsecutiveSequenceHead?: (channelId: string, sequence: number | undefined) => void;
   observeChannelReadSequence: (channelId: string, sequence: number) => void;
   scheduleProductTailCachePersist?: (channelId: string) => void;
   outboundClientIdsByMessageIdRef: React.RefObject<Map<string, string>>;
@@ -146,7 +164,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
-    mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, observeChannelReadSequence,
+    mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
+    observeChannelReadSequence,
     outboundClientIdsByMessageIdRef, outboundPreviewByClientIdRef, outgoingMessagesRef, queryClient,
     queueChannelTimelineScroll, realtimeAgents, realtimeChannels, reconcileAgentTraceChannelAccess,
     reconcileInstances, reconcileUnconfirmedOnReconnectRef, recordHistoryTailBase, relayPushConnectedRef,
@@ -192,8 +211,24 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     };
     const receiveInstanceRecords = (records: readonly InstanceRecord[], channelId?: string) => {
       const before = new Map(records.map(record => [record.channelId, realtimeChannels.get(record.channelId)]));
+      const beforeStatusById = new Map(records.map(record => [record.id, realtimeChannels.instances.get(record.id)?.status]));
       realtimeChannels.instances.receive(records, channelId);
+      const touchedPageAgentSpaces = new Set<string>();
+      for (const record of records) {
+        const prevStatus = beforeStatusById.get(record.id);
+        const nextStatus = realtimeChannels.instances.get(record.id)?.status;
+        if (prevStatus !== nextStatus && (isLiveAgentStatus(prevStatus) !== isLiveAgentStatus(nextStatus))) {
+          const spaceId = realtimeChannels.get(record.channelId)?.spaceId ?? before.get(record.channelId)?.spaceId;
+          if (spaceId) touchedPageAgentSpaces.add(spaceId);
+        }
+      }
       for (const [id, held] of before) refreshEndedWaits(held, realtimeChannels.get(id)?.presence);
+      for (const spaceId of touchedPageAgentSpaces) {
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: xmatrixQueryKeys.domain({ userId }, "page-tree-agents", [spaceId]),
+        });
+      }
     };
 
     const repairPresenceConflict = createChannelPresenceRepair(channelId => {
@@ -465,6 +500,15 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {
             void queryClient.invalidateQueries({ queryKey: ["agent-launches", message.event.channelId] });
           }
+          if (message.event.type === "channel_evaluation_trace_updated" && message.event.channelId) {
+            const rawTrace = message.event.metadata?.trace;
+            if (isValidBlockEvaluationTraceRecord(rawTrace)) {
+              queryClient.setQueryData<readonly BlockEvaluationTraceRecord[]>(
+                ["channel-evaluation-traces", message.event.channelId],
+                (prev) => mergeEvaluationTraceRecord(prev, rawTrace),
+              );
+            }
+          }
           // An Instance went to rest, woke, waits for its machine or was
           // stopped: the push carries how the Channel's Agents now stand, and
           // they are merged in place. Only an older Hub's empty push leaves the
@@ -667,17 +711,35 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             if (socketContentRevision !== undefined) {
               noteChannelContentRevision(message.channelId, socketContentRevision);
             }
-            noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
+            const onlineMaxSequence = onlineMessages.reduce(
+              (max, item) => Math.max(max, typeof item.sequence === "number" ? item.sequence : 0),
+              0,
+            );
+            const provesSequenceHead = historyPageProvesSequenceHead({ hasMore: message.hasMore });
+            const hasConfirmedGap =
+              typeof message.historyHeadSequence === "number" &&
+              message.historyHeadSequence > onlineMaxSequence;
+            if (provesSequenceHead) {
+              noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
+            } else if (!hasConfirmedGap && !historyBook.has(message.channelId) && onlineMaxSequence > 0) {
+              // First visit to an empty window whose tail already reaches the
+              // channel's sequence head establishes the pre-disconnect watermark.
+              noteAuthoritativeHistoryHead?.(message.channelId, onlineMaxSequence);
+            }
             applyChannelHistory(
               message.channelId,
               onlineMessages,
               message.hasMore,
+              earliestPositionCursor(onlineMessages),
             );
+            channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
             productTailCacheGapRef.current.delete(message.channelId);
             // This window is now network-authoritative; the hydration stamp
             // barrier only guards windows still made of disk bytes.
             productTailCacheHydratedStampsRef.current.delete(message.channelId);
-            recordHistoryTailBase(message.channelId);
+            if (!hasConfirmedGap && (provesSequenceHead || !historyBook.get(message.channelId)?.hasOlderMessages)) {
+              recordHistoryTailBase(message.channelId);
+            }
             setHistoryError(null);
             setLoadingHistory(false);
             // Count the focus response only after validation and merge. A
@@ -689,27 +751,17 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             };
           };
           const activeToken = tokenRef.current;
+          commitChannelHistory();
           if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
               timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
-            }).then(() => {
-              if (socketHistoryGeneration.get(message.channelId) !== generation) return;
-              const currentFocus = lastHumanFocusRequestRef.current;
-              const stillRequested = Boolean(
-                currentFocus &&
-                currentFocus.channelId === message.channelId &&
-                currentFocus.socket.readyState === WebSocket.OPEN,
-              );
-              if (selectedChannelIdRef.current !== message.channelId && !stillRequested) return;
-              if (historyChannelIdRef.current !== message.channelId) {
-                historyChannelIdRef.current = message.channelId;
-              }
-              commitChannelHistory();
             });
-            break;
           }
-          commitChannelHistory();
+          break;
+        }
+        case "channel_open_bundle": {
+          applyChannelOpenBundleToCaches(queryClient, userId, message);
           break;
         }
         case "channel_message_received": {
@@ -720,6 +772,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (!isValidChannelMessage(entry)) {
             break;
           }
+          invalidateChannelOpenBundleSidecars(queryClient, userId, entry.channelId);
           // An Agent's answer to a program's request is posted as `norn-answer:<ref>:…` once the request has ended,
           // so the request it answers is read again now instead of on its next poll.
           const answeredRequest = /^norn-answer:([^:]+):/u.exec(entry.messageId)?.[1];
@@ -763,16 +816,23 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
           }
           const merged = mergeAndRememberChannelHistory(entry.channelId, [entry], undefined, false);
+          if (tailContiguity.contiguous(entry.channelId)) {
+            noteConsecutiveSequenceHead?.(entry.channelId, entry.sequence);
+          }
           if (tokenRef.current && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: tokenRef.current, channelId: entry.channelId, messages: [entry],
             });
           }
-          // A reply or finalized work span drawn live is this message from now on;
-          // an in-progress work checkpoint stays live until its finalized update arrives.
+          // Hand off committed block state to the monotonic lattice store, and clear
+          // transient live work steps once a work activity finishes.
+          channelLive.blockStream.committed(entry);
           const entryActivity = channelActivityOf(entry.metadata);
           if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
-            channelLive.store.committed(entry.messageId);
+            channelLive.store.committedWork(
+              entry.messageId,
+              entry.from.kind === "agent" ? entry.from.instanceId : undefined,
+            );
           }
           if (message.notification?.attention) {
             viewerReadsOf(userId).answered(entry.channelId);
@@ -841,6 +901,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (!isValidChannelMessage(message.message)) {
             break;
           }
+          invalidateChannelOpenBundleSidecars(queryClient, userId, message.channelId);
           const nextContentRevision = parseChannelContentRevision(message.contentAuthority);
           const advanceContentRevisionIfContiguous = (): boolean => {
             if (nextContentRevision === undefined) return false;
@@ -882,9 +943,13 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           else if (advanced && historyBook.has(message.channelId)) {
             scheduleProductTailCachePersist?.(message.channelId);
           }
+          channelLive.blockStream.committed(message.message);
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
-            channelLive.store.committed(message.message.messageId);
+            channelLive.store.committedWork(
+              message.message.messageId,
+              message.message.from.kind === "agent" ? message.message.from.instanceId : undefined,
+            );
           }
           break;
         }
@@ -918,7 +983,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // digest, and a Channel snapshot may speak for its Agents alone.
           device: { ...browserDevicePresence(desktopBridgeRef.current),
             capabilities: [HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE,
-              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
+              HUMAN_CLIENT_INSTANCE_LIVE, BLOCK_STREAM_V1_CAPABILITY, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
               // Only the extension's side panel reads pages for the person's Agents (`xmatrix browse`).
               ...(isExtensionCompanion() ? [HUMAN_CLIENT_BROWSER_READ] : [])] },
         }));
@@ -937,6 +1002,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             // straight to its own store, which checks it, and never flushes the batch of reports below.
             if (claimedType === "instance_live") {
               channelLive.store.receive(decoded);
+              continue;
+            }
+            if (claimedType === "channel_block_state") {
+              channelLive.blockStream.receive(decoded);
               continue;
             }
             if (claimedType === "working_presence") {

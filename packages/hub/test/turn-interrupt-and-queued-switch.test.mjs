@@ -9,8 +9,7 @@ import {
 import { patchCommandResultControls, recordCommandResult } from "../src/command-result.ts";
 import { applyQueuedSwitchSettlementToOutcomes } from "../src/product-agent-model-effort.ts";
 import {
-  dispatchProductAgentTurnInterruptAfterAuthorityMessage,
-  formatTurnInterruptReceipt,
+  interruptAgentInstanceDirect,
 } from "../src/product-agent-turn-interrupt.ts";
 import {
   productMessageControlFinishesBeforeResponse,
@@ -151,10 +150,6 @@ test("interrupt command is context-only, never wakes sleeping instances, and has
   assert.equal(intent, "context");
   assert.equal(productMessageControlFinishesBeforeResponse("@claude:1:interrupt"), true);
   assert.equal(productMessageWakesRestingInstances("@claude:1:interrupt"), false);
-  assert.match(
-    formatTurnInterruptReceipt("@claude:1", [{ status: "interrupted", mentionTarget: "claude:1" }]),
-    /已中断 @claude:1 的当前轮，实例仍在运行/u,
-  );
 });
 
 test("queued switch receipt updates in place to applied or refusal text without creating new messages", () => {
@@ -577,28 +572,32 @@ test("two owners in one channel: /interrupt all only interrupts instances author
     }));
   }
 
-  const receipts = [];
-  const dispatchPromise = dispatchProductAgentTurnInterruptAfterAuthorityMessage(
-    {
-      env: {},
-      channelId: "ch-1",
-      messageId: "msg-int-all",
-      body: "/interrupt all",
-      actorUserId: "owner-a",
-    },
-    {
-      // Caller owner-a is only authorized for inst-a (NOT owner-b's inst-b).
-      listAuthorizedTargets: async () => [
-        { instanceId: "inst-a", mentionTarget: "claude:1", ownerUserId: "owner-a" },
-      ],
-      dispatchToCells: async (targets, channelId, reason) =>
-        transport.interruptInstanceTurn({
-          channelId,
-          instanceIds: targets.map((item) => item.instanceId),
-          ...(reason ? { reason } : {}),
-        }),
-      recordReceipt: async (entry) => { receipts.push(entry); },
-    },
+  const deps = {
+    // Caller owner-a is only authorized for inst-a (NOT owner-b's inst-b).
+    listAuthorizedTargets: async () => [
+      { instanceId: "inst-a", mentionTarget: "claude:1", ownerUserId: "owner-a" },
+    ],
+    dispatchToCells: async (targets, channelId, reason) =>
+      transport.interruptInstanceTurn({
+        channelId,
+        instanceIds: targets.map((item) => item.instanceId),
+        ...(reason ? { reason } : {}),
+      }),
+  };
+
+  // Unauthorized target inst-b is immediately refused without hitting wsB.
+  const denied = await interruptAgentInstanceDirect(
+    {},
+    { channelId: "ch-1", instanceId: "inst-b", actorUserId: "owner-a" },
+    deps,
+  );
+  assert.equal(denied.status, "no_instance");
+  assert.equal(wsB.sent.find((frame) => frame.type === "agent_turn_interrupt_requested"), undefined);
+
+  const dispatchPromise = interruptAgentInstanceDirect(
+    {},
+    { channelId: "ch-1", instanceId: "inst-a", actorUserId: "owner-a" },
+    deps,
   );
 
   // Wait a microtask for interrupt frame to hit wsA.
@@ -614,12 +613,6 @@ test("two owners in one channel: /interrupt all only interrupts instances author
     outcome: "interrupted",
   }));
   const result = await dispatchPromise;
-  assert.equal(result.outcomes.length, 1);
-  assert.equal(result.outcomes[0].instanceId, "inst-a");
-  assert.equal(result.outcomes[0].status, "interrupted");
-  assert.equal(receipts.length, 1);
-  assert.match(receipts[0].text, /已中断 @claude:1/u);
-  assert.deepEqual(receipts[0].outcomes, [
-    { status: "interrupted", instanceId: "inst-a", mentionTarget: "claude:1" },
-  ]);
+  assert.equal(result.instanceId, "inst-a");
+  assert.equal(result.status, "interrupted");
 });
