@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
-import { ArrowUpRight, ChevronDown, FileText } from "lucide-react";
+import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
@@ -12,6 +12,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
+import { MemoryActivityBadge } from "./memory-activity-badge";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
 import { MEMORY_DIFF_LINE_CLASS, MemoryDiffSegments, MemoryDiffStats } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
@@ -234,13 +235,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     >
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
-        <span
-          data-testid="page-edit-memory-badge"
-          className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_11%,transparent)] px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]"
-        >
-          <FileText aria-hidden="true" className="app-page-edit-icon size-3 flex-none" />
-          Memory
-        </span>
+        <MemoryActivityBadge activity="updated" testId="page-edit-memory-badge" />
         <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{edit.title}</span>
         {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
         <MemoryDiffStats added={added} removed={removed} className="ml-auto" />

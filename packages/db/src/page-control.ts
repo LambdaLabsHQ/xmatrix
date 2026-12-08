@@ -2575,11 +2575,13 @@ export class PostgresPageRepository {
     }
     const now = new Date().toISOString();
     const row = (await tx.query<LinkRow>({
-      name: "page_link_upsert_v2",
+      name: "page_link_upsert_v3",
       text: `INSERT INTO data.page_links (space_id,link_id,conversation_id,page_id,block_id,source,
           created_by_kind,created_by_id,created_at,last_seen_at,anchor_json)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10::jsonb)
-        ON CONFLICT (space_id,conversation_id,page_id,block_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at,
+        ON CONFLICT (space_id,conversation_id,page_id,block_id) DO UPDATE SET
+          source=CASE WHEN EXCLUDED.source='edit' THEN 'edit' ELSE data.page_links.source END,
+          last_seen_at=EXCLUDED.last_seen_at,
           anchor_json=COALESCE(EXCLUDED.anchor_json, data.page_links.anchor_json)
         RETURNING ${LINK_COLUMNS}`,
       values: [spaceId, crypto.randomUUID(), conversationId, input.pageId, input.blockId, input.source,
