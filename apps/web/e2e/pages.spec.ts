@@ -132,14 +132,14 @@ async function stubSuggestion(browser: Page) {
 }
 
 /**
- * Opens the Pages area on the Space's first page. A desktop lands on the Overview (pages-overview.spec.ts);
- * these tests are about a page, so they open one.
+ * Opens the Pages area on the Space's first page. On desktop the Memory tree is
+ * already live in the unified sidebar; on phones tap the Memory dock tab first.
  */
 async function openFirstPage(browser: Page) {
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
-  // A phone lands on the list, and its tests open their page from there.
-  if ((browser.viewportSize()?.width ?? 1280) < 768) return;
-  await expect(browser).toHaveURL(/page=overview/u);
+  if ((browser.viewportSize()?.width ?? 1280) < 768) {
+    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    return;
+  }
   await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
 }
 
@@ -206,7 +206,9 @@ for (const width of [1280, 393]) {
       { pageId: "p-discussion", agents: [], discussions: { open: 1, unread: 0, latest: reply } },
     ] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    if (width < 768) {
+      await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+    }
     const tree = browser.getByTestId(width < 768 ? "page-list" : "page-tree");
     if (width < 768) {
       const row = (title: string) => tree.getByRole("button", { name: new RegExp(`^${title} `, "u") });
@@ -506,7 +508,6 @@ test("an `@` calling a live Instance names its conversation, since Instance name
   // Someone else reading the page, or this reader elsewhere, sees the same chip, with whether the Instance is free.
   await browser.evaluate(() => window.localStorage.clear());
   await browser.reload({ waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   const read = editor.getByTestId("page-instance-chip");
   await expect(read).toHaveText(/^@grok:1# Daily costs$/u);
   await expect(read).toHaveAttribute("aria-label", "Open @grok:1 in # Daily costs");
@@ -709,8 +710,7 @@ test("an owner reviews the drafted pages, adjusts them and applies them", async 
   await fixtureJson(browser, "migration-apply", /\/page-migration\/apply$/u, { ...proposed, state: "applied", version: 3, report },
     { method: "POST" });
 
-  await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+  await browser.goto(`/app/${E2E_SPACE.id}/pages`, { waitUntil: "domcontentloaded" });
   const review = browser.getByTestId("page-migration-review");
   await expect(review).toContainText("claude drafted these pages");
   await expect(review).toContainText("3 pages");
@@ -749,8 +749,7 @@ test("an owner may start a Space's pages from a repository or a first page, and 
     { repos: [{ value: "acme/widgets", private: false }], repoStatus: "authorized" });
   await fixtureJson(browser, "import-start", /\/page-migration\/import$/u, { conversationId: "c-import" },
     { method: "POST" });
-  await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
+  await browser.goto(`/app/${E2E_SPACE.id}/pages`, { waitUntil: "domcontentloaded" });
   await expect(browser.getByTestId("page-migration-review")).toContainText("Draft this Space's move to pages.");
   // Or it starts from one of the Space's GitHub repositories.
   const importing = browser.getByTestId("page-import");
@@ -815,7 +814,6 @@ test("an owner may start a Space's pages from a repository or a first page, and 
     { spaceId: E2E_SPACE.id, state: "proposed", version: 1, drafter: null, draft: { pages: [] }, sources: [], report: null },
     { method: "GET" });
   await browser.reload({ waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await browser.getByTestId("page-migration-notice").getByRole("button", { name: "Review" }).click();
   await expect(browser.getByTestId("page-migration-review")).toBeVisible();
 });
@@ -1642,7 +1640,12 @@ test("unified desktop sidebar shows Flow above Memory simultaneously and folds q
   await servePageSession(browser, pageDocument(BODY));
   await browser.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
 
-  // Both Flow and Memory are visible in the single sidebar without switching tabs.
+  // Both Flow and Memory are visible in the single sidebar without switching tabs,
+  // and the far-left wood rail exposes one unified Workspace destination (no split Memory/Flow buttons).
+  const rail = browser.locator(".app-rail");
+  await expect(rail.getByRole("button", { name: "Workspace", exact: true })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Memory", exact: true })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: "Flow", exact: true })).toHaveCount(0);
   await expect(browser.getByTestId("flow-section-header")).toContainText("Flow");
   await expect(browser.getByTestId("memory-section-header")).toContainText("Memory");
   const memoryTree = browser.getByTestId("page-tree");
@@ -1660,6 +1663,13 @@ test("unified desktop sidebar shows Flow above Memory simultaneously and folds q
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
   await expect(browser.getByTestId("page-editor")).toContainText("In progress");
   await expect(browser.getByTestId("flow-section-header")).toBeVisible();
+
+  // Leaving Workspace for Agents and clicking Workspace on the wood rail returns straight back to the Memory page.
+  await rail.getByRole("button", { name: "Agents", exact: true }).click();
+  await expect(browser).toHaveURL(/\/status/u);
+  await rail.getByRole("button", { name: "Workspace", exact: true }).click();
+  await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
+  await expect(browser.getByTestId("page-editor")).toContainText("In progress");
 });
 
 test("busy desktop Flow list stays bounded and never pushes Memory below the fold even when expanded", async ({ page: browser }) => {
@@ -2353,7 +2363,6 @@ test("a page's code blocks take syntax inks by their fence's language, and a tab
   new awarenessProtocol.Awareness(server).setLocalState(null);
   await servePageSession(browser, server);
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await browser.getByTestId("page-tree").getByRole("button", { name: "Relay" }).click();
   const blocks = browser.locator(".ProseMirror.page-document[contenteditable] pre");
   await expect(blocks.first().locator(".hljs-keyword")).toHaveText("const");
@@ -2367,7 +2376,6 @@ test("a title typed through an IME hides \"Untitled\" while the text is composed
   await fixtureJson(browser, "migration-read", /\/api\/xmatrix\/spaces\/[^/]+\/page-migration$/u,
     { spaceId: E2E_SPACE.id, state: "none", version: 0, drafter: null, draft: { pages: [] }, sources: [], report: null });
   await browser.goto("/app", { waitUntil: "domcontentloaded" });
-  await browser.getByRole("button", { name: "Memory", exact: true }).first().click();
   await browser.getByRole("button", { name: "Create the first memory" }).click();
   const title = browser.getByTestId("page-title");
   const editor = browser.getByTestId("page-editor").locator(".page-document");

@@ -60,7 +60,7 @@ test("rail destinations reuse the chat list resize handle", async ({ page }) => 
   await page.mouse.up();
   await expect.poll(async () => (await list.boundingBox())?.width ?? 0).toBeGreaterThan(before + 32);
 
-  await page.getByRole("button", { name: "Flow", exact: true }).click();
+  await page.getByRole("button", { name: "Workspace", exact: true }).click();
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(before + 32);
 });
