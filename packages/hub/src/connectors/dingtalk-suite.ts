@@ -54,8 +54,9 @@ export function verifyDingTalkSuiteCallback(native: Native, url: string, encrypt
 /** These registration events are flat JSON. Detect duplicate/escaped keys and reject nested or lossy numbers. */
 export function dingtalkFlatJson(source: string): Record<string, string | number> {
   if (utf8ByteLength(source) > 32 * 1024) throw new ProviderRequestError(413, "DingTalk callback exceeds its bound");
-  const inner = source.match(/^\s*\{\s*([\s\S]*?)\s*\}\s*$/u)?.[1];
-  if (inner === undefined) throw rejected();
+  const trimmed = source.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) throw rejected();
+  const inner = trimmed.slice(1, -1).trim();
   const fields: Record<string, string | number> = Object.create(null);
   // JSON string grammar excludes raw U+0000–U+001F before parsing each value.
   // oxlint-disable-next-line no-control-regex

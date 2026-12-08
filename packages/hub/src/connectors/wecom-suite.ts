@@ -29,8 +29,9 @@ type Native = NonNullable<Awaited<ReturnType<typeof wecomNativeSuite>>>;
 /** Deliberately flat XML: no DTD, entities, attributes, nesting, duplicate tags or parser expansion. */
 export function wecomFlatXml(xml: string): Record<string, string> {
   if (utf8ByteLength(xml) > 32 * 1024) throw new ProviderRequestError(413, "WeCom callback exceeds its bound");
-  const inner = xml.match(/^\s*<xml>\s*([\s\S]*?)\s*<\/xml>\s*$/u)?.[1];
-  if (inner === undefined) throw unauthenticated();
+  const trimmed = xml.trim();
+  if (!trimmed.startsWith("<xml>") || !trimmed.endsWith("</xml>")) throw unauthenticated();
+  const inner = trimmed.slice(5, -6).trim();
   const fields: Record<string, string> = Object.create(null);
   const tags = /\s*<([A-Za-z][A-Za-z0-9]{0,31})>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]*))<\/\1>\s*/gy;
   let offset = 0, match: RegExpExecArray | null;

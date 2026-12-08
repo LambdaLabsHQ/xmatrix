@@ -60,8 +60,11 @@ export type MemoryOrganizerDecision =
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
-  const candidate = fenced ? fenced[1]!.trim() : trimmed;
+  let candidate = trimmed;
+  if (trimmed.length >= 6 && trimmed.startsWith("```") && trimmed.endsWith("```")) {
+    const afterFence = trimmed.slice(3, -3);
+    candidate = (/^json/iu.test(afterFence) ? afterFence.slice(4) : afterFence).trim();
+  }
   const start = candidate.indexOf("{");
   const end = candidate.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
