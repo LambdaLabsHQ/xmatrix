@@ -325,10 +325,15 @@ test("phone Flow renders placed Memory live window with zero overflow and writes
   const overflow = await liveWindow.evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 
-  await liveWindow.getByTestId("memory-live-window-edit").tap();
-  await liveWindow.getByTestId("memory-live-window-editor").locator("textarea").fill("## Mobile Checklist\n\nVerified on 390px.");
-  await liveWindow.getByTestId("memory-live-window-save").tap();
+  await expect(liveWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
+  await liveWindow.getByTestId("memory-live-window-body").tap();
+  const editor = liveWindow.locator('[data-testid="memory-live-window-editor"] [data-live-block-editor="edit"]');
+  await expect(editor).toBeVisible();
+  await expect(liveWindow.locator("textarea")).toHaveCount(0);
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.type("## Mobile Checklist\nVerified on 390px.");
+  await editor.press("ControlOrMeta+Enter");
   await expect.poll(async () => fixtureRequestBodies(page, "patch-mobile-block")).toEqual([
-    expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2 }),
+    expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2, notifyAgents: true }),
   ]);
 });

@@ -146,6 +146,8 @@ export interface EditPlacedBlockResult {
   revision: number;
   contentHash: string;
   body: string;
+  /** Previous persisted body before this edit (omitted on suggestion writes). */
+  previousBody?: string;
   updatedAt: string;
   nonHomeTargets: readonly { containerId: string; containerKind: ContainerKind }[];
 }
@@ -1774,6 +1776,7 @@ export class PostgresBlockPlacementRepository {
         revision: revOutcome.revision,
         contentHash,
         body: input.body,
+        previousBody,
         updatedAt: now,
         nonHomeTargets: nonHomeRows.map((row) => ({
           containerId: row.container_id,

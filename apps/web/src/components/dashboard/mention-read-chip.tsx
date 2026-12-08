@@ -333,8 +333,11 @@ function InteractionSegmentView({ segment, scope, starting }: {
       const expression = <SummonExpression mention={segment.mention} filled={filled} fillKey={fillKey} />;
       const announcement = jevFilledAnnouncement(filled);
       // What the Hub said about any Run this summon started: a failed start, a fallback.
-      const runIds = new Set((scope?.launches ?? []).filter(item => item.sourceMention === segment.mention!.text)
-        .map(item => item.runId));
+      const runIds = new Set([
+        ...(segment.launch ? [segment.launch.runId] : []),
+        ...(scope?.launches ?? []).filter(item => item.sourceMention === segment.mention!.text)
+          .map(item => item.runId),
+      ]);
       const notes = scope?.notices?.filter(notice => notice.runId && runIds.has(notice.runId));
       return segment.launch
         ? <MentionInvocationChip label={segment.mention.text.replace(/^[@＠]/u, "")} labelContent={expression}
@@ -344,7 +347,8 @@ function InteractionSegmentView({ segment, scope, starting }: {
           onRetry={scope?.onRetryLaunch}
           unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />
         : segment.rejection ? <RecordedRejectionChip rejection={segment.rejection} labelContent={expression} announcement={announcement} scope={scope} />
-        : <MentionSummonPending labelContent={expression} fillKey={fillKey} starting={starting && !segment.mention.error} />;
+        : <MentionSummonPending labelContent={expression} fillKey={fillKey}
+          starting={starting && !segment.mention.error && segment.boundOrdinal === undefined} />;
     }
     case "stop.v1":
       return <MentionStopChip invocation={segment.invocation} receipts={segment.receipts}

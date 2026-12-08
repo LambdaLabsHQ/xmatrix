@@ -462,6 +462,57 @@ export function buildMemorySliceSavePayload(
 }
 
 /**
+ * Computes both the `PUT /pages/:pageId` payload and the updated local `(nextPageBody, nextSlice)`
+ * so consecutive auto-saves inside a single open WYSIWYG editing session splice cleanly without
+ * offset drift or heading duplication.
+ */
+export function advanceMemorySliceAfterSave(
+  pageBody: string,
+  slice: MemorySectionSlice,
+  editedText: string,
+): {
+  readonly payload: { readonly sectionId?: string; readonly body: string };
+  readonly nextPageBody: string;
+  readonly nextSlice: MemorySectionSlice;
+} {
+  const payload = buildMemorySliceSavePayload(pageBody, slice, editedText);
+  const normalized = editedText.replace(/\r\n?/gu, "\n").trimEnd();
+  const replacement = slice.sectionId && slice.headingIncludedInEdit
+    ? formatMemorySectionForSave(slice.headingLine, normalized).trimEnd()
+    : normalized;
+  const delta = replacement.length - (slice.sliceEnd - slice.sliceStart);
+
+  if (!slice.sectionId) {
+    return {
+      payload,
+      nextPageBody: payload.body,
+      nextSlice: {
+        ...slice,
+        markdown: replacement,
+        editableMarkdown: replacement,
+        sliceEnd: slice.sliceStart + replacement.length,
+        sectionEnd: slice.sectionEnd + delta,
+      },
+    };
+  }
+
+  const tail = pageBody.slice(slice.sectionEnd);
+  const sep = tail.length > 0 && !tail.startsWith("\n") && !payload.body.endsWith("\n\n") ? "\n" : "";
+  const nextPageBody = `${pageBody.slice(0, slice.sectionStart)}${payload.body}${sep}${tail}`;
+  return {
+    payload,
+    nextPageBody,
+    nextSlice: {
+      ...slice,
+      markdown: replacement,
+      editableMarkdown: replacement,
+      sliceEnd: slice.sliceStart + replacement.length,
+      sectionEnd: slice.sectionStart + payload.body.length,
+    },
+  };
+}
+
+/**
  * Groups `PageEditGlimpse[]` by section `blockId` in page order so `PageEditCard` renders
  * one precise, focused live Memory slice per changed section instead of only the first section
  * or falling back to the entire page.
@@ -510,4 +561,26 @@ export function extractEditedMemorySlices(
       hasNonRemoval: entry.hasNonRemoval,
     };
   });
+}
+
+/**
+ * Drops a leading Markdown heading in display mode when the window header already
+ * renders the exact same page title or section heading, preserving the raw heading for edits.
+ */
+export function stripRedundantLeadingHeading(
+  markdown: string,
+  pageTitle: string,
+  sectionTitle: string | null,
+): string {
+  const trimmed = markdown.replace(/^\uFEFF/u, "").trimStart();
+  const match = /^( {0,3}(#{1,6})[ \t]+([^\n]+?)(?:[ \t]+#+[ \t]*)?)(?:\r?\n|$)/u.exec(trimmed);
+  if (!match) return markdown;
+  const level = match[2]!.length;
+  const headingText = match[3]!.trim();
+  const expected = sectionTitle ? sectionTitle.trim() : level === 1 ? pageTitle.trim() : null;
+  if (!expected || headingText.toLocaleLowerCase() !== expected.toLocaleLowerCase()) {
+    return markdown;
+  }
+  const remainder = trimmed.slice(match[0].length).replace(/^\r?\n+/u, "");
+  return remainder.length > 0 ? remainder : markdown;
 }

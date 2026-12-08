@@ -12,10 +12,12 @@ const {
   memoryTransclusionUnplaceEffect,
 } = require("@xmatrix/core-mbt");
 const {
+  advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
   extractEditedMemorySlices,
   extractMemorySectionSlice,
   formatMemorySectionForSave,
+  stripRedundantLeadingHeading,
 } = require("./memory-slice-model.ts");
 
 test("Z3-proved memory transclusion render and slice modes enforce Depth = 1, no self-ref, and NO whole-page dump", () => {
@@ -141,6 +143,23 @@ test("extractMemorySectionSlice focuses around changed bullets in a long section
   assert.match(payload.body, /- Item 9: UPDATED step 9\./u);
   assert.match(payload.body, /- Item 12: detail for step 12\.\n$/u);
   assert.doesNotMatch(payload.body, /## Appendix/u);
+
+  // Consecutive auto-saves inside one open WYSIWYG edit session advance offsets cleanly without drift.
+  const firstSave = advanceMemorySliceAfterSave(
+    body,
+    slice,
+    "- Item 8: detail for step 8.\n- Item 9: FIRST auto-save.\n- Item 10: detail for step 10.",
+  );
+  const secondSave = advanceMemorySliceAfterSave(
+    firstSave.nextPageBody,
+    firstSave.nextSlice,
+    "- Item 8: detail for step 8.\n- Item 9: SECOND auto-save after pause.\n- Item 10: detail for step 10.",
+  );
+  assert.equal(secondSave.payload.sectionId, "rollout");
+  assert.match(secondSave.payload.body, /- Item 1: detail for step 1\./u);
+  assert.match(secondSave.payload.body, /- Item 9: SECOND auto-save after pause\./u);
+  assert.match(secondSave.payload.body, /- Item 12: detail for step 12\.\n$/u);
+  assert.match(secondSave.nextPageBody, /## Appendix\n\nDone\./u);
 });
 
 test("extractEditedMemorySlices groups multi-section page edits in page order with focus texts", () => {
@@ -171,4 +190,23 @@ test("extractEditedMemorySlices groups multi-section page edits in page order wi
       hasNonRemoval: true,
     },
   ]);
+});
+
+test("stripRedundantLeadingHeading removes duplicate header titles while keeping distinct or heading-only bodies", () => {
+  assert.equal(
+    stripRedundantLeadingHeading("# 公司与账号\n\n公司主体与对外资料。", "公司与账号", null),
+    "公司主体与对外资料。",
+  );
+  assert.equal(
+    stripRedundantLeadingHeading("## Itinerary\n\nLeave on 3 November.", "Bali plan", "Itinerary"),
+    "Leave on 3 November.",
+  );
+  assert.equal(
+    stripRedundantLeadingHeading("## Overview\n\nStill kept for full page.", "Bali plan", null),
+    "## Overview\n\nStill kept for full page.",
+  );
+  assert.equal(
+    stripRedundantLeadingHeading("## Itinerary", "Bali plan", "Itinerary"),
+    "## Itinerary",
+  );
 });

@@ -233,7 +233,7 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       commit: async (principal, input) => {
         try {
-          const { previousBody, ...editInput } = input;
+          const { previousBody, notifyAgents, fromLiveSocket, ...editInput } = input;
           const result = await pages(this.env).edit({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
             pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...editInput });
           if (result.revision.kind !== "suggestion") {
@@ -248,21 +248,31 @@ export class RelayPageSession extends DurableObject<Env> {
                 }),
               );
             }
-            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string") {
-              this.later(
-                deliverPageEditToLinkedAgents(this.env, {
-                  spaceId: this.need("space"),
+            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string" && notifyAgents !== false) {
+              const deliveryPromise = deliverPageEditToLinkedAgents(this.env, {
+                spaceId: this.need("space"),
+                pageId: this.need("page"),
+                pageTitle: result.page.title,
+                restricted: result.page.accessMode === "restricted",
+                revision: result.revision.revision,
+                previousBody,
+                nextBody: input.body,
+                principal,
+                sourceConversationIds: editInput.conversationIds,
+                fromLiveSocket: fromLiveSocket === true,
+                connectedCoWriterConversationIds: [...this.connectedCoWriters()],
+                updatedAt: result.revision.createdAt,
+              }).catch((error: unknown) => {
+                console.warn("Page edit delivery to linked agents failed", {
                   pageId: this.need("page"),
-                  pageTitle: result.page.title,
-                  restricted: result.page.accessMode === "restricted",
-                  revision: result.revision.revision,
-                  previousBody,
-                  nextBody: input.body,
-                  principal,
-                  connectedCoWriterConversationIds: [...this.connectedCoWriters()],
-                  updatedAt: result.revision.createdAt,
-                }),
-              );
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+              if (!fromLiveSocket && editInput.conversationIds.length > 0) {
+                await deliveryPromise;
+              } else {
+                this.later(deliveryPromise);
+              }
             }
           }
           return {
@@ -472,7 +482,7 @@ export class RelayPageSession extends DurableObject<Env> {
       if (url.pathname === "/ws") return await this.accept(request);
       if (request.method === "POST" && url.pathname === "/internal/edit") {
         const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[] };
+          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean };
         this.bind(body.spaceId, body.pageId);
         await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
         await this.ready(body.principal);

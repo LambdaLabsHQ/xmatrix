@@ -127,9 +127,31 @@ test("segmentMessageInteraction binds @agent:N declarations strictly by ordinal 
   assert.equal(launchSegs[1].boundOrdinal, 3);
   assert.equal(launchSegs[1].launch.launchId, "l-3");
 
-  // Outside the birthplace block (no matching launch in `records.launches`), `@antigravity:2` stays plain/mention.
+  // Outside the birthplace block (no matching launch in `records.launches`), bare `@antigravity:2` stays plain/mention.
   const outsideSegs = segmentMessageInteraction("@antigravity:2 看这里", { launches: [] });
   assert.equal(outsideSegs.some((s) => s.presentationRef === "launch.v1"), false);
+
+  // A bound `:N` declaration carrying explicit launch conditions keeps `launch.v1` highlighting even when
+  // `records.launches` is empty (e.g. while refetching after `:N` backfill or when launch status is unavailable).
+  const pendingBoundSegs = segmentMessageInteraction(
+    "编号推导出来之后，高亮保留。 @antigravity:1 machine:build-box model:gemini-4-neon-high",
+    { launches: [] },
+  );
+  const pendingBound = pendingBoundSegs.filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(pendingBound.length, 1);
+  assert.equal(pendingBound[0].boundOrdinal, 1);
+  assert.equal(pendingBound[0].launch, undefined);
+  assert.equal(pendingBound[0].text, "@antigravity:1 machine:build-box model:gemini-4-neon-high");
+  assert.deepEqual(pendingBound[0].mention.conditions.map((c) => c.field), ["machine", "model"]);
+
+  // A second bare `@antigravity:2` in the same block never claims the already-claimed launch twice.
+  const repeatedSegs = segmentMessageInteraction(
+    "@antigravity:2 machine:srv model:gemini-3-pro 请 @antigravity:2 看一下",
+    { launches: [launch2] },
+  );
+  const repeatedLaunches = repeatedSegs.filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(repeatedLaunches.length, 1);
+  assert.equal(repeatedLaunches[0].text, "@antigravity:2 machine:srv model:gemini-3-pro");
 });
 
 test("matchMessageLaunches pairs identical summons 1-to-1 across paragraphs without leaking bound launches or broadcasting one rejection", () => {
