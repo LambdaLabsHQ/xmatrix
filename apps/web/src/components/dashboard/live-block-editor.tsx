@@ -273,6 +273,8 @@ export interface LiveBlockEditorProps {
   readonly existingAttachments?: readonly { readonly id: string; readonly name: string; readonly url?: string }[];
   /** Show the quiet inline media attach icon below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
   readonly showAttachButton?: boolean;
+  /** Suppresses channel-level live draft and working-cursor broadcasts (used when editing embedded Memory slices). */
+  readonly suppressChannelPresence?: boolean;
   /** Optional guard called on unmount: return false (e.g. during channel switch) to preserve an unfinished draft instead of sending it. */
   readonly shouldCommitOnUnmount?: () => boolean;
   /** Live imperative handle for forwarding files dropped/pasted outside the editor while mounted. */
@@ -1248,6 +1250,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const emitDraft = (active: boolean, immediate = false, targetView: EditorView = view) => {
       const p = propsRef.current;
+      if (p.suppressChannelPresence) return;
       const sendNow = () => {
         broadcastTimer = null;
         if (targetView.isDestroyed) return;
@@ -3148,7 +3151,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
 
     if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
-      reportHumanCursorRef.current({ verb: "editing", blockId: propsRef.current.blockId });
+      if (!propsRef.current.suppressChannelPresence) {
+        reportHumanCursorRef.current({ verb: "editing", blockId: propsRef.current.blockId });
+      }
       if (crdtSession) {
         view.dom.dataset.liveBlockCrdt = crdtAttached
           ? "active"
@@ -3304,7 +3309,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       crdtUnsubscribe?.();
       crdtUnsubscribe = null;
       releaseBoundOwnership();
-      if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
+      if (propsRef.current.mode === "edit" && propsRef.current.blockId && !propsRef.current.suppressChannelPresence) {
         reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
       }
       for (const item of activePendingUploads.values()) {

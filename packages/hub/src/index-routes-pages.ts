@@ -465,6 +465,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const { spaceId, pageId, authUser } = await accessAsCaller(c);
     const conversationIds = stringList(body.conversationIds);
     const removePrograms = stringList(body.removePrograms);
+    const notifyAgents = typeof body.notifyAgents === "boolean" ? body.notifyAgents : undefined;
     const baseRevision = integer(body.baseRevision);
     let text = typeof body.body === "string" ? body.body : "";
     // An edit of one section is the revision it was read from with that section rewritten; it then
@@ -486,6 +487,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     const editResponse = await sessionCall(c.env, spaceId, pageId, "/internal/edit", {
       principal: sessionPrincipal(authUser, conversationIds[0]), baseRevision, body: text, conversationIds,
+      ...(notifyAgents !== undefined ? { notifyAgents } : {}),
       ...(removePrograms.length ? { removePrograms } : {}),
     });
     if (authUser.agentRun && editResponse.ok) {
