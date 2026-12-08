@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   analyzePageEditForDelivery,
   formatPageEditUpdateBody,
+  pageEditConversationWakePolicy,
   resolvePageEditTargetConversations,
   selectPageEditRestingWakePlan,
 } from "../src/page-change-delivery.ts";
@@ -143,4 +144,65 @@ test("selectPageEditRestingWakePlan wakes resting Flow agents when no live agent
   assert.deepEqual(selectPageEditRestingWakePlan(summonEdit, [restingNewer]), {
     mode: "none",
   });
+});
+
+test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow and keeps cross-Flow live updates passive", () => {
+  // Human editing an embedded Memory block inside Flow A actively wakes Flow A (live + resting),
+  // while other currently-live linked Flows receive passive non-waking updates only.
+  assert.deepEqual(
+    pageEditConversationWakePolicy({
+      actorKind: "user",
+      hasExplicitSourceFlows: true,
+      isSourceFlow: true,
+      hasExplicitMentionOrBroadcast: false,
+      hasAddedSummons: false,
+    }),
+    { wakeLiveUnmentioned: true, allowRestingWake: true, deliverPassiveUpdateToLive: true },
+  );
+  assert.deepEqual(
+    pageEditConversationWakePolicy({
+      actorKind: "user",
+      hasExplicitSourceFlows: true,
+      isSourceFlow: false,
+      hasExplicitMentionOrBroadcast: false,
+      hasAddedSummons: false,
+    }),
+    { wakeLiveUnmentioned: false, allowRestingWake: false, deliverPassiveUpdateToLive: true },
+  );
+
+  // Explicit @mention/@all from inside Flow A can still reach resting peers in linked Flow B.
+  assert.deepEqual(
+    pageEditConversationWakePolicy({
+      actorKind: "user",
+      hasExplicitSourceFlows: true,
+      isSourceFlow: false,
+      hasExplicitMentionOrBroadcast: true,
+      hasAddedSummons: false,
+    }),
+    { wakeLiveUnmentioned: false, allowRestingWake: true, deliverPassiveUpdateToLive: true },
+  );
+
+  // Standalone full-page Human edit wakes live linked peers, but does NOT wake sleeping historical Flows without @mention.
+  assert.deepEqual(
+    pageEditConversationWakePolicy({
+      actorKind: "user",
+      hasExplicitSourceFlows: false,
+      isSourceFlow: false,
+      hasExplicitMentionOrBroadcast: false,
+      hasAddedSummons: false,
+    }),
+    { wakeLiveUnmentioned: true, allowRestingWake: false, deliverPassiveUpdateToLive: true },
+  );
+
+  // Agent-authored Page edits send passive live updates only and NEVER auto-wake peers or resting Agents.
+  assert.deepEqual(
+    pageEditConversationWakePolicy({
+      actorKind: "agent",
+      hasExplicitSourceFlows: true,
+      isSourceFlow: true,
+      hasExplicitMentionOrBroadcast: false,
+      hasAddedSummons: false,
+    }),
+    { wakeLiveUnmentioned: false, allowRestingWake: false, deliverPassiveUpdateToLive: true },
+  );
 });
