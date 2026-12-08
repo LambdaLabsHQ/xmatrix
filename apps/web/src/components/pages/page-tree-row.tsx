@@ -57,7 +57,7 @@ function useLongPress(onLongPress: (() => void) | undefined) {
   };
 }
 
-export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onLongPress, pageId, drop, dragging, children }: {
+export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onLongPress, pageId, drop, dragging, compact = false, linkedPeer = false, children }: {
   depth: number; selected: boolean; open: boolean; onToggle: () => void;
   expandHidden?: boolean;
   /** Opens the row's actions; only a touch long-presses. */
@@ -65,18 +65,24 @@ export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onL
   pageId?: string;
   drop?: "above" | "below" | null;
   dragging?: boolean;
+  /** Single-line quiet Swiss outline used inside the unified desktop Flow + Memory sidebar. */
+  compact?: boolean;
+  /** True when the currently open Flow links to this Memory page (ink cue only, no competing row fill). */
+  linkedPeer?: boolean;
   children: ReactNode;
 }) {
   const press = useLongPress(onLongPress);
   return (
-    <div className={`app-page-row app-list-row group flex min-h-8 items-center gap-1${selected
+    <div className={`app-page-row app-list-row group flex min-h-8 items-center gap-1${compact
+      ? " app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-start:18px] [--page-depth-step:16px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]" : ""}${depth === 0 ? " app-page-row-root" : ""}${selected
       ? " app-page-row-selected font-semibold" : ""}`}
       style={{ "--page-depth": depth } as CSSProperties} {...press}
-      data-page-id={pageId} data-page-drop={drop || undefined} data-page-dragging={dragging ? "" : undefined}>
+      data-page-id={pageId} data-page-drop={drop || undefined} data-page-dragging={dragging ? "" : undefined}
+      data-linked-peer={linkedPeer ? "true" : undefined}>
       <button type="button" aria-label={open ? "Collapse" : "Expand"}
-        className={`flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${expandHidden ? "invisible" : ""}`}
+        className={`app-page-row-chevron flex shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${compact ? "w-[14.5px] h-[18px]" : "size-5"} ${expandHidden ? "invisible" : ""}`}
         onClick={onToggle}>
-        {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+        {open ? <ChevronDown className={compact ? "size-3.5" : "size-4"} /> : <ChevronRight className={compact ? "size-3.5" : "size-4"} />}
       </button>
       {children}
     </div>

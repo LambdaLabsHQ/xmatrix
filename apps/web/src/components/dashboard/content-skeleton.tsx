@@ -21,6 +21,7 @@ import {
   LIST_ROW_TITLE_CLASS_NAME,
   LIST_ROW_TITLE_LINE_CLASS_NAME,
   LIST_SKELETON_ICON_MARK_CLASS_NAME,
+  UNIFIED_FLOW_ROW_CLASS_NAME,
 } from "./row-frames";
 
 const LINE_WIDTHS = ["long", "medium"] as const;
@@ -151,21 +152,25 @@ export function useEmptySurfaceSkeleton(
 export function ChannelListSkeleton({
   label = "Loading channels",
   rows = LIST_SKELETON_ROWS.length,
+  unifiedDesktop = false,
 }: {
   label?: string;
   rows?: number;
+  unifiedDesktop?: boolean;
 }) {
   return (
     <div className="app-list-skeleton pointer-events-none" role="status" aria-label={label}>
       <div aria-hidden="true">
-        <div className="invisible">
-          <ListSectionHeading {...RECENT_SECTION} />
-        </div>
+        {!unifiedDesktop && (
+          <div className="invisible">
+            <ListSectionHeading {...RECENT_SECTION} />
+          </div>
+        )}
         {LIST_SKELETON_ROWS.slice(0, rows).map(([title, preview], index) => (
-          <div key={index} className={cn(CHANNEL_CHAT_ROW_CLASS_NAME, "flex w-full")}>
+          <div key={index} className={cn(CHANNEL_CHAT_ROW_CLASS_NAME, unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME, "flex w-full")}>
             <span className={CHANNEL_ROW_TITLE_LINE_CLASS_NAME}>
               <span className={CHANNEL_ROW_TITLE_CLASS_NAME}>
-                <span className={CHANNEL_ROW_HASH_CLASS_NAME}>#</span>
+                {!unifiedDesktop && <span className={CHANNEL_ROW_HASH_CLASS_NAME}>#</span>}
                 <span className={CHANNEL_ROW_NAME_CLASS_NAME}><span className="app-skeleton-bar" style={{ width: title }} /></span>
               </span>
               <span className={CHANNEL_ROW_TIME_CLASS_NAME}><span className="app-skeleton-bar" style={{ width: "1.25rem" }} /></span>

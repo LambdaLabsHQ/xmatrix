@@ -35,7 +35,7 @@ export function channelLiveAttentionSummary(channel: ChannelSnapshot | LiveChann
 export function ChannelRowPreview({ channel }: { channel: ChannelSnapshot | LiveChannel }) {
   const liveSummary = channelLiveAttentionSummary(channel);
   if (liveSummary) {
-    return <span data-testid="channel-live-attention-summary" className="text-foreground/75">{liveSummary}</span>;
+    return <span data-testid="channel-live-attention-summary" className="text-[length:inherit]! leading-[inherit]! text-foreground/75">{liveSummary}</span>;
   }
   const model = channelPreviewModel(channel);
   if (model.kind === "plain") return <InlineRowPreview text={model.text} />;

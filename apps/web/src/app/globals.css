@@ -3808,10 +3808,10 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
    indent), so only the block padding is forced. */
 html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row {
   height: auto !important;
-  min-height: 56px;
+  min-height: var(--app-row-min-h, 56px);
   margin: 0 !important;
-  padding-top: 7px !important;
-  padding-bottom: 7px !important;
+  padding-top: var(--app-row-py, 7px) !important;
+  padding-bottom: var(--app-row-py, 7px) !important;
   border: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
@@ -3859,16 +3859,16 @@ html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row.app-list-row:
 }
 
 html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row span.app-list-row-title {
-  font-size: 16px !important;
-  font-weight: 620 !important;
-  line-height: 22px;
+  font-size: var(--app-row-title-size, 16px) !important;
+  font-weight: var(--app-row-title-weight, 620) !important;
+  line-height: var(--app-row-title-lh, 22px);
 }
 
 html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-list-row span.app-list-row-meta {
-  min-height: 18px;
-  font-size: 13px !important;
+  min-height: var(--app-row-meta-lh, 18px);
+  font-size: var(--app-row-meta-size, 13px) !important;
   font-weight: 450 !important;
-  line-height: 18px;
+  line-height: var(--app-row-meta-lh, 18px);
   color: var(--app-panel-ink-muted) !important;
 }
 
@@ -3946,7 +3946,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobi
   align-items: stretch;
   gap: 0;
   padding-right: var(--app-list-row-end) !important;
-  padding-left: var(--app-list-row-start) !important;
+  padding-left: var(--app-channel-row-start, var(--app-list-row-start)) !important;
 }
 
 /* A page row beside the page keeps its buttons off the sidebar's button
@@ -3973,9 +3973,10 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobi
    sit on the content line the Space sign's glyph does. */
 .xmatrix-app .app-page-row {
   --page-row-start: 12px;
+  --page-depth-step: 14px;
   --page-row-hang: 0px;
   --page-row-reach: 0px;
-  padding-left: calc(var(--page-row-start) + var(--page-depth, 0) * 14px);
+  padding-left: calc(var(--page-row-start) + var(--page-depth, 0) * var(--page-depth-step));
   padding-right: var(--app-list-row-end);
 }
 
@@ -4009,7 +4010,7 @@ html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-page-row.app-list-row[
 }
 
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-page-row.app-list-row {
-  align-items: flex-start;
+  align-items: var(--page-row-align, flex-start);
 }
 
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-page-row.app-list-row > .app-page-row-discussions {
@@ -4019,32 +4020,32 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobi
 /* The chevron's 20px mark and the +'s 16px one, centred on the 24px title line. */
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-page-row.app-list-row > :is(button:first-child, .app-page-row-create) {
   box-sizing: content-box;
-  margin: calc(2px - var(--page-row-reach)) calc(-1 * var(--page-row-reach)) calc(-1 * var(--page-row-reach));
-  padding: var(--page-row-reach);
+  margin: var(--page-row-ctrl-margin, calc(2px - var(--page-row-reach)) calc(-1 * var(--page-row-reach)) calc(-1 * var(--page-row-reach)));
+  padding: var(--page-row-ctrl-pad, var(--page-row-reach));
 }
 
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-page-row.app-list-row > button:first-child {
-  margin-left: calc(var(--page-row-hang) - var(--page-row-reach));
+  margin-left: var(--page-row-chev-ml, calc(var(--page-row-hang) - var(--page-row-reach)));
 }
 
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-page-row.app-list-row > .app-page-row-create {
-  margin-top: calc(4px - var(--page-row-reach));
+  margin-top: var(--page-row-create-mt, calc(4px - var(--page-row-reach)));
 }
 
 /* Each title line is 24px tall and the line under it 18px (a conversation's
    pin may overhang it), so every row's text is 42px. */
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) :is(.app-page-row-title-line, .app-channel-row-title-line) {
-  height: 24px;
+  height: var(--app-row-title-box-h, 24px);
 }
 
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-channel-row-preview-line {
-  height: 18px;
+  height: var(--app-row-preview-box-h, 18px);
 }
 
 /* A row is one column of text: the line under a title starts where the title
    does, after the # and its gap, or after a page's icon and its gap. */
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) .app-channel-row.app-channel-chat-row .app-channel-row-preview-line {
-  padding-left: 15px;
+  padding-left: var(--app-channel-preview-start, 15px);
 }
 
 html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobile-chat-pane.app-mobile-chat-pane) :is(.app-page-overview-row > .app-list-row-meta, .app-page-row-meta-line) {
