@@ -1,8 +1,8 @@
 #[tokio::test]
-async fn retained_handoff_exports_exact_work_before_and_after_eviction() {
+async fn retained_handoff_captures_exact_work_before_and_after_eviction() {
     let _floors = NoIdleFloors::enter();
     let identity_url = "https://github.com/acme/retained-handoff";
-    let (base, remote) = setup_base_with_local_fetch(identity_url);
+    let (base, _remote) = setup_base_with_local_fetch(identity_url);
     let pools = unique_temp("he");
     let layout = layout_for(identity_url, &pools);
     let request = req("he1");
@@ -40,7 +40,7 @@ async fn retained_handoff_exports_exact_work_before_and_after_eviction() {
     let source = retained_handoff_source_at(&layout, &exact).await.unwrap();
     assert_eq!(source.cwd, lease.worktree_path);
     assert!(source.captured.is_none());
-    // A reclaim cannot remove the checkout while an export owns it.
+    // A reclaim cannot remove the checkout while a handoff read owns it.
     assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
@@ -52,38 +52,35 @@ async fn retained_handoff_exports_exact_work_before_and_after_eviction() {
     let work = crate::run_worktree::capture_handoff_work(&source.cwd, "sleeping source")
         .await
         .unwrap();
-    crate::run_worktree::push_handoff_work(&source.cwd, &work.commit, "xmatrix/handoff/retained")
-        .await
-        .unwrap();
+    for (file, expected) in [("landed.txt", "committed"), ("draft.txt", "half done")] {
+        assert_eq!(
+            git(
+                &source.cwd,
+                &["show", &format!("{}:{file}", work.commit)],
+                GIT_LOCAL_TIMEOUT
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+    }
     drop(source);
     let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
     assert_evicted_tree(&outcome, lease.slot_id.as_str(), &lease.worktree_path);
     let source = retained_handoff_source_at(&layout, &exact).await.unwrap();
     let captured = source.captured.as_ref().unwrap();
     assert!(captured.dirty);
-    crate::run_worktree::push_handoff_work(
-        &source.cwd,
-        &captured.commit,
-        "xmatrix/handoff/evicted",
-    )
-    .await
-    .unwrap();
-    for branch in ["retained", "evicted"] {
-        for (file, expected) in [("landed.txt", "committed"), ("draft.txt", "half done")] {
-            assert_eq!(
-                git(
-                    &remote,
-                    &[
-                        "show",
-                        &format!("refs/heads/xmatrix/handoff/{branch}:{file}")
-                    ],
-                    GIT_LOCAL_TIMEOUT
-                )
-                .await
-                .unwrap(),
-                expected
-            );
-        }
+    for (file, expected) in [("landed.txt", "committed"), ("draft.txt", "half done")] {
+        assert_eq!(
+            git(
+                &source.cwd,
+                &["show", &format!("{}:{file}", captured.commit)],
+                GIT_LOCAL_TIMEOUT
+            )
+            .await
+            .unwrap(),
+            expected
+        );
     }
     let mut stale = exact.clone();
     stale.run_id = "later-run".into();

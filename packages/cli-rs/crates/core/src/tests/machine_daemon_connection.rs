@@ -1136,7 +1136,6 @@ fn machine_stop_result_echoes_exact_abandon_authority() {
         pid: Some(42),
         cleanup_reason: Some("process_terminated".to_string()),
         error: None,
-        handoff_export: None,
         handoff_context: None,
         handoff_package: None,
         relay_lease: None,
@@ -1151,54 +1150,27 @@ fn machine_stop_result_echoes_exact_abandon_authority() {
 }
 
 #[test]
-fn machine_stop_carries_a_handoff_export_both_ways() {
+fn machine_stop_ignores_legacy_handoff_export_field_from_older_hubs() {
     let command: MachineDaemonCommand = serde_json::from_value(serde_json::json!({
         "type": "machine_stop_agent", "requestId": "stop-1", "runId": "run-1",
         "worktreeDisposition": "retain",
         "handoffExport": { "branch": "xmatrix/handoff/abc", "channelId": "channel-1" },
+        "handoffContext": { "maxChars": 60000 },
     }))
-    .expect("parse stop with export");
-    let MachineDaemonCommand::MachineStopAgent { handoff_export, .. } = command else {
+    .expect("parse stop with legacy handoffExport");
+    let MachineDaemonCommand::MachineStopAgent {
+        run_id,
+        handoff_context,
+        ..
+    } = command
+    else {
         panic!("not a stop");
     };
+    assert_eq!(run_id.as_deref(), Some("run-1"));
     assert_eq!(
-        handoff_export,
-        Some(MachineHandoffExport {
-            branch: "xmatrix/handoff/abc".to_string(),
-            channel_id: "channel-1".to_string(),
-        })
+        handoff_context,
+        Some(MachineHandoffContextRequest { max_chars: 60000 })
     );
-    let report = MachineDaemonReport::MachineStopResult {
-        request_id: "stop-1".to_string(),
-        run_id: Some("run-1".to_string()),
-        execution_key: None,
-        agent_id: None,
-        instance_id: None,
-        resume_session_key: None,
-        repo_identity: None,
-        repo_key_id: None,
-        slot_id: None,
-        worktree_disposition: Some(MachineWorktreeDisposition::Retain),
-        ok: true,
-        pid: None,
-        cleanup_reason: Some("process_terminated".to_string()),
-        error: None,
-        handoff_export: Some(MachineHandoffExportResult {
-            branch: "xmatrix/handoff/abc".to_string(),
-            state: "pushed".to_string(),
-            commit: Some("c".repeat(40)),
-            base: Some("b".repeat(40)),
-            dirty: true,
-            error: None,
-        }),
-        handoff_context: None,
-        handoff_package: None,
-        relay_lease: None,
-    };
-    let value = serde_json::to_value(report).expect("serialize stop result");
-    assert_eq!(value["handoffExport"]["state"], "pushed");
-    assert_eq!(value["handoffExport"]["dirty"], true);
-    assert_eq!(value["handoffExport"]["commit"], "c".repeat(40));
 }
 
 #[test]

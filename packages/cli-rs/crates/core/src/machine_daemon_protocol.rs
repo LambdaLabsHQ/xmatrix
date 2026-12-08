@@ -134,36 +134,6 @@ pub enum MachineWorktreeDisposition {
     Abandon,
 }
 
-/// A cross-machine handoff asks the stopping Run's daemon to carry its work:
-/// everything in its checkout, committed or not, is pushed to `branch` on the
-/// repository's remote so a successor elsewhere can continue from it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MachineHandoffExport {
-    pub branch: String,
-    /// The Channel whose Space's GitHub connection authorizes the push.
-    pub channel_id: String,
-}
-
-/// What became of a [`MachineHandoffExport`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MachineHandoffExportResult {
-    pub branch: String,
-    /// `pushed` or `failed`.
-    pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub commit: Option<String>,
-    /// The commit the checkout was on before its uncommitted work was added.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub base: Option<String>,
-    /// Whether uncommitted changes were captured in `commit`.
-    #[serde(default)]
-    pub dirty: bool,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub error: Option<String>,
-}
-
 /// A handoff stop's request for the source's conversation, so a successor
 /// of any harness or model can read what the predecessor saw and did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,8 +437,6 @@ pub enum MachineDaemonCommand {
         preserve_instance_for_reborn: Option<bool>,
         #[serde(default)]
         worktree_disposition: Option<MachineWorktreeDisposition>,
-        #[serde(default)]
-        handoff_export: Option<MachineHandoffExport>,
         #[serde(default)]
         handoff_context: Option<MachineHandoffContextRequest>,
         #[serde(default)]
@@ -987,8 +955,6 @@ pub enum MachineDaemonReport {
         cleanup_reason: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         error: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        handoff_export: Option<MachineHandoffExportResult>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         handoff_context: Option<MachineHandoffContext>,
         #[serde(skip_serializing_if = "Option::is_none", default)]

@@ -4,7 +4,6 @@ import { HANDOFF_CONTEXT_MAX_CHARS, plainRecord as record } from "@xmatrix/proto
 import {
   AgentStopPendingError,
   type ProductAgentInterventionPort,
-  type ProductAgentHandoffExport,
   type ProductAgentKillTarget,
 } from "./product-agent-intervention";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
@@ -90,8 +89,7 @@ export function createProductAgentInterventionAuthorityPort(input: {
   // and returned this exact live target. The command is queued for the
   // Machine owner's daemon, which is where it claims commands.
   async function issueDaemonStop(target: ProductAgentKillTarget, controlId: string, reason: string,
-    channelId: string | undefined, handoff?: { export?: ProductAgentHandoffExport }): Promise<void> {
-    const handoffExport = handoff?.export;
+    channelId: string | undefined, handoff?: { preserveInstanceForReborn?: boolean }): Promise<void> {
     await retryTransient(() =>
       machineDaemonCommand(input.env, {
         commandId: stableCommandId("machine-stop", controlId),
@@ -116,7 +114,7 @@ export function createProductAgentInterventionAuthorityPort(input: {
           // checkout travels: its status is read back under those fields.
           ...(handoff ? { resumeSessionKey: target.resumeSessionKey, ...target.repoPool,
             handoffContext: { maxChars: HANDOFF_CONTEXT_MAX_CHARS } } : {}),
-          ...(handoffExport ? { handoffExport, preserveInstanceForReborn: true } : {}),
+          ...(handoff?.preserveInstanceForReborn ? { preserveInstanceForReborn: true } : {}),
         },
         metadata: {},
         capabilities: [],
@@ -269,7 +267,7 @@ export function createProductAgentInterventionAuthorityPort(input: {
         } });
     },
 
-    async issueHandoffStop(target, controlId, reason, channelId, handoffExport, timeoutMs) {
+    async issueHandoffStop(target, controlId, reason, channelId, preserveInstanceForReborn, timeoutMs) {
       // An exited source may still be sleeping/interrupted. Retire its rest
       // before the successor can reply and wake it; its checkout stays retained.
       const retired = await runtime().stopRestingInstances({ requestId: stableCommandId("handoff-rest-stop", controlId),
@@ -278,10 +276,10 @@ export function createProductAgentInterventionAuthorityPort(input: {
       if (Array.isArray(retired.stopped) && retired.stopped.length > 0) {
         await publishChannelPresenceChanged(input.env, channelId, stoppedInstanceIds(retired.stopped));
       }
-      await issueDaemonStop(target, controlId, reason, channelId, { export: handoffExport });
+      await issueDaemonStop(target, controlId, reason, channelId, { preserveInstanceForReborn });
       const result = await awaitDaemonStopResult(target, controlId, timeoutMs, true);
       if (!result) return { stopped: false };
-      return { stopped: true, ...(record(result.handoffExport) ? { handoffExport: record(result.handoffExport)! } : {}),
+      return { stopped: true,
         ...(record(result.handoffContext) ? { handoffContext: record(result.handoffContext)! } : {}),
         ...(record(result.handoffPackage) ? { handoffPackage: record(result.handoffPackage)! } : {}) };
     },
