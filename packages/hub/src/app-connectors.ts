@@ -1533,8 +1533,8 @@ function extractGitHubWorkflowDispatchInput(
   ref: string;
   inputs: Record<string, GitHubWorkflowInputValue>;
 } | { error: string }) {
-  const match = (body || "").match(
-    /(?:^|\s)[@＠][\u200B-\u200D\uFEFF]*github:dispatch_workflow:([^:\s]+):([^:\s]+):([^\s:]+)(?:\s+([\s\S]+?))?\s*$/i
+  const match = (body || "").trimEnd().match(
+    /(?:^|\s)[@＠][\u200B-\u200D\uFEFF]*github:dispatch_workflow:([^:\s]+):([^:\s]+):([^\s:]+)(?:\s+([\s\S]+))?$/i
   );
   if (!match) return { error: "invalid_github_workflow_dispatch" };
   const parsedRepository = githubRepositoryRef(match[1], connection);
