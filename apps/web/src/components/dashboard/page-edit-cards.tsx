@@ -103,7 +103,7 @@ export function PageEditCards({ edits, channelId, messageId }: {
   const scope = usePageReferenceScope();
   if (!scope) return null;
   return (
-    <div className="app-page-edits mt-1.5 flex max-w-[34rem] flex-col gap-1.5">
+    <div className="app-page-edits mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2">
       {edits.map((edit) => (
         <PageEditCard key={edit.pageId} edit={edit} channelId={channelId} spaceId={scope.spaceId} token={scope.token}
           onOpen={(blockId) => scope.onOpenPage(edit.pageId, blockId, { from: { channelId, messageId } })} />
@@ -118,7 +118,9 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const { user } = useAuth();
   const depth = useMemoryTransclusionDepth();
   const [open, setOpen] = useState(false);
-  const [liveWindowOpen, setLiveWindowOpen] = useState(false);
+  // Embed the live read/write Memory window inline by default so readers immediately
+  // see and edit the live Memory passage right inside the Flow body.
+  const [liveWindowOpen, setLiveWindowOpen] = useState(true);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
   const read = useQueries({

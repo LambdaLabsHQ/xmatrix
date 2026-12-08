@@ -211,6 +211,8 @@ import { MessageUnsentNotice } from "./message-unsent-notice";
 import { NornRequestCard, nornRequestMetadata, type NornCardLiveCursor } from "./norn-request-card";
 import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
+import { MessageMemoryEmbeds } from "./message-memory-embeds";
+import { selectLatestMessageMemoryEmbeds, type InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
@@ -619,6 +621,21 @@ export const MessageTimeline = memo(function MessageTimeline({
   const pageEditsByMessage = useMessagePageEdits(
     channel?.id ?? null, token, visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids ?? NO_IDS : NO_IDS,
   );
+  const inlineMemoryEmbedsByMessage = useMemo(() => {
+    if (inPageMargin || !channel?.id) return new Map<string, readonly InlineMemoryEmbedTarget[]>();
+    return selectLatestMessageMemoryEmbeds(
+      timeline.map((item) => {
+        const key = item.messageId || item.id;
+        const edits = pageEditsByMessage.get(key);
+        return {
+          id: key,
+          body: item.body,
+          recalled: Boolean(item.recalledAt),
+          editedPageIds: edits?.map((edit) => edit.pageId),
+        };
+      }),
+    );
+  }, [channel?.id, inPageMargin, pageEditsByMessage, timeline]);
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
   const timelineById = useMemo(
@@ -2206,6 +2223,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           channel={rowChannel}
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
           pageEdits={pageEditsByMessage.get(messageKey)}
+          memoryEmbeds={inlineMemoryEmbedsByMessage.get(messageKey)}
           agentStops={stopsByMessage.get(messageKey) ?? NO_STOPS}
           stopReceiptsLoaded={isStopCommand(message) ? agentLaunchQuery.data !== undefined || agentLaunchQuery.isError : true}
           invocationRejections={invocationRejectionsByMessage.get(messageKey) ?? NO_REJECTIONS}
@@ -3186,6 +3204,7 @@ const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
   pageEdits,
+  memoryEmbeds,
   agentStops = NO_STOPS,
   stopReceiptsLoaded = false,
   invocationRejections,
@@ -3259,6 +3278,7 @@ const MessageRow = memo(function MessageRow({
   message: TimelineItem;
   agentLaunches: readonly SerializedAgentLaunch[];
   pageEdits?: readonly PageMessageEdit[];
+  memoryEmbeds?: readonly InlineMemoryEmbedTarget[];
   agentStops?: readonly SerializedAgentStop[];
   stopReceiptsLoaded?: boolean;
   invocationRejections?: readonly SerializedAgentInvocationRejection[];
@@ -4855,6 +4875,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {memoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={memoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
         {!recalled && proofSummary && !foldsDiscussionHead && (
           <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
         )}
