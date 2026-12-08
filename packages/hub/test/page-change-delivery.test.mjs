@@ -146,8 +146,9 @@ test("selectPageEditRestingWakePlan wakes resting Flow agents when no live agent
   });
 });
 
-test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow and blocks agent-to-agent edit storms", () => {
-  // Human editing an embedded Memory block inside Flow A wakes Flow A (live + resting), NOT unrelated Flow B.
+test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow and keeps cross-Flow live updates passive", () => {
+  // Human editing an embedded Memory block inside Flow A actively wakes Flow A (live + resting),
+  // while other currently-live linked Flows receive passive non-waking updates only.
   assert.deepEqual(
     pageEditConversationWakePolicy({
       actorKind: "user",
@@ -156,7 +157,7 @@ test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow a
       hasExplicitMentionOrBroadcast: false,
       hasAddedSummons: false,
     }),
-    { wakeLiveUnmentioned: true, allowRestingWake: true },
+    { wakeLiveUnmentioned: true, allowRestingWake: true, deliverPassiveUpdateToLive: true },
   );
   assert.deepEqual(
     pageEditConversationWakePolicy({
@@ -166,7 +167,7 @@ test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow a
       hasExplicitMentionOrBroadcast: false,
       hasAddedSummons: false,
     }),
-    { wakeLiveUnmentioned: false, allowRestingWake: false },
+    { wakeLiveUnmentioned: false, allowRestingWake: false, deliverPassiveUpdateToLive: true },
   );
 
   // Explicit @mention/@all from inside Flow A can still reach resting peers in linked Flow B.
@@ -178,7 +179,7 @@ test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow a
       hasExplicitMentionOrBroadcast: true,
       hasAddedSummons: false,
     }),
-    { wakeLiveUnmentioned: false, allowRestingWake: true },
+    { wakeLiveUnmentioned: false, allowRestingWake: true, deliverPassiveUpdateToLive: true },
   );
 
   // Standalone full-page Human edit wakes live linked peers, but does NOT wake sleeping historical Flows without @mention.
@@ -190,10 +191,10 @@ test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow a
       hasExplicitMentionOrBroadcast: false,
       hasAddedSummons: false,
     }),
-    { wakeLiveUnmentioned: true, allowRestingWake: false },
+    { wakeLiveUnmentioned: true, allowRestingWake: false, deliverPassiveUpdateToLive: true },
   );
 
-  // Agent-authored Page edits NEVER broadcast-wake peers or resting Agents.
+  // Agent-authored Page edits send passive live updates only and NEVER auto-wake peers or resting Agents.
   assert.deepEqual(
     pageEditConversationWakePolicy({
       actorKind: "agent",
@@ -202,6 +203,6 @@ test("pageEditConversationWakePolicy scopes Flow-embedded wakes to source Flow a
       hasExplicitMentionOrBroadcast: false,
       hasAddedSummons: false,
     }),
-    { wakeLiveUnmentioned: false, allowRestingWake: false },
+    { wakeLiveUnmentioned: false, allowRestingWake: false, deliverPassiveUpdateToLive: true },
   );
 });

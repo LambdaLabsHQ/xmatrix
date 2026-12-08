@@ -178,11 +178,13 @@ export function selectPageEditRestingWakePlan(
 
 /**
  * Pure wake-scope policy for a Page edit delivered to a candidate conversation:
- * - Agent-authored Page edits NEVER broadcast-wake peers without an explicit `@mention`/`@all`
- *   (preventing cross-Flow agent-to-agent edit storms).
+ * - Agent-authored Page edits deliver passive `channel_message_updated` context to live peers
+ *   and NEVER auto-wake peers without an explicit `@mention`/`@all` (preventing cross-Flow
+ *   agent-to-agent edit storms).
  * - When a Human edits an embedded Memory block inside specific Flow(s) (`hasExplicitSourceFlows`),
- *   unmentioned edits wake ONLY those source Flow(s) (live or resting) and NEVER wake agents in
- *   unrelated historical `page_links` conversations.
+ *   unmentioned edits actively wake ONLY those source Flow(s) (live or resting), while other
+ *   currently-live linked Flows receive passive non-waking `channel_message_updated` awareness
+ *   (and resting historical Flows stay asleep unless explicitly `@mentioned`/`@all`).
  * - Standalone Page edits (`!hasExplicitSourceFlows`) wake live linked Agents as before, while
  *   resting/sleeping historical Agents only wake on explicit `@mention`/`@all`.
  */
@@ -195,25 +197,33 @@ export function pageEditConversationWakePolicy(input: {
 }): {
   readonly wakeLiveUnmentioned: boolean;
   readonly allowRestingWake: boolean;
+  readonly deliverPassiveUpdateToLive: boolean;
 } {
   if (input.actorKind !== "user") {
-    return { wakeLiveUnmentioned: false, allowRestingWake: false };
+    return {
+      wakeLiveUnmentioned: false,
+      allowRestingWake: false,
+      deliverPassiveUpdateToLive: true,
+    };
   }
   if (input.hasExplicitSourceFlows) {
     if (input.isSourceFlow) {
       return {
         wakeLiveUnmentioned: !input.hasAddedSummons,
         allowRestingWake: true,
+        deliverPassiveUpdateToLive: true,
       };
     }
     return {
       wakeLiveUnmentioned: false,
       allowRestingWake: input.hasExplicitMentionOrBroadcast,
+      deliverPassiveUpdateToLive: true,
     };
   }
   return {
     wakeLiveUnmentioned: !input.hasAddedSummons,
     allowRestingWake: input.hasExplicitMentionOrBroadcast,
+    deliverPassiveUpdateToLive: true,
   };
 }
 
@@ -336,40 +346,26 @@ export async function deliverPageEditToLinkedAgents(
   const hasExplicitMentionOrBroadcast =
     analysis.addedBroadcastMention || analysis.addedExactMentions.length > 0;
 
-  // Agent edits without explicit mentions never wake other Flows, and Human edits inside an
-  // embedded Memory block without explicit mentions only target the host Flow(s).
-  if (input.principal.kind === "agent" && !hasExplicitMentionOrBroadcast) {
-    return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
-  }
-
   let linkedConversationIds: string[] = [];
-  const needLinkedConversations =
-    !hasExplicitSourceFlows ||
-    hasExplicitMentionOrBroadcast ||
-    (input.principal.kind === "user" && analysis.addedSummons.length > 0);
-  if (needLinkedConversations) {
-    try {
-      const listed = await repo.links({
-        requestId: crypto.randomUUID(),
-        spaceId: input.spaceId,
-        pageId: input.pageId,
-        principal: actorPrincipal,
-      });
-      linkedConversationIds = listed.links
-        .filter((link) => link.resolvedAt === null)
-        .map((link) => link.conversationId);
-    } catch {
-      linkedConversationIds = [];
-    }
+  try {
+    const listed = await repo.links({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      pageId: input.pageId,
+      principal: actorPrincipal,
+    });
+    linkedConversationIds = listed.links
+      .filter((link) => link.resolvedAt === null)
+      .map((link) => link.conversationId);
+  } catch {
+    linkedConversationIds = [];
   }
 
   const linkedSet = new Set(linkedConversationIds);
-  const activeConversationIds = hasExplicitSourceFlows && !hasExplicitMentionOrBroadcast
-    ? normalizedSourceIds.slice(0, MAX_LINKED_CONVERSATIONS)
-    : resolvePageEditTargetConversations(
-        normalizedSourceIds,
-        linkedConversationIds,
-      );
+  const activeConversationIds = resolvePageEditTargetConversations(
+    normalizedSourceIds,
+    linkedConversationIds,
+  );
   if (activeConversationIds.length === 0 && !(input.principal.kind === "user" && analysis.addedSummons.length > 0)) {
     return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
   }
@@ -451,7 +447,7 @@ export async function deliverPageEditToLinkedAgents(
           !analysis.addedBroadcastMention &&
           wakeIds.length === 0;
 
-        if (!skipForLiveCoWriter && (wakeAll || wakeIds.length > 0)) {
+        if (!skipForLiveCoWriter && (wakeAll || wakeIds.length > 0 || wakePolicy.deliverPassiveUpdateToLive)) {
           const delivery = await deliverChannelMessage(
             env,
             {
