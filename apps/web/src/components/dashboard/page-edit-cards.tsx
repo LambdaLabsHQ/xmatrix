@@ -11,6 +11,7 @@ import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi } from "@/lib/pages/page-client";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
+import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
@@ -118,9 +119,10 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const { user } = useAuth();
   const depth = useMemoryTransclusionDepth();
   const [open, setOpen] = useState(false);
-  // Embed the live read/write Memory window inline by default so readers immediately
-  // see and edit the live Memory passage right inside the Flow body.
+  // Embed focused live Memory slice(s) inline by default for the exact sections changed
+  // so readers immediately see and edit only the affected range right inside the Flow.
   const [liveWindowOpen, setLiveWindowOpen] = useState(true);
+  const [showAllSlices, setShowAllSlices] = useState(false);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
   const read = useQueries({
@@ -141,6 +143,10 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     if (runs.some(({ from, to }) => body(from) === undefined || body(to) === undefined)) return null;
     return runs.flatMap(({ from, to }) => pageEditGlimpses(body(from)!, body(to)!));
   }, [read.bodies, revisions, runs]);
+  const editedSlices = useMemo(
+    () => (glimpses?.length ? extractEditedMemorySlices(glimpses) : []),
+    [glimpses],
+  );
   // A page the reader cannot open, or an edit that changed only how the text is written, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
   if (failed || !glimpses?.length) return null;
@@ -159,8 +165,9 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     isSameContainer: channelId === edit.pageId,
     canReadHome: true,
   }) === "live_window";
-  const primaryBlockId = glimpses[0]?.blockId || null;
-  const primarySectionTitle = named[0] || null;
+  const primaryBlockId = editedSlices[0]?.blockId || null;
+  const visibleSlices = showAllSlices ? editedSlices : editedSlices.slice(0, MAX_VISIBLE_EDIT_SLICES);
+  const hiddenSliceCount = Math.max(0, editedSlices.length - visibleSlices.length);
   return (
     <div className="app-page-edit rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3 pt-2 pb-1.5" data-testid="page-edit-card" data-open={open || undefined}>
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
@@ -193,7 +200,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
             ? <button type="button" className={`app-page-edit-more p-0 text-muted-foreground hover:text-foreground ${btnFocus}`} onClick={() => setOpen(true)}>{glimpses.length - PREVIEW} more</button>
             : <span />}
           <span className="inline-flex items-center gap-3">
-            {canShowLiveWindow && (
+            {canShowLiveWindow && editedSlices.length > 0 && (
               <button
                 type="button"
                 data-testid="page-edit-live-window-toggle"
@@ -209,18 +216,38 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
             </button>
           </span>
         </p>
-        {liveWindowOpen && canShowLiveWindow && (
-          <MemoryLiveBlockWindow
-            spaceId={spaceId}
-            hostContainerId={channelId}
-            pageId={edit.pageId}
-            pageTitle={edit.title}
-            blockId={primaryBlockId}
-            sectionTitle={primarySectionTitle}
-            token={token}
-            onOpenPage={(_targetPageId, targetBlockId) => onOpen(targetBlockId ?? null)}
-            onClose={() => setLiveWindowOpen(false)}
-          />
+        {liveWindowOpen && canShowLiveWindow && visibleSlices.length > 0 && (
+          <div data-testid="page-edit-memory-slices" className="mt-1.5 flex flex-col gap-1.5">
+            {visibleSlices.map((target) => (
+              <MemoryLiveBlockWindow
+                key={target.blockId || "__preamble__"}
+                spaceId={spaceId}
+                hostContainerId={channelId}
+                pageId={edit.pageId}
+                pageTitle={edit.title}
+                blockId={target.blockId}
+                sectionTitle={target.sectionTitle}
+                focusTexts={target.focusTexts}
+                allowPreamble={target.blockId === ""}
+                skipEmptyBody={!target.hasNonRemoval}
+                hideWhenUnavailable
+                embeddedInEditCard
+                collapsible
+                token={token}
+                onOpenPage={(_targetPageId, targetBlockId) => onOpen(targetBlockId ?? null)}
+              />
+            ))}
+            {hiddenSliceCount > 0 && (
+              <button
+                type="button"
+                data-testid="page-edit-more-slices"
+                onClick={() => setShowAllSlices(true)}
+                className={`self-start px-1 py-0.5 text-[12px] font-medium text-muted-foreground hover:text-foreground ${btnFocus}`}
+              >
+                +{hiddenSliceCount} more edited {hiddenSliceCount === 1 ? "section" : "sections"}
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

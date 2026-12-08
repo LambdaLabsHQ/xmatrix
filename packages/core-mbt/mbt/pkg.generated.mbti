@@ -332,9 +332,13 @@ pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
 
 pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn memory_slice_focus_window(Int32, Int32, Int32, Int32, Int32) -> MemorySliceFocusWindow
+
 pub fn memory_transclusion_edit_authority(Bool, Bool, Bool) -> Int32
 
 pub fn memory_transclusion_render_mode(Int32, Bool, Bool) -> Int32
+
+pub fn memory_transclusion_slice_mode(Int32, Bool, Bool, Bool) -> Int32
 
 pub fn memory_transclusion_unplace_effect(Bool, Bool) -> Int32
 
@@ -756,6 +760,13 @@ pub struct MarkdownBracketSpan {
   label_start : Int32
   label_end : Int32
   span_end : Int32
+}
+
+pub(all) struct MemorySliceFocusWindow {
+  start_block : Int32
+  end_block : Int32
+  omitted_before : Int32
+  omitted_after : Int32
 }
 
 pub struct NormalizedSelectionSpan {

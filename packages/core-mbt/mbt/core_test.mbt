@@ -1663,6 +1663,44 @@ test "memory transclusion invariants" {
   assert_eq(@core.memory_transclusion_unplace_effect(true, true), 0)
   assert_eq(@core.memory_transclusion_unplace_effect(false, false), 0)
   assert_eq(@core.memory_transclusion_unplace_effect(false, true), 1)
+
+  // Scoped slice mode: 0=unavailable, 1=chip_only (incl. unscoped), 2=live_slice
+  assert_eq(@core.memory_transclusion_slice_mode(0, false, false, true), 0)
+  assert_eq(@core.memory_transclusion_slice_mode(0, false, true, false), 1)
+  assert_eq(@core.memory_transclusion_slice_mode(1, false, true, true), 1)
+  assert_eq(@core.memory_transclusion_slice_mode(0, true, true, true), 1)
+  assert_eq(@core.memory_transclusion_slice_mode(0, false, true, true), 2)
+
+  // Focus window bounds & partition conservation
+  let small = @core.memory_slice_focus_window(4, 1, 2, 1, 6)
+  assert_eq(small.start_block, 0)
+  assert_eq(small.end_block, 3)
+  assert_eq(small.omitted_before, 0)
+  assert_eq(small.omitted_after, 0)
+
+  let mid = @core.memory_slice_focus_window(20, 12, 13, 1, 6)
+  assert_eq(mid.start_block, 11)
+  assert_eq(mid.end_block, 14)
+  assert_eq(mid.omitted_before, 11)
+  assert_eq(mid.omitted_after, 5)
+
+  let lead = @core.memory_slice_focus_window(20, 0, 0, 6, 6)
+  assert_eq(lead.start_block, 0)
+  assert_eq(lead.end_block, 5)
+  assert_eq(lead.omitted_before, 0)
+  assert_eq(lead.omitted_after, 14)
+
+  let tail = @core.memory_slice_focus_window(20, 19, 19, 2, 6)
+  assert_eq(tail.start_block, 17)
+  assert_eq(tail.end_block, 19)
+  assert_eq(tail.omitted_before, 17)
+  assert_eq(tail.omitted_after, 0)
+
+  let wide_focus = @core.memory_slice_focus_window(20, 4, 15, 1, 6)
+  assert_eq(wide_focus.start_block, 4)
+  assert_eq(wide_focus.end_block, 9)
+  assert_eq(wide_focus.omitted_before, 4)
+  assert_eq(wide_focus.omitted_after, 10)
 }
 
 test "memory organizer guardrails and scheduling" {
