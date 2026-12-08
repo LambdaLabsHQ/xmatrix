@@ -511,3 +511,25 @@ export function extractEditedMemorySlices(
     };
   });
 }
+
+/**
+ * Drops a leading Markdown heading in display mode when the window header already
+ * renders the exact same page title or section heading, preserving the raw heading for edits.
+ */
+export function stripRedundantLeadingHeading(
+  markdown: string,
+  pageTitle: string,
+  sectionTitle: string | null,
+): string {
+  const trimmed = markdown.replace(/^\uFEFF/u, "").trimStart();
+  const match = /^( {0,3}(#{1,6})[ \t]+([^\n]+?)(?:[ \t]+#+[ \t]*)?)(?:\r?\n|$)/u.exec(trimmed);
+  if (!match) return markdown;
+  const level = match[2]!.length;
+  const headingText = match[3]!.trim();
+  const expected = sectionTitle ? sectionTitle.trim() : level === 1 ? pageTitle.trim() : null;
+  if (!expected || headingText.toLocaleLowerCase() !== expected.toLocaleLowerCase()) {
+    return markdown;
+  }
+  const remainder = trimmed.slice(match[0].length).replace(/^\r?\n+/u, "");
+  return remainder.length > 0 ? remainder : markdown;
+}
