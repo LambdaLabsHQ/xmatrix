@@ -5,12 +5,15 @@ import {
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { ArrowUp, Loader2, Paperclip, X } from "lucide-react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
+import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor";
+import { LocalHumanInputCursor } from "@/components/pages/local-human-input-cursor";
 import {
   CommentAuthorMeta,
   CommentBubbleIcon,
@@ -22,6 +25,7 @@ import {
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { UserFacingProblem } from "@/lib/user-facing-error";
+import type { PlacedCommentCursor } from "./channel-attention-projection";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import {
   DEFAULT_INLINE_COMMENT_ALIGNMENT,
@@ -37,7 +41,14 @@ import {
 import { resolveBlockStreamView } from "./channel-block-stream-store";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import { useBlockStreamEntry } from "./use-channel-live";
-import { WorkingCursorCaret } from "./workspace-shell-rich-message";
+import type { BlockAttachedCursorItem } from "./working-cursor-row";
+import { resolveWorkingCursorColor } from "./working-cursor-state";
+
+export interface CommentThreadLocalCursor {
+  readonly label: string;
+  readonly color: string;
+  readonly face: FaceOf;
+}
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 
@@ -230,6 +241,8 @@ function InlineCommentComposerCard({
   quote,
   range,
   anchorAlignment,
+  localCursor,
+  onPresenceChange,
   onUploadImage,
   onSubmit,
   onCancel,
@@ -238,20 +251,29 @@ function InlineCommentComposerCard({
   readonly quote: string;
   readonly range: CommentDraftAnchor["range"];
   readonly anchorAlignment?: InlineCommentAnchorAlignment;
+  readonly localCursor?: CommentThreadLocalCursor;
+  readonly onPresenceChange?: (verb: "writing" | "idle") => void;
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly onSubmit: (formattedBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
 }) {
   const [text, setText] = useState("");
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const inputWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const paste = useCommentPasteAttachments(onUploadImage);
   const actions = useCommentActionRunner();
   const viewerFace = useViewerCommentFace();
+  const presenceChangeRef = useRef(onPresenceChange);
+  presenceChangeRef.current = onPresenceChange;
 
   useEffect(() => {
     cardRef.current?.scrollIntoView({ block: "nearest" });
     inputRef.current?.focus({ preventScroll: true });
+    presenceChangeRef.current?.("writing");
+    return () => {
+      presenceChangeRef.current?.("idle");
+    };
   }, []);
 
   const submitting = actions.busyAction === "submit";
@@ -284,7 +306,7 @@ function InlineCommentComposerCard({
       className={chrome.className}
     >
       {chrome.pointerNode}
-      <div className="flex items-start gap-2">
+      <div ref={inputWrapRef} className="relative flex items-start gap-2">
         <span className="mt-0.5 shrink-0 text-foreground/70">
           {viewerFace
             ? <Face of={viewerFace} size="xs" shape="circle" />
@@ -296,8 +318,11 @@ function InlineCommentComposerCard({
           value={text}
           disabled={submitting}
           onPaste={paste.handlePaste}
+          onFocus={() => onPresenceChange?.("writing")}
+          onBlur={() => onPresenceChange?.("idle")}
           onChange={(event) => {
             setText(event.target.value);
+            onPresenceChange?.("writing");
             event.currentTarget.style.height = "auto";
             event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 180)}px`;
           }}
@@ -313,6 +338,18 @@ function InlineCommentComposerCard({
           placeholder="添加评论…"
           className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground caret-current placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
         />
+        {localCursor && (
+          <LocalHumanInputCursor
+            inputRef={inputRef}
+            containerRef={inputWrapRef}
+            label={localCursor.label}
+            color={localCursor.color}
+            face={localCursor.face}
+            hasPlaceholder={!text}
+            editable={!submitting}
+            statusText="正在写"
+          />
+        )}
       </div>
 
       <PendingCommentAttachmentsStrip
@@ -354,6 +391,9 @@ interface CommentThreadEntry {
   readonly id: string;
   readonly messageId?: string;
   readonly author: string;
+  readonly senderKind?: "user" | "agent" | "system" | "app";
+  readonly senderId?: string;
+  readonly senderInstanceId?: string;
   readonly face?: FaceOf;
   readonly sentAt: string;
   readonly body?: string;
@@ -366,38 +406,109 @@ interface CommentThreadEntry {
   readonly onDiscardFailed?: () => void;
 }
 
+function renderPlacedCommentCursor(
+  cursor: PlacedCommentCursor,
+  blockId: string,
+  options?: {
+    readonly streaming?: boolean;
+    readonly typing?: boolean;
+    readonly className?: string;
+    readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
+  },
+) {
+  const { descriptor } = cursor;
+  const actorKey = `${descriptor.actorKind}:${descriptor.actorId}`;
+  const live = descriptor.showCaret;
+  return (
+    <PageCollaborativeCursor
+      key={actorKey}
+      actorKey={actorKey}
+      blockId={blockId}
+      color={descriptor.color}
+      actorKind={descriptor.actorKind}
+      label={descriptor.label}
+      statusText={descriptor.verbText || undefined}
+      face={descriptor.face}
+      liveInstanceId={live ? descriptor.liveInstanceId : undefined}
+      persistedWorkStartedAt={live ? descriptor.persistedWorkStartedAt : undefined}
+      live={live}
+      parked={!live}
+      streaming={options?.streaming}
+      typing={options?.typing}
+      className={options?.className}
+      onFlagClick={options?.onCursorClick
+        ? (event) => options.onCursorClick!(descriptor, event)
+        : undefined}
+    />
+  );
+}
+
 /**
  * Renders a comment root/reply body identically across live-streaming (`writing`),
  * in-place `block_stream_v1` edits, optimistic pending sends, and persisted
  * history so writing and committed replies never diverge in layout or content.
  */
 function InlineCommentEntryBody({
-  messageId,
-  body,
-  renderedBody,
-  writing,
+  commentId,
+  entry,
+  entryCursors,
   renderBody,
+  onCursorClick,
 }: {
-  readonly messageId?: string;
-  readonly body?: string;
-  readonly renderedBody?: ReactNode;
-  readonly writing?: boolean;
+  readonly commentId: string;
+  readonly entry: CommentThreadEntry;
+  readonly entryCursors?: readonly PlacedCommentCursor[];
   readonly renderBody?: (markdown: string) => ReactNode;
+  readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }) {
-  const blockStreamView = resolveBlockStreamView(useBlockStreamEntry(messageId), undefined);
-  const rawBody = blockStreamView?.text ?? body;
+  const blockStreamView = resolveBlockStreamView(useBlockStreamEntry(entry.messageId), undefined);
+  const rawBody = blockStreamView?.text ?? entry.body;
   const unifiedStream = useSmoothStreamState(rawBody, Boolean(blockStreamView?.streaming));
   const effectiveBody = unifiedStream.text ?? rawBody;
+  const isTyping = unifiedStream.advancing;
+  const cursorBlockId = entry.messageId ?? commentId;
+
+  let cursorNodes: ReactNode = null;
+  if (entryCursors && entryCursors.length > 0) {
+    cursorNodes = (
+      <span className="inline-flex flex-wrap items-center gap-1 align-baseline" data-comment-entry-writing={entry.writing ? "true" : undefined}>
+        {entryCursors.map((cursor) => renderPlacedCommentCursor(cursor, cursorBlockId, {
+          streaming: Boolean(entry.writing || blockStreamView?.streaming || unifiedStream.advancing),
+          typing: isTyping,
+          onCursorClick,
+        }))}
+      </span>
+    );
+  } else if (entry.writing) {
+    const actorKind: "agent" | "user" = entry.senderKind === "user" ? "user" : "agent";
+    const actorId = actorKind === "agent"
+      ? (entry.senderInstanceId || entry.senderId || entry.author)
+      : (entry.senderId || entry.author);
+    const color = resolveWorkingCursorColor({ kind: actorKind, id: actorId, name: entry.author });
+    cursorNodes = (
+      <span className="inline-flex items-center align-baseline" data-comment-entry-writing="true">
+        <PageCollaborativeCursor
+          actorKey={`${actorKind}:${actorId}`}
+          blockId={cursorBlockId}
+          color={color}
+          actorKind={actorKind}
+          label={entry.author}
+          statusText="正在写"
+          face={entry.face}
+          liveInstanceId={actorKind === "agent" && entry.senderInstanceId ? entry.senderInstanceId : undefined}
+          live
+          streaming
+          typing={isTyping}
+        />
+      </span>
+    );
+  }
   return (
     <>
       {renderBody && effectiveBody !== undefined
         ? (effectiveBody ? renderBody(effectiveBody) : null)
-        : renderedBody}
-      {writing && (
-        <span className="inline-flex items-center align-baseline" data-comment-entry-writing="true">
-          <WorkingCursorCaret color="var(--primary)" />
-        </span>
-      )}
+        : entry.renderedBody}
+      {cursorNodes}
     </>
   );
 }
@@ -406,6 +517,8 @@ interface CommentCardSharedProps {
   readonly canEdit: boolean;
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
+  readonly localCursor?: CommentThreadLocalCursor;
+  readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
 
 /** Unified in-flow paper comment thread card embedded directly in the document body. */
@@ -415,6 +528,10 @@ export function InlineCommentThreadCard({
   entries,
   canEdit,
   anchorAlignment,
+  cursors,
+  localCursor,
+  onCursorClick,
+  onPresenceChange,
   renderBody,
   serverActionsEnabled = true,
   replySubmitEnabled = true,
@@ -429,6 +546,8 @@ export function InlineCommentThreadCard({
   readonly status: "open" | "resolving";
   readonly entries: readonly CommentThreadEntry[];
   readonly anchorAlignment?: InlineCommentAnchorAlignment;
+  readonly cursors?: readonly PlacedCommentCursor[];
+  readonly onPresenceChange?: (verb: "reading" | "writing" | "idle") => void;
   readonly renderBody?: (markdown: string) => ReactNode;
   /** Gates server mutations (`resolve`, `dismiss`, `promote`) while keeping identical card chrome across pending -> persisted. */
   readonly serverActionsEnabled?: boolean;
@@ -440,10 +559,24 @@ export function InlineCommentThreadCard({
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
   const [replyText, setReplyText] = useState("");
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const replyWrapRef = useRef<HTMLDivElement | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const writingPresenceRef = useRef(false);
+  const presenceChangeRef = useRef(onPresenceChange);
+  presenceChangeRef.current = onPresenceChange;
   const paste = useCommentPasteAttachments(onUploadImage);
   const actions = useCommentActionRunner();
   const viewerFace = useViewerCommentFace();
+
+  useEffect(() => {
+    return () => {
+      if (writingPresenceRef.current) {
+        writingPresenceRef.current = false;
+        presenceChangeRef.current?.("idle");
+      }
+    };
+  }, []);
 
   const submitting = actions.busyAction === "reply";
   const resolving = actions.busyAction === "resolve" || actions.busyAction === "dismiss";
@@ -502,69 +635,90 @@ export function InlineCommentThreadCard({
     </div>
   ) : null;
 
+  const entryCursorsByKey = new Map<string, PlacedCommentCursor[]>();
+  const threadFooterCursors: PlacedCommentCursor[] = [];
+  const entryKeySet = new Set<string>();
+  for (const entry of entries) {
+    entryKeySet.add(entry.id);
+    if (entry.messageId) entryKeySet.add(entry.messageId);
+  }
+  for (const cursor of cursors ?? []) {
+    if (cursor.entryId && entryKeySet.has(cursor.entryId)) {
+      const list = entryCursorsByKey.get(cursor.entryId);
+      if (list) list.push(cursor);
+      else entryCursorsByKey.set(cursor.entryId, [cursor]);
+    } else {
+      threadFooterCursors.push(cursor);
+    }
+  }
+
   const entryList = (
     <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
-      {entries.map((entry) => (
-        <div
-          key={entry.id}
-          data-comment-entry-id={entry.messageId ?? entry.id}
-          data-comment-entry-status={entry.sendStatus}
-          className="min-w-0"
-        >
-          <div className="flex items-center gap-1.5">
-            <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
-            {entry.sendStatus === "pending" && (
-              <span className="text-[11px] text-muted-foreground">发送中…</span>
+      {entries.map((entry) => {
+        const entryCursors = (entry.messageId ? entryCursorsByKey.get(entry.messageId) : undefined)
+          ?? entryCursorsByKey.get(entry.id);
+        return (
+          <div
+            key={entry.id}
+            data-comment-entry-id={entry.messageId ?? entry.id}
+            data-comment-entry-status={entry.sendStatus}
+            className="min-w-0"
+          >
+            <div className="flex items-center gap-1.5">
+              <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
+              {entry.sendStatus === "pending" && (
+                <span className="text-[11px] text-muted-foreground">发送中…</span>
+              )}
+            </div>
+            <div className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]">
+              <InlineCommentEntryBody
+                commentId={commentId}
+                entry={entry}
+                entryCursors={entryCursors}
+                renderBody={renderBody}
+                onCursorClick={onCursorClick}
+              />
+            </div>
+            {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
+              <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
+                <span className={statusInkClass("alert")}>
+                  {entry.sendError || (entry.sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败")}
+                </span>
+                {entry.onRetryFailed && (
+                  <button
+                    type="button"
+                    onClick={entry.onRetryFailed}
+                    className="cursor-pointer font-medium text-foreground underline underline-offset-2"
+                  >
+                    重试
+                  </button>
+                )}
+                {entry.onDiscardFailed && (
+                  <button
+                    type="button"
+                    onClick={entry.onDiscardFailed}
+                    className="cursor-pointer text-muted-foreground hover:text-foreground"
+                  >
+                    删除
+                  </button>
+                )}
+              </div>
+            )}
+            {entry.attachments && entry.attachments.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[26px]">
+                {entry.attachments.map((attachment) => (
+                  <CommentAttachmentItem
+                    key={attachment.id}
+                    messageId={entry.messageId}
+                    attachment={attachment}
+                    resolveUrl={resolveAttachmentUrl}
+                  />
+                ))}
+              </div>
             )}
           </div>
-          <div className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]">
-            <InlineCommentEntryBody
-              messageId={entry.messageId}
-              body={entry.body}
-              renderedBody={entry.renderedBody}
-              writing={entry.writing}
-              renderBody={renderBody}
-            />
-          </div>
-          {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
-            <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
-              <span className={statusInkClass("alert")}>
-                {entry.sendError || (entry.sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败")}
-              </span>
-              {entry.onRetryFailed && (
-                <button
-                  type="button"
-                  onClick={entry.onRetryFailed}
-                  className="cursor-pointer font-medium text-foreground underline underline-offset-2"
-                >
-                  重试
-                </button>
-              )}
-              {entry.onDiscardFailed && (
-                <button
-                  type="button"
-                  onClick={entry.onDiscardFailed}
-                  className="cursor-pointer text-muted-foreground hover:text-foreground"
-                >
-                  删除
-                </button>
-              )}
-            </div>
-          )}
-          {entry.attachments && entry.attachments.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[26px]">
-              {entry.attachments.map((attachment) => (
-                <CommentAttachmentItem
-                  key={attachment.id}
-                  messageId={entry.messageId}
-                  attachment={attachment}
-                  resolveUrl={resolveAttachmentUrl}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -572,11 +726,15 @@ export function InlineCommentThreadCard({
 
   return (
     <PaperPopover
+      ref={cardRef}
       data-reduction-request-card={status}
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
       {...chrome.dataAttrs}
-      onClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (!writingPresenceRef.current) onPresenceChange?.("reading");
+      }}
       style={chrome.style}
       className={chrome.className}
     >
@@ -585,6 +743,20 @@ export function InlineCommentThreadCard({
         {entryList}
         {actionControls}
       </div>
+
+      {threadFooterCursors.length > 0 && (
+        <div
+          data-comment-cursors={commentId}
+          className="mt-2 flex flex-wrap items-center gap-1.5 pl-[26px]"
+        >
+          {threadFooterCursors.map((cursor) =>
+            renderPlacedCommentCursor(cursor, commentId, {
+              className: "ml-0!",
+              onCursorClick,
+            }),
+          )}
+        </div>
+      )}
 
       {(actions.error || paste.uploadError) && (
         <p role="alert" className={statusInkClass("alert", "mt-2 text-[12px]")}>
@@ -599,7 +771,7 @@ export function InlineCommentThreadCard({
             uploadingCount={paste.uploadingCount}
             onRemove={paste.removeAttachment}
           />
-          <div className="flex items-start gap-2">
+          <div ref={replyWrapRef} className="relative flex items-start gap-2">
             {viewerFace && (
               <span className="mt-0.5 shrink-0">
                 <Face of={viewerFace} size="xs" shape="circle" />
@@ -611,8 +783,21 @@ export function InlineCommentThreadCard({
               value={replyText}
               disabled={submitting}
               onPaste={paste.handlePaste}
+              onFocus={() => {
+                writingPresenceRef.current = true;
+                onPresenceChange?.("writing");
+              }}
+              onBlur={(event) => {
+                writingPresenceRef.current = false;
+                const stayedInsideCard = Boolean(
+                  event.relatedTarget instanceof Node && cardRef.current?.contains(event.relatedTarget),
+                );
+                onPresenceChange?.(stayedInsideCard ? "reading" : "idle");
+              }}
               onChange={(event) => {
                 setReplyText(event.target.value);
+                writingPresenceRef.current = true;
+                onPresenceChange?.("writing");
                 event.currentTarget.style.height = "auto";
                 event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 140)}px`;
               }}
@@ -625,6 +810,18 @@ export function InlineCommentThreadCard({
               placeholder="回复…"
               className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground caret-current placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
             />
+            {localCursor && (
+              <LocalHumanInputCursor
+                inputRef={replyInputRef}
+                containerRef={replyWrapRef}
+                label={localCursor.label}
+                color={localCursor.color}
+                face={localCursor.face}
+                hasPlaceholder={!replyText}
+                editable={!submitting && replySubmitEnabled}
+                statusText="正在写"
+              />
+            )}
             <button
               type="button"
               data-action="reply-reduction-request"
@@ -647,6 +844,9 @@ export interface CommentSlotMessageLike {
   readonly messageId?: string;
   readonly clientMessageId?: string;
   readonly author: string;
+  readonly senderKind?: "user" | "agent" | "system" | "app";
+  readonly senderId?: string;
+  readonly senderInstanceId?: string;
   readonly face?: FaceOf;
   readonly sentAt: string;
   readonly body: string;
@@ -662,6 +862,8 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   readonly activeComposer: CommentDraftAnchor | null;
   readonly getMessageById: (id: string) => T | undefined;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
+  readonly cursorsByThread?: ReadonlyMap<string, readonly PlacedCommentCursor[]>;
+  readonly onCommentPresenceChange?: (blockId: string, verb: "reading" | "writing" | "idle") => void;
   readonly renderBody: (markdown: string) => ReactNode;
   readonly onCancelComposer: () => void;
   readonly onCommitComposerDraft: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
@@ -680,13 +882,18 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   for (const id of options.commentIds) {
     if (id === "__draft__" && options.activeComposer) {
       const targetMessage = options.getMessageById(options.activeComposer.targetMessageId);
+      const targetId = options.activeComposer.targetMessageId;
       nodes.push(
         <InlineCommentComposerCard
           key="__draft__"
-          targetMessageId={options.activeComposer.targetMessageId}
+          targetMessageId={targetId}
           quote={options.activeComposer.quote}
           range={options.activeComposer.range}
           anchorAlignment={options.anchorAlignments?.get("__draft__")}
+          localCursor={options.localCursor}
+          onPresenceChange={options.onCommentPresenceChange
+            ? (verb) => options.onCommentPresenceChange!(targetId, verb)
+            : undefined}
           onUploadImage={options.onUploadImage}
           onCancel={options.onCancelComposer}
           onSubmit={async (formattedBody, attachments) => {
@@ -712,6 +919,9 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
       id: item.id,
       ...(item.messageId ? { messageId: item.messageId } : {}),
       author: item.author,
+      ...(item.senderKind ? { senderKind: item.senderKind } : {}),
+      ...(item.senderId ? { senderId: item.senderId } : {}),
+      ...(item.senderInstanceId ? { senderInstanceId: item.senderInstanceId } : {}),
       ...(item.face ? { face: item.face } : {}),
       sentAt: item.sentAt,
       body,
@@ -731,6 +941,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
       ...thread.replies.map((reply) => toEntry(reply, reply.body)),
     ];
     const mountKey = commentThreadMountKey(thread.root) || thread.id;
+    const presenceBlockId = thread.root.messageId ?? thread.id;
     nodes.push(
       <InlineCommentThreadCard
         key={mountKey}
@@ -739,6 +950,12 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         entries={entries}
         canEdit={cardState.showThreadChrome}
         anchorAlignment={options.anchorAlignments?.get(id)}
+        cursors={options.cursorsByThread?.get(thread.id)}
+        localCursor={options.localCursor}
+        onCursorClick={options.onCursorClick}
+        onPresenceChange={options.onCommentPresenceChange && thread.root.messageId
+          ? (verb) => options.onCommentPresenceChange!(presenceBlockId, verb)
+          : undefined}
         renderBody={options.renderBody}
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}

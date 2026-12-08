@@ -405,7 +405,7 @@ export interface RecentOffscreenUpdate {
 
 /** True when a presence record represents an update/work worth surfacing at the viewport edge. */
 export function isOffscreenNotablePresence(record: WorkingPresenceRecord): boolean {
-  return cursorIsOffscreenNotable(record.verb, record.actor.kind === "user");
+  return cursorIsOffscreenNotable(record.verb);
 }
 
 export interface OffscreenCursorLayoutItem {

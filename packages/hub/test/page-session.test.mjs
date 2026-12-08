@@ -926,6 +926,20 @@ test("reading another section moves an Agent's section, not the caret it left at
   assert.deepEqual(agentState(ann).cursor, cursor);
 });
 
+test("agentViewing carries commentId and activity for inline Page comments and clears commentId when returning to section prose", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+  h.session.agentViewing(agent, "status", { activity: "writing", commentId: "comment-42" });
+  assert.equal(agentState(ann).block, "status");
+  assert.equal(agentState(ann).activity, "writing");
+  assert.equal(agentState(ann).commentId, "comment-42");
+
+  h.session.agentViewing(agent, "notes");
+  assert.equal(agentState(ann).block, "notes");
+  assert.equal(agentState(ann).activity, "viewing");
+  assert.equal(agentState(ann).commentId, undefined);
+});
+
 test("people's heartbeats renew a resting Agent caret before readers would drop it", async () => {
   const h = harness();
   const ann = await annConnected(h);

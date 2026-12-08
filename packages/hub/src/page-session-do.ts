@@ -541,9 +541,19 @@ export class RelayPageSession extends DurableObject<Env> {
         return Response.json({ ok: true });
       }
       if (request.method === "POST" && url.pathname === "/internal/view") {
-        const body = await request.json() as { principal: PageSessionPrincipal; blockId: string };
+        const body = await request.json() as {
+          principal: PageSessionPrincipal;
+          blockId: string;
+          activity?: "viewing" | "editing" | "writing";
+          commentId?: string;
+        };
         await this.ready();
-        if (this.ctx.getWebSockets().length && this.session.loaded) this.session.agentViewing(body.principal, body.blockId);
+        if (this.ctx.getWebSockets().length && this.session.loaded) {
+          this.session.agentViewing(body.principal, body.blockId, {
+            ...(body.activity ? { activity: body.activity } : {}),
+            ...(body.commentId ? { commentId: body.commentId } : {}),
+          });
+        }
         return Response.json({ ok: true });
       }
       if (request.method === "POST" && url.pathname === "/internal/reload") {

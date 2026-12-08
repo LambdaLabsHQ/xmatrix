@@ -158,7 +158,7 @@ pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
 
 pub fn cursor_ink_span_bounds(Int32, Int32, Int32) -> InkSpan
 
-pub fn cursor_is_offscreen_notable(Int32, Bool) -> Bool
+pub fn cursor_is_offscreen_notable(Int32) -> Bool
 
 pub fn cursor_offscreen_priority(Bool, Int32, Bool) -> Int32
 

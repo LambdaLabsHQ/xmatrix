@@ -490,8 +490,7 @@ export function cursor_offscreen_priority(waiting_on_viewer: MoonBit.Bool,
                                           verb: MoonBit.Int,
                                           active: MoonBit.Bool): MoonBit.Int;
 
-export function cursor_is_offscreen_notable(verb: MoonBit.Int,
-                                            is_user: MoonBit.Bool): MoonBit.Bool;
+export function cursor_is_offscreen_notable(verb: MoonBit.Int): MoonBit.Bool;
 
 export function reborn_reuse_session_key(is_deleted: MoonBit.Bool,
                                          has_prior_session_key: MoonBit.Bool,

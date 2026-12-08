@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
-import { ArrowUpRight, BookOpen, Check, Clock, Compass, Files, FileText, LayoutDashboard, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowUpRight, BookOpen, Check, Clock, Files, FileText, LayoutDashboard, Lock, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useAuth } from "@/lib/auth-context";
@@ -314,7 +314,70 @@ function useTreeOverviewSummary(
   return { childrenOf, roots, overview, waitingRequests, left };
 }
 
-/** Compact single-line Space Overview entry pinned at the top of the unified desktop sidebar. */
+function OverviewRowBody({
+  left,
+  selected,
+  onOpen,
+  className,
+}: {
+  left: { changed: number; needs: number; problems: number } | null;
+  selected: boolean;
+  onOpen: () => void;
+  className?: string;
+}) {
+  const parts: ReactNode[] = [];
+  if (left) {
+    if (left.changed > 0) parts.push(<span key="changed">{left.changed} changed</span>);
+    if (left.needs > 0) {
+      parts.push(
+        <span key="needs" className="font-[620] text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">
+          {left.needs} need you
+        </span>,
+      );
+    }
+    if (left.problems > 0) {
+      parts.push(
+        <span key="problems" className="font-[620] text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">
+          {left.problems} {left.problems === 1 ? "problem" : "problems"}
+        </span>,
+      );
+    }
+  }
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      data-testid="page-overview-row"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      className={cn(
+        "app-page-overview-row app-list-row flex w-full min-w-0 cursor-pointer flex-col justify-center gap-0.5 text-left [--app-row-title-box-h:30px]",
+        selected && "app-page-row-selected",
+        className,
+      )}
+    >
+      <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
+        <LayoutDashboard className="size-4 shrink-0" aria-hidden="true" />
+        <span className="app-list-row-title min-w-0 flex-1 truncate">{OVERVIEW_TITLE}</span>
+      </span>
+      <span className="app-list-row-meta truncate tabular-nums">
+        {!left ? "\u00a0" : parts.length > 0 ? parts.map((part, idx) => (
+          <Fragment key={idx}>
+            {idx > 0 && " · "}
+            {part}
+          </Fragment>
+        )) : "All caught up"}
+      </span>
+    </div>
+  );
+}
+
+/** Prominent Space-level Overview entry pinned at the top of the unified desktop sidebar, flush above Flow. */
 export function UnifiedOverviewEntry({
   spaceId,
   token,
@@ -332,71 +395,22 @@ export function UnifiedOverviewEntry({
   const tree = usePageTree(spaceId, token, { live: paneActive });
   const { roots, left } = useTreeOverviewSummary(spaceId, token, channels, tree.data);
   if (!tree.isLoading && roots.length === 0) return null;
-  const parts: ReactNode[] = [];
-  if (left) {
-    if (left.changed > 0) parts.push(<span key="changed">{left.changed} changed</span>);
-    if (left.needs > 0) parts.push(<span key="needs" className="font-[660] text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">{left.needs} need you</span>);
-    if (left.problems > 0) {
-      parts.push(
-        <span key="problems" className="font-[660] text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">
-          {left.problems} {left.problems === 1 ? "problem" : "problems"}
-        </span>,
-      );
-    }
-  }
   return (
-    <div data-testid="page-overview-entry" className="mb-3 shrink-0">
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={onOpen}
-        data-testid="page-overview-row"
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onOpen();
-          }
-        }}
-        className={cn(
-          "app-unified-overview-row app-list-row flex w-full min-w-0 cursor-pointer items-center gap-1.5 px-[18px] text-left [--app-row-min-h:38px] [--app-row-py:0px] [--app-row-title-box-h:auto]",
-          selected && "app-page-row-selected",
-        )}
-      >
-        <span className="app-page-row-title-line flex min-w-0 items-center gap-1.5">
-          <Compass className="size-[15px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
-          <span className="min-w-0 truncate [font-family:var(--font-heading-family)] text-[14px] font-[700] tracking-[-0.015em] text-[var(--app-panel-ink,var(--foreground))]">{OVERVIEW_TITLE}</span>
-        </span>
-        {left && (
-          <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1.5 truncate [font-family:var(--font-heading-family)] text-[11.4px] font-[560] text-[var(--app-panel-ink-faint,var(--muted-foreground))] tabular-nums">
-            {parts.length > 0
-              ? parts.map((part, idx) => (
-                  <span key={idx} className="inline-flex items-center gap-1.5">
-                    {idx > 0 && <span aria-hidden="true">·</span>}
-                    {part}
-                  </span>
-                ))
-              : <span>All caught up</span>}
-          </span>
-        )}
-      </div>
+    <div data-testid="page-overview-entry" className="shrink-0">
+      <OverviewRowBody
+        left={left}
+        selected={selected}
+        onOpen={onOpen}
+        className="app-unified-overview-row [--app-overview-row-start:18px]"
+      />
     </div>
   );
 }
 
 function OverviewRow({ left, selected, onOpen }: { left: { changed: number; needs: number; problems: number } | null; selected: boolean; onOpen: () => void }) {
-  const holds = left ? [left.changed > 0 && `${left.changed} changed`, left.needs > 0 && `${left.needs} need you`,
-    left.problems > 0 && `${left.problems} ${left.problems === 1 ? "problem" : "problems"}`].filter(Boolean).join(" · ") : "";
   return (
     <li>
-      <div role="button" tabIndex={0} onClick={onOpen} data-testid="page-overview-row"
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }}
-        className={cn("app-page-overview-row app-list-row flex min-w-0 cursor-pointer flex-col justify-center", selected && "app-page-row-selected")}>
-        <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-          <LayoutDashboard className="size-4 shrink-0" />
-          <span className="app-list-row-title min-w-0 flex-1 truncate">{OVERVIEW_TITLE}</span>
-        </span>
-        <span className="app-list-row-meta truncate">{!left ? "\u00a0" : holds || "All caught up"}</span>
-      </div>
+      <OverviewRowBody left={left} selected={selected} onOpen={onOpen} />
     </li>
   );
 }

@@ -951,38 +951,107 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     return result;
   }));
 
-  const pageCommentTarget = async (c: Context<{ Bindings: Env }>) => ({
-    requestId: crypto.randomUUID(),
-    spaceId: c.req.param("spaceId")!,
-    pageId: c.req.param("pageId")!,
-    principal: await principal(c),
-  });
+  const pageCommentTarget = async (c: Context<{ Bindings: Env }>) => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    return {
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId")!,
+      pageId: c.req.param("pageId")!,
+      authUser,
+      principal: runPrincipalOf(authUser),
+    };
+  };
+
+  const recordAgentPageCommentAttention = (
+    c: Context<{ Bindings: Env }>,
+    target: { spaceId: string; pageId: string; authUser: AuthUser },
+    input: { verb: "reading" | "writing" | "editing"; blockId?: string; commentId?: string },
+  ) => {
+    const runPrincipal = target.authUser.agentRun;
+    if (!runPrincipal) return;
+    const focusBlockId = input.commentId?.trim() || input.blockId?.trim() || target.pageId;
+    scheduleAgentRunAttention(c, runPrincipal, {
+      containerKind: "page",
+      containerId: target.pageId,
+      blockId: focusBlockId,
+      verb: input.verb,
+      source: input.verb === "reading" ? "explicit_read" : "explicit_write",
+      object: "评论",
+    });
+    if (c.env.RELAY_PAGE_SESSION) {
+      const activity = input.verb === "reading" ? "viewing" : input.verb;
+      const notify = sessionCall(c.env, target.spaceId, target.pageId, "/internal/view", {
+        principal: sessionPrincipal(target.authUser, runPrincipal.channelId),
+        blockId: input.blockId?.trim() ?? "",
+        activity,
+        ...(input.commentId?.trim() ? { commentId: input.commentId.trim() } : {}),
+      }).then(() => undefined, () => undefined);
+      try {
+        c.executionCtx.waitUntil(notify);
+      } catch {
+        // Unit tests often invoke Hono routes without an executionCtx.
+      }
+    }
+  };
+
+  const runPageCommentMutation = async <T extends { comment: { blockId: string; commentId: string } }>(
+    c: Context<{ Bindings: Env }>,
+    verb: "writing" | "editing",
+    execute: (target: Awaited<ReturnType<typeof pageCommentTarget>>) => Promise<T>,
+  ): Promise<T> => {
+    const target = await pageCommentTarget(c);
+    const result = await execute(target);
+    recordAgentPageCommentAttention(c, target, {
+      verb,
+      blockId: result.comment.blockId,
+      commentId: result.comment.commentId,
+    });
+    return result;
+  };
 
   app.get(`${base}/:pageId/comments`, async (c) => run(c, async () => {
     const rawInclude = c.req.query("includeResolved");
-    return repository(c.env).listComments({
-      ...(await pageCommentTarget(c)),
+    const target = await pageCommentTarget(c);
+    const result = await repository(c.env).listComments({
+      requestId: target.requestId,
+      spaceId: target.spaceId,
+      pageId: target.pageId,
+      principal: target.principal,
       includeResolved: rawInclude === "true" || rawInclude === "1",
     });
+    const firstOpen = result.comments.find((item) => item.status !== "resolved") ?? result.comments[0];
+    recordAgentPageCommentAttention(c, target, {
+      verb: "reading",
+      ...(firstOpen?.blockId ? { blockId: firstOpen.blockId } : {}),
+      ...(firstOpen?.commentId ? { commentId: firstOpen.commentId } : {}),
+    });
+    return result;
   }));
 
   app.post(`${base}/:pageId/comments`, async (c) => run(c, async () => {
     const body = await json(c);
-    return repository(c.env).createComment({
-      ...(await pageCommentTarget(c)),
+    return runPageCommentMutation(c, "writing", (target) => repository(c.env).createComment({
+      requestId: target.requestId,
+      spaceId: target.spaceId,
+      pageId: target.pageId,
+      principal: target.principal,
       ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
       ...(body.anchor && typeof body.anchor === "object" ? { anchor: body.anchor as PageLinkAnchor } : {}),
       body: body.body,
-    });
+    }));
   }));
 
   app.post(`${base}/:pageId/comments/:commentId/replies`, async (c) => run(c, async () => {
     const body = await json(c);
-    return repository(c.env).replyComment({
-      ...(await pageCommentTarget(c)),
-      commentId: c.req.param("commentId"),
+    const commentId = c.req.param("commentId");
+    return runPageCommentMutation(c, "writing", (target) => repository(c.env).replyComment({
+      requestId: target.requestId,
+      spaceId: target.spaceId,
+      pageId: target.pageId,
+      principal: target.principal,
+      commentId,
       body: body.body,
-    });
+    }));
   }));
 
   app.patch(`${base}/:pageId/comments/:commentId`, async (c) => run(c, async () => {
@@ -993,12 +1062,16 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (body.status !== undefined && !status) {
       throw new PageControlError("invalid_request", 400, "Invalid comment status");
     }
-    return repository(c.env).updateComment({
-      ...(await pageCommentTarget(c)),
-      commentId: c.req.param("commentId"),
+    const commentId = c.req.param("commentId");
+    return runPageCommentMutation(c, "editing", (target) => repository(c.env).updateComment({
+      requestId: target.requestId,
+      spaceId: target.spaceId,
+      pageId: target.pageId,
+      principal: target.principal,
+      commentId,
       ...(status !== undefined ? { status } : {}),
       ...(typeof body.promotedConversationId === "string" ? { promotedConversationId: body.promotedConversationId } : {}),
-    });
+    }));
   }));
 
   app.get("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
