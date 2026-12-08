@@ -2,17 +2,14 @@
 /// Verified working-cursor geometry, viewport bucketing, and collaborative ink-span algebra.
 
 ///|
+/// Both Humans and Agents are offscreen-notable for every active verb (`reading`,
+/// `thinking`, `tool`, `writing`, `editing`, `waiting`, and forward-compatible active
+/// verbs); only `idle` (`0`) stays off the viewport edge rail.
 #export_name("cursor_is_offscreen_notable")
-pub fn cursor_is_offscreen_notable(verb : Int, is_user : Bool) -> Bool where {
-  proof_ensure: res => if verb == 0 {
-    !res
-  } else if is_user && verb == 1 {
-    !res
-  } else {
-    res
-  },
+pub fn cursor_is_offscreen_notable(verb : Int) -> Bool where {
+  proof_ensure: res => res == (verb != 0),
 } {
-  verb != 0 && !(is_user && verb == 1)
+  verb != 0
 }
 
 ///|

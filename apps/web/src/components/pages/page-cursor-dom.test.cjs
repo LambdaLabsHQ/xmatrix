@@ -5,6 +5,8 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 const {
   buildUnifiedPageCursorElement,
   buildUnifiedPageSelectionAttrs,
+  collectPageCommentAwarenessCursors,
+  formatPageAwarenessActivity,
   isPrimaryAgentAwarenessClient,
 } = require("./page-cursor-dom.ts");
 
@@ -143,4 +145,54 @@ test("isPrimaryAgentAwarenessClient enforces at most one Yjs awareness cursor pe
   assert.equal(isPrimaryAgentAwarenessClient(states, 20, { ownClientId: 99, meta }), true);
   assert.equal(isPrimaryAgentAwarenessClient(states, 21, { ownClientId: 99, meta }), true);
   assert.equal(isPrimaryAgentAwarenessClient(states, 11, { ownClientId: 11, meta }), false);
+});
+
+test("Page cursor activity and inline comment awareness render viewing and editing identically for Humans and Agents", () => {
+  assert.equal(formatPageAwarenessActivity("viewing", false), "在看");
+  assert.equal(formatPageAwarenessActivity("editing", false), "正在改");
+  assert.equal(formatPageAwarenessActivity("writing", false), "正在写");
+  assert.equal(formatPageAwarenessActivity("thinking", false), "思考中");
+  assert.equal(formatPageAwarenessActivity("editing", true), undefined);
+
+  const restore = installMinimalDom();
+  try {
+    const humanEditing = buildUnifiedPageCursorElement(
+      { id: "u-1", name: "Daniel", color: "#2563eb", kind: "user" },
+      10,
+      false,
+      { activity: "editing" },
+    );
+    const pill = humanEditing.children.find((child) => typeof child === "object" && child.tagName === "DIV");
+    assert.equal(pill.children.length, 3);
+    assert.equal(pill.children[2].className, "ProseMirror-yjs-cursor-status");
+    assert.equal(pill.children[2].textContent, "· 正在改");
+
+    const agentReading = buildUnifiedPageCursorElement(
+      { id: "a-1", name: "claude:1", color: "#d46a3c", kind: "agent", harness: "claude" },
+      11,
+      false,
+      { activity: "viewing" },
+    );
+    const agentPill = agentReading.children.find((child) => typeof child === "object" && child.tagName === "DIV");
+    assert.equal(agentPill.children.length, 3);
+    assert.equal(agentPill.children[2].textContent, "· 在看");
+  } finally {
+    restore();
+  }
+
+  const states = new Map([
+    [1, { user: { id: "u-self", name: "Me", color: "#111111", kind: "user" }, commentId: "c-1", activity: "editing" }],
+    [2, { user: { id: "u-alice", name: "Alice", color: "#2563eb", kind: "user" }, commentId: "c-1", activity: "viewing" }],
+    [3, { user: { id: "a-1", name: "claude:1", color: "#d46a3c", kind: "agent", harness: "claude" }, commentId: "c-1", activity: "writing" }],
+    [4, { user: { id: "u-bob", name: "Bob", color: "#059669", kind: "user" }, activity: "editing" }],
+  ]);
+  const byComment = collectPageCommentAwarenessCursors(states, { ownClientId: 1 });
+  const c1 = byComment.get("c-1") ?? [];
+  assert.equal(c1.length, 2);
+  assert.equal(c1[0].actorKind, "user");
+  assert.equal(c1[0].statusText, "在看");
+  assert.equal(c1[0].live, false);
+  assert.equal(c1[1].actorKind, "agent");
+  assert.equal(c1[1].statusText, "正在写");
+  assert.equal(c1[1].live, true);
 });

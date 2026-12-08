@@ -1065,10 +1065,27 @@ export class PageSession {
     awarenessProtocol.applyAwarenessUpdate(this.awareness, encoding.toUint8Array(encoder), "agent");
   }
 
-  /** Shows an Agent reading a block, as its cursor, for readers of the page. */
-  agentViewing(principal: PageSessionPrincipal, blockId: string): void {
-    this.agentAwareness(principal, { user: { name: principal.label, color: pageAuthorColor(principal),
-      kind: principal.kind, conversationId: principal.conversationId ?? null }, activity: "viewing", block: blockId });
+  /** Shows an Agent reading or commenting on a block/comment, as its cursor, for readers of the page. */
+  agentViewing(
+    principal: PageSessionPrincipal,
+    blockId: string,
+    options?: { activity?: "viewing" | "editing" | "writing"; commentId?: string },
+  ): void {
+    const activity = options?.activity === "editing" || options?.activity === "writing"
+      ? options.activity
+      : "viewing";
+    const commentId = options?.commentId?.trim();
+    this.agentAwareness(principal, {
+      user: {
+        name: principal.label,
+        color: pageAuthorColor(principal),
+        kind: principal.kind,
+        conversationId: principal.conversationId ?? null,
+      },
+      activity,
+      block: blockId,
+      ...(commentId ? { commentId } : {}),
+    });
   }
 
   /**
