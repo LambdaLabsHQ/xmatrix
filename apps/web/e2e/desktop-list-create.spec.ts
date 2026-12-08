@@ -6,31 +6,8 @@ import { startedMarkdown } from "./page-document-fixture";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, installPageTreeStubs, openWorkspaceWithStubs }
   from "./workspace-fixtures";
 
-/* A desktop list leads with its +: its first row, full width and square like
-   the rows, set apart by its tone. Its label sits centred in a quieter ink
-   than the rows' names, Ctrl/⌘+N at the row's end on the label's baseline.
-   Nothing floats over what is open. */
-
-/** Where a text box's baseline sits: an empty inline-block's bottom rests on it. */
-const baseline = (element: Element) => {
-  const probe = document.createElement("span");
-  probe.style.display = "inline-block";
-  element.append(probe);
-  const y = probe.getBoundingClientRect().bottom;
-  probe.remove();
-  return y;
-};
-
-/** The label is centred in the row; the shortcut ends at the row's inset, on the label's baseline. */
-async function expectCentredWithShortcut(create: ReturnType<Page["locator"]>) {
-  const label = create.locator(".app-list-row-title");
-  const hint = create.locator(".app-list-create-shortcut");
-  await expect(hint).toHaveText(/^(⌘N|Ctrl\+N)$/u);
-  const [box, labelBox, hintBox] = await Promise.all([create.boundingBox(), label.boundingBox(), hint.boundingBox()]);
-  expect(labelBox!.x + labelBox!.width / 2).toBeCloseTo(box!.x + box!.width / 2, 0);
-  expect(box!.x + box!.width - (hintBox!.x + hintBox!.width)).toBeCloseTo(20, 0);
-  expect(await hint.evaluate(baseline)).toBeCloseTo(await label.evaluate(baseline), 0);
-}
+/* In the unified desktop sidebar, New flow lives compactly in the Space header
+   and New memory lives inline inside the Memory band. Nothing floats over what is open. */
 
 test.use(E2E_DESKTOP_CONTEXT);
 
