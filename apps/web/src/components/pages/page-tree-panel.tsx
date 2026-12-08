@@ -567,7 +567,7 @@ export function PageTreePanel({
   if (embedded) {
     return (
       <section
-        className="app-unified-memory-section flex min-h-0 flex-1 flex-col pt-5"
+        className="app-unified-memory-section flex min-h-0 flex-1 flex-col"
         data-testid="page-tree"
         aria-label="Memory"
       >
@@ -590,7 +590,7 @@ export function PageTreePanel({
           </button>
         </div>
         <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
-          <div className="app-material-scroll-content min-h-full pt-1 pb-5">
+          <div className="app-material-scroll-content min-h-full pb-5">
             {listBody}
           </div>
         </div>

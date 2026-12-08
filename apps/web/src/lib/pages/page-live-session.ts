@@ -19,6 +19,7 @@ const PAGE_SESSION_PROTOCOL = "xmatrix-page-v2.";
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 const MESSAGE_NOTICE = 2;
+const PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE = 4009;
 
 function hubSocketUrl(socketPath: string): string {
   const url = new URL(socketPath, normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL));
@@ -60,6 +61,8 @@ export class PageLiveSession {
   private destroyed = false;
   private parked: boolean;
   private accessRevoked = false;
+  private lineageReset = false;
+  private docEpoch: string | null = null;
   private user: { id?: string; name: string; color: string };
   /** The page's document (docs/design/pages-live-document.md §4.1), which the editor binds. */
   readonly fragment = this.doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
@@ -152,6 +155,10 @@ export class PageLiveSession {
         this.emit({ type: "status", connected: false });
       },
       onClose: (event) => {
+        if (event.code === PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE) {
+          this.triggerLineageReset();
+          return "stop";
+        }
         // Access revoked (4003) or the page removed (4004): there is nothing to reconnect to.
         if (event.code !== 4003 && event.code !== 4004) return "reconnect";
         this.accessRevoked = true;
@@ -186,6 +193,7 @@ export class PageLiveSession {
     return !this.destroyed
       && !this.leaving
       && !this.accessRevoked
+      && !this.lineageReset
       && this.pageId !== null
       && this.making === null
       && !this.madeHandoffPending;
@@ -253,6 +261,17 @@ export class PageLiveSession {
     for (const listener of this.listeners) listener(notice);
   }
 
+  private triggerLineageReset(reason?: string, docEpoch?: string): void {
+    if (this.lineageReset) return;
+    this.lineageReset = true;
+    this.connection.stop();
+    this.emit({
+      type: "session-reset",
+      ...(reason ? { reason } : {}),
+      ...(docEpoch ? { docEpoch } : {}),
+    });
+  }
+
   private send(data: Uint8Array): void {
     const socket = this.connection.current;
     if (socket?.readyState === WebSocket.OPEN) socket.send(data);
@@ -308,7 +327,18 @@ export class PageLiveSession {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), this);
     } else if (type === MESSAGE_NOTICE) {
       const notice = JSON.parse(decoding.readVarString(decoder)) as PageSessionNotice;
+      if (notice.type === "session-reset") {
+        this.triggerLineageReset(notice.reason, notice.docEpoch);
+        return;
+      }
       if (notice.type === "session") {
+        if (typeof notice.docEpoch === "string" && notice.docEpoch.length > 0) {
+          if (this.docEpoch !== null && this.docEpoch !== notice.docEpoch) {
+            this.triggerLineageReset("crdt_lineage_mismatch", notice.docEpoch);
+            return;
+          }
+          this.docEpoch = notice.docEpoch;
+        }
         this.canEdit = notice.canEdit;
         this.headRevision = notice.headRevision;
       }

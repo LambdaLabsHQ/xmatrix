@@ -685,7 +685,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
                 flowPaneBounded ? "overflow-y-auto" : "overflow-visible",
               )}
             >
-              <div className="app-material-scroll-content pt-1 pb-0.5 md:pt-1">
+              <div className="app-material-scroll-content">
                 {flowListContent}
               </div>
             </div>

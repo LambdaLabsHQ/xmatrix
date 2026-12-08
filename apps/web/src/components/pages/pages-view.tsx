@@ -475,54 +475,77 @@ function PagesView({
 
   useEffect(() => {
     if (!spaceId || (!pageId && !pending) || !userId || !hasToken) return;
-    const made = madeSession.current;
-    madeSession.current = null;
-    const kept = made && made.pageId === pageId ? made : null;
-    if (made && !kept) made.destroy();
-    const sessionUser = { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) };
-    const acquiredFromPool = !kept && !pending && pageId !== null && Boolean(documentSessionPool);
-    const live = kept ?? (acquiredFromPool
-      ? documentSessionPool!.pool.acquire({
-          spaceId,
-          pageId: pageId!,
-          userId,
-          token: tokenRef.current,
-          user: sessionUser,
-        }).session
-      : new PageLiveSession({
-          spaceId, pageId, token: tokenRef.current,
-          user: sessionUser,
-          ...(pending ? {
-            make: (doc: Uint8Array) => make.current(doc).catch((cause: unknown) => {
-              setNotice(userErrorMessage(cause, "Couldn't create the page"));
-              throw cause;
-            }),
-          } : {}),
-        }));
-    if (!kept) {
-      setSession(live);
-      setSessionState(initialPageSession(pending, live));
-    }
-    const off = live.on((event) => {
-      setSessionState((s) => stepPageSession(s, event, live.underway));
-      if (event.type === "made") {
-        madeHere.current = event.pageId;
-        if (event.seeded) madeSession.current = live;
-        selectPage.current(event.pageId);
-      } else if (event.type === "committed") {
-        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree-agents") });
-      } else if (event.type === "suggestion") {
-        waitingRefetch.current();
-      }
-    });
-    return () => {
-      off();
-      if (madeSession.current === live) return;
+    let disposed = false;
+    let lineageResets = 0;
+    let currentLive: PageLiveSession | null = null;
+    let currentOff: (() => void) | null = null;
+    const disposeCurrent = () => {
+      currentOff?.();
+      currentOff = null;
+      const live = currentLive;
+      currentLive = null;
+      if (!live || madeSession.current === live) return;
       if (documentSessionPool && live.pageId !== null) {
         documentSessionPool.pool.release(spaceId, live.pageId, live);
       } else {
         live.destroy();
       }
+    };
+    const mountSession = (reuseMade: boolean) => {
+      if (disposed) return;
+      const made = reuseMade ? madeSession.current : null;
+      if (reuseMade) madeSession.current = null;
+      const kept = made && made.pageId === pageId ? made : null;
+      if (made && !kept) made.destroy();
+      const sessionUser = { ...(userId ? { id: userId } : {}), name: userName, color: pageAuthorColor({ kind: "user", id: userId }) };
+      const acquiredFromPool = !kept && !pending && pageId !== null && Boolean(documentSessionPool);
+      const live = kept ?? (acquiredFromPool
+        ? documentSessionPool!.pool.acquire({
+            spaceId,
+            pageId: pageId!,
+            userId,
+            token: tokenRef.current,
+            user: sessionUser,
+          }).session
+        : new PageLiveSession({
+            spaceId, pageId, token: tokenRef.current,
+            user: sessionUser,
+            ...(pending ? {
+              make: (doc: Uint8Array) => make.current(doc).catch((cause: unknown) => {
+                setNotice(userErrorMessage(cause, "Couldn't create the page"));
+                throw cause;
+              }),
+            } : {}),
+          }));
+      currentLive = live;
+      if (!kept) {
+        setSession(live);
+        setSessionState(initialPageSession(pending, live));
+      }
+      currentOff = live.on((event) => {
+        setSessionState((s) => stepPageSession(s, event, live.underway));
+        if (event.type === "made") {
+          madeHere.current = event.pageId;
+          if (event.seeded) madeSession.current = live;
+          selectPage.current(event.pageId);
+        } else if (event.type === "committed") {
+          void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree-agents") });
+        } else if (event.type === "suggestion") {
+          waitingRefetch.current();
+        } else if (event.type === "session-reset" && !disposed && currentLive === live && lineageResets < 3) {
+          lineageResets += 1;
+          if (documentSessionPool && live.pageId !== null) {
+            documentSessionPool.pool.evict(spaceId, live.pageId);
+          }
+          disposeCurrent();
+          mountSession(false);
+        }
+      });
+    };
+    mountSession(true);
+    return () => {
+      disposed = true;
+      disposeCurrent();
       setSession(null);
       setSessionState(initialPageSession(false));
       setChangesOpen(false);
