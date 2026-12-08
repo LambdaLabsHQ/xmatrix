@@ -45,7 +45,7 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
   MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionTurnInterruptChip, MentionSummonPending, MentionControlChip,
   MentionRefusedLifecycleChip } from "./mention-invocation-chip";
 import { mentionOnly, summonStartingUntil } from "./summon-start";
-import { handoffSuccessorLaunch, segmentMessageInteraction, type InteractionSegment } from "./mention-invocation-state";
+import { handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
 import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, literalMentionSourceOffsets, nonOperationalMentionRanges, parsePresentedRoutingDecision, type NonOperationalMentionRange } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
@@ -125,7 +125,11 @@ function RecordedRejectionChip({ rejection, labelContent, announcement, scope }:
    presence report, and must not run all the text again. */
 const MentionIndexContext = createContext<MentionReadIndex | null>(null);
 const MentionReceiptContext = createContext<Omit<MentionReadChannelScope, "index"> | null>(null);
-const MessageScopeContext = createContext<MentionReadMessageScope | null>(null);
+type ResolvedMentionReadMessageScope = MentionReadMessageScope & {
+  launchMatches?: MessageLaunchMatches;
+};
+
+const MessageScopeContext = createContext<ResolvedMentionReadMessageScope | null>(null);
 const OperationalMentionContext = createContext(true);
 
 export function useMentionReadIndex(): MentionReadIndex | null {
@@ -164,7 +168,26 @@ export function MentionReadMessageScopeProvider({
   scope: MentionReadMessageScope;
   children: ReactNode;
 }) {
-  return <MessageScopeContext.Provider value={scope}>{children}</MessageScopeContext.Provider>;
+  const launchMatches = useMemo(() => {
+    const source = scope.sourceBody;
+    const launches = scope.launches ?? [];
+    const rejections = scope.rejections ?? [];
+    if (!source || (!launches.length && !rejections.length) || !/[@＠]/u.test(source)) {
+      return undefined;
+    }
+    const ranges = scope.nonOperationalRanges ?? nonOperationalMentionRanges(source);
+    return matchMessageLaunches(
+      source,
+      launches,
+      rejections,
+      (start) => isMentionAddressStart(source, start) && isOperationalMentionStart(start, ranges),
+    );
+  }, [scope.sourceBody, scope.launches, scope.rejections, scope.nonOperationalRanges]);
+  const value = useMemo<ResolvedMentionReadMessageScope>(
+    () => (launchMatches ? { ...scope, launchMatches } : scope),
+    [scope, launchMatches],
+  );
+  return <MessageScopeContext.Provider value={value}>{children}</MessageScopeContext.Provider>;
 }
 
 /**
@@ -202,21 +225,29 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
 }) {
   const operational = useContext(OperationalMentionContext);
   const scope = useContext(MessageScopeContext);
-  const allowed = useMemo(() => {
+  const { allowed, sourceOffset } = useMemo(() => {
     if (rawMarkdown) {
       const ranges = /[@＠]/u.test(text) ? nonOperationalMentionRanges(text) : [];
-      return (start: number) => isMentionAddressStart(text, start) && isOperationalMentionStart(start, ranges);
+      return {
+        allowed: (start: number) => isMentionAddressStart(text, start) && isOperationalMentionStart(start, ranges),
+        sourceOffset: undefined,
+      };
     }
-    if (sourcePosition === undefined) return () => true;
-    if (!sourcePosition || !scope?.sourceBody) return () => false;
+    if (sourcePosition === undefined) return { allowed: () => true, sourceOffset: undefined };
+    if (!sourcePosition || !scope?.sourceBody) return { allowed: () => false, sourceOffset: undefined };
     const source = scope.sourceBody;
     const positions = literalMentionSourceOffsets(source.slice(sourcePosition.start, sourcePosition.end), text);
     const ranges = scope.nonOperationalRanges ?? nonOperationalMentionRanges(source);
-    return (start: number) => {
+    const toSourceOffset = (start: number) => {
       const original = positions?.get(start);
-      if (original === undefined) return false;
-      const absolute = original + sourcePosition.start;
-      return isMentionAddressStart(source, absolute) && isOperationalMentionStart(absolute, ranges);
+      return original === undefined ? undefined : original + sourcePosition.start;
+    };
+    return {
+      allowed: (start: number) => {
+        const absolute = toSourceOffset(start);
+        return absolute !== undefined && isMentionAddressStart(source, absolute) && isOperationalMentionStart(absolute, ranges);
+      },
+      sourceOffset: toSourceOffset,
     };
   }, [rawMarkdown, text, sourcePosition, scope?.sourceBody, scope?.nonOperationalRanges]);
   const base = useContext(MentionIndexContext);
@@ -240,6 +271,7 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
     const turnInterrupt = rawTurnInterrupt && hasInterruptEvidence ? rawTurnInterrupt : undefined;
     return segmentMessageInteraction<MentionReadTarget>(text, {
       continuations: scope?.continuations, rejections: scope?.rejections, launches,
+      ...(sourceOffset && scope?.launchMatches ? { launchMatches: scope.launchMatches, sourceOffset } : {}),
       ...(stop ? { stop } : {}),
       ...(turnInterrupt ? { turnInterrupt } : {}),
       ...(scope?.controls ? { controls: scope.controls } : {}),
@@ -249,7 +281,7 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
       nornInstanceAddress: scope?.nornDelivery?.address,
       mentions: run => splitMentionSegments(run, index ? index(run) : null),
     }, allowed);
-  }, [text, allowed, base, scope?.continuations, scope?.rejections, scope?.launches,
+  }, [text, allowed, sourceOffset, base, scope?.continuations, scope?.rejections, scope?.launches, scope?.launchMatches,
     scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt,
     scope?.launchStatusUnavailable, scope?.nornDelivery?.address]);
   if (!operational) return <PageReferenceRichText text={text} />;
