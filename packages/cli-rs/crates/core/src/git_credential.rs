@@ -88,8 +88,11 @@ fn holds_commit(commit: &str, cwd: &std::path::Path) -> bool {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    // Never trigger a promisor lazy-fetch on partial clones (`--filter=blob:none`):
+    // probing a missing retired root must inspect local objects only.
     command
         .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+        .env("GIT_NO_LAZY_FETCH", "1")
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -394,6 +397,71 @@ mod tests {
         assert!(!holds_retired_history("LambdaLabsHQ/xmatrix", &dir));
         assert!(!holds_retired_history("other/repo", &dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn partial_clone_does_not_lazy_fetch_missing_commit_during_retired_check() {
+        let root = std::env::temp_dir().join(format!("xm-retired-promisor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let remote = root.join("remote.git");
+        let seed = root.join("seed");
+        let clone = root.join("clone");
+        std::fs::create_dir_all(&seed).unwrap();
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&root, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        git(&remote, &["config", "uploadpack.allowFilter", "true"]);
+        git(
+            &remote,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        // Seed an unrelated retired branch on the remote and a separate public main branch.
+        git(&seed, &["init", "-q", "-b", "retired"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "retired root"]);
+        let retired_commit = git(&seed, &["rev-parse", "HEAD"]);
+        git(&seed, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&seed, &["push", "-q", "origin", "retired"]);
+        git(&seed, &["checkout", "-q", "--orphan", "main"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "public root"]);
+        git(&seed, &["push", "-q", "origin", "main"]);
+        git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+        // Single-branch partial clone of `main` does not hold `retired_commit`,
+        // even though the promisor remote can serve it on lazy fetch.
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                "--single-branch",
+                "--branch",
+                "main",
+                "--filter=blob:none",
+                remote.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            !holds_commit(&retired_commit, &clone),
+            "retired check must not lazy-fetch a missing commit from promisor remote"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn input(lines: &[&str]) -> BTreeMap<String, String> {
