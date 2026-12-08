@@ -96,26 +96,28 @@ test.describe("on a desktop", () => {
   test("the Pages area lands on the Overview, where what waits is answered and a problem checked off", async ({ page: browser }) => {
     await openDesktopPages(browser);
 
-    // Its compact single-line row leads the unified sidebar above Flow and Memory, flat and full-width.
+    // Its prominent two-line row leads the unified sidebar flush above Flow and Memory, flat and full-width.
     const sidebar = browser.getByTestId("unified-flow-memory-sidebar");
     const tree = browser.getByTestId("page-tree");
     const row = sidebar.getByTestId("page-overview-row");
     const flowHeader = sidebar.getByTestId("flow-section-header");
     await expect(row).toContainText("Overview");
     await expect(row.locator(".app-page-row-title-line"), "no bare number: each count says what it counts").toHaveText("Overview");
-    await expect(row, "what changed leads: it is what the Overview is for").toContainText("2 changed");
-    await expect(row).toContainText("2 need you");
-    await expect(row).toContainText("1 problem");
+    await expect(row, "what changed leads: it is what the Overview is for").toContainText("2 changed · 2 need you · 1 problem");
     await expect(tree).not.toContainText("Recent changes");
     const [rowBox, flowBox, pageBox] = await Promise.all([
       row.boundingBox(),
       flowHeader.boundingBox(),
       tree.locator(".app-page-row").first().boundingBox(),
     ]);
-    expect(rowBox!.y + rowBox!.height).toBeLessThanOrEqual(flowBox!.y);
-    expect(rowBox!.height).toBeGreaterThanOrEqual(36);
+    expect(Math.abs(rowBox!.y + rowBox!.height - flowBox!.y), "Overview highlight sits flush above the Flow band").toBeLessThanOrEqual(0.5);
+    expect(rowBox!.height).toBeGreaterThanOrEqual(84);
+    expect(rowBox!.height).toBeGreaterThan(pageBox!.height + 20);
     expect(rowBox!.width, "it runs the list's width like any row").toBeCloseTo(pageBox!.width, 0);
     await expect(row).toHaveCSS("border-radius", "0px");
+    await expect(row.locator(".app-list-row-title")).toHaveCSS("font-size", "22px");
+    const titleOverflow = await row.locator(".app-list-row-title").evaluate((el) => el.scrollWidth > el.clientWidth);
+    expect(titleOverflow, "Overview title is never truncated by counts").toBe(false);
 
     // The view is a board, not a page: no title line, no editor; what changed is told in the wide column, what waits beside it.
     const view = browser.getByTestId("pages-overview");
