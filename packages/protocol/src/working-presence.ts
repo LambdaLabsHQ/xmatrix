@@ -65,6 +65,13 @@ export interface WorkingPresenceInput {
    * anchor to the preceding committed block id so other viewers can resolve it.
    */
   blockId?: string;
+  /**
+   * Optional target Memory page id when an Agent's live attention cursor has moved from
+   * its host Flow onto a Memory page (`containerKind === "page"`). Allows the host Flow
+   * to render the Agent's single live cursor directly inside the matching embedded Memory
+   * window without drawing a duplicate cursor on Channel prose.
+   */
+  targetPageId?: string;
   /** Optional 0-based UTF-16 character offset within the addressed chunk for character-exact cursors. */
   charOffset?: number;
   /** Optional UTF-16 end character offset (`>= charOffset`) for an active character range. */
@@ -92,6 +99,7 @@ export interface WorkingPresenceInput {
 export interface WorkingPresenceRecord {
   actor: WorkingPresenceActor;
   blockId?: string;
+  targetPageId?: string;
   charOffset?: number;
   charEnd?: number;
   verb: WorkingPresenceVerb;
@@ -153,6 +161,7 @@ export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput 
     return undefined;
   }
   const rawBlockId = value.blockId ?? undefined;
+  const rawTargetPageId = value.targetPageId ?? undefined;
   const rawCharOffset = value.charOffset ?? undefined;
   const rawCharEnd = value.charEnd ?? undefined;
   const rawObject = value.object ?? undefined;
@@ -163,6 +172,11 @@ export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput 
   if (rawBlockId !== undefined) {
     blockId = boundedId(rawBlockId);
     if (!blockId) return undefined;
+  }
+  let targetPageId: string | undefined;
+  if (rawTargetPageId !== undefined) {
+    targetPageId = boundedId(rawTargetPageId);
+    if (!targetPageId) return undefined;
   }
   let charOffset: number | undefined;
   if (rawCharOffset !== undefined) {
@@ -199,6 +213,7 @@ export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput 
   return {
     verb: verb as WorkingPresenceVerb,
     ...(blockId ? { blockId } : {}),
+    ...(targetPageId ? { targetPageId } : {}),
     ...(charOffset !== undefined ? { charOffset } : {}),
     ...(charEnd !== undefined ? { charEnd } : {}),
     ...(object ? { object } : {}),
@@ -226,6 +241,7 @@ export function parseWorkingPresenceRecord(value: unknown): WorkingPresenceRecor
     verb: input.verb,
     since: input.since,
     ...(input.blockId ? { blockId: input.blockId } : {}),
+    ...(input.targetPageId ? { targetPageId: input.targetPageId } : {}),
     ...(input.charOffset !== undefined ? { charOffset: input.charOffset } : {}),
     ...(input.charEnd !== undefined ? { charEnd: input.charEnd } : {}),
     ...(input.object ? { object: input.object } : {}),

@@ -589,3 +589,31 @@ test("Hosted inline comment cursors place Humans and Agents inside the comment t
   assert.equal(proseAssignment.readingRecord?.actor.id, "user-bob");
   assert.equal(proseAssignment.primaryWorkingCursor?.verbText, "在看");
 });
+
+test("projectChannelAttention routes targetPageId Memory cursors into liveMemoryCursors without drawing duplicate Channel prose cursors", () => {
+  const prose = { id: "msg-host", messageId: "msg-host", body: "Working on docs" };
+  const projected = projectChannelAttention({
+    foldedRows: [prose],
+    workingCursors: [
+      {
+        actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
+        targetPageId: "page-arch",
+        blockId: "sec-cursor",
+        verb: "reading",
+        since: 1_000,
+      },
+    ],
+    onlineInstances: [{ id: "inst-1", agentName: "antigravity", channelInstanceId: "1", status: "busy" }],
+    rosterKnown: true,
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  assert.equal(projected.agentCursorsByBlock.size, 0, "Memory cursor must not duplicate onto Channel prose");
+  assert.equal(projected.tailAgentCursors.length, 0);
+  assert.equal(projected.liveMemoryCursors.length, 1);
+  assert.equal(projected.liveMemoryCursors[0].pageId, "page-arch");
+  assert.equal(projected.liveMemoryCursors[0].blockId, "sec-cursor");
+  assert.equal(projected.liveMemoryCursors[0].descriptor.verbText, "在看");
+});

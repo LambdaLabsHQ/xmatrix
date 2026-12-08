@@ -18,13 +18,13 @@ import {
   type PersistedBlockShard,
 } from "./page-block-shards";
 import {
-  canonicalPageMarkdown, markdownToPageDoc, pageDocBlockAt, pageDocToMarkdown, pageSchema,
+  canonicalPageMarkdown, markdownToPageDoc, pageDocBlockAt, pageDocBlocks, pageDocToMarkdown, pageSchema,
   preserveLiveEmptyParagraphs,
 } from "@xmatrix/protocol/page-document";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { Selection } from "prosemirror-state";
-import { absolutePositionToRelativePosition, updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { absolutePositionToRelativePosition, initProseMirrorDoc, updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
@@ -315,6 +315,37 @@ export function encodeNotice(notice: Record<string, unknown>): Uint8Array {
 /** The document's markdown, as the repository keeps it. */
 export function pageFragmentMarkdown(fragment: Y.XmlFragment): string {
   return pageDocToMarkdown(yXmlFragmentToProseMirrorRootNode(fragment, pageSchema));
+}
+
+/**
+ * Resolves a section slug (`blockId`) or page top (`""`) inside a live Yjs Page fragment
+ * into a `Y.RelativePosition` so an Agent's viewing cursor renders directly on that section
+ * in the Page editor, unified with Human viewing/editing cursors.
+ */
+export function pageFragmentBlockCursor(
+  fragment: Y.XmlFragment,
+  blockId: string,
+): Y.RelativePosition | null {
+  if (fragment.length === 0) return null;
+  try {
+    const { doc, mapping } = initProseMirrorDoc(fragment, pageSchema);
+    const trimmed = blockId.trim();
+    let targetPos: number | null = null;
+    if (trimmed) {
+      const matched = pageDocBlocks(doc).find((block) => block.id === trimmed);
+      if (matched) {
+        const $pos = Selection.near(doc.resolve(Math.min(matched.pos + 1, doc.content.size)), 1).$head;
+        targetPos = $pos.parent.isTextblock ? $pos.end() : $pos.pos;
+      }
+    }
+    if (targetPos === null) {
+      const $start = Selection.atStart(doc).$head;
+      targetPos = $start.parent.isTextblock ? $start.end() : $start.pos;
+    }
+    return absolutePositionToRelativePosition(targetPos, fragment, mapping) as Y.RelativePosition;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1275,6 +1306,8 @@ export class PageSession {
       ? options.activity
       : "viewing";
     const commentId = options?.commentId?.trim();
+    const viewCursor = !commentId ? pageFragmentBlockCursor(this.fragment, blockId) : null;
+    const at = viewCursor ? Y.relativePositionToJSON(viewCursor) : null;
     this.agentAwareness(principal, {
       user: {
         name: principal.label,
@@ -1284,6 +1317,7 @@ export class PageSession {
       },
       activity,
       block: blockId,
+      ...(at ? { cursor: { anchor: at, head: at } } : {}),
       ...(commentId ? { commentId } : {}),
     });
   }

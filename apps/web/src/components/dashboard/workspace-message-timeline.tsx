@@ -213,7 +213,7 @@ import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { MessageMemoryEmbeds } from "./message-memory-embeds";
 import type { InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
-import { FlowLinkedMemoryStrip, FlowTimelineMemoryHeader, useTimelineMemoryEmbeds } from "./flow-linked-memory";
+import { FlowActiveMemoryCursorWindows, FlowLinkedMemoryStrip, FlowTimelineMemoryHeader, useTimelineMemoryEmbeds, type FlowMessageMemoryBundle } from "./flow-linked-memory";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
@@ -627,13 +627,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const pageEditsByMessage = useMessagePageEdits(
     channel?.id ?? null, token, visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids ?? NO_IDS : NO_IDS,
   );
-  const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment } = useTimelineMemoryEmbeds({
-    channelId: channel?.id ?? null,
-    inPageMargin,
-    timeline,
-    pageEditsByMessage,
-    linkedMemoryPages,
-  });
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
   const timelineById = useMemo(
@@ -1108,6 +1101,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     commentCursorsByThread,
     commentPlacedUserIds,
     tailAgentCursors,
+    liveMemoryCursors,
     effectiveWorkingCursors,
   } = useMemo(() => {
     const { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId } = filterTimelineForAttention({
@@ -1161,6 +1155,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       commentCursorsByThread: projection.commentCursorsByThread,
       commentPlacedUserIds: projection.commentPlacedUserIds,
       tailAgentCursors: projection.tailAgentCursors,
+      liveMemoryCursors: projection.liveMemoryCursors,
       effectiveWorkingCursors: projection.effectiveWorkingCursors,
     };
   }, [
@@ -1178,6 +1173,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     workingCursorColors,
     viewerUserId, hasOlderMessages, evaluationTraces,
   ]);
+  const { inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
+    channelId: channel?.id ?? null, token, inPageMargin, timeline, pageEditsByMessage, linkedMemoryPages, liveMemoryCursors,
+  });
 
   const remoteInsertDraftsMap = useMemo(
     () => remoteInsertDraftsByAnchor(liveBlockDrafts, viewerUserId, rows),
@@ -2792,45 +2790,52 @@ export const MessageTimeline = memo(function MessageTimeline({
     openOrFocusTailDraft();
   };
   const tailAttentionElement = useMemo(() => (
-    tailAgentCursors.length > 0 ? (
+    tailAgentCursors.length > 0 || (activeLiveMemoryItems.length > 0 && channel) ? (
       <div
         data-testid="channel-tail-attention-slot"
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
           compactLayout ? "px-4 py-1.5" : "px-[var(--mobile-content-inset,1.75rem)] py-1.5 md:px-[var(--app-doc-inset,1.25rem)]",
-          "flex flex-wrap items-center gap-1.5",
+          "flex flex-col gap-1.5",
         )}
       >
-        {tailAgentCursors.map((placed) => (
-          <PageCollaborativeCursor
-            key={`agent:${placed.instanceId}`}
-            actorKey={`agent:${placed.instanceId}`}
-            color={placed.descriptor.color}
-            actorKind="agent"
-            label={placed.descriptor.label}
-            statusText={placed.descriptor.verbText}
-            face={placed.descriptor.face}
-            liveInstanceId={placed.descriptor.liveInstanceId}
-            persistedWorkStartedAt={placed.descriptor.persistedWorkStartedAt}
-            live={!placed.resting}
-            parked={placed.resting}
-            onFlagClick={(event) =>
-              handleCursorFlagClick(
-                {
-                  actorKind: "agent",
-                  actorId: placed.instanceId,
-                  label: placed.descriptor.label,
-                  statusText: placed.descriptor.verbText,
-                  face: placed.descriptor.face,
-                  color: placed.descriptor.color,
-                },
-                event,
-              )}
-          />
-        ))}
+        {channel && activeLiveMemoryItems.length > 0 && (
+          <FlowActiveMemoryCursorWindows items={activeLiveMemoryItems} channelId={channel.id} canWriteFlow={isJoined} className="mt-0" />
+        )}
+        {tailAgentCursors.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tailAgentCursors.map((placed) => (
+              <PageCollaborativeCursor
+                key={`agent:${placed.instanceId}`}
+                actorKey={`agent:${placed.instanceId}`}
+                color={placed.descriptor.color}
+                actorKind="agent"
+                label={placed.descriptor.label}
+                statusText={placed.descriptor.verbText}
+                face={placed.descriptor.face}
+                liveInstanceId={placed.descriptor.liveInstanceId}
+                persistedWorkStartedAt={placed.descriptor.persistedWorkStartedAt}
+                live={!placed.resting}
+                parked={placed.resting}
+                onFlagClick={(event) =>
+                  handleCursorFlagClick(
+                    {
+                      actorKind: "agent",
+                      actorId: placed.instanceId,
+                      label: placed.descriptor.label,
+                      statusText: placed.descriptor.verbText,
+                      face: placed.descriptor.face,
+                      color: placed.descriptor.color,
+                    },
+                    event,
+                  )}
+              />
+            ))}
+          </div>
+        )}
       </div>
     ) : null
-  ), [tailAgentCursors, compactLayout, inPageMargin, handleCursorFlagClick]);
+  ), [tailAgentCursors, activeLiveMemoryItems, channel, isJoined, compactLayout, inPageMargin, handleCursorFlagClick]);
 
   const tailTriggerElement = useMemo(() => (
     showDesktopTailTrigger ? (
@@ -3308,7 +3313,7 @@ const MessageRow = memo(function MessageRow({
   agentLaunches: readonly SerializedAgentLaunch[];
   pageEdits?: readonly PageMessageEdit[];
   memoryEmbeds?: readonly InlineMemoryEmbedTarget[];
-  linkedMemory?: readonly ConversationPage[];
+  linkedMemory?: FlowMessageMemoryBundle;
   agentStops?: readonly SerializedAgentStop[];
   stopReceiptsLoaded?: boolean;
   invocationRejections?: readonly SerializedAgentInvocationRejection[];
@@ -4914,7 +4919,7 @@ const MessageRow = memo(function MessageRow({
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {memoryEmbeds?.length && !recalled && message.messageId && channel ? <MessageMemoryEmbeds targets={memoryEmbeds} channelId={channel.id} messageId={message.messageId} /> : null}
-        {linkedMemory?.length && !recalled && channel ? <FlowLinkedMemoryStrip entries={linkedMemory} channelId={channel.id} messageId={message.messageId} canWriteFlow={isJoined} /> : null}
+        {linkedMemory && !recalled && channel ? <FlowLinkedMemoryStrip bundle={linkedMemory} channelId={channel.id} messageId={message.messageId} canWriteFlow={isJoined} /> : null}
         {!recalled && proofSummary && !foldsDiscussionHead && (
           <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
         )}

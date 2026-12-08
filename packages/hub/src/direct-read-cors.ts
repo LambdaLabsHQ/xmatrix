@@ -41,6 +41,7 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
   { method: "GET", path: /^\/api\/channels\/[^/]+\/cross-space-read-grants\/pending$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/connector-action-requests$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/evaluation-traces$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/memory-cursor-trail$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/agent-launches\/query$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/read$/u },
   // Pages, timeline history, faces & live tickets.
