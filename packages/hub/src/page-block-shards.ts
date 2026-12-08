@@ -39,7 +39,33 @@ import * as Y from "yjs";
 
 export const BLOCK_SHARD_STORAGE_PREFIX = "block:";
 export const DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES = 96 * 1024;
+export const DOC_UPDATE_CHUNK_STORAGE_PREFIX = "docChunk:";
+export const DOC_UPDATE_CHUNK_SIZE_BYTES = 64 * 1024;
 const PENDING_SHARD_PREFIX = "pending:";
+
+export function splitBytesIntoChunks(
+  bytes: Uint8Array,
+  chunkSize = DOC_UPDATE_CHUNK_SIZE_BYTES,
+): Uint8Array[] {
+  if (bytes.byteLength === 0) return [];
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+    chunks.push(bytes.slice(offset, Math.min(offset + chunkSize, bytes.byteLength)));
+  }
+  return chunks;
+}
+
+export function concatByteChunks(chunks: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
 
 export interface PageBlockShardMeta {
   blockId: string;

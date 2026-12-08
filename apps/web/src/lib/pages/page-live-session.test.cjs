@@ -267,3 +267,63 @@ test("startParked prewarms without ghost awareness, emits ticket canEdit, and pa
   live.destroy();
   assert.equal(live.canPark(), false);
 });
+
+test("session-reset notice, 4009 close, and changed docEpoch stop reconnecting and prevent parking", async () => {
+  const encoding = require("lib0/encoding");
+  const encodeNoticeFrame = (notice) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 2);
+    encoding.writeVarString(encoder, JSON.stringify(notice));
+    return encoding.toUint8Array(encoder).buffer;
+  };
+
+  // Case 1: explicit session-reset notice
+  sockets.length = 0;
+  const notices1 = [];
+  const live1 = new PageLiveSession({ spaceId: "s", pageId: "p-reset-1", token: "t", user: { name: "u", color: "#000" } });
+  live1.on((n) => notices1.push(n));
+  await settle();
+  sockets[0].open();
+  for (const fn of sockets[0].handlers.get("message") ?? []) {
+    fn({ data: encodeNoticeFrame({ type: "session-reset", reason: "crdt_lineage_mismatch", docEpoch: "epoch-2" }) });
+  }
+  await settle();
+  assert.equal(live1.canPark(), false);
+  assert.ok(notices1.some((n) => n.type === "session-reset"));
+  assert.equal(sockets.length, 1, "must not redial after session-reset");
+  live1.destroy();
+
+  // Case 2: WebSocket close code 4009
+  sockets.length = 0;
+  const notices2 = [];
+  const live2 = new PageLiveSession({ spaceId: "s", pageId: "p-reset-2", token: "t", user: { name: "u", color: "#000" } });
+  live2.on((n) => notices2.push(n));
+  await settle();
+  sockets[0].open();
+  for (const fn of sockets[0].handlers.get("close") ?? []) {
+    fn({ code: 4009, reason: "Page session lineage reset" });
+  }
+  await settle();
+  assert.equal(live2.canPark(), false);
+  assert.ok(notices2.some((n) => n.type === "session-reset"));
+  assert.equal(sockets.length, 1, "must not redial after close code 4009");
+  live2.destroy();
+
+  // Case 3: docEpoch changes on a later session notice
+  sockets.length = 0;
+  const notices3 = [];
+  const live3 = new PageLiveSession({ spaceId: "s", pageId: "p-reset-3", token: "t", user: { name: "u", color: "#000" } });
+  live3.on((n) => notices3.push(n));
+  await settle();
+  sockets[0].open();
+  for (const fn of sockets[0].handlers.get("message") ?? []) {
+    fn({ data: encodeNoticeFrame({ type: "session", headRevision: 1, canEdit: true, docEpoch: "epoch-1" }) });
+  }
+  assert.equal(live3.canPark(), true);
+  for (const fn of sockets[0].handlers.get("message") ?? []) {
+    fn({ data: encodeNoticeFrame({ type: "session", headRevision: 2, canEdit: true, docEpoch: "epoch-2" }) });
+  }
+  assert.equal(live3.canPark(), false);
+  assert.ok(notices3.some((n) => n.type === "session-reset" && n.docEpoch === "epoch-2"));
+  live3.destroy();
+});

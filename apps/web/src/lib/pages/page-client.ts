@@ -314,7 +314,8 @@ export interface PagePresenceState {
 }
 
 export type PageSessionNotice =
-  | { type: "session"; headRevision: number | null; canEdit: boolean }
+  | { type: "session"; headRevision: number | null; canEdit: boolean; docEpoch?: string }
+  | { type: "session-reset"; reason?: string; docEpoch?: string }
   | { type: "committed"; revision: number; headRevision: number; author?: string }
   | { type: "suggestion"; revision: number; author: string }
   | { type: "access"; canEdit?: boolean; canRead?: boolean }

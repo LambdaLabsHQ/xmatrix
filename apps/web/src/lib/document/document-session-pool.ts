@@ -54,7 +54,8 @@ export class DocumentSessionPool {
       idleTtlMs: options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS,
       subscribeEvict: (session, onEvict) => session.on((event) => {
         if (
-          (event.type === "access" && event.canRead === false)
+          event.type === "session-reset"
+          || (event.type === "access" && event.canRead === false)
           || (event.type === "error" && event.code === "page_server_outdated")
         ) {
           onEvict();

@@ -142,18 +142,23 @@ test("token rotation updates sessions in place while Space or user change clears
   pool.destroyAll();
 });
 
-test("access revocation and explicit evict remove and destroy parked session", () => {
+test("access revocation, session-reset, and explicit evict remove and destroy parked session", () => {
   const { pool, created, docInput } = createTestPool();
 
   pool.prewarm(docInput("p-1"));
   pool.prewarm(docInput("p-2"));
+  pool.prewarm(docInput("p-3"));
 
   created[0].emit({ type: "access", canRead: false });
   assert.equal(created[0].destroyed, true);
+  assert.equal(pool.parkedSize, 2);
+
+  created[1].emit({ type: "session-reset", reason: "crdt_lineage_mismatch" });
+  assert.equal(created[1].destroyed, true);
   assert.equal(pool.parkedSize, 1);
 
-  pool.evict("s-1", "p-2");
-  assert.equal(created[1].destroyed, true);
+  pool.evict("s-1", "p-3");
+  assert.equal(created[2].destroyed, true);
   assert.equal(pool.parkedSize, 0);
 
   pool.destroyAll();
