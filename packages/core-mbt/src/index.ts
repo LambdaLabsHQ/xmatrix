@@ -3192,6 +3192,20 @@ const MEMORY_TRANSCLUSION_UNPLACE_EFFECTS: readonly MemoryTransclusionUnplaceEff
   "remove_window_only",
 ];
 
+export type MemoryTransclusionSliceMode = "unavailable" | "chip_only" | "live_slice";
+const MEMORY_TRANSCLUSION_SLICE_MODES: readonly MemoryTransclusionSliceMode[] = [
+  "unavailable",
+  "chip_only",
+  "live_slice",
+];
+
+export interface MemorySliceFocusWindowResult {
+  readonly startBlock: number;
+  readonly endBlock: number;
+  readonly omittedBefore: number;
+  readonly omittedAfter: number;
+}
+
 export function memoryTransclusionRenderMode(i: {
   readonly depth: number;
   readonly isSameContainer: boolean;
@@ -3200,6 +3214,54 @@ export function memoryTransclusionRenderMode(i: {
   const clampedDepth = Math.max(0, Math.min(100, Math.trunc(i.depth)));
   const code = mbt.memory_transclusion_render_mode(clampedDepth, i.isSameContainer, i.canReadHome);
   return MEMORY_TRANSCLUSION_RENDER_MODES[code] ?? "unavailable";
+}
+
+export function memoryTransclusionSliceMode(i: {
+  readonly depth: number;
+  readonly isSameContainer: boolean;
+  readonly canReadHome: boolean;
+  readonly hasScopedSlice: boolean;
+}): MemoryTransclusionSliceMode {
+  const clampedDepth = Math.max(0, Math.min(100, Math.trunc(i.depth)));
+  const code = mbt.memory_transclusion_slice_mode(
+    clampedDepth,
+    i.isSameContainer,
+    i.canReadHome,
+    i.hasScopedSlice,
+  );
+  return MEMORY_TRANSCLUSION_SLICE_MODES[code] ?? "unavailable";
+}
+
+export function memorySliceFocusWindow(i: {
+  readonly blockCount: number;
+  readonly focusStart: number;
+  readonly focusEnd: number;
+  readonly contextBlocks: number;
+  readonly maxBlocks: number;
+}): MemorySliceFocusWindowResult {
+  const blockCount = Math.max(1, Math.min(100_000, Math.trunc(i.blockCount)));
+  const focusStart = Math.max(0, Math.min(blockCount - 1, Math.trunc(i.focusStart)));
+  const focusEnd = Math.max(focusStart, Math.min(blockCount - 1, Math.trunc(i.focusEnd)));
+  const contextBlocks = Math.max(0, Math.min(1000, Math.trunc(i.contextBlocks)));
+  const maxBlocks = Math.max(1, Math.min(1000, Math.trunc(i.maxBlocks)));
+  const raw = mbt.memory_slice_focus_window(
+    blockCount,
+    focusStart,
+    focusEnd,
+    contextBlocks,
+    maxBlocks,
+  ) as {
+    start_block: number;
+    end_block: number;
+    omitted_before: number;
+    omitted_after: number;
+  };
+  return {
+    startBlock: raw.start_block,
+    endBlock: raw.end_block,
+    omittedBefore: raw.omitted_before,
+    omittedAfter: raw.omitted_after,
+  };
 }
 
 export function memoryTransclusionEditAuthority(i: {

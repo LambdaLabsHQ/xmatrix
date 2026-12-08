@@ -15,54 +15,54 @@ const P_EDITED = "55555555-5555-4555-8555-555555555555";
 const P_OPEN = "66666666-6666-4666-8666-666666666666";
 const P_OTHER = "77777777-7777-4777-8777-777777777777";
 
-test("extractMessageMemoryEmbedTargets prioritizes section refs, deduplicates, and caps per message", () => {
+test("extractMessageMemoryEmbedTargets skips bare whole-page refs and keeps multiple section slices of the same page", () => {
   const body = [
-    `See page:${P_WHOLE} for context,`,
-    `and <page:${P_PLAN}#itinerary> plus \`page:${P_PLAN}#budget\`,`,
-    `and again page:${P_PLAN}#itinerary and page:${P_EXTRA}.`,
+    `See page:${P_WHOLE} for full doc,`,
+    `and <page:${P_PLAN}#itinerary> plus \`page:${P_PLAN}#budget\` and page:${P_PLAN}#stay,`,
+    `and again page:${P_PLAN}#itinerary and bare page:${P_EXTRA}.`,
   ].join(" ");
 
   const targets = extractMessageMemoryEmbedTargets(body);
   assert.deepEqual(
     targets.map((target) => target.key),
-    [`${P_PLAN}#itinerary`, `${P_PLAN}#budget`],
+    [`${P_PLAN}#itinerary`, `${P_PLAN}#budget`, `${P_PLAN}#stay`],
   );
 });
 
-test("selectLatestMessageMemoryEmbeds keeps only the latest mention per target and skips PageEditCard duplicates", () => {
+test("selectLatestMessageMemoryEmbeds supports multi-slice embeds of the same page across messages and skips bare page refs", () => {
   const result = selectLatestMessageMemoryEmbeds([
     {
       id: "m1",
-      body: `Referencing page:${P_DESIGN} and page:${P_DESIGN}#goals`,
+      body: `Referencing bare page:${P_DESIGN} and section page:${P_DESIGN}#goals`,
     },
     {
       id: "m2",
-      body: `Updated page:${P_EDITED} in this turn.`,
+      body: `Updated page:${P_EDITED}#summary in this turn.`,
       editedPageIds: [P_EDITED],
     },
     {
       id: "m3",
-      body: `Following up on page:${P_DESIGN} and page:${P_EDITED} and page:${P_EDITED}#rollout`,
+      body: `Following up on page:${P_DESIGN}#risks and bare page:${P_DESIGN} and page:${P_EDITED}#rollout`,
     },
     {
       id: "m4",
-      body: `Recalled page:${P_DESIGN}`,
+      body: `Recalled page:${P_DESIGN}#goals`,
       recalled: true,
     },
   ]);
 
-  // m1 keeps section `#goals` because m3 only repeated the whole page `P_DESIGN`.
+  // m1 keeps `#goals` while m3 independently embeds `#risks` of the SAME page `P_DESIGN` (multi-slice!).
+  // Bare whole-page `page:${P_DESIGN}` never creates an inline whole-page embed.
   assert.deepEqual(
     (result.get("m1") ?? []).map((target) => target.key),
     [`${P_DESIGN}#goals`],
   );
-  // m2 already has a PageEditCard for P_EDITED, so no duplicate inline embed.
+  // m2 already has a PageEditCard for P_EDITED, so no duplicate inline embed on m2.
   assert.equal(result.has("m2"), false);
-  // m3 owns the latest whole-page mention of P_DESIGN plus the explicit `#rollout` section of P_EDITED
-  // (whole-page `P_EDITED` is skipped because m2's PageEditCard already embeds it).
+  // m3 owns `#risks` of P_DESIGN and `#rollout` of P_EDITED.
   assert.deepEqual(
     (result.get("m3") ?? []).map((target) => target.key),
-    [`${P_EDITED}#rollout`, `${P_DESIGN}#`],
+    [`${P_DESIGN}#risks`, `${P_EDITED}#rollout`],
   );
   // Recalled messages never steal ownership.
   assert.equal(result.has("m4"), false);

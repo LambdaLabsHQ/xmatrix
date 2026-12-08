@@ -102,11 +102,11 @@ for (const first of ["bookmark", "edit card"] as const) test(`page edits and boo
   await expect(page.locator(".app-message-row", { hasText: "Wrote the outline" })).toBeVisible();
 });
 
-test("PageEditCard opens a live read/write Memory window inside Flow and Channel details lists linked Memory", async ({ page }) => {
+test("PageEditCard opens focused multi-slice Memory windows inside Flow without inner scroll traps", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setupPageEditCardFixtures(page);
   await fixtureJson(page, "edit-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u,
-    { page: { ...PAGE, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nLeave on 4 November on GA 859.\n" } },
+    { page: { ...PAGE, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nLeave on 4 November on GA 859.\n\n## Budget\n\n## Stay\n\nTwo weeks in Ubud, then Canggu.\n\n## Notes\n\nReady.\n" } },
     { method: "PUT" });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
@@ -116,21 +116,36 @@ test("PageEditCard opens a live read/write Memory window inside Flow and Channel
   await expect(detailsMemory).toContainText("Bali plan");
   await expect(detailsMemory).toContainText("Itinerary");
 
-  // Live Transclusion Memory window is embedded directly inside the Flow message by default
-  // with an unmistakable Memory badge and breadcrumb (no extra click required).
+  // Multi-slice Live Transclusion: edits to both `Itinerary` and `Stay` render as two
+  // distinct focused slices (skipping emptied `Budget` and untouched `Notes`, never dumping full page).
   const card = page.getByTestId("page-edit-card");
-  const liveWindow = card.getByTestId("memory-live-window");
-  await expect(liveWindow).toBeVisible();
-  await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory");
-  await expect(liveWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("MemoryBali plan› Itinerary");
-  await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
+  const slices = card.getByTestId("memory-live-window");
+  await expect(slices).toHaveCount(2);
+
+  const itinerarySlice = slices.nth(0);
+  await expect(itinerarySlice.getByTestId("memory-live-window-badge")).toHaveText("Memory");
+  await expect(itinerarySlice.getByTestId("memory-live-window-breadcrumb")).toContainText("MemoryBali plan› Itinerary");
+  await expect(itinerarySlice.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
+  await expect(itinerarySlice.getByTestId("memory-live-window-body")).not.toContainText("Ready.");
+
+  const staySlice = slices.nth(1);
+  await expect(staySlice.getByTestId("memory-live-window-breadcrumb")).toContainText("MemoryBali plan› Stay");
+  await expect(staySlice.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
+  await expect(staySlice.getByTestId("memory-live-window-body")).not.toContainText("Ready.");
+
+  // Normal vertical scrolling stays in the Flow (no nested vertical scrollbar inside slices).
+  const overflowY = await itinerarySlice.getByTestId("memory-live-window-body").evaluate((el) => getComputedStyle(el).overflowY);
+  expect(overflowY).toBe("visible");
+
+  // Explicit intentional action ("View full page") navigates into the full Memory page.
+  await expect(itinerarySlice.getByTestId("memory-live-window-open-full")).toBeVisible();
 
   // Live edit writes straight back to Memory truth with baseRevision + sectionId.
-  await liveWindow.getByTestId("memory-live-window-edit").click();
-  const textarea = liveWindow.getByTestId("memory-live-window-editor").locator("textarea");
+  await itinerarySlice.getByTestId("memory-live-window-edit").click();
+  const textarea = itinerarySlice.getByTestId("memory-live-window-editor").locator("textarea");
   await textarea.fill("Leave on 4 November on GA 859.");
-  await liveWindow.getByTestId("memory-live-window-save").click();
-  await expect(liveWindow.getByTestId("memory-live-window-saved")).toBeVisible();
+  await itinerarySlice.getByTestId("memory-live-window-save").click();
+  await expect(itinerarySlice.getByTestId("memory-live-window-saved")).toBeVisible();
   await expect.poll(async () => fixtureRequestBodies(page, "edit-page")).toEqual([
     expect.objectContaining({
       baseRevision: 4,
@@ -140,32 +155,41 @@ test("PageEditCard opens a live read/write Memory window inside Flow and Channel
     }),
   ]);
 
-  // Toggle collapses and restores the embedded live Memory window cleanly.
+  // Toggle collapses and restores the embedded live Memory slices cleanly.
   await card.getByTestId("page-edit-live-window-toggle").click();
-  await expect(liveWindow).toHaveCount(0);
+  await expect(slices).toHaveCount(0);
   await card.getByTestId("page-edit-live-window-toggle").click();
-  await expect(liveWindow).toBeVisible();
+  await expect(slices).toHaveCount(2);
 });
 
-test("Flow messages referencing page:<id>#<section> embed live Memory blocks inline with double-click editing", async ({ page }) => {
+test("Flow messages embed multiple section slices of the same Memory page, skip bare whole-page refs, and open full page only on click", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const refPageId = "22222222-2222-4222-8222-222222222222";
   const refPage = { ...PAGE, pageId: refPageId };
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 2, historyHeadSequence: 2 }] });
+  const fullBody = `${AFTER}\n## Notes\n\nSecret untouched notes.\n`;
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 3, historyHeadSequence: 3 }] });
   await fixtureJson(page, "ref-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: [
       {
-        messageId: "m-early",
+        messageId: "m-bare",
         channelId: E2E_CHANNEL.id,
         sequence: 1,
-        body: `Earlier note referencing page:${refPageId}#itinerary before update.`,
+        body: `Whole page pointer page:${refPageId} should stay a chip only.`,
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "m-early",
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: `Check lodging in page:${refPageId}#stay and early ref page:${refPageId}#itinerary.`,
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
       },
       {
         messageId: "m-latest",
         channelId: E2E_CHANNEL.id,
-        sequence: 2,
+        sequence: 3,
         body: `Decision aligned with page:${refPageId}#itinerary for next week.`,
         sentAt: E2E_NOW,
         from: AGENT,
@@ -177,7 +201,7 @@ test("Flow messages referencing page:<id>#<section> embed live Memory blocks inl
   await fixtureJson(page, "current-page", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
     page: {
       ...refPage,
-      body: AFTER,
+      body: fullBody,
       revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
     },
   }, { method: "GET" });
@@ -187,17 +211,27 @@ test("Flow messages referencing page:<id>#<section> embed live Memory blocks inl
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
-  // Deduplicates repeated references so only the latest message embeds the live Memory block inline.
-  const embeds = page.getByTestId("message-memory-embeds");
-  await expect(embeds).toHaveCount(1);
+  // Bare whole-page reference NEVER opens an inline Memory window.
+  const bareRow = page.locator(".app-message-row", { hasText: "Whole page pointer" });
+  await expect(bareRow.getByTestId("memory-live-window")).toHaveCount(0);
+
+  // Same Memory page appears as TWO independent section slices across messages (`#stay` on m-early, `#itinerary` on m-latest).
+  const stayRow = page.locator(".app-message-row", { hasText: "Check lodging in" });
+  const stayWindow = stayRow.getByTestId("memory-live-window");
+  await expect(stayWindow).toHaveCount(1);
+  await expect(stayWindow.getByTestId("memory-live-window-breadcrumb")).toContainText("› Stay");
+  await expect(stayWindow.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
+  await expect(stayWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
+
   const latestRow = page.locator(".app-message-row", { hasText: "Decision aligned with" });
   const liveWindow = latestRow.getByTestId("memory-live-window");
-  await expect(liveWindow).toBeVisible();
+  await expect(liveWindow).toHaveCount(1);
   await expect(liveWindow).toHaveAttribute("data-memory-embed", "true");
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toHaveText("Memory");
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
+  await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
 
-  // Double-clicking the embedded Memory passage enters inline edit mode directly.
+  // Double-clicking the embedded Memory slice enters inline edit mode directly.
   await liveWindow.getByTestId("memory-live-window-body").dblclick();
   const textarea = liveWindow.getByTestId("memory-live-window-editor").locator("textarea");
   await textarea.fill("Updated via double-click in Flow.");
@@ -216,6 +250,82 @@ test("Flow messages referencing page:<id>#<section> embed live Memory blocks inl
   await liveWindow.getByTestId("memory-live-window-collapse").click();
   await expect(liveWindow.getByTestId("memory-live-window-body")).toHaveCount(0);
   await expect(liveWindow.getByTestId("memory-live-window-badge")).toBeVisible();
+
+  // Intentional "View full page" action opens the full Memory document (now showing all sections including Notes).
+  await stayWindow.getByTestId("memory-live-window-open-full").click();
+  await expect(page.getByTestId("page-preview")).toContainText("Secret untouched notes.");
+});
+
+test("Long edited Memory section renders only the focused changed range and preserves untouched blocks on live save", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const longBefore = [
+    "# Launch Plan",
+    "",
+    "## Checklist",
+    "",
+    ...Array.from({ length: 12 }, (_, idx) => `- Step ${idx + 1}: baseline detail ${idx + 1}.`),
+    "",
+    "### Post-launch",
+    "",
+    "Monitor latency for 48 hours.",
+    "",
+  ].join("\n");
+  const longAfter = longBefore.replace("- Step 9: baseline detail 9.", "- Step 9: canary rolled to 50%.");
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
+  await fixtureJson(page, "long-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ messageId: "m-long", channelId: E2E_CHANNEL.id, sequence: 1, body: "Updated rollout checklist.", sentAt: E2E_NOW, from: AGENT }],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [{ ...PAGE, title: "Launch Plan" }] });
+  await fixtureJson(page, "current-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u, {
+    page: { ...PAGE, title: "Launch Plan", body: longAfter, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  }, { method: "GET" });
+  await fixtureJson(page, "page-edits", "**/api/xmatrix/channels/channel-general/page-edits/query", {
+    edits: [{ messageId: "m-long", pageId: "p-plan", title: "Launch Plan", revisions: [{ revision: 4, basedOnRevision: 3 }] }],
+  }, { method: "POST" });
+  await fixtureJson(page, "rev-3", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan\?revision=3$/u, {
+    page: { ...PAGE, title: "Launch Plan", body: longBefore, revisionInfo: { revision: 3, basedOnRevision: 2, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "rev-4", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan\?revision=4$/u, {
+    page: { ...PAGE, title: "Launch Plan", body: longAfter, revisionInfo: { revision: 4, basedOnRevision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+  });
+  await fixtureJson(page, "save-focused", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u, {
+    page: { ...PAGE, title: "Launch Plan", headRevision: 5, body: longAfter.replace("canary rolled to 50%.", "canary rolled to 100%.") },
+  }, { method: "PUT" });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  const slice = page.getByTestId("page-edit-card").getByTestId("memory-live-window");
+  await expect(slice).toHaveCount(1);
+  await expect(slice).toHaveAttribute("data-slice-truncated", "true");
+  await expect(slice.getByTestId("memory-live-window-omitted-before")).toContainText("7 earlier blocks");
+  await expect(slice.getByTestId("memory-live-window-scope-cue")).toContainText("2 more blocks");
+  const sliceBody = slice.getByTestId("memory-live-window-body");
+  await expect(sliceBody).toContainText("Step 8: baseline detail 8.");
+  await expect(sliceBody).toContainText("Step 9: canary rolled to 50%.");
+  await expect(sliceBody).toContainText("Step 10: baseline detail 10.");
+  // Untouched earlier/later bullets and child ### subsection are NOT dumped into the Flow slice.
+  await expect(sliceBody).not.toContainText("Step 1: baseline detail 1.");
+  await expect(sliceBody).not.toContainText("Step 12: baseline detail 12.");
+  await expect(sliceBody).not.toContainText("Monitor latency for 48 hours.");
+
+  // Editing the focused slice in place preserves untouched bullets AND child ### subsection losslessly.
+  await slice.getByTestId("memory-live-window-edit").click();
+  const textarea = slice.getByTestId("memory-live-window-editor").locator("textarea");
+  const initialDraft = await textarea.inputValue();
+  expect(initialDraft).not.toContain("Step 1:");
+  await textarea.fill(initialDraft.replace("canary rolled to 50%.", "canary rolled to 100%."));
+  await slice.getByTestId("memory-live-window-save").click();
+  await expect(slice.getByTestId("memory-live-window-saved")).toBeVisible();
+
+  await expect.poll(async () => fixtureRequestBodies(page, "save-focused")).toEqual([
+    expect.objectContaining({
+      baseRevision: 4,
+      sectionId: "checklist",
+      body: expect.stringMatching(/^## Checklist[\s\S]*- Step 1: baseline detail 1\.[\s\S]*- Step 9: canary rolled to 100%\.[\s\S]*- Step 12: baseline detail 12\.[\s\S]*### Post-launch[\s\S]*Monitor latency for 48 hours\./u),
+    }),
+  ]);
 });
 
 test("Placed external Memory blocks render live in Flow, honor read-only permissions, and unplace safely", async ({ page }) => {

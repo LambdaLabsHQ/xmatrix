@@ -875,6 +875,17 @@ export function memory_organizer_write_guard(flow_is_closed: MoonBit.Bool,
                                              target_agent_suggest_only: MoonBit.Bool,
                                              target_can_edit: MoonBit.Bool): MoonBit.Int;
 
+export function memory_slice_focus_window(block_count: MoonBit.Int,
+                                          focus_start: MoonBit.Int,
+                                          focus_end: MoonBit.Int,
+                                          context_blocks: MoonBit.Int,
+                                          max_blocks: MoonBit.Int): any;
+
+export function memory_transclusion_slice_mode(depth: MoonBit.Int,
+                                               is_same_container: MoonBit.Bool,
+                                               can_read_home: MoonBit.Bool,
+                                               has_scoped_slice: MoonBit.Bool): MoonBit.Int;
+
 export function memory_transclusion_unplace_effect(is_home_container: MoonBit.Bool,
                                                    can_write_host: MoonBit.Bool): MoonBit.Int;
 
