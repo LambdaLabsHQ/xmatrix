@@ -61,7 +61,11 @@ test("a summon only a too-old program could take names it in the Channel", async
   // What is too old is named in the Channel too, not only on the mention's card.
   assert.equal(notices.length, 1);
   assert.match(notices[0].body, /^Agent launch failed: Cursor CLI on Laptop is 2025\.09\.12, too old/);
-  assert.equal(notices[0].metadata, undefined);
+  assert.deepEqual(notices[0].metadata, {
+    kind: "xmatrix.launch-rejection.v1",
+    code: "registration_harness_outdated",
+    sourceMention: "@cursor",
+  });
 });
 
 test("a mention its send did not launch posts no Channel notice; its card says why", async () => {
