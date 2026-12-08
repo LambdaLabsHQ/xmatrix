@@ -107,7 +107,6 @@ import {
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
-import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 
 import {
   CenteredDialogShell,
@@ -1043,69 +1042,38 @@ export function TopWorkspaceBar({
   );
 }
 
-/* Summary and linked pages live at the top of the mobile document stream so
-   they sit seamlessly under the topbar at scroll top and scroll away naturally
-   once the reader moves down the channel. */
+/* Summary lives at the top of the mobile document stream so it sits seamlessly
+   under the topbar at scroll top and scrolls away naturally once the reader
+   moves down the channel. Linked Memory pages live inline in Flow prose and in
+   the Details drawer rather than a duplicate top strip. */
 export function MobileChannelSummaryPlaque({
   summary,
   onOpen,
-  pages,
-  onOpenPage,
 }: {
   summary?: string;
   onOpen: () => void;
-  pages: ConversationPage[];
-  onOpenPage: (pageId: string) => void;
 }) {
   const text = summary?.trim();
-  if (!text && pages.length === 0) return null;
-  /* Summary and linked pages share the paper content inset. No extra
-     SUMMARY eyebrow or pin column takes width from the text. */
+  if (!text) return null;
+  /* Summary shares the paper content inset. No extra SUMMARY eyebrow or pin
+     column takes width from the text. */
   return (
     <div className="app-mobile-channel-about-slot relative z-10 shrink-0 md:hidden">
       <div className="app-mobile-channel-about border-0">
-        {text && (
-          <button
-            type="button"
-            aria-label="Open channel Summary"
-            onClick={onOpen}
-            className={cn(
-              "app-mobile-channel-about-summary flex w-full items-start gap-2 px-[var(--mobile-content-inset,1rem)] pt-[var(--app-mobile-head-room,1.5rem)] text-left active:opacity-80",
-              pages.length > 0 ? "pb-2.5" : "pb-[18px]"
-            )}
-          >
-            {/* No `block` here: it and line-clamp both set `display`, and the
-                clamp needs -webkit-box. Losing that clipped the card mid-line
-                instead of ellipsizing. */}
-            <span className="min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 text-foreground">
-              {text}
-            </span>
-            <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </button>
-        )}
-        {pages.length > 0 && (
-          <div
-            className={cn(
-              "app-mobile-channel-pages flex gap-4 overflow-x-auto px-[var(--mobile-content-inset,1rem)] pb-[18px]",
-              !text && "pt-[var(--app-mobile-head-room,1.5rem)]"
-            )}
-            data-testid="mobile-conversation-pages"
-          >
-            {pages.map(({ pageId, page, section }) => (
-              <button
-                key={pageId}
-                type="button"
-                title={section ? `${page.title} › ${section.title}` : page.title}
-                onClick={() => onOpenPage(pageId)}
-                className="app-mobile-channel-page-chip flex min-h-[32px] max-w-[15rem] shrink-0 items-center gap-1.5 text-[13px] font-semibold active:opacity-60"
-              >
-                <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="shrink-0 text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Memory ·</span>
-                <span className="truncate">{page.title}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <button
+          type="button"
+          aria-label="Open channel Summary"
+          onClick={onOpen}
+          className="app-mobile-channel-about-summary flex w-full items-start gap-2 px-[var(--mobile-content-inset,1rem)] pt-[var(--app-mobile-head-room,1.5rem)] pb-[18px] text-left active:opacity-80"
+        >
+          {/* No `block` here: it and line-clamp both set `display`, and the
+              clamp needs -webkit-box. Losing that clipped the card mid-line
+              instead of ellipsizing. */}
+          <span className="min-w-0 flex-1 line-clamp-2 text-sm font-semibold leading-5 text-foreground">
+            {text}
+          </span>
+          <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </button>
       </div>
     </div>
   );
