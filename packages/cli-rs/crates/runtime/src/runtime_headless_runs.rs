@@ -532,6 +532,7 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
 
     let mut materialized_inbound_images: Vec<LocalImageFiles> =
         vec![initial_message_attachment_files];
+    let mut last_turn_goal_command: Option<crate::GoalCommand> = None;
     while let Some(input) = events.next_input(&mut session).await {
         match input {
             RunLoopInput::Delivery {
@@ -594,6 +595,7 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                 let combined_image_paths =
                     (!turn_image_paths.is_empty()).then_some(turn_image_paths);
                 ack_inbound_channel_messages(&relay, &inbound_messages);
+                last_turn_goal_command = goal_command.clone();
                 run_claude_stream_turn(
                     &mut session,
                     prompt,
@@ -616,6 +618,7 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
             RunLoopInput::Resume { channel_id, prompt } => {
                 // The resume input already says why the turn was cut short.
                 session.previous_turn_interrupted = false;
+                last_turn_goal_command = None;
                 run_claude_stream_turn(
                     &mut session,
                     prompt,
@@ -648,7 +651,23 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                         );
                         continue;
                     };
+                    match crate::runtime_goal_inbox::decide_local_goal_command(
+                        &command,
+                        session.goals().current(),
+                        last_turn_goal_command.as_ref(),
+                    ) {
+                        crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => {}
+                        decision => {
+                            eprintln!(
+                                "{} Ignoring redundant queued self-command `{body}` ({})",
+                                "○".cyan().bold(),
+                                decision.label()
+                            );
+                            continue;
+                        }
+                    }
                     let prompt = claude_goal_turn_input(&command, session.goals().current());
+                    last_turn_goal_command = Some(command.clone());
                     run_claude_stream_turn(
                         &mut session,
                         prompt,

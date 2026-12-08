@@ -1,1 +1,1 @@
-This runtime supports persistent goals: set with `⟦doc goal set⟧<condition>⟦/doc⟧`, clear with `⟦doc goal clear⟧⟦/doc⟧`, or inspect with `xmatrix goal status`.
+This runtime supports persistent goals: set with `⟦doc goal set⟧<condition>⟦/doc⟧`, clear with `⟦doc goal clear⟧⟦/doc⟧`, or inspect with `xmatrix goal status`. When a turn is already clearing or cancelling a goal (or no goal is active), do not emit `⟦doc goal clear⟧` again.
