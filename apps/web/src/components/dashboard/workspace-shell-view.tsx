@@ -2469,6 +2469,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           hasDraftText={Boolean(newConversationTitleBody.trim())}
           disabled={newConversationLocked}
           detailsOpen={desktopDetailsOpen}
+          spaceId={currentSpaceId}
+          showVoice={!isMobileViewport}
           onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
           onToggleDetails={toggleMainChannelDetails}
           onOpenSearch={openWorkspaceSearch}
@@ -2487,7 +2489,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           updatingVisibility={updatingChannelVisibilityId === selectedChannel.id}
           onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
           detailsOpen={channelDetailsOpen}
-          showVoice={!isMobileViewport}
+          showVoice={!isMobileViewport && placement === "main"}
           actions={placement === "beside-page" ? (
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
@@ -2864,6 +2866,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         {!companion && !(view === "messages" && (selectedChannel || composingConversation)) && <GlobalSearchBar
           searching={searchSurfaceActive}
           onOpenSearch={openWorkspaceSearch}
+          spaceId={currentSpaceId}
+          showVoice={!isMobileViewport && !(view === "pages" && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID)}
         />}
         {!companion && <CreateFab action={mobileCreate} />}
         {!isIOSNativeShell && !companion && (
