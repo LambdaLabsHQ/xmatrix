@@ -127,9 +127,9 @@ export const PREPARATION_REJECTION_MESSAGES: Readonly<Record<string, string>> = 
   registration_workspace_constraint_mismatch: "The selected workspace does not satisfy this invocation's repository or directory constraint. No launch was allocated.",
   registration_workspaces_limit: "Too many registered workspaces matched this invocation. No launch was allocated.",
   registration_invocation_target_mismatch: "The selected registration does not match the addressed Agent. No launch was allocated.",
-  registration_source_changed: "The source message changed before the launch was prepared. No launch was allocated.",
-  registration_environment_changed: "The selected environment changed before the launch was prepared. No launch was allocated.",
-  registration_launch_changed: "An earlier launch for this invocation has a different configuration. No launch was allocated.",
+  registration_source_changed: "The message changed before the launch was prepared. Send it again once you're done editing. No launch was allocated.",
+  registration_environment_changed: "The selected computer changed before the launch was prepared. Send the message again with the computer you want. No launch was allocated.",
+  registration_launch_changed: "This summon's setup changed while an earlier start for the same message was still preparing, so no new Agent was started. Send the message again with the setup you want. No launch was allocated.",
   registration_launch_aborted: "The launch was aborted before it could be prepared. No launch was allocated.",
   registration_launch_recovery_unavailable: "An earlier launch for this invocation could not be recovered. No launch was allocated.",
   invalid_registration_launch: "The registered launch request is invalid. No launch was allocated.",
@@ -366,6 +366,11 @@ export function machineOfflineNoticeOf(metadata: Record<string, unknown> | undef
   return { offline, ...(summon ? { summon } : {}) };
 }
 
+/** The kind of a Channel notice for a summon refused before a launch was
+ * allocated (any preparation rejection except offline / quota / signed-out
+ * cards, which keep their own kinds). The Web draws it as a problem card. */
+export const LAUNCH_REJECTION_NOTICE_KIND = "xmatrix.launch-rejection.v1";
+
 /** Which computers are offline, and the one thing to do about it. */
 function daemonOfflineMessage(offline: readonly OfflineMachine[]): string {
   const names = offline.flatMap(machine => machine.machineName ? [machine.machineName] : []);
@@ -388,6 +393,57 @@ export const HARNESS_SIGNED_OUT_NOTICE_KIND = "xmatrix.harness-signed-out.v1";
 
 const SIGN_IN_REQUESTER_MAX = 120;
 const SIGN_IN_REASON_MAX = 500;
+
+const LAUNCH_FAILED_PREFIX = "Agent launch failed:";
+const LAUNCH_FAILURE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,79}$/u;
+
+function parseLaunchFailedBodyCode(body: string): string | null {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith(LAUNCH_FAILED_PREFIX) || !trimmed.endsWith(")")) return null;
+  const openParen = trimmed.lastIndexOf("(");
+  if (openParen <= LAUNCH_FAILED_PREFIX.length) return null;
+  const code = trimmed.slice(openParen + 1, -1);
+  if (!LAUNCH_FAILURE_CODE_PATTERN.test(code)) return null;
+  const middle = trimmed.slice(LAUNCH_FAILED_PREFIX.length, openParen);
+  if (middle.length < 3 || !/^\s/u.test(middle) || !/^\s/u.test(middle[middle.length - 1]!)) return null;
+  return code;
+}
+
+/** Codes that already have a specialized Channel card; the generic launch
+ * rejection notice must not steal them. */
+const SPECIALIZED_LAUNCH_NOTICE_CODES = new Set([
+  "registration_daemon_offline",
+  "registration_quota_exhausted",
+]);
+
+/** Specialized notice kinds that keep their own cards (offline, signed-out, quota). */
+const SPECIALIZED_LAUNCH_NOTICE_KINDS = new Set([
+  MACHINE_OFFLINE_NOTICE_KIND,
+  HARNESS_SIGNED_OUT_NOTICE_KIND,
+  "xmatrix.quota-retry-offer",
+]);
+
+/** A launch-rejection notice's facts: its stable code, the Hub English body
+ * for Details, and the summon to send again when one was named. Reads the
+ * structured kind when present; otherwise recovers the code from older
+ * `Agent launch failed: … (code)` bodies. */
+export function launchRejectionNoticeOf(
+  metadata: Record<string, unknown> | undefined,
+  body?: string,
+): { code: string; hubBody: string; summon?: { sourceMention: string; sourceMessageId: string } } | null {
+  if (metadata?.kind && SPECIALIZED_LAUNCH_NOTICE_KINDS.has(String(metadata.kind))) return null;
+  if (metadata?.kind === LAUNCH_REJECTION_NOTICE_KIND) {
+    const code = typeof metadata.code === "string" ? metadata.code.trim() : "";
+    if (!/^[a-z][a-z0-9_]{0,79}$/u.test(code) || SPECIALIZED_LAUNCH_NOTICE_CODES.has(code)) return null;
+    const summon = refusedSummonOf(metadata);
+    const hubBody = typeof body === "string" && body.trim() ? body.trim() : `Agent launch failed: (${code})`;
+    return { code, hubBody, ...(summon ? { summon } : {}) };
+  }
+  const code = typeof body === "string" ? parseLaunchFailedBodyCode(body) : null;
+  if (!code || SPECIALIZED_LAUNCH_NOTICE_CODES.has(code)) return null;
+  const summon = metadata ? refusedSummonOf(metadata) : undefined;
+  return { code, hubBody: body!.trim(), ...(summon ? { summon } : {}) };
+}
 
 /** A signed-out notice's facts: what to sign in, the summon to send again
  * when the refused start or first turn was for one (a later turn answers

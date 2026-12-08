@@ -4,11 +4,15 @@ import { useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown, FileText } from "lucide-react";
+import { memoryTransclusionRenderMode } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, type PageEditSegment, type PageMessageEdit } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi } from "@/lib/pages/page-client";
+import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
+import { MEMORY_DIFF_LINE_CLASS, MemoryDiffSegments, MemoryDiffStats } from "./memory-diff-lines";
+import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
@@ -76,16 +80,9 @@ function clippedSegments(glimpse: PageEditGlimpse): PageEditSegment[] {
   return [{ text: `…${word > 0 ? tail.slice(word) : tail}` }, ...rest];
 }
 
-const PAGE_EDIT_LINE_CLASS =
-  "app-page-edit-line relative mb-1 pl-[11px] text-[13.5px] leading-[1.55] [overflow-wrap:anywhere] " +
-  "before:content-[''] before:absolute before:left-0 before:top-[0.3em] before:bottom-[0.3em] before:w-[3px] before:rounded-[3px] " +
-  "before:bg-[var(--m-ink-attention,var(--accent))] data-[kind=removed]:before:bg-[color-mix(in_oklab,var(--foreground)_22%,transparent)] " +
-  "data-[clipped]:truncate";
-
-function Segments({ segments }: { segments: readonly PageEditSegment[] }) {
-  return segments.map((segment, at) => segment.change === "added"
-    ? <ins key={at} className="underline decoration-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_85%,transparent)] decoration-[1.5px] underline-offset-[0.24em] [text-decoration-skip-ink:none] [del+&]:ml-[0.25em]">{segment.text}</ins>
-    : segment.change === "removed" ? <del key={at} className="text-[var(--m-ink-secondary,var(--muted-foreground))] line-through">{segment.text}</del> : <span key={at}>{segment.text}</span>);
+/** Renders a changed line in xMatrix's paper-printed green/red diff palette. */
+function Segments({ segments, lineKind }: { segments: readonly PageEditSegment[]; lineKind?: PageEditGlimpse["kind"] }) {
+  return <MemoryDiffSegments segments={segments} lineKind={lineKind} />;
 }
 
 /**
@@ -101,20 +98,25 @@ export function PageEditCards({ edits, channelId, messageId }: {
   const scope = usePageReferenceScope();
   if (!scope) return null;
   return (
-    <div className="app-page-edits mt-1.5 flex max-w-[34rem] flex-col gap-1.5">
+    <div className="app-page-edits mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2">
       {edits.map((edit) => (
-        <PageEditCard key={edit.pageId} edit={edit} spaceId={scope.spaceId} token={scope.token}
+        <PageEditCard key={edit.pageId} edit={edit} channelId={channelId} spaceId={scope.spaceId} token={scope.token}
           onOpen={(blockId) => scope.onOpenPage(edit.pageId, blockId, { from: { channelId, messageId } })} />
       ))}
     </div>
   );
 }
 
-function PageEditCard({ edit, spaceId, token, onOpen }: {
-  edit: PageMessageEdit; spaceId: string; token: string; onOpen: (blockId: string | null) => void;
+function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
+  edit: PageMessageEdit; channelId: string; spaceId: string; token: string; onOpen: (blockId: string | null) => void;
 }) {
   const { user } = useAuth();
+  const depth = useMemoryTransclusionDepth();
   const [open, setOpen] = useState(false);
+  // Embed focused live Memory slice(s) inline by default for the exact sections changed
+  // so readers immediately see and edit only the affected range right inside the Flow.
+  const [liveWindowOpen, setLiveWindowOpen] = useState(true);
+  const [showAllSlices, setShowAllSlices] = useState(false);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
   const read = useQueries({
@@ -135,6 +137,10 @@ function PageEditCard({ edit, spaceId, token, onOpen }: {
     if (runs.some(({ from, to }) => body(from) === undefined || body(to) === undefined)) return null;
     return runs.flatMap(({ from, to }) => pageEditGlimpses(body(from)!, body(to)!));
   }, [read.bodies, revisions, runs]);
+  const editedSlices = useMemo(
+    () => (glimpses?.length ? extractEditedMemorySlices(glimpses) : []),
+    [glimpses],
+  );
   // A page the reader cannot open, or an edit that changed only how the text is written, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
   if (failed || !glimpses?.length) return null;
@@ -148,40 +154,101 @@ function PageEditCard({ edit, spaceId, token, onOpen }: {
     ...glimpses.filter((glimpse) => glimpse.kind === "removed")].slice(0, PREVIEW);
   const body = `page-edit-${edit.messageId}-${edit.pageId}`;
   const btnFocus = "cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:rounded-[6px]";
+  const canShowLiveWindow = memoryTransclusionRenderMode({
+    depth,
+    isSameContainer: channelId === edit.pageId,
+    canReadHome: true,
+  }) === "live_window";
+  const primaryBlockId = editedSlices[0]?.blockId || null;
+  const visibleSlices = showAllSlices ? editedSlices : editedSlices.slice(0, MAX_VISIBLE_EDIT_SLICES);
+  const hiddenSliceCount = Math.max(0, editedSlices.length - visibleSlices.length);
   return (
-    <div className="app-page-edit rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3 pt-2 pb-1.5" data-testid="page-edit-card" data-open={open || undefined}>
+    <div
+      className="app-paper-card app-page-edit rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 pt-2.5 pb-3 md:px-4"
+      data-testid="page-edit-card"
+      data-open={open || undefined}
+    >
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
-        <FileText aria-hidden="true" className="app-page-edit-icon size-[15px] flex-none opacity-70" />
-        <span className="app-page-edit-title max-w-[60%] flex-none truncate font-[650]">{edit.title}</span>
-        {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">{named.join(" · ")}</span>}
-        <span className="app-page-edit-stat ml-auto inline-flex flex-none gap-1.5 text-[12.5px] font-semibold tabular-nums" aria-label={`${added} lines added, ${removed} taken out`}>
-          {added > 0 && <span data-kind="added" className="text-[var(--m-ink-attention,var(--accent))]">+{added}</span>}
-          {removed > 0 && <span data-kind="removed" className="text-muted-foreground">−{removed}</span>}
+        <span
+          data-testid="page-edit-memory-badge"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_11%,transparent)] px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]"
+        >
+          <FileText aria-hidden="true" className="app-page-edit-icon size-3 flex-none" />
+          Memory
         </span>
+        <span className="app-page-edit-title max-w-[60%] flex-none truncate text-[13.5px] font-[650]">{edit.title}</span>
+        {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
+        <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
         <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
       </button>
-      <div id={body} className="app-page-edit-body mt-1.5">
+      <div id={body} className="app-page-edit-body mt-2">
         {open ? sections.map((section) => (
           <section key={section} className="app-page-edit-section">
             {named.length > 1 && section && <p className="app-page-edit-where mt-1.5 mb-0.5 text-[12px] leading-[1.4] text-muted-foreground">{section}</p>}
             {glimpses.filter((glimpse) => glimpse.section === section).map((glimpse, index) => (
-              <p key={index} className={PAGE_EDIT_LINE_CLASS} data-kind={glimpse.kind}><Segments segments={glimpse.segments} /></p>
+              <p key={index} className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind}><Segments segments={glimpse.segments} lineKind={glimpse.kind} /></p>
             ))}
           </section>
         )) : preview.map((glimpse, index) => (
-          <p key={index} className={PAGE_EDIT_LINE_CLASS} data-kind={glimpse.kind} data-clipped="">
-            <Segments segments={clippedSegments(glimpse)} />
+          <p key={index} className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind} data-clipped="">
+            <Segments segments={clippedSegments(glimpse)} lineKind={glimpse.kind} />
           </p>
         ))}
         <p className="app-page-edit-foot mt-0.5 flex items-center justify-between text-[12.5px]">
           {!open && glimpses.length > PREVIEW
             ? <button type="button" className={`app-page-edit-more p-0 text-muted-foreground hover:text-foreground ${btnFocus}`} onClick={() => setOpen(true)}>{glimpses.length - PREVIEW} more</button>
             : <span />}
-          <button type="button" className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`} onClick={() => onOpen(glimpses[0]?.blockId || null)}>
-            Open page <ArrowUpRight aria-hidden="true" className="size-[13px]" />
-          </button>
+          <span className="inline-flex items-center gap-3">
+            {canShowLiveWindow && editedSlices.length > 0 && (
+              <button
+                type="button"
+                data-testid="page-edit-live-window-toggle"
+                aria-expanded={liveWindowOpen}
+                className={`p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
+                onClick={() => setLiveWindowOpen((was) => !was)}
+              >
+                {liveWindowOpen ? "Hide live" : "Show live"}
+              </button>
+            )}
+            <button type="button" className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`} onClick={() => onOpen(primaryBlockId)}>
+              Open page <ArrowUpRight aria-hidden="true" className="size-[13px]" />
+            </button>
+          </span>
         </p>
+        {liveWindowOpen && canShowLiveWindow && visibleSlices.length > 0 && (
+          <div data-testid="page-edit-memory-slices" className="mt-1.5 flex flex-col gap-1.5">
+            {visibleSlices.map((target) => (
+              <MemoryLiveBlockWindow
+                key={target.blockId || "__preamble__"}
+                spaceId={spaceId}
+                hostContainerId={channelId}
+                pageId={edit.pageId}
+                pageTitle={edit.title}
+                blockId={target.blockId}
+                sectionTitle={target.sectionTitle}
+                focusTexts={target.focusTexts}
+                allowPreamble={target.blockId === ""}
+                skipEmptyBody={!target.hasNonRemoval}
+                hideWhenUnavailable
+                embeddedInEditCard
+                collapsible
+                token={token}
+                onOpenPage={(_targetPageId, targetBlockId) => onOpen(targetBlockId ?? null)}
+              />
+            ))}
+            {hiddenSliceCount > 0 && (
+              <button
+                type="button"
+                data-testid="page-edit-more-slices"
+                onClick={() => setShowAllSlices(true)}
+                className={`self-start px-1 py-0.5 text-[12px] font-medium text-muted-foreground hover:text-foreground ${btnFocus}`}
+              >
+                +{hiddenSliceCount} more edited {hiddenSliceCount === 1 ? "section" : "sections"}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, type ReactNode } from "react";
-import { prSlipShouldCollapseSettled } from "@xmatrix/core-mbt";
+import { prSlipCollapsedPrefixCount } from "@xmatrix/core-mbt";
 import {
   ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
   Timer, type LucideIcon,
@@ -19,7 +19,7 @@ import {
 } from "./connector-receipt-card";
 import { RichMessageContent, WorkingCursorCaret } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
-import { isGitHubSlipEntrySettled, timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
 import {
   buildProofTermActorGroups,
   formatActorProofLine,
@@ -353,28 +353,32 @@ export function PendingReviewsList({
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
-function settledSlipSummaryLabel(entries: readonly GitHubSlipEntry[]): string {
-  const prRefs: string[] = [];
+function collapsedSlipSummaryLabel(entries: readonly GitHubSlipEntry[]): string {
+  const refs: string[] = [];
   let allMergedPrs = true;
   for (const entry of entries) {
     if (entry.kind === "pull_request") {
-      prRefs.push(`#${entry.ref.number}`);
+      refs.push(`#${entry.ref.number}`);
       const lastFact = [...entry.items].reverse().map(timelineItemGitHubFact).find(Boolean);
       const isMerged = lastFact?.event === "merged"
         || (lastFact?.event === "status" && (lastFact.state === "merged" || lastFact.state === "released"));
       if (!isMerged) allMergedPrs = false;
     } else {
       allMergedPrs = false;
+      const fact = timelineItemWorkflowRun(entry.item);
+      if (fact?.kind === "group" && fact.commitSha) {
+        refs.push(fact.commitSha);
+      }
     }
   }
-  const preview = prRefs.slice(0, 5).join(", ");
-  const overflow = prRefs.length > 5 ? ` +${prRefs.length - 5}` : "";
-  if (allMergedPrs && prRefs.length > 0) {
-    return `已合并 ${entries.length} 个 PR（${preview}${overflow}）`;
+  const preview = refs.slice(0, 5).join(", ");
+  const overflow = refs.length > 5 ? ` +${refs.length - 5}` : "";
+  if (allMergedPrs && refs.length > 0) {
+    return `较早 ${entries.length} 个已合并 PR（${preview}${overflow}）`;
   }
-  return prRefs.length > 0
-    ? `已归结 ${entries.length} 项（${preview}${overflow}）`
-    : `已归结 ${entries.length} 项`;
+  return refs.length > 0
+    ? `较早 ${entries.length} 项（${preview}${overflow}）`
+    : `较早 ${entries.length} 项`;
 }
 
 export function PullRequestSlip({
@@ -389,13 +393,9 @@ export function PullRequestSlip({
     .map((entry) => `#${entry.ref.number}`)
     .join(" ");
 
-  const liveEntries: GitHubSlipEntry[] = [];
-  const settledEntries: GitHubSlipEntry[] = [];
-  for (const entry of entries) {
-    if (isGitHubSlipEntrySettled(entry)) settledEntries.push(entry);
-    else liveEntries.push(entry);
-  }
-  const collapseSettled = prSlipShouldCollapseSettled(settledEntries.length, liveEntries.length);
+  const collapsedCount = prSlipCollapsedPrefixCount(entries.length);
+  const collapsedEntries = collapsedCount > 0 ? entries.slice(0, collapsedCount) : [];
+  const visibleEntries = collapsedCount > 0 ? entries.slice(collapsedCount) : entries;
 
   const renderEntry = (entry: GitHubSlipEntry) => {
     if (entry.kind === "workflow_run") {
@@ -472,23 +472,22 @@ export function PullRequestSlip({
 
   return (
     <div className={CONNECTOR_RECEIPT_CLASS} data-pull-requests={pullRequests}>
-      {collapseSettled ? (
+      {collapsedEntries.length > 0 ? (
         <>
-          {liveEntries.map(renderEntry)}
           <details
-            className="app-connector-receipt-entry group/settled"
-            data-testid="pr-slip-settled-group"
-            data-settled-count={settledEntries.length}
+            className="group/collapsed"
+            data-testid="pr-slip-collapsed-group"
+            data-collapsed-count={collapsedEntries.length}
           >
-            <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[12.5px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-              <GitMerge aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/80" />
-              <span className="min-w-0 truncate">{settledSlipSummaryLabel(settledEntries)}</span>
-              <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open/settled:rotate-90" />
+            <summary className="flex cursor-pointer list-none items-center gap-[7px] py-0.5 text-[12.5px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <ChevronRight aria-hidden="true" className="size-[15px] shrink-0 opacity-75 transition-transform group-open/collapsed:rotate-90" />
+              <span className="min-w-0 truncate">{collapsedSlipSummaryLabel(collapsedEntries)}</span>
             </summary>
-            <div className="mt-1.5 space-y-2 border-l border-border/50 pl-3">
-              {settledEntries.map(renderEntry)}
+            <div className="mt-2.5 flex flex-col gap-2.5 border-l border-border/50 pl-3">
+              {collapsedEntries.map(renderEntry)}
             </div>
           </details>
+          {visibleEntries.map(renderEntry)}
         </>
       ) : (
         entries.map(renderEntry)

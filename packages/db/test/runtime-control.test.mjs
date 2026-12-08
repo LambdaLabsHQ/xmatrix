@@ -1070,3 +1070,18 @@ test("recordInstancePresentation keeps a committed write when quota-binding meet
   await assert.rejects(() => new PostgresRuntimeRepository(defect).recordInstancePresentation(input),
     error => error.code === "23514");
 });
+
+// HUB-C9 / HUB-CE / HUB-FN: machine reachability reprojection and non-quota presence
+// writes pass observeQuota: false so cached usage never fires redundant quota-binding
+// reads or registration quota pool locks.
+test("recordInstancePresentation skips quota-binding read when observeQuota is false (HUB-CE)", async () => {
+  const db = presentationWriteDatabase();
+  const result = await new PostgresRuntimeRepository(db).recordInstancePresentation({
+    ...presentationWriteInput("pres-skip-quota"),
+    observeQuota: false,
+  });
+  assert.equal(result.recorded, true);
+  assert.equal(result.registration, undefined);
+  assert.ok(db.calls.some(entry => entry.name === "runtime_instance_presentation_v6"));
+  assert.equal(db.calls.some(entry => entry.name === "runtime_instance_quota_binding_v1"), false);
+});

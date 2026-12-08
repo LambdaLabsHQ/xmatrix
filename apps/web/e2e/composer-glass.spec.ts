@@ -226,9 +226,9 @@ test.describe("mobile channel list visual states", () => {
     await expect(list).toBeVisible();
     /* The dock names the tab, so the bar names the Space and the + sits
        beside the dock; no "Channels" plank sits between the bar and the rows. */
-    await expect(list.getByText("Channels", { exact: true })).toHaveCount(0);
+    await expect(list.getByText("Flow", { exact: true })).toHaveCount(0);
     const bar = page.locator(".app-topbar");
-    await expect(page.locator(".app-mobile-create-fab")).toHaveAccessibleName("New conversation");
+    await expect(page.locator(".app-mobile-create-fab")).toHaveAccessibleName("New flow");
 
     const material = list.locator(".app-material-scroll-content");
     const materialTexture = await material.evaluate((element) => ({

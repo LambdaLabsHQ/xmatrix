@@ -178,6 +178,7 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
   const agents = activity?.agents.get(page.pageId) ?? [];
   const discussions = activity?.discussions.get(page.pageId);
   const unread = typeof page.readRevision === "number" ? Math.max(0, page.headRevision - page.readRevision) : 0;
+  const hasFreshActivity = unread > 0 || agents.some((a) => a.activity === "editing");
   return (
     <li>
       <PageTreeRow depth={depth} selected={page.pageId === selectedPageId} open={open} pageId={page.pageId}
@@ -191,6 +192,13 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
           <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
             <FileText className="size-4 shrink-0 text-muted-foreground" />
             <span className="app-page-row-title app-list-row-title min-w-0 truncate">{page.title}</span>
+            {hasFreshActivity && (
+              <span
+                data-testid="memory-updated-dot"
+                aria-label="Recently updated"
+                className="size-1.5 shrink-0 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+              />
+            )}
             {page.accessMode === "restricted" && <Lock className="size-3 shrink-0 text-muted-foreground" />}
             <span className="app-channel-row-time ml-auto shrink-0 pl-2">{mobileChatTimeLabel(page.updatedAt)}</span>
           </span>
@@ -259,9 +267,30 @@ const PHONE_PAGE_PREFETCH_BATCH = 2;
 const PAGE_PREFETCH_DELAY_MS = 500;
 const PHONE_PAGE_PREFETCH_DELAY_MS = 1_500;
 
-export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, channels, creation, layout = "sidebar", create }: {
-  spaceId: string | null; token: string; selectedPageId: string | null; onSelectPage: (pageId: string) => void;
-  channels: readonly ChannelSnapshot[]; creation: PageCreation; create?: ReactNode; layout?: "sidebar" | "phone";
+export function PageTreePanel({
+  spaceId,
+  token,
+  selectedPageId,
+  onSelectPage,
+  channels,
+  creation,
+  layout = "sidebar",
+  create,
+  embedded = false,
+  active = true,
+}: {
+  spaceId: string | null;
+  token: string;
+  selectedPageId: string | null;
+  onSelectPage: (pageId: string) => void;
+  channels: readonly ChannelSnapshot[];
+  creation: PageCreation;
+  create?: ReactNode;
+  layout?: "sidebar" | "phone";
+  /** Rendered inside the unified desktop Flow + Memory sidebar (shares parent scroll). */
+  embedded?: boolean;
+  /** Whether the Memory view is currently active in the main pane (controls row highlight). */
+  active?: boolean;
 }) {
   const paneActive = useAnimationActivity();
   const tree = usePageTree(spaceId, token, { live: paneActive });
@@ -325,14 +354,15 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
   const forReader = (left ? left.needs + left.problems + left.changed : 0) > 0;
   const inset = "px-[var(--app-list-row-start)]";
 
-  const contents = (
-    <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-      {tree.isLoading && <PageListSkeleton label="Loading pages" rows={6} />}
-      {tree.isError && <p className={`${inset} text-sm text-destructive`}>Pages are unavailable.</p>}
+  const highlightedPageId = active ? selectedPageId : null;
+  const listBody = (
+    <>
+      {tree.isLoading && <PageListSkeleton label="Loading memory" rows={embedded ? 3 : 6} embedded={embedded} />}
+      {tree.isError && <p className={`${inset} text-sm text-destructive`}>Memory is unavailable.</p>}
       {tree.data && roots.length === 0 && (
-        <div className={`${inset} py-4 text-sm text-muted-foreground`}>
-          <p>No pages yet.</p>
-          <Button className="mt-2" size="sm" variant="outline" onClick={() => void creation.create(null)}>Create the first page</Button>
+        <div className={`${inset} py-3 text-sm text-muted-foreground`}>
+          <p>No memory yet.</p>
+          <Button className="mt-2" size="sm" variant="outline" onClick={() => void creation.create(null)}>Create the first memory</Button>
         </div>
       )}
       {roots.length > 0 && (layout === "phone" ? (
@@ -341,18 +371,55 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
           onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} />
       ) : (
         <section data-testid="page-overview-entry">
-          <ListSectionHeading label={forReader || !left ? OVERVIEW_AWAY_LABEL : "Up to date"}
-            mark={(left ? left.needs + left.problems : 0) > 0 ? { icon: Clock, tone: "attention" } : { icon: left && !forReader ? Check : Clock, tone: "plain" }} />
-          <ul><OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} selected={selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null} /></ul>
+          {!embedded && (
+            <ListSectionHeading label={forReader || !left ? OVERVIEW_AWAY_LABEL : "Up to date"}
+              mark={(left ? left.needs + left.problems : 0) > 0 ? { icon: Clock, tone: "attention" } : { icon: left && !forReader ? Check : Clock, tone: "plain" }} />
+          )}
+          <ul><OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} selected={active && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null)} /></ul>
         </section>
       ))}
-      {roots.length > 0 && <ListSectionHeading label="All pages" mark={{ icon: Files, tone: "primary" }} />}
+      {roots.length > 0 && !embedded && <ListSectionHeading label="Memory" mark={{ icon: Files, tone: "primary" }} />}
       {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
       <ul>{roots.map((page) => (
         <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
-          selectedPageId={selectedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
+          selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
           onCreateChild={(pageId) => void creation.create(pageId)} drag={drag} />
       ))}</ul>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <section
+        className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border/50 pt-1.5"
+        data-testid="page-tree"
+        aria-label="Memory"
+      >
+        <div className="flex shrink-0 items-center justify-between px-4 py-1.5" data-testid="memory-section-header">
+          <span className="text-[11px] font-black uppercase tracking-[0.06em] text-muted-foreground">Memory</span>
+          <button
+            type="button"
+            aria-label="New memory"
+            title="New memory"
+            disabled={!spaceId}
+            onClick={() => void creation.create(null)}
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+          >
+            <Plus className="size-3.5" />
+          </button>
+        </div>
+        <div className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto">
+          <div className="app-material-scroll-content min-h-full pb-4">
+            {listBody}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const contents = (
+    <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+      {listBody}
     </div>
   );
 
@@ -365,7 +432,7 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
   ) : (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="page-tree">
       <div className="app-band-header flex items-center px-5 pt-3 pb-2">
-        <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Pages</span>
+        <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Memory</span>
       </div>
       {create}{contents}
     </div>

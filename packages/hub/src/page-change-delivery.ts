@@ -6,7 +6,14 @@ import {
   pageChangedBlocks,
   pageReferenceToken,
 } from "@xmatrix/protocol";
-import { addedSummonTexts, deliverChannelMessage } from "./channel-messages";
+import {
+  addedSummonTexts,
+  deliverChannelMessage,
+  selectRestingWakePlanFromScope,
+  wakeEditRestingInstances,
+  type EditNotifyInstanceCandidate,
+  type EditRestingWakePlan,
+} from "./channel-messages";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { tellPageCoWriter } from "./page-co-write-instruction";
@@ -29,6 +36,7 @@ const MAX_DIFF_CHARS = 800;
 const RECENT_SUMMON_DEDUP_MS = 60_000;
 
 export interface PageEditDeliveryAnalysis {
+  readonly hasContentChange: boolean;
   readonly changedBlockIds: readonly string[];
   readonly addedLines: readonly string[];
   readonly addedExactMentions: readonly string[];
@@ -59,6 +67,7 @@ export function analyzePageEditForDelivery(
   const next = nextBody ?? "";
   if (prev === next) {
     return {
+      hasContentChange: false,
       changedBlockIds: [],
       addedLines: [],
       addedExactMentions: [],
@@ -111,12 +120,60 @@ export function analyzePageEditForDelivery(
   const addedSummons = addedSummonTexts(prev, next);
 
   return {
+    hasContentChange: prev.trim() !== next.trim(),
     changedBlockIds,
     addedLines,
     addedExactMentions,
     addedBroadcastMention,
     addedSummons,
   };
+}
+
+/**
+ * Resolves the deduplicated target conversation list for a Page edit, placing
+ * explicit `sourceConversationIds` (e.g. the host Flow where an embedded Memory
+ * slice was edited) first before active `page_links`.
+ */
+export function resolvePageEditTargetConversations(
+  sourceConversationIds: readonly string[] | undefined,
+  linkedConversationIds: readonly string[],
+): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const combined = sourceConversationIds
+    ? [...sourceConversationIds, ...linkedConversationIds]
+    : linkedConversationIds;
+  for (const raw of combined) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+    if (ordered.length >= MAX_LINKED_CONVERSATIONS) break;
+  }
+  return ordered;
+}
+
+/**
+ * Decides which resting (sleeping/interrupted) Agent Instances in a target Flow
+ * should wake when a Human edits a Memory page or an embedded Memory block inside
+ * that Flow, sharing the exact Channel edit resting-wake policy.
+ */
+export function selectPageEditRestingWakePlan(
+  analysis: PageEditDeliveryAnalysis,
+  instanceRecords: readonly EditNotifyInstanceCandidate[],
+): EditRestingWakePlan {
+  const exactMentionText = analysis.addedExactMentions.join(" ");
+  return selectRestingWakePlanFromScope(instanceRecords, {
+    hasBroadcast: analysis.addedBroadcastMention,
+    hasExact: analysis.addedExactMentions.length > 0,
+    hasNewInstanceSummon: analysis.addedSummons.length > 0,
+    matchesRecord: (record) =>
+      Boolean(exactMentionText) &&
+      addressesInstance(exactMentionText, {
+        names: [record.agentName, record.registrationPresentation?.displayName],
+        ordinal: record.channelInstanceId,
+      }),
+  });
 }
 
 export function formatPageEditUpdateBody(input: {
@@ -185,6 +242,14 @@ export async function deliverPageEditToLinkedAgents(
           conversationId?: string;
         };
     connectedCoWriterConversationIds?: readonly string[];
+    /**
+     * Explicit source Flow(s) where the edit originated (for example editing an
+     * embedded Memory slice inside a Flow). Delivered ahead of `page_links` and
+     * checked fail-closed against conversation reader membership.
+     */
+    sourceConversationIds?: readonly string[];
+    /** True when the commit originated from a live Yjs WebSocket turn (where co-writers already woke). */
+    fromLiveSocket?: boolean;
     updatedAt: string;
   },
 ): Promise<{
@@ -194,6 +259,7 @@ export async function deliverPageEditToLinkedAgents(
 }> {
   const analysis = analyzePageEditForDelivery(input.previousBody, input.nextBody);
   const hasChange =
+    analysis.hasContentChange ||
     analysis.changedBlockIds.length > 0 ||
     analysis.addedLines.length > 0 ||
     analysis.addedExactMentions.length > 0 ||
@@ -221,25 +287,29 @@ export async function deliverPageEditToLinkedAgents(
           : input.principal.id,
         label: input.principal.label,
       };
-  let listed: Awaited<ReturnType<PostgresPageRepository["links"]>>;
+  let linkedConversationIds: string[] = [];
   try {
-    listed = await repo.links({
+    const listed = await repo.links({
       requestId: crypto.randomUUID(),
       spaceId: input.spaceId,
       pageId: input.pageId,
       principal: actorPrincipal,
     });
+    linkedConversationIds = listed.links
+      .filter((link) => link.resolvedAt === null)
+      .map((link) => link.conversationId);
   } catch {
-    return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
+    linkedConversationIds = [];
   }
 
-  const activeConversationIds = [
-    ...new Set(
-      listed.links
-        .filter((link) => link.resolvedAt === null)
-        .map((link) => link.conversationId),
-    ),
-  ].slice(0, MAX_LINKED_CONVERSATIONS);
+  const linkedSet = new Set(linkedConversationIds);
+  const activeConversationIds = resolvePageEditTargetConversations(
+    input.sourceConversationIds,
+    linkedConversationIds,
+  );
+  if (activeConversationIds.length === 0 && !(input.principal.kind === "user" && analysis.addedSummons.length > 0)) {
+    return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
+  }
 
   const connectedCoWriters = new Set(input.connectedCoWriterConversationIds ?? []);
   const exactMentionText = analysis.addedExactMentions.join(" ");
@@ -260,77 +330,127 @@ export async function deliverPageEditToLinkedAgents(
         postgresMessageLiveAgentPresence(env, conversationId, scope).catch(() => undefined),
         postgresMessageLiveAudience(env, conversationId, scope).catch(() => undefined),
       ]);
-      if (!presence || !audience || audience.instanceOwnerUserIds.length === 0) return;
+      if (!presence) return;
+
+      // Fail-closed: if this conversation came from `sourceConversationIds` rather than
+      // an already-authorized `page_links` entry, verify the actor can read the conversation.
+      if (!linkedSet.has(conversationId)) {
+        const authorized = input.principal.kind === "user"
+          ? presence.recipientUserIds.includes(input.principal.id)
+          : input.principal.conversationId === conversationId
+            || Boolean(input.principal.ownerUserId && presence.recipientUserIds.includes(input.principal.ownerUserId));
+        if (!authorized) return;
+      }
+
       const liveInstances = presence.instanceRecords.filter(
         (record) =>
           record.status !== "offline" &&
           !(typeof record.offlineReason === "string" && record.offlineReason.trim()) &&
           (!editorInstanceId || record.id !== editorInstanceId),
       );
-      if (liveInstances.length === 0) return;
 
-      const wakeIds: string[] = [];
-      let wakeAll = false;
-      if (analysis.addedBroadcastMention) {
-        wakeAll = true;
-      } else if (exactMentionText) {
-        for (const record of liveInstances) {
-          if (
-            addressesInstance(exactMentionText, {
-              names: [record.agentName, record.registrationPresentation?.displayName],
-              ordinal: record.channelInstanceId,
-            })
-          ) {
-            wakeIds.push(record.id);
+      let convNotified = false;
+      const convWokenIds: string[] = [];
+
+      if (liveInstances.length > 0 && audience && audience.instanceOwnerUserIds.length > 0) {
+        const wakeIds: string[] = [];
+        let wakeAll = false;
+        if (analysis.addedBroadcastMention) {
+          wakeAll = true;
+        } else if (exactMentionText) {
+          for (const record of liveInstances) {
+            if (
+              addressesInstance(exactMentionText, {
+                names: [record.agentName, record.registrationPresentation?.displayName],
+                ordinal: record.channelInstanceId,
+              })
+            ) {
+              wakeIds.push(record.id);
+            }
+          }
+        } else if (analysis.addedSummons.length === 0) {
+          wakeAll = true;
+        }
+
+        // Live WebSocket co-writers already receive real-time PageCoWriter turns when edits
+        // arrive over the page socket; HTTP/Flow embedded edits still wake the Flow's live Agent.
+        const skipForLiveCoWriter =
+          input.fromLiveSocket === true &&
+          connectedCoWriters.has(conversationId) &&
+          !analysis.addedBroadcastMention &&
+          wakeIds.length === 0;
+
+        if (!skipForLiveCoWriter && (wakeAll || wakeIds.length > 0)) {
+          const delivery = await deliverChannelMessage(
+            env,
+            {
+              messageId: `page-update:${input.pageId}`,
+              channelId: conversationId,
+              sequence: Math.max(1, input.revision),
+              entityVersion: Math.max(2, input.revision),
+              body: updateBody,
+              from: input.principal.kind === "agent"
+                ? {
+                    kind: "agent",
+                    agentId: input.principal.id,
+                    identityId: input.principal.id,
+                    ...(editorInstanceId ? { instanceId: editorInstanceId } : {}),
+                    label: input.principal.label,
+                  }
+                : {
+                    kind: "user",
+                    userId: input.principal.id,
+                    label: input.principal.label,
+                  },
+              sentAt: input.updatedAt,
+              editedAt: input.updatedAt,
+              deliveryKind: "update",
+              ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
+              ...(!wakeAll && wakeIds.length > 0 ? { wakeSubscriberInstanceIds: wakeIds } : {}),
+            },
+            {
+              recipientUserIds: [],
+              recipientNotifications: [],
+              instanceOwnerUserIds: audience.instanceOwnerUserIds,
+            },
+            undefined,
+            { scope },
+          ).catch(() => undefined);
+
+          if (delivery) {
+            convNotified = true;
+            for (const id of delivery.wokenInstanceIds) {
+              convWokenIds.push(id);
+              wokenInstanceIds.add(id);
+            }
           }
         }
-      } else if (analysis.addedSummons.length === 0) {
-        wakeAll = true;
       }
 
-      // Live co-writers already receive real-time PageCoWriter turns on their WebSocket;
-      // still deliver when an explicit `@name:N` or `@all` targets an instance in this conversation.
-      if (connectedCoWriters.has(conversationId) && !analysis.addedBroadcastMention && wakeIds.length === 0) return;
+      // Mirror Channel edit wake semantics: if no live Agent woke (or explicit broadcast/mention
+      // targets resting peers), wake the Flow's resting (sleeping/interrupted) Agent Instance(s).
+      if (
+        input.principal.kind === "user" &&
+        (convWokenIds.length === 0 || analysis.addedBroadcastMention || analysis.addedExactMentions.length > 0)
+      ) {
+        const restingPlan = selectPageEditRestingWakePlan(analysis, presence.instanceRecords);
+        if (restingPlan.mode !== "none") {
+          const restingWokenIds = await wakeEditRestingInstances(env, {
+            channelId: conversationId,
+            messageId: `page-update:${input.pageId}`,
+            entityVersion: Math.max(2, input.revision),
+            body: updateBody,
+            plan: restingPlan,
+          });
+          if (restingWokenIds.length > 0) {
+            convNotified = true;
+            for (const id of restingWokenIds) wokenInstanceIds.add(id);
+          }
+        }
+      }
 
-      const delivery = await deliverChannelMessage(
-        env,
-        {
-          messageId: `page-update:${input.pageId}`,
-          channelId: conversationId,
-          sequence: Math.max(1, input.revision),
-          entityVersion: Math.max(2, input.revision),
-          body: updateBody,
-          from: input.principal.kind === "agent"
-            ? {
-                kind: "agent",
-                agentId: input.principal.id,
-                identityId: input.principal.id,
-                ...(editorInstanceId ? { instanceId: editorInstanceId } : {}),
-                label: input.principal.label,
-              }
-            : {
-                kind: "user",
-                userId: input.principal.id,
-                label: input.principal.label,
-              },
-          sentAt: input.updatedAt,
-          editedAt: input.updatedAt,
-          deliveryKind: "update",
-          ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
-          ...(!wakeAll && wakeIds.length > 0 ? { wakeSubscriberInstanceIds: wakeIds } : {}),
-        },
-        {
-          recipientUserIds: [],
-          recipientNotifications: [],
-          instanceOwnerUserIds: audience.instanceOwnerUserIds,
-        },
-        undefined,
-        { scope },
-      ).catch(() => undefined);
-
-      if (delivery) {
+      if (convNotified) {
         notifiedConversations += 1;
-        for (const id of delivery.wokenInstanceIds) wokenInstanceIds.add(id);
       }
     }));
   }).catch(() => undefined);

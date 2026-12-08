@@ -194,10 +194,24 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   const timeline = page.locator(".app-message-timeline");
 
   // 1. Streaming caret (`streaming-caret`)
-  emitLive({
-    segmentId: "vr-stream",
-    replyMessageId: "vr-live-reply",
-    append: "Streaming live update: verifying **in-place Markdown growth** and caret clarity",
+  send({
+    type: "channel_block_state",
+    channelId: E2E_CHANNEL.id,
+    blockId: "vr-live-reply",
+    entityVersion: 0,
+    liveRev: 1,
+    status: "streaming",
+    body: "Streaming live update: verifying **in-place Markdown growth** and caret clarity",
+    from: {
+      kind: "agent",
+      label: agent0!.name,
+      userId: "e2e-user",
+      email: agent0!.email,
+      identityId: agent0!.id,
+      instanceId: inst0.id,
+      channelInstanceId: "1",
+      instanceLabel: inst0.label,
+    },
   });
   emitPresence(inst0, {
     blockId: "vr-live-reply",
@@ -483,14 +497,23 @@ test.describe.serial("PR visual review dual-width walkthrough", () => {
         },
       });
       send({
-        type: "instance_live",
-        instanceId: inst.id,
+        type: "channel_block_state",
         channelId: E2E_CHANNEL.id,
-        seq: idx + 1,
-        segmentId: `inline-caret-${idx}`,
-        replyMessageId,
-        state: "writing",
-        append: `Concurrent inline stream from ${inst.label}`,
+        blockId: replyMessageId,
+        entityVersion: 0,
+        liveRev: 1,
+        status: "streaming",
+        body: `Concurrent inline stream from ${inst.label}`,
+        from: {
+          kind: "agent",
+          label: agent.name,
+          userId: "e2e-user",
+          email: agent.email,
+          identityId: agent.id,
+          instanceId: inst.id,
+          channelInstanceId: "1",
+          instanceLabel: inst.label,
+        },
       });
     }
     await expect(page.locator("[data-inline-caret-flag]")).toHaveCount(3);

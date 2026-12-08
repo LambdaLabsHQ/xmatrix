@@ -1,17 +1,23 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { warmupDispatchCount } from "@xmatrix/core-mbt";
-import { useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { prefetchChannelPrivateConnectorResults } from "@/lib/private-connector-result";
 import {
+  HISTORY_WARMUP_BATCH_SIZE,
   HISTORY_WARMUP_CHANNELS,
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
+  HISTORY_WARMUP_RETRY_MS,
   channelsToWarmHistory,
   newestSequence,
   warmedHistoryWindow,
 } from "./channel-history-warmup";
-import { fetchChannelHistory } from "./workspace-admin-views";
+import {
+  fetchChannelHistory,
+  fetchChannelHistoryTailsBatch,
+  type ChannelHistoryPage,
+} from "./workspace-admin-views";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { earliestPositionCursor } from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
@@ -19,13 +25,14 @@ import { useStableCallback } from "./workspace-shell-helpers";
 
 /**
  * Opening a Channel the reader has not visited this session costs a full Hub
- * round trip behind a skeleton. Once startup has settled, read the latest page
- * of the Space's first Channels into the in-memory history cache so the next
- * open paints from it and refreshes in the background, exactly like a revisit.
- * When the live socket comes back after a drop, the windows it may have missed
- * messages for are read again the same way, so the next open paints current
- * rows rather than the ones from before the drop. Each read is an ordinary
- * authorized Hub read; nothing here grants render authority on its own.
+ * round trip behind a skeleton. Once startup has settled, batch-read the latest
+ * tail of up to 32 Channels per single `POST /api/channels/tails` round trip
+ * into the in-memory history cache + IDB so switching to BOTH recent and older
+ * Channels paints in 0 ms network latency (< 10 ms frame 1).
+ *
+ * Also exposes `warmChannels(extra)` so scrolling the sidebar, expanding
+ * "Earlier Flows", or viewing search results batch-warms newly revealed old
+ * Channels before the user even clicks.
  */
 export function useChannelHistoryWarmup(input: {
   token: string | undefined;
@@ -48,7 +55,7 @@ export function useChannelHistoryWarmup(input: {
   beginHistoryTailRead: () => (channelId: string) => void;
   /** Optional write-through hook so warmed windows also persist to durable tail cache. */
   onWarmed?: (channelId: string) => void;
-}): void {
+}): { warmChannels: (extra: readonly ChannelSnapshot[]) => void } {
   const {
     token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
     socketConnection,
@@ -57,22 +64,25 @@ export function useChannelHistoryWarmup(input: {
   const historyTailContiguous = useStableCallback(input.historyTailContiguous);
   const beginHistoryTailRead = useStableCallback(input.beginHistoryTailRead);
   const onWarmed = useStableCallback((channelId: string) => input.onWarmed?.(channelId));
+  const extraChannelsRef = useRef<readonly ChannelSnapshot[]>([]);
+  const batchSupportedRef = useRef(true);
   const queueRef = useRef<{
     token: string;
     controller: AbortController;
     /** Each Channel's last read: when, for which head, and on which socket connection. */
     attempts: Map<string, { at: number; head: number; socketConnection: object | null; read: boolean }>;
-    next: () => string | undefined;
-    /** What a read started now is for: the Channel's listed head, and the socket connection. */
+    nextBatch: () => string[];
     readFor: (channelId: string) => { head: number; socketConnection: object | null };
+    trigger: () => void;
     timer?: ReturnType<typeof setTimeout>;
     lanes: number;
   } | null>(null);
+
   useEffect(() => {
     if (!token) return;
     const queue: NonNullable<typeof queueRef.current> = {
-      token, controller: new AbortController(), attempts: new Map(), next: () => undefined,
-      readFor: () => ({ head: 0, socketConnection: null }), lanes: 0,
+      token, controller: new AbortController(), attempts: new Map(), nextBatch: () => [],
+      readFor: () => ({ head: 0, socketConnection: null }), trigger: () => {}, lanes: 0,
     };
     queueRef.current = queue;
     return () => {
@@ -81,67 +91,138 @@ export function useChannelHistoryWarmup(input: {
       if (queueRef.current === queue) queueRef.current = null;
     };
   }, [token]);
+
   useEffect(() => {
     const queue = queueRef.current;
     if (!queue || queue.token !== token) return;
-    // Pick from current state when a lane is free. A copied queue can outlive
-    // a Space switch or an interactive read that has already filled the cache.
-    queue.next = () => ready && spaceId ? channelsToWarmHistory({
-      channels, spaceId,
-      selectedChannelId: selectedChannelIdRef.current,
-      hasCurrentHistory: (id, head) => {
-        const cached = historyBook.get(id);
-        if (!cached || newestSequence(cached.messages) < head) return false;
-        // Read again once the socket is back, not while it cannot prove anything.
-        return !socketLive() || historyTailContiguous(id);
-      },
-      lastAttemptAt: (id, head) => {
-        const attempt = queue.attempts.get(id);
-        // A head past the one read, or a connection since, is another read. One
-        // that succeeded is not repeated: a head the page cannot reach (rows
-        // this reader is not shown) must not be read again and again.
-        if (!attempt || attempt.head < head || attempt.socketConnection !== socketConnection) return undefined;
-        return attempt.read ? Number.POSITIVE_INFINITY : attempt.at;
-      },
-      now: Date.now(),
-    })[0] : undefined;
+    const hasCurrentHistory = (id: string, head: number) => {
+      const cached = historyBook.get(id);
+      if (!cached || newestSequence(cached.messages) < head) return false;
+      return !socketLive() || historyTailContiguous(id);
+    };
+    const lastAttemptAt = (id: string, head: number) => {
+      const attempt = queue.attempts.get(id);
+      if (!attempt || attempt.head < head || attempt.socketConnection !== socketConnection) return undefined;
+      return attempt.read ? Number.POSITIVE_INFINITY : attempt.at;
+    };
+    const allKnownChannels = (): readonly ChannelSnapshot[] => {
+      if (extraChannelsRef.current.length === 0) return channels;
+      const seen = new Set(channels.map((channel) => channel.id));
+      const combined = [...channels];
+      for (const extra of extraChannelsRef.current) {
+        if (!seen.has(extra.id)) {
+          seen.add(extra.id);
+          combined.push(extra);
+        }
+      }
+      return combined;
+    };
+    queue.nextBatch = () => {
+      if (!ready || !spaceId) return [];
+      const now = Date.now();
+      const base = channelsToWarmHistory({
+        channels,
+        spaceId,
+        selectedChannelId: selectedChannelIdRef.current,
+        hasCurrentHistory,
+        lastAttemptAt,
+        now,
+      });
+      if (base.length > 0) return base.slice(0, HISTORY_WARMUP_BATCH_SIZE);
+      if (extraChannelsRef.current.length === 0) return [];
+      const extraTargets: string[] = [];
+      for (const channel of extraChannelsRef.current) {
+        if (channel.spaceId !== spaceId) continue;
+        if (channel.id === selectedChannelIdRef.current) continue;
+        const head = channel.historyHeadSequence ?? channel.messageCount ?? 0;
+        if (head <= 0) continue;
+        if (hasCurrentHistory(channel.id, head)) continue;
+        const attemptedAt = lastAttemptAt(channel.id, head);
+        if (attemptedAt !== undefined && now - attemptedAt < HISTORY_WARMUP_RETRY_MS) continue;
+        extraTargets.push(channel.id);
+        if (extraTargets.length >= HISTORY_WARMUP_BATCH_SIZE) break;
+      }
+      return extraTargets;
+    };
     queue.readFor = (id) => {
-      const listed = channels.find((channel) => channel.id === id);
+      const listed = allKnownChannels().find((channel) => channel.id === id);
       return { head: listed?.historyHeadSequence ?? listed?.messageCount ?? 0, socketConnection };
     };
     const { signal } = queue.controller;
+    const commitWarmedPage = (
+      channelId: string,
+      page: ChannelHistoryPage,
+      markRead: (id: string) => void,
+    ) => {
+      const attempt = queue.attempts.get(channelId);
+      if (attempt) {
+        attempt.read = true;
+        if (typeof page.historyHeadSequence === "number" && Number.isSafeInteger(page.historyHeadSequence)) {
+          attempt.head = Math.max(attempt.head, page.historyHeadSequence);
+        }
+      }
+      void prefetchChannelPrivateConnectorResults(queryClient, {
+        userId, token: queue.token, channelId, messages: page.messages, signal,
+      });
+      const held = historyBook.get(channelId)?.messages ?? [];
+      if (signal.aborted || page.messages.length === 0 ||
+          selectedChannelIdRef.current === channelId ||
+          (newestSequence(held) >= newestSequence(page.messages) && historyTailContiguous(channelId))) return;
+      historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore, undefined, {
+        olderPositionCursor: earliestPositionCursor(page.messages),
+        resetOlderPositionCursor: true,
+      });
+      markRead(channelId);
+      onWarmed(channelId);
+    };
     const readLane = async (): Promise<void> => {
       queue.lanes += 1;
       try {
-        for (let channelId = queue.next(); channelId && !signal.aborted; channelId = queue.next()) {
-          const attempt = { at: Date.now(), ...queue.readFor(channelId), read: false };
-          queue.attempts.set(channelId, attempt);
+        while (!signal.aborted) {
+          const batch = queue.nextBatch();
+          if (batch.length === 0) break;
+          if (batchSupportedRef.current && batch.length > 1 && spaceId) {
+            const now = Date.now();
+            for (const id of batch) {
+              queue.attempts.set(id, { at: now, ...queue.readFor(id), read: false });
+            }
+            const markRead = beginHistoryTailRead();
+            try {
+              const pages = await fetchChannelHistoryTailsBatch({
+                token: queue.token,
+                spaceId,
+                channelIds: batch,
+                limit: INITIAL_HISTORY_LIMIT,
+                signal,
+              });
+              if (pages === null) {
+                batchSupportedRef.current = false;
+                for (const id of batch) queue.attempts.delete(id);
+                continue;
+              }
+              for (const id of batch) {
+                const page = pages.get(id);
+                if (page) {
+                  commitWarmedPage(id, page, markRead);
+                } else {
+                  const attempt = queue.attempts.get(id);
+                  if (attempt) attempt.read = true;
+                }
+              }
+            } catch {
+              // Speculative: a failed batch warm-up leaves the ordinary open path unchanged.
+            }
+            continue;
+          }
+          const channelId = batch[0]!;
+          queue.attempts.set(channelId, { at: Date.now(), ...queue.readFor(channelId), read: false });
           const markRead = beginHistoryTailRead();
           try {
             const page = await fetchChannelHistory(queue.token, channelId, {
               limit: INITIAL_HISTORY_LIMIT,
               signal,
             });
-            attempt.read = true;
-            if (typeof page.historyHeadSequence === "number" && Number.isSafeInteger(page.historyHeadSequence)) {
-              attempt.head = Math.max(attempt.head, page.historyHeadSequence);
-            }
-            void prefetchChannelPrivateConnectorResults(queryClient, {
-              userId, token: queue.token, channelId, messages: page.messages, signal,
-            });
-            // An open that landed meanwhile owns the cache, and so does a
-            // window that already reaches this page and has missed nothing.
-            const held = historyBook.get(channelId)?.messages ?? [];
-            if (signal.aborted || page.messages.length === 0 ||
-                selectedChannelIdRef.current === channelId ||
-                (newestSequence(held) >= newestSequence(page.messages) && historyTailContiguous(channelId))) continue;
-            // Live messages merged into the held window during the read stay.
-            historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore, undefined, {
-              olderPositionCursor: earliestPositionCursor(page.messages),
-              resetOlderPositionCursor: true,
-            });
-            markRead(channelId);
-            onWarmed(channelId);
+            commitWarmedPage(channelId, page, markRead);
           } catch {
             // Speculative: a failed warm-up leaves the ordinary open path unchanged.
           }
@@ -150,21 +231,32 @@ export function useChannelHistoryWarmup(input: {
         queue.lanes -= 1;
       }
     };
-    // Catalog churn updates selection without restarting reads already in flight.
-    if (queue.timer !== undefined || !queue.next()) return;
-    queue.timer = setTimeout(() => {
-      queue.timer = undefined;
-      if (signal.aborted) return;
-      const toStart = warmupDispatchCount({
-        eligibleCount: HISTORY_WARMUP_CONCURRENCY,
-        inFlight: queue.lanes,
-        maxConcurrency: HISTORY_WARMUP_CONCURRENCY,
-        maxChannels: HISTORY_WARMUP_CHANNELS,
-      });
-      for (let i = 0; i < toStart && !signal.aborted && queue.next(); i += 1) {
-        void readLane();
-      }
-    }, HISTORY_WARMUP_DELAY_MS);
+    const schedule = () => {
+      if (queue.timer !== undefined || queue.nextBatch().length === 0) return;
+      queue.timer = setTimeout(() => {
+        queue.timer = undefined;
+        if (signal.aborted) return;
+        const maxConcurrency = batchSupportedRef.current ? 1 : HISTORY_WARMUP_CONCURRENCY;
+        const toStart = warmupDispatchCount({
+          eligibleCount: maxConcurrency,
+          inFlight: queue.lanes,
+          maxConcurrency,
+          maxChannels: HISTORY_WARMUP_CHANNELS,
+        });
+        for (let i = 0; i < toStart && !signal.aborted && queue.nextBatch().length > 0; i += 1) {
+          void readLane();
+        }
+      }, HISTORY_WARMUP_DELAY_MS);
+    };
+    queue.trigger = schedule;
+    schedule();
   }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, onWarmed, queryClient, ready, selectedChannelId,
     selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
+
+  const warmChannels = useCallback((extra: readonly ChannelSnapshot[]) => {
+    extraChannelsRef.current = extra;
+    queueRef.current?.trigger();
+  }, []);
+
+  return { warmChannels };
 }

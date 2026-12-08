@@ -185,13 +185,13 @@ test("tapping Channels once opens the mobile channel list", async ({ page }) => 
 
   const primaryNav = page.getByRole("navigation", { name: "Primary" });
   // Pages, Channels, Agents and More; Agents holds the machines too.
-  await expect(primaryNav.getByRole("button")).toHaveText(["Pages", "Channels", "Agents", "More"]);
+  await expect(primaryNav.getByRole("button")).toHaveText(["Memory", "Flow", "Agents", "More"]);
   await expect(primaryNav.getByRole("button", { name: "Follow-ups", exact: true })).toHaveCount(0);
   // Direct messages live on the Channels page.
   await expect(primaryNav.getByRole("button", { name: "Direct", exact: true })).toHaveCount(0);
   await expect(primaryNav.getByRole("button", { name: "Machine", exact: true })).toHaveCount(0);
 
-  const channels = page.getByRole("button", { name: "Channels" });
+  const channels = primaryNav.getByRole("button", { name: "Flow", exact: true });
   // Activity lives behind the More tab, so the dock highlights More here.
   await expect(page.getByRole("button", { name: "More", exact: true })).toHaveAttribute(
     "aria-current",
@@ -238,7 +238,7 @@ test("phone screens go Back to their parent without growing the history", async 
   await expect(page.getByRole("button", { name: "More", exact: true })).toHaveAttribute("aria-current", "page");
   const entries = await historyLength(page);
 
-  await page.getByRole("button", { name: "Channels" }).tap();
+  await page.getByRole("button", { name: "Flow" }).tap();
   const channelList = page.locator(".app-mobile-channel-list-pane");
   const channelRow = channelList.getByText("general", { exact: true }).first();
   await channelRow.tap();
@@ -544,7 +544,7 @@ test("a tab already shown slides there at once and renders once it lands", async
   await dock.getByRole("button", { name: "Agents" }).click();
   await expect(dock.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
   await screenChangeLanded(page);
-  await dock.getByRole("button", { name: "Channels" }).click();
+  await dock.getByRole("button", { name: "Flow" }).click();
   await expect(generalChannelRow(page)).toBeVisible();
   await expect.poll(() => page.evaluate(() =>
     document.querySelector(".app-mobile-dock-track")?.getAnimations().length ?? -1)).toBe(0);
@@ -585,7 +585,7 @@ test("a second tap while the page slides takes it on from where it is to the new
   await openGeneralChannelList(page);
   await expect(generalChannelRow(page)).toBeVisible();
   const dock = page.getByRole("navigation", { name: "Primary" });
-  for (const name of ["Agents", "More", "Channels"]) {
+  for (const name of ["Agents", "More", "Flow"]) {
     await dock.getByRole("button", { name }).click();
     await expect(dock.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
     await screenChangeLanded(page);

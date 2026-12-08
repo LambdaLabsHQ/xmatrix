@@ -96,6 +96,20 @@ impl ToolWaits {
         self.open.keys().any(|id| !except.contains(id))
     }
 
+    /// Whether a call other than those in `except` is still open and younger
+    /// than `max_age`. Prevents a hung synchronous tool or missed terminal
+    /// `tool_call_update` from extending a silent turn for the full 4h cap.
+    pub(crate) fn has_fresh_open_except(
+        &self,
+        except: &HashSet<String>,
+        now: Instant,
+        max_age: Duration,
+    ) -> bool {
+        self.open.iter().any(|(id, tool)| {
+            !except.contains(id) && now.saturating_duration_since(tool.opened) < max_age
+        })
+    }
+
     /// Drain still-open calls ordered oldest-first (used when a turn ends with
     /// background tasks still in progress).
     pub(crate) fn drain_open(&mut self) -> Vec<(String, ToolWait, u64)> {
@@ -399,11 +413,7 @@ impl AcpBackgroundTasks {
         if self.running.len() == before {
             return false;
         }
-        self.since_millis = self
-            .running
-            .values()
-            .map(|task| task.opened_millis)
-            .min();
+        self.since_millis = self.running.values().map(|task| task.opened_millis).min();
         true
     }
 
@@ -429,6 +439,247 @@ impl AcpBackgroundTasks {
             .collect();
         background_wait(self.count(), &descriptions, since_millis)
     }
+}
+
+#[derive(Debug, Clone)]
+struct OpenExecuteTool {
+    description: Option<String>,
+    started_millis: u64,
+    is_daemon: bool,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedChildCommand {
+    pids: HashSet<u32>,
+    description: String,
+    started_millis: u64,
+}
+
+/// Tracks background shell commands that outlive a Cursor ACP `Shell` tool call.
+///
+/// Cursor CLI (`cursor-agent acp`) immediately reports `status: "completed"`
+/// for background `Shell` calls (`block_until_ms: 0` or backgrounded after
+/// timeout) and silently drops `AwaitShell` (`awaitToolCall`) without emitting
+/// any ACP frames while waiting. Tracking descendant PIDs that appear during an
+/// `execute` tool call and remain alive after its `completed` update lets
+/// `AcpSession` report an honest `waiting` state and avoid false 5-minute
+/// stall notices or 30-minute turn timeouts without being fooled by persistent
+/// startup/MCP child processes.
+#[derive(Debug, Default)]
+pub(crate) struct CursorBackgroundCommands {
+    enabled: bool,
+    baseline_pids: HashSet<u32>,
+    open_execute_tools: HashMap<String, OpenExecuteTool>,
+    tracked: Vec<TrackedChildCommand>,
+}
+
+impl CursorBackgroundCommands {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
+    /// Snapshot pre-turn descendant PIDs strictly before `session/prompt` is
+    /// written to stdin so no child spawned during the turn can leak into the
+    /// baseline, while persistent startup/MCP children are always excluded.
+    pub(crate) fn begin_turn(&mut self, child_pid: Option<u32>) {
+        if !self.enabled {
+            return;
+        }
+        self.begin_turn_with(|| {
+            child_pid
+                .map(xmatrix_process_tree::live_descendant_pids)
+                .unwrap_or_default()
+        });
+    }
+
+    fn begin_turn_with(&mut self, snapshot_pids: impl FnOnce() -> HashSet<u32>) {
+        if !self.enabled {
+            return;
+        }
+        self.open_execute_tools.clear();
+        let now_pids = snapshot_pids();
+        self.prune_dead(&now_pids);
+        self.baseline_pids = now_pids;
+    }
+
+    pub(crate) fn observe_tool_update(
+        &mut self,
+        update: &Value,
+        child_pid: Option<u32>,
+        now_millis: u64,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        self.observe_tool_update_with(update, now_millis, || {
+            child_pid
+                .map(xmatrix_process_tree::live_descendant_pids)
+                .unwrap_or_default()
+        });
+    }
+
+    fn observe_tool_update_with(
+        &mut self,
+        update: &Value,
+        now_millis: u64,
+        snapshot_pids: impl FnOnce() -> HashSet<u32>,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
+            return;
+        };
+        let status = update.get("status").and_then(Value::as_str);
+        if acp_tool_is_terminal(status) {
+            let Some(tool) = self.open_execute_tools.remove(id) else {
+                return;
+            };
+            let now_pids = snapshot_pids();
+            self.prune_dead(&now_pids);
+            let surviving: HashSet<u32> = now_pids
+                .into_iter()
+                .filter(|pid| {
+                    !self.baseline_pids.contains(pid)
+                        && !self.tracked.iter().any(|entry| entry.pids.contains(pid))
+                })
+                .collect();
+            if tool.is_daemon {
+                // Keep explicit daemon PIDs in the baseline so a later
+                // non-daemon execute call in the same turn does not claim them.
+                self.baseline_pids.extend(surviving);
+                return;
+            }
+            if !surviving.is_empty() {
+                self.tracked.push(TrackedChildCommand {
+                    pids: surviving,
+                    description: tool
+                        .description
+                        .unwrap_or_else(|| "Background command".into()),
+                    started_millis: tool.started_millis,
+                });
+            }
+            return;
+        }
+        if !self.open_execute_tools.contains_key(id) && !is_acp_execute_tool(update) {
+            return;
+        }
+        let description = acp_execute_description(update);
+        let is_daemon = acp_tool_is_daemon(update);
+        self.open_execute_tools
+            .entry(id.to_string())
+            .and_modify(|entry| {
+                if let Some(desc) = description.clone() {
+                    entry.description = Some(desc);
+                }
+                entry.is_daemon |= is_daemon;
+            })
+            .or_insert(OpenExecuteTool {
+                description,
+                started_millis: now_millis,
+                is_daemon,
+            });
+    }
+
+    pub(crate) fn refresh(&mut self, child_pid: Option<u32>) -> bool {
+        if !self.enabled || self.tracked.is_empty() {
+            return false;
+        }
+        self.refresh_with(|| {
+            child_pid
+                .map(xmatrix_process_tree::live_descendant_pids)
+                .unwrap_or_default()
+        })
+    }
+
+    fn refresh_with(&mut self, snapshot_pids: impl FnOnce() -> HashSet<u32>) -> bool {
+        if !self.enabled || self.tracked.is_empty() {
+            return false;
+        }
+        let now_pids = snapshot_pids();
+        self.prune_dead(&now_pids);
+        !self.tracked.is_empty()
+    }
+
+    fn prune_dead(&mut self, live_pids: &HashSet<u32>) {
+        for entry in &mut self.tracked {
+            entry.pids.retain(|pid| live_pids.contains(pid));
+        }
+        self.tracked.retain(|entry| !entry.pids.is_empty());
+    }
+
+    pub(crate) fn has_running(&self) -> bool {
+        self.enabled && !self.tracked.is_empty()
+    }
+
+    pub(crate) fn count(&self) -> u32 {
+        if self.enabled {
+            self.tracked.len() as u32
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> Option<protocol::AgentRuntimeWaiting> {
+        if !self.enabled || self.tracked.is_empty() {
+            return None;
+        }
+        let since_millis = self
+            .tracked
+            .iter()
+            .map(|entry| entry.started_millis)
+            .min()?;
+        let descriptions: Vec<&str> = self
+            .tracked
+            .iter()
+            .map(|entry| entry.description.as_str())
+            .collect();
+        background_wait(self.count(), &descriptions, since_millis)
+    }
+
+    pub(crate) fn clear_open_tools(&mut self) {
+        self.open_execute_tools.clear();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.baseline_pids.clear();
+        self.open_execute_tools.clear();
+        self.tracked.clear();
+    }
+}
+
+fn is_acp_execute_tool(update: &Value) -> bool {
+    if update.get("kind").and_then(Value::as_str) == Some("execute") {
+        return true;
+    }
+    if update
+        .get("rawInput")
+        .or_else(|| update.get("args"))
+        .and_then(acp_command_text)
+        .is_some()
+    {
+        return true;
+    }
+    update.get("title").and_then(Value::as_str) == Some("Terminal")
+}
+
+fn acp_execute_description(update: &Value) -> Option<String> {
+    let input = update.get("rawInput").or_else(|| update.get("args"));
+    if let Some(command) = input.and_then(acp_command_text) {
+        return one_line(&command, DETAIL_MAX_CHARS);
+    }
+    let title = update.get("title").and_then(Value::as_str)?.trim();
+    if title.is_empty() || title.eq_ignore_ascii_case("terminal") {
+        return None;
+    }
+    let unwrapped = title
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(title);
+    one_line(unwrapped, DETAIL_MAX_CHARS)
 }
 
 /// Snapshot of direct Antigravity (`agy`) subagent activity for one ACP
@@ -564,7 +815,9 @@ fn read_antigravity_disk_activity_at(
     let sys = brain_dir.join(session_id).join(".system_generated");
     let mut latest_progress_nanos: Option<i128> = None;
     let mut observe_mtime = |path: &Path| {
-        let Some(modified) = std::fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+        let Some(modified) = std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
         else {
             return;
         };
@@ -907,6 +1160,27 @@ mod tests {
         assert_eq!(waits.deadline(at), Some(start + Duration::from_secs(25)));
         waits.clear();
         assert_eq!(waits.waiting(start + Duration::from_secs(60)), None);
+    }
+
+    #[test]
+    fn has_fresh_open_except_drops_stale_and_daemon_calls() {
+        let start = Instant::now();
+        let mut waits = ToolWaits::default();
+        let daemons = HashSet::from(["daemon-1".to_string()]);
+        waits.open("daemon-1".into(), wait("dev server"), start, 1);
+        assert!(!waits.has_fresh_open_except(&daemons, start, ANTIGRAVITY_TASK_STALE_AFTER));
+
+        waits.open("tool-1".into(), wait("slow test"), start, 2);
+        assert!(waits.has_fresh_open_except(
+            &daemons,
+            start + ANTIGRAVITY_TASK_STALE_AFTER - Duration::from_secs(1),
+            ANTIGRAVITY_TASK_STALE_AFTER
+        ));
+        assert!(!waits.has_fresh_open_except(
+            &daemons,
+            start + ANTIGRAVITY_TASK_STALE_AFTER,
+            ANTIGRAVITY_TASK_STALE_AFTER
+        ));
     }
 
     #[test]
@@ -1482,5 +1756,125 @@ mod tests {
         assert!(bg.prune_stale(120_000, Duration::from_secs(60)));
         assert!(bg.is_empty());
         assert!(bg.waiting().is_none());
+    }
+
+    #[test]
+    fn cursor_background_commands_track_surviving_shell_pids_and_ignore_baseline_children() {
+        let mut tracker = CursorBackgroundCommands::new(true);
+        // Persistent MCP server PID 100 is already running before session/prompt is sent.
+        tracker.begin_turn_with(|| HashSet::from([100]));
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-1\nfc_1_0",
+                "title": "Terminal",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {}
+            }),
+            1_000,
+            || panic!("snapshot only runs on terminal execute completion"),
+        );
+        // Cursor's second frame carries the command without a status field.
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-1\nfc_1_0",
+                "title": "`xmatrix channel subscribe c pr --wait`",
+                "rawInput": { "command": "xmatrix channel subscribe c pr --wait" }
+            }),
+            1_001,
+            || panic!("snapshot only runs on terminal execute completion"),
+        );
+        // Cursor's background Shell reports completed while child PID 200 survives.
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-1\nfc_1_0",
+                "status": "completed",
+                "rawOutput": { "exitCode": 0, "stdout": "", "stderr": "" }
+            }),
+            1_002,
+            || HashSet::from([100, 200]),
+        );
+        assert!(tracker.has_running());
+        assert_eq!(tracker.count(), 1);
+        let waiting = tracker.waiting().expect("background wait");
+        assert_eq!(waiting.kind, "background");
+        assert_eq!(waiting.count, Some(1));
+        assert_eq!(waiting.since_millis, 1_000);
+        assert_eq!(
+            waiting.details,
+            vec!["xmatrix channel subscribe c pr --wait".to_string()]
+        );
+
+        // Foreground command whose child already exited leaves only the existing bg shell.
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-2",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": { "command": "echo hi" }
+            }),
+            2_000,
+            || panic!("snapshot only runs on terminal execute completion"),
+        );
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-2",
+                "status": "completed"
+            }),
+            2_010,
+            || HashSet::from([100, 200]),
+        );
+        assert_eq!(tracker.count(), 1);
+
+        // Once PID 200 exits (even with baseline MCP PID 100 still alive), wait clears.
+        assert!(!tracker.refresh_with(|| HashSet::from([100])));
+        assert!(!tracker.has_running());
+        assert!(tracker.waiting().is_none());
+    }
+
+    #[test]
+    fn cursor_background_commands_ignore_explicit_daemon_tools() {
+        let mut tracker = CursorBackgroundCommands::new(true);
+        tracker.begin_turn_with(HashSet::new);
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-daemon",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": { "command": "pnpm dev", "IsDaemon": true }
+            }),
+            1_000,
+            || panic!("snapshot only runs on terminal execute completion"),
+        );
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-daemon",
+                "status": "completed"
+            }),
+            1_010,
+            || HashSet::from([300]),
+        );
+        assert!(!tracker.has_running());
+        assert!(tracker.waiting().is_none());
+        // A subsequent non-daemon command in the same turn must not adopt daemon PID 300.
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-echo",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": { "command": "echo ok" }
+            }),
+            2_000,
+            || panic!("snapshot only runs on terminal execute completion"),
+        );
+        tracker.observe_tool_update_with(
+            &json!({
+                "toolCallId": "call-echo",
+                "status": "completed"
+            }),
+            2_010,
+            || HashSet::from([300]),
+        );
+        assert!(!tracker.has_running());
     }
 }

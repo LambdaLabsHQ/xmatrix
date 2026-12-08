@@ -17,6 +17,7 @@ import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
+import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
 import { fetchChannelCatalogResolve } from "./channel-catalog-query";
 import { useHumanProfileViewState } from "./use-human-profile-view-state";
 import {
@@ -191,8 +192,8 @@ import {
 import { MESSAGE_SEND_FAILED_FALLBACK, type UnsentMessageAction } from "./message-unsent-notice";
 import { refreshSpaceAllowanceAfterRefusal } from "./space-allowance-notice";
 import { sameValue, shareByKey } from "../../lib/same-value";
-import { blockStreamNewMessages, liveReplyMessages } from "./live-reply-rows";
-import { useBlockStreamNewBlocks, useLiveReplies } from "./use-channel-live";
+import { blockStreamNewMessages } from "./live-reply-rows";
+import { useBlockStreamNewBlocks } from "./use-channel-live";
 import { createSenderDirectory, useRealtimeChannelValue } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationSpaceCommand } from "./registration-space-command";
@@ -490,32 +491,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !senderDirectory.knows(selectedChannelId, id)).join("\n"), [agentSenderIds, selectedChannelId, senderDirectory]),
     s.realtimeChannels);
   const previousTimelineRef = useRef<readonly TimelineItem[]>([]);
-  // The replies Agents are writing here now. These lists change only when a block opens, commits, or aborts,
+  // Unpersisted `block_stream_v1` rows change only when a block opens, commits, or aborts,
   // never on body deltas, so each streaming frame redraws only its own row.
-  const liveReplies = useLiveReplies(s.channelLive.store);
   const blockStreamNew = useBlockStreamNewBlocks(s.channelLive.blockStream);
   const timeline = useMemo(
     () => {
       void lateSenders;
       const liveChannel = s.selectedChannel ? s.realtimeChannels.get(s.selectedChannel.id) : undefined;
       const timelineChannel = senderDirectory.read(s.selectedChannel, liveChannel);
-      const unifiedNewRows = s.historyRenderAuthorized
+      const provisional = s.historyRenderAuthorized
         ? blockStreamNewMessages(blockStreamNew, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances) : [];
-      const unifiedRowIds = new Set(unifiedNewRows.map((message) => message.messageId));
-      const unifiedWritingIds = new Set(
-        blockStreamNew.filter((row) => row.writing && unifiedRowIds.has(row.blockId)).map((row) => row.blockId),
+      const provisionalRowIds = new Set(provisional.map((message) => message.messageId));
+      const writingIds = new Set(
+        blockStreamNew.filter((row) => row.writing && provisionalRowIds.has(row.blockId)).map((row) => row.blockId),
       );
-      const legacyWriting = s.historyRenderAuthorized
-        ? liveReplyMessages(liveReplies, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances)
-            .filter((message) => !unifiedRowIds.has(message.messageId))
-        : [];
-      const provisional = unifiedNewRows.length || legacyWriting.length
-        ? [...unifiedNewRows, ...legacyWriting]
-        : [];
-      const writingIds = new Set([
-        ...unifiedWritingIds,
-        ...legacyWriting.map((message) => message.messageId),
-      ]);
       const shared = shareByKey(previousTimelineRef.current, appendOutgoingTimelineItems(
         buildTimeline(
           provisional.length ? [...s.renderableHistory, ...provisional] : s.renderableHistory,
@@ -536,7 +525,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return shared;
     },
     [
-      blockStreamNew, liveReplies, s.historyRenderAuthorized,
+      blockStreamNew, s.historyRenderAuthorized,
       s.currentSpace?.members,
       s.channelReadCounts,
       s.channels,
@@ -1688,6 +1677,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     show((current) => replaceChannel(current, channel));
     s.broadcastChannelUpsert(channel);
     const created = createConversation({ ...request, token, requestKey }).then((committed) => {
+      // Seed brand-new Channel caches locally before clearing `creatingChannelIds`
+      // so the newly created Channel transitions to open in 0 ms without firing
+      // redundant `/open`, `/evaluation-traces`, `/approvals`, or `/outline` reads.
+      if (!s.historyBook.has(committed.id)) {
+        s.historyBook.set(committed.id, [], false);
+      }
+      recordHistoryTailBase(committed.id);
+      s.noteAuthoritativeHistoryHead(committed.id, committed.historyHeadSequence ?? 0);
+      applyChannelOpenBundleToCaches(queryClient, userId, {
+        channelId: committed.id,
+        spaceId: committed.spaceId,
+        evaluationTraces: [],
+        pendingCrossSpaceReads: [],
+        connectorActionRequests: [],
+        outline: { entries: [] },
+      });
       show((current) => replaceChannel(current, committed));
       s.broadcastChannelUpsert(committed);
       settled();
@@ -2952,17 +2957,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     summon?: { body?: string },
     composerSnapshot?: ComposerSendSnapshot
   ) {
-    if (!s.token || !s.selectedChannel || !s.canUseSelectedChannel) {
+    // Resolve explicit channelId BEFORE checking selectedChannel so an unmount
+    // commit from Channel A succeeds even after switching to Channel B, Activity,
+    // or a new-conversation draft view.
+    const explicitChannel = composerSnapshot?.channelId
+      ? s.channelsRef.current.find((candidate) => candidate.id === composerSnapshot.channelId)
+      : undefined;
+    const channel = explicitChannel ?? s.selectedChannel;
+    const canUseTarget = explicitChannel
+      ? (explicitChannel.id === s.selectedChannel?.id ? s.canUseSelectedChannel : true)
+      : s.canUseSelectedChannel;
+    if (!s.token || !channel || !canUseTarget) {
       return;
     }
 
     // Capture target channel & draft snapshot BEFORE any await so channel switches
     // or mid-send typing can never clear another channel or lose newly typed text.
     const fromComposer = !summon?.body;
-    const channel =
-      (composerSnapshot?.channelId
-        ? s.channelsRef.current.find((candidate) => candidate.id === composerSnapshot.channelId)
-        : undefined) ?? s.selectedChannel;
     const channelId = channel.id;
     const targetKey = channelKey(composerSnapshot?.draftIdentity ?? channelId);
     const currentDraft = composerDraftAtom.read(targetKey);

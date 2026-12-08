@@ -108,7 +108,7 @@ test("reconcileChannelCollaborators applies stop, handoff, reconfigure (model/ef
   assert.deepEqual(calls[1].mode, { kind: "remove" });
   assert.equal(calls[2].target, "antigravity:6");
   assert.equal(calls[2].to.machine, "srv-b");
-  assert.deepEqual(calls[3].mode, { kind: "update", agent: "antigravity", machine: "srv-b", model: "opus" });
+  assert.deepEqual(calls[3].mode, { kind: "update", clearOrdinal: true, agent: "antigravity", machine: "srv-b", model: "opus" });
   assert.equal(calls[4].kind, "model");
   assert.equal(calls[4].value, "sonnet");
   assert.equal(calls[5].kind, "effort");
@@ -272,12 +272,12 @@ test("applyResolvedLaunchConditionsToBody materializes inferred launch parameter
         selectionIndex: 0,
         agent: "antigravity",
         machine: "MacBook",
-        model: "gemini-4-neon",
+        model: "gemini-3-pro",
         effort: "high",
         repo: "LambdaLabsHQ/xmatrix",
       },
     ]),
-    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-4-neon effort:high repo:LambdaLabsHQ/xmatrix",
+    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-3-pro effort:high repo:LambdaLabsHQ/xmatrix",
   );
 
   // @auto materializes to the chosen harness + inferred parameters.
@@ -372,7 +372,6 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
       "syncBirthplace",
       "interrupt",
       "reborn",
-      "syncBirthplace",
       "handoff",
       "syncBirthplace",
       "switchControl",
@@ -381,12 +380,12 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
     ],
   );
   assert.deepEqual(calls[1].mode, { kind: "remove" });
-  assert.deepEqual(calls[4].mode, { kind: "restore" });
-  assert.deepEqual(calls[6].mode, { kind: "update", agent: "codex", machine: "srv-b", model: "gpt-5.4" });
-  assert.equal(calls[7].kind, "model");
-  assert.equal(calls[7].value, "sonnet");
-  assert.equal(calls[8].goal, null);
-  assert.deepEqual(calls[9].mode, { kind: "update", model: "sonnet", effort: null, goal: null });
+  // Reborn is an operational restart and never mutates document spec.
+  assert.deepEqual(calls[5].mode, { kind: "update", clearOrdinal: true, agent: "codex", machine: "srv-b", model: "gpt-5.4" });
+  assert.equal(calls[6].kind, "model");
+  assert.equal(calls[6].value, "sonnet");
+  assert.equal(calls[7].goal, null);
+  assert.deepEqual(calls[8].mode, { kind: "update", model: "sonnet", effort: null, goal: null });
 
   const missingOrdinal = await reconcileChannelCollaboratorAction({
     action: { kind: "stop", target: "claude" },
@@ -489,5 +488,45 @@ test("reconcileBirthplaceBlockDeleted symmetrically stops live born instances wi
   assert.equal(getReadCalls(), 1);
   assert.deepEqual(calls, [
     { op: "stop", target: "cursor:1", ordinal: 1, instanceId: "ch:1" },
+  ]);
+});
+
+test("reconcileBirthplaceSummonEditDelta matches bound :N declarations cleanly without sibling drift", async () => {
+  const { port, calls } = createReadTrackedPort({
+    facts: [
+      { agent: "antigravity", ordinal: 2, instanceId: "ch:2", machine: "srv", model: "gemini-3-pro" },
+      { agent: "codex", ordinal: 3, instanceId: "ch:3", machine: "Mac", model: "gpt-5.4" },
+    ],
+    birthplaceByMessage: {
+      "msg-bound": [
+        { instanceId: "ch:2", sourceMessageId: "msg-bound", selectionIndex: 0, agentName: "antigravity", ordinal: 2 },
+        { instanceId: "ch:3", sourceMessageId: "msg-bound", selectionIndex: 1, agentName: "codex", ordinal: 3 },
+      ],
+    },
+  });
+
+  // Deleting `@antigravity:2` stops ONLY `:2`, never touching `:3`.
+  const deleted = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-bound",
+    previousBody: "讨论正文\n\n@antigravity:2 machine:srv model:gemini-3-pro\n@codex:3 machine:Mac model:gpt-5.4",
+    body: "讨论正文\n\n@codex:3 machine:Mac model:gpt-5.4",
+    port,
+  });
+  assert.equal(deleted.ok, true);
+  assert.deepEqual(calls, [
+    { op: "stop", target: "antigravity:2", ordinal: 2, instanceId: "ch:2" },
+  ]);
+
+  calls.length = 0;
+  // Editing `model:` on bound `@codex:3` reconfigures `:3` in place.
+  const reconfigured = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-bound",
+    previousBody: "讨论正文\n\n@codex:3 machine:Mac model:gpt-5.4",
+    body: "讨论正文\n\n@codex:3 machine:Mac model:o3",
+    port,
+  });
+  assert.equal(reconfigured.ok, true);
+  assert.deepEqual(calls, [
+    { op: "switchControl", target: "codex:3", kind: "model", value: "o3" },
   ]);
 });

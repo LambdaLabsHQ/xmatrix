@@ -34,6 +34,8 @@ export interface InlineMentionCandidate {
 }
 
 export interface InlineBlockCommitInput {
+  /** Authoritative channel captured when the inline editor opened (immune to mid-unmount channel switches). */
+  readonly channelId?: string;
   readonly body: string;
   readonly afterMessageId?: string;
   readonly underMessageId?: string;

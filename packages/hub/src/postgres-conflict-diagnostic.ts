@@ -1,4 +1,4 @@
-import { databaseFailureEvidence } from "@xmatrix/db";
+import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 
 const LOCK_MODES = new Set(["AccessShareLock", "RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock",
@@ -31,7 +31,7 @@ export function postgresConflictDiagnostic(error: unknown): Record<string, strin
 export function reportPostgresConflict(error: unknown): void {
   const attempts = databaseFailureEvidence(error);
   reportError(error, { operation: "postgres.transaction-conflict", ids: {
-    ...(attempts.length ? { database_failure_attempts: JSON.stringify(attempts) } : {}),
+    ...databaseFailureExtras(attempts),
     ...postgresConflictDiagnostic(error),
   } });
   console.warn("PostgreSQL transaction lost a conflict", error);

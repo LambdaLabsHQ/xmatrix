@@ -51,6 +51,7 @@ impl AcpSession {
             })
             .flatten();
 
+        let tracks_child_process_waits = config.tracks_child_process_waits;
         Ok(Self {
             write: AppServerWrite::Stdio(Arc::new(AsyncMutex::new(stdin))),
             inbox,
@@ -68,6 +69,9 @@ impl AcpSession {
             config,
             questions: Default::default(),
             background_tasks: crate::runtime_waiting::AcpBackgroundTasks::default(),
+            cursor_bg_commands: crate::runtime_waiting::CursorBackgroundCommands::new(
+                tracks_child_process_waits,
+            ),
             activity: crate::runtime_channel_activity::AcpActivityObserver::default(),
             active_subagents: 0,
             subagent_read_reports: 0,
@@ -362,6 +366,7 @@ impl AcpSession {
             write: self.write.clone(),
             questions: self.questions.clone(),
             steered_prompts: self.steered_prompts.clone(),
+            supports_mid_turn_steer: self.config.supports_mid_turn_steer,
             injects_mid_turn_steer: self.config.injects_mid_turn_steer,
             shared_goal: self.shared_goal.clone(),
             goal_turn_input: self.config.goal_turn_input,
@@ -1136,6 +1141,7 @@ impl AcpSession {
                 self.publish_background_tasks();
             }
         }
+        self.cursor_bg_commands.begin_turn(self.child.id());
         report_runtime_waiting(trace_relay, runtime_state, None);
         trace
             .send(
@@ -1279,6 +1285,7 @@ impl AcpSession {
                         self.publish_background_tasks();
                     }
                 }
+                self.cursor_bg_commands.refresh(self.child.id());
                 if self.config.uses_antigravity_transcript {
                     let disk = self.read_antigravity_disk_activity();
                     has_recent_undelivered_wakeup = disk.has_recent_undelivered_wakeup;
@@ -1304,10 +1311,16 @@ impl AcpSession {
                     )
                 })
                 .flatten();
+            let cursor_bg_wait = quiet_long
+                .then(|| self.cursor_bg_commands.waiting())
+                .flatten();
             report_runtime_waiting(
                 trace_relay,
                 runtime_state,
-                tool_waits.waiting(now).or(subagent_wait),
+                tool_waits
+                    .waiting(now)
+                    .or(subagent_wait)
+                    .or(cursor_bg_wait),
             );
             let turn_deadline = last_event_at + turn_timeout;
             // Poll liveness periodically once quiet for ALL ACP vendors so a
@@ -1344,6 +1357,7 @@ impl AcpSession {
                     self.current_goal = published_goal.clone();
                     self.inbox_closed = true;
                     self.clear_background_tasks();
+                    self.cursor_bg_commands.clear();
                     report_runtime_waiting(trace_relay, runtime_state, None);
                     let externally_terminated = self
                         .poll_child_exited()
@@ -1382,6 +1396,7 @@ impl AcpSession {
                         self.current_goal = published_goal.clone();
                         self.inbox_closed = true;
                         self.clear_background_tasks();
+                        self.cursor_bg_commands.clear();
                         tool_waits.clear();
                         report_runtime_waiting(trace_relay, runtime_state, None);
                         let externally_terminated =
@@ -1448,12 +1463,23 @@ impl AcpSession {
                             self.publish_background_tasks();
                         }
                     }
+                    self.cursor_bg_commands.refresh(self.child.id());
+                    let has_active_open_tool = if self.config.uses_antigravity_transcript {
+                        tool_waits.has_fresh_open_except(
+                            &daemon_tool_ids,
+                            Instant::now(),
+                            crate::runtime_waiting::ANTIGRAVITY_TASK_STALE_AFTER,
+                        )
+                    } else {
+                        tool_waits.has_open_except(&daemon_tool_ids)
+                    };
                     if within_silent_cap
-                        && (tool_waits.has_open_except(&daemon_tool_ids)
+                        && (has_active_open_tool
                             || !self.background_tasks.is_empty()
                             || disk_active
                             || (self.config.supports_background_tasks
-                                && self.background_work_count() > 0))
+                                && self.background_work_count() > 0)
+                            || self.cursor_bg_commands.has_running())
                     {
                         saw_command_wait_extension = true;
                         last_event_at = Instant::now();
@@ -1501,6 +1527,7 @@ impl AcpSession {
                                     "sawCommandWaitExtension": saw_command_wait_extension,
                                     "activeSubagents": self.active_subagents,
                                     "runningBackgroundCommands": self.running_background_commands,
+                                    "runningChildCommands": self.cursor_bg_commands.count(),
                                     "openBackgroundTasks": self.background_tasks.count(),
                                     "recentUndeliveredWakeup": has_recent_undelivered_wakeup,
                                     "stderrTail": self.stderr_tail.text(),
@@ -1543,6 +1570,7 @@ impl AcpSession {
                         &self.stderr_tail,
                     );
                     tool_waits.clear();
+                    self.cursor_bg_commands.clear_open_tools();
                     report_runtime_waiting(
                         trace_relay,
                         runtime_state,
@@ -1676,13 +1704,22 @@ impl AcpSession {
                     .and_then(|result| acp_turn_cancellation_detail(&display_name, result))
                     .is_some();
                 if cancelled && prompt_answered {
-                    for rollback in self.steered_prompts.defer_open_on_cancel() {
-                        rollback_steer(
-                            &rollback,
-                            &mut active_goal_command,
-                            &mut latest_goal,
-                            &mut published_goal,
-                        );
+                    if self.steered_prompts.is_interrupt_requested() {
+                        for rollback in self.steered_prompts.defer_open_on_cancel() {
+                            rollback_steer(
+                                &rollback,
+                                &mut active_goal_command,
+                                &mut latest_goal,
+                                &mut published_goal,
+                            );
+                        }
+                    } else {
+                        // Nobody sent `session/cancel`: the ACP server
+                        // cancelled the primary prompt because a concurrent
+                        // steered `session/prompt` preempted it and is now
+                        // running. Keep waiting for that open steer to finish
+                        // instead of abandoning it and re-sending it.
+                        continue;
                     }
                 } else if cancelled {
                     if let Some(steer_entry) = closed_steer.take() {
@@ -1755,6 +1792,7 @@ impl AcpSession {
                     }
                     if synthetic_result.is_none() {
                         tool_waits.clear();
+                        self.cursor_bg_commands.clear_open_tools();
                         report_runtime_waiting(
                             trace_relay,
                             runtime_state,
@@ -1866,6 +1904,7 @@ impl AcpSession {
                 } else {
                     tool_waits.clear();
                 }
+                self.cursor_bg_commands.clear_open_tools();
                 let between_turns_waiting = if cancellation_detail.is_none()
                     && incomplete_detail.is_none()
                     && self.has_active_subagents()
@@ -1982,6 +2021,8 @@ impl AcpSession {
                 Some("tool_call") | Some("tool_call_update") => {
                     saw_tool_call = true;
                     self.observe_activity(update, trace_relay, trace_channel_id);
+                    self.cursor_bg_commands
+                        .observe_tool_update(update, self.child.id(), received.1);
                     if observe_acp_tool_wait(
                         session_update,
                         update,
@@ -2075,6 +2116,7 @@ impl AcpSession {
 
     async fn shutdown(&mut self) {
         self.clear_background_tasks();
+        self.cursor_bg_commands.clear();
         terminate_app_server(&mut self.process_tree, &mut self.child).await;
     }
 }

@@ -107,6 +107,7 @@ test("registerDirectReadCors answers 204 preflights for static /api/channels/ope
   const env = { APP_URL: "https://xmatrix.sh" };
   const cases = [
     ["POST", "/api/channels/open"],
+    ["POST", "/api/channels/tails"],
     ["POST", "/api/channels"],
     ["POST", "/api/channels/ch-1/messages"],
     ["POST", "/api/channels/ch-1/read"],

@@ -39,3 +39,24 @@ test("only a writable placement is kept as a hint", () => {
   hints.forget("space-2");
   assert.equal(hints.get("space-2"), undefined);
 });
+
+test("SpacePlacementHints caches and evicts channel-to-space directory routes", () => {
+  const originalNow = Date.now;
+  let now = 5_000;
+  Date.now = () => now;
+  try {
+    const hints = new SpacePlacementHints(2, 100);
+    const route = Object.freeze({ channelId: "ch-1", spaceId: "space-1", channelRevision: 3 });
+    hints.rememberChannelRoute(route);
+    assert.deepEqual(hints.getChannelRoute("ch-1"), route);
+
+    hints.forgetChannelRoute("ch-1");
+    assert.equal(hints.getChannelRoute("ch-1"), undefined);
+
+    hints.rememberChannelRoute(route);
+    now += 101;
+    assert.equal(hints.getChannelRoute("ch-1"), undefined, "expired channel route hint is not reused");
+  } finally {
+    Date.now = originalNow;
+  }
+});

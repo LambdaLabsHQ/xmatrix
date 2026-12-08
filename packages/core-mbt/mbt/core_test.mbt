@@ -285,14 +285,7 @@ test "wave4: image viewer, cache admission, activity presence, page diff algebra
 }
 
 ///|
-test "wave5: live stream state, selection range, launch intent" {
-  assert_eq(@core.live_stream_frame_action(true, true, true, false), 2)
-  assert_eq(@core.live_stream_frame_action(false, true, false, true), 3)
-  assert_eq(@core.live_stream_has_seq_gap(true, 5L, 7L), true)
-  assert_eq(@core.live_stream_is_clipped(false, true, true), true)
-  assert_eq(@core.live_stream_is_new_stretch(true, false, true), false)
-  assert_eq(@core.live_stream_step_slice_start(60, 50), 10)
-
+test "wave5: selection range, launch intent" {
   let sp = @core.selection_normalize_span(3, 12, true, 10)
   assert_eq(sp.valid, true)
   assert_eq(sp.span_start, 3)
@@ -306,96 +299,6 @@ test "wave5: live stream state, selection range, launch intent" {
   assert_eq(@core.launch_preview_intent_mode(false, 0, false, false, 0, true, 5, false, false), 2)
   assert_eq(@core.launch_preview_intent_mode(true, 1, false, false, 0, true, 5, false, false), 0)
   assert_eq(@core.launch_workspace_override_mode(true, true), 2)
-}
-
-///|
-test "live_stream_state: Z3-proved streaming-to-committed handoff consistency" {
-  // Forward race: closing WS frame (`thinking`/`tool`/`idle`) before HTTP PATCH commits
-  // settles a non-empty active edit instead of regressing to stale old body.
-  assert_eq(@core.live_stream_should_settle_edit(false, true, true, false), true)
-  assert_eq(@core.live_stream_should_settle_edit(false, true, true, true), false)
-  assert_eq(@core.live_stream_should_settle_edit(true, true, true, false), false)
-  assert_eq(@core.live_stream_should_settle_edit(false, true, false, false), false)
-
-  // Contrast witness: legacy protocol without settling regresses to 0 (stale_old_body),
-  // while settling protocol holds 2 (settling_edit) with zero visual gap.
-  assert_eq(@core.live_stream_edit_close_handoff_source(true, true, false), 0)
-  assert_eq(@core.live_stream_edit_close_handoff_source(true, true, true), 2)
-  assert_eq(@core.live_stream_edit_close_handoff_source(true, false, true), 3)
-
-  // Visible continuity across active -> settling -> committed.
-  assert_eq(@core.live_stream_edit_visible_source(true, true, false), 1)
-  assert_eq(@core.live_stream_edit_visible_source(false, true, false), 2)
-  assert_eq(@core.live_stream_edit_visible_source(false, false, true), 3)
-  assert_eq(@core.live_stream_edit_visible_source(false, false, false), 0)
-
-  // Reverse race fence: late frames for a committed segment/reply never re-open text,
-  // but still advance seq when the Instance is held.
-  assert_eq(@core.live_stream_fenced_frame_action(false, false, true), 0)
-  assert_eq(@core.live_stream_fenced_frame_action(true, false, false), 1)
-  assert_eq(@core.live_stream_fenced_frame_action(true, false, true), 2)
-  assert_eq(@core.live_stream_fenced_frame_action(false, true, true), 2)
-
-  // Create vs Update commit isolation + causal streamSegmentId & FIFO settling-edit protection.
-  let create_with_active_edit = @core.live_stream_commit_plan(
-    1, false, false, true, true, false, true, false, false,
-  )
-  assert_eq(create_with_active_edit.remove_matching_settling_edit, false)
-  assert_eq(create_with_active_edit.pop_oldest_settling_edit, false)
-  assert_eq(create_with_active_edit.clear_active_edit, false)
-  assert_eq(create_with_active_edit.clear_settling_reply, true)
-  assert_eq(create_with_active_edit.fence_reply_id, true)
-  assert_eq(create_with_active_edit.fence_stream_segment, true)
-
-  let update_with_settling_and_active = @core.live_stream_commit_plan(
-    2, false, true, true, true, false, false, false, false,
-  )
-  assert_eq(update_with_settling_and_active.remove_matching_settling_edit, false)
-  assert_eq(update_with_settling_and_active.pop_oldest_settling_edit, true)
-  assert_eq(update_with_settling_and_active.clear_active_edit, false)
-  assert_eq(update_with_settling_and_active.clear_settling_reply, false)
-  assert_eq(update_with_settling_and_active.fence_reply_id, false)
-  assert_eq(update_with_settling_and_active.fence_stream_segment, false)
-
-  let update_active_only = @core.live_stream_commit_plan(
-    2, false, false, true, false, false, false, false, false,
-  )
-  assert_eq(update_active_only.pop_oldest_settling_edit, false)
-  assert_eq(update_active_only.clear_active_edit, true)
-
-  // Causal streamSegmentId: an older segment's update NEVER clears a newer
-  // active edit or guesses FIFO, and always fences its own segment.
-  let update_mismatched_segment = @core.live_stream_commit_plan(
-    2, false, true, true, false, false, true, false, false,
-  )
-  assert_eq(update_mismatched_segment.remove_matching_settling_edit, false)
-  assert_eq(update_mismatched_segment.pop_oldest_settling_edit, false)
-  assert_eq(update_mismatched_segment.clear_active_edit, false)
-  assert_eq(update_mismatched_segment.fence_stream_segment, true)
-
-  let update_matching_settling_segment = @core.live_stream_commit_plan(
-    2, false, true, true, false, false, true, true, false,
-  )
-  assert_eq(update_matching_settling_segment.remove_matching_settling_edit, true)
-  assert_eq(update_matching_settling_segment.pop_oldest_settling_edit, false)
-  assert_eq(update_matching_settling_segment.clear_active_edit, false)
-  assert_eq(update_matching_settling_segment.fence_stream_segment, true)
-
-  let update_matching_active_segment = @core.live_stream_commit_plan(
-    2, false, false, true, false, false, true, false, true,
-  )
-  assert_eq(update_matching_active_segment.remove_matching_settling_edit, false)
-  assert_eq(update_matching_active_segment.clear_active_edit, true)
-  assert_eq(update_matching_active_segment.fence_stream_segment, true)
-
-  // Unified display precedence: live edit on a still-settling newly created block
-  // renders `2` both before and after `writing` flips true -> false.
-  assert_eq(@core.live_stream_block_body_source(true, true, false, false), 2)
-  assert_eq(@core.live_stream_block_body_source(false, true, false, false), 2)
-  assert_eq(@core.live_stream_block_body_source(true, false, false, false), 1)
-  assert_eq(@core.live_stream_block_body_source(false, true, true, false), 3)
-  assert_eq(@core.live_stream_block_body_source(false, false, false, true), 4)
-  assert_eq(@core.live_stream_block_body_source(false, false, false, false), 0)
 }
 
 ///|
@@ -559,12 +462,12 @@ test "live_insert & history_window: seamless first-block promotion and genesis h
   assert_eq(@core.live_insert_post_commit_action(true, false, true, true, false, false), 0)
 
   // Unmount flush preserves bound/edit blocks and captures in-flight commits, while skipping active IME preedit or unbound channel-switch drafts.
-  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, false, false, false), 1)
-  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, true, false, false), 2)
-  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, true, false, false), 2)
-  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true, true), 1)
-  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true, false), 0)
-  assert_eq(@core.live_insert_unmount_flush_action(false, true, false, true, true, false, true, true), 0)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, false, false), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, true, true, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, true, false), 2)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, true), 1)
+  assert_eq(@core.live_insert_unmount_flush_action(false, false, false, true, false, false, false), 0)
+  assert_eq(@core.live_insert_unmount_flush_action(false, true, false, true, true, false, true), 0)
 
   // Sequence #1 at genesis never defaults hasOlderMessages to true.
   assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 1), false)
@@ -730,7 +633,12 @@ test "collaborator_reconcile: birthplace loop-freedom and zero double-launch" {
   assert_eq(p_stop.run_post_commit, false)
 
   let p_reborn = @core.collaborator_birthplace_sync_plan(0, 6, true, true)
-  assert_eq(p_reborn.rewrite_mode, 3)
+  assert_eq(p_reborn.rewrite_mode, 0)
+
+  let p_bind = @core.collaborator_birthplace_sync_plan(0, 7, true, true)
+  assert_eq(p_bind.rewrite_mode, 3)
+  assert_eq(p_bind.notify_agents, false)
+  assert_eq(p_bind.run_post_commit, false)
 
   assert_eq(@core.collaborator_birthplace_sync_plan(1, 2, true, true).rewrite_mode, 0)
   assert_eq(@core.collaborator_birthplace_sync_plan(0, 5, true, true).rewrite_mode, 0)
@@ -1354,17 +1262,7 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(force_resolve.notifies_ai, false)
   assert_eq(force_resolve.stamps_resolved, true)
 
-  // 5. Short-page margin conservation: clipped in-place comments move to visible overflow.
-  let overflow_plan = @core.margin_comment_visibility_plan(3, 1)
-  assert_eq(overflow_plan.placed_visible, 1)
-  assert_eq(overflow_plan.overflow_visible, 2)
-  assert_eq(overflow_plan.total_visible, 3)
-
-  let fit_plan = @core.margin_comment_visibility_plan(2, 2)
-  assert_eq(fit_plan.overflow_visible, 0)
-  assert_eq(fit_plan.total_visible, 2)
-
-  // 6. Selection toolbar capabilities: exhaustive editor matrix.
+  // 5. Selection toolbar capabilities: exhaustive editor matrix.
   let inline_code_sel = @core.selection_toolbar_capabilities(
     true, true, false, false, 1, true, true, 12, 2,
   )
@@ -1592,53 +1490,45 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
 }
 
 ///|
-test "collaborator birthplace stop outcome zero-relic algebra" {
-  // Exhaustively verify all 16 truth-table combinations against Theorems ZR-1..ZR-4.
+test "collaborator birthplace stop outcome surgical algebra and target match precedence" {
+  // Exhaustively verify all 8 truth-table combinations for surgical stop outcome (never deletes block).
   let bools : FixedArray[Bool] = [false, true]
   for i = 0; i < 2; i = i + 1 {
-    let is_fence = bools[i]
+    let found = bools[i]
     for j = 0; j < 2; j = j + 1 {
-      let has_rem = bools[j]
+      let is_fence = bools[j]
       for k = 0; k < 2; k = k + 1 {
-        let has_other = bools[k]
-        for l = 0; l < 2; l = l + 1 {
-          let has_live = bools[l]
-          let out = @core.collaborator_birthplace_stop_outcome(
-            is_fence,
-            has_rem,
-            has_other,
-            has_live,
-          )
-          assert_true(out >= 0 && out <= 2)
-          if !is_fence && (has_other || has_live) {
-            assert_eq(out, 0)
-          }
-          if !has_other && !has_live && (!is_fence || !has_rem) {
-            assert_eq(out, 2)
-          }
-          if is_fence && (has_rem || has_other) {
-            assert_eq(out, 1)
-          }
-          if has_live {
-            assert_true(out != 2)
-          }
+        let has_rem = bools[k]
+        let out = @core.collaborator_birthplace_stop_outcome(
+          found,
+          is_fence,
+          has_rem,
+        )
+        assert_true(out >= 0 && out <= 2)
+        if !found {
+          assert_eq(out, 0)
+        } else if !is_fence {
+          assert_eq(out, 1)
+        } else if has_rem {
+          assert_eq(out, 1)
+        } else {
+          assert_eq(out, 2)
         }
       }
     }
   }
-  // Concrete scenarios:
-  // 1) Pure summon block, last live instance -> delete_block (2)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false, false), 2)
-  // 2) Mixed prose + summon -> keep_unchanged (0)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, true, false), 0)
-  // 3) Multi-summon pure block with live sibling -> keep_unchanged (0)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false, true), 0)
-  // 4) Standalone collaborator fence, last line -> delete_block (2)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, false, false), 2)
-  // 5) Collaborator fence with remaining declarations -> edit_in_place (1)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, false, false), 1)
-  // 6) Collaborator fence with surrounding prose, last line -> edit_in_place (1)
-  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, true, false), 1)
+  // Concrete surgical stop scenarios:
+  assert_eq(@core.collaborator_birthplace_stop_outcome(false, false, false), 0)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, false, false), 1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, true), 1)
+  assert_eq(@core.collaborator_birthplace_stop_outcome(true, true, false), 2)
+
+  // Exhaustively verify exact `:N` ordinal precedence over positional selection_index.
+  assert_eq(@core.collaborator_birthplace_target_match(true, true, true), 1)
+  assert_eq(@core.collaborator_birthplace_target_match(true, false, false), 1)
+  assert_eq(@core.collaborator_birthplace_target_match(false, true, true), 2)
+  assert_eq(@core.collaborator_birthplace_target_match(false, false, true), 3)
+  assert_eq(@core.collaborator_birthplace_target_match(false, false, false), 0)
 }
 
 ///|
@@ -1752,4 +1642,87 @@ test "block_stream_lattice: Z3-proved monotonic semilattice & single-writer DO o
   assert_eq(@core.block_stream_do_op_plan(true, true, 1, true), 3)
   assert_eq(@core.block_stream_do_op_plan(true, true, 2, false), 3)
   assert_eq(@core.block_stream_do_op_plan(true, true, 3, false), 3)
+}
+
+test "memory transclusion invariants" {
+  // Render mode: 0=unavailable, 1=chip_only, 2=live_window
+  assert_eq(@core.memory_transclusion_render_mode(0, false, false), 0)
+  assert_eq(@core.memory_transclusion_render_mode(0, false, true), 2)
+  assert_eq(@core.memory_transclusion_render_mode(1, false, true), 1)
+  assert_eq(@core.memory_transclusion_render_mode(2, false, true), 1)
+  assert_eq(@core.memory_transclusion_render_mode(0, true, true), 1)
+
+  // Edit authority: 0=read_only, 1=suggest_only, 2=direct_edit
+  assert_eq(@core.memory_transclusion_edit_authority(false, false, false), 0)
+  assert_eq(@core.memory_transclusion_edit_authority(false, true, false), 0)
+  assert_eq(@core.memory_transclusion_edit_authority(true, true, true), 1)
+  assert_eq(@core.memory_transclusion_edit_authority(true, false, true), 2)
+  assert_eq(@core.memory_transclusion_edit_authority(true, true, false), 2)
+
+  // Unplace effect: 0=deny, 1=remove_window_only
+  assert_eq(@core.memory_transclusion_unplace_effect(true, true), 0)
+  assert_eq(@core.memory_transclusion_unplace_effect(false, false), 0)
+  assert_eq(@core.memory_transclusion_unplace_effect(false, true), 1)
+
+  // Scoped slice mode: 0=unavailable, 1=chip_only (incl. unscoped), 2=live_slice
+  assert_eq(@core.memory_transclusion_slice_mode(0, false, false, true), 0)
+  assert_eq(@core.memory_transclusion_slice_mode(0, false, true, false), 1)
+  assert_eq(@core.memory_transclusion_slice_mode(1, false, true, true), 1)
+  assert_eq(@core.memory_transclusion_slice_mode(0, true, true, true), 1)
+  assert_eq(@core.memory_transclusion_slice_mode(0, false, true, true), 2)
+
+  // Focus window bounds & partition conservation
+  let small = @core.memory_slice_focus_window(4, 1, 2, 1, 6)
+  assert_eq(small.start_block, 0)
+  assert_eq(small.end_block, 3)
+  assert_eq(small.omitted_before, 0)
+  assert_eq(small.omitted_after, 0)
+
+  let mid = @core.memory_slice_focus_window(20, 12, 13, 1, 6)
+  assert_eq(mid.start_block, 11)
+  assert_eq(mid.end_block, 14)
+  assert_eq(mid.omitted_before, 11)
+  assert_eq(mid.omitted_after, 5)
+
+  let lead = @core.memory_slice_focus_window(20, 0, 0, 6, 6)
+  assert_eq(lead.start_block, 0)
+  assert_eq(lead.end_block, 5)
+  assert_eq(lead.omitted_before, 0)
+  assert_eq(lead.omitted_after, 14)
+
+  let tail = @core.memory_slice_focus_window(20, 19, 19, 2, 6)
+  assert_eq(tail.start_block, 17)
+  assert_eq(tail.end_block, 19)
+  assert_eq(tail.omitted_before, 17)
+  assert_eq(tail.omitted_after, 0)
+
+  let wide_focus = @core.memory_slice_focus_window(20, 4, 15, 1, 6)
+  assert_eq(wide_focus.start_block, 4)
+  assert_eq(wide_focus.end_block, 9)
+  assert_eq(wide_focus.omitted_before, 4)
+  assert_eq(wide_focus.omitted_after, 10)
+}
+
+test "memory organizer guardrails and scheduling" {
+  // Write guard: 0=block_unauthorized, 1=block_exposure_widening, 2=suggest_only, 3=allow_direct
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, false, false), 0)
+  assert_eq(@core.memory_organizer_write_guard(true, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_write_guard(false, true, true, false, true), 2)
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, true, true), 2)
+  assert_eq(@core.memory_organizer_write_guard(true, false, false, false, true), 3)
+  assert_eq(@core.memory_organizer_write_guard(false, true, false, false, true), 3)
+
+  // Eligibility: 0=skip_already_current, 1=defer_in_flight, 2=defer_active_churn, 3=run_organizer
+  assert_eq(@core.memory_organizer_run_eligibility(false, 60000L, 30000L, false, false), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, false, true), 0)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 60000L, 30000L, true, false), 1)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 5000L, 30000L, false, false), 2)
+  assert_eq(@core.memory_organizer_run_eligibility(true, 30000L, 30000L, false, false), 3)
+
+  // Action gate: 0=noop_skip, 1=reject_invalid, 2=apply_update_section, 3=apply_create_page
+  assert_eq(@core.memory_organizer_action_gate(0, false, false, false, false), 0)
+  assert_eq(@core.memory_organizer_action_gate(1, true, true, false, true), 2)
+  assert_eq(@core.memory_organizer_action_gate(1, true, false, false, true), 1)
+  assert_eq(@core.memory_organizer_action_gate(2, false, false, true, true), 3)
+  assert_eq(@core.memory_organizer_action_gate(2, false, false, false, true), 1)
 }

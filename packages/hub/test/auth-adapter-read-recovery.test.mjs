@@ -81,11 +81,25 @@ test("an answered database error is not replayed", async () => {
   assert.equal(pool.connections.length, 1);
 });
 
-test("adapter reads recover at most one lost response", async () => {
-  const pool = adapterPool([new Error("Query read timeout"), new Error("Query read timeout")]);
+test("adapter reads recover at most one lost response and destroy a broken replay checkout (HUB-FT)", async () => {
+  const pool = adapterPool([
+    new Error("Query read timeout"),
+    Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" }),
+  ]);
   const client = await pool.connect();
-  await assert.rejects(client.query('select "id" from "session"'), /Query read timeout/u);
+  await assert.rejects(client.query('select "id" from "session"'), /Egress connection severed/u);
   assert.equal(pool.connections.length, 2, "no third attempt");
+  assert.deepEqual(pool.connections[1].releases, [true], "broken replay checkout is destroyed, not returned to the pool");
+});
+
+test("adapter reads recover a 53300 capacity slot rejection once on a fresh connection", async () => {
+  const slotFull = Object.assign(new Error("remaining connection slots are reserved"), { code: "53300" });
+  const pool = adapterPool([slotFull, () => ({ rows: [{ id: "session-2" }], rowCount: 1 })]);
+  const client = await pool.connect();
+  const result = await client.query('select "id" from "session" where "token"=$1', ["token"]);
+  assert.deepEqual(result.rows, [{ id: "session-2" }]);
+  assert.equal(pool.connections.length, 2);
+  assert.deepEqual(pool.connections[1].releases, [undefined]);
 });
 
 test("a callback-style adapter query keeps its original behaviour", async () => {

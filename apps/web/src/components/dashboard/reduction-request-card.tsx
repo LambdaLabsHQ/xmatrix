@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUp, Loader2, Paperclip, X } from "lucide-react";
-import { commentComposerHandoffDecision, liveStreamBlockBodySource } from "@xmatrix/core-mbt";
+import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import {
@@ -36,12 +36,12 @@ import {
 } from "./reduction-request";
 import { resolveBlockStreamView } from "./channel-block-stream-store";
 import { useSmoothStreamState } from "./smooth-stream-text";
-import { useBlockStreamEntry, useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { useBlockStreamEntry } from "./use-channel-live";
 import { WorkingCursorCaret } from "./workspace-shell-rich-message";
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 
-function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
+export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
   const resolved = alignment ?? DEFAULT_INLINE_COMMENT_ALIGNMENT;
   const cardLeft = resolved.cardLeft > 0 ? resolved.cardLeft : 0;
   return {
@@ -368,7 +368,7 @@ interface CommentThreadEntry {
 
 /**
  * Renders a comment root/reply body identically across live-streaming (`writing`),
- * in-place Agent edits (`useLiveBlockEdit`), optimistic pending sends, and persisted
+ * in-place `block_stream_v1` edits, optimistic pending sends, and persisted
  * history so writing and committed replies never diverge in layout or content.
  */
 function InlineCommentEntryBody({
@@ -389,28 +389,7 @@ function InlineCommentEntryBody({
   const unifiedBody = blockStreamView
     ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
     : undefined;
-  const liveStream = useSmoothStreamState(useLiveReplyText(writing && !blockStreamView ? messageId : undefined));
-  const liveBlockEdit = useLiveBlockEdit(!blockStreamView ? messageId : undefined);
-  const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
-  const liveEditBaseBody = writing ? (liveStream.text ?? body ?? "") : (body ?? "");
-  const liveEditBody = liveBlockEdit && liveEditStream.text !== undefined
-    ? (liveBlockEdit.mode === "append" && liveEditBaseBody
-        ? (liveEditStream.text ? `${liveEditBaseBody}\n\n${liveEditStream.text}` : liveEditBaseBody)
-        : liveEditStream.text)
-    : undefined;
-  const bodySource = liveStreamBlockBodySource(
-    Boolean(writing),
-    liveEditBody !== undefined,
-    false,
-    false,
-  );
-  const effectiveBody = unifiedBody !== undefined
-    ? unifiedBody
-    : bodySource === "live_block_edit"
-      ? liveEditBody
-      : bodySource === "writing_reply_body"
-        ? (liveStream.text ?? body ?? "")
-        : body;
+  const effectiveBody = unifiedBody ?? body;
   return (
     <>
       {renderBody && effectiveBody !== undefined

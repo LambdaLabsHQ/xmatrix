@@ -522,12 +522,53 @@ function effectiveReadSequenceSql(head: string): string {
   return `CASE WHEN ${head}<=COALESCE(cursor_row.acknowledged_sequence,0)
     THEN COALESCE(cursor_row.acknowledged_sequence,0)
     ELSE COALESCE((
-      SELECT MIN(unread.timeline_sequence)-1 FROM data.messages unread
+      SELECT unread.timeline_sequence-1 FROM data.messages unread
       WHERE unread.space_id=channel.space_id AND unread.channel_id=channel.channel_id
         AND unread.deleted_at IS NULL
         AND unread.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
         AND unread.message_kind NOT IN (${NOT_FOR_READING_KINDS}) AND ${notNornAskSql("unread")}
+      ORDER BY unread.timeline_sequence ASC LIMIT 1
     ),${head}) END`;
+}
+
+/**
+ * Aggregates active attention rows once for the bounded set of target Channels
+ * (at most 51 in `page` or 200 in `resolve`), replacing per-Channel nested
+ * LATERAL UNION scans with one Space-scoped index pass.
+ */
+function targetAttentionCte(targetCteName: string): string {
+  return `target_cursors AS MATERIALIZED (
+    SELECT t.channel_id, COALESCE(cursor_row.acknowledged_sequence,0) AS acknowledged_sequence
+    FROM (SELECT DISTINCT channel_id FROM ${targetCteName}) t
+    LEFT JOIN data.delivery_cursors cursor_row
+      ON cursor_row.space_id=$1::text AND cursor_row.channel_id=t.channel_id
+        AND cursor_row.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
+  ), target_attention AS MATERIALIZED (
+    SELECT item.channel_id,
+      COUNT(*)::bigint AS attention_count,
+      MAX(item.created_at) AS last_attention_at,
+      (ARRAY_AGG(item.message_id ORDER BY item.timeline_sequence DESC))[1]
+        AS last_attention_message_id,
+      MAX(item.timeline_sequence) AS last_attention_sequence,
+      (ARRAY_AGG(item.kind ORDER BY item.timeline_sequence DESC))[1]
+        AS last_attention_kind
+    FROM (
+      SELECT item.channel_id,item.message_id,item.timeline_sequence,item.kind,item.created_at
+      FROM data.message_attention item
+      WHERE item.space_id=$1::text
+        AND item.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
+        AND item.channel_id IN (SELECT channel_id FROM target_cursors)
+        AND ${declaredWaitStandsSql("item")}
+      UNION
+      SELECT item.channel_id,item.message_id,item.timeline_sequence,item.kind,item.created_at
+      FROM data.message_attention item
+      JOIN target_cursors cursor_row ON cursor_row.channel_id=item.channel_id
+      WHERE item.space_id=$1::text
+        AND item.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
+        AND item.timeline_sequence>cursor_row.acknowledged_sequence
+    ) item
+    GROUP BY item.channel_id
+  )`;
 }
 
 /** Whether anything after the principal's cursor needs reading. */
@@ -671,7 +712,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v21`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v22`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -688,7 +729,7 @@ export class PostgresChannelCatalogRepository {
           SELECT * FROM candidates WHERE TRUE ${cursorSql}
           ORDER BY sort_group,pin_sort,activity_at DESC,channel_id
           LIMIT (SELECT page_limit FROM catalog_input)
-        ), page_rows AS (
+        ), ${targetAttentionCte("selected_ids")}, page_rows AS (
           SELECT channel.channel_id,channel.space_id,
             channel.name,channel.mode,channel.metadata_json,
             channel.version,channel.created_at,channel.updated_at,
@@ -722,31 +763,8 @@ export class PostgresChannelCatalogRepository {
             ORDER BY message.timeline_sequence DESC LIMIT 1
           ) head ON TRUE
           ${PREVIEW_FALLBACK_JOIN}
-          LEFT JOIN data.delivery_cursors cursor_row
-            ON cursor_row.space_id=$1::text AND cursor_row.channel_id=channel.channel_id
-              AND cursor_row.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
-          LEFT JOIN LATERAL (
-            SELECT COUNT(*)::bigint AS attention_count,
-              MAX(item.created_at) AS last_attention_at,
-              (ARRAY_AGG(item.message_id ORDER BY item.timeline_sequence DESC))[1]
-                AS last_attention_message_id,
-              MAX(item.timeline_sequence) AS last_attention_sequence,
-              (ARRAY_AGG(item.kind ORDER BY item.timeline_sequence DESC))[1]
-                AS last_attention_kind
-            FROM (
-              SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
-              FROM data.message_attention item
-              WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
-                AND item.subject_id=input.principal_kind||':'||input.principal_id
-                AND ${declaredWaitStandsSql("item")}
-              UNION
-              SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
-              FROM data.message_attention item
-              WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
-                AND item.subject_id=input.principal_kind||':'||input.principal_id
-                AND item.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
-            ) item
-          ) attention ON TRUE
+          LEFT JOIN target_cursors cursor_row ON cursor_row.channel_id=channel.channel_id
+          LEFT JOIN target_attention attention ON attention.channel_id=channel.channel_id
           ${WAITING_MESSAGE_JOIN}
         )
         SELECT context.authorized AS principal_authorized,
@@ -920,7 +938,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v20",
+        name: "channel_catalog_resolve_v21",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
@@ -948,7 +966,7 @@ export class PostgresChannelCatalogRepository {
               HAVING COUNT(DISTINCT candidate.channel_id)=1
             ) route_target ON input.requested_route_token IS NOT NULL
             JOIN authorized_channels channel ON channel.channel_id=route_target.channel_id
-          ), resolved AS (
+          ), ${targetAttentionCte("requested_targets")}, resolved AS (
             SELECT channel.channel_id,channel.space_id,
               channel.name,channel.mode,channel.metadata_json,
               channel.version,channel.created_at,channel.updated_at,
@@ -982,31 +1000,8 @@ export class PostgresChannelCatalogRepository {
               ORDER BY message.timeline_sequence DESC LIMIT 1
             ) head ON TRUE
             ${PREVIEW_FALLBACK_JOIN}
-            LEFT JOIN data.delivery_cursors cursor_row
-              ON cursor_row.space_id=channel.space_id AND cursor_row.channel_id=channel.channel_id
-                AND cursor_row.subject_id=input.principal_kind||':'||input.principal_id
-            LEFT JOIN LATERAL (
-              SELECT COUNT(*)::bigint AS attention_count,
-                MAX(item.created_at) AS last_attention_at,
-                (ARRAY_AGG(item.message_id ORDER BY item.timeline_sequence DESC))[1]
-                  AS last_attention_message_id,
-                MAX(item.timeline_sequence) AS last_attention_sequence,
-                (ARRAY_AGG(item.kind ORDER BY item.timeline_sequence DESC))[1]
-                  AS last_attention_kind
-              FROM (
-                SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
-                FROM data.message_attention item
-                WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
-                  AND item.subject_id=input.principal_kind||':'||input.principal_id
-                  AND ${declaredWaitStandsSql("item")}
-                UNION
-                SELECT item.message_id,item.timeline_sequence,item.kind,item.created_at
-                FROM data.message_attention item
-                WHERE item.space_id=channel.space_id AND item.channel_id=channel.channel_id
-                  AND item.subject_id=input.principal_kind||':'||input.principal_id
-                  AND item.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
-              ) item
-            ) attention ON TRUE
+            LEFT JOIN target_cursors cursor_row ON cursor_row.channel_id=channel.channel_id
+            LEFT JOIN target_attention attention ON attention.channel_id=channel.channel_id
             ${WAITING_MESSAGE_JOIN}
           )
           SELECT context.authorized AS principal_authorized,

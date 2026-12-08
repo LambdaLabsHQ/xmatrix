@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
-  summonView, isLaunchInstanceStopped, invocationVendorHarness, addressedAgentFace, launchFace, continuationFaces,
+  summonView, invocationVendorHarness, addressedAgentFace, launchFace, continuationFaces,
   splitMentionRejections, continuationView, splitMentionContinuations, splitHandoffMentions, handoffView,
   handoffSuccessorLaunch, segmentMessageInteraction, instanceCallView,
 } = require("./mention-invocation-state.ts");
@@ -110,14 +110,96 @@ test("reasoning started settles the summon; the Run's later outcome never rewrit
     { runStatus: "exited", phase: "turn_failed" }, { runStatus: "running", phase: "run_delivery_failed" }, { runStatus: "failed", phase: "turn_unknown" }]) {
     assert.equal(summonView({ ...base, activity: { ...activity, updatedAt: at } }).label, "Started", JSON.stringify(activity));
   }
+});
 
-  // Runtime dimming tracks whether the born instance is currently resident, without rewriting "Started".
-  assert.equal(isLaunchInstanceStopped(incident, "Started", new Set()), true);
-  assert.equal(isLaunchInstanceStopped(incident, "Started", new Set([base.instanceId])), false);
-  assert.equal(isLaunchInstanceStopped(incident, "Started", undefined), true);
-  assert.equal(isLaunchInstanceStopped(base, "Started", new Set([base.instanceId])), false);
-  assert.equal(isLaunchInstanceStopped(base, "Starting", new Set()), false);
-  assert.equal(isLaunchInstanceStopped(base, "Stopped", new Set([base.instanceId])), true);
+test("segmentMessageInteraction binds @agent:N declarations strictly by ordinal without colliding on same harness", () => {
+  const { segmentMessageInteraction } = require("./mention-invocation-state.ts");
+  const launch2 = { ...base, launchId: "l-2", instanceId: "ch:2", targetHarness: "antigravity", sourceMention: "@antigravity" };
+  const launch3 = { ...base, launchId: "l-3", instanceId: "ch:3", targetHarness: "antigravity", sourceMention: "@antigravity" };
+  const segs = segmentMessageInteraction(
+    "分工 @antigravity:2 machine:srv model:gemini-3-pro 和 @antigravity:3 machine:Mac model:opus",
+    { launches: [launch2, launch3] },
+  );
+  const launchSegs = segs.filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(launchSegs.length, 2);
+  assert.equal(launchSegs[0].boundOrdinal, 2);
+  assert.equal(launchSegs[0].launch.launchId, "l-2");
+  assert.equal(launchSegs[1].boundOrdinal, 3);
+  assert.equal(launchSegs[1].launch.launchId, "l-3");
+
+  // Outside the birthplace block (no matching launch in `records.launches`), bare `@antigravity:2` stays plain/mention.
+  const outsideSegs = segmentMessageInteraction("@antigravity:2 看这里", { launches: [] });
+  assert.equal(outsideSegs.some((s) => s.presentationRef === "launch.v1"), false);
+
+  // A bound `:N` declaration carrying explicit launch conditions keeps `launch.v1` highlighting even when
+  // `records.launches` is empty (e.g. while refetching after `:N` backfill or when launch status is unavailable).
+  const pendingBoundSegs = segmentMessageInteraction(
+    "编号推导出来之后，高亮保留。 @antigravity:1 machine:build-box model:gemini-4-neon-high",
+    { launches: [] },
+  );
+  const pendingBound = pendingBoundSegs.filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(pendingBound.length, 1);
+  assert.equal(pendingBound[0].boundOrdinal, 1);
+  assert.equal(pendingBound[0].launch, undefined);
+  assert.equal(pendingBound[0].text, "@antigravity:1 machine:build-box model:gemini-4-neon-high");
+  assert.deepEqual(pendingBound[0].mention.conditions.map((c) => c.field), ["machine", "model"]);
+
+  // A second bare `@antigravity:2` in the same block never claims the already-claimed launch twice.
+  const repeatedSegs = segmentMessageInteraction(
+    "@antigravity:2 machine:srv model:gemini-3-pro 请 @antigravity:2 看一下",
+    { launches: [launch2] },
+  );
+  const repeatedLaunches = repeatedSegs.filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(repeatedLaunches.length, 1);
+  assert.equal(repeatedLaunches[0].text, "@antigravity:2 machine:srv model:gemini-3-pro");
+});
+
+test("matchMessageLaunches pairs identical summons 1-to-1 across paragraphs without leaking bound launches or broadcasting one rejection", () => {
+  const { matchMessageLaunches, segmentMessageInteraction } = require("./mention-invocation-state.ts");
+  const launch1 = { ...base, launchId: "l-1", instanceId: "ch:1", targetHarness: "antigravity", sourceMention: "@antigravity", createdAt: "2026-12-08T13:58:03.000Z" };
+  const launch2 = { ...base, launchId: "l-2", instanceId: "ch:2", targetHarness: "antigravity", sourceMention: "@antigravity", createdAt: "2026-12-08T13:58:20.000Z" };
+  const rej = { invocationId: "routing-preflight:m:0", channelId: "channel", sourceMessageId: "message",
+    sourceMention: "@antigravity", targetRef: "antigravity", code: "registration_launch_changed",
+    message: "changed", rejectedAt: "2026-12-08T13:58:21.000Z", evidenceExpiresAt: "2027-01-07T13:58:21.000Z" };
+
+  // Two identical @antigravity across separate paragraphs: #1 launched, #2 failed.
+  const para1 = "第一段 @antigravity";
+  const para2 = "第二段 @antigravity";
+  const fullBody = `${para1}\n\n${para2}`;
+  const matches = matchMessageLaunches(fullBody, [launch1], [rej]);
+  const segs1 = segmentMessageInteraction(para1, {
+    launches: [launch1], rejections: [rej], launchMatches: matches, sourceOffset: (s) => s,
+  }).filter((s) => s.presentationRef === "launch.v1");
+  const segs2 = segmentMessageInteraction(para2, {
+    launches: [launch1], rejections: [rej], launchMatches: matches, sourceOffset: (s) => para1.length + 2 + s,
+  }).filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(segs1.length, 1);
+  assert.equal(segs1[0].launch?.launchId, "l-1");
+  assert.equal(segs1[0].rejection, undefined);
+  assert.equal(segs2.length, 1);
+  assert.equal(segs2[0].launch, undefined);
+  assert.equal(segs2[0].rejection, rej);
+
+  // Bound @antigravity:1 in paragraph 1 must not leak launch1 to unbound @antigravity in paragraph 2.
+  const boundPara1 = "第一段 @antigravity:1 machine:srv model:gemini-4-neon-high";
+  const boundFull = `${boundPara1}\n\n${para2}`;
+  const boundMatches = matchMessageLaunches(boundFull, [launch1], [rej]);
+  const boundSegs2 = segmentMessageInteraction(para2, {
+    launches: [launch1], rejections: [rej], launchMatches: boundMatches, sourceOffset: (s) => boundPara1.length + 2 + s,
+  }).filter((s) => s.presentationRef === "launch.v1");
+  assert.equal(boundSegs2.length, 1);
+  assert.equal(boundSegs2[0].launch, undefined);
+  assert.equal(boundSegs2[0].rejection, rej);
+
+  // Two identical @antigravity with two launches bind chronologically 1-to-1.
+  const bothSegs = segmentMessageInteraction(`${para1} ${para2}`, { launches: [launch2, launch1] })
+    .filter((s) => s.presentationRef === "launch.v1");
+  assert.deepEqual(bothSegs.map((s) => s.launch?.launchId), ["l-1", "l-2"]);
+
+  // Single summon with fallback retry keeps newest launch.
+  const singleSegs = segmentMessageInteraction("only @antigravity", { launches: [launch1, launch2] })
+    .filter((s) => s.presentationRef === "launch.v1");
+  assert.deepEqual(singleSegs.map((s) => s.launch?.launchId), ["l-2"]);
 });
 test("an execution record for the summoning message is reasoning evidence", () => {
   const execution = { id: "record", executionId: "initial", channelId: base.channelId, sourceMessageId: base.sourceMessageId,

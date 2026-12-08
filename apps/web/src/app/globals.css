@@ -2510,7 +2510,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-bottom: calc(env(safe-area-inset-bottom) + 2.5rem);
   }
 
-  .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger) {
+  .xmatrix-app.xmatrix-app-shell .app-topbar button:not(.app-mobile-space-trigger):not(.app-mobile-collaborators-button) {
     width: 2.375rem !important;
     height: 2.375rem !important;
     border-radius: 0.875rem !important;
@@ -2904,7 +2904,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar:has(.app-mobile-search-icon) {
     --muted-foreground: oklch(0.38 0.04 60);
-    background: var(--background) !important;
+    background: var(--app-panel-paper, var(--background)) !important;
     color: oklch(0.2 0.04 58) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -3174,6 +3174,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > .app-mobile-topbar-back,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-share-button,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-attach-button,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button {
     width: 2.5rem !important;
     height: 2.5rem !important;
@@ -3191,6 +3193,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
      does: its 1.25rem mark sits centred in a 2.5rem button and is drawn a
      sixth of its box in from each side. */
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button:last-child,
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button:last-child {
     margin-right: calc((1.25rem - 2.5rem) / 2 - 1.25rem / 6);
   }
@@ -3198,6 +3201,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > .app-mobile-topbar-back:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-voice-button:not([aria-pressed="true"]):active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-share-button:active,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-attach-button:active,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-draft-visibility-button:active,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-collaborators-button:active,
   .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar .app-mobile-channel-more-button:active {
     background: color-mix(in oklch, var(--muted) 72%, transparent) !important;
   }

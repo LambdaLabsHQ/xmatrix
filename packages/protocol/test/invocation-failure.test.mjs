@@ -3,7 +3,8 @@ import test from "node:test";
 import { isLaunchHintRejection, launchRefusal, parameterFailureCodeFromDecisionRecord, preparationFailureSummary,
   preparationRejectionMessage, parseDecisionAnswerFailure, parseHarnessTooOld, parseHarnessSignedOut,
   harnessSignedOutNoticeOf, HARNESS_SIGNED_OUT_NOTICE_KIND, daemonOfflineRefusal, machineOfflineNoticeOf,
-  MACHINE_OFFLINE_NOTICE_KIND, parseOfflineMachines, parseMachineAgents, parseQuotaExhausted,
+  MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND, launchRejectionNoticeOf,
+  parseOfflineMachines, parseMachineAgents, parseQuotaExhausted,
   REGISTRATION_PREPARATION_REJECTION_CODES } from "../dist/index.js";
 
 test("every registered summon rejection has a public, bounded explanation", () => {
@@ -115,6 +116,23 @@ test("a launch only a too-old harness could take names the program, its version 
   assert.deepEqual(parseHarnessTooOld(tooOld), tooOld);
   // Another code's detail is not read as one.
   assert.equal(preparationRejectionMessage("registration_daemon_offline", tooOld), preparationRejectionMessage("registration_daemon_offline"));
+});
+
+test("a generic launch-rejection notice carries its code, and older bodies recover it", () => {
+  const body = "Agent launch failed: This summon's setup changed while an earlier start for the same message was still preparing, so no new Agent was started. Send the message again with the setup you want. No launch was allocated. (registration_launch_changed)";
+  assert.deepEqual(launchRejectionNoticeOf({
+    kind: LAUNCH_REJECTION_NOTICE_KIND, code: "registration_launch_changed",
+    sourceMention: "@antigravity", sourceMessageId: "m1",
+  }, body), { code: "registration_launch_changed", hubBody: body,
+    summon: { sourceMention: "@antigravity", sourceMessageId: "m1" } });
+  // Older Hub notices had no kind: the trailing (code) is enough.
+  assert.deepEqual(launchRejectionNoticeOf({ xmatrixSystemNotice: true, sourceMessageId: "m1" }, body),
+    { code: "registration_launch_changed", hubBody: body });
+  // Specialized cards keep their own kinds and codes.
+  assert.equal(launchRejectionNoticeOf({ kind: MACHINE_OFFLINE_NOTICE_KIND, offline: [{ machineId: "a" }] },
+    "Agent launch failed: Laptop is offline. No launch was allocated. (registration_daemon_offline)"), null);
+  assert.equal(launchRejectionNoticeOf({ kind: LAUNCH_REJECTION_NOTICE_KIND, code: "registration_daemon_offline" }, body), null);
+  assert.equal(launchRejectionNoticeOf({ kind: LAUNCH_REJECTION_NOTICE_KIND, code: "Not A Code" }, body), null);
 });
 
 test("a signed-out notice names the program and machine to sign in, and the summon to send again", () => {

@@ -28,6 +28,7 @@ import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { ChannelBlockDoHost, isChannelBlockSocket } from "./channel-block-do-host";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 
 /**
  * One Durable Object per page hosts its live session (page-session.ts). It
@@ -232,7 +233,7 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       commit: async (principal, input) => {
         try {
-          const { previousBody, ...editInput } = input;
+          const { previousBody, notifyAgents, fromLiveSocket, ...editInput } = input;
           const result = await pages(this.env).edit({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
             pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...editInput });
           if (result.revision.kind !== "suggestion") {
@@ -247,21 +248,31 @@ export class RelayPageSession extends DurableObject<Env> {
                 }),
               );
             }
-            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string") {
-              this.later(
-                deliverPageEditToLinkedAgents(this.env, {
-                  spaceId: this.need("space"),
+            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string" && notifyAgents !== false) {
+              const deliveryPromise = deliverPageEditToLinkedAgents(this.env, {
+                spaceId: this.need("space"),
+                pageId: this.need("page"),
+                pageTitle: result.page.title,
+                restricted: result.page.accessMode === "restricted",
+                revision: result.revision.revision,
+                previousBody,
+                nextBody: input.body,
+                principal,
+                sourceConversationIds: editInput.conversationIds,
+                fromLiveSocket: fromLiveSocket === true,
+                connectedCoWriterConversationIds: [...this.connectedCoWriters()],
+                updatedAt: result.revision.createdAt,
+              }).catch((error: unknown) => {
+                console.warn("Page edit delivery to linked agents failed", {
                   pageId: this.need("page"),
-                  pageTitle: result.page.title,
-                  restricted: result.page.accessMode === "restricted",
-                  revision: result.revision.revision,
-                  previousBody,
-                  nextBody: input.body,
-                  principal,
-                  connectedCoWriterConversationIds: [...this.connectedCoWriters()],
-                  updatedAt: result.revision.createdAt,
-                }),
-              );
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+              if (!fromLiveSocket && editInput.conversationIds.length > 0) {
+                await deliveryPromise;
+              } else {
+                this.later(deliveryPromise);
+              }
             }
           }
           return {
@@ -471,7 +482,7 @@ export class RelayPageSession extends DurableObject<Env> {
       if (url.pathname === "/ws") return await this.accept(request);
       if (request.method === "POST" && url.pathname === "/internal/edit") {
         const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[] };
+          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean };
         this.bind(body.spaceId, body.pageId);
         await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
         await this.ready(body.principal);
@@ -571,7 +582,7 @@ export class RelayPageSession extends DurableObject<Env> {
       if (error instanceof ControlError) return postgresControlErrorResponse(error);
       const transient = transientFailure(error, () => ({ operation: "PageSession.fetch" }));
       if (transient) return failureResponse(transient);
-      console.error("page session request failed", error);
+      captureServerErrorDiagnostic("page.session.fetch", error, { pageId: this.pageId ?? undefined });
       // The Hub's console logs are not always kept, so the editor sees what failed.
       const reason = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "unknown error";
       return Response.json({ error: `Page session failed (${reason})`, code: "page_session_failed" },
@@ -667,7 +678,7 @@ export class RelayPageSession extends DurableObject<Env> {
         pageId: this.need("page"),
         ...(editorConversationId ? { editorConversationId } : {}),
       }).catch((error: unknown) => {
-        console.error("Page facts did not sync", { pageId: this.pageId, error: error instanceof Error ? error.message : String(error) });
+        captureServerErrorDiagnostic("page.facts.sync", error, { pageId: this.pageId ?? undefined });
       }));
     this.later(this.factsSyncing);
   }
@@ -708,7 +719,7 @@ export class RelayPageSession extends DurableObject<Env> {
       // The next revision that touches a program syncs again, and so does the alarm.
       this.programsSynced = null;
       this.programsProblem = error instanceof Error ? error.message : String(error);
-      console.error("Page programs did not sync", { pageId: this.pageId, attempt, error: this.programsProblem });
+      captureServerErrorDiagnostic("page.programs.sync", error, { pageId: this.pageId ?? undefined, attempt });
       await this.scheduleAlarm(Math.min(PROGRAMS_RETRY_MS * 2 ** Math.min(attempt, 6), 15 * 60_000)).catch(() => undefined);
     } finally {
       clearTimeout(timer);
@@ -750,8 +761,7 @@ export class RelayPageSession extends DurableObject<Env> {
           startedAt: Date.now() } satisfies SummaryExecution);
       }
     } catch (error) {
-      console.error("Page summary did not start", { pageId: this.pageId,
-        error: error instanceof Error ? error.message : String(error) });
+      captureServerErrorDiagnostic("page.summary.start", error, { pageId: this.pageId ?? undefined });
     }
   }
 
@@ -805,8 +815,7 @@ export class RelayPageSession extends DurableObject<Env> {
       due = await pages(this.env).coWritersToWake({ requestId: crypto.randomUUID(), spaceId: this.spaceId,
         pageId: this.pageId });
     } catch (error) {
-      console.error("Page co-writers were not listed to wake", { pageId: this.pageId,
-        error: error instanceof Error ? error.message : String(error) });
+      captureServerErrorDiagnostic("page.co_writers.list", error, { pageId: this.pageId ?? undefined });
       return;
     }
     for (const co of due) {
@@ -821,8 +830,10 @@ export class RelayPageSession extends DurableObject<Env> {
           userId: co.startedByUserId, active: true });
       } catch (error) {
         this.waking.delete(co.conversationId);
-        console.error("Page co-writer was not woken", { pageId: this.pageId, conversationId: co.conversationId,
-          error: error instanceof Error ? error.message : String(error) });
+        captureServerErrorDiagnostic("page.co_writers.wake", error, {
+          pageId: this.pageId ?? undefined,
+          conversationId: co.conversationId,
+        });
         continue;
       }
       if (this.connectedCoWriters().has(co.conversationId)) this.waking.delete(co.conversationId);
@@ -852,8 +863,7 @@ export class RelayPageSession extends DurableObject<Env> {
     try {
       await this.session.commit();
     } catch (error) {
-      console.error("Page session commit failed", { pageId: this.pageId,
-        error: error instanceof Error ? error.message : String(error) });
+      captureServerErrorDiagnostic("page.session.commit", error, { pageId: this.pageId ?? undefined });
     }
     // The event that committed waits for the programs and facts the revision changed.
     await Promise.all([this.programsSyncing, this.factsSyncing]);

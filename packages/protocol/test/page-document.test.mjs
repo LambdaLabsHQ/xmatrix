@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pageBlocks } from "../dist/index.js";
-import { canonicalPageMarkdown, markdownToPageDoc, pageDocToMarkdown } from "../dist/page-document.js";
+import { canonicalPageMarkdown, markdownToPageDoc, pageDocToMarkdown, pageSchema } from "../dist/page-document.js";
 import { assertRoundTrip } from "./page-document-corpus.mjs";
 
 const CANONICAL = `# Relay
@@ -166,4 +166,82 @@ test("changed document blocks parse only the sections whose text differs", async
   };
   assert.deepEqual(await pageChangedDocBlocksAsync(before, after, canonical), ["status"]);
   assert.deepEqual(parsed, ["# Status\nold\n\n", "# Status\nnew\n\n"]);
+});
+
+test("preserveLiveEmptyParagraphs keeps pending trailing, leading, and interior empty lines", async () => {
+  const { Fragment } = await import("prosemirror-model");
+  const { pageSchema, preserveLiveEmptyParagraphs } = await import("../dist/page-document.js");
+  const p = (text) => (text ? pageSchema.nodes.paragraph.create(null, pageSchema.text(text)) : pageSchema.nodes.paragraph.create());
+  const doc = (...children) => pageSchema.topNodeType.create(null, Fragment.fromArray(children));
+
+  // Trailing single & double empty paragraphs survive an edit to an earlier paragraph.
+  const trailingBefore = doc(p("Line 1"), p(""), p(""));
+  const trailingTarget = doc(p("Line 1 edited"));
+  const trailingPreserved = preserveLiveEmptyParagraphs(trailingBefore, trailingTarget);
+  assert.equal(trailingPreserved.childCount, 3);
+  assert.equal(trailingPreserved.child(0).textContent, "Line 1 edited");
+  assert.equal(trailingPreserved.child(1).content.size, 0);
+  assert.equal(trailingPreserved.child(2).content.size, 0);
+  assert.equal(pageDocToMarkdown(trailingPreserved), pageDocToMarkdown(trailingTarget));
+
+  // Interior empty paragraph survives when either the preceding or following paragraph changes.
+  const midBefore = doc(p("First"), p(""), p("Second"));
+  const midAfterSecondEdit = preserveLiveEmptyParagraphs(midBefore, doc(p("First"), p("Second edited")));
+  assert.equal(midAfterSecondEdit.childCount, 3);
+  assert.equal(midAfterSecondEdit.child(1).content.size, 0);
+  assert.equal(midAfterSecondEdit.child(2).textContent, "Second edited");
+
+  const midAfterFirstEdit = preserveLiveEmptyParagraphs(midBefore, doc(p("First edited"), p("Second")));
+  assert.equal(midAfterFirstEdit.childCount, 3);
+  assert.equal(midAfterFirstEdit.child(0).textContent, "First edited");
+  assert.equal(midAfterFirstEdit.child(1).content.size, 0);
+
+  // Leading empty paragraph survives an edit below it.
+  const leadingPreserved = preserveLiveEmptyParagraphs(doc(p(""), p("Body")), doc(p("Body edited")));
+  assert.equal(leadingPreserved.childCount, 2);
+  assert.equal(leadingPreserved.child(0).content.size, 0);
+  assert.equal(leadingPreserved.child(1).textContent, "Body edited");
+
+  // An initially empty placeholder doc does not keep a spurious empty paragraph once populated.
+  const fromEmpty = preserveLiveEmptyParagraphs(doc(p("")), doc(p("Hello")));
+  assert.equal(fromEmpty.childCount, 1);
+  assert.equal(fromEmpty.child(0).textContent, "Hello");
+
+  // Clearing a document to empty does not multiply empty paragraphs.
+  const cleared = preserveLiveEmptyParagraphs(doc(p("Hello"), p("")), doc(p("")));
+  assert.equal(cleared.childCount, 1);
+  assert.equal(cleared.child(0).content.size, 0);
+});
+
+test("pageDocToMarkdown fast path and per-block WeakMap cache stay identical across plain, escaped, and empty-paragraph documents", () => {
+  const plainDoc = markdownToPageDoc(
+    "# Heading\n\nNormal prose with **bold** and [link](https://xmatrix.sh).\n\n- item 1\n- item 2\n\n> quote\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```\n\n---\n\nTail paragraph.\n",
+  );
+  const firstPlain = pageDocToMarkdown(plainDoc);
+  const secondPlain = pageDocToMarkdown(plainDoc);
+  assert.equal(firstPlain, secondPlain);
+  assert.ok(markdownToPageDoc(firstPlain).eq(plainDoc));
+
+  // Mutating one top-level block while sharing all sibling nodes preserves exact round-trip semantics,
+  // including when the edited block introduces markdown-significant escapes (`**`, `---`, `[ref]: url`).
+  const p = (text) => (text ? pageSchema.nodes.paragraph.create(null, pageSchema.text(text)) : pageSchema.nodes.paragraph.create());
+  const editedChildren = [];
+  for (let i = 0; i < plainDoc.childCount; i += 1) {
+    editedChildren.push(i === 1 ? p("Literal **not bold** and --- and [foo]: /bar") : plainDoc.child(i));
+  }
+  const editedDoc = pageSchema.topNodeType.create(null, editedChildren);
+  const editedMd = pageDocToMarkdown(editedDoc);
+  assert.ok(markdownToPageDoc(editedMd).eq(editedDoc));
+
+  // Empty paragraphs at leading, interior, trailing, and empty-only positions stay canonical.
+  assert.equal(pageDocToMarkdown(pageSchema.topNodeType.create(null, [p(""), p("")])), "");
+  assert.equal(pageDocToMarkdown(pageSchema.topNodeType.create(null, [p(""), p("hello")])), "\n\nhello\n");
+  assert.equal(pageDocToMarkdown(pageSchema.topNodeType.create(null, [p("hello"), p("")])), "hello\n");
+  assert.equal(pageDocToMarkdown(pageSchema.topNodeType.create(null, [p("a"), p(""), p("b")])), "a\n\n\n\nb\n");
+
+  const escapedDoc = markdownToPageDoc("Literal \\*not italic\\* and 1\\. not a list and a_b_c.\n");
+  const firstEscaped = pageDocToMarkdown(escapedDoc);
+  const secondEscaped = pageDocToMarkdown(escapedDoc);
+  assert.equal(firstEscaped, secondEscaped);
+  assert.ok(markdownToPageDoc(firstEscaped).eq(escapedDoc));
 });

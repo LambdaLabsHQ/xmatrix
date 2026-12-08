@@ -395,10 +395,27 @@ export const prReviewBadgeKind = (
 
 export const prIsTerminalStatus = (status: string): boolean => mbt.pr_is_terminal_status(PR_STATUS_CODE[status] ?? 0);
 export const prStatusRank = (status: string): number => mbt.pr_status_rank(PR_STATUS_CODE[status] ?? 0);
-export const prSlipShouldCollapseSettled = (settledCount: number, liveCount: number): boolean =>
-  mbt.pr_slip_should_collapse_settled(nat(settledCount), nat(liveCount));
-export const prSlipVisibleRowCount = (settledCount: number, liveCount: number, settledExpanded: boolean): number =>
-  mbt.pr_slip_visible_row_count(Math.min(1_000_000, nat(settledCount)), Math.min(1_000_000, nat(liveCount)), settledExpanded);
+export const PR_SLIP_DEFAULT_VISIBLE_TAIL = 2;
+
+export const prSlipCollapsedPrefixCount = (
+  totalCount: number,
+  visibleTail = PR_SLIP_DEFAULT_VISIBLE_TAIL,
+): number =>
+  mbt.pr_slip_collapsed_prefix_count(
+    Math.min(1_000_000, nat(totalCount)),
+    Math.min(1_000_000, Math.max(1, nat(visibleTail))),
+  );
+
+export const prSlipTailVisibleRowCount = (
+  totalCount: number,
+  visibleTail = PR_SLIP_DEFAULT_VISIBLE_TAIL,
+  expanded = false,
+): number =>
+  mbt.pr_slip_tail_visible_row_count(
+    Math.min(1_000_000, nat(totalCount)),
+    Math.min(1_000_000, Math.max(1, nat(visibleTail))),
+    expanded,
+  );
 
 // --- 12. Timeline scroll anchor & deviation stability algebra ---
 
@@ -754,104 +771,9 @@ export const retryResponseShouldRetry = (
   ok: boolean, defersRetry: boolean, attempt: number, maxAttempts: number, isTransient: boolean,
 ): boolean => mbt.retry_response_should_retry(ok, defersRetry, Math.max(1, int(attempt)), Math.max(1, int(maxAttempts)), isTransient);
 
-// --- 23. Instance live stream state, selection range & launch intent ---
+// --- 23. Selection range & launch intent ---
 
-const LIVE_STREAM_ACTIONS = ["noop", "clear_held", "update_seq_only", "settle_and_clear", "apply_active"] as const;
-const LIVE_STREAM_FENCED_ACTIONS = ["process_normally", "drop_noop", "advance_seq_only"] as const;
-const LIVE_STREAM_EDIT_SOURCES = ["stale_old_body", "active_edit", "settling_edit", "committed_new_body"] as const;
-const LIVE_STREAM_BODY_SOURCES = [
-  "committed_body",
-  "writing_reply_body",
-  "live_block_edit",
-  "remote_edit_draft",
-  "optimistic_crdt_body",
-] as const;
 const READING_PHASES = ["expired", "visible", "fading"] as const;
-
-export type LiveStreamCommitKind = "any" | "create" | "update";
-
-export const liveStreamFrameAction = (
-  replyAbandoned: boolean, hasHeld: boolean, heldOtherReply: boolean, isIdleNoReply: boolean,
-): (typeof LIVE_STREAM_ACTIONS)[number] =>
-  LIVE_STREAM_ACTIONS[mbt.live_stream_frame_action(replyAbandoned, hasHeld, heldOtherReply, isIdleNoReply)] ?? "noop";
-export const liveStreamHasSeqGap = (hasHeld: boolean, prevSeq: number, nextSeq: number): boolean =>
-  mbt.live_stream_has_seq_gap(hasHeld, i64(Math.max(0, prevSeq)), i64(Math.max(0, nextSeq)));
-export const liveStreamIsClipped = (hasGap: boolean, sameSegment: boolean, prevClipped: boolean): boolean =>
-  mbt.live_stream_is_clipped(hasGap, sameSegment, prevClipped);
-export const liveStreamIsNewStretch = (hasNamed: boolean, sameAsCurrent: boolean, sameAsEnded: boolean): boolean =>
-  mbt.live_stream_is_new_stretch(hasNamed, sameAsCurrent, sameAsEnded);
-export const liveStreamStepSliceStart = (totalLen: number, maxSteps: number): number =>
-  mbt.live_stream_step_slice_start(nat(totalLen), Math.max(1, int(maxSteps)));
-export const liveStreamShouldSettleEdit = (
-  replyAbandoned: boolean, heldHasEdit: boolean, heldHasText: boolean, sameEditSegment: boolean,
-): boolean => mbt.live_stream_should_settle_edit(replyAbandoned, heldHasEdit, heldHasText, sameEditSegment);
-export const liveStreamEditVisibleSource = (
-  hasActiveEdit: boolean, hasSettlingEdit: boolean, committedUpdated: boolean,
-): (typeof LIVE_STREAM_EDIT_SOURCES)[number] =>
-  LIVE_STREAM_EDIT_SOURCES[mbt.live_stream_edit_visible_source(hasActiveEdit, hasSettlingEdit, committedUpdated)] ?? "stale_old_body";
-export const liveStreamFencedFrameAction = (
-  segmentCommitted: boolean, replyCommitted: boolean, hasHeld: boolean,
-): (typeof LIVE_STREAM_FENCED_ACTIONS)[number] =>
-  LIVE_STREAM_FENCED_ACTIONS[mbt.live_stream_fenced_frame_action(segmentCommitted, replyCommitted, hasHeld)] ?? "process_normally";
-export function liveStreamCommitPlan(i: {
-  readonly commitKind: LiveStreamCommitKind;
-  readonly hasWorker: boolean;
-  readonly hasSettlingEdit: boolean;
-  readonly hasActiveEdit: boolean;
-  readonly hasSettlingReply: boolean;
-  readonly hasActiveReply: boolean;
-  readonly hasStreamSegmentId?: boolean;
-  readonly hasMatchingSettlingEdit?: boolean;
-  readonly activeEditMatchesSegment?: boolean;
-}): {
-  readonly clearWorker: boolean;
-  readonly removeMatchingSettlingEdit: boolean;
-  readonly popOldestSettlingEdit: boolean;
-  readonly clearActiveEdit: boolean;
-  readonly clearSettlingReply: boolean;
-  readonly clearActiveReply: boolean;
-  readonly fenceReplyId: boolean;
-  readonly fenceStreamSegment: boolean;
-} {
-  const kindCode = i.commitKind === "create" ? 1 : i.commitKind === "update" ? 2 : 0;
-  const hasStreamSegmentId = i.hasStreamSegmentId === true;
-  const hasMatchingSettlingEdit = hasStreamSegmentId && i.hasSettlingEdit && i.hasMatchingSettlingEdit === true;
-  const activeEditMatchesSegment = hasStreamSegmentId && i.hasActiveEdit && i.activeEditMatchesSegment === true;
-  const raw = mbt.live_stream_commit_plan(
-    kindCode,
-    i.hasWorker,
-    i.hasSettlingEdit,
-    i.hasActiveEdit,
-    i.hasSettlingReply,
-    i.hasActiveReply,
-    hasStreamSegmentId,
-    hasMatchingSettlingEdit,
-    activeEditMatchesSegment,
-  ) as {
-    clear_worker: boolean;
-    remove_matching_settling_edit: boolean;
-    pop_oldest_settling_edit: boolean;
-    clear_active_edit: boolean;
-    clear_settling_reply: boolean;
-    clear_active_reply: boolean;
-    fence_reply_id: boolean;
-    fence_stream_segment: boolean;
-  };
-  return {
-    clearWorker: raw.clear_worker,
-    removeMatchingSettlingEdit: raw.remove_matching_settling_edit,
-    popOldestSettlingEdit: raw.pop_oldest_settling_edit,
-    clearActiveEdit: raw.clear_active_edit,
-    clearSettlingReply: raw.clear_settling_reply,
-    clearActiveReply: raw.clear_active_reply,
-    fenceReplyId: raw.fence_reply_id,
-    fenceStreamSegment: raw.fence_stream_segment,
-  };
-}
-export const liveStreamBlockBodySource = (
-  writing: boolean, hasLiveEdit: boolean, hasRemoteEdit: boolean, hasOptimisticCrdt: boolean,
-): (typeof LIVE_STREAM_BODY_SOURCES)[number] =>
-  LIVE_STREAM_BODY_SOURCES[mbt.live_stream_block_body_source(writing, hasLiveEdit, hasRemoteEdit, hasOptimisticCrdt)] ?? "committed_body";
 
 export function selectionNormalizeSpan(
   start: number | undefined, end: number | undefined, maxLength?: number,
@@ -955,7 +877,6 @@ export const liveInsertUnmountFlushAction = (i: {
   readonly hasDirtyContent: boolean;
   readonly isBoundOrEdit: boolean;
   readonly committing: boolean;
-  readonly pendingBlurCommit: boolean;
   readonly shouldCommitOnUnmount: boolean;
 }): (typeof UNMOUNT_FLUSH_ACTIONS)[number] =>
   UNMOUNT_FLUSH_ACTIONS[mbt.live_insert_unmount_flush_action(
@@ -965,7 +886,6 @@ export const liveInsertUnmountFlushAction = (i: {
     i.hasDirtyContent,
     i.isBoundOrEdit,
     i.committing,
-    i.pendingBlurCommit,
     i.shouldCommitOnUnmount,
   )] ?? "skip";
 
@@ -1036,8 +956,9 @@ const BIRTHPLACE_ACTION_KINDS = [
   "stop",
   "interrupt",
   "reborn",
+  "bind_ordinal",
 ] as const;
-const BIRTHPLACE_REWRITE_MODES = ["none", "update", "remove", "restore"] as const;
+const BIRTHPLACE_REWRITE_MODES = ["none", "update", "remove", "bind"] as const;
 
 export type BirthplaceSyncOrigin = (typeof BIRTHPLACE_ORIGINS)[number];
 export type BirthplaceActionKind = (typeof BIRTHPLACE_ACTION_KINDS)[number];
@@ -1100,28 +1021,55 @@ export function collaboratorBirthplaceEditDispatch(i: {
   };
 }
 
-const BIRTHPLACE_STOP_OUTCOMES = ["keep_unchanged", "edit_in_place", "delete_block"] as const;
+const BIRTHPLACE_STOP_OUTCOMES = [
+  "keep_unchanged",
+  "edit_remove_declaration",
+  "edit_strip_empty_fence",
+] as const;
 export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
 
 /**
- * Z3-proved zero-relic stop outcome classifier for a birthplace block:
- * - pure summon / empty `collaborators` blocks with no prose, attachments, or live siblings -> `"delete_block"`
- * - `collaborators` fences with remaining lines or surrounding prose -> `"edit_in_place"`
- * - mixed prose / attachment blocks or blocks with live sibling instances -> `"keep_unchanged"`
+ * Z3-proved surgical stop outcome classifier for a birthplace block:
+ * removing a collaborator NEVER deletes the host document block — it only
+ * removes the target declaration span (or empty ` ```collaborators ` fence) in place.
  */
 export function collaboratorBirthplaceStopOutcome(i: {
+  readonly targetFound: boolean;
   readonly isCollaboratorFence: boolean;
   readonly hasRemainingDeclarations: boolean;
-  readonly hasOtherContent: boolean;
-  readonly hasLiveSiblings: boolean;
 }): BirthplaceStopOutcome {
   const code = mbt.collaborator_birthplace_stop_outcome(
+    i.targetFound,
     i.isCollaboratorFence,
     i.hasRemainingDeclarations,
-    i.hasOtherContent,
-    i.hasLiveSiblings,
   ) as number;
   return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
+}
+
+const BIRTHPLACE_TARGET_MATCHES = [
+  "none",
+  "bound_ordinal",
+  "unbound_selection",
+  "unbound_unique_agent",
+] as const;
+export type BirthplaceTargetMatch = (typeof BIRTHPLACE_TARGET_MATCHES)[number];
+
+/**
+ * Z3-proved anchor precedence inside a birthplace block:
+ * an exact bound `:N` ordinal ALWAYS wins over positional `selectionIndex`
+ * or unique unbound agent fallback.
+ */
+export function collaboratorBirthplaceTargetMatch(i: {
+  readonly hasExactOrdinal: boolean;
+  readonly hasUnboundSelection: boolean;
+  readonly hasUniqueUnboundAgent: boolean;
+}): BirthplaceTargetMatch {
+  const code = mbt.collaborator_birthplace_target_match(
+    i.hasExactOrdinal,
+    i.hasUnboundSelection,
+    i.hasUniqueUnboundAgent,
+  ) as number;
+  return BIRTHPLACE_TARGET_MATCHES[code] ?? "none";
 }
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
@@ -2631,32 +2579,6 @@ export function findMarkdownLinkSpans(text: string): MarkdownLinkSpan[] {
   return spans;
 }
 
-export interface MarginCommentVisibilityPlanResult {
-  readonly placedVisible: number;
-  readonly overflowVisible: number;
-  readonly totalVisible: number;
-}
-
-export function marginCommentVisibilityPlan(
-  totalOpenComments: number,
-  placedByLayout: number,
-): MarginCommentVisibilityPlanResult {
-  const clampCount = (v: number) => Math.min(10_000, Math.max(0, Math.trunc(v)));
-  const raw = mbt.margin_comment_visibility_plan(
-    clampCount(totalOpenComments),
-    clampCount(placedByLayout),
-  ) as {
-    placed_visible: number;
-    overflow_visible: number;
-    total_visible: number;
-  };
-  return {
-    placedVisible: raw.placed_visible,
-    overflowVisible: raw.overflow_visible,
-    totalVisible: raw.total_visible,
-  };
-}
-
 export interface SelectionToolbarCapabilitiesResult {
   readonly showToolbar: boolean;
   readonly showFormatting: boolean;
@@ -3246,4 +3168,213 @@ export function blockStreamDoOpPlan(i: {
     Math.trunc(i.incomingSeq ?? 0) > Math.trunc(i.lastSeq ?? 0),
   );
   return BLOCK_STREAM_DO_OP_PLANS[code] ?? "reject_not_open";
+}
+
+// --- Memory Live Transclusion invariants (Depth = 1, home authority, safe unplace) ---
+
+export type MemoryTransclusionRenderMode = "unavailable" | "chip_only" | "live_window";
+const MEMORY_TRANSCLUSION_RENDER_MODES: readonly MemoryTransclusionRenderMode[] = [
+  "unavailable",
+  "chip_only",
+  "live_window",
+];
+
+export type MemoryTransclusionEditAuthority = "read_only" | "suggest_only" | "direct_edit";
+const MEMORY_TRANSCLUSION_EDIT_AUTHORITIES: readonly MemoryTransclusionEditAuthority[] = [
+  "read_only",
+  "suggest_only",
+  "direct_edit",
+];
+
+export type MemoryTransclusionUnplaceEffect = "deny" | "remove_window_only";
+const MEMORY_TRANSCLUSION_UNPLACE_EFFECTS: readonly MemoryTransclusionUnplaceEffect[] = [
+  "deny",
+  "remove_window_only",
+];
+
+export type MemoryTransclusionSliceMode = "unavailable" | "chip_only" | "live_slice";
+const MEMORY_TRANSCLUSION_SLICE_MODES: readonly MemoryTransclusionSliceMode[] = [
+  "unavailable",
+  "chip_only",
+  "live_slice",
+];
+
+export interface MemorySliceFocusWindowResult {
+  readonly startBlock: number;
+  readonly endBlock: number;
+  readonly omittedBefore: number;
+  readonly omittedAfter: number;
+}
+
+export function memoryTransclusionRenderMode(i: {
+  readonly depth: number;
+  readonly isSameContainer: boolean;
+  readonly canReadHome: boolean;
+}): MemoryTransclusionRenderMode {
+  const clampedDepth = Math.max(0, Math.min(100, Math.trunc(i.depth)));
+  const code = mbt.memory_transclusion_render_mode(clampedDepth, i.isSameContainer, i.canReadHome);
+  return MEMORY_TRANSCLUSION_RENDER_MODES[code] ?? "unavailable";
+}
+
+export function memoryTransclusionSliceMode(i: {
+  readonly depth: number;
+  readonly isSameContainer: boolean;
+  readonly canReadHome: boolean;
+  readonly hasScopedSlice: boolean;
+}): MemoryTransclusionSliceMode {
+  const clampedDepth = Math.max(0, Math.min(100, Math.trunc(i.depth)));
+  const code = mbt.memory_transclusion_slice_mode(
+    clampedDepth,
+    i.isSameContainer,
+    i.canReadHome,
+    i.hasScopedSlice,
+  );
+  return MEMORY_TRANSCLUSION_SLICE_MODES[code] ?? "unavailable";
+}
+
+export function memorySliceFocusWindow(i: {
+  readonly blockCount: number;
+  readonly focusStart: number;
+  readonly focusEnd: number;
+  readonly contextBlocks: number;
+  readonly maxBlocks: number;
+}): MemorySliceFocusWindowResult {
+  const blockCount = Math.max(1, Math.min(100_000, Math.trunc(i.blockCount)));
+  const focusStart = Math.max(0, Math.min(blockCount - 1, Math.trunc(i.focusStart)));
+  const focusEnd = Math.max(focusStart, Math.min(blockCount - 1, Math.trunc(i.focusEnd)));
+  const contextBlocks = Math.max(0, Math.min(1000, Math.trunc(i.contextBlocks)));
+  const maxBlocks = Math.max(1, Math.min(1000, Math.trunc(i.maxBlocks)));
+  const raw = mbt.memory_slice_focus_window(
+    blockCount,
+    focusStart,
+    focusEnd,
+    contextBlocks,
+    maxBlocks,
+  ) as {
+    start_block: number;
+    end_block: number;
+    omitted_before: number;
+    omitted_after: number;
+  };
+  return {
+    startBlock: raw.start_block,
+    endBlock: raw.end_block,
+    omittedBefore: raw.omitted_before,
+    omittedAfter: raw.omitted_after,
+  };
+}
+
+export function memoryTransclusionEditAuthority(i: {
+  readonly canEditHome: boolean;
+  readonly isAgent: boolean;
+  readonly agentSuggestOnly: boolean;
+}): MemoryTransclusionEditAuthority {
+  const code = mbt.memory_transclusion_edit_authority(i.canEditHome, i.isAgent, i.agentSuggestOnly);
+  return MEMORY_TRANSCLUSION_EDIT_AUTHORITIES[code] ?? "read_only";
+}
+
+export function memoryTransclusionUnplaceEffect(i: {
+  readonly isHomeContainer: boolean;
+  readonly canWriteHost: boolean;
+}): MemoryTransclusionUnplaceEffect {
+  const code = mbt.memory_transclusion_unplace_effect(i.isHomeContainer, i.canWriteHost);
+  return MEMORY_TRANSCLUSION_UNPLACE_EFFECTS[code] ?? "deny";
+}
+
+// --- Layer-2 Memory Organizer guardrails & scheduling algebra ---
+
+export type MemoryOrganizerWriteGuard =
+  | "block_unauthorized"
+  | "block_exposure_widening"
+  | "suggest_only"
+  | "allow_direct";
+const MEMORY_ORGANIZER_WRITE_GUARDS: readonly MemoryOrganizerWriteGuard[] = [
+  "block_unauthorized",
+  "block_exposure_widening",
+  "suggest_only",
+  "allow_direct",
+];
+
+export type MemoryOrganizerRunEligibility =
+  | "skip_already_current"
+  | "defer_in_flight"
+  | "defer_active_churn"
+  | "run_organizer";
+const MEMORY_ORGANIZER_RUN_ELIGIBILITIES: readonly MemoryOrganizerRunEligibility[] = [
+  "skip_already_current",
+  "defer_in_flight",
+  "defer_active_churn",
+  "run_organizer",
+];
+
+export type MemoryOrganizerActionKind = "skip" | "update_section" | "create_page";
+const MEMORY_ORGANIZER_ACTION_CODES: Record<MemoryOrganizerActionKind, number> = {
+  skip: 0,
+  update_section: 1,
+  create_page: 2,
+};
+
+export type MemoryOrganizerActionGate =
+  | "noop_skip"
+  | "reject_invalid"
+  | "apply_update_section"
+  | "apply_create_page";
+const MEMORY_ORGANIZER_ACTION_GATES: readonly MemoryOrganizerActionGate[] = [
+  "noop_skip",
+  "reject_invalid",
+  "apply_update_section",
+  "apply_create_page",
+];
+
+export function memoryOrganizerWriteGuard(i: {
+  readonly flowIsClosed: boolean;
+  readonly targetIsOpen: boolean;
+  readonly targetIsGovernance: boolean;
+  readonly targetAgentSuggestOnly: boolean;
+  readonly targetCanEdit: boolean;
+}): MemoryOrganizerWriteGuard {
+  const code = mbt.memory_organizer_write_guard(
+    i.flowIsClosed,
+    i.targetIsOpen,
+    i.targetIsGovernance,
+    i.targetAgentSuggestOnly,
+    i.targetCanEdit,
+  );
+  return MEMORY_ORGANIZER_WRITE_GUARDS[code] ?? "block_unauthorized";
+}
+
+export function memoryOrganizerRunEligibility(i: {
+  readonly hasNewMessages: boolean;
+  readonly quietElapsedMs: number;
+  readonly quietThresholdMs: number;
+  readonly hasInFlight: boolean;
+  readonly watermarkCurrent: boolean;
+}): MemoryOrganizerRunEligibility {
+  const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.quietElapsedMs)));
+  const threshold = Math.max(0, Math.min(86_400_000, Math.trunc(i.quietThresholdMs)));
+  const code = mbt.memory_organizer_run_eligibility(
+    i.hasNewMessages,
+    i64(elapsed),
+    i64(threshold),
+    i.hasInFlight,
+    i.watermarkCurrent,
+  );
+  return MEMORY_ORGANIZER_RUN_ELIGIBILITIES[code] ?? "skip_already_current";
+}
+
+export function memoryOrganizerActionGate(i: {
+  readonly action: MemoryOrganizerActionKind;
+  readonly hasTargetPage: boolean;
+  readonly hasSectionId: boolean;
+  readonly hasTitle: boolean;
+  readonly hasNonEmptyBody: boolean;
+}): MemoryOrganizerActionGate {
+  const code = mbt.memory_organizer_action_gate(
+    MEMORY_ORGANIZER_ACTION_CODES[i.action],
+    i.hasTargetPage,
+    i.hasSectionId,
+    i.hasTitle,
+    i.hasNonEmptyBody,
+  );
+  return MEMORY_ORGANIZER_ACTION_GATES[code] ?? "reject_invalid";
 }

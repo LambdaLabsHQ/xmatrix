@@ -285,17 +285,18 @@ pub fn live_insert_post_commit_action(
 ///|
 /// Decides how `LiveBlockEditor` cleanup preserves uncommitted edits on unmount:
 ///   0 = skip                 (already dismissed, uploading, actively mid-IME preedit,
-///                             or unbound draft preserved in draft store on channel switch)
+///                             or unbound new-conversation draft with no server channel yet)
 ///   1 = commit_now           (no commit in flight: flush dirty edits now)
 ///   2 = capture_for_inflight (commit currently in flight: snapshot current doc/attachments
 ///                             before destroying the view so `.finally()` flushes them once
 ///                             the in-flight POST/PATCH resolves)
 ///
 /// Proved invariants (verified by Z3 via `moon prove`):
-///   - Already-persisted blocks (`is_bound_or_edit`, where draft storage was cleared
-///     and the server currently only holds earlier text) ALWAYS flush (`1` or `2`) on
-///     unmount regardless of `pending_blur_commit` or `should_commit_on_unmount`, whenever
-///     `!dismissed && !active_ime_composing && !uploading && has_dirty_content`.
+///   - Already-persisted blocks (`is_bound_or_edit`) and channel-bound inserts
+///     (`should_commit_on_unmount`) ALWAYS flush (`1` or `2`) on unmount whenever
+///     `!dismissed && !active_ime_composing && !uploading && has_dirty_content`,
+///     regardless of whether `blur` fired before React unmounted (e.g. sidebar click,
+///     `Cmd+K` channel switch, or `setActiveLiveInsert(null)`).
 ///   - An unbound insert whose first POST is already in flight (`committing`) ALWAYS
 ///     captures (`2`) when dirty so text typed during the first POST is never abandoned.
 ///   - Actively mid-IME composition (`active_ime_composing`) or active upload NEVER flushes
@@ -308,7 +309,6 @@ pub fn live_insert_unmount_flush_action(
   has_dirty_content : Bool,
   is_bound_or_edit : Bool,
   committing : Bool,
-  pending_blur_commit : Bool,
   should_commit_on_unmount : Bool,
 ) -> Int where {
   proof_ensure: res => res >= 0 && res <= 2,
@@ -318,8 +318,7 @@ pub fn live_insert_unmount_flush_action(
   proof_ensure: res => if !has_dirty_content { res == 0 } else { true },
   proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && committing { res == 2 } else { true },
   proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && is_bound_or_edit { res == 1 } else { true },
-  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && pending_blur_commit && should_commit_on_unmount { res == 1 } else { true },
-  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !pending_blur_commit { res == 0 } else { true },
+  proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && should_commit_on_unmount { res == 1 } else { true },
   proof_ensure: res => if !dismissed && !active_ime_composing && !uploading && has_dirty_content && !committing && !is_bound_or_edit && !should_commit_on_unmount { res == 0 } else { true },
 } {
   if dismissed {
@@ -332,11 +331,7 @@ pub fn live_insert_unmount_flush_action(
     0
   } else if committing {
     2
-  } else if is_bound_or_edit {
-    1
-  } else if !pending_blur_commit {
-    0
-  } else if should_commit_on_unmount {
+  } else if is_bound_or_edit || should_commit_on_unmount {
     1
   } else {
     0

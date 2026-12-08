@@ -1,0 +1,212 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  memorySliceFocusWindow,
+  memoryTransclusionEditAuthority,
+  memoryTransclusionRenderMode,
+  memoryTransclusionSliceMode,
+  memoryTransclusionUnplaceEffect,
+} = require("@xmatrix/core-mbt");
+const {
+  advanceMemorySliceAfterSave,
+  buildMemorySliceSavePayload,
+  extractEditedMemorySlices,
+  extractMemorySectionSlice,
+  formatMemorySectionForSave,
+  stripRedundantLeadingHeading,
+} = require("./memory-slice-model.ts");
+
+test("Z3-proved memory transclusion render and slice modes enforce Depth = 1, no self-ref, and NO whole-page dump", () => {
+  assert.equal(memoryTransclusionRenderMode({ depth: 0, isSameContainer: false, canReadHome: true }), "live_window");
+  assert.equal(memoryTransclusionRenderMode({ depth: 1, isSameContainer: false, canReadHome: true }), "chip_only");
+  assert.equal(memoryTransclusionRenderMode({ depth: 0, isSameContainer: true, canReadHome: true }), "chip_only");
+  assert.equal(memoryTransclusionRenderMode({ depth: 0, isSameContainer: false, canReadHome: false }), "unavailable");
+
+  // Scoped slice mode refuses to open a live window when no scoped slice exists.
+  assert.equal(memoryTransclusionSliceMode({ depth: 0, isSameContainer: false, canReadHome: true, hasScopedSlice: true }), "live_slice");
+  assert.equal(memoryTransclusionSliceMode({ depth: 0, isSameContainer: false, canReadHome: true, hasScopedSlice: false }), "chip_only");
+  assert.equal(memoryTransclusionSliceMode({ depth: 1, isSameContainer: false, canReadHome: true, hasScopedSlice: true }), "chip_only");
+  assert.equal(memoryTransclusionSliceMode({ depth: 0, isSameContainer: true, canReadHome: true, hasScopedSlice: true }), "chip_only");
+  assert.equal(memoryTransclusionSliceMode({ depth: 0, isSameContainer: false, canReadHome: false, hasScopedSlice: true }), "unavailable");
+});
+
+test("Z3-proved memory transclusion edit authority and unplace follow home Memory page rules", () => {
+  assert.equal(memoryTransclusionEditAuthority({ canEditHome: false, isAgent: false, agentSuggestOnly: false }), "read_only");
+  assert.equal(memoryTransclusionEditAuthority({ canEditHome: true, isAgent: true, agentSuggestOnly: true }), "suggest_only");
+  assert.equal(memoryTransclusionEditAuthority({ canEditHome: true, isAgent: false, agentSuggestOnly: true }), "direct_edit");
+  assert.equal(memoryTransclusionEditAuthority({ canEditHome: true, isAgent: true, agentSuggestOnly: false }), "direct_edit");
+
+  assert.equal(memoryTransclusionUnplaceEffect({ isHomeContainer: true, canWriteHost: true }), "deny");
+  assert.equal(memoryTransclusionUnplaceEffect({ isHomeContainer: false, canWriteHost: false }), "deny");
+  assert.equal(memoryTransclusionUnplaceEffect({ isHomeContainer: false, canWriteHost: true }), "remove_window_only");
+});
+
+test("Z3-proved memorySliceFocusWindow bounds long sections and conserves exact partition counts", () => {
+  const small = memorySliceFocusWindow({ blockCount: 4, focusStart: 1, focusEnd: 2, contextBlocks: 1, maxBlocks: 6 });
+  assert.deepEqual(small, { startBlock: 0, endBlock: 3, omittedBefore: 0, omittedAfter: 0 });
+
+  const mid = memorySliceFocusWindow({ blockCount: 20, focusStart: 12, focusEnd: 13, contextBlocks: 1, maxBlocks: 6 });
+  assert.deepEqual(mid, { startBlock: 11, endBlock: 14, omittedBefore: 11, omittedAfter: 5 });
+
+  const lead = memorySliceFocusWindow({ blockCount: 20, focusStart: 0, focusEnd: 0, contextBlocks: 6, maxBlocks: 6 });
+  assert.deepEqual(lead, { startBlock: 0, endBlock: 5, omittedBefore: 0, omittedAfter: 14 });
+});
+
+test("extractMemorySectionSlice strictly scopes to target section and NEVER falls back to whole page", () => {
+  const body = "# Architecture\n\nIntro line.\n\n## Status\n\nPlanned for Friday.\n\n## Risks\n\nLatency spikes.\n";
+
+  // Null, empty without allowPreamble, or missing section MUST return null (never dump entire document).
+  assert.equal(extractMemorySectionSlice(body, null), null);
+  assert.equal(extractMemorySectionSlice(body, ""), null);
+  assert.equal(extractMemorySectionSlice(body, "nonexistent"), null);
+
+  const statusSlice = extractMemorySectionSlice(body, "status");
+  assert.ok(statusSlice);
+  assert.equal(statusSlice.sectionId, "status");
+  assert.equal(statusSlice.sectionTitle, "Status");
+  assert.equal(statusSlice.headingLine, "## Status");
+  assert.equal(statusSlice.markdown, "## Status\n\nPlanned for Friday.");
+  assert.equal(statusSlice.omittedBefore, 0);
+  assert.equal(statusSlice.omittedAfter, 0);
+  assert.equal(statusSlice.isPartialPage, true);
+
+  assert.equal(
+    formatMemorySectionForSave("## Status", "Shipped on Thursday."),
+    "## Status\n\nShipped on Thursday.\n",
+  );
+  assert.equal(
+    formatMemorySectionForSave("## Status", "## Status\n\nShipped on Thursday."),
+    "## Status\n\nShipped on Thursday.\n",
+  );
+});
+
+test("buildMemorySliceSavePayload preserves child ### subsections when editing parent ## intro", () => {
+  const body = [
+    "# System Design",
+    "",
+    "## Storage",
+    "",
+    "Postgres is authoritative.",
+    "",
+    "### Sharding",
+    "",
+    "Partitioned by space_id.",
+    "",
+    "## Security",
+    "",
+    "Fail-closed.",
+    "",
+  ].join("\n");
+
+  const slice = extractMemorySectionSlice(body, "storage");
+  assert.ok(slice);
+  // Slice only exposes the ## Storage intro — NOT the ### Sharding child subsection.
+  assert.equal(slice.markdown, "## Storage\n\nPostgres is authoritative.");
+
+  const payload = buildMemorySliceSavePayload(body, slice, "Postgres + RelayPageSession are authoritative.");
+  assert.equal(payload.sectionId, "storage");
+  assert.equal(
+    payload.body,
+    "## Storage\n\nPostgres + RelayPageSession are authoritative.\n\n### Sharding\n\nPartitioned by space_id.\n",
+  );
+});
+
+test("extractMemorySectionSlice focuses around changed bullets in a long section and saves losslessly", () => {
+  const bullets = Array.from({ length: 12 }, (_, idx) => `- Item ${idx + 1}: detail for step ${idx + 1}.`);
+  const body = `# Plan\n\n## Rollout\n\n${bullets.join("\n")}\n\n## Appendix\n\nDone.\n`;
+
+  const slice = extractMemorySectionSlice(body, "rollout", {
+    focusTexts: ["Item 9: detail for step 9."],
+  });
+  assert.ok(slice);
+  assert.equal(slice.sectionId, "rollout");
+  assert.equal(slice.headingIncludedInEdit, false);
+  assert.equal(slice.omittedBefore, 7); // items 1..7 omitted
+  assert.equal(slice.omittedAfter, 2);  // items 11..12 omitted
+  assert.equal(
+    slice.markdown,
+    "- Item 8: detail for step 8.\n- Item 9: detail for step 9.\n- Item 10: detail for step 10.",
+  );
+
+  // Saving an edit to the focused slice preserves items 1..7, heading, and items 11..12 byte-for-byte.
+  const payload = buildMemorySliceSavePayload(
+    body,
+    slice,
+    "- Item 8: detail for step 8.\n- Item 9: UPDATED step 9.\n- Item 10: detail for step 10.",
+  );
+  assert.equal(payload.sectionId, "rollout");
+  assert.match(payload.body, /^## Rollout\n\n- Item 1: detail for step 1\./u);
+  assert.match(payload.body, /- Item 9: UPDATED step 9\./u);
+  assert.match(payload.body, /- Item 12: detail for step 12\.\n$/u);
+  assert.doesNotMatch(payload.body, /## Appendix/u);
+
+  // Consecutive auto-saves inside one open WYSIWYG edit session advance offsets cleanly without drift.
+  const firstSave = advanceMemorySliceAfterSave(
+    body,
+    slice,
+    "- Item 8: detail for step 8.\n- Item 9: FIRST auto-save.\n- Item 10: detail for step 10.",
+  );
+  const secondSave = advanceMemorySliceAfterSave(
+    firstSave.nextPageBody,
+    firstSave.nextSlice,
+    "- Item 8: detail for step 8.\n- Item 9: SECOND auto-save after pause.\n- Item 10: detail for step 10.",
+  );
+  assert.equal(secondSave.payload.sectionId, "rollout");
+  assert.match(secondSave.payload.body, /- Item 1: detail for step 1\./u);
+  assert.match(secondSave.payload.body, /- Item 9: SECOND auto-save after pause\./u);
+  assert.match(secondSave.payload.body, /- Item 12: detail for step 12\.\n$/u);
+  assert.match(secondSave.nextPageBody, /## Appendix\n\nDone\./u);
+});
+
+test("extractEditedMemorySlices groups multi-section page edits in page order with focus texts", () => {
+  const slices = extractEditedMemorySlices([
+    { blockId: "itinerary", section: "Itinerary", kind: "changed", segments: [{ text: "Leave on 3 Nov", change: undefined }, { text: " on GA 859", change: "added" }] },
+    { blockId: "budget", section: "Budget", kind: "removed", segments: [{ text: "TBD", change: "removed" }] },
+    { blockId: "stay", section: "Stay", kind: "added", segments: [{ text: "Two weeks in Ubud.", change: "added" }] },
+    { blockId: "itinerary", section: "Itinerary", kind: "added", segments: [{ text: "Arrive 18:00.", change: "added" }] },
+  ]);
+
+  assert.deepEqual(slices, [
+    {
+      blockId: "itinerary",
+      sectionTitle: "Itinerary",
+      focusTexts: ["Leave on 3 Nov on GA 859", "Arrive 18:00."],
+      hasNonRemoval: true,
+    },
+    {
+      blockId: "budget",
+      sectionTitle: "Budget",
+      focusTexts: [],
+      hasNonRemoval: false,
+    },
+    {
+      blockId: "stay",
+      sectionTitle: "Stay",
+      focusTexts: ["Two weeks in Ubud."],
+      hasNonRemoval: true,
+    },
+  ]);
+});
+
+test("stripRedundantLeadingHeading removes duplicate header titles while keeping distinct or heading-only bodies", () => {
+  assert.equal(
+    stripRedundantLeadingHeading("# 公司与账号\n\n公司主体与对外资料。", "公司与账号", null),
+    "公司主体与对外资料。",
+  );
+  assert.equal(
+    stripRedundantLeadingHeading("## Itinerary\n\nLeave on 3 November.", "Bali plan", "Itinerary"),
+    "Leave on 3 November.",
+  );
+  assert.equal(
+    stripRedundantLeadingHeading("## Overview\n\nStill kept for full page.", "Bali plan", null),
+    "## Overview\n\nStill kept for full page.",
+  );
+  assert.equal(
+    stripRedundantLeadingHeading("## Itinerary", "Bali plan", "Itinerary"),
+    "## Itinerary",
+  );
+});

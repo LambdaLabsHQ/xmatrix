@@ -8,6 +8,9 @@ import type { MentionLocalContext } from "@/components/dashboard/mention-complet
 import { useViewerCommentFace } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { actionClass } from "@/components/ui/action-tone";
+import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
+import { inlineCommentCardChrome } from "@/components/dashboard/reduction-request-card";
+import { cn } from "@/lib/utils";
 
 /** What a conversation's composer completes from, used by the Page editor's inline `@` co-writer completion. */
 export interface PageCommentComposerContext {
@@ -27,9 +30,10 @@ export interface PageCommentText { body: string; selections: AgentInvocationSele
  * Comments stay anchored directly on the Page without launching Agents or secretly creating
  * a Channel; promoting a comment into a Channel is always an explicit action on the card.
  */
-export function PageCommentBox({ text, onText, onSend, onClose }: {
+export function PageCommentBox({ text, alignment, onText, onSend, onClose }: {
   /** What is typed so far; it stays with the passage's draft, not with the box. */
   text: string;
+  alignment?: InlineCommentAnchorAlignment;
   onText: (text: string) => void;
   onSend: (comment: PageCommentText) => void;
   /** `away`: the reader left it for somewhere else, which keeps the focus it went to. */
@@ -38,6 +42,7 @@ export function PageCommentBox({ text, onText, onSend, onClose }: {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const canSend = text.trim().length > 0;
   const viewerFace = useViewerCommentFace();
+  const chrome = inlineCommentCardChrome(alignment);
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -54,7 +59,9 @@ export function PageCommentBox({ text, onText, onSend, onClose }: {
 
   return (
     <PaperPopover
-      className="page-comment-box p-2"
+      className={cn("page-comment-box", chrome.className, "p-2")}
+      style={chrome.style}
+      {...chrome.dataAttrs}
       data-testid="page-comment-box"
       onMouseDown={(event) => {
         event.stopPropagation();
@@ -62,6 +69,7 @@ export function PageCommentBox({ text, onText, onSend, onClose }: {
         if (!(event.target instanceof Node && inputRef.current?.contains(event.target))) event.preventDefault();
       }}
     >
+      {chrome.pointerNode}
       <div className="flex items-end gap-1.5">
         {viewerFace && (
           <Face of={viewerFace} size="xs" shape="circle" className="mb-1.5 ml-0.5 shrink-0" />

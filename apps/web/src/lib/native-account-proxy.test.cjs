@@ -110,6 +110,34 @@ test("native-session skips the doomed /api/auth/me round trip when the cached ac
   assert.deepEqual(urls.length, 1, "only the refresh call should hit the Hub");
 });
 
+test("native-session returns 503 without clearing cookies when Hub verification or refresh is transiently unavailable (XMATRIX-WEB-1C)", async (t) => {
+  const { GET } = require("../app/api/xmatrix/native-session/route.ts");
+  t.mock.method(console, "warn", () => {});
+  const freshPayload = Buffer.from(JSON.stringify({ sub: "user-id", exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+  const freshJwt = `eyJhbGciOiJIUzI1NiJ9.${freshPayload}.sig`;
+
+  for (const [label, cookie, fetcher] of [
+    ["me 503", `${NATIVE_ACCESS_COOKIE}=${freshJwt}; ${NATIVE_REFRESH_COOKIE}=${SESSION_TOKEN}`,
+      async () => new Response("unavailable", { status: 503 })],
+    ["me network error", `${NATIVE_ACCESS_COOKIE}=${freshJwt}; ${NATIVE_REFRESH_COOKIE}=${SESSION_TOKEN}`,
+      async () => { throw new TypeError("fetch failed"); }],
+    ["refresh 503", `${NATIVE_REFRESH_COOKIE}=${SESSION_TOKEN}`,
+      async () => new Response("unavailable", { status: 503 })],
+    ["refresh network error", `${NATIVE_REFRESH_COOKIE}=${SESSION_TOKEN}`,
+      async () => { throw new TypeError("fetch failed"); }],
+  ]) {
+    t.mock.method(globalThis, "fetch", fetcher);
+    const response = await GET(new Request(`${APP}/api/xmatrix/native-session`, {
+      headers: { cookie },
+    }));
+    assert.equal(response.status, 503, label);
+    assert.equal(response.headers.get("cache-control"), "no-store", label);
+    assert.deepEqual(response.headers.getSetCookie(), [], `${label} must not clear cookies`);
+    const payload = await response.json();
+    assert.equal(payload.code, "hub_unavailable", label);
+  }
+});
+
 test("native account capabilities preserve setup, lists and refusals while dropping unlisted fields", async (t) => {
   for (const [path, method, body, expected] of [
     ["two-factor/enable", "POST", { totpURI: "otpauth://fixture", backupCodes: ["backup"], token: SESSION_TOKEN },

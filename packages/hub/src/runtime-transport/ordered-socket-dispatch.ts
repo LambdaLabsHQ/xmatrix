@@ -19,6 +19,10 @@ export type OrderedSocketKind =
   | "frame" | "close"
   | "cli_release_notice" | "deliver" | "claim_pending" | "deliver_preleased" | "reproject_machine";
 
+export interface OrderedSocketConcurrencyGate {
+  acquire(): Promise<() => void>;
+}
+
 export class OrderedSocketDispatch {
   private readonly tails = new WeakMap<WebSocket, Promise<void>>();
   private activeCompletion?: (operation: Promise<void>) => void;
@@ -48,9 +52,18 @@ export class OrderedSocketDispatch {
     kind: OrderedSocketKind | (() => OrderedSocketKind),
     operation: () => Promise<void>,
     clear = true,
+    gate?: OrderedSocketConcurrencyGate,
   ): Promise<void> {
     const prior = this.tails.get(ws) ?? Promise.resolve();
-    const current = prior.catch(() => undefined).then(() => this.bounded(kind, operation));
+    const current = prior.catch(() => undefined).then(async () => {
+      if (!gate) return this.bounded(kind, operation);
+      const release = await gate.acquire();
+      try {
+        await this.bounded(kind, operation);
+      } finally {
+        release();
+      }
+    });
     this.tails.set(ws, current);
     return current.finally(() => {
       if (clear && this.tails.get(ws) === current) this.tails.delete(ws);

@@ -16,6 +16,7 @@ import {
 import {
   agentFailureEvidence,
   landedCommandProjection,
+  launchRejectionNoticeOf,
   replacePageSection,
   slugifyChannelDocumentHeading,
 } from "../dist/index.js";
@@ -69,6 +70,10 @@ const BANNED_REDOS_PATTERNS = [
     name: "Unanchored `\\s*` delimiter split regex (use Z3-verified nornSplitAnswerTokens)",
     pattern: /\.split\(\/\\s\*/u,
   },
+  {
+    name: "Polynomial `\\s+[\\s\\S]+?\\s+` sandwiched quantifier regex (use linear prefix/suffix parsing)",
+    pattern: /\\s[+*][^/\n]*\[\\s\\S\][+*]\?[^/\n]*\\s[+*]/u,
+  },
 ];
 
 test("protocol, hub, and web source files do not re-introduce banned polynomial ReDoS regex patterns", () => {
@@ -99,6 +104,8 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(updated, "# Intro\n\nok");
 
   assert.equal(landedCommandProjection("", `hello${tabs}@codex model:opus`), "hello");
+  assert.equal(launchRejectionNoticeOf(undefined, `Agent launch failed:\t${tabs}`), null);
+  assert.equal(launchRejectionNoticeOf(undefined, `Agent launch failed: Not allowed (bad_code)`)?.code, "bad_code");
   assert.equal(trimJsWhitespaceEnd(`${tabs}x`), `${tabs}x`);
   assert.equal(trimJsWhitespaceEnd(`x${tabs}`), "x");
   assert.equal(trimAsciiSpacesEnd(`${spaces}x`), `${spaces}x`);

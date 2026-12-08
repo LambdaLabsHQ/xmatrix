@@ -5,10 +5,13 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   buildConversationRows,
   foldSummary,
-  isGitHubSlipEntrySettled,
   timelineItemWorkflowRun,
 } = require("./conversation-activity-rows.ts");
-const { prSlipShouldCollapseSettled, prSlipVisibleRowCount } = require("@xmatrix/core-mbt");
+const {
+  PR_SLIP_DEFAULT_VISIBLE_TAIL,
+  prSlipCollapsedPrefixCount,
+  prSlipTailVisibleRowCount,
+} = require("@xmatrix/core-mbt");
 const { summarizeConnectorCalls } = require("./connector-calls-fold.ts");
 
 /**
@@ -364,7 +367,7 @@ test("explicit subjectBlockId or same-actor legacy anchor routes multi-turn work
   assert.equal(unanchoredRows[1].foldedWorkTraces.length, 5);
 });
 
-test("Trace Non-Interference: interleaved work traces never split a GitHub PR slip and settled PRs collapse beneath live Redexes", () => {
+test("Trace Non-Interference: interleaved work traces never split a GitHub PR slip and folding always keeps the newest bottom entries visible", () => {
   sequence = 0;
   const spec = said(claude1, "CI target: ~1 minute.", 0);
   const w1 = said(claude1, "Worked for 57m", 1, {
@@ -399,14 +402,24 @@ test("Trace Non-Interference: interleaved work traces never split a GitHub PR sl
   assert.equal(rows[1].githubSlip.length, 5, "all 5 PRs stay in ONE slip despite interleaved work traces");
   assert.equal(rows[1].attachedWorkTraces.length, 3, "all 3 work traces attach to the fact slip as proof terms");
 
-  const settled = rows[1].githubSlip.filter(isGitHubSlipEntrySettled);
-  const live = rows[1].githubSlip.filter((entry) => !isGitHubSlipEntrySettled(entry));
-  assert.equal(settled.length, 4);
-  assert.equal(live.length, 1);
-  assert.equal(live[0].ref.number, 2732);
-  assert.equal(prSlipShouldCollapseSettled(settled.length, live.length), true);
-  assert.equal(prSlipVisibleRowCount(settled.length, live.length, false), 2, "1 live PR + 1 collapsed settled summary");
-  assert.equal(prSlipVisibleRowCount(settled.length, live.length, true), 5, "expanded shows all 5");
+  const entries = rows[1].githubSlip;
+  const collapsedCount = prSlipCollapsedPrefixCount(entries.length);
+  assert.equal(PR_SLIP_DEFAULT_VISIBLE_TAIL, 2);
+  assert.equal(collapsedCount, 3, "older 3 entries fold at top while newest 2 remain visible at bottom");
+  assert.deepEqual(entries.slice(0, collapsedCount).map((entry) => entry.ref.number), [2721, 2724, 2725]);
+  assert.deepEqual(entries.slice(collapsedCount).map((entry) => entry.ref.number), [2727, 2732]);
+  assert.equal(prSlipTailVisibleRowCount(entries.length, PR_SLIP_DEFAULT_VISIBLE_TAIL, false), 3, "1 collapsed top summary + 2 newest PRs");
+  assert.equal(prSlipTailVisibleRowCount(entries.length, PR_SLIP_DEFAULT_VISIBLE_TAIL, true), 5, "expanded shows all 5");
+
+  // Below threshold (<= 3 entries): never collapses a lone older entry, and preserves chronological order
+  // even when an older commit failed before a newer commit passed.
+  assert.equal(prSlipCollapsedPrefixCount(0), 0);
+  assert.equal(prSlipCollapsedPrefixCount(1), 0);
+  assert.equal(prSlipCollapsedPrefixCount(2), 0);
+  assert.equal(prSlipCollapsedPrefixCount(3), 0);
+  assert.equal(prSlipCollapsedPrefixCount(4), 2);
+  assert.equal(prSlipTailVisibleRowCount(3, 2, false), 3);
+  assert.equal(prSlipTailVisibleRowCount(4, 2, false), 3);
 });
 
 test("recorded read-only connector calls attach as block proof terms while non-read-only calls fold cleanly and fixes stay visible", () => {

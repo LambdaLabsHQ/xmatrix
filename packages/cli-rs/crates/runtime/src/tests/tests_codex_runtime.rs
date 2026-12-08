@@ -2696,6 +2696,37 @@ fn pending_channel_message_ids(
         .collect()
 }
 
+async fn run_acp_steer_fixture(
+    provider: &str,
+    launcher: &str,
+    agent_name: &str,
+    trace_source: &str,
+    event: AgentInstanceConnectionEvent,
+) -> (
+    crate::AcpSession,
+    crate::AcpInterrupter,
+    Vec<String>,
+    crate::CodexTurnResult,
+    VecDeque<AgentInstanceConnectionEvent>,
+) {
+    require_node_fixture_runtime();
+    let cwd = env!("CARGO_MANIFEST_DIR");
+    let mut session = spawn_generic_acp_fixture(provider, launcher).await;
+    session
+        .initialize(Some(cwd), None, false, None)
+        .await
+        .expect("initialize ACP steer fixture");
+    let interrupter = session.interrupter().expect("ACP interrupter");
+    let agent = test_serialized_agent(agent_name);
+    let runtime_state = AgentRuntimeStateTracker::new(trace_source);
+    let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
+    let (turn, pending_events) =
+        run_acp_interruptible_turn_with_mid_turn_event(&mut session, &agent, &runtime_state, event)
+            .await;
+    let active_sources = active_execution_source_ids(&runtime_state);
+    (session, interrupter, active_sources, turn, pending_events)
+}
+
 /// When an ACP agent rejects a concurrent mid-turn `session/prompt` with a
 /// JSON-RPC error, the active turn completes undisturbed, mid-turn steering
 /// disables itself for the rest of the session, the joined execution source is
@@ -2704,28 +2735,15 @@ fn pending_channel_message_ids(
 #[tokio::test]
 async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_steering() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-steer-rejected", "kimi").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize rejected-steer ACP fixture");
-        let interrupter = session.interrupter().expect("ACP interrupter");
-        assert!(
-            interrupter.can_steer(),
-            "every ACP session starts with unified mid-turn steering enabled"
-        );
-        let agent = test_serialized_agent("kimi-fixture");
-        let runtime_state = AgentRuntimeStateTracker::new("kimi_acp");
-        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
-        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
-            &mut session,
-            &agent,
-            &runtime_state,
-            steering_channel_message_event("m2", "channel-1", "what is the progress"),
-        )
-        .await;
+        let (mut session, interrupter, active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-rejected",
+                "kimi",
+                "kimi-fixture",
+                "kimi_acp",
+                steering_channel_message_event("m2", "channel-1", "what is the progress"),
+            )
+            .await;
         assert!(!turn.failed, "{:?}", turn.failure_detail);
         assert_eq!(turn.local_output, "primary-done");
         assert!(
@@ -2745,7 +2763,7 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
             "rejected mid-turn event must be deferred to pending_events, got {pending_events:?}"
         );
         assert_eq!(
-            active_execution_source_ids(&runtime_state),
+            active_sources,
             vec!["m1"],
             "rejected steer message must be unjoined from the primary execution"
         );
@@ -2753,6 +2771,76 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
     })
     .await
     .expect("rejected ACP steer fallback test should not hang");
+}
+
+/// Cursor CLI cancels the active prompt and immediately executes a concurrent
+/// `session/prompt`, so xMatrix disables mid-turn steer for Cursor and leaves
+/// non-interrupt messages queued in `pending_events` for the next turn.
+#[tokio::test]
+async fn cursor_acp_disables_mid_turn_steer_and_queues_non_interrupt_messages() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let non_interrupt = channel_live_event(
+            test_channel_message("m2", "channel-1", "follow-up context"),
+            Some(false),
+            Some(true),
+        );
+        let (mut session, interrupter, active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-preempt-cancel",
+                "cursor-agent",
+                "cursor-fixture",
+                "cursor_acp",
+                non_interrupt,
+            )
+            .await;
+        assert!(
+            !interrupter.can_steer(),
+            "Cursor ACP must disable mid-turn concurrent session/prompt steering"
+        );
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(turn.local_output, "working;primary-done");
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
+            "non-interrupt mid-turn message on Cursor must queue cleanly for the next turn, got {pending_events:?}"
+        );
+        assert_eq!(
+            active_sources,
+            vec!["m1"],
+            "queued mid-turn message must not join the running Cursor execution"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("cursor mid-turn steer disable test should not hang");
+}
+
+/// Even for an ACP server not named `cursor`, if a concurrent steered
+/// `session/prompt` causes the server to cancel the primary prompt without
+/// xMatrix sending `session/cancel`, `submit_turn` must wait for the open
+/// steered prompt to finish instead of rolling it back and re-sending it.
+#[tokio::test]
+async fn acp_preemptive_steer_cancel_waits_for_open_steer_instead_of_requeuing() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (mut session, _interrupter, _active_sources, turn, pending_events) =
+            run_acp_steer_fixture(
+                "acp-steer-preempt-cancel",
+                "kimi",
+                "kimi-fixture",
+                "kimi_acp",
+                steering_channel_message_event("m2", "channel-1", "steer while running"),
+            )
+            .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert_eq!(turn.local_output, "working;preempted-steer-done");
+        assert!(
+            pending_events.is_empty(),
+            "running steered prompt must not be rolled back and re-queued, got {pending_events:?}"
+        );
+        session.shutdown().await;
+    })
+    .await
+    .expect("preemptive steer cancel test should not hang");
 }
 
 /// Regression test for Antigravity ACP `-32603` cancel-race after a first steer
@@ -3950,6 +4038,256 @@ fn a_handoff_request_sits_next_to_its_run_status_file() {
         daemon_handoff_request_path(Path::new("/runs/other.json")),
         None
     );
+}
+
+#[test]
+fn daemon_supersedes_stale_or_older_version_handoff_requests_while_preferring_fresh_runs() {
+    use super::next_daemon_run_handoff;
+    let now = 100 * 60 * 1000;
+    let requested = HashMap::new();
+
+    // A pending request for an older daemon version (past the 3m in-progress window)
+    // is superseded so a stale `.handoff.json` never blocks future upgrades.
+    let mut older_version_pending = handoff_candidate(
+        "old-pending",
+        "0.16.498",
+        "turn_completed",
+        Some(now - 4 * 60 * 1000),
+    );
+    older_version_pending.pending.as_mut().unwrap().version = "0.16.499".to_string();
+    assert_eq!(
+        next_daemon_run_handoff(&[older_version_pending], &requested, "0.16.500", now)
+            .map(|candidate| candidate.key.as_str()),
+        Some("old-pending")
+    );
+
+    // Same-version pending past the 10m retry window is also eligible again,
+    // while runs with no pending file are still picked first.
+    let retryable_pending = || {
+        handoff_candidate(
+            "retryable",
+            "0.16.499",
+            "turn_completed",
+            Some(now - 11 * 60 * 1000),
+        )
+    };
+    let fresh_waiting = handoff_candidate("fresh", "0.16.499", "turn_completed", None);
+    assert_eq!(
+        next_daemon_run_handoff(
+            &[retryable_pending(), fresh_waiting],
+            &requested,
+            "0.16.500",
+            now,
+        )
+        .map(|candidate| candidate.key.as_str()),
+        Some("fresh")
+    );
+    assert_eq!(
+        next_daemon_run_handoff(&[retryable_pending()], &requested, "0.16.500", now)
+            .map(|candidate| candidate.key.as_str()),
+        Some("retryable")
+    );
+
+    // Same-version pending between 3m and 10m is NOT immediately rewritten.
+    let cooling_down = handoff_candidate(
+        "cooling",
+        "0.16.499",
+        "turn_completed",
+        Some(now - 4 * 60 * 1000),
+    );
+    assert!(next_daemon_run_handoff(&[cooling_down], &requested, "0.16.500", now).is_none());
+}
+
+#[test]
+fn stale_antigravity_background_tasks_clear_only_when_resting_and_disk_idle() {
+    use super::should_clear_stale_antigravity_background_tasks;
+    let brain = std::env::temp_dir().join(format!(
+        "xmatrix-stale-agy-bg-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let session_id = "sess-ghost-bg";
+    let sys = brain.join(session_id).join(".system_generated");
+    std::fs::create_dir_all(sys.join("tasks")).unwrap();
+    std::fs::create_dir_all(sys.join("messages").join("undelivered")).unwrap();
+
+    let now = 200 * 60 * 1000;
+    let mut marker = replacement_ready_marker(42, "4.16.1-beta.378", Some(now - 5 * 60 * 1000));
+    marker.phase = "turn_completed".to_string();
+    marker.wrapper_args = Some(vec!["agy".to_string()]);
+    marker.background_tasks = Some(2);
+
+    // Resting Antigravity run with no active subagents, task logs, or wakeups clears.
+    assert!(should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // Non-Antigravity harness (Claude) is never touched.
+    let mut claude_marker = marker.clone();
+    claude_marker.wrapper_args = Some(vec!["claude".to_string()]);
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("claude"),
+        &claude_marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // Within the 60s resting grace window, keep reported background tasks.
+    let mut just_finished = marker.clone();
+    just_finished.wrapper_ready_at_millis = Some(now - 30 * 1000);
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &just_finished,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // Active turn is never cleared.
+    let mut running = marker.clone();
+    running.phase = "turn_running".to_string();
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &running,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+
+    // A fresh running background command log blocks clearing.
+    let task_log = sys.join("tasks").join("task-101.log");
+    std::fs::write(&task_log, "running\n").unwrap();
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+    std::fs::remove_file(&task_log).unwrap();
+
+    // A fresh undelivered wakeup message blocks clearing.
+    let wakeup = sys.join("messages").join("undelivered").join("wake.json");
+    std::fs::write(&wakeup, r#"{"sender":"system","content":"wake"}"#).unwrap();
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        Some(session_id),
+        now,
+    ));
+    std::fs::remove_file(&wakeup).unwrap();
+
+    // Without a session id, require the full 45m ANTIGRAVITY_TASK_STALE_AFTER window.
+    assert!(!should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &marker,
+        Some(&brain),
+        None,
+        now,
+    ));
+    let mut long_idle = marker.clone();
+    long_idle.wrapper_ready_at_millis = Some(now - 46 * 60 * 1000);
+    assert!(should_clear_stale_antigravity_background_tasks(
+        42,
+        Some("antigravity"),
+        &long_idle,
+        Some(&brain),
+        None,
+        now,
+    ));
+
+    let _ = std::fs::remove_dir_all(&brain);
+}
+
+#[test]
+fn recovered_standby_run_env_populates_run_identity_and_drops_standby_slot() {
+    use super::{HANDOFF_REPLACEMENT_REMOVED_ENV, recovered_run_env_from_persisted_run};
+    assert!(
+        HANDOFF_REPLACEMENT_REMOVED_ENV
+            .contains(&xmatrix_cli_core::run_env::STANDBY_SLOT_ENV)
+    );
+    let run: super::PersistedDaemonRun = serde_json::from_value(serde_json::json!({
+        "pid": 4000800,
+        "profileId": "profile:test",
+        "cwd": "/home/daniel/.xmatrix-management/standby-abc",
+        "runId": "chan-1:1#1",
+        "executionKey": "exec:1",
+        "instanceId": "chan-1:1",
+        "resumeSessionKey": "resume:u:chan-1:chan-1:1",
+        "agentId": "chan-1:1",
+        "agentName": "antigravity",
+        "agentPresetId": "antigravity",
+        "authCapability": "sha256:authcap",
+        "requestCapability": "sha256:reqcap",
+        "requestContext": {
+            "agentId": "chan-1:1",
+            "agentName": "antigravity",
+            "spaceId": "space-1",
+            "channelId": "chan-1",
+            "runId": "chan-1:1#1",
+            "executionKey": "exec:1",
+            "workspaceCwd": "/home/daniel/.xmatrix-management/standby-abc",
+            "admittedSecrets": []
+        },
+        "statusFilePath": "/home/daniel/.config/xmatrix/runs/chan-1.status.json",
+        "stdoutLogPath": "/home/daniel/.config/xmatrix/runs/chan-1.out.log",
+        "stderrLogPath": "/home/daniel/.config/xmatrix/runs/chan-1.err.log",
+        "updatedAt": "1"
+    }))
+    .unwrap();
+    let env = recovered_run_env_from_persisted_run(
+        &run,
+        Some("http://127.0.0.1:41001"),
+        Some("http://127.0.0.1:41002"),
+        Some(r#"{"machineId":"machine:abc"}"#),
+    );
+    assert_eq!(
+        env.get("XMATRIX_RUN_STATUS_FILE").map(String::as_str),
+        Some("/home/daniel/.config/xmatrix/runs/chan-1.status.json")
+    );
+    assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("chan-1:1#1"));
+    assert_eq!(env.get("XMATRIX_EXECUTION_KEY").map(String::as_str), Some("exec:1"));
+    assert_eq!(
+        env.get("XMATRIX_AUTO_JOIN_CHANNEL_ID").map(String::as_str),
+        Some("chan-1")
+    );
+    assert_eq!(
+        env.get("XMATRIX_RESUME_SESSION_KEY").map(String::as_str),
+        Some("resume:u:chan-1:chan-1:1")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_AUTH_CAPABILITY").map(String::as_str),
+        Some("sha256:authcap")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_REQUEST_CAPABILITY").map(String::as_str),
+        Some("sha256:reqcap")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_AUTH_URL").map(String::as_str),
+        Some("http://127.0.0.1:41001")
+    );
+    assert_eq!(
+        env.get("XMATRIX_DAEMON_REQUEST_URL").map(String::as_str),
+        Some("http://127.0.0.1:41002")
+    );
+    assert_eq!(
+        env.get("XMATRIX_WORKSPACE_MACHINE_ID").map(String::as_str),
+        Some("machine:abc")
+    );
+    assert!(!env.contains_key(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV));
 }
 
 #[cfg(unix)]

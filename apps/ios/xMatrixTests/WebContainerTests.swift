@@ -397,6 +397,8 @@ final class WebContainerTests: XCTestCase {
     }
 
     func testStatusTabNamesTheCanonicalWebView() {
+        XCTAssertEqual(MobileTabView.pages.label, "Memory")
+        XCTAssertEqual(MobileTabView.messages.label, "Flow")
         XCTAssertEqual(MobileTabView.status.rawValue, "status")
         XCTAssertEqual(MobileTabView.status.label, "Agents")
         XCTAssertEqual(AppConfiguration.mobileTabURL(.status).query?.contains("view=status"), true)

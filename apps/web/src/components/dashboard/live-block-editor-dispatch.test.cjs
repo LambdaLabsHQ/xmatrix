@@ -358,6 +358,68 @@ test("reconcileCrdtAttachBody never pops stale pre-edit or pre-PATCH text over n
   assert.equal(overlap.body, "状态：本地修改中");
   assert.equal(overlap.body.includes("Concurrent edit"), false);
   assert.equal(overlap.body.includes("removed this block"), false);
+
+  // Pressing Enter (trailing empty paragraph) and pausing before typing/dictating
+  // must NOT be swallowed as keep_synced when CRDT attaches.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "上一行内容",
+      preSyncBaseline: "上一行内容",
+      preHttpCommitServerBody: "上一行内容",
+      preSyncMd: "上一行内容\n\n",
+      syncedMd: "上一行内容",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: true,
+    }),
+    { action: "restore_local", body: "上一行内容\n\n" },
+  );
+
+  // Typing a trailing space before CRDT attaches must also stay intact.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "hello",
+      preSyncBaseline: "hello",
+      preHttpCommitServerBody: "hello",
+      preSyncMd: "hello ",
+      syncedMd: "hello",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: true,
+    }),
+    { action: "restore_local", body: "hello " },
+  );
+
+  // Interior empty paragraph or Shift+Enter hard_break (invisible to CommonMark string diff)
+  // is preserved via hasStructuralLocalDiff.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "第一段\n\n第二段",
+      preSyncBaseline: "第一段\n\n第二段",
+      preHttpCommitServerBody: "第一段\n\n第二段",
+      preSyncMd: "第一段\n\n第二段",
+      syncedMd: "第一段\n\n第二段",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: true,
+    }),
+    { action: "restore_local", body: "第一段\n\n第二段" },
+  );
+
+  // Unchanged local doc after user typed and reverted -> still keep_synced.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "原文",
+      preSyncBaseline: "原文",
+      preHttpCommitServerBody: "原文",
+      preSyncMd: "原文",
+      syncedMd: "原文",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: false,
+      hasStructuralLocalDiff: false,
+    }),
+    { action: "keep_synced" },
+  );
 });
 
 test("minimalDocDiffTransaction applies only the changed ProseMirror slice and returns null when docs match", () => {
@@ -608,7 +670,6 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
       hasDirtyContent: true,
       isBoundOrEdit: false,
       committing: true,
-      pendingBlurCommit: false,
       shouldCommitOnUnmount: false,
     }),
     "capture_for_inflight",
@@ -625,7 +686,7 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
     "flush_unmount_snapshot",
   );
 
-  // Already-bound/edit blocks always flush on unmount even without pendingBlurCommit or shouldCommitOnUnmount.
+  // Already-bound/edit blocks always flush on unmount even when shouldCommitOnUnmount is false.
   assert.equal(
     liveInsertUnmountFlushAction({
       dismissed: false,
@@ -634,10 +695,37 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
       hasDirtyContent: true,
       isBoundOrEdit: true,
       committing: false,
-      pendingBlurCommit: false,
       shouldCommitOnUnmount: false,
     }),
     "commit_now",
+  );
+
+  // Channel-bound unbound inserts flush on unmount on channel switch (even without a prior blur event).
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: false,
+      shouldCommitOnUnmount: true,
+    }),
+    "commit_now",
+  );
+
+  // New-conversation drafts (no server channel yet: shouldCommitOnUnmount=false) skip network commit on unmount.
+  assert.equal(
+    liveInsertUnmountFlushAction({
+      dismissed: false,
+      activeImeComposing: false,
+      uploading: false,
+      hasDirtyContent: true,
+      isBoundOrEdit: false,
+      committing: false,
+      shouldCommitOnUnmount: false,
+    }),
+    "skip",
   );
 
   // Active IME composition preedit never flushes prematurely on unmount.
@@ -649,7 +737,6 @@ test("post-commit and unmount flush MoonBit algebra preserves mid-commit and bou
       hasDirtyContent: true,
       isBoundOrEdit: true,
       committing: false,
-      pendingBlurCommit: true,
       shouldCommitOnUnmount: true,
     }),
     "skip",

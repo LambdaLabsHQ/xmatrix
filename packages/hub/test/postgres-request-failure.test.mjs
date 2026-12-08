@@ -137,32 +137,41 @@ test("exhausted search recovery reports both attempts and only bounded search sh
   assert.equal(exceptionEvents(envelopes).length, 2, "one event per failed search");
 });
 
-test("single-read timeout wait evidence with no blockers survives serverErrorReport and reaches read_issue (HUB-F5)", async (t) => {
+async function captureStalledSingleRead(t, { diagnosticRows, errorFactory, operation, query, applicationName }) {
   const envelopes = captureErrorReports(t);
   t.mock.method(console, "warn", () => {});
   let attempts = 0;
-  const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
-    clientFactory: (config) => {
-      if (config.application_name === "xmatrix-lock-diagnostic") {
-        return { connect: async () => {}, end: async () => {},
-          async query() { return { rows: [] }; } };
-      }
-      return { connect: async () => {}, end: async () => {}, async query() {
+  const database = createAuthorityDatabase({
+    connectionString: "postgres://fixture", shardId: "shard-0",
+    ...(applicationName ? { applicationName } : {}),
+    clientFactory: (config) => config.application_name === "xmatrix-lock-diagnostic"
+      ? { connect: async () => {}, end: async () => {}, async query() { return { rows: diagnosticRows }; } }
+      : { connect: async () => {}, end: async () => {}, async query() {
         attempts += 1;
         await new Promise((resolve) => setTimeout(resolve, 550));
-        const timeout = new Error("Query read timeout");
-        timeout.stack = "Error: Query read timeout\n    at catalogCounts (index.js:425:22)";
-        throw timeout;
-      } };
-    } });
+        throw errorFactory();
+      } },
+  });
   let failure;
-  await assert.rejects(database.transaction({ requestId: "private-request", operation: "channel-catalog.page",
-    statement: "single_read" }, tx => tx.query({ name: "channel_catalog_counts_v15",
-    text: "SELECT 1", maxRows: 1 })), error => { failure = error; return true; });
+  await assert.rejects(
+    database.transaction({ requestId: "private-request", operation, statement: "single_read" }, tx => tx.query(query)),
+    error => { failure = error; return true; },
+  );
   assert.equal(attempts, 2);
   transientFailure(failure);
   await sendErrorReports();
-  const event = exceptionEvents(envelopes).at(-1);
+  return exceptionEvents(envelopes).at(-1);
+}
+
+test("single-read timeout wait evidence with no blockers survives serverErrorReport and reaches read_issue (HUB-F5)", async (t) => {
+  const event = await captureStalledSingleRead(t, {
+    diagnosticRows: [],
+    operation: "channel-catalog.page",
+    query: { name: "channel_catalog_counts_v15", text: "SELECT 1", maxRows: 1 },
+    errorFactory: () => Object.assign(new Error("Query read timeout"), {
+      stack: "Error: Query read timeout\n    at catalogCounts (index.js:425:22)",
+    }),
+  });
   const parsed = JSON.parse(event.extra.database_failure_attempts);
   assert.equal(parsed.length, 2);
   assert.deepEqual(parsed.map((item) => item.queryWait), [
@@ -172,6 +181,38 @@ test("single-read timeout wait evidence with no blockers survives serverErrorRep
   const metadata = sentryEventMetadata({ context: event.extra });
   assert.equal(metadata.filter((line) => line.startsWith("Database failure ")).length, 2);
   assert.equal(metadata.filter((line) => line.startsWith("Database read wait ")).length, 2);
+});
+
+test("per-attempt database failure extras survive serverErrorReport and recover evidence when database_failure_attempts is truncated (HUB-F1, HUB-FS)", async (t) => {
+  const event = await captureStalledSingleRead(t, {
+    diagnosticRows: [{
+      waiter: { state: "active", wait: "IO", owner: "op:auth.jwks.read", ageMs: 512, queryAgeMs: 512, stateAgeMs: 512 },
+      blocker: null,
+    }],
+    applicationName: "xmatrix-hub-auth",
+    operation: "auth.jwks.read",
+    query: { name: "auth_jwks_read_v1", text: "SELECT id, public_key FROM control.auth_jwks WHERE id = $1 LIMIT 1", values: ["private-kid"], maxRows: 1 },
+    errorFactory: () => Object.assign(new Error("Egress connection severed outside of Hyperdrive"), {
+      code: "58000",
+      stack: "Error: Egress connection severed outside of Hyperdrive\n    at loadBetterAuthPublicKey (index.js:437:22)",
+    }),
+  });
+  assert.ok(event.extra.database_failure_1.length < 512, "each core attempt stays under 512 bytes");
+  assert.ok(event.extra.database_failure_2.length < 512, "each core attempt stays under 512 bytes");
+  assert.ok(event.extra.database_read_wait_1.length < 512, "each wait snapshot stays under 512 bytes");
+  assert.ok(event.extra.database_read_wait_2.length < 512, "each wait snapshot stays under 512 bytes");
+  // Simulate Sentry Relay truncating the combined array string mid-JSON.
+  const truncatedExtra = {
+    ...event.extra,
+    database_failure_attempts: `${event.extra.database_failure_attempts.slice(0, 512)}…`,
+  };
+  const metadata = sentryEventMetadata({ context: truncatedExtra });
+  assert.equal(metadata.filter((line) => line.startsWith("Database failure ")).length, 2);
+  assert.equal(metadata.filter((line) => line.startsWith("Database driver reason ")).length, 2);
+  assert.equal(metadata.filter((line) => line.startsWith("Database session ")).length, 2);
+  assert.equal(metadata.filter((line) => line.startsWith("Database read wait ")).length, 2);
+  assert.ok(metadata.some((line) => line.includes("hyperdrive_egress_severed")));
+  assert.ok(metadata.some((line) => line.includes("waiter=op:auth.jwks.read/active/IO")));
 });
 
 test("the issue reader rejects arbitrary search diagnostics", () => {

@@ -255,14 +255,14 @@ test("an open draft gives way to every other rail destination and does not come 
   // The Agents destination's page is headed System Overview (#1841).
   for (const [label, heading] of [["Agents", "System Overview"], ["Settings", "Settings"]] as const) {
     // A destination with a list of its own shows it in the conversation list's place.
-    await rail.getByRole("button", { name: "Channels", exact: true }).click();
+    await rail.getByRole("button", { name: "Flow", exact: true }).click();
     await page.locator(".app-sidebar .app-list-create").click();
     await expect(composer).toBeVisible();
     await rail.getByRole("button", { name: label, exact: true }).click();
     await expect(composer).toBeHidden();
     await expect(page.locator(".app-main").getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible();
   }
-  await rail.getByRole("button", { name: "Channels", exact: true }).click();
+  await rail.getByRole("button", { name: "Flow", exact: true }).click();
   await expect(composer).toBeHidden();
 });
 });
@@ -275,10 +275,10 @@ test.describe("on a phone", () => {
 
     const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();
-    await expect(page.getByText("New conversation", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("New flow", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "Back to channels" }).tap();
     await expect(composer).toBeHidden();
-    await page.getByRole("button", { name: "New conversation" }).tap();
+    await page.getByRole("button", { name: "New flow" }).tap();
     const editor = composer.getByLabel("What should happen");
     await editor.tap();
     await page.keyboard.type("check the release");
@@ -295,7 +295,7 @@ test.describe("on a phone", () => {
     await expect(page.locator(".app-mobile-channel-list-pane")).toBeVisible();
   });
 
-  test("new conversation opens as a clean document surface on mobile with touch media attach and no starter pills", async ({ page }) => {
+  test("new conversation opens as a clean document surface on mobile with topbar controls and seamless paper", async ({ page }) => {
     const registrations = ["claude", "codex", "antigravity", "grok"].map((harness) => ({
       key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "mac-id", harness },
       displayName: harness,
@@ -307,7 +307,27 @@ test.describe("on a phone", () => {
     await expect(composer).toBeVisible();
     await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
     await expect(composer.getByText(/to paste images/u)).toHaveCount(0);
-    await expect(composer.getByTestId("live-block-attach-button")).toBeVisible();
+    // Paper canvas stays pure: no floating visibility pill or Photo / Video row inside the blank document.
+    await expect(composer.getByTestId("live-block-attach-button")).toHaveCount(0);
+    await expect(composer.getByTestId("mobile-new-conversation-visibility")).toHaveCount(0);
+    await expect(composer).not.toContainText("Photo / Video");
+    await expect(composer).not.toContainText("Open");
+    // Attach and visibility controls sit cleanly as quiet icons in the top bar right slot.
+    const topbar = page.locator(".app-topbar:not([aria-hidden=true])");
+    await expect(topbar.getByTestId("mobile-new-conversation-attach")).toBeVisible();
+    const visibilityButton = topbar.getByTestId("mobile-new-conversation-visibility");
+    await expect(visibilityButton).toBeVisible();
+    await expect(visibilityButton).toHaveAttribute("aria-pressed", "false");
+    // Top bar and paper surface share the exact same warm paper tone (no horizontal seam).
+    const [topbarBg, surfaceBg] = await Promise.all([
+      topbar.evaluate((el) => getComputedStyle(el).backgroundColor),
+      composer.evaluate((el) => getComputedStyle(el).backgroundColor),
+    ]);
+    expect(topbarBg).toBe(surfaceBg);
     await page.screenshot({ path: test.info().outputPath("new-conversation-clean-phone.png") });
+    await visibilityButton.tap();
+    await expect(visibilityButton).toHaveAttribute("aria-pressed", "true");
+    await visibilityButton.tap();
+    await expect(visibilityButton).toHaveAttribute("aria-pressed", "false");
   });
 });

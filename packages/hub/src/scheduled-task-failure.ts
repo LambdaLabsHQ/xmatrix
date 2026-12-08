@@ -1,4 +1,4 @@
-import { databaseFailureEvidence } from "@xmatrix/db";
+import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { appleCommerceWatchEvidence } from "./connectors/apple-commerce-watch-failure";
 import { HarnessReleaseWatchFailure } from "./harness-release-watch-failure";
@@ -17,7 +17,7 @@ export function scheduledTaskFailed(name: string, error: unknown): void {
         ? { fingerprint: ["{{ default }}", "scheduled-minute", error.evidence.phase] }
         : {}),
     ids: {
-      ...(attempts.length ? { database_failure_attempts: JSON.stringify(attempts) } : {}),
+      ...databaseFailureExtras(attempts),
       ...(cliRelease.length ? { cli_release_notice_failure: JSON.stringify(cliRelease) } : {}),
       ...(commerce.length ? { apple_commerce_watch_failure: JSON.stringify(commerce) } : {}),
       ...(error instanceof HarnessReleaseWatchFailure ? { harness_release_watch_failure: JSON.stringify(error.evidence) } : {}),

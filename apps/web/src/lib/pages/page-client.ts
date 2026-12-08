@@ -91,6 +91,20 @@ export const pageApi = {
     access?: Array<{ userId: string; access: "read" | "edit" }> }) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: WEB_PROXY_ROUTES.space_page(spaceId, pageId), token,
       method: "PATCH", body: input }),
+  /** Edits a page (or a single named section) through the page's live session so all viewers update in real time. */
+  editSection: (spaceId: string, pageId: string, token: string, input: {
+    baseRevision: number;
+    body: string;
+    sectionId?: string;
+    conversationIds?: string[];
+    notifyAgents?: boolean;
+  }) =>
+    xmatrixApiRequest<{ page?: PageDocument; revision?: number; headRevision?: number }>({
+      url: WEB_PROXY_ROUTES.space_page(spaceId, pageId),
+      token,
+      method: "PUT",
+      body: input,
+    }),
   publish: (spaceId: string, pageId: string, token: string, published: boolean) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
       token, method: "PUT", body: { published } }),

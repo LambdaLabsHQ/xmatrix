@@ -1361,3 +1361,64 @@ test("ChannelBlockSession.submitExternalEdit never lets a stale same-author REST
     daniel.destroy();
   }
 });
+
+test("ChannelBlockSession.applyExternalEdit preserves a connected human's pending empty paragraph", async () => {
+  const h = createHarness({ initialBody: "Line one", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-empty-line", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // Human hits Enter at end of block and pauses before typing/dictating.
+    const enterUpdate = daniel.mutate((_doc, frag) => {
+      frag.insert(frag.length, [new Y.XmlElement("paragraph")]);
+    });
+    await h.session.receive(daniel.id, enterUpdate);
+
+    const outcome = await h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: "Line one updated by agent",
+      authorLabel: "claude:1",
+    });
+    assert.equal(outcome.applied, true);
+
+    const liveDoc = yXmlFragmentToProseMirrorRootNode(daniel.fragment, pageSchema);
+    assert.equal(liveDoc.childCount, 2, "human's waiting blank paragraph must not be swallowed");
+    assert.equal(liveDoc.child(0).textContent, "Line one updated by agent");
+    assert.equal(liveDoc.child(1).content.size, 0);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession.ensureLoaded hydrates directly from prefetchedHead without duplicate loadBlock PG reads", async () => {
+  let loadBlockCalls = 0;
+  const session = new ChannelBlockSession({
+    channelId: "ch-prefetch",
+    blockId: "blk-prefetch",
+    loadBlock: async () => {
+      loadBlockCalls += 1;
+      return { body: "Should not be called", entityVersion: 99 };
+    },
+    commitBlock: async ({ body }) => ({
+      entityVersion: 5,
+      editedAt: "2026-12-07T21:30:00.000Z",
+      body,
+    }),
+    send: () => {},
+    broadcast: () => {},
+    close: () => {},
+  });
+  try {
+    await session.ensureLoaded(
+      { id: "u-daniel", label: "Daniel" },
+      null,
+      { body: "Prefetched authoritative body", entityVersion: 4 },
+    );
+    assert.equal(loadBlockCalls, 0, "prefetchedHead must eliminate the duplicate Postgres read");
+    assert.equal(session.currentMarkdown(), "Prefetched authoritative body");
+    assert.equal(session.currentEntityVersion, 4);
+  } finally {
+    session.hibernate();
+  }
+});

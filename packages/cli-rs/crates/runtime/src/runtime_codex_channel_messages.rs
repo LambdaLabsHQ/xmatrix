@@ -546,16 +546,142 @@ impl HandoffReplacement {
     }
 }
 
-/// The run's original assignment, which a handoff replacement must not run a
-/// second time.
-const HANDOFF_REPLACEMENT_REMOVED_ENV: [&str; 6] = [
+/// The run's original assignment (and any standby slot tag), which a handoff
+/// replacement must not inherit or replay.
+const HANDOFF_REPLACEMENT_REMOVED_ENV: [&str; 7] = [
     "XMATRIX_INITIAL_MESSAGE",
     "XMATRIX_INITIAL_MESSAGE_ID",
     "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE",
     "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON",
     "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
     "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
+    xmatrix_cli_core::run_env::STANDBY_SLOT_ENV,
 ];
+
+fn current_handoff_broker_env() -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    if let Some(state) = read_daemon_auth_broker_state() {
+        let url = state.url.trim();
+        if !url.is_empty() {
+            env.insert(DAEMON_AUTH_URL_ENV.to_string(), url.to_string());
+        }
+    }
+    if let Some(state) = read_daemon_request_broker_state() {
+        let url = state.url.trim();
+        if !url.is_empty() {
+            env.insert(DAEMON_REQUEST_URL_ENV.to_string(), url.to_string());
+        }
+    }
+    env
+}
+
+fn recovered_run_env_from_persisted_run(
+    run: &PersistedDaemonRun,
+    auth_url: Option<&str>,
+    request_url: Option<&str>,
+    registration_json: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let mut insert_non_empty = |key: &str, value: Option<&str>| {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            env.insert(key.to_string(), value.to_string());
+        }
+    };
+    insert_non_empty(
+        "XMATRIX_RUN_STATUS_FILE",
+        run.status_file_path
+            .as_deref()
+            .and_then(|path| path.to_str()),
+    );
+    insert_non_empty(
+        "XMATRIX_RUN_STDOUT_LOG",
+        run.stdout_log_path.as_deref().and_then(|path| path.to_str()),
+    );
+    insert_non_empty(
+        "XMATRIX_RUN_STDERR_LOG",
+        run.stderr_log_path.as_deref().and_then(|path| path.to_str()),
+    );
+    insert_non_empty("XMATRIX_RUN_ID", run.run_id.as_deref());
+    insert_non_empty("XMATRIX_EXECUTION_KEY", run.execution_key.as_deref());
+    insert_non_empty("XMATRIX_AGENT_INSTANCE_ID", run.instance_id.as_deref());
+    insert_non_empty("XMATRIX_AGENT_ID", run.agent_id.as_deref());
+    insert_non_empty("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", run.agent_id.as_deref());
+    insert_non_empty("XMATRIX_AGENT_NAME", run.agent_name.as_deref());
+    insert_non_empty("XMATRIX_AGENT_NAME_OVERRIDE", run.agent_name.as_deref());
+    insert_non_empty("XMATRIX_AGENT_PRESET_ID", run.agent_preset_id.as_deref());
+    insert_non_empty("XMATRIX_RESUME_SESSION_KEY", run.resume_session_key.as_deref());
+    insert_non_empty("XMATRIX_RUN_PROFILE_ID", run.profile_id.as_deref());
+    insert_non_empty(DAEMON_AUTH_CAPABILITY_ENV, run.auth_capability.as_deref());
+    insert_non_empty(
+        DAEMON_REQUEST_CAPABILITY_ENV,
+        run.request_capability.as_deref(),
+    );
+    insert_non_empty(DAEMON_AUTH_URL_ENV, auth_url);
+    insert_non_empty(DAEMON_REQUEST_URL_ENV, request_url);
+    let cwd = run.cwd.as_deref().and_then(|path| path.to_str());
+    let workspace_cwd = run
+        .request_context
+        .as_ref()
+        .map(|context| context.workspace_cwd.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(cwd);
+    if let Some(context) = run.request_context.as_ref() {
+        insert_non_empty("XMATRIX_AUTO_JOIN_CHANNEL_ID", Some(&context.channel_id));
+    }
+    insert_non_empty("XMATRIX_WORKSPACE_CWD", workspace_cwd);
+    insert_non_empty("XMATRIX_SPAWN_CWD", cwd);
+    if let Some(machine_id) = registration_json
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| {
+            value
+                .get("machineId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+    {
+        insert_non_empty("XMATRIX_WORKSPACE_MACHINE_ID", Some(&machine_id));
+    }
+    env
+}
+
+/// Older standby-claimed wrappers invoked `<new_xmatrix> update-self` without
+/// forwarding their in-memory `run_env::bound()`, leaving this child with the
+/// unbound standby slot environment. Recover the Run's environment from the
+/// unique recoverable sidecar belonging to this process's own wrapper ancestor
+/// so those live wrappers can still complete version handoffs cleanly.
+fn recover_standby_handoff_run_env_if_needed() {
+    if !xmatrix_cli_core::run_env::awaits_standby_run()
+        || xmatrix_cli_core::run_env::bound().is_some()
+    {
+        return;
+    }
+    let Some(ancestor_pid) = xmatrix_cli_channel::persisted_daemon_agent_run_ancestor_pid() else {
+        return;
+    };
+    let mut matches = read_daemon_run_sidecars_from_dir(&daemon_run_log_dir())
+        .into_iter()
+        .filter(|run| run.pid == ancestor_pid && daemon_run_sidecar_is_recoverable(run))
+        .collect::<Vec<_>>();
+    if matches.len() != 1 {
+        return;
+    }
+    let run = matches.remove(0);
+    let auth_url = read_daemon_auth_broker_state().map(|state| state.url);
+    let request_url = read_daemon_request_broker_state().map(|state| state.url);
+    let registration_json = std::env::var("XMATRIX_AGENT_REGISTRATION").ok();
+    let recovered = recovered_run_env_from_persisted_run(
+        &run,
+        auth_url.as_deref(),
+        request_url.as_deref(),
+        registration_json.as_deref(),
+    );
+    if recovered.contains_key("XMATRIX_RUN_ID")
+        && recovered.contains_key("XMATRIX_RUN_STATUS_FILE")
+    {
+        let _ = xmatrix_cli_core::run_env::install(recovered);
+    }
+}
 
 /// Starts the replacement wrapper from this CLI. It resumes the provider
 /// session under the inherited resume key without replaying the original
@@ -574,7 +700,11 @@ async fn spawn_handoff_replacement(
         ))
     })?);
     let mut command = std::process::Command::new(&spawn_exe);
+    if let Some(bound) = xmatrix_cli_core::run_env::bound() {
+        command.envs(bound);
+    }
     command
+        .envs(current_handoff_broker_env())
         .args(wrapper_args)
         .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", channel_id)
         .env("XMATRIX_RESUME_REQUESTED", "1")
@@ -647,6 +777,14 @@ async fn spawn_handoff_replacement(
     let mut env = std::env::vars()
         .filter(|(key, _)| !HANDOFF_REPLACEMENT_REMOVED_ENV.contains(&key.as_str()))
         .collect::<BTreeMap<_, _>>();
+    if let Some(bound) = xmatrix_cli_core::run_env::bound() {
+        for (key, value) in bound {
+            if !HANDOFF_REPLACEMENT_REMOVED_ENV.contains(&key.as_str()) {
+                env.insert(key, value);
+            }
+        }
+    }
+    env.extend(current_handoff_broker_env());
     env.insert(
         "XMATRIX_AUTO_JOIN_CHANNEL_ID".to_string(),
         channel_id.to_string(),
@@ -687,6 +825,7 @@ async fn cmd_update_self() -> error::Result<()> {
                 .into(),
         ));
     }
+    recover_standby_handoff_run_env_if_needed();
     let status_path = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE")
         .map(PathBuf::from)
         .ok_or_else(|| {

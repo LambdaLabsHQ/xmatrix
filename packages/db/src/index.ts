@@ -1,4 +1,5 @@
 export {
+  capacityRejectedAtStart,
   createAuthorityDatabase,
   lostBeforeCommit,
   type AuthorityDatabaseOptions,
@@ -93,6 +94,11 @@ export {
   type UserSpaceMembershipRoute,
   type UserSpaceMembershipRouteMutation,
 } from "./membership-directory.js";
+export {
+  readBatchChannelHistoryTails,
+  type BatchChannelHistoryTail,
+  type BatchChannelHistoryTailsInput,
+} from "./message-batch-tails.js";
 export {
   MessageAuthorityError,
   MESSAGE_MUTATION_ACCESS,
@@ -395,7 +401,13 @@ export { PostgresAppActionRequestRepository, type AppActionRequestPayload,
   type XUploadReference, type XExecutingUpload, type XUploadOutcome } from "./app-action-request-control.js";
 export { PostgresGmailRoutingRepository, type GmailRoutingJob, type GmailRoutingSelection } from "./gmail-routing-control.js";
 
-export { databaseFailureEvidence, linkDatabaseFailures, parseDatabaseFailureEvidence } from "./database-failure-evidence.js";
+export {
+  databaseFailureEvidence,
+  databaseFailureExtras,
+  linkDatabaseFailures,
+  parseDatabaseFailureEvidence,
+  parseDatabaseFailureExtras,
+} from "./database-failure-evidence.js";
 
 export { PostgresMessageAskRepository, readMessageAsks } from "./message-asks.js";
 export { enqueueNornEventDeliveries, PostgresNornProgramRepository, readDeletedConversations, readHoldingNornPrograms, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, readWaitingNornPrograms, NORN_AUTHORITY_LEFT_SPACE, NORN_DELIVERY_PREFIX, NORN_REMOVED_FROM_PAGE, NORN_HANDED_ON_REASON, NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL,

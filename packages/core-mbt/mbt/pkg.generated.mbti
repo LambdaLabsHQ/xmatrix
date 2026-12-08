@@ -98,9 +98,11 @@ pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
 
-pub fn collaborator_birthplace_stop_outcome(Bool, Bool, Bool, Bool) -> Int32
+pub fn collaborator_birthplace_stop_outcome(Bool, Bool, Bool) -> Int32
 
 pub fn collaborator_birthplace_sync_plan(Int32, Int32, Bool, Bool) -> BirthplaceSyncPlan
+
+pub fn collaborator_birthplace_target_match(Bool, Bool, Bool) -> Int32
 
 pub fn collaborator_fence_step(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> FenceScanStep
 
@@ -280,7 +282,7 @@ pub fn live_insert_shows_editor(Int32) -> Bool
 
 pub fn live_insert_suppresses_timeline_row(Int32) -> Bool
 
-pub fn live_insert_unmount_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+pub fn live_insert_unmount_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_insert_window_keydown_eligible(Bool, Bool, Bool) -> Bool
 
@@ -296,35 +298,11 @@ pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
-pub fn live_stream_block_body_source(Bool, Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_commit_plan(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> LiveStreamCommitPlan
-
-pub fn live_stream_edit_close_handoff_source(Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_edit_visible_source(Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_fenced_frame_action(Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_frame_action(Bool, Bool, Bool, Bool) -> Int32
-
-pub fn live_stream_has_seq_gap(Bool, Int64, Int64) -> Bool
-
-pub fn live_stream_is_clipped(Bool, Bool, Bool) -> Bool
-
-pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
-
-pub fn live_stream_should_settle_edit(Bool, Bool, Bool, Bool) -> Bool
-
-pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
-
 pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
 
 pub fn local_cursor_should_show(Bool, Bool) -> Bool
 
 pub fn local_cursor_use_custom_caret(Bool, Bool, Bool, Bool) -> Bool
-
-pub fn margin_comment_visibility_plan(Int32, Int32) -> MarginCommentVisibilityPlan
 
 pub fn markdown_next_bracket_target(FixedArray[Int32], Int32, Bool, Bool) -> MarkdownBracketSpan
 
@@ -347,6 +325,22 @@ pub fn marked_patch_body_admitted(Bool, Bool, Bool) -> Bool
 pub fn marked_turn_end_bare_flush_admitted(Int32, Int32, Bool) -> Bool
 
 pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
+
+pub fn memory_organizer_action_gate(Int32, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_organizer_run_eligibility(Bool, Int64, Int64, Bool, Bool) -> Int32
+
+pub fn memory_organizer_write_guard(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn memory_slice_focus_window(Int32, Int32, Int32, Int32, Int32) -> MemorySliceFocusWindow
+
+pub fn memory_transclusion_edit_authority(Bool, Bool, Bool) -> Int32
+
+pub fn memory_transclusion_render_mode(Int32, Bool, Bool) -> Int32
+
+pub fn memory_transclusion_slice_mode(Int32, Bool, Bool, Bool) -> Int32
+
+pub fn memory_transclusion_unplace_effect(Bool, Bool) -> Int32
 
 pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
 
@@ -400,9 +394,9 @@ pub fn pr_review_badge_kind(Int32, Int32) -> Int32
 
 pub fn pr_review_next_state(Int32, Int32) -> Int32
 
-pub fn pr_slip_should_collapse_settled(Int32, Int32) -> Bool
+pub fn pr_slip_collapsed_prefix_count(Int32, Int32) -> Int32
 
-pub fn pr_slip_visible_row_count(Int32, Int32, Bool) -> Int32
+pub fn pr_slip_tail_visible_row_count(Int32, Int32, Bool) -> Int32
 
 pub fn pr_status_rank(Int32) -> Int32
 
@@ -750,17 +744,6 @@ pub struct LiveInsertCommitPlan {
   silent_pending : Bool
 }
 
-pub struct LiveStreamCommitPlan {
-  clear_worker : Bool
-  remove_matching_settling_edit : Bool
-  pop_oldest_settling_edit : Bool
-  clear_active_edit : Bool
-  clear_settling_reply : Bool
-  clear_active_reply : Bool
-  fence_reply_id : Bool
-  fence_stream_segment : Bool
-}
-
 pub struct LocalCursorLayoutX2 {
   visible : Bool
   bar_left_x2 : Int32
@@ -771,18 +754,19 @@ pub struct LocalCursorLayoutX2 {
   placement : Int32
 }
 
-pub(all) struct MarginCommentVisibilityPlan {
-  placed_visible : Int32
-  overflow_visible : Int32
-  total_visible : Int32
-}
-
 pub struct MarkdownBracketSpan {
   found : Bool
   span_start : Int32
   label_start : Int32
   label_end : Int32
   span_end : Int32
+}
+
+pub(all) struct MemorySliceFocusWindow {
+  start_block : Int32
+  end_block : Int32
+  omitted_before : Int32
+  omitted_after : Int32
 }
 
 pub struct NormalizedSelectionSpan {

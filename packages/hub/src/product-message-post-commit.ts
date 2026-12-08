@@ -4,8 +4,8 @@ import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
   isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
-  REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, preparationRejectionMessage,
-  AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
+  REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND,
+  preparationRejectionMessage, AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
 import { nameDiscussionByFirstMessage } from "./channel-about";
 import { scheduleChannelAbout } from "./channel-about-schedule";
 import type { ChannelAboutTriggerEvent } from "./channel-about-policy";
@@ -32,7 +32,7 @@ import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, mes
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
-import { extractCollaboratorDeclarationBlocks, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
+import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
@@ -242,10 +242,14 @@ async function publishLaunchRejectionNotices(
       : PREPARATION_REJECTION_MESSAGES.registration_launch_rejected;
     const body = `Agent launch failed: ${reason} (${code})`;
     const noticeBody = item.quotaRetryId ? `${body}\n\n${item.sourceMention}\nRequest ${(item.selectionIndex ?? 0) + 1}` : body;
+    const specializedNoticeCode = code === "registration_daemon_offline" || code === "registration_quota_exhausted";
     if (!notices.has(noticeBody)) notices.set(noticeBody, item.quotaRetryId
       ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId }
-      : !item.sourceMention ? undefined
-      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline, sourceMention: item.sourceMention } : undefined);
+      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline,
+        ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) }
+      : specializedNoticeCode ? undefined
+      : { kind: LAUNCH_REJECTION_NOTICE_KIND, code,
+        ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}) });
   }
   for (const [body, metadata] of notices) {
     // xMatrix's first-message summon is a system message, which is not a
@@ -645,7 +649,7 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
-  if (summonMentions(input.previousBody).length > 0) {
+  if (hasBirthplaceDeclarationCandidates(input.previousBody)) {
     tasks.push(
       reconcileBirthplaceSummonEditDelta({
         sourceMessageId: input.messageId,

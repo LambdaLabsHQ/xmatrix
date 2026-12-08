@@ -11,7 +11,6 @@ import {
 } from "@xmatrix/protocol";
 import { compareHistoryOrder } from "./channel-history";
 import type { BlockStreamNewRowRef } from "./channel-block-stream-store";
-import type { LiveReplyRef } from "./instance-live-state";
 
 /** Who a reply being written is from, as its Instance's presence names it. */
 function senderOf(instance: AgentInstancePresence): MessageSender {
@@ -144,47 +143,6 @@ function lastAgentSendersByInstance(history: readonly ChannelMessage[]): Map<str
     if (message.from.kind === "agent" && message.from.instanceId) lastSender.set(message.from.instanceId, message.from);
   }
   return lastSender;
-}
-
-/**
- * The replies being written in a Channel, each as the message it will be:
- * the same id, so its row is the committed message's row and that message
- * takes its place without the row being made again.
- *
- * Placement invariant (Attention != Placement):
- * - A streaming reply is placed mid-channel ONLY when it carries an explicit
- *   placement (`replyAfterMessageId` or `replyUnderMessageId`) that matches
- *   what its committed `POST /messages` request will send.
- * - Working-cursor `anchorMessageId` and quote `replyToMessageId` NEVER
- *   fabricate a mid-channel position for a reply that will commit at the tail.
- */
-export function liveReplyMessages(
-  replies: readonly LiveReplyRef[],
-  channelId: string | undefined,
-  history: readonly ChannelMessage[],
-  instances: ReadonlyMap<PresenceInstanceId, AgentInstancePresence> | undefined,
-): ChannelMessage[] {
-  if (!channelId || replies.length === 0) return [];
-  const lastSender = lastAgentSendersByInstance(history);
-  const specs: ProvisionalBlockSpec[] = [];
-  for (const reply of replies) {
-    if (reply.channelId !== channelId) continue;
-    const instance = instances?.get(presenceInstanceId(reply.instanceId));
-    const from = lastSender.get(reply.instanceId) ?? (instance && senderOf(instance));
-    if (!from) continue;
-    specs.push({
-      messageId: reply.replyMessageId,
-      channelId: reply.channelId,
-      from,
-      since: reply.since,
-      placement: {
-        ...(reply.replyAfterMessageId ? { afterMessageId: reply.replyAfterMessageId } : {}),
-        ...(reply.replyUnderMessageId ? { underMessageId: reply.replyUnderMessageId } : {}),
-        ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
-      },
-    });
-  }
-  return synthesizeProvisionalMessages(specs, channelId, history);
 }
 
 /**
