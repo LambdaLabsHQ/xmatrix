@@ -26,6 +26,8 @@ test("below its steps a program says how it ended, or why it does not run; while
   assert.deepEqual(programFooter(program({})), { state: "running", text: "running" });
   // What it waits for now is the first step of its flow, which says so itself.
   assert.equal(programFooter(program({ next: [{ kind: "wait", at: "2026-11-17T02:00:00Z", on: [], repeats: false, every: null }] })), null);
+  assert.deepEqual(programFooter(program({ state: "draining", requests: [request({})] })),
+    { state: "draining", text: "Stopping after in-flight work finishes" });
   assert.deepEqual(programFooter(program({ state: "completed", result: "sound" })), { state: "finished", text: "sound" });
   assert.deepEqual(programFooter(program({ state: "failed", result: "Removed from its page" })), { state: "stopped", text: "Removed from its page" });
   assert.deepEqual(programFooter(program({ state: "not_started", problem: "2:3 unknown name foo\nmore" })), { state: "problem", text: "unknown name foo" });

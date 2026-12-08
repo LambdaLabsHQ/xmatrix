@@ -59,7 +59,7 @@ export async function runningPageNornPrograms(
   const programs = await readPageNornPrograms(db, {
     requestId: crypto.randomUUID(), spaceId: input.spaceId, pageId: input.pageId,
   });
-  const running = programs.filter(program => program.state === "running");
+  const running = programs.filter(program => program.state === "running" && program.stopReason === null);
   if (!running.length) return [];
   const deleted = await deletedBlocks(db, input.spaceId, input.pageId, running.map(program => program.name));
   return running.filter(program => !deleted.has(program.name)).map(program => ({ name: program.name }));
@@ -132,9 +132,9 @@ export async function syncPagePrograms(env: Env, input: { spaceId: string; pageI
   }
 
   for (const block of blocks) await each(block.name, async () => {
-    const current = programs.find(program => program.name === block.name);
+    let current = programs.find(program => program.name === block.name);
     // A block that left the Page and came back unchanged (a bad edit, then its undo) is not done with:
-    // a removal its program has not ended on yet is called off, and one it ended on runs it again.
+    // a removal its program has not ended on yet (including while draining) is called off, and one it ended on runs it again.
     const removed = current !== undefined && (current.state === "running" ? current.stopReason === NORN_REMOVED_FROM_PAGE
       : (current.ledger as Ledger | null | undefined)?.ended?.error === NORN_REMOVED_FROM_PAGE);
     if (block.problem || (current?.source === block.source && !removed) || deleted.has(block.name)
@@ -143,9 +143,14 @@ export async function syncPagePrograms(env: Env, input: { spaceId: string; pageI
     const stepLibOpts = Object.keys(pinnedLibs).length ? { libraries: pinnedLibs, replacePinnedLibraries: true } : { replacePinnedLibraries: true };
     if (current?.state === "running" && removed) {
       const requestId = `norn-page-restore:${current.programId}:${crypto.randomUUID()}`;
-      await (await repository(current.channelId, requestId)).restore({ requestId, channelId: current.channelId, programId: current.programId });
-      await wakeAgentLaunchCoordinator(env, current.channelId, ["norn"]);
-      if (current.source === block.source) return;
+      const restored = await (await repository(current.channelId, requestId)).restore({ requestId, channelId: current.channelId, programId: current.programId });
+      if (restored) {
+        await wakeAgentLaunchCoordinator(env, current.channelId, ["norn"]);
+        if (current.source === block.source) return;
+      } else {
+        // The program finished draining before restore landed: fall through to start a new run.
+        current = { ...current, state: "failed" };
+      }
     }
     if (current?.state === "running") {
       const requestId = `norn-page-revise:${current.programId}:${crypto.randomUUID()}`;
@@ -220,7 +225,7 @@ export async function adoptPageProgramLibraries(
 
   for (const block of blocks) {
     if (filter && !filter.has(block.name)) continue;
-    const current = programs.find(program => program.name === block.name && program.state === "running");
+    const current = programs.find(program => program.name === block.name && program.state === "running" && program.stopReason === null);
     if (!current) {
       if (filter) skipped.push({ name: block.name, reason: "not running" });
       continue;
@@ -359,11 +364,12 @@ function buildBranchStatuses(
  * started is read from too.
  */
 function programStatus(name: string, source: string, problem: string | undefined,
-  program: { channelId: string; state: string; ledger: unknown } | undefined,
+  program: { channelId: string; state: string; stopReason?: string | null; ledger: unknown } | undefined,
   catalog?: SpaceLibraryCatalog,
   pageTitles?: ReadonlyMap<string, string>,
   openCards?: PageProgramStatus["openCards"]): PageProgramStatus {
   const ledger = program?.ledger as ProgramLedger | undefined;
+  const draining = program?.state === "running" && program.stopReason === NORN_REMOVED_FROM_PAGE;
   const pinned = program?.state === "running" && ledger?.pinnedLibraries && Object.keys(ledger.pinnedLibraries).length
     ? ledger.pinnedLibraries : undefined;
   const activeLibraries = pinned ?? (catalog && Object.keys(catalog.libraries).length ? catalog.libraries : undefined);
@@ -387,12 +393,12 @@ function programStatus(name: string, source: string, problem: string | undefined
   return {
     name,
     ...(program ? { channelId: program.channelId } : {}),
-    state: program ? program.state as PageProgramStatus["state"] : "not_started",
+    state: draining ? "draining" : program ? program.state as PageProgramStatus["state"] : "not_started",
     ...("refusal" in checked ? { problem: checked.refusal } : {}),
     ...(ledger?.ended ? { result: ledger.ended.error ?? (ledger.ended.result ? resultText(ledger.ended.result) : "") } : {}),
     requests: Object.values(ledger?.requests ?? {}).filter(request => request.verb !== "spawn")
       .sort((a, b) => a.openedAt - b.openedAt).map(formatProgramRequest),
-    next: "refusal" in checked ? [] : nornFlow(checked.code, ledger ?? nornStartLedger(now), now),
+    next: draining || "refusal" in checked ? [] : nornFlow(checked.code, ledger ?? nornStartLedger(now), now),
     ...(branches.length ? { branches } : {}),
     ...(openCards?.length ? { openCards } : {}),
   };

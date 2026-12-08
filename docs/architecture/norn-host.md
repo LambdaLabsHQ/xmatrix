@@ -74,7 +74,7 @@ commit, a new Page, and a restored revision), as whoever wrote it:
   asked and nothing is asked twice. A change that does not check is not
   applied.
 - A block changed after its program ended runs again.
-- A removed block, or a removed Page, stops its program.
+- A removed block drains gracefully: if the program has in-flight delivered requests (held by an Agent, person, or executing app action), it stops evaluating subsequent steps, next rounds, or retry/fallback branches and lets those requests settle (still bounded by their `~by` deadlines) before ending and releasing its Instances; with no in-flight requests it stops immediately. Restoring the block while draining cancels the removal and resumes normal evaluation. Deleting the whole Page, stopping the conversation (`/kill` / Stop), or the author leaving the Space still stops immediately and cancels all open requests.
 
 An atomic Page edit (`PUT /api/spaces/:space/pages/:page`, `xmatrix page edit`,
 MCP `edit_page`, or Git push) is guarded (`guardRunningNornBlocks`) before

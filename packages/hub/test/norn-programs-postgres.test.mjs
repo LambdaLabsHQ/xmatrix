@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe } from "node:test";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
-import { createAuthorityDatabase, enqueueNornEventDeliveries, PostgresNornProgramRepository, readNornRequest, readNornRequestsOfPerson, readWaitingNornPrograms, NORN_CHANNEL_DUE_SQL } from "../../db/dist/index.js";
+import { createAuthorityDatabase, enqueueNornEventDeliveries, PostgresNornProgramRepository, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readWaitingNornPrograms, NORN_AUTHORITY_LEFT_SPACE, NORN_CHANNEL_DUE_SQL, NORN_REMOVED_FROM_PAGE } from "../../db/dist/index.js";
 import { fenceChannelRunsForStop } from "../../db/dist/channel-stop-fence.js";
 import { initialMessageSource } from "../../db/dist/runtime-initial-input.js";
 import { integration, isolatedPostgres, seedOwnedTestSpace } from "../../db/test/postgres-database.fixture.mjs";
@@ -668,6 +668,106 @@ integration("advancePersonRequest verifies person ownership, locks, advances, an
       (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: { typed: "B" } }),
     );
     assert.equal(repeat, undefined);
+  }));
+
+integration("removing a page norn run block drains in-flight work without busy-looping, supports restore, releases instances on finish, and yields to force-stops", () =>
+  conversation("norn_page_drain", async ({ sql, message, programs, scope, instance, due, database, inTransaction }) => {
+    await message("drain-page", 1, "system", "xmatrix");
+    await programs.start({
+      ...scope("drain-page"),
+      authorKind: "user",
+      authorId: "owner",
+      authorityUserId: "owner",
+      page: { pageId: "page", name: "cleanup" },
+      ledger: nornStartLedger,
+      source: `let first = run(@codex, "Update page and remove block")->wait?\nrun(@claude, "Never start", ~about=first)->wait`,
+    }, nornStep());
+    const work = () => programs.channelWork(scope());
+    const [delivery] = (await work()).deliveries;
+    await instance("channel:10");
+    await programs.delivered({ ...scope("drain-page"), ledgerRequestId: delivery.requestId, epoch: delivery.epoch, instanceId: "channel:10" });
+    assert.equal(await due(), null);
+
+    // Block removed while @codex is mid-flight: remove() makes the drain-entry pass immediately due.
+    await programs.remove(scope("drain-page"));
+    assert.equal(await due(), true);
+    assert.deepEqual((await work()).passes, ["drain-page"]);
+    const enterDrain = await programs.advance(scope("drain-page"), nornStep());
+    assert.equal(enterDrain.status, "running");
+
+    // While draining: stop_reason stays set, NO busy-loop (due() is null, passes is []), Agent is NOT released,
+    // and message view exposes stopReason so UI shows "draining".
+    assert.equal(await due(), null, "draining with no deadline must not busy-loop the coordinator");
+    assert.deepEqual((await work()).passes, []);
+    assert.deepEqual((await work()).releases, [], "in-flight Agent must not be released during drain");
+    const [msgView] = await readMessageNornPrograms(database, { requestId: randomUUID(), spaceId: "space", programId: "drain-page", userId: "owner" });
+    assert.equal(msgView.stopReason, NORN_REMOVED_FROM_PAGE);
+
+    // Restoring the block during drain clears stop_reason and makes a resume pass immediately due.
+    assert.equal(await programs.restore(scope("drain-page")), true);
+    assert.equal(await due(), true);
+    assert.deepEqual((await work()).passes, ["drain-page"]);
+    assert.equal((await programs.advance(scope("drain-page"), nornStep())).status, "running");
+    assert.equal(await due(), null);
+
+    // Remove again and let the in-flight Agent answer via xmatrix reply: answer is recorded, step 2 is NOT dispatched,
+    // program ends with NORN_REMOVED_FROM_PAGE, and the Agent instance IS released once draining finishes.
+    await programs.remove(scope("drain-page"));
+    assert.equal((await programs.advance(scope("drain-page"), nornStep())).status, "running");
+    const answered = await programs.advance(scope("drain-page"),
+      nornStep({ requestId: delivery.requestId, epoch: delivery.epoch, reply: { typed: "notified Daniel and updated page" } }));
+    assert.equal(answered.status, "failed");
+    assert.equal(answered.refusal, undefined);
+    assert.deepEqual((await work()).deliveries, [], "subsequent step must not be dispatched");
+    const [report] = (await work()).reports;
+    assert.deepEqual([report.programId, report.ended.error], ["drain-page", NORN_REMOVED_FROM_PAGE]);
+    await programs.reported(scope("drain-page"));
+    assert.deepEqual((await work()).releases.map(r => r.requestId), [delivery.requestId], "Agent instance is released once draining finishes");
+    await programs.released({ ...scope("drain-page"), ledgerRequestId: delivery.requestId });
+    assert.equal(await due(), null);
+
+    // Force-stop (/kill) overrides an active drain immediately and cancels open requests.
+    await message("drain-kill", 2, "system", "xmatrix");
+    await programs.start({
+      ...scope("drain-kill"), authorKind: "user", authorId: "owner", authorityUserId: "owner",
+      page: { pageId: "page", name: "killable" }, ledger: nornStartLedger,
+      source: `run(@codex, "Long task")->wait`,
+    }, nornStep());
+    const [killDeliv] = (await work()).deliveries;
+    await instance("channel:11");
+    await programs.delivered({ ...scope("drain-kill"), ledgerRequestId: killDeliv.requestId, epoch: killDeliv.epoch, instanceId: "channel:11" });
+    await programs.remove(scope("drain-kill"));
+    assert.equal((await programs.advance(scope("drain-kill"), nornStep())).status, "running");
+    assert.equal(await due(), null);
+    await inTransaction(tx => fenceChannelRunsForStop(tx, { spaceId: "space", channelId: "channel",
+      actorUserId: "owner", sourceMessageId: "kill-msg", at: new Date().toISOString(), scope: { kind: "channel" } }));
+    assert.equal(await due(), true, "channel stop must override active drain immediately");
+    assert.deepEqual((await work()).passes, ["drain-kill"]);
+    assert.equal((await programs.advance(scope("drain-kill"), nornStep())).status, "failed");
+    const [killReport] = (await work()).reports;
+    assert.deepEqual([killReport.programId, killReport.ended.error], ["drain-kill", "Stopped in the conversation"]);
+    await programs.reported(scope("drain-kill"));
+    await programs.released({ ...scope("drain-kill"), ledgerRequestId: killDeliv.requestId });
+
+    // Author leaving the Space also overrides an active drain immediately.
+    await message("drain-left", 3, "system", "xmatrix");
+    await programs.start({
+      ...scope("drain-left"), authorKind: "user", authorId: "owner", authorityUserId: "owner",
+      page: { pageId: "page", name: "auth-left" }, ledger: nornStartLedger,
+      source: `run(@codex, "Another task")->wait`,
+    }, nornStep());
+    const [leftDeliv] = (await work()).deliveries;
+    await instance("channel:12");
+    await programs.delivered({ ...scope("drain-left"), ledgerRequestId: leftDeliv.requestId, epoch: leftDeliv.epoch, instanceId: "channel:12" });
+    await programs.remove(scope("drain-left"));
+    assert.equal((await programs.advance(scope("drain-left"), nornStep())).status, "running");
+    assert.equal(await due(), null);
+    await sql("DELETE FROM data.space_members WHERE space_id='space' AND user_id='owner'");
+    assert.equal(await due(), true, "authority leaving Space must override active drain immediately");
+    assert.deepEqual((await work()).passes, ["drain-left"]);
+    assert.equal((await programs.advance(scope("drain-left"), nornStep())).status, "failed");
+    const [leftReport] = (await work()).reports;
+    assert.deepEqual([leftReport.programId, leftReport.ended.error], ["drain-left", NORN_AUTHORITY_LEFT_SPACE]);
   }));
 });
 
