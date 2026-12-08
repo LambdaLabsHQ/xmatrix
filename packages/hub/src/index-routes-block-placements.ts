@@ -12,6 +12,7 @@ import {
   syncHomePageSessionBlockShard,
 } from "./block-placement-fanout";
 import { pageRepositoryOptions } from "./page-blocks-flag";
+import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
@@ -298,6 +299,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       }
       if (result.kind === "edit") {
         const tasks: Promise<unknown>[] = [];
+        const notifyAgents = body.notifyAgents !== false;
         if (result.homeContainerKind === "page") {
           tasks.push(
             syncHomePageSessionBlockShard(c.env, {
@@ -313,6 +315,51 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
                   : "external",
             }),
           );
+          if (notifyAgents && (principal.kind === "user" || principal.kind === "agent")) {
+            tasks.push((async () => {
+              const pagesRepo = new PostgresPageRepository(
+                createPostgresAuthorityDatabase(c.env, pageDatabaseOptions),
+                pageRepositoryOptions(c.env),
+              );
+              const pageMeta = await pagesRepo.read({
+                requestId: crypto.randomUUID(),
+                spaceId,
+                pageId: result.homeContainerId,
+                principal: principal.kind === "agent"
+                  ? { kind: "agent", id: principal.id, label: principal.label ?? principal.id, runProof: principal.runProof }
+                  : { kind: "user", id: principal.id, label: principal.label ?? principal.id },
+              }).then((r) => ({ title: r.page.title, restricted: r.page.accessMode === "restricted" })).catch(() => ({
+                title: "Memory",
+                restricted: false,
+              }));
+              await deliverPageEditToLinkedAgents(c.env, {
+                spaceId,
+                pageId: result.homeContainerId,
+                pageTitle: pageMeta.title,
+                restricted: pageMeta.restricted,
+                revision: result.entityVersion,
+                previousBody: result.previousBody ?? "",
+                nextBody: result.body,
+                principal: principal.kind === "agent"
+                  ? {
+                      kind: "agent",
+                      id: principal.id,
+                      label: principal.label ?? principal.id,
+                      runProof: principal.runProof,
+                      ...(agentRun?.ownerUserId ? { ownerUserId: agentRun.ownerUserId } : {}),
+                      ...(agentRun?.channelId ? { conversationId: agentRun.channelId } : {}),
+                    }
+                  : {
+                      kind: "user",
+                      id: principal.id,
+                      label: principal.label ?? principal.id,
+                    },
+                sourceConversationIds: [containerId],
+                fromLiveSocket: false,
+                updatedAt: result.updatedAt,
+              });
+            })());
+          }
         }
         if (result.nonHomeTargets.length > 0) {
           tasks.push(
@@ -330,7 +377,8 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           await Promise.allSettled(tasks);
         }
       }
-      return result;
+      const { previousBody: _previousBody, ...publicResult } = result;
+      return publicResult;
     }),
   );
 

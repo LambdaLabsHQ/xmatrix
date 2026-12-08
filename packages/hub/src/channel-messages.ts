@@ -215,7 +215,7 @@ type IdlestInstanceSortable = {
   connectedAt?: string;
 };
 
-type EditNotifyInstanceCandidate = IdlestInstanceSortable & {
+export type EditNotifyInstanceCandidate = IdlestInstanceSortable & {
   agentName: string;
   channelInstanceId: string;
   label: string;
@@ -449,6 +449,53 @@ export function committedEditPostCommit(receipt: Record<string, unknown>): Commi
  * 6. Otherwise (no live Instances in the Channel), return resting candidates ordered newest-first
  *    so at most one available resting Instance wakes (falling through only on quota exhaustion).
  */
+/**
+ * Shared resting-instance wake planner for both Channel edits and Page/Memory edits.
+ */
+export function selectRestingWakePlanFromScope(
+  instanceRecords: readonly EditNotifyInstanceCandidate[],
+  scope: {
+    readonly hasBroadcast: boolean;
+    readonly hasExact: boolean;
+    readonly hasNewInstanceSummon: boolean;
+    readonly matchesRecord: (record: EditNotifyInstanceCandidate) => boolean;
+  },
+): EditRestingWakePlan {
+  const live = instanceRecords.filter(
+    (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
+  );
+  const resting = instanceRecords.filter(
+    (record) => record.status === "offline" && (record.rest === "sleeping" || record.rest === "interrupted"),
+  );
+  if (scope.hasBroadcast) {
+    return resting.length > 0 || instanceRecords.length === 0 ? { mode: "all" } : { mode: "none" };
+  }
+  const mentionedResting = Array.from(
+    new Set(resting.filter((record) => scope.matchesRecord(record)).map((record) => record.id)),
+  );
+  if (mentionedResting.length > 0) {
+    return { mode: "targets", instanceIds: mentionedResting, wakeAllTargets: true };
+  }
+  if (scope.hasExact || live.some((record) => scope.matchesRecord(record))) {
+    return { mode: "none" };
+  }
+  if (scope.hasNewInstanceSummon || live.length > 0 || resting.length === 0) {
+    return { mode: "none" };
+  }
+  const orderedResting = [...resting].sort((a, b) => {
+    const seenDiff = editNotifyTimestampMsDesc(b.lastSeenAt) - editNotifyTimestampMsDesc(a.lastSeenAt);
+    if (seenDiff !== 0) return seenDiff;
+    const ordinalDiff = compareEditNotifyInstanceId(b.channelInstanceId ?? "", a.channelInstanceId ?? "");
+    if (ordinalDiff !== 0) return ordinalDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return {
+    mode: "targets",
+    instanceIds: Array.from(new Set(orderedResting.map((record) => record.id))),
+    wakeAllTargets: false,
+  };
+}
+
 export function selectEditRestingWakePlan(
   edited: Record<string, unknown>,
   instanceRecords: readonly EditNotifyInstanceCandidate[],
@@ -468,43 +515,16 @@ export function selectEditRestingWakePlan(
   ) {
     return { mode: "none" };
   }
-  const live = instanceRecords.filter(
-    (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
-  );
-  const resting = instanceRecords.filter(
-    (record) => record.status === "offline" && (record.rest === "sleeping" || record.rest === "interrupted"),
-  );
   const scope = effectiveEditMentionScope(edited, options?.previousBody);
-  if (scope.hasBroadcast) {
-    return resting.length > 0 || instanceRecords.length === 0 ? { mode: "all" } : { mode: "none" };
-  }
-  const mentionedResting = Array.from(
-    new Set(resting.filter((record) => instanceMatchesEditScope(scope.body, record)).map((record) => record.id)),
-  );
-  if (mentionedResting.length > 0) {
-    return { mode: "targets", instanceIds: mentionedResting, wakeAllTargets: true };
-  }
-  if (scope.hasExact || live.some((record) => instanceMatchesEditScope(scope.body, record))) {
-    return { mode: "none" };
-  }
-  if (options?.hasNewInstanceSummon || live.length > 0 || resting.length === 0) {
-    return { mode: "none" };
-  }
-  const orderedResting = [...resting].sort((a, b) => {
-    const seenDiff = editNotifyTimestampMsDesc(b.lastSeenAt) - editNotifyTimestampMsDesc(a.lastSeenAt);
-    if (seenDiff !== 0) return seenDiff;
-    const ordinalDiff = compareEditNotifyInstanceId(b.channelInstanceId ?? "", a.channelInstanceId ?? "");
-    if (ordinalDiff !== 0) return ordinalDiff;
-    return a.id.localeCompare(b.id);
+  return selectRestingWakePlanFromScope(instanceRecords, {
+    hasBroadcast: scope.hasBroadcast,
+    hasExact: scope.hasExact,
+    hasNewInstanceSummon: Boolean(options?.hasNewInstanceSummon),
+    matchesRecord: (record) => instanceMatchesEditScope(scope.body, record),
   });
-  return {
-    mode: "targets",
-    instanceIds: Array.from(new Set(orderedResting.map((record) => record.id))),
-    wakeAllTargets: false,
-  };
 }
 
-async function wakeEditRestingInstances(
+export async function wakeEditRestingInstances(
   env: Env,
   input: {
     channelId: string;

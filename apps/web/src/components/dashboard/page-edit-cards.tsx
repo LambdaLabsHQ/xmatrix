@@ -208,7 +208,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
                 className={`p-0 text-muted-foreground hover:text-foreground ${btnFocus}`}
                 onClick={() => setLiveWindowOpen((was) => !was)}
               >
-                {liveWindowOpen ? "Hide live" : "Edit live"}
+                {liveWindowOpen ? "Hide live" : "Show live"}
               </button>
             )}
             <button type="button" className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`} onClick={() => onOpen(primaryBlockId)}>

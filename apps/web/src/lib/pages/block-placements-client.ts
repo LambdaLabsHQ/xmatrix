@@ -79,7 +79,7 @@ export const blockPlacementsApi = {
     containerId: string,
     blockId: string,
     token: string,
-    input: { readonly body: string; readonly expectedVersion?: number },
+    input: { readonly body: string; readonly expectedVersion?: number; readonly notifyAgents?: boolean },
   ): Promise<EditPlacedBlockResponse> {
     return xmatrixApiRequest<EditPlacedBlockResponse>({
       url: containerBlocksUrl(spaceId, containerId, blockId),

@@ -140,11 +140,15 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   // Explicit intentional action ("View full page") navigates into the full Memory page.
   await expect(itinerarySlice.getByTestId("memory-live-window-open-full")).toBeVisible();
 
-  // Live edit writes straight back to Memory truth with baseRevision + sectionId.
-  await itinerarySlice.getByTestId("memory-live-window-edit").click();
-  const textarea = itinerarySlice.getByTestId("memory-live-window-editor").locator("textarea");
-  await textarea.fill("Leave on 4 November on GA 859.");
-  await itinerarySlice.getByTestId("memory-live-window-save").click();
+  // Direct WYSIWYG click-to-edit (identical to Channel blocks: no "Edit live" button, no raw <textarea>).
+  await expect(itinerarySlice.getByTestId("memory-live-window-edit")).toHaveCount(0);
+  await itinerarySlice.getByTestId("memory-live-window-body").click();
+  const wysiwyg = itinerarySlice.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+  await expect(wysiwyg).toBeVisible();
+  await expect(itinerarySlice.locator("textarea")).toHaveCount(0);
+  await wysiwyg.press("ControlOrMeta+a");
+  await wysiwyg.pressSequentially("Leave on 4 November on GA 859.");
+  await wysiwyg.press("ControlOrMeta+Enter");
   await expect(itinerarySlice.getByTestId("memory-live-window-saved")).toBeVisible();
   await expect.poll(async () => fixtureRequestBodies(page, "edit-page")).toEqual([
     expect.objectContaining({
@@ -152,6 +156,7 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
       sectionId: "itinerary",
       body: "## Itinerary\n\nLeave on 4 November on GA 859.\n",
       conversationIds: [E2E_CHANNEL.id],
+      notifyAgents: true,
     }),
   ]);
 
@@ -231,18 +236,23 @@ test("Flow messages embed multiple section slices of the same Memory page, skip 
   await expect(liveWindow.getByTestId("memory-live-window-body")).toContainText("Leave on 3 November from Shanghai on GA 859.");
   await expect(liveWindow.getByTestId("memory-live-window-body")).not.toContainText("Secret untouched notes.");
 
-  // Double-clicking the embedded Memory slice enters inline edit mode directly.
-  await liveWindow.getByTestId("memory-live-window-body").dblclick();
-  const textarea = liveWindow.getByTestId("memory-live-window-editor").locator("textarea");
-  await textarea.fill("Updated via double-click in Flow.");
-  await liveWindow.getByTestId("memory-live-window-save").click();
+  // Single-clicking the embedded Memory slice enters WYSIWYG ProseMirror edit mode directly (no Edit live button / textarea).
+  await expect(liveWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
+  await liveWindow.getByTestId("memory-live-window-body").click();
+  const wysiwyg = liveWindow.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+  await expect(wysiwyg).toBeVisible();
+  await expect(liveWindow.locator("textarea")).toHaveCount(0);
+  await wysiwyg.press("ControlOrMeta+a");
+  await wysiwyg.pressSequentially("Updated via direct WYSIWYG click in Flow.");
+  await wysiwyg.press("ControlOrMeta+Enter");
   await expect(liveWindow.getByTestId("memory-live-window-saved")).toBeVisible();
   await expect.poll(async () => fixtureRequestBodies(page, "edit-page-inline")).toEqual([
     expect.objectContaining({
       baseRevision: 4,
       sectionId: "itinerary",
-      body: "## Itinerary\n\nUpdated via double-click in Flow.\n",
+      body: "## Itinerary\n\nUpdated via direct WYSIWYG click in Flow.\n",
       conversationIds: [E2E_CHANNEL.id],
+      notifyAgents: true,
     }),
   ]);
 
@@ -310,20 +320,27 @@ test("Long edited Memory section renders only the focused changed range and pres
   await expect(sliceBody).not.toContainText("Step 12: baseline detail 12.");
   await expect(sliceBody).not.toContainText("Monitor latency for 48 hours.");
 
-  // Editing the focused slice in place preserves untouched bullets AND child ### subsection losslessly.
-  await slice.getByTestId("memory-live-window-edit").click();
-  const textarea = slice.getByTestId("memory-live-window-editor").locator("textarea");
-  const initialDraft = await textarea.inputValue();
-  expect(initialDraft).not.toContain("Step 1:");
-  await textarea.fill(initialDraft.replace("canary rolled to 50%.", "canary rolled to 100%."));
-  await slice.getByTestId("memory-live-window-save").click();
+  // Editing the focused slice directly in WYSIWYG preserves untouched bullets AND child ### subsection losslessly.
+  await sliceBody.click();
+  const wysiwyg = slice.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+  await expect(wysiwyg).toBeVisible();
+  await expect(wysiwyg).not.toContainText("Step 1:");
+  await wysiwyg.press("ControlOrMeta+a");
+  await wysiwyg.pressSequentially("- Step 8: baseline detail 8.");
+  await wysiwyg.press("Enter");
+  await wysiwyg.pressSequentially("Step 9: canary rolled to 100%.");
+  await wysiwyg.press("Enter");
+  await wysiwyg.pressSequentially("Step 10: baseline detail 10.");
+  await wysiwyg.press("ControlOrMeta+Enter");
   await expect(slice.getByTestId("memory-live-window-saved")).toBeVisible();
 
   await expect.poll(async () => fixtureRequestBodies(page, "save-focused")).toEqual([
     expect.objectContaining({
       baseRevision: 4,
       sectionId: "checklist",
-      body: expect.stringMatching(/^## Checklist[\s\S]*- Step 1: baseline detail 1\.[\s\S]*- Step 9: canary rolled to 100%\.[\s\S]*- Step 12: baseline detail 12\.[\s\S]*### Post-launch[\s\S]*Monitor latency for 48 hours\./u),
+      conversationIds: [E2E_CHANNEL.id],
+      notifyAgents: true,
+      body: expect.stringMatching(/^## Checklist[\s\S]*- Step 1: baseline detail 1\.[\s\S]*Step 9: canary rolled to 100%\.[\s\S]*- Step 12: baseline detail 12\.[\s\S]*### Post-launch[\s\S]*Monitor latency for 48 hours\./u),
     }),
   ]);
 });
@@ -374,18 +391,26 @@ test("Placed external Memory blocks render live in Flow, honor read-only permiss
   const windows = container.getByTestId("memory-live-window");
   await expect(windows).toHaveCount(2);
 
-  // Read-only Memory window enforces home page permission.
+  // Read-only Memory window enforces home page permission and ignores click-to-edit.
   const readonlyWindow = windows.nth(1);
   await expect(readonlyWindow.getByTestId("memory-live-window-readonly")).toBeVisible();
   await expect(readonlyWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
+  await readonlyWindow.getByTestId("memory-live-window-body").click();
+  await expect(readonlyWindow.getByTestId("memory-live-window-editor")).toHaveCount(0);
 
-  // Editable placed block writes through via PATCH and unplaces via DELETE without deleting Memory truth.
+  // Editable placed block enters WYSIWYG directly on click, writes through via PATCH with notifyAgents, and unplaces via DELETE.
   const editableWindow = windows.nth(0);
-  await editableWindow.getByTestId("memory-live-window-edit").click();
-  await editableWindow.getByTestId("memory-live-window-editor").locator("textarea").fill("## Rollout Plan\n\nCanary 50% traffic.");
-  await editableWindow.getByTestId("memory-live-window-save").click();
+  await expect(editableWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
+  await editableWindow.getByTestId("memory-live-window-body").click();
+  const wysiwyg = editableWindow.getByTestId("memory-live-window-editor").locator('[data-live-block-editor="edit"]');
+  await expect(wysiwyg).toBeVisible();
+  await wysiwyg.press("ControlOrMeta+a");
+  await wysiwyg.pressSequentially("## Rollout Plan");
+  await wysiwyg.press("Enter");
+  await wysiwyg.pressSequentially("Canary 50% traffic.");
+  await wysiwyg.press("ControlOrMeta+Enter");
   await expect.poll(async () => fixtureRequestBodies(page, "patch-placed")).toEqual([
-    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic.", expectedVersion: 2 }),
+    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic.", expectedVersion: 2, notifyAgents: true }),
   ]);
 
   await editableWindow.getByTestId("memory-live-window-unplace").click();

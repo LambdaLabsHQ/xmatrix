@@ -87,6 +87,10 @@ export interface PageCommitInput {
   blockIds: string[];
   /** True only when `norn 1 facts` blocks changed between base and committed body; prose-only edits omit this. */
   factsChanged?: boolean;
+  /** False suppresses waking Flow/linked agents (defaults to true). */
+  notifyAgents?: boolean;
+  /** True when the commit originated from a live Yjs WebSocket turn (not an HTTP submitEdit). */
+  fromLiveSocket?: boolean;
 }
 
 export class PageSessionConflict extends Error {
@@ -916,6 +920,7 @@ export class PageSession {
         kind: e.kind, id: e.id, label: e.label, ...(e.ownerUserId ? { ownerUserId: e.ownerUserId } : {}),
       })),
       blockIds: pageChangedBlocks(base.body, body).filter((id) => id),
+      fromLiveSocket: true,
       ...(pageFactsKey(base.body) !== pageFactsKey(body) ? { factsChanged: true } : {}),
     });
     let committedBody = snapshot;
@@ -1104,7 +1109,7 @@ export class PageSession {
    * becomes a suggestion and never touches the live text.
    */
   submitEdit(principal: PageSessionPrincipal, input: {
-    baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[];
+    baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean;
   }): Promise<PageEditResult> {
     return this.serial(async () => {
       if (!this.base) throw new Error("page session is not loaded");
@@ -1159,6 +1164,8 @@ export class PageSession {
         previousBody: current,
         conversationIds: input.conversationIds, coAuthors: [],
         blockIds: pageChangedBlocks(current, target).filter((id) => id),
+        fromLiveSocket: false,
+        ...(input.notifyAgents !== undefined ? { notifyAgents: input.notifyAgents } : {}),
         ...(pageFactsKey(current) !== pageFactsKey(target) ? { factsChanged: true } : {}) });
       // The repository decides what the edit became. A suggestion (the page turned suggest-only
       // meanwhile, or the Agent co-writes it with a person) waits for a person and never reaches the

@@ -12,6 +12,7 @@ const {
   memoryTransclusionUnplaceEffect,
 } = require("@xmatrix/core-mbt");
 const {
+  advanceMemorySliceAfterSave,
   buildMemorySliceSavePayload,
   extractEditedMemorySlices,
   extractMemorySectionSlice,
@@ -141,6 +142,23 @@ test("extractMemorySectionSlice focuses around changed bullets in a long section
   assert.match(payload.body, /- Item 9: UPDATED step 9\./u);
   assert.match(payload.body, /- Item 12: detail for step 12\.\n$/u);
   assert.doesNotMatch(payload.body, /## Appendix/u);
+
+  // Consecutive auto-saves inside one open WYSIWYG edit session advance offsets cleanly without drift.
+  const firstSave = advanceMemorySliceAfterSave(
+    body,
+    slice,
+    "- Item 8: detail for step 8.\n- Item 9: FIRST auto-save.\n- Item 10: detail for step 10.",
+  );
+  const secondSave = advanceMemorySliceAfterSave(
+    firstSave.nextPageBody,
+    firstSave.nextSlice,
+    "- Item 8: detail for step 8.\n- Item 9: SECOND auto-save after pause.\n- Item 10: detail for step 10.",
+  );
+  assert.equal(secondSave.payload.sectionId, "rollout");
+  assert.match(secondSave.payload.body, /- Item 1: detail for step 1\./u);
+  assert.match(secondSave.payload.body, /- Item 9: SECOND auto-save after pause\./u);
+  assert.match(secondSave.payload.body, /- Item 12: detail for step 12\.\n$/u);
+  assert.match(secondSave.nextPageBody, /## Appendix\n\nDone\./u);
 });
 
 test("extractEditedMemorySlices groups multi-section page edits in page order with focus texts", () => {

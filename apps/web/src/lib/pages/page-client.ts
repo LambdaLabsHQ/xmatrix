@@ -97,6 +97,7 @@ export const pageApi = {
     body: string;
     sectionId?: string;
     conversationIds?: string[];
+    notifyAgents?: boolean;
   }) =>
     xmatrixApiRequest<{ page?: PageDocument; revision?: number; headRevision?: number }>({
       url: WEB_PROXY_ROUTES.space_page(spaceId, pageId),
