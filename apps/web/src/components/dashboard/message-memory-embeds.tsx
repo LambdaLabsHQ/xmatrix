@@ -45,6 +45,7 @@ export const MessageMemoryEmbeds = memo(function MessageMemoryEmbeds({
           pageTitle={knownById?.get(target.pageId)}
           blockId={target.blockId}
           token={scope.token}
+          activity="referenced"
           collapsible
           hideWhenUnavailable
           onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(pageId, blockId ?? null, {
