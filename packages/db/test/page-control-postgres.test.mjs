@@ -604,6 +604,11 @@ integration("unlinking a page from a conversation keeps it out until someone lin
     await call("read", { principal: agent, pageId, conversationId: ids.open, blockId: "status" });
     assert.equal((await call("links", { principal: member, conversationId: ids.open })).links.length, 2,
       "and reads link it as before");
+    await call("edit", { principal: agent, pageId, baseRevision: 2, body: "# Plan\n\n## Status\n\nThree\n",
+      conversationIds: [ids.open], blockIds: ["status"] });
+    const statusLink = (await call("links", { principal: member, conversationId: ids.open })).links
+      .find((link) => link.pageId === pageId && link.blockId === "status");
+    assert.equal(statusLink?.source, "edit", "editing a previously read section upgrades its link source to edit");
 
     await assert.rejects(call("unlinkPage", { principal: member, pageId, conversationId: ids.closed }),
       code("channel_not_found"), "only someone in the conversation unlinks a page from it");

@@ -378,6 +378,7 @@ test("a conversation embeds linked Memory directly inside the Flow body instead 
   await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
   const embedded = browser.getByTestId("flow-linked-memory").getByTestId("memory-live-window");
   await expect(embedded).toBeVisible();
+  await expect(embedded.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
   await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Relay");
   await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Status");
   await expect(embedded.getByTestId("memory-live-window-body")).toContainText("In progress");
@@ -400,6 +401,7 @@ test("whole-page Memory reads render as flat inline slips inside the Flow body w
   await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
   const refSlip = browser.getByTestId("flow-linked-memory-ref");
   await expect(refSlip).toBeVisible();
+  await expect(refSlip.getByTestId("flow-linked-memory-badge")).toHaveText("Memory read");
   await expect(refSlip).toContainText("Relay");
   await expect(refSlip).toContainText("In progress");
   await refSlip.getByTestId("flow-linked-memory-unlink").click();
@@ -558,6 +560,7 @@ test.describe("on a phone", () => {
       }
       const embedded = browser.getByTestId("flow-linked-memory").getByTestId("memory-live-window");
       await expect(embedded).toBeVisible();
+      await expect(embedded.getByTestId("memory-live-window-badge")).toHaveText("Memory updated");
       await expect(embedded.getByTestId("memory-live-window-breadcrumb")).toContainText("Relay");
       await embedded.getByTestId("memory-live-window-breadcrumb").click();
       await expect(browser.getByTestId("pages-view")).toBeVisible();
