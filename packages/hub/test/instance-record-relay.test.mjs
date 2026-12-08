@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import { createAuthorityDatabase } from "@xmatrix/db";
+
 import {
   channelAgentPresenceDeliveryBody,
   parseChannelAgentPresenceDelivery,
 } from "../src/runtime-transport/channel-agent-presence-delivery.ts";
-import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import {
+  AgentInstanceRuntimeTransport,
+  REPROJECT_MACHINE_CONCURRENCY,
+} from "../src/runtime-transport/agent-instance-port.ts";
+import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
 import { agentInstanceAttachment, AttachedSocket, FakeSocket, productionAgentInstanceTransport } from "./support/runtime-transport.mjs";
 
 const channelId = "channel-1";
@@ -135,4 +142,92 @@ test("a machine that becomes unreachable, or returns, is the connection's next c
   transport.reprojectMachine(() => false);
   await settled();
   assert.equal(authority.writes.length, 3);
+});
+
+test("reprojectMachine bounds cross-socket concurrency, coalesces queued flaps, and reports DB failures structurally (HUB-C9)", async (t) => {
+  const envelopes = captureErrorReports(t);
+  const consoleErrors = [];
+  t.mock.method(console, "error", (...args) => consoleErrors.push(args));
+  t.mock.method(console, "warn", () => {});
+
+  const slotError = Object.assign(
+    new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"),
+    { code: "53300" },
+  );
+  const failingDb = createAuthorityDatabase({
+    connectionString: "postgres://reproject-fixture",
+    shardId: "shard-0",
+    clientFactory: () => ({ connect: async () => {}, end: async () => {}, query: async () => { throw slotError; } }),
+  });
+  let capturedDbError;
+  try {
+    await failingDb.transaction(
+      { requestId: "reproject-53300", operation: "runtime.instance.presentation" },
+      (tx) => tx.query({ name: "runtime_instance_presentation_v6", text: "SELECT 1", maxRows: 1 }),
+    );
+  } catch (error) {
+    capturedDbError = error;
+  }
+
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const started = [];
+  const gates = [];
+  let failSecond = true;
+
+  const backend = {
+    async authenticate() { throw Error("unused"); },
+    async connected() {},
+    async disconnected() {},
+    async execute() { return undefined; },
+    async reproject(session) {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      started.push(session.run.instanceId);
+      try {
+        await new Promise((resolve) => gates.push(resolve));
+        if (failSecond && session.run.instanceId === "channel-1:2") {
+          failSecond = false;
+          throw capturedDbError;
+        }
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+
+  const transport = new AgentInstanceRuntimeTransport(backend);
+  const sockets = Array.from({ length: 6 }, (_, index) => {
+    const id = `channel-1:${index + 1}`;
+    const attachment = agentInstanceAttachment({ run: { instanceId: id, connectionVersion: 3 } });
+    const socket = new AttachedSocket(attachment);
+    assert.equal(transport.rehydrate(socket, attachment), true);
+    return socket;
+  });
+
+  // Trigger two flaps synchronously; queued sockets must coalesce into one checkpoint.
+  transport.reprojectMachine(() => true);
+  transport.reprojectMachine(() => true);
+
+  // Drain all batches one wave at a time.
+  const settled = Promise.all(
+    sockets.map((socket, index) => transport.handleFrame(socket, JSON.stringify({ type: "ping", requestId: `settle-${index}` }))),
+  );
+  while (started.length < sockets.length || gates.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    while (gates.length > 0) gates.shift()();
+  }
+  await settled;
+  await sendErrorReports();
+
+  assert.equal(peakInFlight, REPROJECT_MACHINE_CONCURRENCY,
+    "machine reachability fanout must never exceed REPROJECT_MACHINE_CONCURRENCY");
+  assert.equal(started.length, sockets.length,
+    "queued sockets must coalesce rapid flaps instead of double-writing");
+  assert.equal(consoleErrors.length, 0,
+    "database failures in reprojectMachine must not pass raw Error objects to console.error");
+  const events = exceptionEvents(envelopes);
+  assert.equal(events.length, 1, "DB failure must emit one structured RuntimeDatabaseFailure report");
+  assert.equal(events[0].exception.values[0].type, "RuntimeDatabaseFailure");
+  assert.match(String(events[0].extra?.database_failure_1 ?? ""), /runtime\.instance\.presentation.*53300/);
 });

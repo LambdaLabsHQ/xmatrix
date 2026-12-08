@@ -800,6 +800,8 @@ export class PostgresRuntimeRepository {
     expectedVersion?: number;
     runId?: string;
     presenceSequence?: number;
+    /** Whether this presentation write carries a fresh provider quota reading to observe (default true). */
+    observeQuota?: boolean;
     at: string;
   }): Promise<{ instanceId: string; recorded: boolean; registration?: { ownerUserId: string; machineId: string; harness: string };
     record?: AgentInstanceRecord }> {
@@ -867,7 +869,7 @@ export class PostgresRuntimeRepository {
     const { rows, record } = written;
     // Lock-free: this read must not wait on the Instance row the write just released.
     let binding: readonly QueryResultRow[] = [];
-    if (rows[0] && input.presentation?.usage) {
+    if (input.observeQuota !== false && rows[0] && input.presentation?.usage) {
       try {
         binding = await this.database.transaction({
           requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
