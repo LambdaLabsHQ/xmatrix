@@ -166,7 +166,11 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
           canWriteHost={canWriteFlow}
           collapsible
           hideWhenUnavailable
-          onOpenPage={(pageId, blockId) => scope.onOpenPage(pageId, blockId ?? null, opening)}
+          onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(
+            pageId,
+            blockId ?? null,
+            focusTexts?.length ? { ...opening, focusTexts } : opening,
+          )}
           onUnlink={() => unlink.mutate(entry.pageId)}
           unlinkPending={unlink.isPending}
         />

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown, FileText } from "lucide-react";
@@ -9,15 +9,20 @@ import { WEB_PROXY_ROUTES, HUB_ROUTES, pageEditGlimpses, type PageEditGlimpse, t
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { pageApi } from "@/lib/pages/page-client";
+import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
 import { MEMORY_DIFF_LINE_CLASS, MemoryDiffSegments, MemoryDiffStats } from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
 
-/** Where a page opened from a message's edit card: the message to go back to. */
-export interface PageEditOpening { from: { channelId: string; messageId: string } }
+/** Where a page opened from a message's edit card: the message to go back to and optional focus snippets. */
+export interface PageEditOpening {
+  readonly from?: { readonly channelId: string; readonly messageId: string };
+  readonly focusTexts?: readonly string[];
+}
 
 const NO_EDITS = new Map<string, readonly PageMessageEdit[]>();
 /** How many changed lines a folded card previews, each on one line. */
@@ -101,16 +106,25 @@ export function PageEditCards({ edits, channelId, messageId }: {
     <div className="app-page-edits mt-1.5 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2">
       {edits.map((edit) => (
         <PageEditCard key={edit.pageId} edit={edit} channelId={channelId} spaceId={scope.spaceId} token={scope.token}
-          onOpen={(blockId) => scope.onOpenPage(edit.pageId, blockId, { from: { channelId, messageId } })} />
+          onOpen={(blockId, focusTexts) => scope.onOpenPage(edit.pageId, blockId, {
+            from: { channelId, messageId },
+            ...(focusTexts?.length ? { focusTexts } : {}),
+          })} />
       ))}
     </div>
   );
 }
 
 function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
-  edit: PageMessageEdit; channelId: string; spaceId: string; token: string; onOpen: (blockId: string | null) => void;
+  edit: PageMessageEdit;
+  channelId: string;
+  spaceId: string;
+  token: string;
+  onOpen: (blockId: string | null, focusTexts?: readonly string[]) => void;
 }) {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const documentSessionPool = useDocumentSessionPool();
   const depth = useMemoryTransclusionDepth();
   const [open, setOpen] = useState(false);
   // Embed focused live Memory slice(s) inline by default for the exact sections changed
@@ -119,6 +133,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const [showAllSlices, setShowAllSlices] = useState(false);
   const runs = useMemo(() => editRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
+  const latestRevision = useMemo(() => (revisions.length ? Math.max(...revisions) : 0), [revisions]);
   const read = useQueries({
     queries: revisions.map((revision) => ({
       // Shared with the conversation's page cards: cache the complete document, and derive its body below.
@@ -128,9 +143,43 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         pageApi.read(spaceId, edit.pageId, token, revision, signal).then((result) => result.page),
     })),
-    combine: (results) => ({ bodies: results.map((result) => result.data?.body), failed: results.some((result) => result.isError) }),
+    combine: (results) => ({
+      bodies: results.map((result) => result.data?.body),
+      latestPage: results[revisions.indexOf(latestRevision)]?.data ?? null,
+      failed: results.some((result) => result.isError),
+    }),
   });
-  const { failed } = read;
+  const { failed, latestPage } = read;
+  const userId = user?.id ?? null;
+  const pageDocumentKey = useMemo(
+    () => xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, edit.pageId]),
+    [edit.pageId, spaceId, userId],
+  );
+  const warmPageForOpen = useCallback((immediate = false) => {
+    preloadPageChunks();
+    documentSessionPool?.prewarmDocument(edit.pageId, immediate ? { immediate: true } : undefined);
+    const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
+    if (cached?.body) {
+      documentSessionPool?.pool.warmParsedDoc(cached.body);
+    } else if (latestPage?.body) {
+      documentSessionPool?.pool.warmParsedDoc(latestPage.body);
+      void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, edit.pageId, token));
+    }
+    void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, edit.pageId, token));
+  }, [documentSessionPool, edit.pageId, latestPage, pageDocumentKey, queryClient, spaceId, token, userId]);
+  const openPageWithInstantSeed = useCallback((blockId: string | null, focusTexts?: readonly string[]) => {
+    preloadPageChunks();
+    documentSessionPool?.prewarmDocument(edit.pageId, { immediate: true });
+    const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
+    if (cached?.body) {
+      documentSessionPool?.pool.warmParsedDoc(cached.body);
+    } else if (latestPage) {
+      // Seed stale-while-revalidate document cache so PagesView paints on Frame 0 with zero skeleton.
+      queryClient.setQueryData(pageDocumentKey, latestPage, { updatedAt: 0 });
+      documentSessionPool?.pool.warmParsedDoc(latestPage.body);
+    }
+    onOpen(blockId, focusTexts);
+  }, [documentSessionPool, edit.pageId, latestPage, onOpen, pageDocumentKey, queryClient]);
   const glimpses = useMemo<PageEditGlimpse[] | null>(() => {
     // Before the first revision a page was empty.
     const body = (revision: number) => revision > 0 ? read.bodies[revisions.indexOf(revision)] : "";
@@ -141,6 +190,18 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     () => (glimpses?.length ? extractEditedMemorySlices(glimpses) : []),
     [glimpses],
   );
+  // Warm the PagesSurface + editor chunks & AST lazily once an edit card is on screen so the
+  // very first click on "Open page ↗" lands synchronously in milliseconds.
+  useEffect(() => {
+    if (!glimpses?.length) return;
+    const warm = () => {
+      preloadPageChunks();
+      const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
+      documentSessionPool?.pool.warmParsedDoc(cached?.body ?? latestPage?.body);
+    };
+    const timer = window.setTimeout(warm, 80);
+    return () => window.clearTimeout(timer);
+  }, [documentSessionPool, glimpses?.length, latestPage?.body, pageDocumentKey, queryClient]);
   // A page the reader cannot open, or an edit that changed only how the text is written, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
   if (failed || !glimpses?.length) return null;
@@ -159,7 +220,10 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     isSameContainer: channelId === edit.pageId,
     canReadHome: true,
   }) === "live_window";
-  const primaryBlockId = editedSlices[0]?.blockId || null;
+  // Prefer the first slice with current (non-removed) lines, matching the card preview & first live slice.
+  const primarySlice = editedSlices.find((slice) => slice.hasNonRemoval) ?? editedSlices[0] ?? null;
+  const primaryBlockId = primarySlice?.blockId ?? null;
+  const primaryFocusTexts = primarySlice?.focusTexts;
   const visibleSlices = showAllSlices ? editedSlices : editedSlices.slice(0, MAX_VISIBLE_EDIT_SLICES);
   const hiddenSliceCount = Math.max(0, editedSlices.length - visibleSlices.length);
   return (
@@ -211,7 +275,17 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
                 {liveWindowOpen ? "Hide live" : "Show live"}
               </button>
             )}
-            <button type="button" className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`} onClick={() => onOpen(primaryBlockId)}>
+            <button
+              type="button"
+              className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`}
+              onPointerEnter={() => warmPageForOpen(false)}
+              onPointerLeave={() => documentSessionPool?.cancelPrewarm(edit.pageId)}
+              onFocus={() => warmPageForOpen(false)}
+              onPointerDown={(event) => {
+                if (event.button === 0) warmPageForOpen(true);
+              }}
+              onClick={() => openPageWithInstantSeed(primaryBlockId, primaryFocusTexts)}
+            >
               Open page <ArrowUpRight aria-hidden="true" className="size-[13px]" />
             </button>
           </span>
@@ -234,7 +308,8 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
                 embeddedInEditCard
                 collapsible
                 token={token}
-                onOpenPage={(_targetPageId, targetBlockId) => onOpen(targetBlockId ?? null)}
+                onOpenPage={(_targetPageId, targetBlockId, targetFocusTexts) =>
+                  openPageWithInstantSeed(targetBlockId ?? null, targetFocusTexts ?? target.focusTexts)}
               />
             ))}
             {hiddenSliceCount > 0 && (

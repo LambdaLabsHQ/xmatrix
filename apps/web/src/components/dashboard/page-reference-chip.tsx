@@ -23,6 +23,8 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
+import { preloadPageChunks } from "@/components/pages/page-tree-panel";
 import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
 import { useAppPortalContainer } from "./app-portal-container";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
@@ -111,7 +113,7 @@ export function splitChipLead(label: string): [string, string] | null {
 }
 
 /** The chip and its hover preview, shared by page and channel references. */
-export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, testId, data, onOpen, action = null,
+export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, testId, data, onOpen, onWarm, action = null,
   className = PAGE_REFERENCE_CHIP_CLASS, popupClassName = "", requestPreview = false }: {
   icon: ReactNode;
   label: ReactNode;
@@ -122,6 +124,8 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
   testId: "page-reference" | "channel-reference" | "conversation-page" | "request-reference";
   data: Record<`data-${string}`, string | undefined>;
   onOpen: () => void;
+  /** Optional prewarm hook invoked on hover/focus/pointerdown ahead of click. */
+  onWarm?: (immediate: boolean) => void;
   /** A control under the preview, such as unlinking a page from its conversation; it does not open the target. */
   action?: ReactNode;
   className?: string;
@@ -146,6 +150,9 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
         data-testid={`${testId}-chip`}
         {...data}
         aria-label={ariaLabel}
+        onPointerEnter={onWarm ? () => onWarm(false) : undefined}
+        onFocus={onWarm ? () => onWarm(false) : undefined}
+        onPointerDown={onWarm ? (event) => { if (event.button === 0) onWarm(true); } : undefined}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -331,6 +338,7 @@ const RequestReferenceChip = memo(function RequestReferenceChip({ span }: { span
 export const PageReferenceChip = memo(function PageReferenceChip({ span }: { span: PageReferenceSpan }) {
   const scope = useContext(PageReferenceContext);
   const { user } = useAuth();
+  const documentSessionPool = useDocumentSessionPool();
   const identity = { userId: user?.id ?? "anonymous" };
   const enabled = Boolean(scope?.spaceId && scope.token && user?.id);
   const page = useQuery({
@@ -370,7 +378,17 @@ export const PageReferenceChip = memo(function PageReferenceChip({ span }: { spa
       ariaLabel={`Open page ${heading}`}
       testId="page-reference"
       data={{ "data-page-id": span.pageId, "data-block-id": span.blockId ?? undefined }}
-      onOpen={() => scope.onOpenPage(span.pageId, span.blockId)}
+      onWarm={(immediate) => {
+        preloadPageChunks();
+        documentSessionPool?.prewarmDocument(span.pageId, immediate ? { immediate: true } : undefined);
+        documentSessionPool?.pool.warmParsedDoc(page.data?.body);
+      }}
+      onOpen={() => {
+        preloadPageChunks();
+        documentSessionPool?.prewarmDocument(span.pageId, { immediate: true });
+        documentSessionPool?.pool.warmParsedDoc(page.data?.body);
+        scope.onOpenPage(span.pageId, span.blockId);
+      }}
     />
   );
 });
