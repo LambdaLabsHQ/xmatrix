@@ -787,26 +787,41 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const spaceChannels = useMemo(() => channels.filter((channel) => channel.spaceId === currentSpaceId), [channels, currentSpaceId]);
   const voicePages = useMemo(
     () => (pageTree.data ?? []).map((p) => ({
-      pageId: p.pageId, parentPageId: p.parentPageId, title: p.title, position: p.position,
+      pageId: p.pageId,
+      parentPageId: p.parentPageId,
+      title: p.title,
+      position: p.position,
+      accessMode: p.accessMode,
     })),
     [pageTree.data],
   );
   const voiceChannels = useMemo(
     () => spaceChannels.map((ch) => ({
-      id: ch.id, name: channelTitle(ch), topic: ch.topic ?? null, summary: ch.summary ?? null,
+      id: ch.id,
+      name: channelTitle(ch),
+      topic: ch.topic ?? null,
+      summary: ch.summary ?? null,
+      mode: ch.mode,
     })),
     [spaceChannels],
   );
   const voiceActiveSurface = useMemo<VoiceActiveSurface>(() => {
     if (view === "pages" && selectedPageId && selectedPageId !== NEW_PAGE_ID && selectedPageId !== OVERVIEW_PAGE_ID) {
+      const pageSummary = pageTree.data?.find((p) => p.pageId === selectedPageId);
       return {
         kind: "page",
         id: selectedPageId,
-        title: pageTree.data?.find((p) => p.pageId === selectedPageId)?.title ?? "Page",
+        title: pageSummary?.title ?? "Page",
+        isRestricted: pageSummary ? pageSummary.accessMode !== "open" : true,
       };
     }
     if (selectedChannel) {
-      return { kind: "channel", id: selectedChannel.id, title: channelTitle(selectedChannel) };
+      return {
+        kind: "channel",
+        id: selectedChannel.id,
+        title: channelTitle(selectedChannel),
+        isRestricted: selectedChannel.mode === "closed",
+      };
     }
     return { kind: "space", id: currentSpaceId ?? "", title: currentSpace?.name ?? "Space" };
   }, [currentSpace?.name, currentSpaceId, pageTree.data, selectedChannel, selectedPageId, view]);
@@ -2809,9 +2824,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       activeChannelId={selectedChannel?.id ?? null}
       pages={voicePages}
       channels={voiceChannels}
+      agentRegistrations={registrationCatalog.data?.registrations ?? []}
       activeChannelMessages={renderableHistory}
       onOpenPage={openPage}
       onOpenChannel={selectSearchChannel}
+      onChannelCreated={(created) => setChannels((current) => replaceChannel(current, created))}
     >
       {/* One live root subscription per loaded Space. Renders nothing. */}
       {channelCatalogPaging.roots}

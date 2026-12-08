@@ -36,9 +36,11 @@ export interface SpaceVoiceDirectiveEnv {
   onStageSend: (draft: PendingVoiceSend) => void;
   onOpenPage: (pageId: string) => void;
   onOpenChannel: (channelId: string) => void;
+  onOpenVoiceChannel?: () => { ok: boolean; label: string };
+  onDelegateToAgent?: (task: string) => Promise<{ dispatched: boolean; summary: string }>;
+  onRestrictedContextRead?: () => void;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
   watcher?: SpaceVoiceWatcher | null;
-  getRecentActivity?: () => readonly string[];
 }
 
 export interface SpaceVoiceDirectiveResult {
@@ -60,6 +62,7 @@ export async function ensureSpaceVoicePages(
       parentPageId: p.parentPageId,
       title: p.title,
       position: p.position,
+      accessMode: p.accessMode,
     }));
     env.onPagesLoaded?.(loaded);
     return loaded;
@@ -76,6 +79,9 @@ export async function readPageForVoice(
 ): Promise<string> {
   try {
     const { page: doc } = await pageApi.read(env.spaceId, page.pageId, env.token);
+    if (page.accessMode === "restricted" || doc.accessMode === "restricted") {
+      env.onRestrictedContextRead?.();
+    }
     const blocks = formatPageContentForVoice({
       pageId: page.pageId,
       pageTitle: doc.title || page.title,
@@ -97,6 +103,9 @@ export async function readChannelForVoice(
   tokenBudget = TOOL_TOKEN_BUDGET,
 ): Promise<string> {
   try {
+    if (channel.mode === "closed") {
+      env.onRestrictedContextRead?.();
+    }
     const messages = await fetchVoiceChannelHistory(channel.id, env.token, limit);
     const blocks = formatChannelContentForVoice({
       channelId: channel.id,
@@ -135,6 +144,7 @@ export async function executeSpaceVoiceDirectives(
           parentPageId: p.parentPageId,
           title: p.title,
           position: p.position,
+          accessMode: p.accessMode,
         }));
         env.onPagesLoaded?.([...pages]);
       } catch {
@@ -143,8 +153,8 @@ export async function executeSpaceVoiceDirectives(
       replyParts.push(
         formatSpaceDirectory({
           spaceName: env.spaceName,
-          pages,
-          channels: env.channels,
+          pages: pages.filter((p) => p.accessMode === "open"),
+          channels: env.channels.filter((c) => c.mode === "open"),
           activeSurface: env.activeSurface,
         }),
       );
@@ -270,6 +280,32 @@ export async function executeSpaceVoiceDirectives(
         `Started live watch "${watch.label}" (${watch.id}, mode: ${watch.mode}). Will stay completely silent until genuine updates arrive.`,
       );
       executed = true;
+      continue;
+    }
+
+    if (directive.kind === "open_voice_channel") {
+      const outcome = env.onOpenVoiceChannel?.();
+      if (outcome) {
+        env.onStatusLabel(outcome.label);
+        replyParts.push(outcome.label);
+        if (outcome.ok) {
+          executed = true;
+          viewportMoved = true;
+        }
+      } else {
+        replyParts.push("No Voice channel has been created yet in this call.");
+      }
+      continue;
+    }
+
+    if (directive.kind === "agent") {
+      if (!env.onDelegateToAgent) {
+        replyParts.push("Backing Space Agent delegation is unavailable in this voice session.");
+        continue;
+      }
+      const res = await env.onDelegateToAgent(directive.task);
+      if (res.summary) replyParts.push(res.summary);
+      if (res.dispatched) executed = true;
       continue;
     }
 
