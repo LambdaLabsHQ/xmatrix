@@ -20,6 +20,7 @@ export const CODEX_VOICE_SETTLE_MS = CODEX_VOICE_CLAIM_TTL_MS + CODEX_VOICE_TIME
 export const CODEX_VOICE_ACTIONS = [
   "start",
   "append_context",
+  "append_speech",
   "tool_result",
   "poll_events",
   "list_voices",
@@ -114,6 +115,13 @@ export interface CodexVoiceAppendContextRequest {
   text: string;
 }
 
+export interface CodexVoiceAppendSpeechRequest {
+  requestId: string;
+  sessionId: string;
+  action: "append_speech";
+  text: string;
+}
+
 export interface CodexVoiceToolResultRequest {
   requestId: string;
   sessionId: string;
@@ -146,6 +154,7 @@ export interface CodexVoiceStopRequest {
 export type CodexVoiceRequest =
   | CodexVoiceStartRequest
   | CodexVoiceAppendContextRequest
+  | CodexVoiceAppendSpeechRequest
   | CodexVoiceToolResultRequest
   | CodexVoicePollEventsRequest
   | CodexVoiceListVoicesRequest
@@ -373,6 +382,14 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
       text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "text"),
     };
   }
+  if (action === "append_speech") {
+    return {
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      action: "append_speech",
+      text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "speech text"),
+    };
+  }
   if (action === "tool_result") {
     if (typeof input.success !== "boolean") {
       throw new Error("Invalid Codex voice tool_result success");
@@ -458,8 +475,13 @@ export function parseCodexVoiceResult(
   if (status === "ready" && (action !== "start" || !sdpAnswer)) {
     throw new Error("Ready Codex voice result requires start action and sdpAnswer");
   }
-  if (status === "sent" && action !== "append_context" && action !== "tool_result") {
-    throw new Error("Sent Codex voice result requires append_context or tool_result action");
+  if (
+    status === "sent" &&
+    action !== "append_context" &&
+    action !== "append_speech" &&
+    action !== "tool_result"
+  ) {
+    throw new Error("Sent Codex voice result requires append_context, append_speech, or tool_result action");
   }
   if (status === "events" && (action !== "poll_events" || events === undefined || nextSeq === undefined)) {
     throw new Error("Events Codex voice result requires poll_events action, events, and nextSeq");
