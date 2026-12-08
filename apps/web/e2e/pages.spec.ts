@@ -1713,8 +1713,10 @@ test("busy desktop Flow list stays bounded and never pushes Memory below the fol
   const memoryHeader = browser.getByTestId("memory-section-header");
   const memoryRow = browser.getByTestId("page-tree").getByRole("button", { name: /^Relay/u });
 
-  // Collapsed state caps visible Flows to 6 even with 8 waiting + 24 unread Flows.
-  await expect(browser.getByTestId("flow-earlier-toggle")).toContainText("19");
+  // Collapsed state keeps newest Needs you (3) + newest Recent Flows (5) + selected (1) = 9,
+  // folding the remaining 16 behind Earlier flows while keeping the newest Flows at the top.
+  await expect(browser.getByTestId("flow-earlier-toggle")).toContainText("16");
+  await expect(browser.locator(`[data-channel-row-id="${busyFlows[8]!.id}"]`)).toBeVisible();
   await expect(memoryHeader).toBeVisible();
   await expect(memoryRow).toBeVisible();
 

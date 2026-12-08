@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Check, FileText, Lock, Pencil, X } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, FileText, Lock, Pencil, X } from "lucide-react";
 import {
   memoryTransclusionEditAuthority,
   memoryTransclusionRenderMode,
@@ -101,6 +101,10 @@ export interface MemoryLiveBlockWindowProps {
   readonly onOpenPage: (pageId: string, blockId?: string | null) => void;
   /** Closes/collapses an inline window, or detaches a placed block (`unplace`) without deleting Memory truth. */
   readonly onClose?: () => void;
+  /** Allows collapsing the embedded Memory body down to its header bar. */
+  readonly collapsible?: boolean;
+  /** When true, hides silently instead of rendering an unavailable banner if the Memory page cannot be loaded. */
+  readonly hideWhenUnavailable?: boolean;
   readonly className?: string;
 }
 
@@ -122,6 +126,8 @@ export function MemoryLiveBlockWindow({
   canWriteHost = true,
   onOpenPage,
   onClose,
+  collapsible = false,
+  hideWhenUnavailable = false,
   className,
 }: MemoryLiveBlockWindowProps) {
   const depth = useMemoryTransclusionDepth();
@@ -129,6 +135,7 @@ export function MemoryLiveBlockWindow({
   const queryClient = useQueryClient();
   const identity = { userId: user?.id ?? "anonymous" };
   const [editing, setEditing] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [draft, setDraft] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -222,6 +229,7 @@ export function MemoryLiveBlockWindow({
   const openTargetBlock = slice?.sectionId ?? blockId;
 
   if (renderMode === "unavailable") {
+    if (hideWhenUnavailable) return null;
     return (
       <div
         data-testid="memory-live-window-unavailable"
@@ -230,6 +238,10 @@ export function MemoryLiveBlockWindow({
         Memory block unavailable or restricted.
       </div>
     );
+  }
+
+  if (hideWhenUnavailable && !placedBlock && !pageQuery.data && !pageQuery.isLoading) {
+    return null;
   }
 
   // Z3-proved Depth = 1 truncation & cycle protection: nested references stay compact chips.
@@ -254,6 +266,7 @@ export function MemoryLiveBlockWindow({
   }
 
   const startEditing = () => {
+    setCollapsed(false);
     setDraft(slice?.markdown ?? "");
     setSavedNotice(false);
     saveMutation.reset();
@@ -264,22 +277,31 @@ export function MemoryLiveBlockWindow({
     <section
       aria-label={`Memory window ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
       data-testid="memory-live-window"
+      data-memory-embed="true"
       data-page-id={pageId}
       data-block-id={openTargetBlock ?? undefined}
       className={cn(
-        "mt-2 rounded-xl border border-border/70 bg-background/95 shadow-[0_1px_2px_rgba(0,0,0,0.03)]",
+        "mt-2 overflow-hidden rounded-xl border border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_26%,var(--border))] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_4.5%,var(--card))] shadow-[0_1px_2px_rgba(0,0,0,0.03)]",
         className,
       )}
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-xs">
+      <header className={cn(
+        "flex flex-wrap items-center justify-between gap-2 bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_6.5%,transparent)] px-3 py-1.5 text-xs",
+        !collapsed && "border-b border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_16%,var(--border))]",
+      )}>
         <button
           type="button"
           data-testid="memory-live-window-breadcrumb"
           onClick={() => onOpenPage(pageId, openTargetBlock)}
           className="flex min-w-0 items-center gap-1.5 text-left font-medium text-foreground hover:underline hover:underline-offset-2"
         >
-          <FileText aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="shrink-0 text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">Memory ·</span>
+          <span
+            data-testid="memory-live-window-badge"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--m-ink-attention,var(--accent))]"
+          >
+            <FileText aria-hidden="true" className="size-3 shrink-0" />
+            Memory
+          </span>
           <span className="truncate font-semibold">{resolvedTitle}</span>
           {resolvedSectionTitle && (
             <span className="truncate font-normal text-muted-foreground">› {resolvedSectionTitle}</span>
@@ -317,6 +339,22 @@ export function MemoryLiveBlockWindow({
               Read-only
             </span>
           )}
+          {collapsible && !editing && (
+            <button
+              type="button"
+              data-testid="memory-live-window-collapse"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "Expand Memory block" : "Collapse Memory block"}
+              title={collapsed ? "Expand Memory block" : "Collapse Memory block"}
+              onClick={() => setCollapsed((was) => !was)}
+              className={actionClass({ variant: "quiet", size: "icon-sm" }, "text-muted-foreground")}
+            >
+              <ChevronDown
+                aria-hidden="true"
+                className={cn("size-3.5 transition-transform duration-150", collapsed ? "-rotate-90" : "")}
+              />
+            </button>
+          )}
           {placedBlock && unplaceEffect === "remove_window_only" && (
             <button
               type="button"
@@ -345,65 +383,76 @@ export function MemoryLiveBlockWindow({
         </div>
       </header>
 
-      <div className="px-3 py-2.5">
-        {!slice && pageQuery.isLoading ? (
-          <p className="text-xs text-muted-foreground">Loading live Memory section…</p>
-        ) : editing ? (
-          <div className="space-y-2" data-testid="memory-live-window-editor">
-            <textarea
-              aria-label={`Edit ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  event.preventDefault();
-                  saveMutation.mutate(draft);
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  setEditing(false);
-                }
-              }}
-              rows={Math.max(4, Math.min(14, draft.split("\n").length + 1))}
-              className="w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 font-mono text-[12.5px] leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            />
-            {saveMutation.isError && (
-              <p role="alert" className="text-xs text-destructive">
-                {userErrorMessage(saveMutation.error, "That didn't work") ?? "Could not save changes to Memory."}
-              </p>
-            )}
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-[11px] text-muted-foreground">
-                Saves directly to Memory truth · ⌘/Ctrl+Enter
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEditing(false)}
-                  disabled={saveMutation.isPending}
-                  className="rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  data-testid="memory-live-window-save"
-                  disabled={saveMutation.isPending}
-                  onClick={() => saveMutation.mutate(draft)}
-                  className="rounded-md bg-foreground px-2.5 py-1 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
-                >
-                  {saveMutation.isPending ? "Saving…" : "Save to Memory"}
-                </button>
+      {!collapsed && (
+        <div className="px-3.5 py-2.5">
+          {!slice && pageQuery.isLoading ? (
+            <p className="text-xs text-muted-foreground">Loading live Memory section…</p>
+          ) : editing ? (
+            <div className="space-y-2" data-testid="memory-live-window-editor">
+              <textarea
+                aria-label={`Edit ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    saveMutation.mutate(draft);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setEditing(false);
+                  }
+                }}
+                rows={Math.max(4, Math.min(14, draft.split("\n").length + 1))}
+                className="w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 font-mono text-[12.5px] leading-relaxed text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+              {saveMutation.isError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {userErrorMessage(saveMutation.error, "That didn't work") ?? "Could not save changes to Memory."}
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[11px] text-muted-foreground">
+                  Saves directly to Memory truth · ⌘/Ctrl+Enter
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(false)}
+                    disabled={saveMutation.isPending}
+                    className="rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="memory-live-window-save"
+                    disabled={saveMutation.isPending}
+                    onClick={() => saveMutation.mutate(draft)}
+                    className="rounded-md bg-foreground px-2.5 py-1 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {saveMutation.isPending ? "Saving…" : "Save to Memory"}
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        ) : slice ? (
-          <MemoryTransclusionDepthProvider depth={depth + 1}>
-            <div data-testid="memory-live-window-body" className="max-h-[22rem] overflow-y-auto text-[13.5px]">
-              <PageDocumentStatic body={slice.markdown} />
-            </div>
-          </MemoryTransclusionDepthProvider>
-        ) : null}
-      </div>
+          ) : slice ? (
+            <MemoryTransclusionDepthProvider depth={depth + 1}>
+              <div
+                data-testid="memory-live-window-body"
+                title={editAuthority === "direct_edit" ? "Double-click to edit Memory in place" : undefined}
+                onDoubleClick={editAuthority === "direct_edit" ? startEditing : undefined}
+                className={cn(
+                  "overflow-y-auto text-[13.5px]",
+                  openTargetBlock ? "max-h-[22rem]" : "max-h-[16rem]",
+                  editAuthority === "direct_edit" && "cursor-text",
+                )}
+              >
+                <PageDocumentStatic body={slice.markdown} />
+              </div>
+            </MemoryTransclusionDepthProvider>
+          ) : null}
+        </div>
+      )}
     </section>
   );
 }
