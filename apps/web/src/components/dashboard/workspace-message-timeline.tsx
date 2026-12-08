@@ -252,7 +252,6 @@ import {
   isOpaqueWorkingActorId,
   resolveWorkingCursorColor,
   collaborativeSelectionsForBlock,
-  type OffscreenActivityItem,
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges, isPendingHumanCoEdit } from "./coedit-inline-trace";
 import {
@@ -306,7 +305,8 @@ import { SettingsCard } from "./settings-card";
 import { BranchBadge, tagClass } from "./status-tag";
 import { SupportHandoffCard, SupportHandoffOffer } from "./support-handoff-card";
 import { threadChipState } from "./thread-chip-state";
-import { TIMELINE_ROW_ID_ATTRIBUTE, useHumanAboveViewTarget } from "./timeline-human-above";
+/** Marks a timeline row with its row id, so what is on screen can be read back. */
+const TIMELINE_ROW_ID_ATTRIBUTE = "data-timeline-row-id";
 import {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
@@ -1900,14 +1900,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     rows,
     currentUserIdentityId,
   });
-  const humanAboveTarget = useHumanAboveViewTarget({
-    scrollRoot: timelineScrollRoot,
-    rows,
-    hidden: inPageMargin || !channel || opening || settling,
-    channelId: channel?.id,
-    token,
-    hasOlderMessages,
-  });
   const resolveOffscreenActor = useCallback(
     (actor: { kind: "agent" | "user"; id: string; name?: string }): { name: string; face: FaceOf } => {
       const key = `${actor.kind}:${actor.id}`;
@@ -1924,8 +1916,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     },
     [cursorDirectory],
   );
-  const aboveOffscreenItems = useMemo(() => {
-    const items = buildOffscreenActivityItems({
+  const aboveOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
       records: cursorPartition.above,
       recentUpdates: recentOffscreenUpdates,
       direction: "above",
@@ -1934,47 +1926,17 @@ export const MessageTimeline = memo(function MessageTimeline({
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
       resolveActor: resolveOffscreenActor,
-    });
-    if (!humanAboveTarget) return items;
-    const humanActorId = (humanAboveTarget.senderId ?? humanAboveTarget.author).replace(/^user:/, "");
-    const humanActorKey = `user:${humanActorId}`;
-    if (items.some((item) => item.actorKey === humanActorKey || item.blockId === humanAboveTarget.messageId)) {
-      return items;
-    }
-    const color = resolveWorkingCursorColor(
-      { kind: "user", id: humanActorId, name: humanAboveTarget.author },
+    }),
+    [
+      cursorPartition.above,
+      cursorPartition.anchorXByActor,
+      persistedWorkStartedAtByInstance,
+      recentOffscreenUpdates,
+      viewerUserId,
       workingCursorColors,
-    );
-    const humanItem: OffscreenActivityItem = {
-      actorKey: humanActorKey,
-      actorKind: "user",
-      actorId: humanActorId,
-      name: humanAboveTarget.author,
-      face: humanAboveTarget.face,
-      action: "",
-      blockId: humanAboveTarget.messageId,
-      sequence: humanAboveTarget.sequence,
-      testId: "timeline-human-above",
-      ariaLabel: `Back to ${humanAboveTarget.author}'s last message`,
-      color,
-      waitingOnViewer: false,
-      active: false,
-      anchorX: 0,
-      since: 0,
-    };
-    const waitingItems = items.filter((item) => item.waitingOnViewer);
-    const otherItems = items.filter((item) => !item.waitingOnViewer);
-    return [...waitingItems, humanItem, ...otherItems];
-  }, [
-    cursorPartition.above,
-    cursorPartition.anchorXByActor,
-    humanAboveTarget,
-    persistedWorkStartedAtByInstance,
-    recentOffscreenUpdates,
-    viewerUserId,
-    workingCursorColors,
-    resolveOffscreenActor,
-  ]);
+      resolveOffscreenActor,
+    ],
+  );
   const belowOffscreenItems = useMemo(
     () => buildOffscreenActivityItems({
       records: cursorPartition.below,

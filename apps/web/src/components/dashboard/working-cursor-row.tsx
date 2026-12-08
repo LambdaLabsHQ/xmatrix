@@ -173,9 +173,9 @@ export function WorkingCursorRow({
 const MAX_VISIBLE_EDGE_ACTORS = 4;
 
 /**
- * Off-viewport cursor flag styled identically to in-document pure solid-color cursors:
- * solid actor-color fill + crisp white directional chevron, name, and concise action
- * (zero white card border, zero inline circular avatar).
+ * Off-viewport collaborative cursor flag styled identically to in-document pure
+ * solid-color cursors: solid actor-color fill + concentric circular avatar +
+ * crisp white directional chevron, name, and concise live action.
  */
 function OffscreenEdgeActorPill({
   item,
@@ -213,7 +213,6 @@ function OffscreenEdgeActorPill({
     <button
       ref={buttonRef}
       type="button"
-      data-testid={item.testId}
       data-offscreen-actor={item.actorKey}
       data-actor-kind={item.actorKind}
       data-block-id={item.blockId}
@@ -226,14 +225,14 @@ function OffscreenEdgeActorPill({
         // Touch keeps click semantics so a scroll gesture never triggers a jump.
         mousePressHandled.current = event.pointerType === "mouse" && event.button === 0
           && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-        if (mousePressHandled.current) onJump(item.blockId, item.sequence, item.actorKey);
+        if (mousePressHandled.current) onJump(item.blockId, undefined, item.actorKey);
       }}
       onClick={(event) => {
         const handledMousePress = mousePressHandled.current && event.detail !== 0;
         mousePressHandled.current = false;
-        if (!handledMousePress) onJump(item.blockId, item.sequence, item.actorKey);
+        if (!handledMousePress) onJump(item.blockId, undefined, item.actorKey);
       }}
-      aria-label={item.ariaLabel ?? `${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
+      aria-label={`${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
       title={`${fullLabel}（点击跳转）`}
       className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center py-0.5 text-left focus-visible:outline-none"
     >
@@ -493,7 +492,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
               transform: `translate3d(${overflowOffsetPx}px, -50%, 0)`,
             }
             : undefined}
-          onClick={() => onJump(overflowItems[0]!.blockId, overflowItems[0]!.sequence, overflowItems[0]!.actorKey)}
+          onClick={() => onJump(overflowItems[0]!.blockId, undefined, overflowItems[0]!.actorKey)}
           title={overflowItems.map((item) => (item.action ? `${item.name} · ${item.action}` : item.name)).join(" / ")}
           aria-label={`${overflowItems.length} more updating ${direction}`}
           className="inline-flex shrink-0 cursor-pointer items-center py-0.5 focus-visible:outline-none"
