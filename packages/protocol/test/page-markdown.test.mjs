@@ -330,3 +330,18 @@ test("rewriting a section leaves every other character of the page as it was", (
   assert.equal(pageSection(fenced, "not-a-heading"), null);
   assert.equal(replacePageSection(fenced, "b", "## B\n\nc"), "# A\n\n```\n## not a heading\n```\n\n## B\n\nc\n");
 });
+
+test("mergePageConverging and mergePageWords stay bounded on huge CJK overlapping rewrites", () => {
+  const section = Array.from({ length: 120 }, (_, i) => `- 第${i}条记录：这是一段包含中文与标识 ${i} 的正文内容。\n`).join("");
+  const base = `${section}${section}${section}${section}`;
+  const ours = `${base}${section}`;
+  const theirs = section;
+  const startedAt = Date.now();
+  const merged = mergePageConverging(base, ours, theirs, "theirs");
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(merged.text, theirs);
+  assert.ok(merged.overlaps >= 1);
+  assert.ok(elapsedMs < 2_000, `oversized CJK merge took ${elapsedMs}ms`);
+  assert.deepEqual(mergePageWords(base, ours, theirs), { ok: false, conflicts: 1 });
+  assert.deepEqual(mergePageWords(base, ours, theirs, "ours"), { ok: true, text: ours });
+});
