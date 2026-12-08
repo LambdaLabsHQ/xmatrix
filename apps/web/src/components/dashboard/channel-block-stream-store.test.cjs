@@ -171,6 +171,59 @@ test("in-place edit stream overlays existing block, bridges commit ahead of upda
   assert.equal(resolveBlockStreamView(store.entry("m-2"), 3), undefined);
 });
 
+test("in-place edit on unversioned v1 history row holds v2 persisted body ahead of channel_message_updated (zero flash back to v1)", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  // Initial v1 block committed without entityVersion on the history row.
+  store.receive(stateFrame("m-v1", 0, 1, "streaming", { body: "v1 draft", from: agentFrom }));
+  drain();
+  store.committed({
+    messageId: "m-v1",
+    channelId: "ch-1",
+    body: "v1 draft",
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(resolveBlockStreamView(store.entry("m-v1"), undefined), undefined);
+
+  // Subsequent in-place edit streams (1, 1) -> (1, 2) and persists (2, 0) ahead of channel_message_updated.
+  store.receive(stateFrame("m-v1", 1, 1, "streaming", { body: "v2 " }));
+  store.receive(stateFrame("m-v1", 1, 2, "streaming", { baseLiveRev: 1, append: "final" }));
+  store.receive(stateFrame("m-v1", 2, 0, "persisted", { body: "v2 final" }));
+  drain();
+
+  // History row still has entityVersion: undefined (v1) -> MUST keep displaying "v2 final", never revert to "v1 draft".
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-v1"), undefined), {
+    text: "v2 final",
+    streaming: false,
+  });
+
+  // Stale unversioned history reconciliation (v1 without editedAt) must NOT clear the pending v2 overlay.
+  store.reconcileHistory("ch-1", [{
+    messageId: "m-v1",
+    channelId: "ch-1",
+    body: "v1 draft",
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+  }]);
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-v1"), undefined), {
+    text: "v2 final",
+    streaming: false,
+  });
+
+  // Once channel_message_updated delivers v2, overlay yields seamlessly to history.
+  store.committed({
+    messageId: "m-v1",
+    channelId: "ch-1",
+    body: "v2 final",
+    from: agentFrom,
+    sentAt: "2026-12-07T12:00:00.000Z",
+    editedAt: "2026-12-07T12:00:05.000Z",
+    entityVersion: 2,
+  });
+  assert.equal(resolveBlockStreamView(store.entry("m-v1"), 2), undefined);
+});
+
 test("gap delta fails closed without corruption and abort/rollback cannot be resurrected by stale frames", () => {
   const { store, drain } = createSyncStore();
   store.focus("ch-1");

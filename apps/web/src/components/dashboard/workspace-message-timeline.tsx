@@ -1278,7 +1278,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       for (const [rowId, arrivedAt] of arrivalsRef.current.at) {
         if (now - arrivedAt > TIMELINE_ARRIVAL_FRESH_MS) arrivalsRef.current.at.delete(rowId);
       }
-      for (const row of rows.slice(shownUpTo + 1)) arrivalsRef.current.at.set(row.id, now);
+      for (const row of rows.slice(shownUpTo + 1)) {
+        if (!row.writing) arrivalsRef.current.at.set(row.id, now);
+      }
       const scrollRoot = timelineScrollRef.current;
       if (scrollRoot && (isTimelineNearBottom(scrollRoot) || isJustSentRow(rows[rows.length - 1]!))) {
         beginTimelineSendRise(scrollRoot);
@@ -2081,9 +2083,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       ),
     );
     const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
-    const arrivalClass = arrivedFresh
-      ? "animate-[app-block-arrive_160ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none"
-      : undefined;
     const rowTrackingProps = {
       [TIMELINE_ROW_ID_ATTRIBUTE]: message.id,
       ref: handleTimelineRowMount,
@@ -2109,7 +2108,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           key={message.id}
           {...rowTrackingProps}
           data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
-          className={cn("flow-root", arrivalClass)}
+          className="flow-root"
         >
           <ConnectorCallsFoldRow
             message={message}
@@ -2200,7 +2199,6 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-          arrivalClass,
           isJumpHighlighted && (
             hasInsetLine || hasWorkingCursor
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
@@ -3447,15 +3445,16 @@ const MessageRow = memo(function MessageRow({
     useBlockStreamEntry(!liveEditActive ? message.messageId : undefined),
     message.entityVersion,
   );
-  const unifiedStream = useSmoothStreamState(blockStreamView?.streaming ? blockStreamView.text : undefined);
-  const unifiedBody = blockStreamView
-    ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
-    : undefined;
   const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
-  const messageBody = unifiedBody
+  const rawMessageBody = blockStreamView?.text
     ?? (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : undefined)
     ?? optimisticCrdtBody
     ?? message.body;
+  const unifiedStream = useSmoothStreamState(
+    !liveEditActive ? rawMessageBody : undefined,
+    Boolean(blockStreamView?.streaming),
+  );
+  const messageBody = unifiedStream.text ?? rawMessageBody;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -3745,14 +3744,17 @@ const MessageRow = memo(function MessageRow({
 
   const requestEdit = () => {
     if (!message.messageId) return;
+    const editSeedBody = blockStreamView
+      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
+      : displayBody;
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || unifiedBody !== undefined),
-      displayBody !== message.body,
+      Boolean(remoteEditDraft || blockStreamView !== undefined),
+      editSeedBody !== message.body,
     );
     onRequestLiveEdit?.(
       message.messageId,
       { kind: "end" },
-      seedFromDisplay ? displayBody : undefined,
+      seedFromDisplay ? editSeedBody : undefined,
       seedFromDisplay ? message.body : undefined,
     );
   };
@@ -4160,14 +4162,17 @@ const MessageRow = memo(function MessageRow({
       || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
     ) return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
+    const editSeedBody = blockStreamView
+      ? normalizeMessageBodyForDisplay(rawMessageBody, message.senderKind)
+      : displayBody;
     const seedFromDisplay = channelEditSeedFromDisplay(
-      Boolean(remoteEditDraft || unifiedBody !== undefined),
-      displayBody !== message.body,
+      Boolean(remoteEditDraft || blockStreamView !== undefined),
+      editSeedBody !== message.body,
     );
     onRequestLiveEdit?.(
       message.messageId,
       { kind: "coords", left: event.clientX, top: event.clientY },
-      seedFromDisplay ? displayBody : undefined,
+      seedFromDisplay ? editSeedBody : undefined,
       seedFromDisplay ? message.body : undefined,
     );
   };
@@ -4433,7 +4438,7 @@ const MessageRow = memo(function MessageRow({
       return {
         actorKey: primaryKey,
         blockId: cursorBlockId,
-        streaming: writing,
+        streaming: writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing,
         color: activeInlineCursor.color,
         actorKind: activeInlineCursor.actorKind,
         label: activeInlineCursor.label,
@@ -4442,7 +4447,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: activeInlineCursor.liveInstanceId,
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
-        typing: Boolean(blockStreamView?.streaming && unifiedStream.advancing),
+        typing: unifiedStream.advancing,
         ...(typeof activeInlineCursor.caretOffset === "number"
           ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
           : activeEditRange && activeEditRange.end < displayBody.length
@@ -4505,11 +4510,12 @@ const MessageRow = memo(function MessageRow({
     return undefined;
   }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
+  const isActivelyStreaming = writing || Boolean(blockStreamView?.streaming) || unifiedStream.advancing;
   const richMessage = useMemo(
     () => prepareRichMessageContent({
       body: hasCardBody ? "" : (parsedReductionRequest ? parsedReductionRequest.content : displayBody),
       collapsed: false,
-      streaming: writing,
+      streaming: isActivelyStreaming,
       components: markdownComponents,
       connector: connectorInvocation,
       connectorChip,
@@ -4517,7 +4523,7 @@ const MessageRow = memo(function MessageRow({
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
       ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
     }),
-    [hasCardBody, parsedReductionRequest, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
+    [hasCardBody, parsedReductionRequest, displayBody, isActivelyStreaming, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];

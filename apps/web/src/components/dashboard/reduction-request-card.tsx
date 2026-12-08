@@ -385,11 +385,9 @@ function InlineCommentEntryBody({
   readonly renderBody?: (markdown: string) => ReactNode;
 }) {
   const blockStreamView = resolveBlockStreamView(useBlockStreamEntry(messageId), undefined);
-  const unifiedStream = useSmoothStreamState(blockStreamView?.streaming ? blockStreamView.text : undefined);
-  const unifiedBody = blockStreamView
-    ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
-    : undefined;
-  const effectiveBody = unifiedBody ?? body;
+  const rawBody = blockStreamView?.text ?? body;
+  const unifiedStream = useSmoothStreamState(rawBody, Boolean(blockStreamView?.streaming));
+  const effectiveBody = unifiedStream.text ?? rawBody;
   return (
     <>
       {renderBody && effectiveBody !== undefined

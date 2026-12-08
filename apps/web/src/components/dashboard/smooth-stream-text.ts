@@ -169,27 +169,47 @@ function motionReduced(): boolean {
 }
 
 /**
- * Smoothly paces live-streaming text and exposes caret-typing + frontier-settle
- * metadata so cursor-driven prose stays steady and fluid at 60–120fps.
+ * Pure monotonic reveal reconciliation across streaming deltas and the
+ * `streaming -> persisted` checkpoint handoff:
+ * - Static non-streaming text (`!active && !prev`) stays idle (`null`) with zero animation.
+ * - While `active`, keeps already-revealed characters and paces only newly arrived suffix.
+ * - When `active` flips to `false` on persist, smoothly drains any remaining buffered
+ *   suffix to `target.length` before returning `null` instead of snapping or replaying.
  */
-export function useSmoothStreamState(text: string | undefined): SmoothStreamState {
+export function reconcileSmoothStreamTarget(
+  prev: StreamReveal | null,
+  text: string | undefined,
+  active: boolean,
+  reduced: boolean,
+): StreamReveal | null {
+  if (text === undefined || reduced) return null;
+  if (!active) {
+    if (!prev) return null;
+    const next = retargetStreamReveal(prev, text);
+    return next.shown < next.target.length ? next : null;
+  }
+  if (!prev) return { target: text, shown: text.length };
+  return retargetStreamReveal(prev, text);
+}
+
+/**
+ * Smoothly paces live-streaming text and drains monotonically through the
+ * `streaming -> persisted` checkpoint boundary so prose never jumps or replays.
+ */
+export function useSmoothStreamState(text: string | undefined, active = true): SmoothStreamState {
   const revealRef = useRef<StreamReveal | null>(null);
   const frontierRef = useRef<readonly StreamFrontierChunk[]>(NO_FRONTIER_CHUNKS);
   const [typingGrace, setTypingGrace] = useState(false);
   const [, setFrame] = useState(0);
 
   const reduced = text === undefined ? false : motionReduced();
-  if (text === undefined) {
+  const prev = revealRef.current;
+  const next = reconcileSmoothStreamTarget(prev, text, active, reduced);
+  if (!next) {
     revealRef.current = null;
     frontierRef.current = NO_FRONTIER_CHUNKS;
-  } else if (!revealRef.current || reduced) {
-    revealRef.current = { target: text, shown: text.length };
-    frontierRef.current = NO_FRONTIER_CHUNKS;
   } else {
-    const prev = revealRef.current;
-    const next = retargetStreamReveal(prev, text);
-    // Reset frontier chunks if the underlying stream was rewritten rather than appended.
-    if (!text.startsWith(prev.target.slice(0, prev.shown))) {
+    if (prev && !text!.startsWith(prev.target.slice(0, prev.shown))) {
       frontierRef.current = NO_FRONTIER_CHUNKS;
     }
     revealRef.current = next;
@@ -205,14 +225,14 @@ export function useSmoothStreamState(text: string | undefined): SmoothStreamStat
     let frame = requestAnimationFrame(function step(now) {
       const current = revealRef.current;
       if (!current) return;
-      const next = advanceStreamReveal(current, now - last);
+      const advanced = advanceStreamReveal(current, now - last);
       last = now;
-      if (next.shown > current.shown) {
-        frontierRef.current = recordFrontierAdvance(frontierRef.current, current.shown, next.shown, now);
+      if (advanced.shown > current.shown) {
+        frontierRef.current = recordFrontierAdvance(frontierRef.current, current.shown, advanced.shown, now);
       }
-      revealRef.current = next;
+      revealRef.current = advanced;
       setFrame((count) => count + 1);
-      if (next.shown < next.target.length) {
+      if (advanced.shown < advanced.target.length) {
         frame = requestAnimationFrame(step);
       }
     });
@@ -222,18 +242,24 @@ export function useSmoothStreamState(text: string | undefined): SmoothStreamStat
   // Release solid-caret typing grace shortly after the buffer drains so a real
   // pause lets the caret breathe calmly again, and compact settled frontier chunks.
   useEffect(() => {
-    if (!typingGrace || behind > 0) return;
+    if (!typingGrace) return;
+    if (!active && behind === 0) {
+      frontierRef.current = NO_FRONTIER_CHUNKS;
+      setTypingGrace(false);
+      return;
+    }
+    if (behind > 0) return;
     const timer = window.setTimeout(() => {
       frontierRef.current = NO_FRONTIER_CHUNKS;
       setTypingGrace(false);
     }, STREAM_TYPING_GRACE_MS);
     return () => window.clearTimeout(timer);
-  }, [typingGrace, behind > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, typingGrace, behind > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!reveal && !typingGrace) return IDLE_SMOOTH_STREAM_STATE;
+  if (!reveal) return IDLE_SMOOTH_STREAM_STATE;
   return {
-    text: reveal ? reveal.target.slice(0, reveal.shown) : undefined,
-    advancing: !reduced && (behind > 0 || typingGrace),
+    text: reveal.target.slice(0, reveal.shown),
+    advancing: !reduced && (behind > 0 || (active && typingGrace)),
     frontierChunks: reduced ? NO_FRONTIER_CHUNKS : frontierRef.current,
   };
 }
