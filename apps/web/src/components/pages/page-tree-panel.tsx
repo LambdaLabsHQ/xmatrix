@@ -590,7 +590,7 @@ export function PageTreePanel({
           </button>
         </div>
         <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
-          <div className="app-material-scroll-content min-h-full pt-1 pb-5">
+          <div className="app-material-scroll-content min-h-full pb-5">
             {listBody}
           </div>
         </div>

@@ -165,10 +165,15 @@ test("hovered and selected rows take the conversation's paper, a shade off the l
 test("the desktop column unifies Flow above Memory with no legacy Channels accordion", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const list = page.locator('.app-sidebar .app-sidebar-pane-body');
-  await expect(list.locator("[data-channel-row-id]").first()).toBeVisible();
-  await expect(page.locator(".app-sidebar").getByTestId("flow-section-header")).toContainText("Flow");
-  await expect(page.locator(".app-sidebar").getByTestId("memory-section-header")).toContainText("Memory");
+  const firstRow = list.locator("[data-channel-row-id]").first();
+  await expect(firstRow).toBeVisible();
+  const flowHeader = page.locator(".app-sidebar").getByTestId("flow-section-header");
+  const memoryHeader = page.locator(".app-sidebar").getByTestId("memory-section-header");
+  await expect(flowHeader).toContainText("Flow");
+  await expect(memoryHeader).toContainText("Memory");
   await expect(page.locator(".app-sidebar button[aria-expanded]").filter({ hasText: "Channels" })).toHaveCount(0);
+  const [flowBox, rowBox] = await Promise.all([flowHeader.boundingBox(), firstRow.boundingBox()]);
+  expect(Math.abs(flowBox!.y + flowBox!.height - rowBox!.y), "Flow band sits flush on its first row").toBeLessThanOrEqual(0.5);
 });
 
 function visibleChannelRowIds(page: Page) {
