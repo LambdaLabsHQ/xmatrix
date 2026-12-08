@@ -24,7 +24,6 @@ test("a page row highlights like a conversation row: a full-width paper band, no
   const chat = await band(chatRow);
   expect(chat.background).not.toBe("rgba(0, 0, 0, 0)");
 
-  await page.getByRole("button", { name: "Memory", exact: true }).first().click();
   const relay = page.locator(".app-page-row", { hasText: "Relay" });
   await relay.getByRole("button", { name: "Relay" }).click();
   await expect(relay).toHaveClass(/font-semibold/u);
@@ -50,7 +49,6 @@ test("page list titles use the same 16px inscription as channel rows", async ({ 
   await expect(channelTitle).toBeVisible({ timeout: 30_000 });
   const channelSize = await channelTitle.evaluate((element) => getComputedStyle(element).fontSize);
 
-  await page.getByRole("button", { name: "Memory", exact: true }).first().click();
   const pageTitle = page.locator(".app-page-row span.app-page-row-title", { hasText: "Company" });
   await expect(pageTitle).toBeVisible();
   const pageSize = await pageTitle.evaluate((element) => getComputedStyle(element).fontSize);
@@ -81,7 +79,9 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       });
 
       await page.goto("/app", { waitUntil: "domcontentloaded" });
-      await page.getByRole("button", { name: "Memory", exact: true }).first().click();
+      if (device === "mobile") {
+        await page.getByRole("button", { name: "Memory", exact: true }).first().click();
+      }
       const summary = page.locator(".app-page-row:visible", { hasText: "Summary" }).locator(".app-list-row-meta");
       await expect(summary.locator("strong")).toHaveText("状态");
       await expect(summary.locator("em")).toHaveText("shared");
@@ -117,7 +117,6 @@ test("dragging a page onto the lower half of another places it immediately after
   }, { method: "PATCH" });
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Memory", exact: true }).first().click();
   const gamma = page.locator(".app-page-row", { hasText: "Gamma" }).getByRole("button", { name: "Gamma" });
   const alpha = page.locator(".app-page-row", { hasText: "Alpha" });
   await expect(gamma).toBeVisible({ timeout: 30_000 });
