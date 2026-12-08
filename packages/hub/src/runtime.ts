@@ -101,13 +101,16 @@ export function jevPreviewEvaluator(env: RuntimeEnv, spaceId: string): RoutingEv
 export async function recordInstancePresentation(env: RuntimeEnv, input: {
   commandId: string; actorUserId: string; spaceId: string; instanceId: string;
   presentation: Record<string, unknown> | null; status?: string; at: string;
+  /** Whether this presentation write carries a fresh provider quota reading to observe (default true). */
+  observeQuota?: boolean;
   /** The reporting connection's revision; with it the write answers with the Instance's record. */
   ordering?: { expectedVersion: number; runId: string; presenceSequence: number };
 }) {
   const result = await runtimeRepository(env).recordInstancePresentation({
     actorUserId: input.actorUserId, requestId: input.commandId, spaceId: input.spaceId,
     instanceId: input.instanceId, presentation: input.presentation,
-    ...(input.status ? { status: input.status } : {}), ...input.ordering, at: input.at,
+    ...(input.status ? { status: input.status } : {}), ...input.ordering,
+    ...(input.observeQuota !== undefined ? { observeQuota: input.observeQuota } : {}), at: input.at,
   });
   // A reading with headroom may leave a refused summon's wait ready; the
   // caller delivers it without holding up this report. HUB-C9: the presentation

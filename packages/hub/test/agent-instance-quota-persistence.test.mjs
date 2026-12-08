@@ -63,6 +63,22 @@ test("provider quota reaches the durable instance command, including quota-only 
   assert.equal(commands.length, 3, "token-only changes persist Instance accounting with the unchanged observation");
   assert.equal(commands[2].input.presentation.usage.totalTokens, 999);
   assert.equal(commands[1].input.presentation.usage.totalTokens, undefined);
+  assert.equal(commands[0].input.observeQuota, undefined);
+  assert.equal(commands[1].input.observeQuota, undefined);
+  assert.equal(commands[2].input.observeQuota, undefined);
+  // Status-only, token-only (no provider_api), and machine-reachability reproject
+  // writes must skip quota observation even when cached session.presentation holds usage.
+  session.presentation = commands[2].input.presentation;
+  await port.execute(session, { type: "presence_update", status: "busy" });
+  assert.equal(commands.at(-1).input.observeQuota, false);
+  await port.execute(session, { type: "presence_update", usage: { totalTokens: 1234 } });
+  assert.equal(commands.at(-1).input.observeQuota, false);
+  let reachable = true;
+  port.observeMachineReachability(() => reachable);
+  reachable = false;
+  await port.reproject(session);
+  assert.equal(commands.at(-1).input.presentation.offlineReason, "machine_offline");
+  assert.equal(commands.at(-1).input.observeQuota, false);
 });
 
 test("the live status reaches the durable row with the presentation, once per change and again after a reconnect", async () => {
