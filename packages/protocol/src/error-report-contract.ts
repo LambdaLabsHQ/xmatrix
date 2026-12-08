@@ -130,6 +130,13 @@ const remoteFlag: ExtraShape = { kind: "either", of: [flag, { kind: "enum", valu
 const socketFailure = record({ cell: code, durationMs, remote: remoteFlag, reason: code });
 const operationTarget: ExtraShape = { kind: "either", of: [identifier, { kind: "pattern", pattern: ROUTE_TEMPLATE }] };
 
+const databaseFailureItem = record({
+  operation: identifier, shardId: identifier, statement: code, phase: code, queryName: identifier, code: identifier,
+  durationMs, driverReason: code, lockWait, queryWait: lockWait,
+  session: record(Object.fromEntries(["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs", "commitMs",
+    "roundTrips", "queries"].map((key) => [key, durationMs]))),
+});
+
 /**
  * Operational evidence Hub reporters attach as `extra` (packages/hub, db):
  * attempts, phases, codes, error classes, durations, statuses and code
@@ -138,12 +145,12 @@ const operationTarget: ExtraShape = { kind: "either", of: [identifier, { kind: "
  * reader parses. Any other non-scalar extra is dropped.
  */
 const SERVER_EXTRA: Readonly<Record<string, { json: boolean; shape: ExtraShape }>> = {
-  database_failure_attempts: { json: true, shape: list(4, record({
-    operation: identifier, shardId: identifier, statement: code, phase: code, queryName: identifier, code: identifier,
-    durationMs, driverReason: code, lockWait, queryWait: lockWait,
-    session: record(Object.fromEntries(["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs", "commitMs",
-      "roundTrips", "queries"].map((key) => [key, durationMs]))),
-  })) },
+  database_failure_attempts: { json: true, shape: list(4, databaseFailureItem) },
+  ...Object.fromEntries([1, 2, 3, 4].flatMap((slot) => [
+    [`database_failure_${slot}`, { json: true, shape: databaseFailureItem }],
+    [`database_lock_wait_${slot}`, { json: true, shape: lockWait }],
+    [`database_read_wait_${slot}`, { json: true, shape: lockWait }],
+  ])),
   message_search_failure: { json: true, shape: record({
     channelFiltered: flag, authorFilter: code, resumed: flag, cursorPresent: flag,
     scanned: { kind: "number", min: 0, max: 20_000, integer: true },
