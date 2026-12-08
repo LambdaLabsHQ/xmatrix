@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: drop the wood strip between Flow list and Memory band
+
+Removes the intentional 20px (`pt-5`) wood gutter above the Memory section band and the leftover 2px Flow list bottom pad in the unified desktop sidebar (`apps/web/src/components/pages/page-tree-panel.tsx`, `apps/web/src/components/dashboard/workspace-channel-sidebar.tsx`) so the last Flow row meets the Memory band with no safety-distance seam. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: flush unified sidebar Flow/Memory section bands to their rows
 
 Removes the 4px wood strip (`pt-1`) under the flat paper `Flow` and `Memory` section bands in the unified desktop sidebar (`apps/web/src/components/dashboard/workspace-channel-sidebar.tsx`, `apps/web/src/components/pages/page-tree-panel.tsx`) so each band meets its first row with no gap, matching the list rule that a section title sits flush on its rows. Web only. Recovery is a CI-validated beta reverting this change.

@@ -567,7 +567,7 @@ export function PageTreePanel({
   if (embedded) {
     return (
       <section
-        className="app-unified-memory-section flex min-h-0 flex-1 flex-col pt-5"
+        className="app-unified-memory-section flex min-h-0 flex-1 flex-col"
         data-testid="page-tree"
         aria-label="Memory"
       >
