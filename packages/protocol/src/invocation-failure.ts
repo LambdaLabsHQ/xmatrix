@@ -394,7 +394,20 @@ export const HARNESS_SIGNED_OUT_NOTICE_KIND = "xmatrix.harness-signed-out.v1";
 const SIGN_IN_REQUESTER_MAX = 120;
 const SIGN_IN_REASON_MAX = 500;
 
-const LAUNCH_FAILED_BODY = /^Agent launch failed:\s+([\s\S]+?)\s+\(([a-z][a-z0-9_]{0,79})\)\s*$/u;
+const LAUNCH_FAILED_PREFIX = "Agent launch failed:";
+const LAUNCH_FAILURE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,79}$/u;
+
+function parseLaunchFailedBodyCode(body: string): string | null {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith(LAUNCH_FAILED_PREFIX) || !trimmed.endsWith(")")) return null;
+  const openParen = trimmed.lastIndexOf("(");
+  if (openParen <= LAUNCH_FAILED_PREFIX.length) return null;
+  const code = trimmed.slice(openParen + 1, -1);
+  if (!LAUNCH_FAILURE_CODE_PATTERN.test(code)) return null;
+  const middle = trimmed.slice(LAUNCH_FAILED_PREFIX.length, openParen);
+  if (middle.length < 3 || !/^\s/u.test(middle) || !/^\s/u.test(middle[middle.length - 1]!)) return null;
+  return code;
+}
 
 /** Codes that already have a specialized Channel card; the generic launch
  * rejection notice must not steal them. */
@@ -426,10 +439,8 @@ export function launchRejectionNoticeOf(
     const hubBody = typeof body === "string" && body.trim() ? body.trim() : `Agent launch failed: (${code})`;
     return { code, hubBody, ...(summon ? { summon } : {}) };
   }
-  const match = typeof body === "string" ? body.trim().match(LAUNCH_FAILED_BODY) : null;
-  if (!match) return null;
-  const code = match[2]!;
-  if (SPECIALIZED_LAUNCH_NOTICE_CODES.has(code)) return null;
+  const code = typeof body === "string" ? parseLaunchFailedBodyCode(body) : null;
+  if (!code || SPECIALIZED_LAUNCH_NOTICE_CODES.has(code)) return null;
   const summon = metadata ? refusedSummonOf(metadata) : undefined;
   return { code, hubBody: body!.trim(), ...(summon ? { summon } : {}) };
 }
