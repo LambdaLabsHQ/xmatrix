@@ -1066,3 +1066,107 @@ for (const mobile of [false, true]) test(`@auto shows the Agent, machine and mea
   await jev.getByRole("button", { name: "+1" }).click();
   await expect(chips).toHaveCount(4);
 });
+
+test("edited birthplace message with bound :N keeps summon chip, condition highlights, and invocation details", async ({ page }) => {
+  const editedAt = "2026-09-13T00:00:11.000Z";
+  const boundMessageId = "message-bound-ordinal";
+  const fallbackMessageId = "message-bound-fallback";
+  const plainMentionMessageId = "message-plain-ordinal";
+  const boundLaunch = {
+    launchId: "launch:bound:1",
+    channelId: E2E_CHANNEL.id,
+    sourceMessageId: boundMessageId,
+    targetName: "antigravity",
+    targetHarness: "antigravity",
+    runId: "run:bound:1",
+    instanceId: `${E2E_CHANNEL.id}:1`,
+    launchKind: "registration",
+    state: "connected",
+    attempt: 0,
+    retryable: false,
+    createdAt: E2E_NOW,
+    updatedAt: editedAt,
+    preparedAt: E2E_NOW,
+    commandDurableAt: E2E_NOW,
+    admittedAt: E2E_NOW,
+    spawnedAt: E2E_NOW,
+    connectedAt: editedAt,
+    firstReplyAt: editedAt,
+    sourceMention: "@antigravity",
+    activity: { runStatus: "running", phase: "turn_running", updatedAt: editedAt, hostName: "build-box" },
+  };
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 3, lastMessageSequence: 3, historyHeadSequence: 3, updatedAt: editedAt }],
+  });
+  await fixtureJson(page, "bound-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: boundMessageId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: "编号推导出来之后，高亮保留。 @antigravity:1 machine:build-box model:gemini-4-neon-high",
+        sentAt: E2E_NOW,
+        editedAt,
+        entityVersion: 2,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: fallbackMessageId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: "未返回 launch 时依然保留条件高亮。 @antigravity:2 machine:build-box model:gemini-4-neon-high",
+        sentAt: E2E_NOW,
+        editedAt,
+        entityVersion: 2,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: plainMentionMessageId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 3,
+        body: "@antigravity:1 看这里",
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+    ],
+    hasMore: false,
+  });
+  await fixtureJson(page, "bound-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [boundLaunch],
+    rejections: [],
+    continuations: [],
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+
+  // 1. Edited birthplace block with bound `:1` keeps invocation chip + both condition highlights + popover details.
+  const boundMsg = page.locator(`[id="message:${boundMessageId}"]`);
+  const boundChip = boundMsg.locator(".app-mention-invocation");
+  await expect(boundChip).toHaveCount(1);
+  await expect(boundChip.locator(".app-mention-chip-label")).toHaveText(
+    "@antigravity:1 machine:build-box model:gemini-4-neon-high",
+  );
+  await expect(boundChip.locator(".app-summon-condition")).toHaveText([
+    "machine:build-box",
+    "model:gemini-4-neon-high",
+  ]);
+  await expect(boundChip).not.toContainText("Started");
+  await openChip(boundChip);
+  await expect(page.getByRole("dialog")).toContainText("@antigravity:1");
+  await expect(page.getByRole("dialog")).toContainText("build-box");
+  await page.keyboard.press("Escape");
+
+  // 2. Bound declaration with conditions still highlights conditions even when no launch record is present, without flashing Starting.
+  const fallbackMsg = page.locator(`[id="message:${fallbackMessageId}"]`);
+  const fallbackChip = fallbackMsg.locator(".app-mention-invocation");
+  await expect(fallbackChip).toHaveCount(1);
+  await expect(fallbackChip.locator(".app-summon-condition")).toHaveText([
+    "machine:build-box",
+    "model:gemini-4-neon-high",
+  ]);
+  await expect(fallbackChip).not.toContainText("Starting");
+
+  // 3. Bare `@antigravity:1` outside its birthplace block never becomes an invocation chip.
+  const plainMsg = page.locator(`[id="message:${plainMentionMessageId}"]`);
+  await expect(plainMsg.locator(".app-mention-invocation")).toHaveCount(0);
+});

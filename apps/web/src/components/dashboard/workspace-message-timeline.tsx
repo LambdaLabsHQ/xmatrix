@@ -3463,14 +3463,14 @@ const MessageRow = memo(function MessageRow({
 
   const mentionReadMessageScope = useMemo<MentionReadMessageScope>(() => ({
     nornDelivery,
-    launches: contextOnly || message.editedAt ? [] : agentLaunches,
+    launches: contextOnly ? [] : agentLaunches,
     ...(contextOnly || message.editedAt ? {} : { stops: agentStops, stopReceiptsLoaded }),
     rejections: contextOnly ? [] : invocationRejections,
     ...(controlInvocations.length ? { controls: controlInvocations } : {}),
     ...(!contextOnly && message.commandNotices ? { notices: message.commandNotices } : {}),
     ...(!contextOnly && !message.editedAt && message.interruptedInstances?.length ? { interrupts: message.interruptedInstances } : {}),
     continuations: contextOnly || message.editedAt ? [] : continuationInvocations,
-    executions: contextOnly || message.editedAt ? [] : messageTargetEvidence?.executions,
+    executions: contextOnly ? [] : messageTargetEvidence?.executions,
     sourceBody: displayBody, nonOperationalRanges, launchStatusUnavailable, onRetryLaunch: onRetryAgentLaunch,
     ...(!contextOnly && message.own && message.messageId && onLaunchAnyway
       ? { onLaunchAnyway: (m: string) => onLaunchAnyway(message.messageId!, message.body, m) } : {}),
