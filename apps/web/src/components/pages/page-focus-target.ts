@@ -1,5 +1,6 @@
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { EditorView } from "prosemirror-view";
+import { normalizeMemoryMatchText } from "../dashboard/memory-slice-model";
 
 const PAGE_HEADING_TOP_OFFSET_PX = 16;
 
@@ -34,17 +35,11 @@ const highlightTimers = new WeakMap<HTMLElement, number>();
  * strips list markers, task checkboxes, Markdown formatting, and collapses whitespace.
  */
 export function normalizePageFocusText(text: string): string {
-  return text
+  const withoutLead = text
     .replace(/^\s*(?:>\s*)+/gu, "")
     .replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")
-    .replace(/^\[[ xX]\]\s+/u, "")
-    .replace(/`+/gu, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/[*_~>#]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .toLowerCase();
+    .replace(/^\[[ xX]\]\s+/u, "");
+  return normalizeMemoryMatchText(withoutLead);
 }
 
 /**

@@ -72,10 +72,11 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/u;
 const TOP_LEVEL_LIST_ITEM_RE = /^ ?(?:[-*+]|\d+[.)])[ \t]+/u;
 const TABLE_ROW_RE = /^ {0,3}\|.*\|[ \t]*$/u;
 
-function normalizeMatchText(text: string): string {
+/** Normalizes Markdown prose or rendered text into a lowercase plain-text comparison string. */
+export function normalizeMemoryMatchText(text: string): string {
   return text
     .replace(/`+/gu, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/!?\[([^[\]]*)\]\([^()]*\)/gu, "$1")
     .replace(/[*_~>#]+/gu, " ")
     .replace(/\s+/gu, " ")
     .trim()
@@ -206,14 +207,14 @@ function findFocusBlockRange(
   focusTexts: readonly string[],
 ): { readonly focusStart: number; readonly focusEnd: number } | null {
   const needles = focusTexts
-    .map(normalizeMatchText)
+    .map(normalizeMemoryMatchText)
     .filter((needle) => needle.length >= 3);
   if (needles.length === 0) return null;
 
   let first = -1;
   let last = -1;
   for (let i = 0; i < proseBlocks.length; i += 1) {
-    const haystack = normalizeMatchText(proseBlocks[i]!.text);
+    const haystack = normalizeMemoryMatchText(proseBlocks[i]!.text);
     if (!haystack) continue;
     const matched = needles.some((needle) =>
       haystack.includes(needle) || (haystack.length >= 12 && needle.includes(haystack)),
