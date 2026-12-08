@@ -370,58 +370,14 @@ async function openChannelTouchingRelay(browser: import("@playwright/test").Page
   await browser.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
 }
 
-test("a conversation bookmarks the pages it touches, previewing them on hover", async ({ page: browser }) => {
+test("a conversation lists linked Memory pages in Channel Details instead of a duplicate top bookmark strip", async ({ page: browser }) => {
   await openChannelTouchingRelay(browser);
-  const cards = browser.getByTestId("conversation-page-cards");
-  await expect(cards).toContainText("Relay › Status");
-  // Nothing says the section changed, so its small type is what it says now.
-  await expect(cards).toContainText("In progress");
-  const card = cards.getByRole("button", { name: /Relay › Status/u });
-  await card.hover();
-  await expect(browser.getByTestId("conversation-page-preview")).toContainText("In progress");
-  await card.click();
+  await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
+  const detailsMemory = browser.getByTestId("channel-details-memory");
+  await expect(detailsMemory).toContainText("Relay › Status");
+  await detailsMemory.getByRole("button", { name: /Relay › Status/u }).click();
   await expect(browser.getByTestId("pages-view")).toBeVisible();
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
-});
-
-test("a page bookmark preserves and renders leading bold in its status and hover preview", async ({ page: browser }) => {
-  await openChannelTouchingRelay(browser, undefined, async () => {
-    const doc = editedPageDocument(page("p-relay", null, "Relay", "V"), 3);
-    doc.page.body = BODY.replace("In progress", "**状态**：已上线。 *shared* `syntax` ~~old~~ [notes](https://example.test)");
-    await fixtureJson(browser, "page-relay", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay$/u, doc);
-  });
-  const detail = browser.getByTestId("conversation-page-cards").locator(".conversation-page-bookmark-detail");
-  await expect(detail.locator("strong")).toHaveText("状态");
-  await expect(detail.locator("em")).toHaveText("shared");
-  await expect(detail.locator("code")).toHaveText("syntax");
-  await expect(detail.locator("s")).toHaveText("old");
-  await expect(detail).toHaveText("状态：已上线。 shared syntax old notes");
-  await expect(detail.locator("a")).toHaveCount(0);
-  await browser.getByTestId("conversation-page-chip").hover();
-  const preview = browser.getByTestId("conversation-page-preview");
-  await expect(preview.locator("strong")).toHaveText("状态");
-});
-
-test("a bookmark says in small type what the last change to its section did", async ({ page: browser }) => {
-  await openChannelTouchingRelay(browser, undefined, async () => {
-    // claude's revision 3 turned the section's "Planned" into "In progress".
-    await fixtureJson(browser, "page-awareness", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay\/awareness(?:\?.*)?$/u, {
-      pageId: "p-relay", headRevision: 3, blocks: [{ blockId: "status", present: [], discussions: [],
-        updated: { revision: 3, authors: [{ kind: "agent", id: "a1", label: "claude" }],
-          conversationIds: [E2E_CHANNEL.id], createdAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } }],
-    });
-    await fixtureJson(browser, "page-relay-revision-2", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay\?revision=2$/u,
-      { page: { ...page("p-relay", null, "Relay", "V"), body: BODY.replace("In progress", "Planned"),
-        revisionInfo: { revision: 2, kind: "edit", authors: [], conversationIds: [], basedOnRevision: 1, createdAt: NOW } } });
-    const doc = editedPageDocument(page("p-relay", null, "Relay", "V"), 3);
-    doc.page.body = BODY.replace("In progress", "**In progress**");
-    await fixtureJson(browser, "page-relay", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay$/u, doc);
-  });
-  const card = browser.getByTestId("conversation-page-cards").getByRole("button", { name: /Relay › Status/u });
-  await expect(card).toContainText("claude 2h ago");
-  await expect(card).toContainText("In progress");
-  await expect(card.locator(".conversation-page-bookmark-detail strong")).toHaveText("In progress");
-  await expect(card).not.toContainText("Planned");
 });
 
 for (const width of [1000, 1440, 1600]) for (const refused of [false, true]) {
@@ -561,18 +517,24 @@ test.describe("on a phone", () => {
   test.use({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 
   for (const summary of ["Shipping the relay rewrite behind the v2 flag.", undefined]) {
-    test(`the pages a conversation touches share the phone head ${summary ? "with" : "without"} a Summary`, async ({ page: browser }) => {
+    test(`the phone head omits duplicate linked Memory strips ${summary ? "with" : "without"} a Summary and keeps Memory in Details`, async ({ page: browser }) => {
       await openChannelTouchingRelay(browser, summary);
-      // One plaque, not a glass card stacked over a wood one.
-      await expect(browser.getByTestId("conversation-page-cards")).toBeHidden();
+      await expect(browser.getByTestId("conversation-page-cards")).toHaveCount(0);
+      await expect(browser.getByTestId("mobile-conversation-pages")).toHaveCount(0);
       const plaque = browser.locator(".app-mobile-channel-about");
-      await expect(plaque).toHaveCount(1);
-      if (summary) await expect(plaque).toContainText("Shipping the relay rewrite");
-      const chip = plaque.getByTestId("mobile-conversation-pages").getByRole("button", { name: "Relay" });
-      await expect(chip).toBeVisible();
-      const fill = await plaque.evaluate(element => getComputedStyle(element).backgroundColor);
-      await expect(browser.locator(".app-topbar").first()).toHaveCSS("background-color", fill);
-      await chip.click();
+      if (summary) {
+        await expect(plaque).toHaveCount(1);
+        await expect(plaque).toContainText("Shipping the relay rewrite");
+        const fill = await plaque.evaluate(element => getComputedStyle(element).backgroundColor);
+        await expect(browser.locator(".app-topbar").first()).toHaveCSS("background-color", fill);
+        await plaque.getByRole("button", { name: "Open channel Summary" }).click();
+      } else {
+        await expect(plaque).toHaveCount(0);
+        await browser.getByRole("button", { name: "More", exact: true }).tap();
+      }
+      const detailsMemory = browser.getByTestId("channel-details-memory");
+      await expect(detailsMemory).toContainText("Relay › Status");
+      await detailsMemory.getByRole("button", { name: /Relay › Status/u }).click();
       await expect(browser.getByTestId("pages-view")).toBeVisible();
       await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
     });

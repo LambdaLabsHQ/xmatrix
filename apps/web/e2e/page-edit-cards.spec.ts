@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs } from "./workspace-fixtures";
 
 const PAGE = { pageId: "p-plan", parentPageId: null, title: "Bali plan", position: "V", accessMode: "open",
   headRevision: 4, agentSuggestOnly: false, canEdit: true, updatedAt: E2E_NOW };
@@ -48,26 +48,15 @@ async function setupPageEditCardFixtures(
   }
 }
 
-for (const first of ["bookmark", "edit card"] as const) test(`page edits and bookmarks share revisions (${first} loads first), with a way back`, async ({ page }) => {
+test("page edit cards render section diffs cleanly without top bookmark cards, with a way back", async ({ page }) => {
   await setupPageEditCardFixtures(page, {
-    deferAwareness: first === "edit card",
-    deferEdits: first === "bookmark",
     includeUserAsk: true,
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
   const card = page.getByTestId("page-edit-card");
-  const bookmark = page.getByTestId("conversation-page-cards");
-  if (first === "bookmark") {
-    await expect(bookmark).toContainText("claude");
-    await expect(bookmark).toContainText("Leave on 3 November from Shanghai on GA 859.");
-    await releaseFixture(page, "page-edits");
-  } else {
-    await expect(card).toContainText("+2");
-    await releaseFixture(page, "awareness");
-  }
-  await expect(bookmark).toContainText("claude");
-  await expect(bookmark).toContainText("Leave on 3 November from Shanghai on GA 859.");
+  await expect(page.getByTestId("conversation-page-cards")).toHaveCount(0);
+  await expect(card).toContainText("+2");
   await expect(card).toContainText("Bali plan");
   // Folded: the sections changed, lines added and taken out, and two changes on a line each, what the page says
   // now before what was only taken out.
