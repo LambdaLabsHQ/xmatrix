@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   selectionBarVerticalPlacement,
@@ -403,8 +403,16 @@ export interface PageEditorProps {
   /** The page's sections, whenever they change. */
   onBlocks?: (blocks: PageDocBlock[]) => void;
   actions?: PageSectionActions;
-  /** A section to bring into view; a new `seq` follows again. */
-  follow?: { blockId: string; seq: number; align?: "center" | "start" } | null;
+  /** A section or specific focus line to bring into view; a new `seq` follows again. */
+  follow?: {
+    blockId: string;
+    seq: number;
+    align?: "center" | "start";
+    focusTexts?: readonly string[];
+    behavior?: "instant" | "smooth";
+    highlight?: boolean;
+  } | null;
+  onFollowApplied?: (seq: number) => void;
   /** Each new value puts the writer's caret at the end of the text, to go on writing there. */
   writeOn?: number;
   onOpenConversation?: (conversationId: string) => void;
@@ -457,7 +465,7 @@ export interface PageEditorProps {
 }
 
 export function PageEditor({ session, canEdit, visible = true, pendingCaret = null, onPendingCaretApplied,
-  onBlockChange, onBlocks, actions, follow, writeOn,
+  onBlockChange, onBlocks, actions, follow, onFollowApplied, writeOn,
   onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
   onFocusConversation, inlineComments,
   onAnchorOffsets, cursorPresence, cursorFace, onReady,
@@ -1162,9 +1170,24 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     return () => { renameTitleRef.current = null; };
   }, [canEdit, renameTitleRef]);
 
-  useEffect(() => {
-    if (view.current && follow) scrollToSection(view.current, follow.blockId, follow.align);
-  }, [follow]);
+  const appliedFollowSeqRef = useRef(0);
+  const onFollowAppliedRef = useRef(onFollowApplied);
+  onFollowAppliedRef.current = onFollowApplied;
+  useLayoutEffect(() => {
+    if (!follow || !visible) return;
+    if (appliedFollowSeqRef.current === follow.seq) return;
+    const current = view.current;
+    if (!current || current.isDestroyed) return;
+    const landed = scrollToSection(current, follow.blockId, follow.align ?? "center", {
+      focusTexts: follow.focusTexts,
+      behavior: follow.behavior ?? "smooth",
+      highlight: follow.highlight,
+    });
+    if (landed) {
+      appliedFollowSeqRef.current = follow.seq;
+      onFollowAppliedRef.current?.(follow.seq);
+    }
+  }, [follow, visible, drawn]);
   useEffect(() => {
     const current = view.current;
     if (!current || !writeOn) return;

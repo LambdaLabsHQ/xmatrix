@@ -1,8 +1,11 @@
+import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
+import type { Node as DocNode } from "prosemirror-model";
 import { PageLiveSession } from "@/lib/pages/page-live-session";
 import { WarmSessionLruPool } from "./warm-session-lru-pool";
 
 const DEFAULT_MAX_PARKED_DOCUMENTS = 6;
 const DEFAULT_IDLE_TTL_MS = 120_000;
+const MAX_PARSED_PREVIEW_DOCS = 8;
 
 export interface DocumentSessionUser {
   readonly id?: string;
@@ -42,6 +45,7 @@ export class DocumentSessionPool {
   private readonly createSession: NonNullable<DocumentSessionPoolOptions["createSession"]>;
   private scope: { readonly spaceId: string; readonly userId: string; token: string } | null = null;
   private readonly store: WarmSessionLruPool<PageLiveSession, undefined>;
+  private readonly parsedDocs = new Map<string, DocNode>();
 
   constructor(options: DocumentSessionPoolOptions = {}) {
     this.createSession = options.createSession ?? ((input) => new PageLiveSession(input));
@@ -77,6 +81,7 @@ export class DocumentSessionPool {
   setScope(spaceId: string | null, userId: string | null, token: string | null): void {
     if (!spaceId || !userId || !token) {
       this.scope = null;
+      this.parsedDocs.clear();
       this.store.clearParked();
       return;
     }
@@ -89,7 +94,31 @@ export class DocumentSessionPool {
       return;
     }
     this.scope = { spaceId, userId, token };
+    this.parsedDocs.clear();
     this.store.clearParked();
+  }
+
+  /** Returns a scoped, bounded-LRU ProseMirror `DocNode` for `markdown` so static preview paints in microseconds. */
+  getOrParseDoc(markdown: string): DocNode {
+    const hit = this.parsedDocs.get(markdown);
+    if (hit) {
+      this.parsedDocs.delete(markdown);
+      this.parsedDocs.set(markdown, hit);
+      return hit;
+    }
+    const doc = markdownToPageDoc(markdown);
+    if (this.parsedDocs.size >= MAX_PARSED_PREVIEW_DOCS) {
+      const oldest = this.parsedDocs.keys().next().value;
+      if (oldest !== undefined) this.parsedDocs.delete(oldest);
+    }
+    this.parsedDocs.set(markdown, doc);
+    return doc;
+  }
+
+  /** Pre-parses `markdown` into the Space/user-scoped LRU cache ahead of click. */
+  warmParsedDoc(markdown: string | null | undefined): void {
+    if (!markdown || this.parsedDocs.has(markdown)) return;
+    this.getOrParseDoc(markdown);
   }
 
   prewarm(input: DocumentSessionAcquireInput): void {
@@ -150,6 +179,7 @@ export class DocumentSessionPool {
 
   destroyAll(): void {
     this.scope = null;
+    this.parsedDocs.clear();
     this.store.clearParked();
   }
 }

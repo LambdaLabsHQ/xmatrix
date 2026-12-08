@@ -24,6 +24,7 @@ import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests }
 import { NEW_PAGE_ID, type PageCreation } from "./page-creation";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { preloadDocumentEditor } from "@/components/document/lazy-document-editor";
+import { preloadPagesSurface } from "@/components/document/lazy-pages-surface";
 import { PageTreeRow } from "./page-tree-row";
 import { usePageRowDrag } from "./page-tree-drag";
 import { pageTreeAfterDrop, type PageDrop } from "./page-tree-move";
@@ -120,8 +121,8 @@ export function pageLinksQuery(userId: string | null, spaceId: string, pageId: s
 }
 
 export function preloadPageChunks() {
+  void preloadPagesSurface().catch(() => undefined);
   void preloadDocumentEditor().catch(() => undefined);
-  void import("./page-document-static").catch(() => undefined);
 }
 
 const names = (agents: readonly PageTreeAgent[]) => {
