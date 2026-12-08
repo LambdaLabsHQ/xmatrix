@@ -391,7 +391,7 @@ export function UnifiedOverviewEntry({
         left={left}
         selected={selected}
         onOpen={onOpen}
-        className="app-unified-overview-row"
+        className="app-unified-overview-row [--app-overview-row-start:18px]"
       />
     </div>
   );
