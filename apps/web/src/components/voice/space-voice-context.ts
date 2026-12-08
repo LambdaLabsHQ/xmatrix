@@ -26,6 +26,7 @@ export interface VoiceChannelMessageEntry {
   id: string;
   sequence?: number;
   author: string;
+  authorUserId?: string;
   kind?: string;
   body: string;
   editedAt?: string | null;
@@ -72,10 +73,16 @@ export function normalizeChannelMessagesForVoice(
     const body = (msg.body ?? "").trim();
     if (!body) continue;
     const author = (msg.from?.label || msg.from?.agentName || msg.from?.kind || "member").trim();
+    const authorUserId =
+      msg.from?.kind === "user"
+        ? msg.from.userId ||
+          (msg.from.identityId?.startsWith("user:") ? msg.from.identityId.slice("user:".length) : undefined)
+        : undefined;
     entries.push({
       id: msg.messageId,
       ...(typeof msg.sequence === "number" ? { sequence: msg.sequence } : {}),
       author,
+      ...(authorUserId ? { authorUserId } : {}),
       kind: msg.from?.kind,
       body,
       editedAt: msg.editedAt ?? null,

@@ -27,6 +27,7 @@ import { statusInkClass } from "@/components/ui/status-tone";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { DocumentComposeContext } from "./document-block-controls";
+import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import {
   LazyLiveBlockEditor,
   preloadLiveBlockEditor,
@@ -100,6 +101,9 @@ export interface MemoryLiveBlockWindowProps {
   readonly onOpenPage: (pageId: string, blockId?: string | null) => void;
   /** Closes/collapses an inline window, or detaches a placed block (`unplace`) without deleting Memory truth. */
   readonly onClose?: () => void;
+  /** Unlinks a linked Memory page from this Flow (Memory page stays intact). */
+  readonly onUnlink?: () => void;
+  readonly unlinkPending?: boolean;
   /** Allows collapsing the embedded Memory slice down to its header bar. */
   readonly collapsible?: boolean;
   /** When true, hides silently instead of rendering an unavailable banner if the Memory slice cannot be resolved. */
@@ -140,6 +144,8 @@ export function MemoryLiveBlockWindow({
   canWriteHost = true,
   onOpenPage,
   onClose,
+  onUnlink,
+  unlinkPending = false,
   collapsible = false,
   hideWhenUnavailable = false,
   embeddedInEditCard = false,
@@ -151,6 +157,14 @@ export function MemoryLiveBlockWindow({
   const queryClient = useQueryClient();
   const identity = { userId: user?.id ?? "anonymous" };
   const editorChunkReady = useLiveBlockEditorReady();
+  const documentSessionPool = useDocumentSessionPool();
+  const openFullPrewarmProps = useMemo(() => ({
+    onPointerEnter: () => documentSessionPool?.prewarmDocument(pageId),
+    onPointerLeave: () => documentSessionPool?.cancelPrewarm(pageId),
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (event.button === 0) documentSessionPool?.prewarmDocument(pageId, { immediate: true });
+    },
+  }), [documentSessionPool, pageId]);
 
   const [editing, setEditing] = useState(false);
   const [editCaret, setEditCaret] = useState<LiveBlockCaretTarget | undefined>(undefined);
@@ -576,6 +590,7 @@ export function MemoryLiveBlockWindow({
           type="button"
           data-testid="memory-live-window-breadcrumb"
           title={`Open full Memory page: ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
+          {...openFullPrewarmProps}
           onClick={() => onOpenPage(pageId, openTargetBlock)}
           className="group/crumb flex min-w-[12.5rem] flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
@@ -674,7 +689,20 @@ export function MemoryLiveBlockWindow({
               <X className="size-3.5" aria-hidden="true" />
             </button>
           )}
-          {!placedBlock && !embeddedInEditCard && onClose && (
+          {!placedBlock && !embeddedInEditCard && onUnlink && (
+            <button
+              type="button"
+              data-testid="memory-live-window-unlink"
+              title={`Unlink ${resolvedTitle} from this flow`}
+              aria-label={`Unlink ${resolvedTitle}`}
+              disabled={unlinkPending}
+              onClick={onUnlink}
+              className={iconButtonClass}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+          {!placedBlock && !embeddedInEditCard && !onUnlink && onClose && (
             <button
               type="button"
               data-testid="memory-live-window-close"
@@ -799,6 +827,7 @@ export function MemoryLiveBlockWindow({
                   <button
                     type="button"
                     data-testid="memory-live-window-open-full"
+                    {...openFullPrewarmProps}
                     onClick={() => onOpenPage(pageId, openTargetBlock)}
                     className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 font-medium text-foreground/85 transition-colors hover:text-foreground hover:underline hover:underline-offset-2 md:min-h-0"
                   >

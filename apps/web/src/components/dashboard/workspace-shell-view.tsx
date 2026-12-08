@@ -83,6 +83,7 @@ import { channelReferences, MessageReferenceCatalogProvider, type ChannelReferen
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
 import { sameValue } from "../../lib/same-value";
 import { ManageSecretsProvider } from "./secret-request-card";
+import { DocumentSessionPoolProvider } from "@/components/document/document-session-context";
 import { CodexVoiceProvider } from "@/components/voice/codex-voice-provider";
 import type { VoiceActiveSurface } from "@/components/voice/space-voice-context";
 import { machinesInSpace, spaceChannelIdSet } from "./space-scoped-tool-content";
@@ -597,15 +598,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const linkedConversationPages = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
-    token: !isMobileViewport && view === "messages" && selectedChannel && !composingConversation
+    token: selectedChannel && !composingConversation
       ? (token ?? null)
       : null,
   });
   const linkedMemoryPageIds = useMemo(
-    () => (linkedConversationPages.length > 0
+    () => (!isMobileViewport && view === "messages" && linkedConversationPages.length > 0
       ? new Set(linkedConversationPages.map((p) => p.pageId))
       : undefined),
-    [linkedConversationPages],
+    [isMobileViewport, linkedConversationPages, view],
   );
   const selectedPageLinksQuery = useQuery({
     ...pageLinksQuery(user?.id ?? null, currentSpaceId ?? "", selectedPageId ?? "", token ?? ""),
@@ -2487,17 +2488,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ) : undefined}
         />
       )}
-      {!companion && !isDraftSurface && selectedChannel && token && (
-        <DocumentComposeContext.Provider value={documentComposeContext}>
-          <FlowPlacedMemoryWindows
-            spaceId={selectedChannel.spaceId}
-            channelId={selectedChannel.id}
-            token={token}
-            canWriteFlow={canUseSelectedChannel}
-            onOpenPage={openPageAt}
-          />
-        </DocumentComposeContext.Provider>
-      )}
       {!isDraftSurface && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
       {!isDraftSurface && showSpaceFirstTask && (
         <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
@@ -2568,6 +2558,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         threadRootChannel={isDraftSurface ? undefined : selectedThreadRootContext?.channel}
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
+        documentHeaderSlot={!companion && !isDraftSurface && selectedChannel && token ? (
+          <FlowPlacedMemoryWindows
+            spaceId={selectedChannel.spaceId}
+            channelId={selectedChannel.id}
+            token={token}
+            canWriteFlow={canUseSelectedChannel}
+            onOpenPage={openPageAt}
+          />
+        ) : undefined}
+        linkedMemoryPages={
+          isDraftSurface
+            ? undefined
+            : placement === "beside-page" && selectedPageId
+              ? linkedConversationPages.filter((entry) => entry.pageId !== selectedPageId)
+              : linkedConversationPages
+        }
         desktopDocumentFlow={unifiedDocumentTail}
         draftChannelMode={isDraftSurface}
         timelineEditBridgeRef={timelineEditBridgeRef}
@@ -2657,7 +2663,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
-      onOpenPage={openPageAt}
       mobileOverlayOpen={mobileChannelDetailsOpen}
       mobileOverlayMode={mobileDetailsOverlayMode}
       onCloseMobileOverlay={closeDetailsOverlay}
@@ -2771,6 +2776,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <MessageReferenceCatalogProvider catalog={messageReferenceCatalog}>
     <MachineLinkProvider links={machineLinks}>
     <ManageSecretsProvider value={manageSecrets}>
+    <DocumentSessionPoolProvider
+      spaceId={currentSpaceId}
+      userId={user.id}
+      userName={user.name || user.email || ""}
+      token={token}
+    >
     <CodexVoiceProvider
       spaceId={currentSpaceId ?? ""}
       spaceName={currentSpace?.name ?? "Space"}
@@ -3146,6 +3157,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       />
     </div>
     </CodexVoiceProvider>
+    </DocumentSessionPoolProvider>
     </ManageSecretsProvider>
     </MachineLinkProvider>
     </MessageReferenceCatalogProvider>

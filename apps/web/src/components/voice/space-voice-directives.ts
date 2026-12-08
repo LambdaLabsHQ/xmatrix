@@ -12,6 +12,7 @@ import {
   type VoiceSpacePageSummary,
 } from "./space-voice-context";
 import type { ViewportController, VoiceDirective } from "./viewport-bridge";
+import type { SpaceVoiceWatcher } from "./space-voice-watcher";
 
 export interface PendingVoiceSend {
   channelId: string;
@@ -36,6 +37,8 @@ export interface SpaceVoiceDirectiveEnv {
   onOpenPage: (pageId: string) => void;
   onOpenChannel: (channelId: string) => void;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
+  watcher?: SpaceVoiceWatcher | null;
+  getRecentActivity?: () => readonly string[];
 }
 
 export interface SpaceVoiceDirectiveResult {
@@ -232,6 +235,55 @@ export async function executeSpaceVoiceDirectives(
       env.onStatusLabel(`Confirm send to #${targetChannelTitle}`);
       replyParts.push(
         `Staged message draft for #${targetChannelTitle} awaiting explicit user confirmation in the Voice dock (not sent yet): ${directive.text}`,
+      );
+      executed = true;
+      continue;
+    }
+
+    if (directive.kind === "watch") {
+      if (!env.watcher) {
+        replyParts.push("Background watching is unavailable in this voice session.");
+        continue;
+      }
+      const raw = directive.target.trim();
+      const lower = raw.toLowerCase();
+      const matchedChannel =
+        lower !== "all" && lower !== "space" && lower !== "all_channels"
+          ? resolveVoiceChannelTarget(raw, env.channels)
+          : null;
+      const pages = matchedChannel ? env.pages : await ensureSpaceVoicePages(env);
+      const matchedPage =
+        !matchedChannel && lower !== "all" && lower !== "space" && lower !== "all_channels"
+          ? resolveVoicePageTarget(raw, pages)
+          : null;
+      const watch = await env.watcher.addWatch(
+        matchedChannel
+          ? { scope: "channels", channels: [{ id: matchedChannel.id, name: matchedChannel.name }], mode: "hybrid" }
+          : matchedPage
+            ? { scope: "pages", pages: [{ pageId: matchedPage.pageId, title: matchedPage.title }], mode: "hybrid" }
+            : lower === "space" || /整个|全局|space/iu.test(raw)
+              ? { scope: "space", mode: "hybrid" }
+              : { scope: "all_channels", mode: "hybrid" },
+      );
+      env.onStatusLabel(`Watching ${watch.label}`);
+      replyParts.push(
+        `Started live watch "${watch.label}" (${watch.id}, mode: ${watch.mode}). Will stay completely silent until genuine updates arrive.`,
+      );
+      executed = true;
+      continue;
+    }
+
+    if (directive.kind === "unwatch") {
+      if (!env.watcher) {
+        replyParts.push("No active watches.");
+        continue;
+      }
+      const res = env.watcher.removeWatch(directive.target || "all");
+      env.onStatusLabel(res.remaining > 0 ? `Watching (${res.remaining})` : "Stopped watching");
+      replyParts.push(
+        res.removed.length > 0
+          ? `Stopped ${res.removed.length} watch(es): ${res.removed.map((w) => w.label).join(", ")}.`
+          : "No matching active watches were found.",
       );
       executed = true;
       continue;

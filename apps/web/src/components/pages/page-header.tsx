@@ -354,7 +354,7 @@ export function PageHeader(props: PageHeaderProps) {
               variant="ghost"
               size="sm"
               title={lastEdit ?? "Version history"}
-              aria-label={`History${visitFresh ? ", changed since your last visit" : ""}`}
+              aria-label={`Version history${visitFresh ? ", changed since your last visit" : ""}`}
               onClick={onOpenHistory}
             >
               <History />

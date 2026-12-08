@@ -52,6 +52,19 @@ test("codex voice request parser validates start, append_context, and stop paylo
   });
   assert.equal(append.action, "append_context");
 
+  const appendSpeech = parseCodexVoiceRequest({
+    requestId,
+    sessionId,
+    action: "append_speech",
+    text: "Update in #release: beta.510 is now live.",
+  });
+  assert.deepEqual(appendSpeech, {
+    requestId,
+    sessionId,
+    action: "append_speech",
+    text: "Update in #release: beta.510 is now live.",
+  });
+
   const toolResult = parseCodexVoiceRequest({
     requestId,
     sessionId,
@@ -104,6 +117,7 @@ test("codex voice request parser validates start, append_context, and stop paylo
     { requestId, sessionId, action: "start", sdpOffer: "   " },
     { requestId, sessionId, action: "start", sdpOffer: "x".repeat(70_000) },
     { requestId, sessionId, action: "append_context", role: "system", text: "hi" },
+    { requestId, sessionId, action: "append_speech", text: "   " },
     { requestId, sessionId, action: "tool_result", callId: "", success: true, text: "ok" },
     { requestId, sessionId, action: "tool_result", callId: "c1", success: "yes", text: "ok" },
     {
@@ -153,6 +167,14 @@ test("codex voice result parser enforces action, status, and session binding", (
   assert.equal(polled.nextSeq, 3);
   assert.equal(polled.events?.length, 3);
   assert.equal(polled.events?.[2]?.tool, "space_page_search");
+
+  assert.equal(
+    parseCodexVoiceResult(
+      { sessionId, action: "append_speech", status: "sent" },
+      { sessionId, action: "append_speech" },
+    ).status,
+    "sent",
+  );
 
   assert.equal(
     parseCodexVoiceResult(

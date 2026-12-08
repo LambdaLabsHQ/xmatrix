@@ -1,10 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
-import { createPortal } from "react-dom";
-import { Check, ChevronLeft, FileText, Loader2, MessageSquare, Users } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "@/components/dashboard/row-frames";
+import { Check, FileText, Loader2, MessageSquare, Users } from "lucide-react";
+import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import { DetailBlock } from "@/components/dashboard/workspace-admin-views";
 import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
 import type { DocumentOutlineEntry } from "@/components/dashboard/document-heading-outline-model";
@@ -61,15 +58,6 @@ export function PageDetailsDrawer({
   readonly overlayOpen?: boolean;
   readonly onCloseOverlay?: () => void;
 }) {
-  useEffect(() => {
-    if (!overlayOpen || !onCloseOverlay) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseOverlay();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [overlayOpen, onCloseOverlay]);
-
   const handleSelectOutline = onSelectOutlineEntry
     ? (entry: DocumentOutlineEntry) => {
         if (overlayOpen) onCloseOverlay?.();
@@ -264,55 +252,17 @@ export function PageDetailsDrawer({
     </div>
   );
 
-  if (overlayOpen && onCloseOverlay && typeof document !== "undefined") {
-    return createPortal(
-      <div
-        className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex justify-end bg-black/15"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Page details"
-        data-testid="page-details-drawer"
-        onClick={(event) => {
-          if (event.target === event.currentTarget) onCloseOverlay();
-        }}
-      >
-        <div
-          data-details-drawer="overlay"
-          className="app-details app-mobile-channel-details-surface flex min-h-0 w-full flex-col bg-background md:max-w-[22rem] md:border-l md:border-border"
-        >
-          <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 px-4 py-3">
-            <button
-              type="button"
-              title="Back to page"
-              aria-label="Back to page"
-              onClick={onCloseOverlay}
-              className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted/30 hover:text-foreground"
-            >
-              <ChevronLeft className="size-5" />
-            </button>
-            <div className="min-w-0 flex-1">
-              <h2 className="truncate text-base font-semibold">Page details</h2>
-              {pageTitle && (
-                <p className="truncate text-sm text-muted-foreground" title={pageTitle}>
-                  {pageTitle}
-                </p>
-              )}
-            </div>
-          </header>
-          {detailsBody}
-        </div>
-      </div>,
-      document.body,
-    );
-  }
-
   return (
-    <aside
-      aria-label="Page details"
-      data-testid="page-details-drawer"
-      className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+    <DocumentDetailsDrawerFrame
+      ariaLabel="Page details"
+      testId="page-details-drawer"
+      overlayTitle="Page details"
+      overlaySubtitle={pageTitle}
+      backLabel="Back to page"
+      overlayOpen={overlayOpen}
+      onCloseOverlay={onCloseOverlay}
     >
       {detailsBody}
-    </aside>
+    </DocumentDetailsDrawerFrame>
   );
 }

@@ -63,6 +63,11 @@ import {
   executeSpaceVoiceToolCall,
   SPACE_VOICE_DYNAMIC_TOOLS,
 } from "./space-voice-tools";
+import { subscribeSpaceLiveEvents } from "./space-live-events";
+import {
+  SpaceVoiceWatcher,
+  type SpaceVoiceWatchSummary,
+} from "./space-voice-watcher";
 import {
   buildVoiceSystemInstructions,
   captureViewportSnapshot,
@@ -150,6 +155,7 @@ export function CodexVoiceProvider({
   const [lastAction, setLastAction] = useState<string | null>(null);
   const [pendingSend, setPendingSend] = useState<PendingVoiceSend | null>(null);
   const [sendingPending, setSendingPending] = useState(false);
+  const [activeWatches, setActiveWatches] = useState<SpaceVoiceWatchSummary[]>([]);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
 
@@ -174,6 +180,8 @@ export function CodexVoiceProvider({
   const pageTextSnapshotRef = useRef<{ pageId: string; text: string } | null>(null);
   const lastViewportActionAtRef = useRef<number>(0);
   const fetchedPagesRef = useRef<VoiceSpacePageSummary[]>([]);
+  const watcherRef = useRef<SpaceVoiceWatcher | null>(null);
+  const recentActivityRef = useRef<string[]>([]);
 
   const normalizedMessages = useMemo(
     () => normalizeChannelMessagesForVoice(activeChannelMessages),
@@ -232,6 +240,9 @@ export function CodexVoiceProvider({
   const resetSessionSurfaceState = useCallback(() => {
     viewportRef.current?.dispose();
     viewportRef.current = null;
+    watcherRef.current?.dispose();
+    watcherRef.current = null;
+    recentActivityRef.current = [];
     focusedBlockIdRef.current = undefined;
     lastViewportDigestRef.current = "";
     lastSurfaceKeyRef.current = "";
@@ -241,6 +252,7 @@ export function CodexVoiceProvider({
     setLastAction(null);
     setPendingSend(null);
     setSendingPending(false);
+    setActiveWatches([]);
   }, []);
 
   const stopVoice = useCallback(async (options?: { notifyRemote?: boolean; keepalive?: boolean }) => {
@@ -265,6 +277,8 @@ export function CodexVoiceProvider({
     return () => {
       viewportRef.current?.dispose();
       viewportRef.current = null;
+      watcherRef.current?.dispose();
+      watcherRef.current = null;
       void slot?.stop();
     };
   }, []);
@@ -336,6 +350,8 @@ export function CodexVoiceProvider({
       onPagesLoaded: (loaded) => {
         fetchedPagesRef.current = loaded;
       },
+      watcher: watcherRef.current,
+      getRecentActivity: () => recentActivityRef.current,
     };
   }, []);
 
@@ -494,6 +510,137 @@ export function CodexVoiceProvider({
       void activeSession.appendContext("developer", diffText);
     }
   }, [activeChannelId, isLive, normalizedMessages, surfaceKind, surfaceTitle]);
+
+  // Global Space-wide live event awareness & background watch/silent-poll engine.
+  useEffect(() => {
+    if (!isLive || !spaceId) return;
+    const slot = slotRef.current;
+    const activeSession = slot?.current() ?? null;
+    if (!slot || !activeSession) return;
+
+    const watcher = new SpaceVoiceWatcher({
+      spaceId,
+      currentUserId: user?.id ?? null,
+      getChannels: () => liveRef.current.channels,
+      getPages: () => liveRef.current.pages,
+      fetchChannelMessages: async (channelId, limit, signal) => {
+        const activeToken = liveRef.current.token;
+        if (!activeToken) return [];
+        return fetchVoiceChannelHistory(channelId, activeToken, limit, signal);
+      },
+      fetchPage: async (pageId, signal) => {
+        const activeToken = liveRef.current.token;
+        if (!activeToken) return null;
+        const { page: doc } = await pageApi.read(spaceId, pageId, activeToken, undefined, signal);
+        return {
+          title: doc.title || pageId,
+          revision: doc.revisionInfo?.revision ?? doc.headRevision,
+          body: doc.body ?? "",
+        };
+      },
+      fetchOverview: async (signal) => {
+        const activeToken = liveRef.current.token;
+        if (!activeToken) return [];
+        const overview = await pageApi.overview(spaceId, activeToken, signal);
+        return overview.results.map((item) => ({
+          pageId: item.pageId,
+          title: item.title,
+          revision: item.revision,
+          text: item.text ?? "",
+          authors: item.authors.map((a) => a.label).filter(Boolean),
+        }));
+      },
+      fetchWaitingRequests: async (signal) => {
+        const activeToken = liveRef.current.token;
+        if (!activeToken) return [];
+        const requests = await pageApi.waitingRequests(spaceId, activeToken, signal);
+        return requests.map((req) => ({
+          id: req.messageId || `${req.channelId}:${req.deliveredAt}`,
+          channelId: req.channelId,
+          ...(req.pageName ? { pageName: req.pageName } : {}),
+          title:
+            typeof req.card.question === "string"
+              ? req.card.question
+              : typeof req.card.title === "string"
+                ? req.card.title
+                : JSON.stringify(req.card).slice(0, 180),
+          deliveredAt: req.deliveredAt,
+        }));
+      },
+      onWatchesChanged: (nextWatches) => {
+        if (slot.isCurrentSession(activeSession)) {
+          setActiveWatches(nextWatches);
+        }
+      },
+      onAnnounce: async (announcement) => {
+        if (!slot.isCurrentSession(activeSession)) return;
+        setLastAction(announcement.summaryLabel);
+        await activeSession.appendContext("developer", announcement.contextText);
+        if (!slot.isCurrentSession(activeSession)) return;
+        await activeSession.speakProactively(announcement.speechPrompt);
+      },
+    });
+    if (liveRef.current.activeChannelId && liveRef.current.normalizedMessages.length > 0) {
+      watcher.seedChannelBaseline(liveRef.current.activeChannelId, liveRef.current.normalizedMessages);
+    }
+    watcherRef.current?.dispose();
+    watcherRef.current = watcher;
+
+    // Maintain a compact, rate-limited silent Space activity awareness stream across
+    // ALL channels (not just the currently open one) without ever triggering speech.
+    const pendingSilentDigest = new Map<string, string>();
+    let silentDigestTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushSilentDigest = () => {
+      silentDigestTimer = null;
+      if (!slot.isCurrentSession(activeSession) || pendingSilentDigest.size === 0) return;
+      const lines = [...pendingSilentDigest.values()].slice(-5);
+      pendingSilentDigest.clear();
+      void activeSession.appendContext(
+        "developer",
+        `[Space Activity — silent awareness across other channels; do not speak unprompted]\n${lines.join("\n")}`,
+      );
+    };
+
+    const unsubscribe = subscribeSpaceLiveEvents((event) => {
+      if (!slot.isCurrentSession(activeSession)) return;
+      watcher.handleLiveEvent(event);
+
+      const belongsToSpace =
+        event.spaceId === spaceId ||
+        (!event.spaceId &&
+          event.kind === "channel_message" &&
+          liveRef.current.channels.some((c) => c.id === event.channelId));
+      if (!belongsToSpace) return;
+
+      if (event.kind === "channel_message") {
+        const chName =
+          liveRef.current.channels.find((c) => c.id === event.channelId)?.name || event.channelName;
+        const snippet = event.message.body.replace(/\s+/gu, " ").trim().slice(0, 120);
+        const line = `- #${chName} [${event.message.author} ${event.change === "edited" ? "edited" : "posted"}]: ${snippet}`;
+        recentActivityRef.current = [...recentActivityRef.current.slice(-29), line];
+        // Active channel already syncs verbatim diffs above; keep other channels silently synced here.
+        if (
+          !event.isOwnMessage &&
+          !(liveRef.current.activeSurface.kind === "channel" && liveRef.current.activeSurface.id === event.channelId)
+        ) {
+          pendingSilentDigest.set(event.channelId, line);
+          if (!silentDigestTimer) {
+            silentDigestTimer = setTimeout(flushSilentDigest, 8_000);
+          }
+        }
+      } else if (event.kind === "channel_created") {
+        const line = `- New channel created: #${event.channelName}`;
+        recentActivityRef.current = [...recentActivityRef.current.slice(-29), line];
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      if (silentDigestTimer) clearTimeout(silentDigestTimer);
+      if (watcherRef.current === watcher) watcherRef.current = null;
+      watcher.dispose();
+    };
+  }, [isLive, spaceId, user?.id]);
 
   const launchVoiceSessionWithTicket = useCallback(
     async (
@@ -703,6 +850,8 @@ export function CodexVoiceProvider({
                 d.kind === "open_channel" ||
                 d.kind === "read_channel" ||
                 d.kind === "list_space" ||
+                d.kind === "watch" ||
+                d.kind === "unwatch" ||
                 d.kind === "send",
             );
             const shouldRun =
@@ -916,6 +1065,13 @@ export function CodexVoiceProvider({
         transcriptOpen={transcriptOpen}
         pendingSend={pendingSend}
         sendingPending={sendingPending}
+        activeWatches={activeWatches}
+        onClearWatches={() => {
+          const res = watcherRef.current?.removeWatch("all");
+          if (res && res.removed.length > 0) {
+            setLastAction("Stopped watching");
+          }
+        }}
         onConfirmPendingSend={() => void confirmPendingSend()}
         onCancelPendingSend={cancelPendingSend}
         onToggleTranscript={() => setTranscriptOpen((open) => !open)}

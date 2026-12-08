@@ -387,18 +387,18 @@ function activeTextblockSnapshot(state: EditorState): {
   return { blockStart, text, start, end: start };
 }
 
-export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, follow, writeOn,
-  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
-  onFocusConversation, inlineComments,
-  onAnchorOffsets, cursorPresence, cursorFace, onReady,
-  suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons }: {
+export interface PageEditorProps {
   session: PageLiveSession;
   /** Who wrote what, revealed on hover in the left margin gutter. */
   blame?: PageBlameSource;
   /** What an empty page asks for instead of its title: someone co-writing it asks for its first line. */
   placeholder?: string;
   canEdit: boolean;
+  /** True once the editor wrapper is visible (not `hidden`) so coordinate-based focus can run safely. */
+  visible?: boolean;
+  /** Click coordinates captured on the static preview before live sync finished; applied on first visible frame. */
+  pendingCaret?: { readonly left: number; readonly top: number; readonly seq: number } | null;
+  onPendingCaretApplied?: (seq: number) => void;
   onBlockChange?: (blockId: string) => void;
   /** The page's sections, whenever they change. */
   onBlocks?: (blocks: PageDocBlock[]) => void;
@@ -454,7 +454,15 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   insertMediaRef?: MutableRefObject<(() => void) | null>;
   /** Imperative handle for the sticky PageHeader to rename the document's leading `# H1` in Yjs. */
   renameTitleRef?: MutableRefObject<((title: string) => void) | null>;
-}) {
+}
+
+export function PageEditor({ session, canEdit, visible = true, pendingCaret = null, onPendingCaretApplied,
+  onBlockChange, onBlocks, actions, follow, writeOn,
+  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, focusedConversationId = null, readCard = null,
+  onFocusConversation, inlineComments,
+  onAnchorOffsets, cursorPresence, cursorFace, onReady,
+  suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
+  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons }: PageEditorProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
@@ -1164,6 +1172,27 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     current.focus();
   }, [writeOn]);
 
+  const appliedPendingCaretSeqRef = useRef(0);
+  const onPendingCaretAppliedRef = useRef(onPendingCaretApplied);
+  onPendingCaretAppliedRef.current = onPendingCaretApplied;
+  useEffect(() => {
+    if (!pendingCaret || !visible || !canEdit) return;
+    if (appliedPendingCaretSeqRef.current === pendingCaret.seq) return;
+    const current = view.current;
+    if (!current || current.isDestroyed) return;
+    appliedPendingCaretSeqRef.current = pendingCaret.seq;
+    const coords = current.posAtCoords({ left: pendingCaret.left, top: pendingCaret.top });
+    const targetSelection = coords
+      ? TextSelection.near(
+          current.state.doc.resolve(Math.max(0, Math.min(coords.pos, current.state.doc.content.size))),
+        )
+      : Selection.atEnd(current.state.doc);
+    current.dispatch(current.state.tr.setSelection(targetSelection));
+    current.focus();
+    localCursorSyncRef.current?.();
+    onPendingCaretAppliedRef.current?.(pendingCaret.seq);
+  }, [pendingCaret, visible, canEdit, drawn]);
+
   const suggestionReport = useRef(onSuggestions);
   suggestionReport.current = onSuggestions;
   const prevSuggestionsEmptyRef = useRef(true);
@@ -1417,7 +1446,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
             onClick={() => setMediaFailure(null)}>Dismiss</button>
         </div>
       )}
-      <div ref={host} className="min-h-[50vh]" />
+      <div ref={host} className={canEdit ? "min-h-[50vh] [@media(hover:hover)]:cursor-text" : "min-h-[50vh]"} />
       <LocalHumanEditorCursor
         view={drawn?.view ?? null}
         containerRef={frame}
