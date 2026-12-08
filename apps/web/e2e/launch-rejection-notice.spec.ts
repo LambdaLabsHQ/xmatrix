@@ -78,7 +78,7 @@ test("an edited block keeps its succeeded launch chip and binds a single rejecti
     activity: {
       runStatus: "running",
       instanceStatus: "online",
-      hostName: "srv2006562",
+      hostName: "workstation-1",
       phase: "turn_running",
       updatedAt: E2E_NOW,
       observedAt: E2E_NOW,
