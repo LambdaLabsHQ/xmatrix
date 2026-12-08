@@ -670,6 +670,9 @@ export class ChannelBlockDoHost {
               ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
               ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
             };
+            const committedEntityVersion = typeof committed.entityVersion === "number" && committed.entityVersion >= 1
+              ? committed.entityVersion
+              : 1;
             scheduleChannelLiveDelivery(
               this.env,
               scheduleBg,
@@ -678,6 +681,7 @@ export class ChannelBlockDoHost {
                 channelId: payload.channelId!,
                 messageId: payload.blockId!,
                 sequence: Number(committed.sequence),
+                entityVersion: committedEntityVersion,
                 ...committedPlacement,
                 ...messagePublicationEvidence(committed),
                 body: convergedBody,
@@ -711,7 +715,7 @@ export class ChannelBlockDoHost {
               scheduleBg(postCommitTask);
             }
             return {
-              entityVersion: typeof committed.entityVersion === "number" ? committed.entityVersion : 1,
+              entityVersion: committedEntityVersion,
               sequence: Number(committed.sequence),
               body: convergedBody,
             };
