@@ -2,7 +2,7 @@ import {
   HUB_ROUTES, PAGE_MEDIA_OWNER_KIND, WEB_PROXY_ROUTES, pageMediaRefId,
   spaceVisibilityScope,
   type PageAwareness, type PageBlame, type PageBriefingRead, type PageComment, type PageCommentReply, type PageCommentStatus,
-  type PageConversation, type PageDocument,
+  type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
   type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead,
@@ -208,6 +208,14 @@ export const pageApi = {
       hubPath: `${HUB_ROUTES.space_page_links(spaceId)}?${search}`,
       webUrl: `${WEB_PROXY_ROUTES.space_page_links(spaceId)}?${search}`, token, signal });
   },
+  /** Durable Memory cursor trail for a Flow conversation: authorized reads/edits per page & section. */
+  conversationCursorTrail: (channelId: string, token: string, signal?: AbortSignal) =>
+    xmatrixHubRead<{ spaceId: string; entries: PageCursorTrailEntry[] }>({
+      hubPath: HUB_ROUTES.channel_memory_cursor_trail(channelId),
+      webUrl: WEB_PROXY_ROUTES.channel_memory_cursor_trail(channelId),
+      token,
+      signal,
+    }),
   agents: (spaceId: string, token: string, signal?: AbortSignal) =>
     xmatrixHubRead<{ pages: PageTreeActivity[] }>({ hubPath: HUB_ROUTES.space_page_links(spaceId, "agents"),
       webUrl: `${WEB_PROXY_ROUTES.space_page_links(spaceId)}/agents`, token, signal }),

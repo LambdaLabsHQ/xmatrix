@@ -594,6 +594,7 @@ export class RelayRuntimeProductCallbackAdapter {
         instanceId: delivery.instanceId,
         containerKind: delivery.containerKind,
         containerId: delivery.containerId,
+        ...(live.run.channelId ? { hostChannelId: live.run.channelId } : {}),
         ...(actorName ? { actorName } : {}),
       },
       {

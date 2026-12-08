@@ -638,3 +638,52 @@ test("Stopping/disconnecting an Agent clears cross-container attention, rejects 
   assert.equal(eviction.record.verb, "idle");
   assert.equal(eviction.record.blockId, undefined);
 });
+
+test("Page attention with hostChannelId projects live targetPageId cursor to host Flow watchers without leaking to other Channels", () => {
+  const { delivered, live } = createLiveTracker();
+  live.grant({ channelId: "ch-host", spaceId: "sp-1", userId: "viewer-host" }, 1_000);
+  live.grant({ channelId: "ch-other", spaceId: "sp-1", userId: "viewer-other" }, 1_000);
+
+  // Agent starts working in its host Flow.
+  live.updateAgentAttention(
+    { instanceId: "inst-mem", containerKind: "channel", containerId: "ch-host", hostChannelId: "ch-host", actorName: "antigravity:1" },
+    { blockId: "msg-1", verb: "reading", source: "explicit_read" },
+    2_000,
+  );
+  delivered.length = 0;
+
+  // Agent reads a Memory Page section: host Flow watchers receive targetPageId cursor; non-host receives nothing.
+  live.updateAgentAttention(
+    { instanceId: "inst-mem", containerKind: "page", containerId: "page-arch", hostChannelId: "ch-host", actorName: "antigravity:1" },
+    { blockId: "sec-cursor", verb: "reading", source: "explicit_read" },
+    3_000,
+  );
+  const hostFrames = delivered
+    .filter((d) => d.userId === "viewer-host")
+    .flatMap((d) => d.frames)
+    .filter((f) => f.type === "working_presence");
+  const lastHostFrame = hostFrames.at(-1);
+  assert.equal(lastHostFrame?.record.targetPageId, "page-arch");
+  assert.equal(lastHostFrame?.record.blockId, "sec-cursor");
+  assert.equal(lastHostFrame?.record.verb, "reading");
+  assert.equal(delivered.filter((d) => d.userId === "viewer-other").length, 0);
+
+  // Late-joiner snapshot on ch-host replays the live Memory cursor immediately.
+  const snapshot = live.activeWorkingPresence("ch-host", 3_100);
+  assert.equal(snapshot.length, 1);
+  assert.equal(snapshot[0]?.targetPageId, "page-arch");
+  assert.equal(snapshot[0]?.blockId, "sec-cursor");
+  assert.deepEqual(live.activeWorkingPresence("ch-other", 3_100), []);
+
+  // Moving back to ch-host clears targetPageId cleanly.
+  live.updateAgentAttention(
+    { instanceId: "inst-mem", containerKind: "channel", containerId: "ch-host", hostChannelId: "ch-host", actorName: "antigravity:1" },
+    { blockId: "msg-2", verb: "writing", source: "explicit_write" },
+    4_000,
+  );
+  const backSnapshot = live.activeWorkingPresence("ch-host", 4_100);
+  assert.equal(backSnapshot.length, 1);
+  assert.equal(backSnapshot[0]?.targetPageId, undefined);
+  assert.equal(backSnapshot[0]?.blockId, "msg-2");
+  assert.equal(backSnapshot[0]?.verb, "writing");
+});

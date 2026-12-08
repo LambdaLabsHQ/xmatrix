@@ -916,14 +916,32 @@ test("Agents of one harness writing from different conversations are each on the
   [[agent.label, "conv-1", "status"], [agent.label, "conv-2", "notes"]]);
 });
 
-test("reading another section moves an Agent's section, not the caret it left at its edit", async () => {
+test("agentViewing places a live Yjs cursor on the read section for both read-only and post-edit Agents", async () => {
   const h = harness();
   const ann = await annConnected(h);
+  // 1) Read-only Agent (never edited the page) still gets a live Yjs cursor at the exact section heading.
+  h.session.agentViewing(agent, "status");
+  const readOnlyState = agentState(ann);
+  assert.equal(readOnlyState.block, "status");
+  assert.equal(readOnlyState.activity, "viewing");
+  assert.ok(readOnlyState.cursor?.anchor, "read-only agentViewing must publish a real Yjs cursor");
+  const statusAnchor = Y.createAbsolutePositionFromRelativePosition(
+    Y.createRelativePositionFromJSON(readOnlyState.cursor.anchor),
+    ann.doc,
+  );
+  assert.equal(statusAnchor?.type.toString(), "Status", "viewing cursor lands directly on the Status heading");
+
+  // 2) After editing notes, reading status moves the viewing caret to Status instead of leaving it stale on notes.
   await editAsAgent(h);
-  const cursor = agentState(ann).cursor;
+  const editCursor = agentState(ann).cursor;
   h.session.agentViewing(agent, "status");
   assert.equal(agentState(ann).block, "status");
-  assert.deepEqual(agentState(ann).cursor, cursor);
+  assert.notDeepEqual(agentState(ann).cursor, editCursor);
+  const movedAnchor = Y.createAbsolutePositionFromRelativePosition(
+    Y.createRelativePositionFromJSON(agentState(ann).cursor.anchor),
+    ann.doc,
+  );
+  assert.equal(movedAnchor?.type.toString(), "Status");
 });
 
 test("agentViewing carries commentId and activity for inline Page comments and clears commentId when returning to section prose", async () => {

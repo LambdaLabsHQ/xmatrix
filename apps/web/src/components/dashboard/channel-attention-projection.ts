@@ -60,6 +60,15 @@ export interface PlacedAgentCursor {
   readonly resting: boolean;
 }
 
+/** A live Agent cursor currently reading or editing a Memory page/section from this Flow. */
+export interface PlacedMemoryCursor {
+  readonly instanceId: string;
+  readonly pageId: string;
+  readonly blockId: string;
+  readonly descriptor: InlineRowCursorDescriptor;
+  readonly record: WorkingPresenceRecord;
+}
+
 export interface HostedCommentCursorTarget {
   readonly threadId: string;
   readonly targetMessageId: string;
@@ -92,6 +101,8 @@ export interface ChannelAttentionProjection {
   readonly commentPlacedUserIds: ReadonlySet<string>;
   /** Unanchored active Agent cursors when the Channel has no content blocks yet. */
   readonly tailAgentCursors: readonly PlacedAgentCursor[];
+  /** Live Agent cursors currently focused on a Memory page/section from this Flow. */
+  readonly liveMemoryCursors: readonly PlacedMemoryCursor[];
   /** Authoritative working_presence records remapped to rendered host blocks (for viewport edge counters). */
   readonly effectiveWorkingCursors: readonly WorkingPresenceRecord[];
   /** Latest persisted in-progress work start timestamp per Agent (purely for popover/pill elapsed time). */
@@ -448,6 +459,7 @@ export function projectChannelAttention(params: {
   const commentCursorsByThread = new Map<string, PlacedCommentCursor[]>();
   const commentPlacedUserIds = new Set<string>();
   const tailAgentCursors: PlacedAgentCursor[] = [];
+  const liveMemoryCursors: PlacedMemoryCursor[] = [];
   const effectiveWorkingCursors: WorkingPresenceRecord[] = [];
   const seenAgentIds = new Set<string>();
 
@@ -513,6 +525,43 @@ export function projectChannelAttention(params: {
         seenAgentIds.add(instanceId);
 
         const active = isActiveWorkingPresenceVerb(record.verb);
+        if (active && record.targetPageId) {
+          const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
+          const persistedStartedAt = persistedWorkStartedAtByInstance.get(instanceId);
+          const isReading = record.verb === "reading";
+          const showCaret = !isReading;
+          const verbText = record.verb === "writing"
+            ? "正在写"
+            : record.verb === "editing"
+              ? "正在改"
+              : isReading
+                ? "在看"
+                : formatWorkingCursorAction(record, viewerUserId);
+          const targetBlockId = record.blockId && record.blockId !== record.targetPageId
+            ? record.blockId
+            : "";
+          const descriptor: InlineRowCursorDescriptor = {
+            actorKind: "agent",
+            actorId: instanceId,
+            color: display.color,
+            label: display.label,
+            verbText,
+            showCaret,
+            face: display.face,
+            ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
+            ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
+            ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+            ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
+          };
+          liveMemoryCursors.push({
+            instanceId,
+            pageId: record.targetPageId,
+            blockId: targetBlockId,
+            descriptor,
+            record,
+          });
+          continue;
+        }
         const allowTailHostFallback = active && record.verb !== "reading";
         const rawBlockId = record.blockId;
         const commentTarget = rawBlockId ? commentTargetsByBlockId?.get(rawBlockId) : undefined;
@@ -672,6 +721,7 @@ export function projectChannelAttention(params: {
     commentCursorsByThread,
     commentPlacedUserIds,
     tailAgentCursors,
+    liveMemoryCursors,
     effectiveWorkingCursors,
     persistedWorkStartedAtByInstance,
     persistedWorkByInstance,

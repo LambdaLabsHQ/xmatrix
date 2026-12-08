@@ -1511,3 +1511,98 @@ integration("pages: in-place comments persist on the page, support replies/resol
     await client.end();
   }
 });
+
+integration("memory cursor trail records outline/section/search/edit visits, enforces restricted page access, and respects unlinks", async () => {
+  const { client, ids, pages, owner, member, viewer, agent } = await pageTest("page-cursor-trail");
+  const call = (method, input) => pages[method]({ requestId: crypto.randomUUID(), spaceId: ids.space, ...input });
+  try {
+    const { page: openPage } = await call("create", {
+      principal: owner,
+      title: "Architecture",
+      body: "# Architecture\n\n## Alpha\n\nFirst section.\n\n## Beta\n\nSecond section.\n",
+    });
+    const { page: secretPage } = await call("create", {
+      principal: owner,
+      title: "Private Notes",
+      body: "# Private Notes\n\n## Secret\n\nOwner only.\n",
+      accessMode: "restricted",
+    });
+
+    // 1) Outline read records a trail entry with scope='outline' without polluting page_links.
+    await call("read", {
+      principal: agent,
+      pageId: openPage.pageId,
+      conversationId: ids.open,
+      skipImplicitLink: true,
+      cursorScope: "outline",
+    });
+    const linksAfterOutline = await call("links", { principal: member, conversationId: ids.open });
+    assert.equal(linksAfterOutline.links.length, 0, "outline scan must not create a whole-page read link");
+
+    // 2) Reading two distinct sections + editing one section preserves every cursor visit.
+    await call("read", {
+      principal: agent,
+      pageId: openPage.pageId,
+      conversationId: ids.open,
+      blockId: "alpha",
+      cursorScope: "section",
+    });
+    await call("read", {
+      principal: agent,
+      pageId: openPage.pageId,
+      conversationId: ids.open,
+      blockId: "beta",
+      cursorScope: "section",
+    });
+    await call("edit", {
+      principal: agent,
+      pageId: openPage.pageId,
+      baseRevision: 1,
+      body: "# Architecture\n\n## Alpha\n\nFirst section.\n\n## Beta\n\nSecond section updated.\n",
+      conversationIds: [ids.open],
+      blockIds: ["beta"],
+    });
+
+    // 3) Owner records a trail event on a restricted page; viewer must not see it.
+    await call("recordCursorTrail", {
+      principal: owner,
+      conversationId: ids.open,
+      entries: [
+        { pageId: secretPage.pageId, blockId: "secret", verb: "reading", scope: "search", focusText: "Owner" },
+      ],
+    });
+
+    const ownerTrail = await call("conversationCursorTrail", { principal: owner, conversationId: ids.open });
+    assert.equal(ownerTrail.entries.length, 5);
+    assert.deepEqual(
+      ownerTrail.entries.map((entry) => [entry.pageId === openPage.pageId ? "open" : "secret", entry.blockId, entry.verb, entry.scope]),
+      [
+        ["open", "", "reading", "outline"],
+        ["open", "alpha", "reading", "section"],
+        ["open", "beta", "reading", "section"],
+        ["open", "beta", "editing", "section"],
+        ["secret", "secret", "reading", "search"],
+      ],
+    );
+    assert.equal(ownerTrail.entries[4].focusText, "Owner");
+
+    // Restricted page must be filtered out for viewer (P0#1 server-side authorization).
+    const viewerTrail = await call("conversationCursorTrail", { principal: viewer, conversationId: ids.open });
+    assert.equal(viewerTrail.entries.some((entry) => entry.pageId === secretPage.pageId), false);
+    assert.equal(viewerTrail.entries.length, 4);
+
+    // Unlinking a page hides its trail entries from that conversation without deleting other pages.
+    await call("unlinkPage", { principal: owner, conversationId: ids.open, pageId: openPage.pageId });
+    const afterUnlink = await call("conversationCursorTrail", { principal: owner, conversationId: ids.open });
+    assert.deepEqual(afterUnlink.entries.map((entry) => entry.pageId), [secretPage.pageId]);
+
+    // Removing the page cleans up its cursor trail rows.
+    await call("remove", { principal: owner, pageId: secretPage.pageId });
+    const remaining = await client.query("SELECT 1 FROM data.page_cursor_trail WHERE space_id=$1 AND page_id=$2",
+      [ids.space, secretPage.pageId]);
+    assert.equal(remaining.rowCount, 0);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});

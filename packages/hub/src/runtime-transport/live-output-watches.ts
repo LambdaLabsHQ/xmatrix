@@ -333,6 +333,8 @@ export class ChannelLiveOutput {
    * Zero global singleton, zero dual-table sync: cross-container eviction and resting trace flow from one pipe.
    */
   private readonly agentStreams = new Map<string, AgentAttentionStreamHandle>();
+  /** Host Flow channel each live Agent Instance belongs to, so live Page cursors project into Flow Memory windows. */
+  private readonly agentHostChannels = new Map<string, string>();
   private hydrating = false;
   private scopedExtraRecipients: readonly string[] | undefined;
   private scopedEmittedCount = 0;
@@ -491,8 +493,15 @@ export class ChannelLiveOutput {
     const active: WorkingPresenceRecord[] = [];
     for (const stream of this.agentStreams.values()) {
       const locus = stream.current();
-      if (locus && locus.container.kind === "channel" && locus.container.id === channelId) {
+      if (!locus) continue;
+      if (locus.container.kind === "channel" && locus.container.id === channelId) {
         active.push(locusToWorkingPresenceRecord(locus));
+      } else if (
+        locus.container.kind === "page"
+        && locus.verb !== "idle"
+        && this.agentHostChannels.get(locus.actor.id) === channelId
+      ) {
+        active.push({ ...locusToWorkingPresenceRecord(locus), targetPageId: locus.container.id });
       }
     }
     const humanRecords = this.humanWorkingPresence.get(channelId);
@@ -573,6 +582,7 @@ export class ChannelLiveOutput {
     const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
     const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? source.activeMessageId;
+    this.agentHostChannels.set(source.instanceId, source.channelId);
     this.pushAgentAttention(
       source.instanceId,
       {
@@ -620,16 +630,36 @@ export class ChannelLiveOutput {
       if (input.kind === "leave") return { emitted: false, current: null };
       stream = createAgentAttentionStream((event) => {
         this.scopedEmittedCount += 1;
-        if (this.hydrating || event.container.kind !== "channel") return;
+        if (this.hydrating) return;
+        if (event.container.kind === "channel") {
+          const recipients = this.mergeRecipients(
+            this.watches.watchers(event.container.id, this.scopedPushAt || Date.now()),
+            this.scopedExtraRecipients,
+          );
+          if (recipients.length > 0) {
+            this.broadcastToWatchers(recipients, {
+              type: "working_presence",
+              channelId: event.container.id,
+              record: event.record,
+            });
+          }
+          return;
+        }
+        const hostChannelId = this.agentHostChannels.get(instanceId);
+        if (!hostChannelId) return;
+        const latest = stream!.current();
+        if (event.record.verb === "idle" && latest !== null) return;
         const recipients = this.mergeRecipients(
-          this.watches.watchers(event.container.id, this.scopedPushAt || Date.now()),
+          this.watches.watchers(hostChannelId, this.scopedPushAt || Date.now()),
           this.scopedExtraRecipients,
         );
         if (recipients.length > 0) {
           this.broadcastToWatchers(recipients, {
             type: "working_presence",
-            channelId: event.container.id,
-            record: event.record,
+            channelId: hostChannelId,
+            record: event.record.verb === "idle"
+              ? event.record
+              : { ...event.record, targetPageId: event.container.id },
           });
         }
       });
@@ -651,7 +681,10 @@ export class ChannelLiveOutput {
       this.scopedPushAt = prevAt;
     }
     const current = stream.current();
-    if (current === null) this.agentStreams.delete(instanceId);
+    if (current === null) {
+      this.agentStreams.delete(instanceId);
+      this.agentHostChannels.delete(instanceId);
+    }
     if (emitted && !this.hydrating) this.persistAgentAttention();
     return { emitted, current };
   }
@@ -703,6 +736,9 @@ export class ChannelLiveOutput {
             pruned = true;
             continue;
           }
+          if (container.kind === "channel") {
+            this.agentHostChannels.set(record.actor.id, container.id);
+          }
           this.pushAgentAttention(record.actor.id, {
             kind: "rest",
             actor: record.actor,
@@ -711,6 +747,9 @@ export class ChannelLiveOutput {
             at: record.since,
           });
         } else {
+          if (container.kind === "channel") {
+            this.agentHostChannels.set(record.actor.id, container.id);
+          }
           this.pushAgentAttention(record.actor.id, {
             kind: "focus",
             actor: record.actor,
@@ -764,6 +803,7 @@ export class ChannelLiveOutput {
   ): WorkingPresenceRecord {
     const actor = this.agentActorOf(source);
     const record = workingPresenceFromRuntimeWaiting(actor, waiting, options);
+    this.agentHostChannels.set(source.instanceId, source.channelId);
     const { current } = this.pushAgentAttention(source.instanceId, {
       kind: "focus",
       actor,
@@ -790,6 +830,8 @@ export class ChannelLiveOutput {
       containerKind?: "channel" | "page";
       containerId?: string;
       channelId?: string;
+      /** Host Flow channel for this Agent Instance so live Page cursors project into the host Flow. */
+      hostChannelId?: string;
       actorName?: string;
     },
     input: {
@@ -806,6 +848,9 @@ export class ChannelLiveOutput {
     const containerKind = source.containerKind ?? "channel";
     const containerId = source.containerId ?? source.channelId ?? "";
     if (!containerId) return undefined;
+    if (source.hostChannelId) {
+      this.agentHostChannels.set(source.instanceId, source.hostChannelId);
+    }
     const actor = this.agentActorOf(source);
     const { emitted, current } = this.pushAgentAttention(
       source.instanceId,
