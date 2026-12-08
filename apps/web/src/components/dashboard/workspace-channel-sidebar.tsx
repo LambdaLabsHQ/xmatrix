@@ -17,7 +17,7 @@ import { ListCreate, newShortcutLabel, type CreateAction } from "./list-create";
 import { ListSectionHeading, RECENT_SECTION, type ListSectionMark } from "./list-section-heading";
 import {
   channelHasActiveWorkingAgent,
-  DEFAULT_FLOW_RECENT_VISIBLE,
+  orderUnifiedDesktopFlowChannels,
   partitionFlowSidebarChannels,
 } from "./flow-sidebar-model";
 import { markAllDoneAction, NEEDS_YOU_SECTION_LABEL, useMarkAllDoneArmed } from "./needs-you-mark-all";
@@ -202,7 +202,6 @@ function partitionChannelsForFlowList(input: {
   readonly readCountsBaselineReady: boolean;
   readonly expanded: boolean;
   readonly maxRecentQuiet?: number;
-  readonly recencyFirstDesktop?: boolean;
 }) {
   const unreadByChannelId = new Map<string, number>();
   const activeAgentChannelIds = new Set<string>();
@@ -221,7 +220,6 @@ function partitionChannelsForFlowList(input: {
     activeAgentChannelIds,
     expanded: input.expanded,
     ...(input.maxRecentQuiet !== undefined ? { maxRecentQuiet: input.maxRecentQuiet } : {}),
-    ...(input.recencyFirstDesktop ? { recencyFirstDesktop: true } : {}),
   });
 }
 
@@ -297,11 +295,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   linkedChannelIds,
   onDisplayedChannelsChange,
 }: ChannelSidebarProps) {
-  const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
   const [unifiedMarkAllArmed, setUnifiedMarkAllArmed] = useMarkAllDoneArmed();
-  useEffect(() => {
-    setEarlierFlowsOpen(false);
-  }, [currentSpaceId]);
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: ChannelSnapshot;
     x: number;
@@ -356,36 +350,40 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     [pinState]
   );
 
-  const flowPartition = useMemo(() => {
-    if (!memorySection) {
-      return { visibleChannels, foldedCount: 0, foldedAttentionCount: 0, foldedUnreadCount: 0 };
+  const unifiedDesktop = Boolean(memorySection);
+  const { orderedUnifiedFlows, waitingUnifiedFlows } = useMemo(() => {
+    if (!unifiedDesktop) {
+      return { orderedUnifiedFlows: visibleChannels, waitingUnifiedFlows: [] as ChannelSnapshot[] };
     }
-    return partitionChannelsForFlowList({
+    const { orderedChannels, waitingChannels } = orderUnifiedDesktopFlowChannels({
       channels: visibleChannels,
       pinnedChannelIds: channelPinLookup.pinnedChannelIds,
-      selectedChannelId: view === "messages" ? selectedChannelId : null,
-      readCounts,
-      readCountsBaselineReady,
-      expanded: earlierFlowsOpen,
-      recencyFirstDesktop: true,
     });
-  }, [
-    channelPinLookup.pinnedChannelIds,
-    earlierFlowsOpen,
-    memorySection,
-    readCounts,
-    readCountsBaselineReady,
-    selectedChannelId,
-    view,
-    visibleChannels,
-  ]);
-  const displayedChannels = flowPartition.visibleChannels;
+    return { orderedUnifiedFlows: orderedChannels, waitingUnifiedFlows: waitingChannels };
+  }, [channelPinLookup.pinnedChannelIds, unifiedDesktop, visibleChannels]);
+  const displayedChannels = unifiedDesktop ? orderedUnifiedFlows : visibleChannels;
 
   useEffect(() => {
     if (displayedChannels.length > 0) {
       onDisplayedChannelsChange?.(displayedChannels);
     }
   }, [displayedChannels, onDisplayedChannelsChange]);
+
+  const unifiedVirtuosoRef = useRef<VirtuosoHandle | null>(null);
+  const orderedUnifiedFlowsRef = useRef(orderedUnifiedFlows);
+  orderedUnifiedFlowsRef.current = orderedUnifiedFlows;
+  useEffect(() => {
+    if (!unifiedDesktop) return;
+    scrollToConversationRef.current = (channelId) => {
+      const index = orderedUnifiedFlowsRef.current.findIndex((channel) => channel.id === channelId);
+      if (index >= 0) {
+        unifiedVirtuosoRef.current?.scrollIntoView({ index, behavior: "auto" });
+      }
+    };
+    return () => {
+      scrollToConversationRef.current = null;
+    };
+  }, [unifiedDesktop]);
 
   useLayoutEffect(() => {
     if (view !== "messages" || !selectedChannelId) return;
@@ -484,22 +482,6 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     };
   }, [channelContextMenu]);
 
-  const unifiedDesktop = Boolean(memorySection);
-  const { orderedUnifiedFlows, waitingUnifiedFlows } = useMemo(() => {
-    if (!unifiedDesktop) return { orderedUnifiedFlows: displayedChannels, waitingUnifiedFlows: [] as ChannelSnapshot[] };
-    const needsYou: ChannelSnapshot[] = [];
-    const pinned: ChannelSnapshot[] = [];
-    const rest: ChannelSnapshot[] = [];
-    for (const channel of displayedChannels) {
-      if (channelWaitsOnReader(channel)) needsYou.push(channel);
-      else if (channelPinLookup.pinnedChannelIds.has(channel.id)) pinned.push(channel);
-      else rest.push(channel);
-    }
-    return {
-      orderedUnifiedFlows: [...needsYou, ...pinned, ...rest],
-      waitingUnifiedFlows: needsYou,
-    };
-  }, [channelPinLookup.pinnedChannelIds, displayedChannels, unifiedDesktop]);
   const unifiedMarkAllDone = unifiedDesktop
     ? markAllDoneAction(
       { label: NEEDS_YOU_SECTION_LABEL, channels: waitingUnifiedFlows },
@@ -579,11 +561,12 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           ))}
         </div>
       )}
-      {/* Unified desktop renders Flow as one flat urgency-ordered list under its full-bleed band
-          (no nested Needs you / Recent pill headers); standalone keeps sectioned virtualization. */}
+      {/* Unified desktop renders all loaded Flows in one continuous bounded list
+          (top 3 newest Needs you → Pinned → remaining Flows by latest activity). */}
       {unifiedDesktop ? (
         orderedUnifiedFlows.length > 15 && listScrollRoot ? (
           <Virtuoso
+            ref={unifiedVirtuosoRef}
             customScrollParent={listScrollRoot}
             data={orderedUnifiedFlows}
             computeItemKey={(_index, channel) => channel.id}
@@ -603,7 +586,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           row={renderChannelRow}
         />
       )}
-      {rootCatalogPage.nextCursor && (flowPartition.foldedCount === 0 || earlierFlowsOpen) && (
+      {rootCatalogPage.nextCursor && (
         <ChannelCatalogPageSentinel
           loading={rootCatalogPage.loading}
           onVisible={() => void catalogPaging.load(CONVERSATION_QUERY, { append: true })}
@@ -683,42 +666,15 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               {orderedUnifiedFlows.length > 0 && (
                 <span className="ml-0.5 [font-family:var(--font-heading-family)] text-[11.5px] font-[640] tabular-nums opacity-72">{orderedUnifiedFlows.length}</span>
               )}
-              {(unifiedMarkAllDone || flowPartition.foldedCount > 0 || (earlierFlowsOpen && visibleChannels.length > DEFAULT_FLOW_RECENT_VISIBLE)) && (
+              {unifiedMarkAllDone && (
                 <div className="ml-auto flex shrink-0 items-center gap-2">
-                  {unifiedMarkAllDone && (
-                    <button
-                      type="button"
-                      onClick={unifiedMarkAllDone.onClick}
-                      className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
-                    >
-                      {unifiedMarkAllDone.label}
-                    </button>
-                  )}
-                  {flowPartition.foldedCount > 0 ? (
-                    <button
-                      type="button"
-                      data-testid="flow-earlier-toggle"
-                      onClick={() => setEarlierFlowsOpen(true)}
-                      className="inline-flex items-center gap-1 border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! tabular-nums [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
-                    >
-                      {flowPartition.foldedAttentionCount > 0 && (
-                        <span
-                          className="size-1.5 rounded-full bg-[var(--m-ink-attention,var(--accent))]"
-                          title={`${flowPartition.foldedAttentionCount} waiting`}
-                        />
-                      )}
-                      <span>All {visibleChannels.length} ›</span>
-                    </button>
-                  ) : earlierFlowsOpen && visibleChannels.length > DEFAULT_FLOW_RECENT_VISIBLE ? (
-                    <button
-                      type="button"
-                      data-testid="flow-earlier-collapse"
-                      onClick={() => setEarlierFlowsOpen(false)}
-                      className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.5px]! font-[560]! whitespace-nowrap text-[var(--app-panel-ink-muted,var(--muted-foreground))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
-                    >
-                      Hide earlier
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    onClick={unifiedMarkAllDone.onClick}
+                    className="border-0! bg-transparent! px-0.5 [font-family:var(--font-heading-family)] text-[11.3px]! font-[580]! whitespace-nowrap text-[var(--m-ink-attention,oklch(0.44_0.12_64))]! [box-shadow:none]! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:text-[var(--app-panel-ink,var(--foreground))]!"
+                  >
+                    {unifiedMarkAllDone.label}
+                  </button>
                 </div>
               )}
             </div>
