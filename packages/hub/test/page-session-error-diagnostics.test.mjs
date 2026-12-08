@@ -49,6 +49,43 @@ function loadRelayPageSession(overrides = {}) {
   }).RelayPageSession;
 }
 
+function emptyStorage(extra = {}) {
+  return {
+    get: async () => undefined,
+    put: async () => {},
+    delete: async () => {},
+    ...extra,
+  };
+}
+
+function relayPageFixture(RelayPageSession, fields = {}) {
+  const object = Object.create(RelayPageSession.prototype);
+  Object.assign(object, {
+    spaceId: "space-1",
+    pageId: "page-1",
+    env: {},
+    ctx: { getWebSockets: () => [], storage: emptyStorage() },
+    ...fields,
+  });
+  return object;
+}
+
+async function withMutedConsole(run) {
+  const origError = console.error;
+  const origWarn = console.warn;
+  const errors = [];
+  const warnings = [];
+  console.error = (...args) => errors.push(args);
+  console.warn = (...args) => warnings.push(args);
+  try {
+    await run({ errors, warnings });
+  } finally {
+    console.error = origError;
+    console.warn = origWarn;
+  }
+  return { errors, warnings };
+}
+
 // XMATRIX-HUB-85: RelayPageSession background tasks must report real exception
 // causes and database evidence via captureServerErrorDiagnostic rather than
 // blind console.error frames whose prose/ids are scrubbed by CaptureConsole.
@@ -81,30 +118,10 @@ test("RelayPageSession.startSummaryDue reports original exception and DB evidenc
   });
 
   const envelopes = captureErrorReports(t);
-  const errors = [];
-  const warnings = [];
-  const origError = console.error;
-  const origWarn = console.warn;
-  console.error = (...args) => errors.push(args);
-  console.warn = (...args) => warnings.push(args);
-  try {
-    const object = Object.create(RelayPageSession.prototype);
-    Object.assign(object, {
-      spaceId: "space-1",
-      pageId: "page-1",
-      env: {},
-      summaryStarting: null,
-      ctx: {
-        getWebSockets: () => [],
-        storage: { get: async () => undefined, put: async () => {}, delete: async () => {} },
-      },
-    });
-    await object.summaryDue();
+  const { errors, warnings } = await withMutedConsole(async () => {
+    await relayPageFixture(RelayPageSession, { summaryStarting: null }).summaryDue();
     await sendErrorReports();
-  } finally {
-    console.error = origError;
-    console.warn = origWarn;
-  }
+  });
 
   assert.equal(errors.length, 0, "startSummaryDue must not emit blind console.error");
   assert.equal(warnings.length, 1);
@@ -142,17 +159,8 @@ test("RelayPageSession background commit, programs, facts, and co-writer wake fa
   });
 
   const envelopes = captureErrorReports(t);
-  const errors = [];
-  const origError = console.error;
-  const origWarn = console.warn;
-  console.error = (...args) => errors.push(args);
-  console.warn = () => {};
-  try {
-    const object = Object.create(RelayPageSession.prototype);
-    Object.assign(object, {
-      spaceId: "space-1",
-      pageId: "page-1",
-      env: {},
+  const { errors } = await withMutedConsole(async () => {
+    const object = relayPageFixture(RelayPageSession, {
       programsSynced: null,
       programsSyncing: Promise.resolve(),
       factsSyncing: Promise.resolve(),
@@ -165,13 +173,7 @@ test("RelayPageSession background commit, programs, facts, and co-writer wake fa
       ctx: {
         getWebSockets: () => [],
         waitUntil: () => {},
-        storage: {
-          get: async () => undefined,
-          put: async () => {},
-          delete: async () => {},
-          getAlarm: async () => null,
-          setAlarm: async () => {},
-        },
+        storage: emptyStorage({ getAlarm: async () => null, setAlarm: async () => {} }),
       },
     });
     object.factsChanged({ kind: "user", id: "u-1", label: "Ann" });
@@ -180,10 +182,7 @@ test("RelayPageSession background commit, programs, facts, and co-writer wake fa
     await object.wakeMissing();
     await object.commitPending();
     await sendErrorReports();
-  } finally {
-    console.error = origError;
-    console.warn = origWarn;
-  }
+  });
 
   assert.equal(errors.length, 0, "RelayPageSession background tasks must not emit blind console.error");
   const ops = exceptionEvents(envelopes).map(event => event.tags.operation).sort();
@@ -193,4 +192,24 @@ test("RelayPageSession background commit, programs, facts, and co-writer wake fa
     "page.programs.sync",
     "page.session.commit",
   ]);
+});
+
+// XMATRIX-HUB-FW: answered page-size refusals keep edits pending and must not open a Hub issue.
+test("RelayPageSession.commitPending skips Sentry for answered page_body_too_large refusals", async (t) => {
+  const envelopes = captureErrorReports(t);
+  await withMutedConsole(async () => {
+    const object = relayPageFixture(loadRelayPageSession(), {
+      programsSyncing: Promise.resolve(),
+      factsSyncing: Promise.resolve(),
+      session: {
+        async commit() {
+          throw new db.PageControlError("page_body_too_large", 413, "A page is at most 256 KiB of markdown");
+        },
+      },
+    });
+    await object.commitPending();
+    await sendErrorReports();
+  });
+
+  assert.equal(exceptionEvents(envelopes).length, 0, "answered 413 must not report page.session.commit");
 });
