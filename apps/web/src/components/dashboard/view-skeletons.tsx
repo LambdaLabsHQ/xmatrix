@@ -360,46 +360,54 @@ export function PageListSkeleton({
       <div aria-hidden="true" inert>
         {/* The Overview's entry leads a Space's pages: its heading's room and its taller row are held too. */}
         {!embedded && (
-          <div className="invisible">
-            <ListSectionHeading label="Up to date" mark={{ icon: Files, tone: "plain" }} />
-          </div>
-        )}
-        <ul>
-          <li>
-            <div className="app-page-overview-row app-list-row flex min-w-0 flex-col justify-center">
-              <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-                <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
-                <span className="app-list-row-title min-w-0 flex-1 truncate"><SkeletonBar width="6.5rem" /></span>
-              </span>
-              <span className="app-list-row-meta truncate"><SkeletonBar width="7rem" /></span>
+          <>
+            <div className="invisible">
+              <ListSectionHeading label="Up to date" mark={{ icon: Files, tone: "plain" }} />
             </div>
-          </li>
-        </ul>
-        {!embedded && (
-          <div className="invisible">
-            <ListSectionHeading label="Memory" mark={{ icon: Files, tone: "primary" }} />
-          </div>
+            <ul>
+              <li>
+                <div className="app-page-overview-row app-list-row flex min-w-0 flex-col justify-center">
+                  <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
+                    <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
+                    <span className="app-list-row-title min-w-0 flex-1 truncate"><SkeletonBar width="6.5rem" /></span>
+                  </span>
+                  <span className="app-list-row-meta truncate"><SkeletonBar width="7rem" /></span>
+                </div>
+              </li>
+            </ul>
+            <div className="invisible">
+              <ListSectionHeading label="Memory" mark={{ icon: Files, tone: "primary" }} />
+            </div>
+          </>
         )}
         <ul>
           {PAGE_SKELETON_ROWS.slice(0, rows).map(([title, meta], index) => (
             <li key={index}>
-              <PageTreeRow depth={0} selected={false} open={false} onToggle={NOOP} expandHidden>
-                <span className="flex min-w-0 flex-1 flex-col text-left">
-                  <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-                    <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
-                    <span className="app-page-row-title app-list-row-title min-w-0 truncate">
+              <PageTreeRow depth={0} selected={false} open={false} onToggle={NOOP} expandHidden compact={embedded}>
+                {embedded ? (
+                  <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                    <span className="app-page-row-title app-unified-memory-title min-w-0 truncate">
                       <SkeletonBar width={title} />
                     </span>
-                    <span className="app-channel-row-time ml-auto shrink-0 pl-2">
-                      <SkeletonBar width="1.25rem" />
+                  </span>
+                ) : (
+                  <span className="flex min-w-0 flex-1 flex-col text-left">
+                    <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
+                      <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
+                      <span className="app-page-row-title app-list-row-title min-w-0 truncate">
+                        <SkeletonBar width={title} />
+                      </span>
+                      <span className="app-channel-row-time ml-auto shrink-0 pl-2">
+                        <SkeletonBar width="1.25rem" />
+                      </span>
+                    </span>
+                    <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
+                      <span className="app-list-row-meta min-w-0 flex-1 truncate">
+                        <SkeletonBar width={meta} />
+                      </span>
                     </span>
                   </span>
-                  <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
-                    <span className="app-list-row-meta min-w-0 flex-1 truncate">
-                      <SkeletonBar width={meta} />
-                    </span>
-                  </span>
-                </span>
+                )}
               </PageTreeRow>
             </li>
           ))}

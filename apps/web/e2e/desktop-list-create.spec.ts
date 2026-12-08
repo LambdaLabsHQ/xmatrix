@@ -38,7 +38,7 @@ const stubPageCreate = (page: Page) => fixtureJson(page, "page-create", /\/api\/
   { page: { pageId: "p-new", parentPageId: null, title: "Untitled", position: "Z", accessMode: "open", headRevision: 1,
     agentSuggestOnly: false, canEdit: true, updatedAt: "2026-09-27T12:00:00.000Z" } }, { method: "POST" });
 
-test("the unified Flow + Memory sidebar leads with New flow, lit while the draft is open", async ({ page }) => {
+test("the unified Flow + Memory sidebar exposes compact New flow in the Space header, lit while the draft is open", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
   const create = page.locator(".app-sidebar .app-list-create");
@@ -49,35 +49,25 @@ test("the unified Flow + Memory sidebar leads with New flow, lit while the draft
   await expect(page.locator(".app-mobile-create-fab")).toBeHidden();
   await expect(page.locator(".app-main .app-list-create")).toHaveCount(0);
 
-  // Unified sidebar shows Flow header above rows and Memory tree directly below.
-  await expect(page.getByTestId("flow-section-header")).toHaveText("Flow");
-  await expect(page.getByTestId("memory-section-header")).toContainText("Memory");
-  const heading = page.locator(".app-sidebar .app-list-section-heading").first();
+  // Unified sidebar shows full-bleed Flow band above flat Flow rows and Memory band below.
+  const flowHeader = page.getByTestId("flow-section-header");
+  const memoryHeader = page.getByTestId("memory-section-header");
+  await expect(flowHeader).toContainText("Flow");
+  await expect(memoryHeader).toContainText("Memory");
   const row = page.locator(".app-sidebar .app-channel-row").first();
-  const [createBox, headingBox, rowBox] = await Promise.all([create.boundingBox(), heading.boundingBox(),
-    row.boundingBox()]);
-  expect(createBox && headingBox && rowBox).toBeTruthy();
-  expect(headingBox!.y).toBeGreaterThanOrEqual(createBox!.y + createBox!.height);
-  expect(rowBox!.y - (headingBox!.y + headingBox!.height)).toBeCloseTo(0, 0);
+  const [createBox, flowHeaderBox, rowBox] = await Promise.all([
+    create.boundingBox(),
+    flowHeader.boundingBox(),
+    row.boundingBox(),
+  ]);
+  expect(createBox && flowHeaderBox && rowBox).toBeTruthy();
+  expect(flowHeaderBox!.y).toBeGreaterThanOrEqual(createBox!.y + createBox!.height);
+  expect(rowBox!.y).toBeGreaterThanOrEqual(flowHeaderBox!.y + flowHeaderBox!.height);
   const paint = await create.evaluate((button) => {
     const style = getComputedStyle(button);
-    return { backdrop: style.backdropFilter, image: style.backgroundImage, radius: style.borderTopLeftRadius };
+    return { backdrop: style.backdropFilter, image: style.backgroundImage };
   });
-  expect(paint).toEqual({ backdrop: "none", image: "none", radius: "0px" });
-  // As wide and as tall as a conversation row, centred, in the names' size but lighter.
-  expect(createBox!.width).toBeCloseTo(rowBox!.width, 0);
-  expect(createBox!.height).toBeCloseTo(rowBox!.height, 0);
-  await expectCentredWithShortcut(create);
-  const label = create.locator(".app-list-row-title");
-  const name = row.locator(".app-channel-row-name");
-  const type = (element: Element) => {
-    const style = getComputedStyle(element);
-    return { size: style.fontSize, weight: Number(style.fontWeight), color: style.color };
-  };
-  const [labelType, nameType] = await Promise.all([label.evaluate(type), name.evaluate(type)]);
-  expect(labelType.size).toBe(nameType.size);
-  expect(labelType.weight).toBeLessThan(nameType.weight);
-  expect(labelType.color).not.toBe(nameType.color);
+  expect(paint).toEqual({ backdrop: "none", image: "none" });
 
   await create.click();
   await expect(page.getByTestId("new-conversation")).toBeVisible();
