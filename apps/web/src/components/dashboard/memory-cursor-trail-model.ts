@@ -172,20 +172,6 @@ export function projectMemoryCursorTrail(input: {
     }
   }
 
-  // Group live Memory cursors by exact `(pageId, blockId)` and by `pageId` so matching windows show them live.
-  const liveCursorsByExactKey = new Map<string, InlineRowCursorDescriptor[]>();
-  const liveCursorsByPage = new Map<string, InlineRowCursorDescriptor[]>();
-  for (const live of liveMemoryCursors) {
-    if (!live.pageId || live.pageId === excludePageId) continue;
-    const exactKey = targetKey(live.pageId, live.blockId);
-    const exactList = liveCursorsByExactKey.get(exactKey);
-    if (exactList) exactList.push(live.descriptor);
-    else liveCursorsByExactKey.set(exactKey, [live.descriptor]);
-    const pageList = liveCursorsByPage.get(live.pageId);
-    if (pageList) pageList.push(live.descriptor);
-    else liveCursorsByPage.set(live.pageId, [live.descriptor]);
-  }
-
   type MutableItem = {
     key: string;
     pageId: string;
@@ -195,6 +181,7 @@ export function projectMemoryCursorTrail(input: {
     scope: PageCursorTrailScope;
     focusTexts: string[];
     readers: MemoryTrailReader[];
+    activeCursors: InlineRowCursorDescriptor[];
     lastSeenAt: string;
   };
 
@@ -266,6 +253,7 @@ export function projectMemoryCursorTrail(input: {
         scope: entry.scope,
         focusTexts: entry.focusText ? [entry.focusText] : [],
         readers: reader ? [reader] : [],
+        activeCursors: [],
         lastSeenAt: entry.createdAt,
       });
     } else {
@@ -284,46 +272,25 @@ export function projectMemoryCursorTrail(input: {
     }
   }
 
-  const contextChipsByMessageId = new Map<string, readonly MemoryTrailContextChip[]>();
-
-  const slicesByMessageId = new Map<string, readonly ProjectedMemoryTrailItem[]>();
-  for (const [messageId, itemMap] of slicesByMessageMut) {
-    const isLatestTurn = messageId === lastMessageId;
-    const list: ProjectedMemoryTrailItem[] = [...itemMap.values()].map((item) => {
-      const attachedCursors = isLatestTurn
-        ? (liveCursorsByExactKey.get(item.key) ?? (!item.blockId ? liveCursorsByPage.get(item.pageId) : undefined) ?? [])
-        : [];
-      return {
-        ...item,
-        activeCursors: attachedCursors,
-      };
-    });
-    if (list.length > 0) {
-      slicesByMessageId.set(messageId, list);
+  // Follow the last placed slice for each target in document order. A newly
+  // posted message without a matching slice leaves that cursor in place.
+  const lastSliceByTarget = new Map<string, MutableItem>();
+  for (const message of activeMessages) {
+    for (const item of slicesByMessageMut.get(message.id)?.values() ?? []) {
+      lastSliceByTarget.set(item.key, item);
     }
   }
 
-  // Build active live cursor-following Memory windows for any Agent currently focused on a Memory page/section
-  // that is NOT already covered by the latest turn's attached slice (e.g., mid-turn before the Agent replies).
-  const latestTurnSlices = lastMessageId ? (slicesByMessageId.get(lastMessageId) ?? []) : [];
-  const latestCoveredKeys = new Set(latestTurnSlices.map((item) => item.key));
-  const activeLiveByKey = new Map<string, {
-    key: string;
-    pageId: string;
-    pageTitle: string;
-    blockId: string;
-    activity: MemoryWindowActivity;
-    scope: PageCursorTrailScope;
-    focusTexts: string[];
-    readers: MemoryTrailReader[];
-    activeCursors: InlineRowCursorDescriptor[];
-    lastSeenAt: string;
-  }>();
+  const activeLiveByKey = new Map<string, MutableItem>();
 
   for (const live of liveMemoryCursors) {
     if (!live.pageId || live.pageId === excludePageId) continue;
     const key = targetKey(live.pageId, live.blockId);
-    if (latestCoveredKeys.has(key)) continue;
+    const placed = lastSliceByTarget.get(key) ?? lastSliceByTarget.get(live.pageId);
+    if (placed) {
+      placed.activeCursors.push(live.descriptor);
+      continue;
+    }
     const activity: MemoryWindowActivity = live.record.verb === "editing" || live.record.verb === "writing"
       ? "updated"
       : "read";
@@ -356,9 +323,14 @@ export function projectMemoryCursorTrail(input: {
     }
   }
 
+  const slicesByMessageId = new Map<string, readonly ProjectedMemoryTrailItem[]>();
+  for (const [messageId, itemMap] of slicesByMessageMut) {
+    if (itemMap.size > 0) slicesByMessageId.set(messageId, [...itemMap.values()]);
+  }
+
   return {
     slicesByMessageId,
-    contextChipsByMessageId,
+    contextChipsByMessageId: new Map(),
     activeLiveItems: [...activeLiveByKey.values()],
     trailCoveredPageIds,
     readersByTargetKey: readersByTargetMut,

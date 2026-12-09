@@ -124,13 +124,14 @@ test("projectMemoryCursorTrail attaches live Memory cursors to matching slices a
     },
   ];
 
-  const projected = projectMemoryCursorTrail({
+  const input = {
     trailEntries: [makeEntry({ pageId: "page-1", blockId: "alpha", createdAt: "2026-12-08T23:00:05.000Z" })],
     liveMemoryCursors,
     messages,
     confirmedPageIds: new Set(["page-1"]),
     pageTitleLookup: new Map([["page-2", "Plan"]]),
-  });
+  };
+  const projected = projectMemoryCursorTrail(input);
 
   // inst-1 matches existing latest-turn slice page-1#alpha -> attached directly to that slice.
   const slices = projected.slicesByMessageId.get("m-1") ?? [];
@@ -144,6 +145,17 @@ test("projectMemoryCursorTrail attaches live Memory cursors to matching slices a
   assert.equal(projected.activeLiveItems[0].blockId, "plan");
   assert.equal(projected.activeLiveItems[0].activity, "updated");
   assert.equal(projected.activeLiveItems[0].activeCursors[0].actorId, "inst-2");
+
+  const afterHumanMessage = projectMemoryCursorTrail({
+    ...input,
+    messages: [...messages, {
+      id: "m-2",
+      sentAt: "2026-12-08T23:00:12.000Z",
+      body: "Unrelated human follow-up.",
+    }],
+  });
+  assert.deepEqual(afterHumanMessage.slicesByMessageId.get("m-1"), slices);
+  assert.deepEqual(afterHumanMessage.activeLiveItems, projected.activeLiveItems);
 });
 
 test("projectMemoryCursorTrail attributes reads to specific Agent instances, routes concurrent Agents to their own blocks, and never records human readers", () => {
