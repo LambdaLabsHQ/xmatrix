@@ -42,8 +42,11 @@ import {
 import { PageDetailsDrawer } from "./page-details-drawer";
 import { PageHeader } from "./page-header";
 import {
+  AGENT_LIVE_AWARENESS_FRESH_MS,
+  agentAwarenessFreshTimestamp,
   buildPageCollaborators,
   extractPageSummaryExcerpt,
+  resolvePageCursorPresence,
 } from "./page-details-model";
 import { ChannelDetailsSkeleton, PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { Face } from "@/components/dashboard/face";
@@ -149,22 +152,39 @@ function liveRunOf(state: PagePresenceState, agents: readonly PageTreeAgent[]): 
   return agents.find((a) => a.conversationId === user.conversationId && (a.name === user.name || a.name.startsWith(`${user.name}:`)));
 }
 
-function usePresence(session: PageLiveSession | null): Array<{ clientId: number; state: PagePresenceState }> {
+function usePresence(session: PageLiveSession | null): {
+  readonly peers: Array<{ clientId: number; state: PagePresenceState }>;
+  readonly localActivity: PagePresenceState["activity"] | undefined;
+} {
   const [states, setStates] = useState<Array<{ clientId: number; state: PagePresenceState }>>([]);
+  const [localActivity, setLocalActivity] = useState<PagePresenceState["activity"] | undefined>(undefined);
   useScopedEffect("visit", "page-presence", (scope) => {
-    if (!session) return;
-    const read = () => startTransition(() => setStates([...session.awareness.getStates().entries()]
+    if (!session) {
+      setLocalActivity(undefined);
+      return;
+    }
+    const readPeers = () => startTransition(() => setStates([...session.awareness.getStates().entries()]
       .filter(([clientId]) => clientId !== session.doc.clientID)
       .map(([clientId, state]) => ({ clientId, state: state as PagePresenceState }))
       .filter(({ state }) => Boolean(state?.user))));
-    const changed = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
-      if ([...added, ...updated, ...removed].some((id) => id !== session.doc.clientID)) read();
+    const readLocal = () => {
+      const next = (session.awareness.getLocalState() as PagePresenceState | null)?.activity;
+      setLocalActivity((prev) => (prev === next ? prev : next));
     };
-    read();
+    const changed = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
+      const ids = [...added, ...updated, ...removed];
+      if (ids.some((id) => id !== session.doc.clientID)) readPeers();
+      if (ids.includes(session.doc.clientID)) readLocal();
+    };
+    readPeers();
+    readLocal();
     session.awareness.on("change", changed);
     scope.defer(() => session.awareness.off("change", changed));
   }, [session]);
-  return session ? states : [];
+  return {
+    peers: session ? states : [],
+    localActivity: session ? localActivity : undefined,
+  };
 }
 
 function liveAgents(channel: LiveChannel | undefined): LiveConversation["agents"] {
@@ -560,7 +580,7 @@ function PagesView({
 
   const [editorBlocks, setEditorBlocks] = useState<{ session: PageLiveSession; blocks: PageDocBlock[] } | null>(null);
   const blocks = useMemo(() => (editorBlocks && editorBlocks.session === session ? editorBlocks.blocks : []), [editorBlocks, session]);
-  const presence = usePresence(session);
+  const { peers: presence, localActivity } = usePresence(session);
   const links = useQuery({
     ...pageLinksQuery(userId, spaceId ?? "", pageId ?? "", token),
     enabled: Boolean(spaceId && pageId),
@@ -756,17 +776,40 @@ function PagesView({
     scope.timeout(() => setCalled(null), Math.max(0, activeCalled.at + CALLED_SHOWS_MS - Date.now()));
   }, [activeCalled]);
 
+  const [presenceFreshTick, setPresenceFreshTick] = useState(0);
+  const lastAgentRefetchAtRef = useRef(0);
+  useScopedEffect("visit", "page-agent-fresh-presence", (scope) => {
+    const now = Date.now();
+    let nextExpiry = Infinity;
+    let needsAgentRefetch = false;
+    for (const { state } of presence) {
+      if (state.user?.kind !== "agent") continue;
+      const freshAt = agentAwarenessFreshTimestamp(state);
+      if (freshAt <= 0) continue;
+      const expiresAt = freshAt + AGENT_LIVE_AWARENESS_FRESH_MS;
+      if (expiresAt > now) {
+        if (expiresAt < nextExpiry) nextExpiry = expiresAt;
+        if (!liveRunOf(state, liveOnPage)) needsAgentRefetch = true;
+      }
+    }
+    if (needsAgentRefetch && now - lastAgentRefetchAtRef.current >= 5_000) {
+      lastAgentRefetchAtRef.current = now;
+      void pageAgents.refetch();
+    }
+    if (Number.isFinite(nextExpiry)) {
+      scope.timeout(() => setPresenceFreshTick((n) => n + 1), Math.max(50, nextExpiry - now + 25));
+    }
+  }, [liveOnPage, pageAgents, presence, presenceFreshTick]);
+
   const cursorPresence = useCallback<CursorPresence>((raw) => {
-    const p = raw as PagePresenceState;
-    if (p.user?.kind !== "agent") return p.idle ? "idle" : "active";
-    const run = liveRunOf(p, liveOnPage);
-    return !run ? null : run.status === "busy" ? "active" : "idle";
-  }, [liveOnPage]);
+    void presenceFreshTick;
+    return resolvePageCursorPresence(raw as PagePresenceState, liveOnPage);
+  }, [liveOnPage, presenceFreshTick]);
   const presentFace = useCallback((state: PagePresenceState): FaceOf => {
     const u = state.user!;
     if (u.kind === "agent") {
       const run = liveRunOf(state, liveOnPage);
-      return { kind: "agent", name: run?.name ?? u.name, harness: run?.harness ?? null, id: run?.instanceId ?? null };
+      return { kind: "agent", name: run?.name ?? u.name, harness: run?.harness ?? null, id: run?.instanceId ?? u.id ?? null };
     }
     return u.id ? { kind: "user", id: u.id, name: u.name } : { kind: "external", name: u.name };
   }, [liveOnPage]);
@@ -796,8 +839,9 @@ function PagesView({
         .filter((updated): updated is NonNullable<typeof updated> => updated !== null),
       members,
       currentUser: user ? { id: user.id, name: user.name } : null,
+      currentUserActivity: localActivity,
     }),
-    [awareness.data?.blocks, members, present, presentFace, user],
+    [awareness.data?.blocks, localActivity, members, present, presentFace, user],
   );
   const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
   const measurePageOutlineHeadings = useCallback(

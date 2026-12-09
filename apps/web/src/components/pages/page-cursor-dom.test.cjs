@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
@@ -8,6 +10,7 @@ const {
   collectPageCommentAwarenessCursors,
   formatPageAwarenessActivity,
   isPrimaryAgentAwarenessClient,
+  resolvePageCursorPillPlacement,
 } = require("./page-cursor-dom.ts");
 
 function installMinimalDom() {
@@ -195,4 +198,42 @@ test("Page cursor activity and inline comment awareness render viewing and editi
   assert.equal(c1[1].actorKind, "agent");
   assert.equal(c1[1].statusText, "正在写");
   assert.equal(c1[1].live, true);
+});
+
+test("resolvePageCursorPillPlacement places line-end pills inline when space allows and above mid-line or near right edge", () => {
+  assert.equal(
+    resolvePageCursorPillPlacement({
+      hasContentAfterOnLine: false,
+      caretRightX: 120,
+      pillWidth: 140,
+      containerRightX: 600,
+    }),
+    "inline",
+  );
+  assert.equal(
+    resolvePageCursorPillPlacement({
+      hasContentAfterOnLine: true,
+      caretRightX: 120,
+      pillWidth: 140,
+      containerRightX: 600,
+    }),
+    "above",
+  );
+  assert.equal(
+    resolvePageCursorPillPlacement({
+      hasContentAfterOnLine: false,
+      caretRightX: 520,
+      pillWidth: 140,
+      containerRightX: 600,
+    }),
+    "above",
+  );
+});
+
+test("page-document.css animates only the ::before caret bar so the solid 24px cursor pill never flickers translucent", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../../app/page-document.css"), "utf8");
+  assert.doesNotMatch(css, /@keyframes\s+page-agent-caret/u);
+  assert.doesNotMatch(css, /\.ProseMirror-yjs-cursor\[data-live\]\s*\{/u);
+  assert.match(css, /\.ProseMirror-yjs-cursor\[data-working-cursor-caret\]\[data-live\]:not\(\[data-typing="true"\]\)::before\s*\{[^}]*app-caret-breathe/u);
+  assert.match(css, /\.ProseMirror-yjs-cursor\[data-pill-placement="inline"\]\s*>\s*div/u);
 });

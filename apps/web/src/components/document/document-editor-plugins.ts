@@ -17,11 +17,13 @@ import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
 import { buildPageCursorElement } from "@/components/pages/collaborative-cursor";
+import { computeCursorGlide, CURSOR_GLIDE_MAX_AGE_MS } from "@/components/pages/cursor-motion";
 import { codeHighlight } from "@/components/pages/page-code-highlight";
 import {
   buildUnifiedPageSelectionAttrs,
   formatPageAwarenessActivity,
   isPrimaryAgentAwarenessClient,
+  resolvePageCursorPillPlacement,
   syncPageCursorStatusNode,
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
@@ -393,6 +395,253 @@ function cursorActivity(awareness: Awareness): Plugin {
   });
 }
 
+function findVerticalScrollParent(el: HTMLElement): HTMLElement | null {
+  let node = el.parentElement;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function hasTextAfterCursorOnSameLine(cursor: HTMLElement, cursorRect: DOMRect): boolean {
+  const block = cursor.closest("p, h1, h2, h3, h4, h5, h6, li, pre, th, td, blockquote");
+  if (!block) return false;
+  const doc = cursor.ownerDocument;
+  const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let passedCursor = false;
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    if (cursor.contains(node)) {
+      passedCursor = true;
+      node = walker.nextNode();
+      continue;
+    }
+    if (!passedCursor) {
+      if ((cursor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+        passedCursor = true;
+      } else {
+        node = walker.nextNode();
+        continue;
+      }
+    }
+    if (node.parentElement?.closest(".ProseMirror-yjs-cursor")) {
+      node = walker.nextNode();
+      continue;
+    }
+    const raw = node.nodeValue ?? "";
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i]!;
+      if (ch === "\u2060" || ch === "\u200B" || ch === "\uFEFF" || /\s/u.test(ch)) continue;
+      try {
+        const range = doc.createRange();
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const charRect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+        if (charRect.width === 0 && charRect.height === 0) return true;
+        return Math.abs(charRect.top - cursorRect.top) < Math.max(12, cursorRect.height * 0.7);
+      } catch {
+        return true;
+      }
+    }
+    node = walker.nextNode();
+  }
+  return false;
+}
+
+const REMOTE_CURSOR_TYPING_SETTLE_MS = 450;
+
+/**
+ * Unified remote Human/Agent cursor motion & pill placement across Memory and Flow:
+ * places pills inline at line ends to avoid covering text above, and glides
+ * `.ProseMirror-yjs-cursor` smoothly via Web Animations API FLIP whenever a
+ * collaborator moves across characters, lines, or sections.
+ */
+function cursorGlide(awareness: Awareness): Plugin {
+  return new Plugin({
+    view: (initialView) => {
+      const liveCursors = initialView.dom.getElementsByClassName("ProseMirror-yjs-cursor");
+      const anchors = new Map<number, {
+        docX: number;
+        docY: number;
+        scrollEl: HTMLElement | null;
+        node: HTMLElement;
+        at: number;
+      }>();
+      const activeAnims = new Map<number, Animation>();
+      const typingTimers = new Map<number, number>();
+      let scrollTarget: EventTarget | null = null;
+      let scrollElRef: HTMLElement | null = null;
+
+      const clearTyping = (clientId: number) => {
+        const timer = typingTimers.get(clientId);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          typingTimers.delete(clientId);
+        }
+      };
+
+      const markMoving = (clientId: number, cursor: HTMLElement) => {
+        cursor.dataset.typing = "true";
+        clearTyping(clientId);
+        typingTimers.set(clientId, window.setTimeout(() => {
+          typingTimers.delete(clientId);
+          if (cursor.isConnected) delete cursor.dataset.typing;
+        }, REMOTE_CURSOR_TYPING_SETTLE_MS));
+      };
+
+      const cancelAllAnims = () => {
+        for (const anim of activeAnims.values()) anim.cancel();
+        activeAnims.clear();
+      };
+
+      const handleScroll = () => {
+        cancelAllAnims();
+      };
+
+      const attachScroll = (nextScrollEl: HTMLElement | null) => {
+        const nextTarget: EventTarget = nextScrollEl ?? window;
+        if (scrollTarget === nextTarget) return;
+        scrollTarget?.removeEventListener("scroll", handleScroll);
+        scrollTarget = nextTarget;
+        scrollElRef = nextScrollEl;
+        scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
+      };
+
+      const measure = (cursor: HTMLElement, scrollEl: HTMLElement | null, now: number) => {
+        const rect = cursor.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return null;
+        if (scrollEl) {
+          const hostRect = scrollEl.getBoundingClientRect();
+          return {
+            rect,
+            docX: rect.left - hostRect.left + scrollEl.scrollLeft,
+            docY: rect.top - hostRect.top + scrollEl.scrollTop,
+            scrollEl,
+            node: cursor,
+            at: now,
+          };
+        }
+        return {
+          rect,
+          docX: rect.left + window.scrollX,
+          docY: rect.top + window.scrollY,
+          scrollEl: null,
+          node: cursor,
+          at: now,
+        };
+      };
+
+      const reducedMotion = () =>
+        typeof window !== "undefined"
+        && typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      const sync = () => {
+        const now = Date.now();
+        const editorRect = initialView.dom.getBoundingClientRect();
+        const scrollEl = scrollElRef?.isConnected ? scrollElRef : findVerticalScrollParent(initialView.dom);
+        if (liveCursors.length > 0) attachScroll(scrollEl);
+        const seenClients = new Set<number>();
+
+        for (let i = 0; i < liveCursors.length; i += 1) {
+          const cursor = liveCursors[i];
+          if (!(cursor instanceof HTMLElement) || cursor.dataset.client === undefined) continue;
+          const clientId = Number(cursor.dataset.client);
+          seenClients.add(clientId);
+
+          const existingAnim = activeAnims.get(clientId);
+          const prev = anchors.get(clientId);
+          let origin = prev;
+          if (existingAnim && existingAnim.playState === "running" && prev?.node.isConnected) {
+            const visual = measure(prev.node, scrollEl, now);
+            if (visual) origin = visual;
+          }
+          if (existingAnim && prev?.node === cursor) {
+            existingAnim.cancel();
+            activeAnims.delete(clientId);
+          }
+
+          const current = measure(cursor, scrollEl, now);
+          if (!current) continue;
+
+          const pill = cursor.querySelector<HTMLElement>(".ProseMirror-yjs-cursor-label");
+          const pillWidth = pill?.getBoundingClientRect().width ?? 0;
+          const placement = resolvePageCursorPillPlacement({
+            hasContentAfterOnLine: hasTextAfterCursorOnSameLine(cursor, current.rect),
+            caretRightX: current.rect.right,
+            pillWidth,
+            containerRightX: editorRect.right,
+          });
+          if (cursor.dataset.pillPlacement !== placement) {
+            cursor.dataset.pillPlacement = placement;
+          }
+
+          anchors.set(clientId, current);
+          if (origin && origin.scrollEl === current.scrollEl && typeof cursor.animate === "function") {
+            const plan = computeCursorGlide({
+              dx: origin.docX - current.docX,
+              dy: origin.docY - current.docY,
+              ageMs: now - origin.at,
+              reducedMotion: reducedMotion(),
+            });
+            if (plan) {
+              if (existingAnim) {
+                existingAnim.cancel();
+                activeAnims.delete(clientId);
+              }
+              markMoving(clientId, cursor);
+              const anim = cursor.animate(
+                [
+                  {
+                    transform: `translate3d(${plan.dx}px, ${plan.dy}px, 0)`,
+                    ...(plan.fromOpacity < 1 ? { opacity: plan.fromOpacity } : {}),
+                  },
+                  {
+                    transform: "translate3d(0, 0, 0)",
+                    ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}),
+                  },
+                ],
+                { duration: plan.durationMs, easing: plan.easing, fill: "none" },
+              );
+              activeAnims.set(clientId, anim);
+              const finish = () => {
+                if (activeAnims.get(clientId) === anim) activeAnims.delete(clientId);
+              };
+              anim.addEventListener("finish", finish, { once: true });
+              anim.addEventListener("cancel", finish, { once: true });
+            }
+          }
+        }
+
+        const awarenessStates = awareness.getStates();
+        for (const [clientId, anchor] of anchors) {
+          if (seenClients.has(clientId)) continue;
+          if (!awarenessStates.has(clientId) || now - anchor.at > CURSOR_GLIDE_MAX_AGE_MS) {
+            anchors.delete(clientId);
+            activeAnims.get(clientId)?.cancel();
+            activeAnims.delete(clientId);
+            clearTyping(clientId);
+          }
+        }
+      };
+
+      return {
+        update: sync,
+        destroy: () => {
+          cancelAllAnims();
+          for (const timer of typingTimers.values()) window.clearTimeout(timer);
+          typingTimers.clear();
+          anchors.clear();
+          scrollTarget?.removeEventListener("scroll", handleScroll);
+          scrollTarget = null;
+        },
+      };
+    },
+  });
+}
+
 /**
  * Shared Yjs collaborative cursor stack used by both Memory and Flow CRDT sessions:
  * `ySyncPlugin` + `yCursorPlugin` (Single-Attention Axiom + unified 24px solid pill) +
@@ -451,6 +700,7 @@ export function buildSharedYjsCursorPlugins(
     cursorActivity(awareness),
     cursorIdle(presenceOf),
     cursorStatus(awareness, options.defaultActivity),
+    cursorGlide(awareness),
   ];
 }
 
