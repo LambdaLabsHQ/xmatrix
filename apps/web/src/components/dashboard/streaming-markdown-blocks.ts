@@ -10,6 +10,12 @@
 export interface StreamingMarkdownSplit {
   /** Finalized top-level Markdown blocks preceding the active trailing block. */
   readonly stableBlocks: readonly string[];
+  /**
+   * UTF-16 start offset of each `stableBlocks[i]` inside the full source body.
+   * Mention / cursor mapping must add this base when a chunk is parsed alone
+   * (AST offsets are chunk-local, while `sourceBody` stays the full message).
+   */
+  readonly stableBlockStarts: readonly number[];
   /** The trailing Markdown block currently being written. */
   readonly activeTail: string;
   /** UTF-16 offset in the source body where `activeTail` starts. */
@@ -58,15 +64,16 @@ function isClosingFence(line: string, fenceChar: string, fenceLen: number): bool
 
 export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSplit {
   if (!body || body.indexOf("\n\n") === -1 && body.indexOf("\r\n\r\n") === -1) {
-    return { stableBlocks: [], activeTail: body, stableOffset: 0 };
+    return { stableBlocks: [], stableBlockStarts: [], activeTail: body, stableOffset: 0 };
   }
   // Reference link definitions or footnotes can link across blocks; keep single-pass parsing.
   if (REFERENCE_DEF_RE.test(body) || FOOTNOTE_RE.test(body)) {
-    return { stableBlocks: [], activeTail: body, stableOffset: 0 };
+    return { stableBlocks: [], stableBlockStarts: [], activeTail: body, stableOffset: 0 };
   }
 
   const lines = splitLinesWithOffsets(body);
   const stableBlocks: string[] = [];
+  const stableBlockStarts: number[] = [];
   let blockStartLine = 0;
   let blockStartedAsList = false;
   let blockHasContent = false;
@@ -106,9 +113,11 @@ export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSpl
         i = next;
         continue;
       }
-      const blockSlice = body.slice(lines[blockStartLine]!.start, lines[i - 1]!.end);
+      const blockStart = lines[blockStartLine]!.start;
+      const blockSlice = body.slice(blockStart, lines[i - 1]!.end);
       if (blockSlice.trim()) {
         stableBlocks.push(blockSlice);
+        stableBlockStarts.push(blockStart);
       }
       blockStartLine = next;
       blockStartedAsList = false;
@@ -137,11 +146,12 @@ export function splitStreamingMarkdownBlocks(body: string): StreamingMarkdownSpl
   }
 
   if (stableBlocks.length === 0) {
-    return { stableBlocks: [], activeTail: body, stableOffset: 0 };
+    return { stableBlocks: [], stableBlockStarts: [], activeTail: body, stableOffset: 0 };
   }
   const stableOffset = lines[blockStartLine]?.start ?? body.length;
   return {
     stableBlocks,
+    stableBlockStarts,
     activeTail: body.slice(stableOffset),
     stableOffset,
   };
