@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
-import { ArrowUp, Check, ChevronRight, CircleCheck, Clock, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
+import { ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, Clock, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
   TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 
 import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
@@ -844,6 +844,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
     </div>
   );
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const todoSectionRef = useRef<HTMLDivElement | null>(null);
   const total = handled + left;
   const strip = (
     <div className="flex min-w-0 flex-1 items-center gap-3 text-sm" data-testid="overview-strip">
@@ -857,6 +858,16 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
           <span className="inline-flex items-center gap-1.5 font-bold text-[oklch(0.45_0.12_155)]">
             <CircleCheck className="size-[17px]" aria-hidden="true" />All caught up
           </span>
+        ) : phone ? (
+          <button
+            type="button"
+            onClick={() => todoSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            className="inline-flex items-center gap-1 rounded-full bg-foreground/[0.05] px-2.5 py-0.5 font-semibold whitespace-nowrap text-foreground transition-colors active:bg-foreground/[0.1]"
+            data-testid="overview-left"
+          >
+            <b className={cn("mr-1 text-[17px] font-extrabold tracking-tight", statusInkClass("attention"))}>{left}</b>to handle
+            <ChevronDown className="ml-0.5 size-3.5 text-muted-foreground" aria-hidden="true" />
+          </button>
         ) : (
           <span className="font-semibold whitespace-nowrap text-foreground" data-testid="overview-left">
             <b className={cn("mr-1 text-[19px] font-extrabold tracking-tight", statusInkClass("attention"))}>{left}</b>to handle
@@ -905,7 +916,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
               onDiscuss={onDiscuss}
             />
           </div>
-          {!openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
+          {!openConversationId && <div ref={todoSectionRef} className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>
         <BriefingSelectionPopover containerRef={scrollerRef} onDiscuss={discussBriefingSelection} />
       </div>

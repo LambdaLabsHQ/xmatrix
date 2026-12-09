@@ -60,8 +60,6 @@ type Slide = {
   /** The bars, the + leaving and the bar's copy, which go when the slide lands. */
   others: Animation[];
   copy: HTMLElement | null;
-  /** The + was not on the screen being left; the new one's fades in once it lands. */
-  createArrives: boolean;
 };
 
 function reducedMotion(): boolean {
@@ -144,10 +142,6 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
         landing.current = false;
       }
       putAway(slide);
-      if (slide.createArrives) {
-        rootRef.current?.querySelector<HTMLElement>(CREATE_FAB)
-          ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
-      }
     };
 
     const landWhenDone = (slide: Slide) => {
@@ -195,7 +189,6 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
       if (fab && !create) others.push(fab.animate(springFrames(0, -direction * width, duration, pixelX), timing));
       const started: Slide = {
         slot: target, commit, from, to, speed: 0, track: moveTrack(track, from, to, 0), others, copy,
-        createArrives: !fab && create,
       };
       track.dataset.dockSliding = "true";
       track.style.willChange = "transform";

@@ -257,6 +257,7 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   emitLive({ segmentId: "vr-work", state: "thinking" });
   const liveCursorFlag = timeline.locator('[data-working-cursor-flag="true"]').first();
   await expect(liveCursorFlag).toBeVisible();
+  await expect(liveCursorFlag).toContainText(/Thinking/u);
   await liveCursorFlag.click();
   const cursorPopover = page.getByTestId("cursor-instance-popover");
   await expect(cursorPopover.locator(".app-work-fold-tool").first()).toBeVisible();
@@ -283,10 +284,16 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   await capture("draft-repl", "草稿");
 
   // Clear and dismiss tail editor before jumping up to older blocks.
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Backspace");
-  await page.keyboard.press("Escape");
+  // If the 450ms auto-commit timer already closed the tail slot during capture(),
+  // avoid firing Mod+A against document.body (which would leave a page-wide
+  // selection that suppresses subsequent block right-click context menus).
+  if (await tailSlot.isVisible()) {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Escape");
+  }
   await expect(tailSlot).toHaveCount(0);
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
   // 4. Agent editing old block (`agent-editing-old-block`)
   const oldBlockId = "vr-3";

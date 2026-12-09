@@ -123,13 +123,19 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
       if (event.target instanceof Node && ref.current?.contains(event.target)) return;
       onClose();
     }, onClose);
+    let scrollArmed = false;
+    const armScrollId = window.requestAnimationFrame(() => {
+      scrollArmed = true;
+    });
     const onScroll = (event: Event) => {
+      if (!scrollArmed) return;
       if (event.target instanceof Node && ref.current?.contains(event.target)) return;
       onClose();
     };
     window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     window.addEventListener("resize", onClose);
     return () => {
+      window.cancelAnimationFrame(armScrollId);
       stopDismiss();
       window.removeEventListener("scroll", onScroll, { capture: true });
       window.removeEventListener("resize", onClose);
