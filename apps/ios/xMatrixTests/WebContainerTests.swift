@@ -969,8 +969,9 @@ final class WebContainerTests: XCTestCase {
         XCTAssertEqual(MobileTabState().activeView, "messages")
         XCTAssertEqual(AppConfiguration.mobileTabURL(WebContainerView.defaultLaunchTab).query?.contains("view=messages"), true)
 
-        let (coordinator, _) = makeCoordinator()
+        let (coordinator, container) = makeCoordinator()
         coordinator.load(AppConfiguration.mobileTabURL(WebContainerView.defaultLaunchTab))
+        XCTAssertEqual(container.subviews.count, 1)
         XCTAssertEqual(coordinator.activeTab, .messages)
         XCTAssertEqual(page(coordinator).requests.map(\.url), [AppConfiguration.mobileTabURL(.messages)])
     }
