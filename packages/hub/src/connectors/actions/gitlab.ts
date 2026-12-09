@@ -1,3 +1,4 @@
+import { createDeclarativeGatewayActions } from "../gateway";
 import { providerJson, providerUrl, ProviderRequestError } from "../http";
 import type { ConnectorAction } from "../provider";
 import { requireText } from "./common";
@@ -58,7 +59,45 @@ function readTask(kind: "issues" | "merge_requests"): ConnectorAction {
   };
 }
 
+const GL_PROJECT = { project: /^(?:[1-9]\d{0,15}|[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*){1,9})$/u };
+const GITLAB_GATEWAY = createDeclarativeGatewayActions({
+  providerId: "gitlab",
+  providerName: "GitLab",
+  requires: ["accessToken|oauthToken"],
+  resolveUrl: (credentials, path) => providerUrl(credentials.baseUrl || "https://gitlab.com", path),
+  headers: credentials => headers(credentials),
+  recipes: [
+    "URL-encode `group/project` as `group%2Fproject` in `{project}` path segments (e.g. `/api/v4/projects/acme%2Fweb/pipelines?per_page=10`).",
+  ],
+  routes: [
+    { method: "GET", pattern: "/api/v4/projects/{project}", effect: "read", params: GL_PROJECT, summary: "Read project metadata" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/issues", effect: "read", params: GL_PROJECT, summary: "List/filter project issues" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/issues/{iid}", effect: "read", params: GL_PROJECT, summary: "Read one issue" },
+    { method: "POST", pattern: "/api/v4/projects/{project}/issues", effect: "write", params: GL_PROJECT, snapshotPath: null, summary: "Create an issue" },
+    { method: "PUT", pattern: "/api/v4/projects/{project}/issues/{iid}", effect: "write", params: GL_PROJECT, summary: "Update an issue" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/issues/{iid}/notes", effect: "read", params: GL_PROJECT, summary: "List issue notes" },
+    { method: "POST", pattern: "/api/v4/projects/{project}/issues/{iid}/notes", effect: "write", params: GL_PROJECT, snapshotPath: null, summary: "Comment on an issue" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/merge_requests", effect: "read", params: GL_PROJECT, summary: "List/filter merge requests" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/merge_requests/{iid}", effect: "read", params: GL_PROJECT, summary: "Read one merge request" },
+    { method: "POST", pattern: "/api/v4/projects/{project}/merge_requests", effect: "write", params: GL_PROJECT, snapshotPath: null, summary: "Open a merge request" },
+    { method: "PUT", pattern: "/api/v4/projects/{project}/merge_requests/{iid}", effect: "write", params: GL_PROJECT, summary: "Update a merge request" },
+    { method: "PUT", pattern: "/api/v4/projects/{project}/merge_requests/{iid}/merge", effect: "write", params: GL_PROJECT, snapshotPath: "/api/v4/projects/{project}/merge_requests/{iid}", summary: "Merge a merge request" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/merge_requests/{iid}/notes", effect: "read", params: GL_PROJECT, summary: "List merge request notes" },
+    { method: "POST", pattern: "/api/v4/projects/{project}/merge_requests/{iid}/notes", effect: "write", params: GL_PROJECT, snapshotPath: null, summary: "Comment on a merge request" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/pipelines", effect: "read", params: GL_PROJECT, summary: "List CI pipelines" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/pipelines/{id}", effect: "read", params: GL_PROJECT, summary: "Read one pipeline" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/pipelines/{id}/jobs", effect: "read", params: GL_PROJECT, summary: "List jobs in a pipeline" },
+    { method: "POST", pattern: "/api/v4/projects/{project}/pipelines/{id}/retry", effect: "write", params: GL_PROJECT, snapshotPath: "/api/v4/projects/{project}/pipelines/{id}", summary: "Retry failed pipeline jobs" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/releases", effect: "read", params: GL_PROJECT, summary: "List project releases" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/repository/branches", effect: "read", params: GL_PROJECT, summary: "List repository branches" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/repository/commits", effect: "read", params: GL_PROJECT, summary: "List repository commits" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/labels", effect: "read", params: GL_PROJECT, summary: "List project labels" },
+    { method: "GET", pattern: "/api/v4/projects/{project}/milestones", effect: "read", params: GL_PROJECT, summary: "List project milestones" },
+  ],
+});
+
 export const GITLAB_ACTIONS: Record<string, ConnectorAction> = {
+  ...GITLAB_GATEWAY,
   read_issue: readTask("issues"),
   read_merge_request: readTask("merge_requests"),
   comment: {

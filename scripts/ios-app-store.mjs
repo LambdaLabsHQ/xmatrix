@@ -1,9 +1,11 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { appleClientFromEnv, AppleApiError } from "./app-store-connect.mjs";
 import { runCliMain } from "./cli-entrypoint.mjs";
-import { releaseChannel, releaseCore } from "./release-version-order.mjs";
+import { parseReleaseTag, releaseChannel, releaseCore } from "./release-version-order.mjs";
 import { appleTextLength, appStoreReleaseNotes } from "./release-notes.mjs";
 import { fileURLToPath } from "node:url";
+
+export const IOS_RELEASE_TYPES = Object.freeze(["AFTER_APPROVAL", "MANUAL"]);
 
 const EDITABLE = new Set(["PREPARE_FOR_SUBMISSION", "REJECTED", "METADATA_REJECTED", "DEVELOPER_REJECTED", "READY_FOR_REVIEW"]);
 const SUBMITTED = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE", "PROCESSING_FOR_APP_STORE", "READY_FOR_SALE", "READY_FOR_DISTRIBUTION"]);
@@ -104,13 +106,13 @@ export async function waitForValidBuild(api, { appId, version, buildNumber, wait
  * rejected never counts as delivered; a beta then stays in TestFlight, and
  * only a stable goes on to App Review. Apple's version is the release's X.Y.Z.
  */
-export async function releaseToApple(api, { release, appId, buildNumber, metadata, releaseNotes, privateNotes = "", waitFor = wait, attempts = 60 }) {
+export async function releaseToApple(api, { release, appId, buildNumber, metadata, releaseNotes, privateNotes = "", releaseType = "AFTER_APPROVAL", waitFor = wait, attempts = 60 }) {
   const version = releaseCore(release);
   if (releaseChannel(release) === "beta") {
     await waitForValidBuild(api, { appId, version, buildNumber, waitFor, attempts });
     return { outcome: "testflight-only", version, buildNumber };
   }
-  return submitRelease(api, { appId, version, buildNumber, metadata, releaseNotes, privateNotes, waitFor, attempts });
+  return submitRelease(api, { appId, version, buildNumber, metadata, releaseNotes, privateNotes, releaseType, waitFor, attempts });
 }
 
 const CARRIED = { subscriptionVersion: "subscriptionVersions", subscriptionGroupVersion: "subscriptionGroupVersions", inAppPurchaseVersion: "inAppPurchaseVersions" };
@@ -185,8 +187,11 @@ async function withdrawQueuedReview(api, appId, versionId, waitFor, attempts = 2
   throw new Error("Apple has not finished withdrawing the queued review; rerun this release to continue.");
 }
 
-export async function submitRelease(api, { appId, version, buildNumber, metadata, releaseNotes, privateNotes = "", waitFor = wait, attempts = 60 }) {
+export async function submitRelease(api, { appId, version, buildNumber, metadata, releaseNotes, privateNotes = "", releaseType = "AFTER_APPROVAL", waitFor = wait, attempts = 60 }) {
   validateMetadata(metadata);
+  if (!IOS_RELEASE_TYPES.includes(releaseType)) {
+    throw new Error(`Invalid App Store releaseType '${releaseType}'. Expected ${IOS_RELEASE_TYPES.join(" or ")}.`);
+  }
   if (releaseNotes !== undefined && (typeof releaseNotes !== "string" || !releaseNotes.trim() || appleTextLength(releaseNotes) > 4_000 || /[<>]/u.test(releaseNotes))) {
     throw new Error("App Store release notes must contain at most 4,000 characters.");
   }
@@ -248,13 +253,13 @@ export async function submitRelease(api, { appId, version, buildNumber, metadata
 
   if (!target) {
     target = (await api.request("/v1/appStoreVersions", "POST", {
-      type: "appStoreVersions", attributes: { platform: "IOS", versionString: version, releaseType: "AFTER_APPROVAL", copyright: metadata.copyright },
+      type: "appStoreVersions", attributes: { platform: "IOS", versionString: version, releaseType, copyright: metadata.copyright },
       relationships: { app: relation("apps", appId), build: relation("builds", build.id) },
     })).data;
   } else {
     await api.request(`/v1/appStoreVersions/${target.id}`, "PATCH", {
       type: "appStoreVersions", id: target.id,
-      attributes: { versionString: version, releaseType: "AFTER_APPROVAL", copyright: metadata.copyright },
+      attributes: { versionString: version, releaseType, copyright: metadata.copyright },
       relationships: { build: relation("builds", build.id) },
     });
   }
@@ -325,8 +330,15 @@ await runCliMain(import.meta.url, async () => {
   if (mode === "validate") { console.log("Public App Store metadata is valid."); return; }
   const env = process.env;
   const release = JSON.parse(readFileSync(new URL("../version.json", import.meta.url), "utf8")).version;
-  if (!["check-upload", "submit"].includes(mode) || env.GITHUB_ACTIONS !== "true" || env.GITHUB_REF !== `refs/tags/xmatrix-v${release}` || !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? "") || !/^\d{1,18}$/.test(env.IOS_BUILD_NUMBER ?? "")) {
+  const refTag = env.GITHUB_REF?.startsWith("refs/tags/") ? env.GITHUB_REF.slice("refs/tags/".length) : "";
+  let parsedRefTag = null;
+  try { parsedRefTag = refTag ? parseReleaseTag(refTag) : null; } catch { parsedRefTag = null; }
+  if (!["check-upload", "submit"].includes(mode) || env.GITHUB_ACTIONS !== "true" || !parsedRefTag || parsedRefTag.version !== release || !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? "") || !/^\d{1,18}$/.test(env.IOS_BUILD_NUMBER ?? "")) {
     throw new Error("App Store automation requires an immutable production release context.");
+  }
+  const releaseType = env.IOS_RELEASE_TYPE?.trim() || "AFTER_APPROVAL";
+  if (!IOS_RELEASE_TYPES.includes(releaseType)) {
+    throw new Error(`Invalid IOS_RELEASE_TYPE '${releaseType}'. Expected ${IOS_RELEASE_TYPES.join(" or ")}.`);
   }
   // Apple's store version is the release's X.Y.Z (three numbers only); the build
   // number tells a beta's build from its stable's.
@@ -340,7 +352,7 @@ await runCliMain(import.meta.url, async () => {
     return;
   }
   const result = await releaseToApple(api, {
-    release, appId, buildNumber: env.IOS_BUILD_NUMBER, metadata, privateNotes: env.ASC_REVIEW_NOTES ?? "",
+    release, appId, buildNumber: env.IOS_BUILD_NUMBER, metadata, privateNotes: env.ASC_REVIEW_NOTES ?? "", releaseType,
     ...(releaseChannel(release) === "stable" ? { releaseNotes: appStoreReleaseNotes(fileURLToPath(new URL("..", import.meta.url)), release) } : {}),
   });
   // Only these allowlisted, non-secret fields are persisted publicly.

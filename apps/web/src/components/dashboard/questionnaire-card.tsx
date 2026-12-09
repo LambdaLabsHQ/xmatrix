@@ -6,7 +6,7 @@
 // as a reply the Run hands to that request, so the harness continues its turn.
 
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
-import { ArrowUp, Check, Circle, CircleDot, CircleHelp, Pencil, Square, SquareCheck } from "lucide-react";
+import { ArrowUp, Check, Square, SquareCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
@@ -216,7 +216,6 @@ export function QuestionnaireMessage({
       <AskCard
         who={questionnaire.harness ?? "Agent"}
         kind={lone?.header}
-        icon={<CircleHelp className="size-3.5" />}
         open={!answers && !withdrawn}
         question={lone ? lone.label : `${questionnaire.questions.length} questions`}
         status={answers ? { tone: "settled", label: "Answered" } : withdrawn ? { tone: "settled", label: "Withdrawn" } : null}
@@ -288,29 +287,27 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
   onType: (value: string) => void;
 }) {
   const multiple = question.selectionMode === "multiple";
-  const Off = multiple ? Square : Circle;
-  const On = multiple ? SquareCheck : CircleDot;
   const known = new Set(question.options.map((option) => option.label));
   const typedAnswer = answer?.filter((value) => !known.has(value)).join(", ");
   const locked = Boolean(answer) || readOnly;
   return (
     <fieldset className="min-w-0" disabled={locked}>
       <legend className={lone ? "sr-only" : "text-[14px] font-semibold leading-snug"}>
-        {header ? <span className="mr-1.5 rounded-[4px] bg-foreground/[0.06] px-1.5 py-[1px] text-[11px] font-semibold text-muted-foreground">{header}</span> : null}
+        {header ? <span className="mr-1.5 text-[11.5px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))]">{header}</span> : null}
         {question.label}
       </legend>
-      <ul className="app-tool-lines mt-2 border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)]">
+      <ul className="mt-2 flex flex-col gap-0.5">
         {question.options.map((option) => {
           const chosen = answer ? answer.includes(option.label) : picked.includes(option.id);
-          const Mark = chosen ? On : Off;
+          const Mark = chosen ? SquareCheck : Square;
           return (
-            <li key={option.id} className="py-[2px]">
+            <li key={option.id}>
               <label
                 className={cn(
-                  "-mx-2 flex min-w-0 items-start gap-2.5 rounded-[6px] px-2 py-2.5 text-left transition-colors duration-150",
+                  "-mx-2 flex min-w-0 items-start gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors duration-150",
                   locked ? "cursor-default" : "cursor-pointer hover:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
                   chosen && "bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
-                  answer && !chosen && "opacity-50"
+                  answer && !chosen && "opacity-45"
                 )}
               >
                 {!readOnly && (
@@ -322,13 +319,15 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
                     className="sr-only"
                   />
                 )}
-                <span className="app-tool-state-icon mt-[2px]" data-state={chosen ? "running" : "offline"} aria-hidden="true">
-                  <Mark className="size-[15px]" strokeWidth={1.75} />
-                </span>
+                {multiple ? (
+                  <span className="app-tool-state-icon mt-[2px]" data-state={chosen ? "running" : "offline"} aria-hidden="true">
+                    <Mark className="size-3.5" strokeWidth={1.75} />
+                  </span>
+                ) : null}
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate text-[14px] leading-[1.4]", chosen ? "font-semibold" : "font-medium")}>{option.label}</span>
+                  <span className={cn("block truncate text-[14px] leading-[1.45]", chosen ? "font-semibold" : "font-medium")}>{option.label}</span>
                   {option.description ? (
-                    <span className="mt-0.5 block truncate text-[12.5px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{option.description}</span>
+                    <span className="mt-0.5 block truncate text-[13px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{option.description}</span>
                   ) : null}
                   {option.preview ? (
                     <pre className="mt-1.5 overflow-x-auto rounded-[6px] bg-foreground/[0.035] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90">
@@ -343,27 +342,23 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
         })}
         {answer ? (
           typedAnswer ? (
-            <li className="py-[2px]">
-              <span className="-mx-2 flex min-w-0 items-center gap-2.5 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-2 py-2">
-                <span className="app-tool-state-icon" data-state="running" aria-hidden="true"><Pencil className="size-[15px]" strokeWidth={1.75} /></span>
-                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{typedAnswer}</span>
+            <li>
+              <span className="-mx-2 flex min-w-0 items-center gap-2 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-2 py-1.5">
+                <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">{typedAnswer}</span>
                 <Check className="size-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
               </span>
             </li>
           ) : null
         ) : !readOnly && question.allowOther ? (
-          <li className="py-[2px]">
-            <label className="-mx-2 flex min-w-0 items-center gap-2.5 rounded-[6px] px-2 py-2 transition-colors focus-within:bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)]">
-              <span className="app-tool-state-icon" data-state={typed.trim() ? "running" : "offline"} aria-hidden="true">
-                <Pencil className="size-[15px]" strokeWidth={1.75} />
-              </span>
+          <li>
+            <label className="-mx-2 flex min-w-0 items-center gap-2 rounded-[6px] px-2 py-1.5 transition-colors focus-within:bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)]">
               <input
                 type="text"
                 value={typed}
                 onChange={(event) => onType(event.target.value)}
                 placeholder={question.options.length > 0 ? "Other…" : "Your answer"}
                 aria-label={`${question.label}: ${question.options.length > 0 ? "other answer" : "answer"}`}
-                className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-muted-foreground"
+                className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--app-panel-ink-faint,var(--muted-foreground))]"
               />
             </label>
           </li>

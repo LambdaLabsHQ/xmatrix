@@ -1,5 +1,6 @@
 import { record } from "../command-support";
-import { providerJson, ProviderRequestError } from "../http";
+import { createDeclarativeGatewayActions } from "../gateway";
+import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import type { ConnectorAction } from "../provider";
 import { googleHeaders } from "./google-headers";
 import { quoteRetrievedText } from "./common";
@@ -43,7 +44,35 @@ function locationOnly(statement: { target: string; text: string }, usage: string
   return match ? { account: match[1]!, location: match[2]! } : usage;
 }
 
+const GBP_GATEWAY = createDeclarativeGatewayActions({
+  providerId: "googlebusinessprofile",
+  providerName: SERVICE,
+  requires: ["oauthToken"],
+  resolveUrl: (_credentials, path) => {
+    const origin = path.startsWith("v4/")
+      ? "https://mybusiness.googleapis.com"
+      : path.includes(":fetchMultiDailyMetricsTimeSeries") || path.includes("/searchkeywords/")
+        ? "https://businessprofileperformance.googleapis.com"
+        : path.includes("/locations")
+          ? "https://mybusinessbusinessinformation.googleapis.com"
+          : "https://mybusinessaccountmanagement.googleapis.com";
+    return providerUrl(origin, path);
+  },
+  headers: credentials => headers(credentials),
+  routes: [
+    { method: "GET", pattern: "/v1/accounts", effect: "read", summary: "List Business Profile accounts" },
+    { method: "GET", pattern: "/v1/accounts/{account}/locations", effect: "read", params: { account: /^\d{1,30}$/u }, summary: "List locations (`?readMask=name,title,storefrontAddress,websiteUri`)" },
+    { method: "GET", pattern: "/v1/locations/{locationAction}", effect: "read", params: { locationAction: /^\d{1,30}(?::fetchMultiDailyMetricsTimeSeries)?$/u }, summary: "Read location or fetch performance time series" },
+    { method: "PATCH", pattern: "/v1/locations/{location}", effect: "write", params: { location: /^\d{1,30}$/u }, snapshotPath: "/v1/locations/{location}", summary: "Update Business Profile location attributes (`?updateMask=...`)" },
+    { method: "GET", pattern: "/v4/accounts/{account}/locations/{location}/reviews", effect: "read", params: { account: /^\d{1,30}$/u, location: /^\d{1,30}$/u }, summary: "List customer reviews" },
+    { method: "GET", pattern: "/v4/accounts/{account}/locations/{location}/reviews/{review}", effect: "read", params: { account: /^\d{1,30}$/u, location: /^\d{1,30}$/u }, summary: "Read one customer review" },
+    { method: "PUT", pattern: "/v4/accounts/{account}/locations/{location}/reviews/{review}/reply", effect: "write", params: { account: /^\d{1,30}$/u, location: /^\d{1,30}$/u }, snapshotPath: "/v4/accounts/{account}/locations/{location}/reviews/{review}", summary: "Publish or replace public review reply" },
+    { method: "DELETE", pattern: "/v4/accounts/{account}/locations/{location}/reviews/{review}/reply", effect: "write", params: { account: /^\d{1,30}$/u, location: /^\d{1,30}$/u }, snapshotPath: "/v4/accounts/{account}/locations/{location}/reviews/{review}", summary: "Delete public review reply" },
+  ],
+});
+
 export const GOOGLE_BUSINESS_PROFILE_ACTIONS: Record<string, ConnectorAction> = {
+  ...GBP_GATEWAY,
   list_accounts: {
     effect: "read", requires: ["oauthToken"],
     parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "use @googlebusinessprofile:list_accounts:*",

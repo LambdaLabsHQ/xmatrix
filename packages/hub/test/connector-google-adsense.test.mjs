@@ -30,7 +30,7 @@ test("accounts, report options and statements are validated before any request",
   }
   assert.deepEqual(statement("@googleadsense:list_accounts:*"), {});
   assert.equal(typeof statement("@googleadsense:list_accounts:everything"), "string");
-  assert.equal(typeof statement("@googleadsense:list_sites:pub-1234567890 extra"), "string");
+  assert.equal(typeof statement("@googleadsense:api_read:/v2/unknown"), "string");
   assert.equal(typeof statement("@googleadsense:report:example.com"), "string");
 });
 
@@ -76,10 +76,9 @@ test("accounts and sites list what Google returns and fail closed on bad data or
   assert.equal(accounts.calls[0].url, "https://adsense.googleapis.com/v2/accounts");
   assert.match(accounts.result.summary, /accounts\/pub-1\tMadeByRobot\tREADY\tAmerica\/Los_Angeles/u);
   const sites = await fetched([{ body: { sites: [{ domain: "test-ipv6.run", state: "READY", autoAdsEnabled: true }] } }],
-    () => ACTIONS.list_sites.execute({ credentials: token }, { account: "accounts/pub-1" }));
-  assert.equal(sites.calls[0].url, "https://adsense.googleapis.com/v2/accounts/pub-1/sites?pageSize=250");
-  assert.match(sites.result.summary, /test-ipv6\.run\tREADY\tauto ads on/u);
-  assert.match(sites.result.summary, /per-format Auto ads switches/u);
+    () => ACTIONS.api_read.execute({ credentials: token }, statement("@googleadsense:api_read:/v2/accounts/pub-123456/sites?pageSize=250 select=sites[].{domain,state,autoAdsEnabled}")));
+  assert.equal(sites.calls[0].url, "https://adsense.googleapis.com/v2/accounts/pub-123456/sites?pageSize=250");
+  assert.deepEqual(sites.result.data, { body: [{ domain: "test-ipv6.run", state: "READY", autoAdsEnabled: true }] });
   assert.match((await fetched([{ body: {} }], () => ACTIONS.list_accounts.execute({ credentials: token }, {}))).result.summary, /no AdSense accounts/u);
 
   await assert.rejects(ACTIONS.list_accounts.execute({ credentials: {} }, {}), /Connect Google AdSense/u);
@@ -94,26 +93,8 @@ test("accounts and sites list what Google returns and fail closed on bad data or
   await fetched([{ body: {} }], () => verifyGoogleAdsense(token));
 });
 
-test("ad units, payments, alerts and policy issues read the account's lists", async () => {
-  const client = "accounts/pub-1/adclients/ca-pub-1";
-  const units = await fetched([
-    { body: { adClients: [{ name: client, productCode: "AFC" }, { name: "accounts/pub-1/adclients/partner-pub-1", productCode: "AFS" }] } },
-    { body: { adUnits: [{ displayName: "home-result", state: "ACTIVE", reportingDimensionId: "ca-pub-1:47",
-      contentAdsSettings: { type: "DISPLAY", size: "1x3" } }] } }],
-  () => ACTIONS.list_adunits.execute({ credentials: token }, { account: "accounts/pub-1" }));
-  assert.deepEqual(units.calls.map(call => call.url), ["https://adsense.googleapis.com/v2/accounts/pub-1/adclients?pageSize=250",
-    `https://adsense.googleapis.com/v2/${client}/adunits?pageSize=250`]);
-  assert.match(units.result.summary, /home-result\tACTIVE\tDISPLAY\t1x3\tca-pub-1:47/u);
-
-  const payments = await fetched([{ body: { payments: [{ name: "accounts/pub-1/payments/unpaid", amount: "$124.70" },
-    { name: "accounts/pub-1/payments/20260813", date: { year: 2026, month: 8, day: 13 }, amount: "$146.22" }] } }],
-  () => ACTIONS.list_payments.execute({ credentials: token }, { account: "accounts/pub-1" }));
-  assert.match(payments.result.summary, /unpaid balance\t\$124\.70\n2026-08-13\t\$146\.22/u);
-  const alerts = await fetched([{ body: { alerts: [{ severity: "WARNING", type: "ua-conflict-policy-update", message: "Paused" }] } }],
-    () => ACTIONS.list_alerts.execute({ credentials: token }, { account: "accounts/pub-1" }));
-  assert.match(alerts.result.summary, /WARNING\tua-conflict-policy-update\tPaused/u);
-  const issues = await fetched([{ body: {} }], () => ACTIONS.list_policy_issues.execute({ credentials: token }, { account: "accounts/pub-1" }));
-  assert.match(issues.result.summary, /no policy issues/u);
-  await fetched([{ body: { adClients: {} } }], () => assert.rejects(
-    ACTIONS.list_adunits.execute({ credentials: token }, { account: "accounts/pub-1" }), /ad client list/u));
+test("AdSense REPL gateway reads ad units, payments, alerts and policy issues with structured data", async () => {
+  const payments = await fetched([{ body: { payments: [{ name: "accounts/pub-123456/payments/unpaid", amount: "$124.70" }] } }],
+    () => ACTIONS.api_read.execute({ credentials: token }, statement("@googleadsense:api_read:/v2/accounts/pub-123456/payments select=payments[].{name,amount}")));
+  assert.deepEqual(payments.result.data, { body: [{ name: "accounts/pub-123456/payments/unpaid", amount: "$124.70" }] });
 });

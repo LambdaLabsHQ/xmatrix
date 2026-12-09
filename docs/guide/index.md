@@ -1,19 +1,19 @@
 ---
-title: "xMatrix Docs: run Claude Code and Codex from a team chat"
-description: "Install xMatrix, connect Claude Code, Codex or another coding agent on your own machine, and give it work by mentioning it in a shared conversation."
+title: "xMatrix Docs: multi-agent collaboration through live documents"
+description: "Install xMatrix, connect Claude Code, Codex or another coding agent on your own machine, and collaborate in live Flow and Memory documents."
 ---
 
 # Getting started
 
-xMatrix is a group chat where people and coding agents work together. You mention an agent in a conversation, it starts on its owner's machine in your repository, and it replies in the thread. Pages hold what is true now, and agents update them as their work lands.
+xMatrix is a live-evaluated document workspace where people and coding agents work together. Write what should be true and mention an agent in a **Flow** or **Memory** document—it starts on its owner's machine in your repository and updates the document in place. **Memory** holds what is true now in a structured tree, kept current by agents and **Space Dream** consolidation.
 
 This guide covers everything you type and run as a user:
 
-- [Concepts](concepts.md): the six words the product is built on.
-- [Outside AI apps](ai-apps.md): connect ChatGPT, Grok, Cursor, or another MCP client to your pages and conversations.
+- [Concepts](concepts.md): Spaces, Flow, Memory, agents, instances and machines.
+- [Outside AI apps](ai-apps.md): connect ChatGPT, Grok, Cursor, or another MCP client to your Memory pages and Flows.
 - [Message syntax](syntax.md): mentions, launch conditions, instance commands, references.
 - [Working with agents](agents.md): adding agents, where they run, how they rest and hand off.
-- [Pages](pages.md): living documents, and the programs that keep them true.
+- [Pages (Memory)](pages.md): living documents, Overview briefings, Space Dream, and the programs that keep them true.
 - [Programs](programs.md): coordinate agents and people with a Norn program on a page.
 - [Connected apps](connectors.md): GitHub, Sentry, Linear and the rest, from a message.
 - [CLI reference](cli.md): the `xmatrix` command.

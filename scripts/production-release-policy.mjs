@@ -6,23 +6,17 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { compareSemver, RELEASE_TAG_PATTERN } from "./release-version-order.mjs";
+import { compareSemver, parseReleaseTag, releaseTagForVersion } from "./release-version-order.mjs";
 import { verifyReleaseCommit } from "./release-commit.mjs";
 
 export const PRODUCTION_BASELINE_VERSION = "0.16.2";
 
 export function productionVersionFromTag(tag) {
-  if (!RELEASE_TAG_PATTERN.test(tag ?? "")) {
-    throw new Error(
-      `Invalid production tag '${tag ?? ""}'. Expected xmatrix-vMAJOR.MINOR.PATCH (stable) or ` +
-        "xmatrix-vMAJOR.MINOR.PATCH-beta.N (beta), without build metadata.",
-    );
-  }
-  return tag.slice("xmatrix-v".length);
+  return parseReleaseTag(tag).version;
 }
 
-export function productionTagFromVersion(version) {
-  return `xmatrix-v${productionVersionFromTag(`xmatrix-v${version}`)}`;
+export function productionTagFromVersion(version, wave = 1) {
+  return releaseTagForVersion(version, wave);
 }
 
 export function validateCandidateTag({
@@ -30,8 +24,9 @@ export function validateCandidateTag({
   candidateSha,
   existingTagSha = null,
   baselineVersion = PRODUCTION_BASELINE_VERSION,
+  wave = 1,
 }) {
-  const tag = productionTagFromVersion(version);
+  const tag = productionTagFromVersion(version, wave);
   if (!/^[0-9a-f]{40}$/iu.test(candidateSha ?? "")) {
     throw new Error("Candidate SHA must be one full Git commit id.");
   }
@@ -52,10 +47,11 @@ export function validateProductionRelease({
   tagSha,
   checkoutSha,
   lastProductionVersion = PRODUCTION_BASELINE_VERSION,
+  lastStableVersion = null,
   alreadyPublishedSha = null,
 }) {
-  const tagVersion = productionVersionFromTag(tag);
-  if (tagVersion !== version) {
+  const parsed = parseReleaseTag(tag);
+  if (parsed.version !== version) {
     throw new Error(`Tag ${tag} does not match version.json ${version}.`);
   }
   if (tagSha !== checkoutSha) {
@@ -64,12 +60,21 @@ export function validateProductionRelease({
   if (alreadyPublishedSha && alreadyPublishedSha !== checkoutSha) {
     throw new Error(`Published production receipt ${tag} belongs to a different commit.`);
   }
-  if (!alreadyPublishedSha && compareSemver(version, lastProductionVersion) <= 0) {
-    throw new Error(
-      `Production version ${version} must be newer than ${lastProductionVersion}; rollback releases are not supported.`,
-    );
+  if (!alreadyPublishedSha) {
+    if (parsed.wave > 1) {
+      const floor = lastStableVersion || lastProductionVersion;
+      if (compareSemver(version, floor) < 0) {
+        throw new Error(
+          `Stable wave ${tag} cannot ship ${version} behind stable ${floor}; rollback releases are not supported.`,
+        );
+      }
+    } else if (compareSemver(version, lastProductionVersion) <= 0) {
+      throw new Error(
+        `Production version ${version} must be newer than ${lastProductionVersion}; rollback releases are not supported.`,
+      );
+    }
   }
-  return { tag, version, idempotent: alreadyPublishedSha === checkoutSha };
+  return { tag, version, wave: parsed.wave, idempotent: alreadyPublishedSha === checkoutSha };
 }
 
 const git = (root, args) => gitOutput(root, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -99,6 +104,7 @@ export function isReleaseCommitOfMain(root, sha) {
 }
 
 function validateCheckout(root, tag) {
+  const parsed = parseReleaseTag(tag);
   const version = JSON.parse(readFileSync(resolve(root, "version.json"), "utf8")).version;
   const checkoutSha = git(root, ["rev-parse", "HEAD"]);
   const tagSha = git(root, ["rev-parse", `${tag}^{commit}`]);
@@ -111,12 +117,22 @@ function validateCheckout(root, tag) {
   if (!isAncestor(root, tagSha, "origin/main") && !isReleaseCommitOfMain(root, tagSha)) {
     throw new Error(`Tag ${tag} is neither in main history nor a release commit of a main revision.`);
   }
+  if (parsed.wave > 1) {
+    const primaryTag = `xmatrix-v${parsed.version}`;
+    try {
+      git(root, ["fetch", "--no-tags", "--force", "origin", `+refs/tags/${primaryTag}:refs/tags/${primaryTag}`]);
+      git(root, ["rev-parse", "--verify", `refs/tags/${primaryTag}^{commit}`]);
+    } catch {
+      throw new Error(`Stable wave ${tag} requires primary stable tag ${primaryTag} to already exist.`);
+    }
+  }
   return validateProductionRelease({
     tag,
     version,
     tagSha,
     checkoutSha,
     lastProductionVersion: process.env.XMATRIX_LAST_PRODUCTION_VERSION || PRODUCTION_BASELINE_VERSION,
+    lastStableVersion: process.env.XMATRIX_LAST_STABLE_VERSION || null,
     alreadyPublishedSha: process.env.XMATRIX_PUBLISHED_SHA || null,
   });
 }

@@ -1,3 +1,4 @@
+import { createDeclarativeGatewayActions } from "../gateway";
 import { providerJson, providerUrl, ProviderRequestError } from "../http";
 import type { ConnectorAction } from "../provider";
 import { taskContextExcerpt } from "./task-context";
@@ -434,7 +435,44 @@ const CREATE_PROJECT: ConnectorAction = {
   },
 };
 
+function guardSentryOrg(requiredScope?: string) {
+  return ({ context, params }: { context: { credentials: Readonly<Record<string, string>> }; params: Readonly<Record<string, string>> }) => {
+    const connectedOrg = sentryOrganization(context.credentials);
+    if (params.org !== undefined && params.org !== connectedOrg) {
+      throw new ProviderRequestError(403, `Sentry gateway requests are restricted to organization "${connectedOrg}"`);
+    }
+    if (requiredScope && isSentryInstallationGrant(context.credentials) && !sentryInstallationHasScope(context.credentials, requiredScope)) {
+      throw new ProviderRequestError(403, `Sentry Public Integration grant lacks required scope "${requiredScope}"`);
+    }
+  };
+}
+
+const SENTRY_GATEWAY = createDeclarativeGatewayActions({
+  providerId: "sentry",
+  providerName: "Sentry",
+  requires: ["authToken|oauthToken", "organization|oauthOrganization"],
+  resolveUrl: (credentials, path) => api(credentials, path),
+  headers: credentials => headers(credentials),
+  omitOutputKey: key => /^(?:request|user|breadcrumbs|vars|contexts|dsn|secret)$/iu.test(key),
+  recipes: [
+    "Sentry endpoints require trailing slashes (`/`), and `{org}` must match the Space's connected Sentry organization slug.",
+    "Event request payloads, local variables, user profiles, breadcrumbs, and DSN secrets are automatically stripped.",
+  ],
+  routes: [
+    { method: "GET", pattern: "/api/0/organizations/{org}/projects/", effect: "read", guard: guardSentryOrg("project:read"), summary: "List Sentry projects in the connected organization" },
+    { method: "GET", pattern: "/api/0/organizations/{org}/teams/", effect: "read", guard: guardSentryOrg("team:read"), summary: "List teams in the connected organization" },
+    { method: "GET", pattern: "/api/0/organizations/{org}/issues/", effect: "read", guard: guardSentryOrg(), summary: "Query organization issues (`?query=is:unresolved&statsPeriod=14d`)" },
+    { method: "GET", pattern: "/api/0/organizations/{org}/issues/{issue_id}/", effect: "read", guard: guardSentryOrg(), summary: "Read one Sentry issue by numeric group ID" },
+    { method: "PUT", pattern: "/api/0/organizations/{org}/issues/{issue_id}/", effect: "write", guard: guardSentryOrg("event:write"), summary: "Update issue status/assignment (`{\"status\":\"resolved\"}`)" },
+    { method: "GET", pattern: "/api/0/organizations/{org}/issues/{issue_id}/tags/", effect: "read", guard: guardSentryOrg(), summary: "Read tag distributions for an issue" },
+    { method: "GET", pattern: "/api/0/organizations/{org}/releases/", effect: "read", guard: guardSentryOrg("project:read"), summary: "List releases in the connected organization" },
+    { method: "GET", pattern: "/api/0/projects/{org}/{project}/issues/", effect: "read", guard: guardSentryOrg(), summary: "List issues for one project" },
+    { method: "GET", pattern: "/api/0/projects/{org}/{project}/releases/", effect: "read", guard: guardSentryOrg("project:read"), summary: "List releases for one project" },
+  ],
+});
+
 export const SENTRY_ACTIONS: Record<string, ConnectorAction> = {
+  ...SENTRY_GATEWAY,
   read_issue: READ_ISSUE,
   list_issues: LIST_ISSUES,
   list_projects: LIST_PROJECTS,

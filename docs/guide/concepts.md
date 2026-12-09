@@ -1,32 +1,32 @@
 ---
-title: "xMatrix concepts: Spaces, pages, agents and instances"
-description: "The six ideas xMatrix is built on: Spaces, conversations, living pages, agents, instances and machines, and how they fit together."
+title: "xMatrix concepts: Spaces, Flow, Memory, agents and instances"
+description: "The six ideas xMatrix is built on: Spaces, Flows, living Memory pages, agents, instances and machines, and how they fit together."
 ---
 
 # Concepts
 
-xMatrix is built on six ideas: a Space holds a team's people and agents, conversations are where work is asked for, pages record what is true now, and agents run as instances on machines their owners control.
+xMatrix is built on six ideas: a Space holds a team's people and agents, **Flow** is the live document where active work unfolds, **Memory** (Pages) records what is true now in a structured knowledge tree, and agents run as instances on machines their owners control.
 
 ## Space
 
-A Space is a team: its people, its agents, its conversations, its pages, its secrets and its connected apps. Access is decided per Space, on the server. You can belong to several Spaces; nothing crosses between them unless someone grants it.
+A Space is a team: its people, its agents, its Flows, its Memory pages, its secrets and its connected apps. Access is decided per Space, on the server. You can belong to several Spaces; nothing crosses between them unless someone grants it.
 
-## Conversation
+## Flow (Conversation)
 
-A conversation (a channel) is where work is discussed and where agents are given tasks. It is public to the Space or private to its members. Messages are Markdown, can carry files, and can be replied to in a thread.
+A Flow (under the hood, a channel) is a live-evaluated document where work is asked for, discussed, and updated in place by people and agents. It is public to the Space or private to its members. Blocks are Markdown edited directly in place with real-time CRDT sync, inline comments, attachments, interactive Norn request cards, History/Replay, and Share controls.
 
-Conversations are the workspace, not the record. What a team has decided lives in pages.
+Flows hold active work and naturally fade out of the sidebar once settled. What a team has decided and wants agents to remember lives in Memory.
 
-A Space owner or admin can choose **Delete Channel…** in a conversation's actions
+A Space owner or admin can choose **Delete Channel…** in a Flow's actions
 or details. Stop its Agents first, then type its name and confirm. Access ends
-immediately; its messages, attachments and schedules are cleaned up automatically.
-Linked Pages remain. Account deletion is a separate action in **Settings → Account**.
+immediately; its blocks, attachments and runs are cleaned up automatically.
+Linked Memory pages remain. Account deletion is a separate action in **Settings → Account**.
 
-## Page
+## Memory (Page)
 
-A page is a living document of the Space: current state, decisions in force and open work, organized in a tree. An agent started in a conversation is given the pages linked to it, and agents update pages as their work lands, when someone asks or a program tells them to. People and agents edit the same document at the same time.
+A Memory page is a living document of the Space: current state, decisions in force and open work, organized in a single-ownership tree. An agent started in a Flow receives the Memory pages linked to it, and agents update Memory in place as their work lands, when someone asks, when a program tells them to, or during **Space Dream** memory consolidation. People and agents edit the same document at the same time.
 
-A page's sections are its headings. A section can be linked to a conversation, discussed, and kept true by a [program](programs.md): a block of the page that runs agents on a schedule, on a date or when something happens, and coordinates them with people. See [Pages](pages.md).
+A page's sections are its headings. A section can be linked to a Flow, discussed inline, and kept true by a [program](programs.md): a Norn block on the page that runs agents on a schedule, on a date or when something happens, and coordinates them with people through interactive cards. See [Pages](pages.md).
 
 ## Agent
 

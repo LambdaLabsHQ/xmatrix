@@ -56,7 +56,7 @@ function fixture(options = {}) {
       }
       if (path.endsWith("/appStoreReviewDetail")) return { data: review };
       if (path === "/v1/appStoreVersions/version" && method === "PATCH") {
-        assert.equal(data.relationships.build.data.id, "exact-build"); assert.equal(data.attributes.releaseType, "AFTER_APPROVAL"); selected = true; return { data: version };
+        assert.equal(data.relationships.build.data.id, "exact-build"); assert.equal(data.attributes.releaseType, options.expectedReleaseType ?? "AFTER_APPROVAL"); selected = true; return { data: version };
       }
       if (path.endsWith("/relationships/build")) {
         assert.ok(selected); return { data: { id: options.readbackBuild ?? "exact-build" } };
@@ -302,19 +302,24 @@ test("ready submission with the version already attached is resumed without dupl
   assert.equal(writes.some((row) => row.path === "/v1/reviewSubmissionItems" || row.path === "/v1/reviewSubmissions"), false);
 });
 
-test("new versions inherit only private review fields and release automatically after approval", async () => {
-  const { api, writes } = fixture({ version: { appVersionState: "READY_FOR_DISTRIBUTION" } });
-  const original = api.request;
-  api.request = async (path, method = "GET", data) => {
+function newVersionFixture(expectedReleaseType) {
+  const fresh = fixture({ version: { appVersionState: "READY_FOR_DISTRIBUTION" } });
+  const original = fresh.api.request;
+  fresh.api.request = async (path, method = "GET", data) => {
     if (path === "/v1/appStoreVersions" && method === "POST") {
-      writes.push({ path, method, data });
-      assert.equal(data.attributes.releaseType, "AFTER_APPROVAL");
+      fresh.writes.push({ path, method, data });
+      assert.equal(data.attributes.releaseType, expectedReleaseType);
       return { data: { id: "new-version", attributes: { versionString: "1.0.200" } } };
     }
     if (path === "/v1/appStoreVersions/new-version/appStoreReviewDetail") throw new AppleApiError(404);
     if (path === "/v1/appStoreVersions/new-version/relationships/build") return { data: { id: "exact-build" } };
     return original(path, method, data);
   };
+  return fresh;
+}
+
+test("new versions inherit only private review fields and release automatically after approval", async () => {
+  const { api, writes } = newVersionFixture("AFTER_APPROVAL");
   assert.equal((await submitRelease(api, args)).outcome, "submitted");
   const created = writes.find((row) => row.path === "/v1/appStoreReviewDetails");
   assert.equal(created.data.attributes.demoAccountPassword, "SENSITIVE_TEST_SENTINEL");
@@ -361,4 +366,23 @@ test("a stable goes on from its VALID build to App Review under its X.Y.Z", asyn
     waitFor: async () => {}, attempts: 2 });
   assert.equal(result.outcome, "submitted");
   assert.ok(writes.some((write) => write.path === "/v1/reviewSubmissions" && write.method === "POST"));
+});
+
+test("coordinated major releases can hold iOS in MANUAL release mode while invalid modes fail closed", async () => {
+  const existing = fixture({ expectedReleaseType: "MANUAL" });
+  const res = await releaseToApple(existing.api, {
+    release: "1.0.200", appId: "app", buildNumber: "12345", metadata, releaseType: "MANUAL",
+    waitFor: async () => {}, attempts: 2,
+  });
+  assert.equal(res.outcome, "submitted");
+  const patched = existing.writes.find((row) => row.path.startsWith("/v1/appStoreVersions/") && row.method === "PATCH");
+  assert.equal(patched.data.attributes.releaseType, "MANUAL");
+
+  const fresh = newVersionFixture("MANUAL");
+  assert.equal((await submitRelease(fresh.api, { ...args, version: "1.0.200", releaseType: "MANUAL" })).outcome, "submitted");
+
+  await assert.rejects(
+    submitRelease(existing.api, { ...args, releaseType: "SCHEDULED" }),
+    /Invalid App Store releaseType/u,
+  );
 });

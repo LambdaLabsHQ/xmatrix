@@ -167,6 +167,21 @@ test("intent refs round-trip and reject anything else", () => {
     ref: stableFlight, sha: BETA_COMMIT, id: "124", scope: ["cli", "ios"], tag: "xmatrix-v1.1.0", state: "inflight",
     stable: { bump: "minor", candidate: "xmatrix-v1.0.606-beta.3" },
   });
+  const manual = intentRef("125", ["android", "ios"], { bump: "major", candidate: "xmatrix-v1.0.606-beta.3", iosReleaseType: "MANUAL" });
+  assert.equal(manual, "refs/release-intents/125/android+ios/major/xmatrix-v1.0.606-beta.3/manual");
+  assert.deepEqual(parseIntentRef(manual, BETA_COMMIT), {
+    ref: manual, sha: BETA_COMMIT, id: "125", scope: ["android", "ios"], state: "open",
+    stable: { bump: "major", candidate: "xmatrix-v1.0.606-beta.3", iosReleaseType: "MANUAL" },
+  });
+  const wave2Flight = inflightRef("xmatrix-v2.0.0+wave.2", "126", ["web", "cli"], { bump: "same", candidate: "xmatrix-v2.0.1-beta.4" });
+  assert.equal(wave2Flight, "refs/release-inflight/xmatrix-v2.0.0+wave.2/126/web+cli/same/xmatrix-v2.0.1-beta.4");
+  assert.deepEqual(parseIntentRef(wave2Flight, BETA_COMMIT), {
+    ref: wave2Flight, sha: BETA_COMMIT, id: "126", scope: ["web", "cli"], tag: "xmatrix-v2.0.0+wave.2", state: "inflight",
+    stable: { bump: "same", candidate: "xmatrix-v2.0.1-beta.4" },
+  });
+  assert.throws(() => intentRef("127", ["web"], { bump: "major", candidate: "xmatrix-v1.0.606-beta.3", iosReleaseType: "MANUAL" }),
+    /requires ios/u);
+  assert.equal(parseIntentRef("refs/release-intents/127/web/major/xmatrix-v1.0.606-beta.3/manual", OLD), null);
   assert.throws(() => inflightRef("xmatrix-v1.1.0-beta.1", "124", ["cli"], { bump: "minor", candidate: "xmatrix-v1.0.606-beta.3" }),
     /cannot ship as xmatrix-v1\.1\.0-beta\.1/u);
   assert.equal(parseIntentRef("refs/release-inflight/xmatrix-v1.1.0-beta.1/124/cli/minor/xmatrix-v1.0.606-beta.3", OLD), null);
@@ -549,9 +564,12 @@ test("a stable ships only a delivered beta that covers its clients and moves no 
   const check = (intent) => checkStable(repo.root, { bump: "minor", scope: ["cli"], ...intent }, context);
 
   assert.deepEqual(await check({ candidate: "xmatrix-v1.0.606-beta.2", sha: beta }),
-    { version: "1.1.0", tag: "xmatrix-v1.1.0", sourceSha: second, commit: beta });
-  // Newer main's notes cannot authorize a candidate cut before they existed.
-  await assert.rejects(check({ candidate: "xmatrix-v1.0.606-beta.1" }), /Missing release notes/u);
+    { version: "1.1.0", wave: 1, tag: "xmatrix-v1.1.0", sourceSha: second, commit: beta, iosReleaseType: "AFTER_APPROVAL" });
+  // Authored release notes on main can promote an already-verified earlier beta without rebuilding clients.
+  assert.deepEqual(await check({ candidate: "xmatrix-v1.0.606-beta.1", sha: oldBeta }),
+    { version: "1.1.0", wave: 1, tag: "xmatrix-v1.1.0", sourceSha: first, commit: oldBeta, iosReleaseType: "AFTER_APPROVAL" });
+  // Missing notes for the target version on main still blocks promotion.
+  await assert.rejects(check({ candidate: "xmatrix-v1.0.606-beta.2", bump: "major" }), /Missing release notes/u);
   await assert.rejects(check({ candidate: "xmatrix-v1.0.606-beta.2", scope: ["cli", "ios"] }),
     /did not ship ios; verify a beta that did/u);
   await assert.rejects(check({ candidate: "xmatrix-v1.0.606-beta.2", sha: oldBeta }), /no longer points at/u);
@@ -563,4 +581,67 @@ test("a stable ships only a delivered beta that covers its clients and moves no 
   repo.release(second, "1.1.0", { scope: "cli", source: second, channel: "stable" });
   await assert.rejects(checkStable(repo.root, { candidate: "xmatrix-v1.0.606-beta.1", bump: "major", scope: ["cli"] },
     { ...context, tagNames: [...tagNames, "xmatrix-v1.1.0"] }), /does not contain .*the source of stable 1\.1\.0; a stable never moves back/u);
+});
+
+test("multi-wave stable ships disjoint components under the same X.Y.Z, allows later betas, and forbids component reuse", async (t) => {
+  const repo = releaseRepository();
+  t.after(() => rmSync(repo.directory, { recursive: true, force: true }));
+  const base = repo.commitMain("base");
+  repo.release(base, "4.16.0", { scope: "web,cli", source: base, channel: "stable" });
+  const shellBeta = repo.release(base, "4.16.1-beta.534", { scope: "android,ios", source: base, channel: "beta" });
+
+  // Author 5.0.0 notes on main AFTER shellBeta was built: wave 1 promotes shellBeta without rebuilding native apps.
+  mkdirSync(path.join(repo.root, "docs/releases"), { recursive: true });
+  writeFileSync(path.join(repo.root, "docs/releases/5.0.0.md"), "# xMatrix 5.0.0\n\nLive documents unified.\n");
+  const mainWithNotes = repo.commitMain("add 5.0.0 notes");
+  repo.push();
+
+  const states = { "xmatrix-v4.16.1-beta.534": "success" };
+  const productionState = async (tag) => states[tag] ?? "none";
+  const wave1 = await checkStable(
+    repo.root,
+    { candidate: "xmatrix-v4.16.1-beta.534", bump: "major", scope: ["android", "ios"], iosReleaseType: "MANUAL" },
+    { tagNames: ["xmatrix-v4.16.0", "xmatrix-v4.16.1-beta.534"], mainSha: mainWithNotes, productionState },
+  );
+  assert.deepEqual(wave1, {
+    version: "5.0.0",
+    wave: 1,
+    tag: "xmatrix-v5.0.0",
+    sourceSha: base,
+    commit: shellBeta,
+    iosReleaseType: "MANUAL",
+  });
+
+  // Publish wave 1 (android,ios) as xmatrix-v5.0.0, then land more work and ship 5.0.1-beta.1 for web,cli,desktop.
+  repo.release(base, "5.0.0", { scope: "android,ios", source: base, channel: "stable" });
+  const polishedMain = repo.commitMain("5.0 polish");
+  const webBeta = repo.release(polishedMain, "5.0.1-beta.1", { scope: "web,cli,desktop", source: polishedMain, channel: "beta" });
+  repo.push();
+  states["xmatrix-v5.0.1-beta.1"] = "success";
+  const tagsAfterWave1 = ["xmatrix-v4.16.0", "xmatrix-v4.16.1-beta.534", "xmatrix-v5.0.0", "xmatrix-v5.0.1-beta.1"];
+
+  // Wave 2 completes 5.0.0 with the remaining components from the newer 5.0.1-beta.1 candidate.
+  const wave2 = await checkStable(
+    repo.root,
+    { candidate: "xmatrix-v5.0.1-beta.1", bump: "same", scope: ["web", "cli", "desktop"] },
+    { tagNames: tagsAfterWave1, mainSha: polishedMain, productionState },
+  );
+  assert.deepEqual(wave2, {
+    version: "5.0.0",
+    wave: 2,
+    tag: "xmatrix-v5.0.0+wave.2",
+    sourceSha: polishedMain,
+    commit: webBeta,
+    iosReleaseType: "AFTER_APPROVAL",
+  });
+
+  // Attempting to ship an already-shipped component (ios or android) in 5.0.0 again is refused.
+  await assert.rejects(
+    checkStable(
+      repo.root,
+      { candidate: "xmatrix-v4.16.1-beta.534", bump: "same", scope: ["ios"] },
+      { tagNames: tagsAfterWave1, mainSha: polishedMain, productionState },
+    ),
+    /Stable 5\.0\.0 already includes ios; bump patch, minor or major to ship them again/u,
+  );
 });

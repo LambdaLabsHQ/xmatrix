@@ -1,0 +1,26 @@
+name: Restore a scoped Turbo Actions cache
+description: >-
+  Restores `~/.cache/xmatrix/turbo` for one non-prefix Turbo scope (for example
+  `product`, `web-check`, `web-unit`, or `hub`) with the exact-SHA key and the
+  same prefix fallbacks `ci.yml` and `ci-cache-warm.yml` share.
+inputs:
+  scope:
+    description: Turbo Actions cache scope segment (must not be a prefix of another scope)
+    required: true
+outputs:
+  cache-hit:
+    value: ${{ steps.turbo-cache.outputs.cache-hit }}
+  cache-matched-key:
+    value: ${{ steps.turbo-cache.outputs.cache-matched-key }}
+runs:
+  using: composite
+  steps:
+    - name: Restore the Turbo cache
+      id: turbo-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/turbo
+        key: turbo-${{ runner.os }}-${{ inputs.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+        restore-keys: |
+          turbo-${{ runner.os }}-${{ inputs.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+          turbo-${{ runner.os }}-${{ inputs.scope }}-

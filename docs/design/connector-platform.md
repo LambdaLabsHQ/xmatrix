@@ -57,6 +57,7 @@ use the connector registry. The later sections define provider-specific bounds.
 | Layer | Owner | Current contract |
 | --- | --- | --- |
 | Manifest | `APP_CONNECTOR_PROVIDER_MANIFESTS` in `@xmatrix/protocol` | Provider IDs, OAuth, credential fields, action effects/usage and one default permission per provider are shared with clients |
+| REPL Gateways | `gateway.ts`, `graphql-gateway.ts`, `remote-mcp-gateway.ts`, `repl-statement.ts` | Unified `connector.action.v1` REPL grammar (`api_schema / api_read / api_plan / api_write`, `graphql_schema / graphql_read / graphql_plan / graphql_write`, `mcp_tools / mcp_read / mcp_write`) with `select=` server-side projection, `intent=` + structural `before -> after` snapshot diffs, and first-class `json` outputs for deterministic Norn pipelines without LLM turns in the middle |
 | Executor | `ConnectorProvider` and `platform-providers.ts` | Provider-owned parse/prepare/execute, authenticated Check and bounded outbound HTTP |
 | Commands | `connector-commands.ts`, `connectors/usage.ts` | Channel commands publish their receipts; `xmatrix call --public` records normal read results; `--private` keeps the invocation visible and masks only the Channel/history result, returning the original to its caller and retaining a protected 30-day Web view for its Human owner. Discover actions with `xmatrix connector list` |
 | Policy and approval | Scoped connector repositories and approval routes | Connection read/ask/write, frozen per-request approval and fresh authorization before writes; Agents cannot change policy |

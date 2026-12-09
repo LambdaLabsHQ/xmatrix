@@ -37,6 +37,11 @@ export function assertSemver(version) {
 // stable `X.Y.Z`. The version alone says which channel it belongs to: no
 // workflow input, GitHub prerelease flag or channel pointer decides that.
 const releaseVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.([1-9]\d*))?$/;
+// A production release tag is `xmatrix-vX.Y.Z` (stable wave 1),
+// `xmatrix-vX.Y.Z+wave.N` (stable wave N >= 2 for remaining components of the
+// same stable version), or `xmatrix-vX.Y.Z-beta.N` (beta).
+const releaseTagVersionPattern =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:(?:-beta\.([1-9]\d*))|(?:\+wave\.([2-9]\d*|1\d+)))?$/;
 
 /** "stable" for `X.Y.Z`, "beta" for `X.Y.Z-beta.N`; throws for any other version. */
 export function releaseChannel(version) {
@@ -55,8 +60,55 @@ export function releaseCore(version) {
   return version.split("-")[0];
 }
 
-/** A production release tag: `xmatrix-v` and a release version. */
-export const RELEASE_TAG_PATTERN = new RegExp(`^xmatrix-v${releaseVersionPattern.source.slice(1)}`, "u");
+/** A production release tag: `xmatrix-v` and a release version (or stable `+wave.N`). */
+export const RELEASE_TAG_PATTERN = new RegExp(`^xmatrix-v${releaseTagVersionPattern.source.slice(1)}`, "u");
+
+/**
+ * Parse a production release tag into its canonical product version (`X.Y.Z` or
+ * `X.Y.Z-beta.N`), channel (`stable` or `beta`), core (`X.Y.Z`), and wave
+ * (`1` for primary tags, `>= 2` for stable `+wave.N` tags).
+ */
+export function parseReleaseTag(tag) {
+  const match = RELEASE_TAG_PATTERN.exec(tag ?? "");
+  if (!match) {
+    throw new Error(
+      `Invalid production tag '${tag ?? ""}'. Expected xmatrix-vMAJOR.MINOR.PATCH (stable), ` +
+        "xmatrix-vMAJOR.MINOR.PATCH+wave.N (stable wave >= 2), or xmatrix-vMAJOR.MINOR.PATCH-beta.N (beta).",
+    );
+  }
+  const core = `${match[1]}.${match[2]}.${match[3]}`;
+  const beta = match[4];
+  const wave = match[5] ? Number(match[5]) : 1;
+  const version = beta !== undefined ? `${core}-beta.${beta}` : core;
+  return {
+    tag,
+    version,
+    core,
+    channel: beta !== undefined ? "beta" : "stable",
+    wave,
+  };
+}
+
+/** Canonical production tag for a release version and wave number. */
+export function releaseTagForVersion(version, wave = 1) {
+  const channel = releaseChannel(version);
+  if (!Number.isSafeInteger(wave) || wave < 1) {
+    throw new Error(`Invalid release wave '${wave}'. Expected a positive integer.`);
+  }
+  if (wave > 1 && channel !== "stable") {
+    throw new Error(`Wave releases belong to stable versions, not ${version}`);
+  }
+  return wave === 1 ? `xmatrix-v${version}` : `xmatrix-v${version}+wave.${wave}`;
+}
+
+/** Order production release tags by SemVer version, breaking same-version ties by wave. */
+export function compareReleaseTags(leftTag, rightTag) {
+  const left = parseReleaseTag(leftTag);
+  const right = parseReleaseTag(rightTag);
+  const versionDiff = compareSemver(left.version, right.version);
+  if (versionDiff !== 0) return versionDiff;
+  return left.wave - right.wave;
+}
 
 export function compareSemver(left, right) {
   const parsedLeft = parseSemver(left);
@@ -120,6 +172,7 @@ export function validateReleaseVersionOrder({
   baselineLabel = "the comparison ref",
   tagNames = [],
   requireNewVersion = false,
+  allowStableWave = false,
 }) {
   assertSemver(currentVersion);
 
@@ -140,7 +193,20 @@ export function validateReleaseVersionOrder({
     void requireNewVersion;
   }
 
-  const highestTag = highestReleaseTag(tagNames);
+  const effectiveTags =
+    allowStableWave && releaseChannel(currentVersion) === "stable"
+      ? tagNames.filter((tag) => {
+          const match = tag.match(releaseTagPattern);
+          if (!match) return false;
+          try {
+            return parseSemver(match[2]).prerelease.length === 0;
+          } catch {
+            return false;
+          }
+        })
+      : tagNames;
+
+  const highestTag = highestReleaseTag(effectiveTags);
   if (highestTag && compareSemver(currentVersion, highestTag.version) < 0) {
     throw new Error(
       `Release version downgrade detected: version.json is ${currentVersion}, ` +
