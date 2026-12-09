@@ -428,6 +428,24 @@ export interface PublicPage {
 /** Who a page's reader address is showing it to (pages-and-conversations.md §5.5). */
 export type PageReaderAudience = "public" | "member" | "guest";
 
+/** One external guest invited to a Flow (`/f/<space>/<channel>`). */
+export interface ChannelGuestRecord {
+  readonly email: string;
+  readonly createdAt: string;
+  readonly openedAt: string | null;
+}
+
+/** Sharing, public publication, guests, and Agent suggest-only state for a Flow (M3B). */
+export interface ChannelSharingState {
+  readonly channelId: string;
+  readonly spaceId: string;
+  readonly mode: "open" | "closed";
+  readonly published: boolean;
+  readonly publishedAt: string | null;
+  readonly agentSuggestOnly: boolean;
+  readonly guests: readonly ChannelGuestRecord[];
+}
+
 /** A page as its reader address shows it to someone signed in: a public page, a member's, or a guest's. */
 export interface SharedPageRead {
   page: PublicPage;

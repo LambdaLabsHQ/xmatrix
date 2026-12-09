@@ -54,6 +54,10 @@ const migratedAuthorities = [
   // Phase 4 cross-container block placements enforce §2.2 joint permissions
   // using channelCapabilityPredicate alongside home_container_id checks.
   "block-placement-control.ts",
+  // M3B Flow sharing enforces channelCapabilityPredicate("message_content_read")
+  // for member reads, Space owner/admin checks for publication/guests, and
+  // explicit published_at/channel_guests gates for public/guest reader views.
+  "channel-sharing-control.ts",
 ];
 
 const exactOrLifecycleOwnerAuthorities = [
