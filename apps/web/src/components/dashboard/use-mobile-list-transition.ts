@@ -43,7 +43,7 @@ type Parts = {
   composerParts: HTMLElement[];
   listControls: HTMLElement[];
 };
-type Pose = { transform?: string; opacity?: string; width?: string };
+type Pose = { transform?: string; opacity?: string; clipPath?: string };
 
 function findParts(root: HTMLElement): Parts {
   const target = root.querySelector<HTMLElement>(".app-list-transition-target");
@@ -82,7 +82,11 @@ function poses(parts: Parts, x: number): Array<[HTMLElement, Pose]> {
   if (parts.band) out.push([parts.band, { opacity: String(1 - p) }]);
   if (parts.sign) {
     const { from, to, boards, leaving, arriving } = parts.sign;
-    for (const board of boards) out.push([board, { width: `${from + (to - from) * p}px` }]);
+    const maxWidth = Math.max(from, to);
+    const currentWidth = from + (to - from) * p;
+    const clipRight = Math.max(0, maxWidth - currentWidth);
+    const clip = `inset(0px ${clipRight}px 0px 0px round 999px)`;
+    for (const board of boards) out.push([board, { clipPath: clip }]);
     for (const name of leaving) out.push([name, { transform: shift((from + 6) * p) }]);
     for (const name of arriving) out.push([name, { transform: shift((to + 6) * (p - 1)) }]);
   }
@@ -107,9 +111,15 @@ const seek = (animations: readonly Animation[], x: number) => { for (const a of 
 const cancelAll = (animations: readonly Animation[]) => { for (const a of animations) a.cancel(); };
 
 function setUp(parts: Parts) {
+  if (parts.sign) {
+    const maxWidth = Math.max(parts.sign.from, parts.sign.to);
+    for (const board of parts.sign.boards) {
+      board.style.setProperty("width", `${maxWidth}px`, "important");
+    }
+  }
   for (const [el, pose] of poses(parts, 0)) {
     el.style.setProperty("transition", "none", "important");
-    const layered = Object.keys(pose).filter((prop) => prop !== "width");
+    const layered = Object.keys(pose).map((prop) => (prop === "clipPath" ? "clip-path" : prop));
     if (layered.length) el.style.setProperty("will-change", layered.join(", "));
   }
   for (const el of parts.conversationPaper) el.style.setProperty("background", "var(--background)", "important");
@@ -122,7 +132,7 @@ function setUp(parts: Parts) {
 function tearDown(parts: Parts) {
   const elements = new Set([...poses(parts, 0).map(([el]) => el), ...parts.conversationPaper]);
   for (const el of elements) {
-    for (const prop of ["transition", "will-change", "background", "flex-shrink", "min-width"]) el.style.removeProperty(prop);
+    for (const prop of ["transition", "will-change", "background", "flex-shrink", "min-width", "width"]) el.style.removeProperty(prop);
   }
 }
 
@@ -170,11 +180,9 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
     const prepareParts = (stage: MobileListTransitionStage): { parts: Parts; x: number; track: Animation[] } | null => {
       const root = rootRef.current;
       if (!root) return null;
-      const bar = root.querySelector(".app-topbar.app-mobile-channel-detail-bar");
-      const barPaper = bar ? getComputedStyle(bar).backgroundColor : "";
       stageAs(stage);
       const parts = findParts(root);
-      parts.band?.style.setProperty("background", barPaper);
+      parts.band?.style.setProperty("background", "var(--app-panel-paper, var(--background))");
       setUp(parts);
       const x = stage === "forward" ? parts.width : 0;
       const track = layTrack(parts);

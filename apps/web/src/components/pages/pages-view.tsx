@@ -923,12 +923,16 @@ function PagesView({
     },
     [drawn, pageOutlineEntries],
   );
+  const outlineScrollSpyEnabled = Boolean(page)
+    && mode === "page"
+    && !(Boolean(activeConversationId) && !phone)
+    && ((!phone && isDesktopDetailsViewport && desktopDetailsOpen) || overlayDetailsOpen);
   const { activeId: activePageOutlineId, notifyJumpToEntry: notifyPageOutlineJump } =
     useDocumentOutlineScrollSpy({
-      entries: pageOutlineEntries,
+      entries: outlineScrollSpyEnabled ? pageOutlineEntries : [],
       getScrollContainer: getPageOutlineScrollContainer,
       measureHeadings: measurePageOutlineHeadings,
-      resyncKey: `${pageId ?? ""}:${drawn ? "live" : "preview"}:${pageOutlineEntries.length}`,
+      resyncKey: `${pageId ?? ""}:${drawn ? "live" : "preview"}:${outlineScrollSpyEnabled ? pageOutlineEntries.length : 0}`,
     });
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
     notifyPageOutlineJump(entry.id);

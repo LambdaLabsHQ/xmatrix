@@ -28,7 +28,7 @@ export const DESKTOP_DETAILS_DRAWER_CLASS_NAME =
 export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
   "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
-  "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
+  "app-message-row group/row relative block [contain:layout_style] px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
 /** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph/block rhythm):
     adjacent blocks sit ~10px apart (`pt-2 pb-0.5`) and continuations ~4px (`pt-0.5 pb-0.5`),
     so a Channel reads as one continuous document rather than spaced-out chat bubbles. */
@@ -62,7 +62,7 @@ export const RICH_MESSAGE_CLASS_NAME =
   `rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.65] text-foreground ${DOCUMENT_PROSE_CONTAINER_CLASS}`;
 export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "mt-2 whitespace-pre-wrap first:mt-0";
 
-export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row";
+export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row [contain:layout_style]";
 export const UNIFIED_FLOW_ROW_CLASS_NAME =
   "relative [--app-row-min-h:54px] [--app-row-py:7.5px] [--app-channel-row-start:38px] [--app-channel-preview-start:0px] [--app-row-title-size:13.6px] [--app-row-title-weight:600] [--app-row-title-lh:19.5px] [--app-row-title-box-h:20px] [--app-row-meta-size:12px] [--app-row-meta-lh:16.5px] [--app-row-preview-box-h:17px] [&_.app-channel-agent-avatar]:opacity-80";
 export const CHANNEL_ROW_TITLE_LINE_CLASS_NAME = "app-channel-row-title-line flex min-w-0 items-baseline gap-2";
@@ -74,7 +74,7 @@ export const CHANNEL_ROW_PREVIEW_LINE_CLASS_NAME = "app-channel-row-preview-line
 export const CHANNEL_ROW_PREVIEW_CLASS_NAME = "app-channel-row-preview app-list-row-meta min-w-0 flex-1 truncate";
 
 export const LIST_ROW_CLASS_NAME =
-  "app-list-row relative flex w-full min-w-0 items-center gap-2.5 pl-[var(--app-list-row-start)] pr-[var(--app-list-row-end)] py-2.5 text-left";
+  "app-list-row relative flex w-full min-w-0 items-center gap-2.5 [contain:layout_style] pl-[var(--app-list-row-start)] pr-[var(--app-list-row-end)] py-2.5 text-left";
 export const LIST_ROW_LEADING_CLASS_NAME = "flex shrink-0 items-center";
 /** Beside two lines of text the mark sits on the title line. */
 export const LIST_ROW_LEADING_TWO_LINE_CLASS_NAME = "mt-[3px] self-start";

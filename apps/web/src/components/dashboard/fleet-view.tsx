@@ -264,37 +264,35 @@ export function FleetView({
     return items.length === 1 ? items[0]!.phrase : `${items.map((item) => item.harness).join(", ")} need you`;
   };
   const mobileRows: MobileMatrixRow[] = [];
-  const matrixRows: FleetMatrixRow[] = [
-    ...model.ordered.map((machine): FleetMatrixRow => {
-      const local = !machine || model.isThis(machine);
-      const key = machine?.id ?? THIS_MACHINE_SELECTION;
-      const name = machine ? model.nameOf(machine) : thisMachine!.name;
-      const host = machine ? model.hostOf(machine) : undefined;
-      const online = machine ? machine.status === "online" : thisMachine!.online;
-      const stalled = Boolean(machine && machineUnresponsive(machine));
-      const facts = [host ? `WSL on ${model.nameOf(host)}` : null,
-        machine ? machineStateLine(machine, status.workingOn(machine)) : thisMachine!.summary,
-        machine && !model.autoAssigned(machine) ? "Named only" : null].filter(Boolean).join(" · ");
-      const items = machine ? inventoryOf(machine) : undefined;
-      const machineId = machine ? machine.machineId : thisMachine?.machineId;
-      const rowOf = (harness: string) => rows.find((candidate) => candidate.harness === harness && Boolean(machineId)
-        && candidate.registration.key.machineId === machineId);
-      const cells = cellsOf(key, (harness) => {
-        const item = items?.find((entry) => entry.id === harness);
-        const account = item?.installed && item.login !== "signed_out" ? item.loginAccount : undefined;
-        const row = rowOf(harness);
-        if (row) return agentCell(row, account);
-        if (!machine || !item) return { kind: "unknown" };
-        return item.installed ? { kind: "off", ...(account ? { account } : {}) }
-          : item.probeStatus === "unsupported" ? { kind: "unsupported" } : { kind: "absent" };
-      });
+  const matrixRows: FleetMatrixRow[] = [];
+  for (const machine of model.ordered) {
+    const local = !machine || model.isThis(machine);
+    const key = machine?.id ?? THIS_MACHINE_SELECTION;
+    const name = machine ? model.nameOf(machine) : thisMachine!.name;
+    const host = machine ? model.hostOf(machine) : undefined;
+    const online = machine ? machine.status === "online" : thisMachine!.online;
+    const stalled = Boolean(machine && machineUnresponsive(machine));
+    const items = machine ? inventoryOf(machine) : undefined;
+    const machineId = machine ? machine.machineId : thisMachine?.machineId;
+    const rowOf = (harness: string) => rows.find((candidate) => candidate.harness === harness && Boolean(machineId)
+      && candidate.registration.key.machineId === machineId);
+    const cells = cellsOf(key, (harness) => {
+      const item = items?.find((entry) => entry.id === harness);
+      const account = item?.installed && item.login !== "signed_out" ? item.loginAccount : undefined;
+      const row = rowOf(harness);
+      if (row) return agentCell(row, account);
+      if (!machine || !item) return { kind: "unknown" };
+      return item.installed ? { kind: "off", ...(account ? { account } : {}) }
+        : item.probeStatus === "unsupported" ? { kind: "unsupported" } : { kind: "absent" };
+    });
+    const os = machineOs(local ? thisMachine!.platform : machinePlatform(machine!));
+    const openThisMachine = () => { setCell(null); openMachine(machine); };
+    subjects.set(key, { name, machine: machine ?? undefined, own: Boolean(items), rowOf });
+    if (phone) {
       const loadAlerts = machine && online && machine.daemon
         ? machineGlanceReadings(machineLoadReadings(machineResourceObservation(machine.daemon.metadata?.machineResources, now)))
           .filter((reading) => meterTone(reading.percent) !== "green")
         : [];
-      const os = machineOs(local ? thisMachine!.platform : machinePlatform(machine!));
-      const openThisMachine = () => { setCell(null); openMachine(machine); };
-      subjects.set(key, { name, machine: machine ?? undefined, own: Boolean(items), rowOf });
       mobileRows.push({
         key, name, os, own: Boolean(items), online, stalled, dimmed: !online,
         localTag: local ? <ThisMachineTag label={model.thisLabel} /> : undefined,
@@ -304,7 +302,11 @@ export function FleetView({
         onOpenMachine: openThisMachine,
         cells,
       });
-      return {
+    } else {
+      const facts = [host ? `WSL on ${model.nameOf(host)}` : null,
+        machine ? machineStateLine(machine, status.workingOn(machine)) : thisMachine!.summary,
+        machine && !model.autoAssigned(machine) ? "Named only" : null].filter(Boolean).join(" · ");
+      matrixRows.push({
         key, name, dimmed: !online,
         heading: (
           <button type="button" data-testid="machine-row" onClick={openThisMachine}
@@ -321,20 +323,22 @@ export function FleetView({
           </button>
         ),
         cells,
-      };
-    }),
-    // A machine the reader's list has no record of: named for what runs on it, with no page of its own to open.
-    ...[...unlisted, ...teammates].map((section): FleetMatrixRow => {
-      const mine = ownedByReader(section);
-      const up = section.agents.some((row) => row.registration.live?.machine.online);
-      const owners = [...new Set(section.agents.map((row) => row.registration.ownerName))].join(", ");
-      const rowOf = (harness: string) => section.agents.find((candidate) => candidate.harness === harness);
-      const cells = cellsOf(section.key, (harness) => {
-        const row = rowOf(harness);
-        return row ? agentCell(row) : { kind: "unknown" };
       });
-      const os = machineOs(section.platform);
-      subjects.set(section.key, { name: section.name, own: false, rowOf });
+    }
+  }
+  // A machine the reader's list has no record of: named for what runs on it, with no page of its own to open.
+  for (const section of [...unlisted, ...teammates]) {
+    const mine = ownedByReader(section);
+    const up = section.agents.some((row) => row.registration.live?.machine.online);
+    const owners = [...new Set(section.agents.map((row) => row.registration.ownerName))].join(", ");
+    const rowOf = (harness: string) => section.agents.find((candidate) => candidate.harness === harness);
+    const cells = cellsOf(section.key, (harness) => {
+      const row = rowOf(harness);
+      return row ? agentCell(row) : { kind: "unknown" };
+    });
+    const os = machineOs(section.platform);
+    subjects.set(section.key, { name: section.name, own: false, rowOf });
+    if (phone) {
       mobileRows.push({
         key: section.key, name: section.name, os, own: false, online: up, dimmed: !up,
         group: mine ? undefined : "Teammates' machines",
@@ -343,7 +347,8 @@ export function FleetView({
         quietNote: [mine ? null : owners, up ? null : "Offline"].filter(Boolean).join(" · ") || null,
         cells,
       });
-      return {
+    } else {
+      matrixRows.push({
         key: section.key, name: section.name, dimmed: !up, group: mine ? undefined : "Teammates' machines",
         heading: (
           <span className={machineHeading}>
@@ -357,9 +362,9 @@ export function FleetView({
           </span>
         ),
         cells,
-      };
-    }),
-  ];
+      });
+    }
+  }
   // The chosen cell's editor, and those of cells where something still runs: closing a slip does not stop an install.
   const editing = [...new Set([...(cell ? [cellKey(cell.row, cell.harness)] : []), ...Object.keys(doing)])];
   const editors: FleetMatrixEditor[] = editing.flatMap((id) => {

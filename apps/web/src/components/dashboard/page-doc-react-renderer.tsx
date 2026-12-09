@@ -51,7 +51,7 @@ export interface PageHastRenderOptions {
   readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
 }
 
-const INTERACTIVE_TEXT_TRIGGER = /[@＠/:]/u;
+const INTERACTIVE_TEXT_TRIGGER = /[@＠]|(?:^|\s)\/(?=[A-Za-z])|\b(?:page|channel|request):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b/iu;
 const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, source: FileCode2 };
 
 type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";

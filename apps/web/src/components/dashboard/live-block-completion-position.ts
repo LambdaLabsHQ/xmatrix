@@ -266,8 +266,13 @@ export function buildCaretPopoverStyle(pos: CaretPopoverPosition): CSSProperties
 export function subscribeViewportReposition(onReposition: () => void): () => void {
   window.addEventListener("scroll", onReposition, true);
   window.addEventListener("resize", onReposition);
+  const vv = window.visualViewport;
+  vv?.addEventListener("resize", onReposition);
+  vv?.addEventListener("scroll", onReposition);
   return () => {
     window.removeEventListener("scroll", onReposition, true);
     window.removeEventListener("resize", onReposition);
+    vv?.removeEventListener("resize", onReposition);
+    vv?.removeEventListener("scroll", onReposition);
   };
 }
