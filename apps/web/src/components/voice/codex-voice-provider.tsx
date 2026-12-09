@@ -55,6 +55,9 @@ import {
   diffPageDocument,
   formatChannelContentForVoice,
   formatPageContentForVoice,
+  isOpenChannelIdForVoice,
+  isOpenVoiceChannel,
+  isOpenVoicePage,
   normalizeChannelMessagesForVoice,
   type ChannelSnapshotState,
   type VoiceActiveSurface,
@@ -583,17 +586,20 @@ export function CodexVoiceProvider({
     const watcher = new SpaceVoiceWatcher({
       spaceId,
       currentUserId: user?.id ?? null,
-      getChannels: () => liveRef.current.channels,
-      getPages: () => liveRef.current.pages,
+      getChannels: () => liveRef.current.channels.filter(isOpenVoiceChannel),
+      getPages: () => liveRef.current.pages.filter(isOpenVoicePage),
       fetchChannelMessages: async (channelId, limit, signal) => {
         const activeToken = liveRef.current.token;
-        if (!activeToken) return [];
+        if (!activeToken || !isOpenChannelIdForVoice(channelId, liveRef.current.channels)) return [];
         return fetchVoiceChannelHistory(channelId, activeToken, limit, signal);
       },
       fetchPage: async (pageId, signal) => {
         const activeToken = liveRef.current.token;
         if (!activeToken) return null;
+        const known = liveRef.current.pages.find((p) => p.pageId === pageId);
+        if (!isOpenVoicePage(known)) return null;
         const { page: doc } = await pageApi.read(spaceId, pageId, activeToken, undefined, signal);
+        if (doc.accessMode !== "open") return null;
         return {
           title: doc.title || pageId,
           revision: doc.revisionInfo?.revision ?? doc.headRevision,
@@ -603,31 +609,36 @@ export function CodexVoiceProvider({
       fetchOverview: async (signal) => {
         const activeToken = liveRef.current.token;
         if (!activeToken) return [];
+        const openPageIds = new Set(liveRef.current.pages.filter(isOpenVoicePage).map((p) => p.pageId));
         const overview = await pageApi.overview(spaceId, activeToken, signal);
-        return overview.results.map((item) => ({
-          pageId: item.pageId,
-          title: item.title,
-          revision: item.revision,
-          text: item.text ?? "",
-          authors: item.authors.map((a) => a.label).filter(Boolean),
-        }));
+        return overview.results
+          .filter((item) => openPageIds.has(item.pageId))
+          .map((item) => ({
+            pageId: item.pageId,
+            title: item.title,
+            revision: item.revision,
+            text: item.text ?? "",
+            authors: item.authors.map((a) => a.label).filter(Boolean),
+          }));
       },
       fetchWaitingRequests: async (signal) => {
         const activeToken = liveRef.current.token;
         if (!activeToken) return [];
         const requests = await pageApi.waitingRequests(spaceId, activeToken, signal);
-        return requests.map((req) => ({
-          id: req.messageId || `${req.channelId}:${req.deliveredAt}`,
-          channelId: req.channelId,
-          ...(req.pageName ? { pageName: req.pageName } : {}),
-          title:
-            typeof req.card.question === "string"
-              ? req.card.question
-              : typeof req.card.title === "string"
-                ? req.card.title
-                : JSON.stringify(req.card).slice(0, 180),
-          deliveredAt: req.deliveredAt,
-        }));
+        return requests
+          .filter((req) => isOpenChannelIdForVoice(req.channelId, liveRef.current.channels))
+          .map((req) => ({
+            id: req.messageId || `${req.channelId}:${req.deliveredAt}`,
+            channelId: req.channelId,
+            ...(req.pageName ? { pageName: req.pageName } : {}),
+            title:
+              typeof req.card.question === "string"
+                ? req.card.question
+                : typeof req.card.title === "string"
+                  ? req.card.title
+                  : JSON.stringify(req.card).slice(0, 180),
+            deliveredAt: req.deliveredAt,
+          }));
       },
       onWatchesChanged: (nextWatches) => {
         if (slot.isCurrentSession(activeSession)) {
@@ -642,7 +653,11 @@ export function CodexVoiceProvider({
         await activeSession.speakProactively(announcement.speechPrompt);
       },
     });
-    if (liveRef.current.activeChannelId && liveRef.current.normalizedMessages.length > 0) {
+    if (
+      liveRef.current.activeChannelId &&
+      liveRef.current.normalizedMessages.length > 0 &&
+      isOpenChannelIdForVoice(liveRef.current.activeChannelId, liveRef.current.channels)
+    ) {
       watcher.seedChannelBaseline(liveRef.current.activeChannelId, liveRef.current.normalizedMessages);
     }
     watcherRef.current?.dispose();
@@ -666,7 +681,19 @@ export function CodexVoiceProvider({
     const unsubscribe = subscribeSpaceLiveEvents((event) => {
       if (!slot.isCurrentSession(activeSession)) return;
       voiceChannelBridgeRef.current?.handleLiveEvent(event);
-      watcher.handleLiveEvent(event);
+
+      // P0#2 shared audience gate: both SpaceVoiceWatcher and silent cross-channel
+      // digests receive only known open Channels so closed/private updates never
+      // enter an open-channel Voice session.
+      const isOpenLiveEvent =
+        event.kind === "channel_message" || event.kind === "channel_created"
+          ? isOpenChannelIdForVoice(event.channelId, liveRef.current.channels)
+          : event.kind === "resource_changed"
+            ? !event.channelId || isOpenChannelIdForVoice(event.channelId, liveRef.current.channels)
+            : false;
+      if (isOpenLiveEvent) {
+        watcher.handleLiveEvent(event);
+      }
 
       const belongsToSpace =
         event.spaceId === spaceId ||
@@ -675,24 +702,19 @@ export function CodexVoiceProvider({
           liveRef.current.channels.some((c) => c.id === event.channelId));
       if (!belongsToSpace) return;
 
-      if (event.kind === "channel_message") {
+      if (event.kind === "channel_message" && isOpenLiveEvent) {
         const chName =
           liveRef.current.channels.find((c) => c.id === event.channelId)?.name || event.channelName;
         const snippet = event.message.body.replace(/\s+/gu, " ").trim().slice(0, 120);
         const line = `- #${chName} [${event.message.author} ${event.change === "edited" ? "edited" : "posted"}]: ${snippet}`;
-        // Active channel already syncs verbatim diffs above; keep other channels silently synced here.
+        // Active channel already syncs verbatim diffs above; keep other open channels silently synced here.
         if (
           !event.isOwnMessage &&
           !(liveRef.current.activeSurface.kind === "channel" && liveRef.current.activeSurface.id === event.channelId)
         ) {
-          // P0#2 audience boundary: only stream silent cross-channel awareness from known open channels
-          // so closed/private channel snippets never enter an open-channel Voice session.
-          const channelMeta = liveRef.current.channels.find((c) => c.id === event.channelId);
-          if (channelMeta && channelMeta.mode === "open") {
-            pendingSilentDigest.set(event.channelId, line);
-            if (!silentDigestTimer) {
-              silentDigestTimer = setTimeout(flushSilentDigest, 8_000);
-            }
+          pendingSilentDigest.set(event.channelId, line);
+          if (!silentDigestTimer) {
+            silentDigestTimer = setTimeout(flushSilentDigest, 8_000);
           }
         }
       }
@@ -802,8 +824,8 @@ export function CodexVoiceProvider({
         ? captureViewportSnapshot(vpKind, current.activeSurface.id, current.activeSurface.title)
         : null;
       const instructions = buildVoiceSystemInstructions(snapshot, { spaceName: current.spaceName });
-      const openPagesForDirectory = loadedPages.filter((p) => p.accessMode === "open");
-      const openChannelsForDirectory = current.channels.filter((c) => c.mode === "open");
+      const openPagesForDirectory = loadedPages.filter(isOpenVoicePage);
+      const openChannelsForDirectory = current.channels.filter(isOpenVoiceChannel);
       const initialItems = buildSpaceVoiceInitialItems({
         spaceName: current.spaceName,
         activeSurface: current.activeSurface,

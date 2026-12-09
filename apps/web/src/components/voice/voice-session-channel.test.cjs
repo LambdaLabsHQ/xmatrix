@@ -3,6 +3,11 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  isOpenChannelIdForVoice,
+  isOpenVoiceChannel,
+  isOpenVoicePage,
+} = require("./space-voice-context.ts");
+const {
   VoiceSessionChannelBridge,
   formatAgentReplyForSpeech,
   formatVoiceChannelTaskBody,
@@ -154,6 +159,7 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   });
   assert.match(openTaskBody, /^@codex machine:srv2006562/u);
   assert.match(openTaskBody, /Page "Voice Companion RFC" \(page:p-1\)/u);
+  assert.match(openTaskBody, /dedicated new final block/u);
 
   const restrictedTaskBody = formatVoiceChannelTaskBody({
     summon: null,
@@ -274,4 +280,23 @@ test("blocks ALL open-channel writes (creation, title, transcripts, and model-ge
   } finally {
     bridge.dispose();
   }
+});
+
+test("shared fail-closed open audience predicates exclude closed channels, restricted pages, and unknown channel IDs", () => {
+  const channels = [
+    { id: "ch-open", name: "general", mode: "open" },
+    { id: "ch-closed", name: "exec-private", mode: "closed" },
+    { id: "ch-unknown", name: "legacy" },
+  ];
+  assert.equal(isOpenVoiceChannel(channels[0]), true);
+  assert.equal(isOpenVoiceChannel(channels[1]), false);
+  assert.equal(isOpenVoiceChannel(channels[2]), false);
+  assert.equal(isOpenChannelIdForVoice("ch-open", channels), true);
+  assert.equal(isOpenChannelIdForVoice("ch-closed", channels), false);
+  assert.equal(isOpenChannelIdForVoice("ch-unknown", channels), false);
+  assert.equal(isOpenChannelIdForVoice("ch-missing", channels), false);
+
+  assert.equal(isOpenVoicePage({ accessMode: "open" }), true);
+  assert.equal(isOpenVoicePage({ accessMode: "restricted" }), false);
+  assert.equal(isOpenVoicePage({}), false);
 });

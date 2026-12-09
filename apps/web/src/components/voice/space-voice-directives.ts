@@ -5,6 +5,8 @@ import {
   formatPageContentForVoice,
   formatSpaceDirectory,
   formatToolReadResult,
+  isOpenVoiceChannel,
+  isOpenVoicePage,
   resolveVoiceChannelTarget,
   resolveVoicePageTarget,
   type VoiceActiveSurface,
@@ -153,8 +155,8 @@ export async function executeSpaceVoiceDirectives(
       replyParts.push(
         formatSpaceDirectory({
           spaceName: env.spaceName,
-          pages: pages.filter((p) => p.accessMode === "open"),
-          channels: env.channels.filter((c) => c.mode === "open"),
+          pages: pages.filter(isOpenVoicePage),
+          channels: env.channels.filter(isOpenVoiceChannel),
           activeSurface: env.activeSurface,
         }),
       );

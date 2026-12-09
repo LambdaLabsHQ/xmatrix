@@ -234,7 +234,7 @@ export function formatVoiceChannelTaskBody(input: {
     "",
     input.task.trim(),
     "",
-    "(The Voice companion will read your final reply aloud to the user. Execute directly in this Space with xmatrix CLI and reply concisely in the user's language.)",
+    "(The Voice companion will read your final reply aloud to the user. Execute directly in this Space with xmatrix CLI, and publish your final answer as a dedicated new final block—not an in-place edit of an earlier progress block—concisely in the user's language.)",
   );
   return lines.join("\n");
 }

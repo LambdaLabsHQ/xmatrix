@@ -43,6 +43,27 @@ export type VoiceActiveSurface =
   | { kind: "page"; id: string; title: string; isRestricted?: boolean }
   | { kind: "space"; id: string; title: string; isRestricted?: boolean };
 
+/**
+ * Shared fail-closed P0#2 audience predicates for open Voice sessions.
+ * Used identically across startup directory packing, `list_space`, silent
+ * cross-channel digests, and live `SpaceVoiceWatcher` monitoring so closed
+ * Channels and restricted Pages never leak into an open-channel Voice session.
+ */
+export function isOpenVoicePage(page: Pick<VoiceSpacePageSummary, "accessMode"> | undefined): boolean {
+  return page?.accessMode === "open";
+}
+
+export function isOpenVoiceChannel(channel: Pick<VoiceSpaceChannelSummary, "mode"> | undefined): boolean {
+  return channel?.mode === "open";
+}
+
+export function isOpenChannelIdForVoice(
+  channelId: string,
+  channels: readonly VoiceSpaceChannelSummary[],
+): boolean {
+  return isOpenVoiceChannel(channels.find((c) => c.id === channelId));
+}
+
 /** Codex Realtime v3 caps initialItems at 128 items / 8,192 estimated tokens. */
 export const SPACE_VOICE_INITIAL_TOKEN_BUDGET = 6_200;
 const MAX_INITIAL_ITEM_CHARS = 3_400;
