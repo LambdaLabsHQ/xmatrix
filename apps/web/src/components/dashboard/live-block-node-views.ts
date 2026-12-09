@@ -237,7 +237,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.mountPortalHost(
         { kind: "attachment", refId },
         `attachment:${refId}`,
-        "message-picture block max-w-full [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary",
+        "message-picture block max-w-full min-w-0 [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary",
         "live-block-portal-attachment",
         rawSrc,
       );

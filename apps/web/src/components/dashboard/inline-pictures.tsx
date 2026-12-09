@@ -18,6 +18,6 @@ export function MessagePicture({ place, alt }: { readonly place: number; readonl
   // Size lives on the attachment frame itself (12rem image / video player), so
   // inlined videos are not crushed to a square tile.
   return drawn
-    ? <span className="message-picture block max-w-full">{drawn}</span>
+    ? <span className="message-picture block max-w-full min-w-0">{drawn}</span>
     : <span className="message-picture-missing">{alt}</span>;
 }

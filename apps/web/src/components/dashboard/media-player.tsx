@@ -80,7 +80,9 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
   const props = {
     src,
     controls: true,
-    preload: autoPlay ? "auto" : kind === "video" && coarseMobile ? "none" : "metadata",
+    // Defer mobile preloading only when a poster already paints the frame; without a poster
+    // (raw videos or explicit Preview media clicks), load metadata so dimensions and errors resolve.
+    preload: autoPlay ? "auto" : kind === "video" && coarseMobile && Boolean(poster) ? "none" : "metadata",
     autoPlay,
     "aria-label": name,
     onError: handleError,
