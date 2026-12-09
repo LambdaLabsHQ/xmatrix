@@ -119,3 +119,33 @@ test("dispose cancels queued flushes and ignores empty inputs", async () => {
   assert.equal(calls.length, 0);
   assert.equal(settledCount, 0);
 });
+
+test("inert catalog returning false does not settle ids and allows resolution once catalog is ready", async () => {
+  let ready = false;
+  const calls = [];
+  let settledCount = 0;
+  const resolver = createChannelReferenceResolver({
+    resolveBatch: async (spaceId, channelIds) => {
+      calls.push({ spaceId, channelIds, ready });
+      return ready;
+    },
+    onSettled: () => { settledCount += 1; },
+  });
+
+  // Cold boot before the Space catalog is active.
+  resolver.request("space-1", "ch-old");
+  await flushMicrotasks();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].ready, false);
+  assert.equal(settledCount, 0);
+  assert.equal(resolver.stateOf("space-1", "ch-old"), "resolving");
+
+  // Once the Space catalog activates, requesting again performs the real Hub lookup and settles.
+  ready = true;
+  resolver.request("space-1", "ch-old");
+  await flushMicrotasks();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].ready, true);
+  assert.equal(settledCount, 1);
+  assert.equal(resolver.stateOf("space-1", "ch-old"), "unavailable");
+});
