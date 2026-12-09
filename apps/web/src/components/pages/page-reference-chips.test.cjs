@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { pluginState } = require("./page-plugin-state.cjs");
-const { pageMentions, referenceChips } = require("./page-reference-chips.ts");
+const { pageMentions, referenceChips, referencesKey } = require("./page-reference-chips.ts");
 const { splitChipLead } = require("../dashboard/page-reference-chip.tsx");
 
 const CHANNEL = "019a0b4c-1d2e-7f30-8a41-b5c6d7e8f901";
@@ -51,4 +51,37 @@ test("splitChipLead glues the inline chip icon to a short leading token without 
   assert.deepEqual(splitChipLead("手册 › 定时巡检 · r83"), ["手册", " › 定时巡检 · r83"]);
   assert.deepEqual(splitChipLead("实时文档哲学与渐进规约"), ["实时", "文档哲学与渐进规约"]);
   assert.equal(splitChipLead(""), null);
+});
+
+test("uncached channel references request Hub resolution and transition from resolving to resolved or unavailable", () => {
+  const OLD_CHANNEL = "5326ae22-14af-7688-67e8-fd53b7a1043b";
+  const requested = [];
+  let resolving = true;
+  let knownName = null;
+  const dynamicTargets = {
+    ...targets,
+    promoteInlineCodeReferences: true,
+    channelName: (id) => (id === OLD_CHANNEL ? knownName : targets.channelName(id)),
+    resolveChannel: (id) => { requested.push(id); },
+    isChannelResolving: (id) => id === OLD_CHANNEL && resolving,
+  };
+
+  const plugin = referenceChips(() => dynamicTargets);
+  const state = pluginState(`见 \`channel:${OLD_CHANNEL}\``, plugin);
+  const initialKeys = plugin.props.decorations(state).find().map((d) => d.spec.key).filter(Boolean);
+  assert.deepEqual(requested, [OLD_CHANNEL]);
+  assert.deepEqual(initialKeys, [`code-reference:channel:${OLD_CHANNEL}:…`]);
+
+  // Once Hub resolves the channel into the catalog, the chip shows its real name.
+  knownName = "@danniel_hu 推特运营与创作者收益";
+  resolving = false;
+  const resolvedState = state.apply(state.tr.setMeta(referencesKey, true));
+  const resolvedKeys = plugin.props.decorations(resolvedState).find().map((d) => d.spec.key).filter(Boolean);
+  assert.deepEqual(resolvedKeys, [`code-reference:channel:${OLD_CHANNEL}:@danniel_hu 推特运营与创作者收益`]);
+
+  // When resolution settles without returning the channel, it falls back to unavailable "Channel".
+  knownName = null;
+  const missingState = resolvedState.apply(resolvedState.tr.setMeta(referencesKey, true));
+  const missingKeys = plugin.props.decorations(missingState).find().map((d) => d.spec.key).filter(Boolean);
+  assert.deepEqual(missingKeys, [`code-reference:channel:${OLD_CHANNEL}:Channel`]);
 });

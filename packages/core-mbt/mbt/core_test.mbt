@@ -1504,6 +1504,49 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   let non_splittable = @core.comment_visual_line_slot_pos(false, 20, 40, 100, 102)
   assert_eq(non_splittable.split_inline, false)
   assert_eq(non_splittable.slot_pos, 102)
+
+  // 14. Two-phase leaf-host ownership precedence & visual-line band comparison.
+  let raw_first = @core.comment_host_ownership_step(0, -1, false, true, 0)
+  assert_eq(raw_first.tier, 1)
+  assert_eq(raw_first.host_index, 0)
+  // Later highlighted leaf strictly beats earlier raw-overlap ancestor/sibling.
+  let highlight_wins = @core.comment_host_ownership_step(
+    raw_first.tier,
+    raw_first.host_index,
+    true,
+    false,
+    2,
+  )
+  assert_eq(highlight_wins.tier, 2)
+  assert_eq(highlight_wins.host_index, 2)
+  // Subsequent raw-overlap block never overrides highlight ownership.
+  let raw_ignored = @core.comment_host_ownership_step(
+    highlight_wins.tier,
+    highlight_wins.host_index,
+    false,
+    true,
+    5,
+  )
+  assert_eq(raw_ignored.tier, 2)
+  assert_eq(raw_ignored.host_index, 2)
+  // Multi-block highlight anchors to its final highlighted block.
+  let last_highlight = @core.comment_host_ownership_step(
+    highlight_wins.tier,
+    highlight_wins.host_index,
+    true,
+    true,
+    4,
+  )
+  assert_eq(last_highlight.tier, 2)
+  assert_eq(last_highlight.host_index, 4)
+
+  // Same visual line across prose + inline code + superscript; strict separation across lines.
+  assert_eq(@core.comment_visual_line_compare(100, 119, 101, 118, 2), 0)
+  assert_eq(@core.comment_visual_line_compare(100, 119, 96, 109, 2), 0)
+  assert_eq(@core.comment_visual_line_compare(100, 119, 124, 143, 2), 1)
+  assert_eq(@core.comment_visual_line_compare(124, 143, 100, 119, 2), -1)
+  // Tall inline emoji on line 1 slightly overlapping line 2 top still classifies line 2 as subsequent.
+  assert_eq(@core.comment_visual_line_compare(98, 126, 124, 143, 2), 1)
 }
 
 ///|

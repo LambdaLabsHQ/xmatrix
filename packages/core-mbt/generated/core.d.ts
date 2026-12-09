@@ -378,6 +378,18 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_visual_line_compare(ref_top: MoonBit.Int,
+                                            ref_bottom: MoonBit.Int,
+                                            cand_top: MoonBit.Int,
+                                            cand_bottom: MoonBit.Int,
+                                            edge_tolerance: MoonBit.Int): MoonBit.Int;
+
+export function comment_host_ownership_step(best_tier: MoonBit.Int,
+                                            best_index: MoonBit.Int,
+                                            cand_has_highlight: MoonBit.Bool,
+                                            cand_has_raw_overlap: MoonBit.Bool,
+                                            cand_index: MoonBit.Int): any;
+
 export function comment_visual_line_slot_pos(can_split_block: MoonBit.Bool,
                                              anchor_end_pos: MoonBit.Int,
                                              line_end_pos: MoonBit.Int,

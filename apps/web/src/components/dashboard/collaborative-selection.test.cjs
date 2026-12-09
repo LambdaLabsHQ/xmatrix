@@ -817,3 +817,133 @@ test("visualLineBreaks splits multi-line paragraphs cleanly at exact visual line
   assert.equal(visualMid.splitInline, true);
   assert.equal(visualMid.slotPos, line12.length);
 });
+
+test("outer list item never steals comment slots from nested lists, blockquotes, or multi-block highlights", () => {
+  const { unionLastVisualLineBoxes } = require("./inline-comment-anchor-layout.ts");
+  const pos = (start, end) => ({ start: { offset: start }, end: { offset: end } });
+  const el = (tagName, children, position) => ({
+    type: "element",
+    tagName,
+    properties: {},
+    ...(position ? { position } : {}),
+    children,
+  });
+  const txt = (value, position) => ({ type: "text", value, ...(position ? { position } : {}) });
+
+  // 1. Exact nested-list structure where outer <li> raw AST bounds enclose the nested <ol>.
+  const outerLine = "最顺的方案（两者结合）：";
+  const innerPrefix = "每条简报（尤其是 Your call 和 items）支持直接「讨论 / 拍板」：点条目上的轻量入口（或像 ";
+  const innerQuoteText = "Page 一样选中文字出 ";
+  const innerQuoteCode = "Discuss";
+  const innerTail = "），直接在 Overview 右侧抽屉里拉出一条真实 Channel——自动带上这条涉及的 Page。";
+  const raw = `- ${outerLine}\n  1. ${innerPrefix}${innerQuoteText}\`${innerQuoteCode}\`${innerTail}`;
+  const outerTextStart = raw.indexOf(outerLine);
+  const outerTextEnd = outerTextStart + outerLine.length;
+  const innerLiStart = raw.indexOf("1. ");
+  const innerPrefixStart = raw.indexOf(innerPrefix);
+  const innerQuoteTextStart = raw.indexOf(innerQuoteText);
+  const innerCodeStart = raw.indexOf("`" + innerQuoteCode + "`");
+  const innerCodeEnd = innerCodeStart + innerQuoteCode.length + 2;
+
+  const nestedTree = {
+    type: "root",
+    children: [
+      el("ul", [
+        el("li", [
+          txt(outerLine, pos(outerTextStart, outerTextEnd)),
+          txt("\n"),
+          el("ol", [
+            el("li", [
+              txt(innerPrefix + innerQuoteText, pos(innerPrefixStart, innerCodeStart)),
+              el("code", [txt(innerQuoteCode)], pos(innerCodeStart, innerCodeEnd)),
+              txt(innerTail, pos(innerCodeEnd, raw.length)),
+            ], pos(innerLiStart, raw.length)),
+          ], pos(innerLiStart, raw.length)),
+        ], pos(0, raw.length)),
+      ], pos(0, raw.length)),
+    ],
+  };
+
+  const splitOffset = (innerPrefix + innerQuoteText + innerQuoteCode + "），直接在 Overview 右侧抽屉里拉出一条真实 Channel——").length;
+  applyCollaborativeSelectionsToHast(
+    nestedTree,
+    [{
+      start: innerQuoteTextStart,
+      end: innerCodeEnd - 1,
+      color: REDUCTION_ANCHOR_COLOR,
+      kind: "anchor",
+      commentId: "c-nested",
+    }],
+    { rawSource: raw, mapRawRange: mapRawRangeToRendered, visualLineBreaks: new Map([["c-nested", splitOffset]]) },
+  );
+
+  const outerLi = nestedTree.children[0].children[0];
+  assert.equal(
+    outerLi.children.some((node) => node.tagName === INLINE_COMMENT_SLOT_TAG),
+    false,
+    "outer <li> MUST NOT steal the comment slot belonging to its nested <ol><li>",
+  );
+  const innerOl = outerLi.children.find((node) => node.tagName === "ol");
+  const innerLi = innerOl.children[0];
+  const innerSlotIdx = innerLi.children.findIndex((node) => node.tagName === INLINE_COMMENT_SLOT_TAG);
+  assert.ok(innerSlotIdx > 0 && innerSlotIdx < innerLi.children.length - 1, "slot must split inside nested <li> right beneath the highlighted visual line");
+  assert.equal(innerLi.children[innerSlotIdx].properties.dataCommentIds, "c-nested");
+
+  // 2. <li> containing a <blockquote><p>...</p></blockquote> must place slot inside <blockquote> after <p>, never on outer <li>.
+  const bqText = "Quoted line inside list item";
+  const bqRaw = `- Intro\n  > ${bqText}`;
+  const bqStart = bqRaw.indexOf(bqText);
+  const bqTree = {
+    type: "root",
+    children: [
+      el("ul", [
+        el("li", [
+          txt("Intro", pos(2, 7)),
+          el("blockquote", [
+            el("p", [txt(bqText, pos(bqStart, bqRaw.length))], pos(bqStart, bqRaw.length)),
+          ]),
+        ], pos(0, bqRaw.length)),
+      ]),
+    ],
+  };
+  applyCollaborativeSelectionsToHast(
+    bqTree,
+    [{ start: bqStart, end: bqStart + 11, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-bq" }],
+    { rawSource: bqRaw, mapRawRange: mapRawRangeToRendered },
+  );
+  const bqOuterLi = bqTree.children[0].children[0];
+  assert.equal(bqOuterLi.children.some((n) => n.tagName === INLINE_COMMENT_SLOT_TAG), false);
+  const bqEl = bqOuterLi.children.find((n) => n.tagName === "blockquote");
+  assert.equal(bqEl.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(bqEl.children[1].properties.dataCommentIds, "c-bq");
+
+  // 3. Multi-paragraph highlight attaches beneath the FINAL highlighted paragraph (never cutting between paragraphs).
+  const p1 = "First paragraph end";
+  const p2 = "Second paragraph start";
+  const multiRaw = `${p1}\n\n${p2}`;
+  const multiTree = {
+    type: "root",
+    children: [
+      el("p", [txt(p1, pos(0, p1.length))], pos(0, p1.length)),
+      el("p", [txt(p2, pos(p1.length + 2, multiRaw.length))], pos(p1.length + 2, multiRaw.length)),
+    ],
+  };
+  applyCollaborativeSelectionsToHast(
+    multiTree,
+    [{ start: 6, end: multiRaw.length - 6, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-multi" }],
+    { rawSource: multiRaw, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(multiTree.children.length, 3);
+  assert.equal(multiTree.children[0].tagName, "p");
+  assert.equal(multiTree.children[1].tagName, "p");
+  assert.equal(multiTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(multiTree.children[2].properties.dataCommentIds, "c-multi");
+
+  // 4. Multi-span last-visual-line union merges prose + inline code on the same visual line while excluding earlier wrapped lines.
+  const merged = unionLastVisualLineBoxes([
+    { left: 420, right: 620, top: 100, bottom: 119 }, // line 1 tail
+    { left: 48, right: 205, top: 124, bottom: 143 },  // line 2 prose ("Page 一样选中文字出 ")
+    { left: 209, right: 270, top: 125, bottom: 142 }, // line 2 inline code ("Discuss")
+  ]);
+  assert.deepEqual(merged, { left: 48, right: 270, top: 124, bottom: 143 });
+});

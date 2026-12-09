@@ -654,6 +654,58 @@ test("GitHub slip folding keeps the newest bottom entries visible and collapses 
   expect(times).toEqual([at(11), at(12), at(13), at(14)]);
 });
 
+test("a running commit workflow spins its GitHub slip mark like GitHub's pending check", async ({ page }) => {
+  sequence = 0;
+  const repo = "LambdaLabsHQ/xmatrix";
+  const runUrlFor = (id: number) => `https://github.com/${repo}/actions/runs/${id}`;
+  const messages = [
+    entry(reviewer, 10, "Watch the release train."),
+    entry(github, 11, "Commit f497a8d running", {
+      messageId: "app:github:commit:lambdalabshq/xmatrix@f497a8d:channel-general",
+      metadata: {
+        xmatrixGitHubWorkflowRun: {
+          kind: "group",
+          repository: repo,
+          commitSha: "f497a8d",
+          state: "running",
+          runs: [
+            {
+              runId: 901,
+              name: "Production Release Intent beta hub,web at f497a8d",
+              number: 2669,
+              url: runUrlFor(901),
+              status: "passed",
+            },
+            {
+              runId: 902,
+              name: "Production Release train from f497a8d",
+              number: 5495,
+              url: runUrlFor(902),
+              status: "running",
+            },
+          ],
+        },
+      },
+    }),
+  ];
+
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL,
+    messageCount: messages.length,
+    lastMessageSequence: messages.length,
+    updatedAt: at(11),
+  }, messages);
+
+  const run = page.locator("[data-workflow-run='running']");
+  await expect(run).toHaveCount(1);
+  await expect(run).toContainText("Commit f497a8d");
+  await expect(run).toContainText("运行中");
+  await expect(run.locator("svg[data-ci='running']")).toHaveCount(1);
+  await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
+  await expect(run.locator(".app-connector-receipt-detail")).toContainText("Production Release train from f497a8d");
+  await expect(run.locator(".app-connector-receipt-detail .app-ci-spinner")).toHaveCount(1);
+});
+
 test("an in-progress persisted work activity survives reload as a live pill with steps and file diffs", async ({ page }) => {
   sequence = 0;
   const startedAt = new Date(Date.now() - 8_000).toISOString();

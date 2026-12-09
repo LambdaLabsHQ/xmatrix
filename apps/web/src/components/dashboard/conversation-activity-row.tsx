@@ -3,11 +3,12 @@
 import { Fragment, type ReactNode } from "react";
 import { prSlipCollapsedPrefixCount } from "@xmatrix/core-mbt";
 import {
-  ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
-  Timer, type LucideIcon,
+  ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle,
+  MessageSquare, Timer, type LucideIcon,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import {
@@ -40,6 +41,10 @@ import {
   type GitHubWorkflowRunFact,
   type GitHubWorkflowRunRef,
 } from "@xmatrix/protocol";
+
+/** Same spin as @-invocation chips: HTML container rotates; SVG stays static for paint cost. */
+const CI_RUNNING_SPINNER_CLASS =
+  "app-ci-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none";
 
 function exhaustive(value: never): never {
   throw new Error(`Unhandled GitHub fact: ${JSON.stringify(value)}`);
@@ -141,7 +146,7 @@ function PullRequestStep({ item, superseded }: {
       if (ci) {
         const sha = ci.sha.slice(0, 7);
         if (ci.state === "running") {
-          parts.push(<span key="ci">CI ({sha}) 运行中</span>);
+          parts.push(<span key="ci" className={statusInkClass("attention")}>CI ({sha}) 运行中</span>);
         } else if (ci.state === "passed") {
           parts.push(<span key="ci">CI ({sha}) 通过</span>);
         } else {
@@ -188,6 +193,8 @@ type PullRequestState = {
   tone: StatusTone;
   title?: string;
   ended?: boolean;
+  /** CI still running: the head mark spins like GitHub's pending check. */
+  spinning?: boolean;
   reviewState?: PrReviewState;
   pendingReviews?: readonly GitHubPullRequestPendingReview[];
   resolvedReviewCount?: number;
@@ -227,7 +234,7 @@ function pullRequestState(items: readonly TimelineItem[]): PullRequestState {
         } else if (fact.state === "ci_passed") {
           state = { icon: CircleCheck, tone: "settled", title, ...extra };
         } else if (fact.state === "ci_running") {
-          state = { icon: CircleDot, tone: "attention", title, ...extra };
+          state = { icon: LoaderCircle, tone: "attention", title, spinning: true, ...extra };
         } else {
           state = { icon: GitPullRequest, tone: "settled", title, ...extra };
         }
@@ -256,22 +263,31 @@ function pullRequestState(items: readonly TimelineItem[]): PullRequestState {
   return state;
 }
 
-function SlipHead({ icon: Icon, tone, children, time, passed }: {
+function SlipHead({ icon: Icon, tone, children, time, passed, spinning }: {
   icon: LucideIcon; tone: StatusTone; children: ReactNode; time?: string;
   /** CI passed: the tick is green, like a connected App's tick, so a pass reads at a glance beside a red failure. */
   passed?: boolean;
+  /** In-progress CI/workflow: spin like GitHub's pending mark (HTML wrapper, static SVG). */
+  spinning?: boolean;
 }) {
+  const ink = passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone);
   return (
     <p className={cn(CONNECTOR_RECEIPT_HEAD_CLASS, "items-start")}>
-      <Icon
-        aria-hidden="true"
-        className={cn(
-          CONNECTOR_RECEIPT_ICON_CLASS,
-          "mt-[2.5px]",
-          passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone),
-        )}
-        {...(passed ? { "data-ci": "passed" } : {})}
-      />
+      {spinning ? (
+        <AnimatedIcon
+          icon={Icon}
+          aria-hidden="true"
+          size={15}
+          data-ci="running"
+          className={cn(CONNECTOR_RECEIPT_ICON_CLASS, "mt-[2.5px]", CI_RUNNING_SPINNER_CLASS, ink)}
+        />
+      ) : (
+        <Icon
+          aria-hidden="true"
+          className={cn(CONNECTOR_RECEIPT_ICON_CLASS, "mt-[2.5px]", ink)}
+          {...(passed ? { "data-ci": "passed" } : {})}
+        />
+      )}
       <span className={cn(CONNECTOR_RECEIPT_SUBJECT_CLASS, "min-w-0")}>{children}</span>
       {time && <Time value={time} className="ml-auto pl-3 text-xs leading-[19.6px] text-muted-foreground" />}
     </p>
@@ -437,7 +453,13 @@ export function PullRequestSlip({
         data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
         data-pr-unfinished={unfinished ? "true" : undefined}
       >
-        <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
+        <SlipHead
+          icon={state.icon}
+          tone={headTone}
+          passed={state.icon === CircleCheck}
+          spinning={state.spinning}
+          {...(time ? { time } : {})}
+        >
           <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
           {reviewBadge && (
             <span
@@ -545,13 +567,13 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
     const passed = fact.state === "passed";
     const failed = fact.state === "failed";
     const running = fact.state === "running";
-    const icon = passed ? CircleCheck : failed ? CircleX : CircleDot;
+    const icon = passed ? CircleCheck : failed ? CircleX : running ? LoaderCircle : CircleDot;
     const tone: StatusTone = failed ? "alert" : passed ? "settled" : running ? "attention" : "secondary";
     const stateText = githubWorkflowRunGroupStateLabel(fact.state);
     const primary = fact.runs[fact.runs.length - 1];
     return (
       <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={fact.state}>
-        <SlipHead icon={icon} tone={tone} passed={passed} {...(timed ? { time: item.sentAt } : {})}>
+        <SlipHead icon={icon} tone={tone} passed={passed} spinning={running} {...(timed ? { time: item.sentAt } : {})}>
           {fact.commitSha ? (
             <>Commit <code className="font-mono text-[12px]">{fact.commitSha}</code></>
           ) : primary ? (
@@ -560,19 +582,36 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
             <span>工作流</span>
           )}
           {" · "}
-          <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>
+          <span
+            className={cn(
+              "font-normal",
+              failed ? statusInkClass("alert") : running ? statusInkClass("attention") : "text-muted-foreground",
+            )}
+          >
             {stateText}
           </span>
         </SlipHead>
         {(fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0 && (
           <div className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "space-y-0.5 text-[13px] text-muted-foreground")}>
             {fact.runs.map((entry) => (
-              <p key={entry.runId}>
+              <p key={entry.runId} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
                 <WorkflowRunLink repository={fact.repository} run={entry} />
-                {" · "}
-                <span className={entry.status === "failed" ? statusInkClass("alert") : undefined}>
-                  {githubWorkflowRunEntryStatusLabel(entry)}
-                </span>
+                <span aria-hidden="true">·</span>
+                {entry.status === "running" ? (
+                  <span className={cn("inline-flex items-center gap-1", statusInkClass("attention"))}>
+                    <AnimatedIcon
+                      icon={LoaderCircle}
+                      aria-hidden="true"
+                      size={12}
+                      className={CI_RUNNING_SPINNER_CLASS}
+                    />
+                    {githubWorkflowRunEntryStatusLabel(entry)}
+                  </span>
+                ) : (
+                  <span className={entry.status === "failed" ? statusInkClass("alert") : undefined}>
+                    {githubWorkflowRunEntryStatusLabel(entry)}
+                  </span>
+                )}
               </p>
             ))}
           </div>

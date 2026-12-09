@@ -655,10 +655,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
-  const { decorationsFor: commentDecorations, portals: commentPortals } =
-    useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
+  const {
+    decorationsFor: commentDecorations,
+    notifyDocChanged: notifyCommentDocChanged,
+    portals: commentPortals,
+  } = useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
   const commentDecorationsRef = useRef(commentDecorations);
   commentDecorationsRef.current = commentDecorations;
+  const notifyCommentDocChangedRef = useRef(notifyCommentDocChanged);
+  notifyCommentDocChangedRef.current = notifyCommentDocChanged;
   const [selectionBar, setSelectionBar] = useState<{
     readonly anchor: DocumentSelectionAnchor;
     readonly showFormatting: boolean;
@@ -800,11 +805,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!referenceCatalog && !pageReferenceScope) return undefined;
     const pagesById = new Map((referenceCatalog?.pages ?? []).map((p) => [p.pageId, p.title]));
     const channelsById = new Map((referenceCatalog?.channels ?? []).map((c) => [c.id, channelLabel(c)]));
+    const channelResolutionState = referenceCatalog?.channelResolutionState;
     return {
       pageTitle: (pageId) => pagesById.get(pageId) ?? null,
       channelName: (channelId) => channelsById.get(channelId) ?? null,
       openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
       openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
+      resolveChannel: referenceCatalog?.requestChannel,
+      isChannelResolving: channelResolutionState
+        ? (channelId) => channelResolutionState(channelId) === "resolving"
+        : undefined,
       promoteInlineCodeReferences: true,
     };
   }, [pageReferenceScope, referenceCatalog]);
@@ -2969,6 +2979,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
+          notifyCommentDocChangedRef.current(this);
           const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
             | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
             | undefined;

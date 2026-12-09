@@ -752,14 +752,22 @@ function PagesView({
   const mentions = useMemo(() => pageMentions(
     members.map((m) => ({ name: m.name, handle: m.handle, imageUrl: avatarImageSrc(m.avatarUrl) })),
     writers.agents.map((a) => a.harness)), [members, writers.agents]);
-  const references = useMemo<PageReferenceTargets>(() => ({
-    pageTitle: (id) => tree.data?.find((i) => i.pageId === id)?.title ?? null,
-    channelName: (id) => conversationName(id),
-    openPage: (id, blockId) => referenceActions.current.onOpenSection(id, blockId),
-    openChannel: (id) => referenceActions.current.onOpenConversation(id),
-    mentions,
-    instanceStatus: (cid, name) => liveOnPage.find((a) => a.conversationId === cid && a.name === name)?.status ?? null,
-  }), [conversationName, liveOnPage, mentions, tree.data]);
+  const referenceCatalog = useMessageReferenceCatalog();
+  const references = useMemo<PageReferenceTargets>(() => {
+    const channelResolutionState = referenceCatalog?.channelResolutionState;
+    return {
+      pageTitle: (id) => tree.data?.find((i) => i.pageId === id)?.title ?? null,
+      channelName: (id) => conversationName(id),
+      openPage: (id, blockId) => referenceActions.current.onOpenSection(id, blockId),
+      openChannel: (id) => referenceActions.current.onOpenConversation(id),
+      resolveChannel: referenceCatalog?.requestChannel,
+      isChannelResolving: channelResolutionState
+        ? (id) => channelResolutionState(id) === "resolving"
+        : undefined,
+      mentions,
+      instanceStatus: (cid, name) => liveOnPage.find((a) => a.conversationId === cid && a.name === name)?.status ?? null,
+    };
+  }, [conversationName, liveOnPage, mentions, referenceCatalog, tree.data]);
 
   const onboardingCopy = useOnboardingCopy(spaceId, token, userId ?? undefined);
   const waiting = usePageSuggestions(spaceId, pageId, token, Boolean(page));
@@ -1002,7 +1010,6 @@ function PagesView({
     openConversation: (id) => referenceActions.current.onOpenConversation(id),
   }), [liveOnPage, page?.pageId, summons, token]);
 
-  const referenceCatalog = useMessageReferenceCatalog();
   const instances = useMemo(() => pageInstances(liveOnPage, (id) => conversation(id)?.name ?? null), [conversation, liveOnPage]);
   const completion = useMemo<PageCompletion | undefined>(() => (spaceId ? {
     spaceId, pages: tree.data ?? NO_PAGES, channels: referenceCatalog?.channels ?? [],
