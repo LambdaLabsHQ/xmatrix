@@ -221,6 +221,19 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       for (const record of records) {
         const prevStatus = beforeStatusById.get(record.id);
         const nextStatus = realtimeChannels.instances.get(record.id)?.status;
+        if (nextStatus) {
+          const eventSpaceId = realtimeChannels.get(record.channelId)?.spaceId ?? before.get(record.channelId)?.spaceId;
+          publishSpaceLiveEvent({
+            kind: "agent_instance_state",
+            ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
+            channelId: record.channelId,
+            instanceId: record.id,
+            channelInstanceId: record.channelInstanceId,
+            agentName: record.agentName,
+            status: nextStatus,
+            at: Date.now(),
+          });
+        }
         if (prevStatus !== nextStatus && (isLiveAgentStatus(prevStatus) !== isLiveAgentStatus(nextStatus))) {
           const spaceId = realtimeChannels.get(record.channelId)?.spaceId ?? before.get(record.channelId)?.spaceId;
           if (spaceId) touchedPageAgentSpaces.add(spaceId);
@@ -511,6 +524,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // chips of the messages shown re-read their records. Nothing polls.
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {
             void queryClient.invalidateQueries({ queryKey: ["agent-launches", message.event.channelId] });
+            const eventSpaceId = realtimeChannels.get(message.event.channelId)?.spaceId ??
+              channelsRef.current.find((channel) => channel.id === message.event.channelId)?.spaceId;
+            publishSpaceLiveEvent({
+              kind: "channel_invocations_changed",
+              ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
+              channelId: message.event.channelId,
+              at: Date.now(),
+            });
           }
           if (message.event.type === "channel_evaluation_trace_updated" && message.event.channelId) {
             const rawTrace = message.event.metadata?.trace;
@@ -564,6 +585,19 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         case "agent_lifecycle":
           if (message.status === "offline") {
             setChannels((current) => channelsAfterAgentInstanceOffline(current, message));
+            if (message.channelId && message.instanceId) {
+              const eventSpaceId = realtimeChannels.get(message.channelId)?.spaceId ??
+                channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId;
+              publishSpaceLiveEvent({
+                kind: "agent_instance_state",
+                ...(eventSpaceId ? { spaceId: eventSpaceId } : {}),
+                channelId: message.channelId,
+                instanceId: message.instanceId,
+                ...(message.agentName ? { agentName: message.agentName } : {}),
+                status: "offline",
+                at: Date.now(),
+              });
+            }
           }
           break;
         case "channel_list":

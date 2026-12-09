@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { fixtureJson } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -193,6 +193,49 @@ async function installVoiceApiFixtures(page: import("@playwright/test").Page) {
     },
     { method: "GET", delayMs: 80 },
   );
+
+  const voiceChannel = {
+    id: "ch-voice-e2e",
+    spaceId: E2E_SPACE.id,
+    name: "voice-session",
+    mode: "open",
+    metadata: { source: "codex_voice" },
+    createdBy: "user-e2e",
+    createdAt: "2026-12-08T23:30:00.000Z",
+    updatedAt: "2026-12-08T23:30:00.000Z",
+    messageCount: 0,
+    historyHeadSequence: 0,
+    readSequence: 0,
+  };
+  await fixtureJson(page, "voice-channel-create", /\/api\/xmatrix\/channels$/u, { channel: voiceChannel }, {
+    method: "POST",
+    status: 201,
+  });
+  await fixtureJson(
+    page,
+    "voice-channel-post",
+    /\/api\/xmatrix\/channels\/ch-voice-e2e\/messages$/u,
+    { message: { messageId: "voice-msg-1", channelId: "ch-voice-e2e" } },
+    { method: "POST", status: 201 },
+  );
+  await fixtureJson(
+    page,
+    "voice-channel-patch",
+    /\/api\/xmatrix\/channels\/ch-voice-e2e\/messages\/[^/]+$/u,
+    { ok: true },
+    { method: "PATCH" },
+  );
+  await fixtureJson(page, "voice-channel-history", /\/api\/xmatrix\/channels\/ch-voice-e2e\/history(?:\?.*)?$/u, {
+    messages: [],
+  });
+  await fixtureJson(page, "voice-channel-open", /\/api\/xmatrix\/channels\/ch-voice-e2e\/open$/u, {
+    channelId: "ch-voice-e2e",
+    spaceId: E2E_SPACE.id,
+    evaluationTraces: [],
+    pendingCrossSpaceReads: [],
+    connectorActionRequests: [],
+    outline: { entries: [] },
+  });
 }
 
 test.describe("In-place Codex Voice UI — desktop", () => {
@@ -291,6 +334,37 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await page.getByRole("button", { name: "Agents" }).click();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(1);
     await expect(page.getByTestId("codex-voice-control")).toHaveAttribute("data-voice-state", "live");
+
+    // Emit a natural-language Space write delegation (create channel + page) -> lazily creates one
+    // open Voice channel, records transcript with launch:false, and hands off to real Agent with launch:true.
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __xmatrixEmitVoiceEvent?: (p: unknown) => void }).__xmatrixEmitVoiceEvent;
+      emit?.({
+        type: "delegation.created",
+        item: {
+          id: "del-write-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "帮我新建一个叫语音测试的频道并新建文档" }],
+        },
+      });
+    });
+    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(1);
+    const createdBodies = (await fixtureRequestBodies(page, "voice-channel-create")) as Array<Record<string, unknown>>;
+    expect(createdBodies[0]?.mode).toBe("open");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-post")).length).toBe(2);
+    const postedBodies = (await fixtureRequestBodies(page, "voice-channel-post")) as Array<Record<string, unknown>>;
+    expect(postedBodies[0]?.launch).toBe(false);
+    expect(postedBodies[1]?.launch).toBe(true);
+    expect(String(postedBodies[1]?.body ?? "")).toContain("帮我新建一个叫语音测试的频道并新建文档");
+    const activeStrip = page.getByTestId("codex-voice-control");
+    await expect(activeStrip).toContainText("Thinking…");
+
+    // Clicking the strip reveals the anchored PaperPopover with the Voice channel jump row.
+    await activeStrip.getByTestId("codex-voice-button").click();
+    const voiceChannelLink = page.getByTestId("codex-voice-popover").getByTestId("codex-voice-channel-link");
+    await expect(voiceChannelLink).toContainText("Voice channel · #voice-session");
+    await page.keyboard.press("Escape");
 
     // End call directly from the in-place strip.
     await page.getByTestId("codex-voice-control").getByRole("button", { name: "End Codex Voice" }).click();

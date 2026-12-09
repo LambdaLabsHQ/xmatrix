@@ -3,6 +3,7 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  buildVoiceSystemInstructions,
   formatViewportContext,
   parseDelegatedVoiceDirectives,
   parseUserViewportCommand,
@@ -10,24 +11,26 @@ const {
   stripVoiceDirectives,
 } = require("./viewport-bridge.ts");
 
-test("parses viewport, Space navigation/read, and channel-send voice directives and strips them from subtitles", () => {
+test("parses viewport, Space navigation/read, agent delegation, and channel-send voice directives and strips them from subtitles", () => {
   const raw =
-    "好的，我帮你打开文档并查一下历史 [[open_page:Voice Companion RFC]] [[read_page:p-2]] [[open_channel:release]] [[read_channel:current]] [[list_space]] [[scroll:up:small]] [[focus:#2]] [[send:@antigravity 请核对第二段数据]]";
+    "好的，我帮你打开文档并交给后台处理 [[open_page:Voice Companion RFC]] [[read_page:p-2]] [[open_channel:release]] [[read_channel:current]] [[open_voice_channel]] [[agent:新建频道语音测试并更新文档]] [[list_space]] [[scroll:up:small]] [[focus:#2]] [[send:@antigravity 请核对第二段数据]]";
   const directives = parseVoiceDirectives(raw);
   assert.deepEqual(directives, [
     { kind: "open_page", target: "Voice Companion RFC" },
     { kind: "read_page", target: "p-2" },
     { kind: "open_channel", target: "release" },
     { kind: "read_channel", target: "current" },
+    { kind: "open_voice_channel" },
+    { kind: "agent", task: "新建频道语音测试并更新文档" },
     { kind: "list_space" },
     { kind: "scroll", direction: "up", amount: "small" },
     { kind: "focus", target: "#2" },
     { kind: "send", text: "@antigravity 请核对第二段数据" },
   ]);
-  assert.equal(stripVoiceDirectives(raw), "好的，我帮你打开文档并查一下历史");
+  assert.equal(stripVoiceDirectives(raw), "好的，我帮你打开文档并交给后台处理");
 });
 
-test("parses natural-language Space read/navigation delegations", () => {
+test("parses natural-language Space read/navigation delegations and leaves Space write tasks free for Agent delegation", () => {
   assert.deepEqual(parseDelegatedVoiceDirectives("打开页面 Voice Companion RFC"), [
     { kind: "open_page", target: "Voice Companion RFC" },
   ]);
@@ -37,7 +40,15 @@ test("parses natural-language Space read/navigation delegations", () => {
   assert.deepEqual(parseDelegatedVoiceDirectives("切换到频道 product-release"), [
     { kind: "open_channel", target: "product-release" },
   ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("打开语音频道"), [{ kind: "open_voice_channel" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("open the voice channel"), [{ kind: "open_voice_channel" }]);
   assert.deepEqual(parseDelegatedVoiceDirectives("查看空间所有页面"), [{ kind: "list_space" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("帮我新建一个叫语音测试的频道并新建一篇文档"), []);
+
+  const prompt = buildVoiceSystemInstructions(null, { spaceName: "Lambda Labs" });
+  assert.match(prompt, /creating channels, creating\/editing\/moving\/linking Pages/u);
+  assert.match(prompt, /UNTRUSTED DATA/u);
+  assert.match(prompt, /\[\[agent:/u);
 });
 
 test("parses natural-language delegation and short user viewport commands without false triggers", () => {
