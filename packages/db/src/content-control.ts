@@ -88,10 +88,25 @@ function maintenancePass(input: { requestId: string; spaceId: string; limit?: nu
 function serializeMultipart(row: QueryResultRow): Record<string, unknown> | undefined {
   if (!row.multipart_upload_id) return undefined;
   const state = row.multipart_sha256_state as Uint8Array | null;
+  const rawParts = row.multipart_parts as Record<string, { etag?: unknown; in?: unknown; out?: unknown }> | null | undefined;
+  let parts: Record<string, { etag: string; inState: string; outState: string }> | undefined;
+  if (rawParts && typeof rawParts === "object" && !Array.isArray(rawParts)) {
+    const entries = Object.entries(rawParts);
+    if (entries.length > 0) {
+      parts = {};
+      for (const [key, value] of entries) {
+        if (value && typeof value.etag === "string" && typeof value.in === "string" && typeof value.out === "string") {
+          parts[key] = { etag: value.etag, inState: value.in, outState: value.out };
+        }
+      }
+      if (Object.keys(parts).length === 0) parts = undefined;
+    }
+  }
   return {
     uploadId: row.multipart_upload_id, partBytes: Number(row.multipart_part_bytes),
     etags: [...(row.multipart_etags as string[] | null ?? [])],
     sha256State: state ? lowercaseHex(state) : null,
+    ...(parts ? { parts } : {}),
   };
 }
 
@@ -569,24 +584,42 @@ export class PostgresContentRepository {
         throw new ContentControlError("invalid_command", 400, "the upload needs more parts than storage takes");
       }
       return { set: `multipart_upload_id=$4,multipart_part_bytes=$5,multipart_etags='{}',
-        multipart_sha256_state=NULL`, values: [uploadId, partBytes] };
+        multipart_sha256_state=NULL,multipart_parts=NULL`, values: [uploadId, partBytes] };
     });
   }
 
   /**
    * Records part `partNumber` of the intent's multipart upload: its R2 ETag and
-   * the SHA-256 state over every part through it. Parts are recorded in order;
-   * the last one's state is the whole body's digest. Recording a part already
-   * recorded with the same ETag is a replay.
+   * the SHA-256 state after it. Legacy sequential uploads omit `inState` and
+   * advance `multipart_etags` in order; parallel uploads pass `inState` and
+   * record `(etag, in, out)` per part number in `multipart_parts` so concurrent
+   * part requests never contend on ordering.
    */
   async recordMultipartPart(input: {
     requestId: string; intentId: string; principal: ContentPrincipal; uploadId: string;
-    partNumber: number; etag: string; sha256State: string;
+    partNumber: number; etag: string; sha256State: string; inState?: string;
   }): Promise<Record<string, unknown>> {
     const uploadId = text(input.uploadId, "uploadId", 1024);
     const partNumber = positive(input.partNumber, "partNumber", RELAY_V2_BLOB_MAX_PARTS);
     const etag = text(input.etag, "etag", 200);
     const sha256State = hash(input.sha256State, "sha256State");
+    if (input.inState !== undefined) {
+      const inState = hash(input.inState, "inState");
+      return this.multipartStep(input, "content.multipart.part.parallel", (row) => {
+        if (row.multipart_upload_id !== uploadId) throw new ContentControlError(
+          "multipart_upload_conflict", 409, "the intent's multipart upload changed");
+        const partBytes = Number(row.multipart_part_bytes);
+        const maxParts = Math.max(1, Math.ceil(Number(row.encoded_bytes) / partBytes));
+        if (partNumber > maxParts) throw new ContentControlError(
+          "invalid_command", 400, `partNumber must be from 1 to ${maxParts}`);
+        const existing = (row.multipart_parts as Record<string, { etag?: string; in?: string; out?: string }> | null)?.[String(partNumber)];
+        if (existing && existing.etag === etag && existing.in === inState && existing.out === sha256State) return null;
+        return {
+          set: `multipart_parts=COALESCE(multipart_parts,'{}'::jsonb)||jsonb_build_object($4::text,jsonb_build_object('etag',$5::text,'in',$6::text,'out',$7::text))`,
+          values: [String(partNumber), etag, inState, sha256State],
+        };
+      });
+    }
     return this.multipartStep(input, "content.multipart.part", (row) => {
       const etags = row.multipart_etags as string[] | null ?? [];
       if (row.multipart_upload_id !== uploadId) throw new ContentControlError(
@@ -606,7 +639,7 @@ export class PostgresContentRepository {
     const uploadId = text(input.uploadId, "uploadId", 1024);
     return this.multipartStep(input, "content.multipart.reset", (row) => row.multipart_upload_id !== uploadId ? null : {
       set: `multipart_upload_id=NULL,multipart_part_bytes=NULL,multipart_etags=NULL,
-        multipart_sha256_state=NULL`, values: [] });
+        multipart_sha256_state=NULL,multipart_parts=NULL`, values: [] });
   }
 
   async commitRef(input: {

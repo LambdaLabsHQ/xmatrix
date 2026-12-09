@@ -104,6 +104,7 @@ export async function resolveChannelAttachmentMedia(
           received,
           total ?? (attachment.size || null),
         ),
+        { expectedSize: attachment.size },
       );
       if (!ctx.mediaStore.active || ctx.mediaStore.released) throw new Error("Attachment view was closed");
       const objectUrl = URL.createObjectURL(result.body);

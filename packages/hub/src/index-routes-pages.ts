@@ -177,11 +177,30 @@ async function pageMediaResponse(c: Context<{ Bindings: Env }>, input: { spaceId
   if (!(referenced ? holding.held : holding.heldForPage)) return notShown();
   const bucket = c.env.RELAY_PAYLOAD_BUCKET;
   if (!bucket) throw new ServiceUnavailable("private_storage_unavailable", "Page media is unavailable");
+  const etag = `"${media.contentHash}"`;
+  const ifNoneMatch = c.req.raw.headers.get("if-none-match");
+  if (
+    !c.req.raw.headers.has("range") &&
+    ifNoneMatch &&
+    ifNoneMatch.split(",").some((token) => {
+      const trimmed = token.trim();
+      return trimmed === "*" || trimmed === etag || trimmed === `W/${etag}`;
+    })
+  ) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        "cache-control": input.cacheControl,
+        "x-content-type-options": "nosniff",
+        etag,
+      },
+    });
+  }
   const key = immutableContentObjectKey(spaceVisibilityScope(input.spaceId), media.contentHash);
   const { object, ranged } = await readR2Object(bucket, key, c.req.raw.headers);
   if (!object) return notShown();
   return r2ObjectResponse(object, ranged, new Headers({ "content-type": media.mimeType,
-    "cache-control": input.cacheControl, "x-content-type-options": "nosniff", etag: object.httpEtag }));
+    "cache-control": input.cacheControl, "x-content-type-options": "nosniff", etag }));
 }
 
 /** A started page's document is at most this much Yjs state. */
