@@ -2,6 +2,12 @@ name: iOS TestFlight
 
 on:
   workflow_call:
+    inputs:
+      ios_release_type:
+        description: App Store releaseType (AFTER_APPROVAL or MANUAL)
+        required: false
+        default: AFTER_APPROVAL
+        type: string
 
 concurrency:
   group: ios-testflight-${{ github.ref }}
@@ -141,6 +147,7 @@ jobs:
       - name: Submit exact build to App Review
         env:
           ASC_REVIEW_NOTES: ${{ secrets.ASC_REVIEW_NOTES }}
+          IOS_RELEASE_TYPE: ${{ inputs.ios_release_type || 'AFTER_APPROVAL' }}
         run: node scripts/ios-app-store.mjs submit
 
       - name: Remove temporary Apple API key

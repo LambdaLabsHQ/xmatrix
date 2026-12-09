@@ -10,7 +10,7 @@ import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { runCliMain } from "./cli-entrypoint.mjs";
-import { compareSemver, RELEASE_TAG_PATTERN } from "./release-version-order.mjs";
+import { compareSemver, parseReleaseTag, RELEASE_TAG_PATTERN } from "./release-version-order.mjs";
 
 const POLICY_PATH = "packages/protocol/src/client-compatibility-policy.json";
 
@@ -33,7 +33,7 @@ export function webRelease(buildId, git = (args) => execFileSync("git", args, { 
     throw new Error(`the stable Web build ${buildId} is not exactly one release tag (${tags.join(", ") || "none"})`);
   }
   const policy = JSON.parse(git(["show", `${buildId}:${POLICY_PATH}`]));
-  return { version: tags[0].slice("xmatrix-v".length), protocolVersion: policy.protocolVersion };
+  return { version: parseReleaseTag(tags[0]).version, protocolVersion: policy.protocolVersion };
 }
 
 async function liveBuildId(origin) {

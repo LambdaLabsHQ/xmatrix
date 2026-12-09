@@ -21,6 +21,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { assertSemver, releaseChannel } from "./release-version-order.mjs";
+import { validateAuthoredReleaseNotes } from "./release-notes.mjs";
 import { stampVersionText, versionedPaths } from "./version.mjs";
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
@@ -29,6 +30,11 @@ const FULL_SHA = /^[0-9a-f]{40}$/u;
  * Pure: why `deploySha` is not `sourceSha` or its release commit, or null.
  * `changes` lists every path whose entry differs between the two trees, with
  * both sides' mode and text (null when the path is absent on that side).
+ *
+ * A beta release commit may only change `versionedPaths` (exact `stampVersionText`
+ * output). A stable release commit may additionally stamp `docs/releases/<version>.md`
+ * from `main` (regular file `100644` passing `validateAuthoredReleaseNotes`) so
+ * authoring release notes never forces rebuilding already-verified client betas.
  */
 export function releaseCommitProblem({ deploySha, sourceSha, parents, version, changes }) {
   if (!FULL_SHA.test(deploySha ?? "") || !FULL_SHA.test(sourceSha ?? "")) {
@@ -39,7 +45,24 @@ export function releaseCommitProblem({ deploySha, sourceSha, parents, version, c
     return `${deploySha} is not a release commit of ${sourceSha}: its parents are ${parents.join(",") || "none"}`;
   }
   const notStamp = (detail) => `${deploySha} changes more than the release version of ${sourceSha}: ${detail}`;
+  let channel = null;
+  try {
+    channel = releaseChannel(version);
+  } catch {
+    channel = null;
+  }
+  const releaseNotesPath = channel === "stable" ? `docs/releases/${version}.md` : null;
   for (const change of changes) {
+    if (releaseNotesPath && change.file === releaseNotesPath) {
+      if (change.deploy === null) return notStamp(`${change.file} was removed`);
+      if (change.deployMode !== "100644") return notStamp(`${change.file} has invalid mode ${change.deployMode}`);
+      try {
+        validateAuthoredReleaseNotes(version, change.deploy);
+      } catch (error) {
+        return notStamp(`${change.file} failed release notes validation (${error instanceof Error ? error.message : error})`);
+      }
+      continue;
+    }
     if (!versionedPaths.includes(change.file)) return notStamp(`${change.file} is not a versioned file`);
     if (change.source === null || change.deploy === null) return notStamp(`${change.file} was added or removed`);
     if (change.sourceMode !== change.deployMode) return notStamp(`${change.file} changed mode`);

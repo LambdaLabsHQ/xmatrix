@@ -3,11 +3,14 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
+  compareReleaseTags,
   compareSemver,
   highestReleaseTag,
+  parseReleaseTag,
   RELEASE_TAG_PATTERN,
   releaseChannel,
   releaseCore,
+  releaseTagForVersion,
   validateReleaseVersionOrder,
 } from "./release-version-order.mjs";
 
@@ -28,7 +31,34 @@ test("the version alone says the channel: X.Y.Z is stable, X.Y.Z-beta.N a beta o
     assert.throws(() => releaseChannel(version), /Expected X\.Y\.Z \(stable\) or X\.Y\.Z-beta\.N \(beta\)/u, String(version));
   }
   assert.ok(RELEASE_TAG_PATTERN.test("xmatrix-v1.0.606-beta.3") && RELEASE_TAG_PATTERN.test("xmatrix-v1.0.606"));
-  assert.ok(!RELEASE_TAG_PATTERN.test("cli-v1.0.606") && !RELEASE_TAG_PATTERN.test("xmatrix-v1.0.606-rc.1"));
+  assert.ok(RELEASE_TAG_PATTERN.test("xmatrix-v5.0.0+wave.2") && RELEASE_TAG_PATTERN.test("xmatrix-v5.0.0+wave.10"));
+  for (const invalidTag of [
+    "cli-v1.0.606", "xmatrix-v1.0.606-rc.1", "xmatrix-v5.0.0+wave.0", "xmatrix-v5.0.0+wave.1",
+    "xmatrix-v5.0.0+wave.02", "xmatrix-v5.0.0-beta.1+wave.2", "xmatrix-v5.0.0+build",
+  ]) {
+    assert.ok(!RELEASE_TAG_PATTERN.test(invalidTag), invalidTag);
+    assert.throws(() => parseReleaseTag(invalidTag), /Invalid production tag/u, invalidTag);
+  }
+  assert.deepEqual(parseReleaseTag("xmatrix-v5.0.0"), { tag: "xmatrix-v5.0.0", version: "5.0.0", core: "5.0.0", channel: "stable", wave: 1 });
+  assert.deepEqual(parseReleaseTag("xmatrix-v5.0.0+wave.2"), { tag: "xmatrix-v5.0.0+wave.2", version: "5.0.0", core: "5.0.0", channel: "stable", wave: 2 });
+  assert.deepEqual(parseReleaseTag("xmatrix-v5.0.1-beta.3"), { tag: "xmatrix-v5.0.1-beta.3", version: "5.0.1-beta.3", core: "5.0.1", channel: "beta", wave: 1 });
+  assert.equal(releaseTagForVersion("5.0.0"), "xmatrix-v5.0.0");
+  assert.equal(releaseTagForVersion("5.0.0", 2), "xmatrix-v5.0.0+wave.2");
+  assert.throws(() => releaseTagForVersion("5.0.0-beta.1", 2), /Wave releases belong to stable versions/u);
+  assert.equal(compareReleaseTags("xmatrix-v5.0.0+wave.2", "xmatrix-v5.0.0"), 1);
+  assert.equal(compareReleaseTags("xmatrix-v5.0.1-beta.1", "xmatrix-v5.0.0+wave.2"), 1);
+  // allowStableWave allows wave N >= 2 of the highest stable even when newer betas exist,
+  // while still preventing downgrades behind a newer stable.
+  assert.doesNotThrow(() => validateReleaseVersionOrder({
+    currentVersion: "5.0.0",
+    tagNames: ["xmatrix-v5.0.0", "xmatrix-v5.0.1-beta.5"],
+    allowStableWave: true,
+  }));
+  assert.throws(() => validateReleaseVersionOrder({
+    currentVersion: "5.0.0",
+    tagNames: ["xmatrix-v5.0.1", "xmatrix-v5.0.2-beta.1"],
+    allowStableWave: true,
+  }), /published tag xmatrix-v5\.0\.1 is 5\.0\.1/u);
   // Betas and stables share one ascending line.
   assert.equal(compareSemver("1.0.606-beta.10", "1.0.606-beta.9"), 1);
   assert.equal(compareSemver("1.0.606", "1.0.606-beta.10"), 1);
