@@ -315,7 +315,24 @@ fn parse_list_voices_result(value: &Value) -> Result<(Vec<String>, Option<String
     let default_voice = voices_obj
         .get(default_key)
         .and_then(Value::as_str)
-        .filter(|name| is_valid_voice_name(name))
+        .filter(|name| is_valid_voice_name(name) && voices.iter().any(|seen| seen == name))
+        .or_else(|| {
+            (list_key == "v3")
+                .then(|| {
+                    ["defaultV1", "defaultV2"]
+                        .into_iter()
+                        .find_map(|fallback_key| {
+                            voices_obj
+                                .get(fallback_key)
+                                .and_then(Value::as_str)
+                                .filter(|name| {
+                                    is_valid_voice_name(name)
+                                        && voices.iter().any(|seen| seen == name)
+                                })
+                        })
+                })
+                .flatten()
+        })
         .map(str::to_string);
     Ok((voices, default_voice))
 }
@@ -1670,6 +1687,23 @@ mod tests {
             Ok((
                 vec!["sol".to_string(), "arbor".to_string()],
                 Some("sol".to_string()),
+            ))
+        );
+
+        let v3_without_default_v3 = serde_json::json!({
+            "voices": {
+                "v1": ["juniper", "cove"],
+                "v2": ["marin"],
+                "v3": ["juniper", "cove", "marin"],
+                "defaultV1": "cove",
+                "defaultV2": "marin"
+            }
+        });
+        assert_eq!(
+            parse_list_voices_result(&v3_without_default_v3),
+            Ok((
+                vec!["juniper".to_string(), "cove".to_string(), "marin".to_string()],
+                Some("cove".to_string()),
             ))
         );
 
