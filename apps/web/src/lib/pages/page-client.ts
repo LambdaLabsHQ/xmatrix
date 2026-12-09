@@ -317,6 +317,10 @@ export interface PagePresenceState {
   undo?: boolean;
   /** An Agent co-writing live: when it began what it is doing now (ms). */
   since?: number;
+  /** Server wall-clock timestamp (ms) when the Agent's awareness was last updated. */
+  updatedAt?: number;
+  /** Recent Agent writes with their timestamps (ms), used for ink highlights and freshness. */
+  wrote?: ReadonlyArray<{ from?: unknown; to?: unknown; at?: number }>;
   /** An Agent co-writing live: its last answer went quiet and was given up. */
   stalled?: boolean;
 }

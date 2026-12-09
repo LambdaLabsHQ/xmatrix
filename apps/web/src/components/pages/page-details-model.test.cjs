@@ -3,8 +3,10 @@ const { test } = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  AGENT_LIVE_AWARENESS_FRESH_MS,
   buildPageCollaborators,
   extractPageSummaryExcerpt,
+  resolvePageCursorPresence,
 } = require("./page-details-model.ts");
 
 test("extractPageSummaryExcerpt skips headings and code fences and returns clean lead prose", () => {
@@ -63,4 +65,65 @@ test("buildPageCollaborators prioritizes live presence, deduplicates recent edit
       { name: "Alex", status: "Member", active: false },
     ],
   );
+});
+
+test("buildPageCollaborators keeps signed-in viewer online at top and deduplicates live agents against historical edits", () => {
+  const rows = buildPageCollaborators({
+    present: [
+      // Mirrors live PageSession awareness without user.id while awarenessUpdates carries an agent UUID.
+      { state: { user: { name: "antigravity", color: "#9333ea", kind: "agent" }, activity: "editing" } },
+    ],
+    presentFace: (state) => ({ kind: state.user?.kind === "agent" ? "agent" : "user", name: state.user?.name ?? "" }),
+    awarenessUpdates: [
+      {
+        revision: 27,
+        createdAt: "2026-12-09T08:00:00Z",
+        authors: [{ kind: "user", id: "u-daniel", label: "Daniel" }],
+      },
+      {
+        revision: 14,
+        createdAt: "2026-12-09T07:00:00Z",
+        authors: [{ kind: "agent", id: "agent-uuid-ag", label: "antigravity" }],
+      },
+      {
+        revision: 9,
+        createdAt: "2026-12-09T06:00:00Z",
+        authors: [{ kind: "agent", id: "agent-uuid-grok", label: "grok" }],
+      },
+    ],
+    members: [
+      { userId: "u-daniel", name: "Daniel", role: "owner" },
+    ],
+    currentUser: { id: "u-daniel", name: "Daniel" },
+    currentUserActivity: "viewing",
+  });
+
+  assert.deepEqual(
+    rows.map((r) => ({ name: r.name, status: r.status, active: r.active, live: r.live, avatarStatus: r.avatarStatus })),
+    [
+      { name: "Daniel", status: "Online", active: true, live: false, avatarStatus: "online" },
+      { name: "antigravity", status: "Editing", active: true, live: true, avatarStatus: "busy" },
+      { name: "grok", status: "Edited r9", active: false, live: false, avatarStatus: undefined },
+    ],
+  );
+});
+
+test("resolvePageCursorPresence keeps freshly-updated Agent awareness active before liveOnPage catches up and hides stale resting cursors", () => {
+  const now = 1_700_000_000_000;
+  const freshAgent = {
+    user: { id: "agent-1", name: "antigravity", color: "#9333ea", kind: "agent", conversationId: "conv-1" },
+    activity: "editing",
+    updatedAt: now - 3_000,
+  };
+  // Even before `usePageAgents` refreshes `liveOnPage`, fresh Yjs awareness renders active immediately.
+  assert.equal(resolvePageCursorPresence(freshAgent, [], now), "active");
+
+  // Once stale and absent from `liveOnPage`, resting Agent carets hide cleanly.
+  const staleAgent = { ...freshAgent, updatedAt: now - AGENT_LIVE_AWARENESS_FRESH_MS - 5_000 };
+  assert.equal(resolvePageCursorPresence(staleAgent, [], now), null);
+
+  // When `liveOnPage` has a live idle Run, a fresh edit still shows active while an older resting state parks calmly as idle.
+  const idleRun = [{ conversationId: "conv-1", instanceId: "inst-1", name: "antigravity:2", harness: "agy", status: "idle", activity: "viewing" }];
+  assert.equal(resolvePageCursorPresence(freshAgent, idleRun, now), "active");
+  assert.equal(resolvePageCursorPresence(staleAgent, idleRun, now), "idle");
 });
