@@ -510,7 +510,7 @@ export const ghWorkflowIsTerminal = (status: string, sameKey: boolean): boolean 
 
 // --- 14. Channel Block Yjs CRDT session flush & external-edit merge ---
 
-const FLUSH_ACTIONS = ["skip_keep_dirty", "skip_clear_dirty", "reject_empty", "commit"] as const;
+const FLUSH_ACTIONS = ["skip_keep_dirty", "skip_clear_dirty", "reject_empty", "commit", "tombstone_empty"] as const;
 const POST_COMMIT_RECONCILE_ACTIONS = ["noop", "adopt_persisted", "word_merge_prefer_live"] as const;
 const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "crdt_word_merge"] as const;
 const DISCONNECT_ACTIONS = ["keep_active", "persist_and_hibernate", "flush_persist_and_hibernate", "destroy_and_clear"] as const;
@@ -537,9 +537,19 @@ export const blockSessionFlushAction = (i: {
   readonly hasEditor: boolean;
   readonly bodyBlank: boolean;
   readonly epochUnchanged: boolean;
+  readonly allowTombstoneEmpty?: boolean;
+  readonly deferEmptyWhileEditing?: boolean;
 }): (typeof FLUSH_ACTIONS)[number] =>
   FLUSH_ACTIONS[mbt.block_session_flush_action(
-    i.bodyEqCommitted, i.notifyAgents, i.unnotifiedCommit, i.hasSelections, i.hasEditor, i.bodyBlank, i.epochUnchanged,
+    i.bodyEqCommitted,
+    i.notifyAgents,
+    i.unnotifiedCommit,
+    i.hasSelections,
+    i.hasEditor,
+    i.bodyBlank,
+    i.epochUnchanged,
+    i.allowTombstoneEmpty === true,
+    i.deferEmptyWhileEditing === true,
   )] ?? "skip_keep_dirty";
 
 export const blockSessionPostCommitDirty = (

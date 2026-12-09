@@ -804,11 +804,19 @@ export async function updateChannelMessage(
 export async function recallChannelMessage(
   token: string,
   channelId: string,
-  messageId: string
+  messageId: string,
+  options?: { readonly commandId?: string; readonly expectedEntityVersion?: number },
 ): Promise<ChannelMessage> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
+  const basePath = WEB_PROXY_ROUTES.channel_message(channelId, messageId);
+  const url = options?.expectedEntityVersion !== undefined
+    ? `${basePath}?expectedEntityVersion=${encodeURIComponent(String(options.expectedEntityVersion))}`
+    : basePath;
+  const res = await xmatrixRawResponse(url, {
     method: "DELETE",
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options?.commandId ? { "x-xmatrix-idempotency-key": options.commandId } : {}),
+    },
     cache: "no-store",
   });
 

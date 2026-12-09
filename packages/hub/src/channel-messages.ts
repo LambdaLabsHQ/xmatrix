@@ -918,7 +918,7 @@ export async function channelMessageCommand(
         family === "delete-message" ? "deleted" : "recalled",
         receipt.committedAt,
       );
-      if (typeof tombstone.messageId === "string") {
+      if (typeof tombstone.messageId === "string" && input.skipYjsSync !== true) {
         await closeLiveChannelBlockSession(env, {
           channelId,
           blockId: tombstone.messageId,

@@ -50,10 +50,10 @@ const messageSendDeadlineSource = fs.readFileSync(
   path.join(sourceRoot, "lib/relay-v2/message-send-deadline.ts"),
   "utf8"
 );
-const messageTimelineSource = fs.readFileSync(
-  path.join(__dirname, "workspace-message-timeline.tsx"),
-  "utf8"
-);
+const messageTimelineSource =
+  fs.readFileSync(path.join(__dirname, "workspace-message-timeline.tsx"), "utf8")
+  + "\n"
+  + fs.readFileSync(path.join(__dirname, "workspace-message-row.tsx"), "utf8");
 const messageJumpSource = fs.readFileSync(
   path.join(__dirname, "use-message-jump.ts"),
   "utf8"

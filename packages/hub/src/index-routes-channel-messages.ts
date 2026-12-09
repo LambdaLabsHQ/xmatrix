@@ -893,11 +893,24 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (mutation instanceof Response) return mutation;
     const { channelId, messageId, principal } = mutation;
     const permanent = c.req.query("permanent") === "true";
+    const expectedVersionParam = c.req.query("expectedEntityVersion");
+    let expectedEntityVersion: number | undefined;
+    if (expectedVersionParam !== undefined && expectedVersionParam !== "") {
+      if (!/^[1-9][0-9]*$/u.test(expectedVersionParam)) {
+        return c.json({ error: "expectedEntityVersion must be a positive integer" }, 400);
+      }
+      const parsedVersion = Number(expectedVersionParam);
+      if (!Number.isSafeInteger(parsedVersion) || parsedVersion < 1) {
+        return c.json({ error: "expectedEntityVersion must be a positive integer" }, 400);
+      }
+      expectedEntityVersion = parsedVersion;
+    }
     const commandKind = permanent ? "delete-message" : "recall-message";
     const command = {
         commandId: productCommandId(c.req.raw, commandKind),
         messageId,
         channelId,
+        ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
         principal,
       };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, commandKind, command));

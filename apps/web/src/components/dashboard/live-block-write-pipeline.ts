@@ -32,12 +32,14 @@ export interface LiveBlockCommitPlanInput {
   readonly pendingAutoSummonSettle: boolean;
   readonly isZeroAgentChannel: boolean;
   readonly isAutoSummonCandidate: boolean;
+  readonly canDeleteEmpty?: boolean;
 }
 
 export type LiveBlockCommitPlan =
   | { readonly kind: "noop"; readonly shouldDismiss: boolean }
   | { readonly kind: "reject_incomplete"; readonly errorMessage: string }
   | { readonly kind: "hold"; readonly shouldDismiss: boolean }
+  | { readonly kind: "delete_empty"; readonly shouldCloseAfter: boolean }
   | {
       readonly kind: "commit";
       readonly body: string;
@@ -123,7 +125,21 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     || settleFlush
     || input.pendingAttachmentCount > 0;
 
-  if (!hasContent || !changed) {
+  if (!hasContent) {
+    if (
+      (input.mode === "edit" || input.isBoundInsert)
+      && input.canDeleteEmpty === true
+      && (input.hasUserDocChange || input.initialDirty)
+    ) {
+      if (explicitCommit) {
+        return { kind: "delete_empty", shouldCloseAfter: true };
+      }
+      return { kind: "hold", shouldDismiss: false };
+    }
+    return { kind: "noop", shouldDismiss: input.closeAfter };
+  }
+
+  if (!changed) {
     // Never wipe or unmount a non-empty unbound insert draft merely because
     // focus moved away without editing it (e.g. clicking an existing block above).
     const preserveUnboundDraft =
