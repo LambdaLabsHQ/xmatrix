@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   channelEditFocusPreventScroll,
@@ -174,6 +174,7 @@ import {
   type LiveBlockImageResolver,
   type LiveBlockImageViewHandle,
 } from "./live-block-node-views";
+import type { MediaDownloadProgressSnapshot } from "./message-media-frame";
 import {
   channelMentionCandidates,
   type MentionInstanceTargetScope,
@@ -268,8 +269,25 @@ export interface LiveBlockEditorProps {
   readonly onCaptureTableScrollOffsets?: (offsets: readonly number[]) => void;
   readonly initialDirty?: boolean;
   readonly initialFiles?: readonly File[];
-  /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs for WYSIWYG edit parity. */
-  readonly existingAttachments?: readonly { readonly id: string; readonly name: string; readonly url?: string }[];
+  /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs and live state for WYSIWYG edit parity. */
+  readonly existingAttachments?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly kind?: string;
+    readonly mimeType?: string;
+    readonly url?: string;
+    readonly poster?: string;
+    readonly width?: number;
+    readonly height?: number;
+    readonly downloadProgress?: MediaDownloadProgressSnapshot;
+    readonly loadFailed?: boolean;
+  }[];
+  /**
+   * Shared React attachment renderer from Read mode (`MessageRow.renderAttachment`)
+   * mounted via React portal into ProseMirror attachment nodes so Read and Edit
+   * share a single renderer with zero drift.
+   */
+  readonly renderExistingAttachment?: (refId: string) => React.ReactNode;
   /** Show the quiet inline media attach icon below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
   readonly showAttachButton?: boolean;
   /** Suppresses channel-level live draft and working-cursor broadcasts (used when editing embedded Memory slices). */
@@ -533,12 +551,55 @@ function isInsideCompletionSurface(node: Node | null): boolean {
   );
 }
 
+interface AttachmentPortalEntry {
+  readonly key: string;
+  readonly element: HTMLElement;
+  readonly refId: string;
+}
+
+class AttachmentPortalRegistry {
+  private entries = new Map<HTMLElement, AttachmentPortalEntry>();
+  private listeners = new Set<() => void>();
+  private current: AttachmentPortalEntry[] = [];
+  private nextKey = 0;
+  private notifyScheduled = false;
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  snapshot = () => this.current;
+
+  mount(element: HTMLElement, refId: string): void {
+    const existing = this.entries.get(element);
+    if (existing && existing.refId === refId) return;
+    const key = existing?.key ?? `attachment-portal-${++this.nextKey}`;
+    this.entries.set(element, { key, element, refId });
+    this.changed();
+  }
+
+  unmount(element: HTMLElement): void {
+    if (this.entries.delete(element)) this.changed();
+  }
+
+  private changed(): void {
+    this.current = [...this.entries.values()];
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    queueMicrotask(() => {
+      this.notifyScheduled = false;
+      for (const listener of this.listeners) listener();
+    });
+  }
+}
+
 const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "app-live-block-editor outline-none pb-0 whitespace-normal [font-variant-ligatures:normal] [font-feature-settings:normal]",
   // Paragraphs & nested container first-child resets (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + `.page-document` 8px rhythm + first:mt-0 on all blocks inside blockquote / li>div / table cells, including when a leading ProseMirror-widget/gapcursor precedes the first content node)
   "[&_p]:mt-2 [&_p]:mb-0 [&_p]:whitespace-pre-wrap [&_li>div>*:first-child]:mt-0 [&_li>div>.ProseMirror-widget:first-child+*]:mt-0 [&_blockquote>*:first-child]:mt-0 [&_blockquote>.ProseMirror-widget:first-child+*]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
   // Horizontal multi-attachment picture row (matches read-mode `inline-pictures.tsx` `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
-  "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
+  "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment,.message-picture)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
   // Headings (matches createMessageMarkdownComponents h1-h6)
   "[&_h1]:mt-[1.2em] [&_h1]:text-[1.75em] [&_h1]:font-extrabold [&_h1]:leading-[1.3]",
   "[&_h2]:mt-[1.1em] [&_h2]:text-[1.35em] [&_h2]:font-[750] [&_h2]:leading-[1.35]",
@@ -766,6 +827,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
   const removeInlineImageBySrcRef = useRef<(src: string) => void>(() => {});
   const imageViewsRef = useRef<Set<LiveBlockImageViewHandle>>(new Set());
+  const [attachmentPortals] = useState(() => new AttachmentPortalRegistry());
+  const attachmentPortalEntries = useSyncExternalStore(
+    attachmentPortals.subscribe,
+    attachmentPortals.snapshot,
+    attachmentPortals.snapshot,
+  );
   const refreshImageViews = () => {
     for (const handle of imageViewsRef.current) handle.refresh();
   };
@@ -860,6 +927,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     resolve: () => null,
   });
   imageResolverRef.current = {
+    canRenderViaPortal: (refId: string) => {
+      if (!propsRef.current.renderExistingAttachment) return false;
+      if (pendingUploadsRef.current.has(refId)) return false;
+      if (attachedFilesRef.current.some((item) => item.id === refId)) return false;
+      if (/^[1-9][0-9]*$/u.test(refId)) {
+        const place = Number(refId);
+        return Boolean(propsRef.current.existingAttachments?.[place - 1]);
+      }
+      return Boolean(propsRef.current.existingAttachments?.some((item) => item.id === refId));
+    },
     resolve: (src: string) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return null;
@@ -902,12 +979,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (resolved) {
           const kind = detectLiveMediaKind(resolved);
           const url = existing?.url || (typeof committed?.url === "string" && committed.url ? committed.url : undefined);
+          const width = existing?.width ?? committed?.width;
+          const height = existing?.height ?? committed?.height;
           return {
             url,
+            ...(existing?.poster ? { poster: existing.poster } : {}),
             name: resolved.name || (kind === "video" ? "video" : "image"),
             kind: kind === "video" ? "video" : "image",
-            ...(committed?.width !== undefined ? { width: committed.width } : {}),
-            ...(committed?.height !== undefined ? { height: committed.height } : {}),
+            ...(width !== undefined ? { width } : {}),
+            ...(height !== undefined ? { height } : {}),
+            ...(existing?.downloadProgress ? { downloadProgress: existing.downloadProgress } : {}),
+            ...(existing?.loadFailed ? { loadFailed: true } : {}),
             removable: false,
           };
         }
@@ -917,8 +999,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const kind = detectLiveMediaKind(existingById);
         return {
           url: existingById.url,
+          ...(existingById.poster ? { poster: existingById.poster } : {}),
           name: existingById.name || (kind === "video" ? "video" : "image"),
           kind: kind === "video" ? "video" : "image",
+          ...(existingById.width !== undefined ? { width: existingById.width } : {}),
+          ...(existingById.height !== undefined ? { height: existingById.height } : {}),
+          ...(existingById.downloadProgress ? { downloadProgress: existingById.downloadProgress } : {}),
+          ...(existingById.loadFailed ? { loadFailed: true } : {}),
           removable: false,
         };
       }
@@ -2754,7 +2841,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ...(propsRef.current.underBlockId ? { "data-live-under-block-id": propsRef.current.underBlockId } : {}),
       },
       nodeViews: createSharedDocumentNodeViews({
-        image: liveBlockImageView(() => imageResolverRef.current, imageViewsRef.current),
+        image: liveBlockImageView(
+          () => imageResolverRef.current,
+          imageViewsRef.current,
+          {
+            mount: (element, refId) => attachmentPortals.mount(element, refId),
+            unmount: (element) => attachmentPortals.unmount(element),
+          },
+        ),
         code_block: liveBlockCodeBlockView(),
       }),
       decorations(state) {
@@ -3284,7 +3378,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         crdtSession = null;
       }
     };
-  }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
+  }, [attachmentPortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useEffect(() => {
     const current = viewRef.current;
@@ -3580,6 +3674,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         >
           {completion.renderOverlays()}
         </DocumentCompletionPortal>
+      )}
+      {attachmentPortalEntries.map((entry) =>
+        createPortal(props.renderExistingAttachment?.(entry.refId) ?? null, entry.element, entry.key),
       )}
       {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (() => {
         const popover = (

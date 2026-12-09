@@ -87,8 +87,11 @@ function parseTwDecl(util) {
     "min-w-max": [["min-width", "max-content"]],
     "max-w-[24rem]": [["max-width", "384px"]],
     "max-h-[28rem]": [["max-height", "448px"]],
+    "max-h-[var(--message-video-max-height)]": [["max-height", "var(--message-video-max-height)"]],
     "w-[min(12rem,100%)]": [["width", "min(12rem,100%)"]],
+    "w-[min(100%,calc(var(--message-video-max-height)*var(--message-video-aspect)))]": [["width", "min(100%,calc(var(--message-video-max-height)*var(--message-video-aspect)))"]],
     "aspect-square": [["aspect-ratio", "1/1"]],
+    "[aspect-ratio:var(--message-video-aspect)]": [["aspect-ratio", "var(--message-video-aspect)"]],
     "object-cover": [["object-fit", "cover"]],
     "object-contain": [["object-fit", "contain"]],
     "overflow-x-auto": [["overflow-x", "auto"]],
@@ -354,6 +357,8 @@ function extractCssModel() {
     editVideoClassTpl[1].includes("${MESSAGE_VIDEO_ATTACHMENT_CLASS}"),
     "Edit video frame must extend MESSAGE_VIDEO_ATTACHMENT_CLASS — never restate the box",
   );
+  const readVideoClass = readVideoClassMatch[1];
+  const editVideoClass = editVideoClassTpl[1].replaceAll("${MESSAGE_VIDEO_ATTACHMENT_CLASS}", readVideoClass);
   assert.ok(
     /layoutMode === "natural"[\s\S]*NATURAL_IMAGE_CLASS[\s\S]*MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS/.test(nodeViewsSrc),
     "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes",
@@ -374,6 +379,7 @@ function extractCssModel() {
   );
   addImageTokens("(= tag 18)", naturalDomClass[1]);
   addImageTokens("(= tag 19)", editImageClass);
+  addImageTokens("(= tag 21)", editVideoClass);
   const imgClassTernary = /img\.className = layoutMode === "natural"\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
   assert.ok(imgClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile img classes");
   addImageTokens("(= tag 18)", imgClassTernary[1], "display");
@@ -503,6 +509,12 @@ function extractCssModel() {
     }
   }
   addReadTokens("(= tag 20)", "flex mt-2.5 first:mt-0 whitespace-normal");
+  const mediaPlayerSrc = readFile("apps/web/src/components/dashboard/media-player.tsx");
+  assert.ok(
+    /className=\{MESSAGE_VIDEO_ATTACHMENT_CLASS\}/.test(mediaPlayerSrc),
+    "Read-mode video attachment container must use MESSAGE_VIDEO_ATTACHMENT_CLASS verbatim",
+  );
+  addReadTokens("(= tag 21)", readVideoClass);
   // globals.css @layer utilities rules for nested lists and task items
   if (/\.xmatrix-app \.rich-message li > p:first-of-type/.test(globalsSrc)) {
     readRules.push({ pred: "(and (= tag 0) (or (= parent 2) (= parent 3)) is_first)", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
@@ -520,7 +532,7 @@ function extractCssModel() {
 
 function validContextSmt() {
   return `(and
-    (>= tag 0) (<= tag 20)
+    (>= tag 0) (<= tag 21)
     (>= parent 0) (<= parent 7)
     (=> (= tag 0) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
     (=> (= tag 20) (= parent 0))
@@ -533,7 +545,7 @@ function validContextSmt() {
     (=> (= tag 14) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
     (=> (or (= tag 15) (= tag 16)) (= parent 6))
     (=> (= tag 17) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
-    (=> (or (= tag 18) (= tag 19)) (= parent 7))
+    (=> (or (= tag 18) (= tag 19) (= tag 21)) (= parent 7))
     (=> is_first (and (not prev_is_p) (not prev_is_li)))
     (=> prev_is_li (or (= tag 10) (= tag 11)))
     (=> (and (or (= tag 10) (= tag 11)) (not is_first)) prev_is_li)
@@ -617,7 +629,7 @@ function evalSmtAst(ast, env) {
 function enumerateValidContexts() {
   const validAst = parseSmtExpr(validContextSmt());
   const out = [];
-  for (let tag = 0; tag <= 20; tag++) {
+  for (let tag = 0; tag <= 21; tag++) {
     for (let parent = 0; parent <= 7; parent++) {
       for (const is_first of [false, true]) {
         for (const is_last of [false, true]) {
@@ -711,6 +723,9 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx");
   const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
   const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
+  const mediaPlayerSrc = readFile("apps/web/src/components/dashboard/media-player.tsx");
+  const domHelpersSrc = readFile("apps/web/src/components/dashboard/live-block-dom-helpers.ts");
   const refsSrc = readFile("apps/web/src/components/pages/page-reference-chips.ts");
 
   assert.ok(timelineSrc.includes("channelEditSurfaceMode("), "timeline must gate editor swap on channelEditSurfaceMode");
@@ -721,4 +736,88 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   assert.ok(editorSrc.includes("liveBlockPictureRowDecorations()"), "editor must preserve horizontal multi-attachment picture rows");
   assert.ok(editorSrc.includes("promoteInlineCodeReferences: true"), "editor must promote backticked page:/channel: references");
   assert.ok(refsSrc.includes("channelEditInlineCodeRefPromoted("), "page-reference-chips must use proved channelEditInlineCodeRefPromoted");
+
+  // Media Read/Edit presentation parity & click-bypass boundary invariants
+  assert.ok(mediaPlayerSrc.includes("channelEditMediaSurfaceState("), "Read video surface must use proved channelEditMediaSurfaceState");
+  assert.ok(timelineSrc.includes("channelEditMediaSurfaceState("), "Read image surface must use proved channelEditMediaSurfaceState");
+  assert.ok(nodeViewsSrc.includes("channelEditMediaSurfaceState("), "Edit media NodeView must use proved channelEditMediaSurfaceState");
+  assert.ok(nodeViewsSrc.includes("channelEditMediaFrameMode("), "Edit media NodeView must use proved channelEditMediaFrameMode");
+  assert.ok(mediaPlayerSrc.includes("formatMediaDownloadProgress("), "Read MediaDownloadProgress must use shared formatMediaDownloadProgress");
+  assert.ok(nodeViewsSrc.includes("formatMediaDownloadProgress("), "Edit media NodeView must use shared formatMediaDownloadProgress");
+  const attPresentationSrc = readFile("apps/web/src/components/dashboard/message-attachment-presentation.ts");
+  assert.ok(
+    timelineSrc.includes("existingAttachments={buildLiveBlockExistingAttachments(message.attachments, mediaStore)}"),
+    "timeline must project existingAttachments via shared buildLiveBlockExistingAttachments",
+  );
+  assert.ok(
+    timelineSrc.includes("resolveMessageAttachmentPresentation(attachment, mediaStore)"),
+    "timeline Read renderer must use the same resolveMessageAttachmentPresentation projection as Edit mode",
+  );
+  for (const field of ["kind", "mimeType", "width", "height", "poster", "downloadProgress", "loadFailed"]) {
+    assert.ok(
+      attPresentationSrc.includes(field),
+      `shared buildLiveBlockExistingAttachments projection must preserve ${field} for Read/Edit parity`,
+    );
+  }
+  assert.ok(
+    timelineSrc.includes("renderExistingAttachment={renderInlineAttachment}"),
+    "MessageRow must pass its Read-mode attachment renderer into LiveBlockEditor via renderExistingAttachment so Read and Edit share one React renderer",
+  );
+  assert.ok(
+    editorSrc.includes("createPortal(props.renderExistingAttachment?.(entry.refId)"),
+    "LiveBlockEditor must portal renderExistingAttachment into ProseMirror attachment nodes instead of duplicating a separate Read renderer",
+  );
+  assert.ok(
+    nodeViewsSrc.includes("resolver.canRenderViaPortal?.(refId)"),
+    "LiveBlockImageNodeView must delegate existing committed attachments to the shared React portal renderer",
+  );
+  assert.ok(
+    mediaPlayerSrc.includes('data-inline-edit-bypass="true"'),
+    "MessageVideoAttachment must mark itself data-inline-edit-bypass so clicking video never hijacks into prose edit",
+  );
+  for (const selector of ["video", "audio", ".message-video-attachment", ".media-download-progress", "[data-inline-edit-bypass]"]) {
+    assert.ok(
+      domHelpersSrc.includes(selector),
+      `isInlineEditBypassTarget must exclude ${selector} to prevent accidental Read->Edit toggles on media click`,
+    );
+  }
+
+  // Closed-world Read-renderer inventory gate:
+  // Every custom element rendered in Read mode (`createMessageMarkdownComponents`) MUST be
+  // explicitly mapped to a verified Edit-mode counterpart so future Read-only features cannot
+  // silently bypass Read/Edit parity verification.
+  const formattersSrc = readFile("apps/web/src/components/dashboard/workspace-shell-formatters.tsx");
+  const componentsBlock = /const components: Components = \{([\s\S]*?)\n  \};\n  if \(onOpenInternalAppLink\)/u.exec(formattersSrc);
+  assert.ok(componentsBlock, "Expected components literal inside createMessageMarkdownComponents");
+  const readComponentKeys = [...componentsBlock[1].matchAll(/^  ([a-z0-9]+):/gmu)].map((m) => m[1]).sort();
+  const VERIFIED_READ_EDIT_COUNTERPARTS = [
+    "a",
+    "blockquote",
+    "code",
+    "del",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "img",
+    "input",
+    "li",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "span",
+    "table",
+    "td",
+    "th",
+    "ul",
+  ].sort();
+  assert.deepEqual(
+    readComponentKeys,
+    VERIFIED_READ_EDIT_COUNTERPARTS,
+    "Read-mode markdown components changed without updating the Read/Edit parity manifest & Z3 proof",
+  );
 });
