@@ -101,12 +101,18 @@ export function isDraftPickCurrent(
   return origin.draftRevision === current.draftRevision && origin.scope === current.scope;
 }
 
-type ActiveNativePanelRequest = {
-  origin: DraftPickOrigin;
-  deliver: (files: FileList | null, origin: DraftPickOrigin) => void;
-};
+type ActiveAttachmentPicker =
+  | {
+      readonly kind: "native";
+      readonly origin: DraftPickOrigin;
+      readonly deliver: (files: FileList | null, origin: DraftPickOrigin) => void;
+    }
+  | {
+      readonly kind: "browser";
+      readonly cleanup: () => void;
+    };
 
-let activeNativePanel: ActiveNativePanelRequest | null = null;
+let activeAttachmentPicker: ActiveAttachmentPicker | null = null;
 let sharedNativeFileInput: HTMLInputElement | null = null;
 const panelListeners = new Set<() => void>();
 
@@ -115,13 +121,78 @@ function notifyNativePanelListeners() {
 }
 
 function settleActiveNativePanel(files: FileList | null) {
-  const request = activeNativePanel;
-  activeNativePanel = null;
+  const current = activeAttachmentPicker;
+  const request = current?.kind === "native" ? current : null;
+  if (request) activeAttachmentPicker = null;
   clearPendingAttachmentSource();
-  notifyNativePanelListeners();
   if (request && files && files.length > 0) {
     request.deliver(files, request.origin);
   }
+  notifyNativePanelListeners();
+}
+
+/**
+ * True while either the iOS native open panel or a standard browser
+ * `<input type="file">` dialog is active. Live editors consult this so
+ * opening a mobile photo/video sheet never triggers a premature blur commit,
+ * auto-commit, or draft dismissal before the user finishes choosing files.
+ */
+export function isAttachmentPickerActive(): boolean {
+  return activeAttachmentPicker !== null;
+}
+
+const BROWSER_FILE_PICKER_FOCUS_SETTLE_MS = 350;
+
+/**
+ * Opens a standard browser `<input type="file">` while keeping
+ * `isAttachmentPickerActive()` true until the chooser settles via `change`,
+ * `cancel`, or returning window focus (fallback for browsers that omit `cancel`).
+ */
+export function openBrowserFileInput(inputElement: HTMLInputElement | null): boolean {
+  if (!inputElement) return false;
+  if (activeAttachmentPicker?.kind === "browser") {
+    activeAttachmentPicker.cleanup();
+  }
+  let focusSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (focusSettleTimer !== null) {
+      clearTimeout(focusSettleTimer);
+      focusSettleTimer = null;
+    }
+    inputElement.removeEventListener("change", onChange);
+    inputElement.removeEventListener("cancel", onCancel);
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("focus", onWindowFocus);
+    }
+    if (activeAttachmentPicker?.kind === "browser" && activeAttachmentPicker.cleanup === finish) {
+      activeAttachmentPicker = null;
+      notifyNativePanelListeners();
+    }
+  };
+  const onChange = () => {
+    // Let React's delegated `onChange` start uploading synchronously before
+    // listeners observe the picker closing.
+    queueMicrotask(finish);
+  };
+  const onCancel = () => {
+    finish();
+  };
+  const onWindowFocus = () => {
+    if (focusSettleTimer !== null) clearTimeout(focusSettleTimer);
+    focusSettleTimer = setTimeout(finish, BROWSER_FILE_PICKER_FOCUS_SETTLE_MS);
+  };
+  activeAttachmentPicker = { kind: "browser", cleanup: finish };
+  inputElement.addEventListener("change", onChange, { once: true });
+  inputElement.addEventListener("cancel", onCancel, { once: true });
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("focus", onWindowFocus);
+  }
+  notifyNativePanelListeners();
+  inputElement.click();
+  return true;
 }
 
 function ensureSharedNativeFileInput(): HTMLInputElement | null {
@@ -160,7 +231,7 @@ export function subscribeNativeAttachmentPanel(listener: () => void): () => void
  * observes this single state rather than keeping isolated per-instance locks.
  */
 export function getActiveNativeAttachmentPanel(): DraftPickOrigin | null {
-  return activeNativePanel?.origin ?? null;
+  return activeAttachmentPicker?.kind === "native" ? activeAttachmentPicker.origin : null;
 }
 
 /**
@@ -176,19 +247,23 @@ export function openNativeAttachmentPanel(input: {
   origin: DraftPickOrigin;
   deliver: (files: FileList | null, origin: DraftPickOrigin) => void;
 }): boolean {
-  if (activeNativePanel) return false;
+  if (activeAttachmentPicker?.kind === "native") return false;
+  if (activeAttachmentPicker?.kind === "browser") activeAttachmentPicker.cleanup();
   const element = ensureSharedNativeFileInput();
   if (!element) return false;
   const activeElement = typeof document !== "undefined"
     ? (document.activeElement as { blur?: () => void } | null)
     : null;
+  // Mark the native panel active BEFORE resigning editor focus so synchronous
+  // `blur` listeners see `isAttachmentPickerActive() === true` and never
+  // prematurely commit or dismiss an active live editor.
+  activeAttachmentPicker = { kind: "native", origin: input.origin, deliver: input.deliver };
+  notifyNativePanelListeners();
   if (activeElement && activeElement !== element && typeof activeElement.blur === "function") {
     // Resign editor focus synchronously before opening iOS's modal picker so
     // UIKit does not resurrect the soft keyboard over the composer on cancel.
     activeElement.blur();
   }
-  activeNativePanel = { origin: input.origin, deliver: input.deliver };
-  notifyNativePanelListeners();
   element.multiple = input.multiple ?? true;
   element.accept = input.accept ?? "";
   if (input.source) armNativeAttachmentSource(input.source);
