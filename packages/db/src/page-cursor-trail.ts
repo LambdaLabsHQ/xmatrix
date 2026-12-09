@@ -1,8 +1,9 @@
 import type { QueryResultRow } from "pg";
-import type {
-  PageCursorTrailEntry,
-  PageCursorTrailScope,
-  PageCursorTrailVerb,
+import {
+  parseNaturalInstanceId,
+  type PageCursorTrailEntry,
+  type PageCursorTrailScope,
+  type PageCursorTrailVerb,
 } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 
@@ -56,6 +57,26 @@ function clampString(value: string | null | undefined, max: number): string {
   return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
 }
 
+/**
+ * Formats an Agent cursor-trail actor label with its channel instance ordinal
+ * (e.g. `claude` + `<channelId>:2` -> `claude:2`) so multi-Agent reads stay
+ * attributable per instance without duplicating or mutating human names.
+ */
+export function formatCursorTrailActorName(input: {
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly actorName: string | null | undefined;
+}): string {
+  const trimmedName = clampString(input.actorName, 200);
+  if (input.actorKind !== "agent") return trimmedName;
+  const parsed = parseNaturalInstanceId(input.actorId);
+  if (!parsed) return trimmedName;
+  const suffix = `:${parsed.channelInstanceId}`;
+  if (!trimmedName) return clampString(input.actorId, 200);
+  if (trimmedName.endsWith(suffix)) return trimmedName;
+  return clampString(`${trimmedName}${suffix}`, 200);
+}
+
 function normalizeFocusText(value: string | null | undefined): string | null {
   if (!value) return null;
   const single = value.replace(/\s+/gu, " ").trim();
@@ -84,7 +105,11 @@ export async function insertPageCursorTrailInTx(
     const actorId = clampString(item.actorId, 300);
     if (!spaceId || !conversationId || !pageId || !actorId) continue;
     const blockId = clampString(item.blockId, 300);
-    const actorName = clampString(item.actorName, 200);
+    const actorName = formatCursorTrailActorName({
+      actorKind: item.actorKind,
+      actorId,
+      actorName: item.actorName,
+    });
     const revision = validInt(item.revision, 1, Number.MAX_SAFE_INTEGER);
     const baseRevision = validInt(item.baseRevision, 0, Number.MAX_SAFE_INTEGER);
     const charOffset = validInt(item.charOffset, 0, 10_000_000);
@@ -175,7 +200,11 @@ export async function listConversationCursorTrailInTx(
         blockId: row.block_id,
         actorKind: row.actor_kind,
         actorId: row.actor_id,
-        actorName: row.actor_name,
+        actorName: formatCursorTrailActorName({
+          actorKind: row.actor_kind,
+          actorId: row.actor_id,
+          actorName: row.actor_name,
+        }),
         verb: row.verb,
         scope: row.scope,
         revision: row.revision === null ? null : Number(row.revision),

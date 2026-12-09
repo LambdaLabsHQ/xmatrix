@@ -662,3 +662,167 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   expect(mobileOverflow).toBe(false);
   await page.screenshot({ path: test.info().outputPath("memory-activity-mobile-390.png") });
 });
+
+test("Flow Memory read slips attribute Agent instances, separate Jev auto-links, and omit human read receipts", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const CODEX = {
+    kind: "agent",
+    identityId: "agent:channel-general:2",
+    agentId: "channel-general:2",
+    userId: "e2e-user",
+    email: "",
+    label: "codex",
+    agentName: "codex",
+    instanceId: "channel-general:2",
+    channelInstanceId: "2",
+    instanceLabel: "codex",
+  };
+  const mobilePage = { ...PAGE, pageId: "p-mobile", title: "移动端设计：文档化频道在手机上的形态" };
+  const specPage = { ...PAGE, pageId: "p-spec", title: "Architecture Spec" };
+  const autoPage = {
+    ...PAGE,
+    pageId: "p-auto",
+    title: "Auto Attached Context",
+    summary: { text: "Attached automatically when the Flow started.", revision: 4, at: E2E_NOW },
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 2, historyHeadSequence: 2 }],
+  });
+  await fixtureJson(page, "reader-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: "m-claude",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: "Claude reviewed the mobile design.",
+        sentAt: "2026-07-20T12:00:10.000Z",
+        from: AGENT,
+      },
+      {
+        messageId: "m-codex",
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: "Codex checked architecture.",
+        sentAt: "2026-07-20T12:00:12.000Z",
+        from: CODEX,
+      },
+    ],
+    hasMore: false,
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+    pages: [mobilePage, specPage, autoPage],
+  });
+  await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [
+      {
+        linkId: "l-auto",
+        conversationId: E2E_CHANNEL.id,
+        pageId: autoPage.pageId,
+        blockId: "",
+        source: "jev",
+        createdAt: "2026-07-20T12:00:01.000Z",
+        lastSeenAt: "2026-07-20T12:00:01.000Z",
+      },
+    ],
+  });
+  await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
+    spaceId: E2E_SPACE.id,
+    entries: [
+      {
+        eventId: "ev-codex",
+        conversationId: E2E_CHANNEL.id,
+        pageId: specPage.pageId,
+        pageTitle: specPage.title,
+        headRevision: 4,
+        blockId: "stay",
+        actorKind: "agent",
+        actorId: "channel-general:2",
+        actorName: "codex",
+        verb: "reading",
+        scope: "section",
+        revision: 4,
+        baseRevision: null,
+        charOffset: null,
+        charEnd: null,
+        focusText: null,
+        createdAt: "2026-07-20T12:00:04.000Z",
+      },
+      {
+        eventId: "ev-claude",
+        conversationId: E2E_CHANNEL.id,
+        pageId: mobilePage.pageId,
+        pageTitle: mobilePage.title,
+        headRevision: 4,
+        blockId: "",
+        actorKind: "agent",
+        actorId: "channel-general:1",
+        actorName: "claude",
+        verb: "reading",
+        scope: "full",
+        revision: 4,
+        baseRevision: null,
+        charOffset: null,
+        charEnd: null,
+        focusText: null,
+        createdAt: "2026-07-20T12:00:05.000Z",
+      },
+      {
+        eventId: "ev-human",
+        conversationId: E2E_CHANNEL.id,
+        pageId: mobilePage.pageId,
+        pageTitle: mobilePage.title,
+        headRevision: 4,
+        blockId: "",
+        actorKind: "user",
+        actorId: "e2e-user",
+        actorName: "Daniel",
+        verb: "reading",
+        scope: "full",
+        revision: 4,
+        baseRevision: null,
+        charOffset: null,
+        charEnd: null,
+        focusText: null,
+        createdAt: "2026-07-20T12:00:06.000Z",
+      },
+    ],
+  });
+  for (const doc of [mobilePage, specPage, autoPage]) {
+    await fixtureJson(page, `doc-${doc.pageId}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${doc.pageId}$`, "u"), {
+      page: { ...doc, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other"], createdAt: E2E_NOW } },
+    });
+  }
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  // 1. Whole-page read slip shows "Memory read · claude:1" and never leaks human reader "Daniel".
+  const mobileRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-mobile"]');
+  await expect(mobileRef).toBeVisible();
+  const mobileBadge = mobileRef.getByTestId("flow-linked-memory-badge");
+  await expect(mobileBadge).toHaveAttribute("data-memory-activity", "read");
+  await expect(mobileBadge).toHaveAttribute("data-memory-readers", "claude:1");
+  await expect(mobileBadge.getByTestId("memory-activity-readers")).toHaveText("· claude:1");
+  await expect(mobileBadge).not.toContainText("Daniel");
+
+  // 2. Section-scoped read window shows "Memory read · codex:2".
+  const specWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-spec"]');
+  await expect(specWin).toBeVisible();
+  const specBadge = specWin.getByTestId("memory-live-window-badge");
+  await expect(specBadge).toHaveAttribute("data-memory-activity", "read");
+  await expect(specBadge).toHaveAttribute("data-memory-readers", "codex:2");
+  await expect(specBadge.getByTestId("memory-activity-readers")).toHaveText("· codex:2");
+
+  // 3. Jev auto-attached link renders neutral "Auto-linked" instead of claiming "Memory read".
+  const autoRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-auto"]');
+  await expect(autoRef).toBeVisible();
+  await expect(autoRef.getByTestId("flow-linked-memory-badge")).toHaveText("Auto-linked");
+  await expect(autoRef.getByTestId("flow-linked-memory-badge")).toHaveAttribute("data-memory-activity", "auto_linked");
+
+  // 4. Mobile 390px viewport stays overflow-free.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(mobileRef).toBeVisible();
+  const mobileRefOverflow = await mobileRef.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(mobileRefOverflow).toBe(false);
+});
