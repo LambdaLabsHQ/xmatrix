@@ -140,8 +140,10 @@ const beatMs = (beat: Beat, rate: number) => ("ms" in beat ? beat.ms : (beat.cha
 /** Where the replay is: before the first version (-1), in a version, or past the last; the beat and how far into it. */
 interface Cursor { version: number; beat: number; progress: number; finished: boolean }
 
-export function PageReplayStage({ spaceId, pageId, token, since, ticks, paused, speed, references, mediaUrl, onProgress, onDone }: {
-  spaceId: string; pageId: string; token: string;
+export function PageReplayStage({ spaceId, pageId, token, readRevision, since, ticks, paused, speed, references, mediaUrl, onProgress, onDone }: {
+  spaceId?: string; pageId?: string; token?: string;
+  /** Custom snapshot loader (e.g. Flow document revisions); defaults to `pageApi.read`. */
+  readRevision?: (revision: number) => Promise<string>;
   /** The version the reader last saw, and the versions since, oldest first. */
   since: PageRevision; ticks: readonly PageRevision[];
   /** Paused, and the even rate it plays at in characters a second. */
@@ -155,10 +157,13 @@ export function PageReplayStage({ spaceId, pageId, token, since, ticks, paused, 
   pausedRef.current = paused;
   const rateRef = useRef(speed);
   rateRef.current = speed;
+  const readRevisionRef = useRef(readRevision);
+  readRevisionRef.current = readRevision;
   useEffect(() => {
     let stop = false;
-    void Promise.all([since, ...ticks].map((revision) =>
-      pageApi.read(spaceId, pageId, token, revision.revision).then((result) => result.page.body)))
+    const loader = readRevisionRef.current
+      ?? ((revision: number) => pageApi.read(spaceId!, pageId!, token!, revision).then((result) => result.page.body));
+    void Promise.all([since, ...ticks].map((revision) => loader(revision.revision)))
       .then((read) => { if (!stop) setBodies(read); }, () => { if (!stop) setFailed(true); });
     return () => { stop = true; };
   }, [spaceId, pageId, token, since, ticks]);

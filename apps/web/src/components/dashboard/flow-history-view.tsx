@@ -1,0 +1,144 @@
+"use client";
+
+import { useCallback, useMemo } from "react";
+import { DocumentHeaderFrame } from "@/components/document/document-header";
+import {
+  PageHistoryBar,
+  PageHistoryDocument,
+  PageHistoryRail,
+  PageRewindColumn,
+  PageRewindDock,
+  useDocumentHistory,
+  type DocumentHistorySource,
+} from "@/components/pages/page-history";
+import { PageReplayStage } from "@/components/pages/page-replay";
+import { pageApi } from "@/lib/pages/page-client";
+import { cn } from "@/lib/utils";
+
+export interface FlowHistoryViewProps {
+  readonly channelId: string;
+  readonly token: string;
+  readonly revisionKey: string | number;
+  readonly phone: boolean;
+  readonly onClose: () => void;
+}
+
+/**
+ * Unified Version History & animated Replay view for Flows (M3A), reusing the
+ * exact same proofreader diff, brass margin gutter, version rail, and Replay
+ * stage engine as Memory Pages.
+ */
+export function FlowHistoryView({
+  channelId,
+  token,
+  revisionKey,
+  phone,
+  onClose,
+}: FlowHistoryViewProps) {
+  const readRevisionBody = useCallback(
+    (revision: number, signal?: AbortSignal) =>
+      pageApi.channelDocumentRevision(channelId, token, revision, signal).then((result) => result.body),
+    [channelId, token],
+  );
+
+  const source = useMemo<DocumentHistorySource>(
+    () => ({
+      domain: "channel",
+      cacheScope: [channelId, revisionKey],
+      listRevisions: (signal) =>
+        pageApi.channelDocumentHistory(channelId, token, signal).then((result) => result.revisions),
+      readRevision: (revision, signal) => readRevisionBody(revision, signal),
+    }),
+    [channelId, revisionKey, token, readRevisionBody],
+  );
+
+  // Use revision 1 as the baseline so Replay plays the Flow's evolution out of the box.
+  const history = useDocumentHistory({
+    open: true,
+    headRevision: null,
+    since: 1,
+    source,
+  });
+
+  const replayBase = useMemo(
+    () => history.revisions.find((rev) => rev.revision === 1) ?? null,
+    [history.revisions],
+  );
+  const replayTicks = useMemo(
+    () => [...history.news].sort((a, b) => a.revision - b.revision),
+    [history.news],
+  );
+  const isReplaying = Boolean(history.replay && replayBase && replayTicks.length > 0);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="flow-history-view">
+      <DocumentHeaderFrame
+        className={phone ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1" : undefined}
+        testId="flow-history-controls"
+        left={
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <PageHistoryBar
+              history={history}
+              canEdit={false}
+              onClose={onClose}
+              replayControls={!phone}
+              backLabel="Back to the flow"
+            />
+          </div>
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10">
+        {history.revisions.length === 0 && !history.failed ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            Reading the flow&apos;s history…
+          </p>
+        ) : (
+          <div className={cn("mx-auto flex w-full max-w-5xl items-start gap-8", phone && "flex-col gap-4")}>
+            <div className="min-w-0 flex-1">
+              {phone && !isReplaying && (
+                <PageHistoryRail
+                  history={history}
+                  fold
+                  conversationName={() => null}
+                  onOpenConversation={() => {}}
+                />
+              )}
+              {isReplaying ? (
+                <PageReplayStage
+                  readRevision={(revision) => readRevisionBody(revision)}
+                  since={replayBase!}
+                  ticks={replayTicks}
+                  paused={Boolean(history.replay?.paused)}
+                  speed={history.speed}
+                  onProgress={(pos) => history.setReplay((current) => (current ? { ...current, ...pos } : current))}
+                  onDone={() => history.setReplay(null)}
+                />
+              ) : (
+                <PageHistoryDocument history={history} />
+              )}
+            </div>
+            {!phone && (
+              <aside className="sticky top-4 w-60 shrink-0">
+                {isReplaying ? (
+                  <PageRewindColumn history={history} />
+                ) : (
+                  <PageHistoryRail
+                    history={history}
+                    fold={false}
+                    conversationName={() => null}
+                    onOpenConversation={() => {}}
+                  />
+                )}
+              </aside>
+            )}
+          </div>
+        )}
+      </div>
+      {phone && isReplaying && (
+        <div className="shrink-0 border-t border-border bg-background/95 px-4 py-2.5 backdrop-blur">
+          <PageRewindDock history={history} />
+        </div>
+      )}
+    </div>
+  );
+}
