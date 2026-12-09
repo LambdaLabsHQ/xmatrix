@@ -95,6 +95,20 @@ export function ReductionRequestSelectionPopover({
         if (!decision.shouldShow || !host || !targetMessageId) return null;
 
         const prefixScope = decision.usePassageScope && startPassage ? startPassage : host;
+        let splitGroupPrefix = "";
+        const splitGroup = decision.usePassageScope ? startPassage?.dataset.commentSplitGroup : undefined;
+        if (splitGroup && startPassage?.parentElement) {
+          for (const sibling of Array.from(startPassage.parentElement.children)) {
+            if (sibling === startPassage) break;
+            if (sibling instanceof HTMLElement && sibling.dataset.commentSplitGroup === splitGroup) {
+              const clone = sibling.cloneNode(true) as HTMLElement;
+              for (const embedded of clone.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) {
+                embedded.remove();
+              }
+              splitGroupPrefix += clone.textContent ?? "";
+            }
+          }
+        }
         const prefix = document.createRange();
         prefix.selectNodeContents(prefixScope);
         prefix.setEnd(range.startContainer, range.startOffset);
@@ -105,7 +119,7 @@ export function ReductionRequestSelectionPopover({
           quote,
           passageStart: decision.passageStart,
           passageEnd: decision.passageEnd,
-          textBeforeSelection: fragment.textContent ?? "",
+          textBeforeSelection: splitGroupPrefix + (fragment.textContent ?? ""),
         };
       }}
       onActivate={onStartAnnotation}
