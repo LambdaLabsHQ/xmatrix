@@ -33,6 +33,19 @@ export const MESSAGE_ROW_CLASS_NAME =
     so a Channel reads as one continuous document rather than spaced-out chat bubbles. */
 export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-2 pb-0.5";
 export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-0.5";
+/** Unified paper-style jump highlight for timeline rows.
+    Prose and folded rows receive a warm rounded walnut wash without a left
+    rail; standalone paper-card rows (`AskCard`, `SettingsCard`, `EventCard`,
+    etc.) keep the outer row transparent so there is never a square grey slab
+    or black left bar wrapping a rounded card. */
+export const MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME =
+  "scroll-mt-20 message-jump-highlight rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] pb-2.5 -mb-2.5 [box-shadow:none] transition-[background-color] duration-200 has-[>[data-has-card-body]_.app-paper-card]:bg-transparent!";
+/** Applied to `.app-message-row` when a standalone card row is jump-highlighted:
+    carries the highlight directly on the card's own rounded paper surface
+    (warm inset hairline + gentle paper-tint deepening) with zero outer box
+    or left highlight rail. */
+export const MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME =
+  "[&_.app-paper-card:not(.app-problem-card)]:[box-shadow:inset_0_0_0_1.5px_color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_46%,transparent)]! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_46%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
 /** The head a page's margin thread shows over each comment (see page-document.css). */
 export const MESSAGE_HEAD_CLASS_NAME =
