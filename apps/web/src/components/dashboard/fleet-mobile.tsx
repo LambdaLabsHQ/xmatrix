@@ -123,15 +123,42 @@ export function MobileAvatarMatrix({
   }));
   let inlineAddAssigned = false;
 
+  const firstAttentionCell = (() => {
+    for (const row of rows) {
+      for (const column of columns) {
+        const cell = row.cells[column.harness];
+        if (cell?.kind === "agent" && cell.state === "attention") {
+          return { row: row.key, harness: column.harness };
+        }
+      }
+    }
+    return null;
+  })();
+
   return (
     <div data-testid="fleet-matrix" className={MOBILE_MATRIX_ROOT_CLASS}>
       {(attentionCount > 0 || workingCount > 0 || (hasAddableColumn && !showInlineAdd)) && (
         <div className="flex min-h-7 items-center justify-between gap-2 pb-1">
           <div className="flex min-w-0 items-center gap-2.5 text-sm">
             {attentionCount > 0 ? (
-              <span className={cn("font-bold", statusInkClass("attention"))} data-testid="fleet-attention-count">
-                {attentionCount} {attentionCount === 1 ? "needs" : "need"} attention
-              </span>
+              firstAttentionCell ? (
+                <button
+                  type="button"
+                  onClick={() => onSelect(firstAttentionCell)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full bg-foreground/[0.05] px-2.5 py-0.5 text-xs font-bold transition-colors active:bg-foreground/[0.1]",
+                    statusInkClass("attention"),
+                  )}
+                  data-testid="fleet-attention-count"
+                >
+                  <span>{attentionCount} {attentionCount === 1 ? "needs" : "need"} attention</span>
+                  <ChevronRight className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                </button>
+              ) : (
+                <span className={cn("font-bold", statusInkClass("attention"))} data-testid="fleet-attention-count">
+                  {attentionCount} {attentionCount === 1 ? "needs" : "need"} attention
+                </span>
+              )
             ) : workingCount > 0 ? (
               <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                 <span ref={pulseVisibilityRef} className="size-2 shrink-0 rounded-full bg-[var(--m-ink-running,currentColor)] animate-pulse" aria-hidden="true" />
@@ -161,18 +188,13 @@ export function MobileAvatarMatrix({
               data-state={row.stalled ? "attention" : row.online ? "running" : "offline"} aria-hidden="true">
               <MachineGlyph os={row.os} className="size-4" />
             </span>
-            {/* The name keeps its room: what is said after it gives way first. */}
+            {/* Keep the machine name and strained load readings legible on line 1;
+                place exceptions on a full-width sub-line so they never collide or truncate mid-word. */}
             <span className={MOBILE_MATRIX_MACHINE_NAME_CLASS}>{row.name}</span>
             {row.localTag}
-            {row.exception && (
-              <span data-testid="fleet-machine-exception" className={cn("min-w-0 truncate text-xs font-semibold", statusInkClass("attention"))}>
-                {row.exception}
-              </span>
-            )}
-            {/* A reading under strain, with its bar: the same glance a desktop's row draws. */}
             {row.loadAlerts.length > 0 && <span className="shrink-0"><MachineLoadGlanceBars glance={row.loadAlerts} /></span>}
             {!row.exception && row.quietNote && (
-              <span className="shrink-0 text-xs text-muted-foreground">{row.quietNote}</span>
+              <span className="min-w-0 truncate text-xs text-muted-foreground">{row.quietNote}</span>
             )}
           </>
         );
@@ -186,15 +208,24 @@ export function MobileAvatarMatrix({
               className={cn(MOBILE_MATRIX_SECTION_CLASS, index > 0 && !groupLabel && "border-t border-foreground/[0.08]", row.dimmed && "opacity-60")}>
               {row.onOpenMachine ? (
                 <button type="button" data-testid="machine-row" onClick={row.onOpenMachine}
-                  className={MOBILE_MATRIX_HEADING_CLASS}>
+                  className={cn(MOBILE_MATRIX_HEADING_CLASS, row.exception && "pb-0.5")}>
                   {headingCopy}
                   <ChevronRight className="ml-auto size-3.5 shrink-0 text-muted-foreground/45" aria-hidden="true" />
                 </button>
               ) : (
-                <div className={MOBILE_MATRIX_HEADING_CLASS}>{headingCopy}</div>
+                <div className={cn(MOBILE_MATRIX_HEADING_CLASS, row.exception && "pb-0.5")}>{headingCopy}</div>
+              )}
+              {row.exception && (
+                <p data-testid="fleet-machine-exception" className={cn("pb-1.5 pl-6 text-xs leading-snug font-semibold", statusInkClass("attention"))}>
+                  {row.exception}
+                </p>
               )}
 
-              <div className={cn(scrollable && "-mx-[var(--mobile-content-inset,1rem)] overflow-x-auto px-[var(--mobile-content-inset,1rem)] scroll-px-[var(--mobile-content-inset,1rem)] snap-x")}>
+              <div
+                className={cn(
+                  scrollable && "-mx-[var(--mobile-content-inset,1rem)] overflow-x-auto pl-[var(--mobile-content-inset,1rem)] pr-8 scroll-px-[var(--mobile-content-inset,1rem)] snap-x [mask-image:linear-gradient(to_right,black_0,black_calc(100%-28px),transparent_100%)]",
+                )}
+              >
                 <div className="grid items-center" style={gridStyle}>
                   {columns.map((column) => {
                     const id = cellId({ row: row.key, harness: column.harness });

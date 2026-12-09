@@ -268,7 +268,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   pointer-events: none;
 }
 .page-document .page-md-syntax[data-edit-link] { pointer-events: auto; cursor: pointer; }
-.page-document[data-editable="false"] .page-md-syntax { display: none; }
+.page-document:is([data-editable="false"], :not(:focus-within)) .page-md-syntax { display: none; }
 /* The caret's fence stands in its block's corner: a line of its own, coming and going with the caret, would
    move the text under the pointer. */
 .page-document pre.page-md-open::before {
@@ -281,7 +281,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   font-size: 0.8em;
   pointer-events: none;
 }
-.page-document[data-editable="false"] pre.page-md-open::before { content: none; }
+.page-document:is([data-editable="false"], :not(:focus-within)) pre.page-md-open::before { content: none; }
 /* Not while an IME composes in the line: its marked text stands there before the editor has read it in. */
 .page-document:not([data-composing]) .page-placeholder::before {
   content: attr(data-placeholder);

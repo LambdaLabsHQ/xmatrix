@@ -47,6 +47,6 @@ export const MOBILE_MATRIX_CELL_CLASS = "flex flex-col items-center justify-cent
 export function mobileMatrixGridStyle(slotCount: number): CSSProperties {
   const safe = Math.max(slotCount, 1);
   return slotCount > 8
-    ? { gridTemplateColumns: `repeat(${slotCount}, 2.75rem)` }
+    ? { gridTemplateColumns: `repeat(${slotCount}, 2.5rem)` }
     : { gridTemplateColumns: `repeat(${safe}, min(2.75rem, calc(100% / ${safe})))` };
 }

@@ -3,6 +3,7 @@ import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
 import { OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
+import { NEW_PAGE_ID } from "@/components/pages/page-creation";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
@@ -34,6 +35,8 @@ export function pageShellActions(input: {
   seedComposer: (conversationId: string, seed: { quote?: DiscussionQuote }) => void;
   /** Brings a message of the conversation into view, wherever its history has it. */
   jumpToMessage: (conversationId: string, messageId: string, sequence?: number) => void;
+  /** Runs a phone list <-> detail push/pop transition when available. */
+  runMobileScreenTransition?: (direction: "forward" | "back", update: () => void) => void;
   /**
    * Sends a message as the composer does: its row shows in the conversation at once and goes out as soon as the
    * conversation exists, kept there to send again if it fails. Answers its stored id, or null when it was not confirmed.
@@ -49,29 +52,46 @@ export function pageShellActions(input: {
     // moving between pages replaces it, and so does landing on the Overview.
     const step = !options.replace && (input.view !== "pages" || !input.selectedPageId
       || (input.selectedPageId === OVERVIEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID));
-    input.setSelectedPageId(pageId);
-    input.setView("pages");
-    input.setSelectedChannelId(null);
-    const nextPath = pagesPath(pageId, null);
-    if (step) pushBrowserPath(nextPath);
-    else replaceBrowserPath(nextPath);
-    input.setBrowserPath(nextPath);
+    const pushFromList = !options.replace
+      && pageId !== NEW_PAGE_ID
+      && (!input.selectedPageId || (input.view !== "pages" && pageId === OVERVIEW_PAGE_ID));
+    const commit = () => {
+      input.setSelectedPageId(pageId);
+      input.setView("pages");
+      input.setSelectedChannelId(null);
+      const nextPath = pagesPath(pageId, null);
+      if (step) pushBrowserPath(nextPath);
+      else replaceBrowserPath(nextPath);
+      input.setBrowserPath(nextPath);
+    };
+    if (pushFromList && input.runMobileScreenTransition) {
+      input.runMobileScreenTransition("forward", commit);
+      return;
+    }
+    commit();
   }
 
   /** Back to the page list, or back to Flow when closing the phone's Flow-hosted Overview. */
   function closePage(options: { toFlow?: boolean } = {}) {
-    input.setSelectedPageId(null);
-    input.setSelectedChannelId(null);
-    if (options.toFlow) {
-      input.setView("messages");
-      const nextPath = appViewPath(null, "messages", input.currentSpaceId, input.spaces);
+    const commit = () => {
+      input.setSelectedPageId(null);
+      input.setSelectedChannelId(null);
+      if (options.toFlow) {
+        input.setView("messages");
+        const nextPath = appViewPath(null, "messages", input.currentSpaceId, input.spaces);
+        replaceBrowserPath(nextPath);
+        input.setBrowserPath(nextPath);
+        return;
+      }
+      const nextPath = pagesPath(null, null);
       replaceBrowserPath(nextPath);
       input.setBrowserPath(nextPath);
+    };
+    if (input.runMobileScreenTransition) {
+      input.runMobileScreenTransition("back", commit);
       return;
     }
-    const nextPath = pagesPath(null, null);
-    replaceBrowserPath(nextPath);
-    input.setBrowserPath(nextPath);
+    commit();
   }
 
   /**

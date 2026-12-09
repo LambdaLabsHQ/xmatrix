@@ -179,7 +179,7 @@ export function OverviewDreamSection({
         : null;
   const running = data?.state === "running" || runMutation.isPending;
   const behind = data?.state === "done" && data.behind;
-  const metrics = data?.state === "none" ? data.metrics : (activeDream?.metrics ?? data?.dream.metrics ?? null);
+  const metrics = data?.state === "none" ? data.metrics : (activeDream?.metrics ?? data?.dream?.metrics ?? null);
 
   const handleApply = async (dreamId: string, proposal: SpaceDreamProposal) => {
     setBusyProposalId(proposal.id);

@@ -562,8 +562,13 @@ test.describe("on a phone", () => {
     await row.tap();
     const view = browser.getByTestId("pages-overview");
     await expect(view).toBeVisible();
+    // Wait for the forward push transition to land, then confirm Phone Overview stayed hosted under Flow (dock slot 0) so returning never flashes Memory.
+    await expect(browser.locator("[data-list-transition]")).toHaveCount(0);
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Overview");
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
+    expect(await browser.locator(".app-mobile-dock-track").evaluate((el) =>
+      (el as HTMLElement).style.getPropertyValue("--app-mobile-dock-slot").trim())).toBe("0");
+    await expect(view.getByRole("button", { name: /3\s*to handle/u })).toBeVisible();
     // One column: what changed is told first, and what waits comes under it.
     const [todo, changed] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
       view.getByTestId("overview-briefings").boundingBox()]);

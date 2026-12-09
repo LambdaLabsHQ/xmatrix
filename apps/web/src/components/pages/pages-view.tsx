@@ -546,7 +546,10 @@ function PagesView({
             } : {}),
           }));
       currentLive = live;
-      if (!kept) {
+      if (kept) {
+        setSession(live);
+        setSessionState((current) => (current.editorReady ? current : initialPageSession(true, live)));
+      } else {
         setSession(live);
         setSessionState(initialPageSession(pending, live));
       }
@@ -573,10 +576,13 @@ function PagesView({
     mountSession(true);
     return () => {
       disposed = true;
+      const handoff = Boolean(currentLive && madeSession.current === currentLive);
       disposeCurrent();
-      setSession(null);
-      setSessionState(initialPageSession(false));
-      setChangesOpen(false);
+      if (!handoff) {
+        setSession(null);
+        setSessionState(initialPageSession(false));
+        setChangesOpen(false);
+      }
     };
   }, [spaceId, pageId, pending, hasToken, userId, userName, queryClient, setNotice, documentSessionPool]);
 

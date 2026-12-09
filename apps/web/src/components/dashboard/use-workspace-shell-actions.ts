@@ -1726,6 +1726,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     focusComposer: (channelId: string) => composerDraftAtom.focusChannel(channelKey(channelId)),
     seedComposer,
     jumpToMessage: queueMessageJump,
+    runMobileScreenTransition: s.runMobileScreenTransition,
     deliver: sendInConversation,
   });
 
