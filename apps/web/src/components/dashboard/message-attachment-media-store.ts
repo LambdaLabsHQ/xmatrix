@@ -65,11 +65,23 @@ export interface MessageAttachmentMediaProgress {
 
 /* Recent stores, least recently used first. A few channels' worth of media
    covers switching back and forth; the byte budget bounds a channel full of
-   large screenshots. */
-const RECENT_STORES = 8;
-const RECENT_STORE_BYTES = 192 * 1024 * 1024;
+   large screenshots. Mobile WebViews have a much tighter memory ceiling than
+   desktop tabs, so keep fewer cached stores and a smaller RAM budget there. */
+const RECENT_STORES_DESKTOP = 8;
+const RECENT_STORE_BYTES_DESKTOP = 192 * 1024 * 1024;
+const RECENT_STORES_MOBILE = 3;
+const RECENT_STORE_BYTES_MOBILE = 32 * 1024 * 1024;
 const recentStores = new Map<string, MessageAttachmentMediaStore>();
 let currentViewer: string | undefined;
+
+function recentStoreBudget(): { maxStores: number; maxBytes: number } {
+  const isMobile =
+    (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android|Mobile/iu.test(navigator.userAgent || "")) ||
+    (typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)")?.matches));
+  return isMobile
+    ? { maxStores: RECENT_STORES_MOBILE, maxBytes: RECENT_STORE_BYTES_MOBILE }
+    : { maxStores: RECENT_STORES_DESKTOP, maxBytes: RECENT_STORE_BYTES_DESKTOP };
+}
 
 function viewerKey(scope: MessageAttachmentMediaScope): string {
   return `${scope.authenticated ? "user" : "anonymous"}:${scope.viewerId}`;
@@ -120,6 +132,7 @@ export function releaseMessageAttachmentMediaStores(): void {
 }
 
 function trimMessageAttachmentMediaStores(): void {
+  const { maxStores, maxBytes } = recentStoreBudget();
   let count = 0;
   let bytes = 0;
   for (const store of recentStores.values()) {
@@ -128,7 +141,7 @@ function trimMessageAttachmentMediaStores(): void {
   }
   for (const [key, store] of recentStores) {
     const otherViewer = viewerKey(store.scope) !== currentViewer;
-    if (store.users > 0 || (!otherViewer && count <= RECENT_STORES && bytes <= RECENT_STORE_BYTES)) continue;
+    if (store.users > 0 || (!otherViewer && count <= maxStores && bytes <= maxBytes)) continue;
     recentStores.delete(key);
     count -= 1;
     bytes -= store.bytes;

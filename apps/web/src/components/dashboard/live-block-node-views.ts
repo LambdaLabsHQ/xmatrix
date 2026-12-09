@@ -63,6 +63,8 @@ export type LiveBlockMediaPortalTarget =
 export interface LiveBlockImageResolver {
   readonly resolve: (src: string) => LiveBlockResolvedImage | null;
   readonly onRemove?: (src: string) => void;
+  /** Called once decoded metadata arrives on a mounted preview `<video>` so no second decoder is needed. */
+  readonly onVideoMetadata?: (src: string, dimensions: { width: number; height: number }) => void;
   /**
    * True when the host editor renders this existing committed attachment
    * through the exact same React renderer as Read mode (via portal).
@@ -73,6 +75,27 @@ export interface LiveBlockImageResolver {
    * through Read mode's exact `<MessageMarkdownImage>` component (via portal).
    */
   readonly canRenderMarkdownImageViaPortal?: (src: string) => boolean;
+}
+
+/**
+ * Releases native WebKit/AVFoundation media decoder pipelines and frame buffers
+ * before a `<video>`/`<audio>` element is removed from the DOM or its blob URL
+ * is revoked. Detaching a `<video>` without clearing `src` and calling `load()`
+ * leaves hardware decoder buffers alive on iOS WKWebView until lazy GC.
+ */
+export function releaseMediaElement(element: HTMLMediaElement | null | undefined): void {
+  if (!element) return;
+  try {
+    element.pause?.();
+  } catch {
+    // Ignore pause errors in detached or synthetic environments.
+  }
+  element.removeAttribute?.("src");
+  try {
+    element.load?.();
+  } catch {
+    // Ignore load errors in detached or synthetic environments.
+  }
 }
 
 export interface LiveBlockMediaPortalHost {
@@ -130,6 +153,12 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     detail: HTMLSpanElement;
   } | null = null;
   private overlayEl: HTMLDivElement | null = null;
+  private overlayRefs: {
+    svg: SVGSVGElement | null;
+    progressCircle: SVGCircleElement | null;
+    pill: HTMLSpanElement;
+    bar: HTMLDivElement;
+  } | null = null;
   private removeBtn: HTMLButtonElement | null = null;
   private lastRemovable = false;
   private lastFrame: "natural" | "image_tile" | "video" | null = null;
@@ -160,10 +189,14 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   private resetBody(): void {
+    if (this.mediaEl instanceof HTMLVideoElement) {
+      releaseMediaElement(this.mediaEl);
+    }
     this.dom.replaceChildren();
     this.mediaEl = null;
     this.downloadProgressRefs = null;
     this.overlayEl = null;
+    this.overlayRefs = null;
     this.removeBtn = null;
     this.lastRemovable = false;
     this.lastUrl = undefined;
@@ -284,6 +317,14 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
           video.draggable = false;
           video.className = "absolute inset-0 block h-full w-full bg-black object-contain";
           if (label) video.setAttribute("aria-label", label);
+          video.addEventListener("loadedmetadata", () => {
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+              this.getResolver().onVideoMetadata?.(String(this.node.attrs.src ?? ""), {
+                width: video.videoWidth,
+                height: video.videoHeight,
+              });
+            }
+          }, { once: true });
           this.dom.append(video);
           this.mediaEl = video;
         } else {
@@ -389,15 +430,52 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     }
 
     if (progress) {
-      if (!this.overlayEl) {
+      if (!this.overlayEl || !this.overlayRefs) {
         const overlay = document.createElement("div");
         overlay.setAttribute("role", "progressbar");
         overlay.setAttribute("aria-valuemin", "0");
         overlay.setAttribute("aria-valuemax", "100");
         overlay.dataset.testid = "live-block-uploading";
         overlay.className = MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS;
+        let svg: SVGSVGElement | null = null;
+        let progressCircle: SVGCircleElement | null = null;
+        if (typeof document.createElementNS === "function") {
+          const SVG_NS = "http://www.w3.org/2000/svg";
+          svg = document.createElementNS(SVG_NS, "svg");
+          svg.setAttribute("viewBox", "0 0 36 36");
+          svg.setAttribute("aria-hidden", "true");
+          const trackCircle = document.createElementNS(SVG_NS, "circle");
+          trackCircle.setAttribute("cx", "18");
+          trackCircle.setAttribute("cy", "18");
+          trackCircle.setAttribute("r", String(IMAGE_RING_RADIUS));
+          trackCircle.setAttribute("fill", "none");
+          trackCircle.setAttribute("stroke", "currentColor");
+          trackCircle.setAttribute("stroke-opacity", "0.3");
+          trackCircle.setAttribute("stroke-width", "3");
+          progressCircle = document.createElementNS(SVG_NS, "circle");
+          progressCircle.setAttribute("cx", "18");
+          progressCircle.setAttribute("cy", "18");
+          progressCircle.setAttribute("r", String(IMAGE_RING_RADIUS));
+          progressCircle.setAttribute("fill", "none");
+          progressCircle.setAttribute("stroke", "currentColor");
+          progressCircle.setAttribute("stroke-width", "3");
+          progressCircle.setAttribute("stroke-linecap", "round");
+          progressCircle.setAttribute("transform", "rotate(-90 18 18)");
+          progressCircle.setAttribute("stroke-dasharray", String(IMAGE_RING_CIRCUMFERENCE));
+          svg.append(trackCircle, progressCircle);
+          overlay.append(svg);
+        }
+        const pill = document.createElement("span");
+        pill.className = MESSAGE_MEDIA_UPLOAD_PILL_CLASS;
+        const track = document.createElement("div");
+        track.className = MESSAGE_MEDIA_UPLOAD_TRACK_CLASS;
+        const bar = document.createElement("div");
+        bar.className = MESSAGE_MEDIA_UPLOAD_BAR_CLASS;
+        track.append(bar);
+        overlay.append(pill, track);
         this.dom.append(overlay);
         this.overlayEl = overlay;
+        this.overlayRefs = { svg, progressCircle, pill, bar };
       }
       const pct = Math.max(0, Math.min(100, Math.round(progress.pct)));
       this.overlayEl.setAttribute("aria-label", `${progress.label} ${label}`);
@@ -408,16 +486,21 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       }
       const dashOffset = IMAGE_RING_CIRCUMFERENCE * (1 - (progress.measured ? pct : 25) / 100);
       const barWidth = progress.measured ? pct : 15;
-      this.overlayEl.innerHTML =
-        `<svg viewBox="0 0 36 36" class="size-8${progress.measured ? "" : " animate-spin"}" aria-hidden="true">` +
-        `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="3"/>` +
-        `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${IMAGE_RING_CIRCUMFERENCE}" stroke-dashoffset="${dashOffset}"/>` +
-        `</svg>` +
-        `<span class="${MESSAGE_MEDIA_UPLOAD_PILL_CLASS}">${progress.label}</span>` +
-        `<div class="${MESSAGE_MEDIA_UPLOAD_TRACK_CLASS}"><div class="${MESSAGE_MEDIA_UPLOAD_BAR_CLASS}" style="width:${barWidth}%"></div></div>`;
+      const { svg, progressCircle, pill, bar } = this.overlayRefs;
+      if (svg) {
+        svg.setAttribute("class", progress.measured ? "size-8" : "size-8 animate-spin");
+      }
+      if (progressCircle) {
+        progressCircle.setAttribute("stroke-dashoffset", String(dashOffset));
+      }
+      if (pill.textContent !== progress.label) {
+        pill.textContent = progress.label;
+      }
+      bar.style.width = `${barWidth}%`;
     } else if (this.overlayEl) {
       this.overlayEl.remove();
       this.overlayEl = null;
+      this.overlayRefs = null;
     }
 
     if (removable && (!this.removeBtn || !this.lastRemovable)) {
@@ -461,6 +544,12 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   destroy(): void {
+    if (this.mediaEl instanceof HTMLVideoElement) {
+      releaseMediaElement(this.mediaEl);
+      this.mediaEl = null;
+    }
+    this.overlayEl = null;
+    this.overlayRefs = null;
     if (this.portalKey !== null) {
       this.portals?.unmount(this.dom);
       this.portalKey = null;

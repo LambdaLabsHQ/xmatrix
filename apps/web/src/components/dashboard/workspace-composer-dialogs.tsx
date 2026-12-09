@@ -1312,21 +1312,22 @@ const ComposerVisit = memo(function ComposerVisit({
     // only thing standing between a removed card and an upload that still runs.
     if (!isLive()) return null;
 
+    const controller = new AbortController();
+    if (!track(controller)) return null;
+
     let uploadFile = entry.file;
     if (entry.kind === "image" && !useOriginalMedia) {
       const prepared = await prepareImageAttachmentFile(entry.file);
-      if (!isLive()) return null;
+      if (!isLive() || controller.signal.aborted) return null;
       if (!prepared) throw new UserFacingProblem("Image must be 1 MB or smaller.");
       uploadFile = prepared;
     }
     if (entry.kind === "video" && !useOriginalMedia) {
-      const controller = new AbortController();
-      if (!track(controller)) return null;
       uploadFile = await prepareVideoAttachmentFile(entry.file, {
         signal: controller.signal,
         onProgress: (progress) => onState({ status: "compressing", progress }),
       });
-      if (!isLive()) return null;
+      if (!isLive() || controller.signal.aborted) return null;
     }
     onState({ name: uploadFile.name || entry.name, size: uploadFile.size });
 
@@ -1336,7 +1337,8 @@ const ComposerVisit = memo(function ComposerVisit({
       uploadToken,
       uploadFile,
       (progress) => onState({ progress }),
-      track,
+      () => isLive() && !controller.signal.aborted,
+      controller.signal,
     );
     if (uploaded.kind === "video") {
       // Read the file we actually uploaded, so resized dimensions stay accurate.
