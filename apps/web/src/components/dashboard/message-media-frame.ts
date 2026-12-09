@@ -45,6 +45,66 @@ export const MESSAGE_MEDIA_UPLOAD_BAR_CLASS =
 export const MESSAGE_MEDIA_REMOVE_BUTTON_CLASS =
   "absolute right-1.5 top-1.5 z-20 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white transition-opacity hover:bg-black/85";
 
+/** Shared Read/Edit download-progress, loading-skeleton, and unavailable tokens. */
+export const MEDIA_VIDEO_DOWNLOAD_LABEL = "Downloading video";
+export const MEDIA_IMAGE_LOADING_LABEL = "Loading image";
+export const MEDIA_UNAVAILABLE_TEXT = "Attachment unavailable";
+
+export const MEDIA_DOWNLOAD_PROGRESS_CLASS =
+  "media-download-progress flex min-h-24 w-full flex-col items-center justify-center gap-2 p-4";
+export const MEDIA_DOWNLOAD_PROGRESS_HEADING_CLASS = "text-sm font-medium tabular-nums";
+export const MEDIA_DOWNLOAD_PROGRESS_TRACK_CLASS =
+  "media-download-progress-track relative block h-1 w-[min(100%,16rem)] overflow-hidden rounded-full bg-[color-mix(in_oklch,currentColor_22%,transparent)]";
+export const MEDIA_DOWNLOAD_PROGRESS_BAR_CLASS =
+  "media-download-progress-bar block h-full rounded-[inherit] bg-current transition-[width] duration-200 ease-linear motion-reduce:transition-none data-[indeterminate]:w-[30%] data-[indeterminate]:animate-[media-download-indeterminate_1.2s_ease-in-out_infinite] motion-reduce:data-[indeterminate]:w-full motion-reduce:data-[indeterminate]:animate-none motion-reduce:data-[indeterminate]:opacity-40";
+export const MEDIA_DOWNLOAD_PROGRESS_DETAIL_CLASS = "text-xs tabular-nums opacity-70";
+
+export const MEDIA_UNAVAILABLE_CLASS =
+  "app-attachment-placeholder flex h-full min-h-24 w-full flex-col items-center justify-center gap-1.5 bg-[color-mix(in_srgb,var(--muted)_90%,var(--foreground)_10%)] text-xs text-muted-foreground data-[state=loading]:animate-[app-attachment-placeholder-pulse_1.4s_ease-in-out_infinite] motion-reduce:data-[state=loading]:animate-none motion-reduce:data-[state=loading]:opacity-60";
+export const MEDIA_IMAGE_LOADING_SKELETON_CLASS =
+  "app-media-skeleton app-media-skeleton-image block aspect-square min-h-0 w-full";
+
+export interface MediaDownloadProgressSnapshot {
+  readonly received: number;
+  readonly total: number | null;
+}
+
+export interface MediaDownloadProgressPresentation {
+  readonly heading: string;
+  readonly percent: number | null;
+  readonly detail: string | undefined;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value >= 10 || unitIndex === 0 ? Math.round(value) : value.toFixed(1)} ${units[unitIndex]}`;
+}
+
+export function formatMediaDownloadProgress(
+  label: string,
+  progress?: MediaDownloadProgressSnapshot,
+): MediaDownloadProgressPresentation {
+  const total = progress?.total ?? null;
+  const received = progress?.received ?? 0;
+  const percent = total && total > 0
+    ? Math.min(100, Math.max(0, Math.floor((received / total) * 100)))
+    : null;
+  const heading = percent === null ? label : `${label} ${percent}%`;
+  const detail = !progress
+    ? undefined
+    : total && total > 0
+      ? `${formatFileSize(received)} / ${formatFileSize(total)}`
+      : formatFileSize(received);
+  return { heading, percent, detail };
+}
+
 export function messageVideoAspectStyle(
   width?: number,
   height?: number,

@@ -1796,10 +1796,46 @@ export const channelEditFocusPreventScroll = (
   hasPointerCoords: boolean,
 ): boolean => mbt.channel_edit_focus_prevent_scroll(isEditMode, hasPointerCoords);
 
-export const channelEditImageLayoutMode = (
+export type ChannelEditMediaFrameMode = "natural" | "image_tile" | "video";
+
+export const channelEditMediaFrameMode = (
+  editing: boolean,
   isAttachmentRef: boolean,
-): "natural" | "attachment_tile" =>
-  mbt.channel_edit_image_layout_mode(isAttachmentRef) === 1 ? "attachment_tile" : "natural";
+  isVideo: boolean,
+): ChannelEditMediaFrameMode => {
+  const mode = mbt.channel_edit_media_frame_mode(editing, isAttachmentRef, isVideo);
+  if (mode === 2) return "video";
+  if (mode === 1) return "image_tile";
+  return "natural";
+};
+
+export type ChannelEditMediaSurfaceState =
+  | "media"
+  | "unavailable"
+  | "download_progress"
+  | "loading_skeleton"
+  | "fallback_label";
+
+export const channelEditMediaSurfaceState = (
+  editing: boolean,
+  isAttachmentRef: boolean,
+  isVideo: boolean,
+  hasUrl: boolean,
+  loadFailed: boolean,
+): ChannelEditMediaSurfaceState => {
+  const state = mbt.channel_edit_media_surface_state(
+    editing,
+    isAttachmentRef,
+    isVideo,
+    hasUrl,
+    loadFailed,
+  );
+  if (state === 0) return "media";
+  if (state === 1) return "unavailable";
+  if (state === 2) return "download_progress";
+  if (state === 3) return "loading_skeleton";
+  return "fallback_label";
+};
 
 export const channelEditInlineCodeRefPromoted = (
   isLoneRef: boolean,

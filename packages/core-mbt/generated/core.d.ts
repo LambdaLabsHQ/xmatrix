@@ -273,6 +273,21 @@ export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
                                                       is_request_ref: MoonBit.Bool,
                                                       caret_inside: MoonBit.Bool): MoonBit.Bool;
 
+export function channel_edit_media_parity_delta(is_attachment_ref: MoonBit.Bool,
+                                                is_video: MoonBit.Bool,
+                                                has_url: MoonBit.Bool,
+                                                load_failed: MoonBit.Bool): MoonBit.Int;
+
+export function channel_edit_media_surface_state(editing: MoonBit.Bool,
+                                                 is_attachment_ref: MoonBit.Bool,
+                                                 is_video: MoonBit.Bool,
+                                                 has_url: MoonBit.Bool,
+                                                 load_failed: MoonBit.Bool): MoonBit.Int;
+
+export function channel_edit_media_frame_mode(editing: MoonBit.Bool,
+                                              is_attachment_ref: MoonBit.Bool,
+                                              is_video: MoonBit.Bool): MoonBit.Int;
+
 export function channel_edit_image_layout_mode(is_attachment_ref: MoonBit.Bool): MoonBit.Int;
 
 export function channel_edit_focus_prevent_scroll(is_edit_mode: MoonBit.Bool,
