@@ -7,7 +7,7 @@ import type { AuthUser } from "./auth";
 import { channelPeerInstances, readLaunchContext, type LaunchContext } from "./agent-launch-context";
 import { channelMessageHistory, channelMessageResult } from "./channel-messages";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
-import { linkedPages, recordMemoryCursorTrail } from "./index-routes-pages";
+import { linkedPages } from "./index-routes-pages";
 import { runPrincipalOf } from "./run-principal";
 import { getChannel } from "./spaces";
 import type { Env } from "./types";
@@ -62,23 +62,7 @@ export async function readChannelLaunchContextForCaller(
       // As the caller itself; a Run's read through its owner's cross-Space grant goes without pages.
       pages: async () => {
         if (run && principal.kind !== "agent") return { pages: [] };
-        const loaded = await linkedPages(env, channelId, runPrincipalOf(authUser));
-        if (run && loaded.pages.length > 0) {
-          void recordMemoryCursorTrail(env, {
-            requestId: crypto.randomUUID(),
-            spaceId: loaded.spaceId,
-            conversationId: channelId,
-            principal: runPrincipalOf(authUser),
-            entries: loaded.pages.slice(0, 12).map((page) => ({
-              pageId: page.pageId,
-              blockId: "",
-              verb: "reading" as const,
-              scope: "injected" as const,
-              revision: page.headRevision,
-            })),
-          }).catch(() => undefined);
-        }
-        return loaded;
+        return linkedPages(env, channelId, runPrincipalOf(authUser));
       },
       peers: async () => {
         const { channel } = await loadChannel();

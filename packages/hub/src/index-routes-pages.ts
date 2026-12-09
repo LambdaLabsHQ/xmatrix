@@ -409,23 +409,6 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         source: "explicit_read",
         object: query.trim().slice(0, 120) || undefined,
       });
-      const conversationId = c.req.query("conversationId")?.trim() || authUser.agentRun.channelId;
-      if (conversationId) {
-        const entries = result.results.slice(0, 5).map((hit) => ({
-          pageId: hit.pageId,
-          blockId: hit.blockId.trim(),
-          verb: "reading" as const,
-          scope: "search" as const,
-          focusText: query.trim() || null,
-        }));
-        waitUntilSafe(c, repository(c.env).recordCursorTrail({
-          requestId: crypto.randomUUID(),
-          spaceId,
-          conversationId,
-          principal: caller,
-          entries,
-        }));
-      }
     }
     return result;
   }));
