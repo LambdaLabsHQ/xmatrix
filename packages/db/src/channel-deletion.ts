@@ -19,7 +19,7 @@ const REPLAY_CHANNEL = `ARRAY[${REPLAY_CHANNEL_IDS}] @> ARRAY[$2]`;
 // rows move with their Channel on Space transfer. Omitting space_id=$1 forced a
 // full table scan during erasure.
 const SPACE_SCOPED_CHANNEL_TABLES = new Set([
-  "data.block_evaluation_traces", "data.channel_access", "data.channel_content_counters", "data.channel_message_sequences",
+  "data.block_evaluation_traces", "data.channel_access", "data.channel_content_counters", "data.channel_guests", "data.channel_message_sequences",
   "data.delivery_cursors", "data.message_annotations", "data.message_moves", "data.message_mutations",
   "data.message_reactions", "data.message_sequence_reservations", "data.messages",
 ]);
@@ -51,7 +51,7 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
     "data.app_connector_action_requests",
     "data.app_connector_executions", "data.app_source_relations",
     "data.registration_launch_intents", "data.registration_stop_intents", "data.agent_quota_retries",
-    "data.channel_access", "data.channel_content_counters", "data.channel_message_sequences",
+    "data.channel_access", "data.channel_content_counters", "data.channel_guests", "data.channel_message_sequences",
     "data.channel_metadata_revisions", "data.channel_transfer_proposals",
     "data.cross_space_read_notices", "data.delivery_cursors", "data.first_message_launch_choices", "data.message_asks",
     "data.message_annotations", "data.message_attachment_refs", "data.message_attachments",
