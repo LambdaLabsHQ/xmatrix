@@ -116,6 +116,8 @@ pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> Co
 
 pub fn comment_composer_handoff_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentComposerHandoffDecision
 
+pub fn comment_host_ownership_step(Int32, Int32, Bool, Bool, Int32) -> CommentHostOwnership
+
 pub fn comment_inline_anchor_alignment(Bool, Int32, Int32, Int32, Int32, Int32) -> CommentInlineAnchorAlignment
 
 pub fn comment_inline_code_raw_span(Int32, Int32, Int32) -> InlineCodeRawSpan
@@ -131,6 +133,8 @@ pub fn comment_reply_placement_decision(Bool, Int32) -> CommentReplyPlacement
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
 
 pub fn comment_timeline_hosting_decision(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommentTimelineHostingDecision
+
+pub fn comment_visual_line_compare(Int32, Int32, Int32, Int32, Int32) -> Int32
 
 pub fn comment_visual_line_slot_pos(Bool, Int32, Int32, Int32, Int32) -> CommentVisualLineSlot
 
@@ -619,6 +623,11 @@ pub(all) struct CommentComposerHandoffDecision {
   show_reply_bar : Bool
   enable_server_actions : Bool
   enable_reply_submit : Bool
+}
+
+pub(all) struct CommentHostOwnership {
+  tier : Int32
+  host_index : Int32
 }
 
 pub(all) struct CommentInlineAnchorAlignment {

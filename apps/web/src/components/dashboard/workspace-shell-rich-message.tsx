@@ -41,7 +41,10 @@ import {
   type CollaborativeSelectionRange,
   type SelectionHastNode,
 } from "./collaborative-selection";
-import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
+import {
+  INLINE_COMMENT_SLOT_CLASS_NAME,
+  type InlineCommentAnchorAlignment,
+} from "./inline-comment-anchor-layout";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
 
@@ -192,7 +195,7 @@ function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?
         ref={slotRef}
         data-inline-comment-slot="true"
         data-comment-slot-ids={ids.join(",")}
-        className="block w-full"
+        className={INLINE_COMMENT_SLOT_CLASS_NAME}
         onClick={(event) => event.stopPropagation()}
       />
     );
@@ -203,7 +206,7 @@ function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?
     <div
       data-inline-comment-slot="true"
       data-comment-slot-ids={ids.join(",")}
-      className="block w-full"
+      className={INLINE_COMMENT_SLOT_CLASS_NAME}
       onClick={(event) => event.stopPropagation()}
     >
       {content}

@@ -1,6 +1,7 @@
 import {
   commentAstRunMapRange,
   commentBlockSlotDecision,
+  commentHostOwnershipStep,
   commentInlineCodeRawSpan,
   commentVisualLineSlotPos,
   readingSelectionPhase,
@@ -506,34 +507,34 @@ interface ExpectedCommentAnchor {
 }
 
 const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
-const LIST_CONTAINERS = new Set(["ul", "ol"]);
+const CONTAINER_COMMENT_BLOCKS = new Set(["ul", "ol", "blockquote", "div", "section", "details"]);
 
-function collectCommentIds(node: SelectionHastNode, out: Set<string>, skipLists: boolean): void {
+function collectCommentIds(node: SelectionHastNode, out: Set<string>, skipContainers: boolean): void {
   if (node.type === "element") {
-    if (skipLists && node.tagName && LIST_CONTAINERS.has(node.tagName)) return;
+    if (skipContainers && node.tagName && CONTAINER_COMMENT_BLOCKS.has(node.tagName)) return;
     const id = node.properties?.dataCommentId;
     if (typeof id === "string" && id) out.add(id);
   }
   if (!Array.isArray(node.children)) return;
-  for (const child of node.children) collectCommentIds(child, out, skipLists);
+  for (const child of node.children) collectCommentIds(child, out, skipContainers);
 }
 
 function collectAnchorEndOffsets(
   node: SelectionHastNode,
   cursor: { offset: number },
   out: Map<string, number>,
-  skipLists: boolean,
+  skipContainers: boolean,
 ): void {
   if (node.type === "text" && typeof node.value === "string") {
     cursor.offset += node.value.length;
     return;
   }
-  if (node.type === "element" && skipLists && node.tagName && LIST_CONTAINERS.has(node.tagName)) {
+  if (node.type === "element" && skipContainers && node.tagName && CONTAINER_COMMENT_BLOCKS.has(node.tagName)) {
     return;
   }
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
-      collectAnchorEndOffsets(child, cursor, out, skipLists);
+      collectAnchorEndOffsets(child, cursor, out, skipContainers);
     }
   }
   if (node.type === "element") {
@@ -563,6 +564,11 @@ function splitHastNodesAtOffset(
   for (const node of nodes) {
     const len = hastVisibleLength(node);
     if (len === 0) {
+      if (offset === cutOffset && node.type === "element" && node.tagName === "br") {
+        // The visual line split itself breaks the line here; dropping a boundary
+        // `<br>` prevents a stray blank line directly above the comment card.
+        continue;
+      }
       if (offset <= cutOffset) left.push(node);
       else right.push(node);
       continue;
@@ -628,7 +634,13 @@ function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
   };
 }
 
-function nodeRawBounds(node: SelectionHastNode): { readonly hasPos: boolean; readonly start: number; readonly end: number } {
+interface RawBounds {
+  readonly hasPos: boolean;
+  readonly start: number;
+  readonly end: number;
+}
+
+function nodeRawBounds(node: SelectionHastNode): RawBounds {
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
   if (typeof start === "number" && typeof end === "number" && end > start) {
@@ -637,48 +649,215 @@ function nodeRawBounds(node: SelectionHastNode): { readonly hasPos: boolean; rea
   return { hasPos: false, start: 0, end: 0 };
 }
 
+function isNonWhitespaceInlineNode(node: SelectionHastNode): boolean {
+  if (node.type === "text") {
+    return typeof node.value === "string" && node.value.trim().length > 0;
+  }
+  return true;
+}
+
+/**
+ * Computes raw Markdown bounds strictly from a tight `<li>`'s own inline nodes,
+ * never from the enclosing `<li>` (whose AST span covers nested `<ul>`/`<ol>`
+ * and child blocks).
+ */
+function tightInlineRawBounds(inlineNodes: readonly SelectionHastNode[]): RawBounds {
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = -1;
+  const visit = (node: SelectionHastNode): void => {
+    if (!isNonWhitespaceInlineNode(node)) return;
+    const own = nodeRawBounds(node);
+    if (own.hasPos) {
+      minStart = Math.min(minStart, own.start);
+      maxEnd = Math.max(maxEnd, own.end);
+      return;
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) visit(child);
+    }
+  };
+  for (const node of inlineNodes) visit(node);
+  if (Number.isFinite(minStart) && maxEnd > minStart) {
+    return { hasPos: true, start: minStart, end: maxEnd };
+  }
+  return { hasPos: false, start: 0, end: 0 };
+}
+
+interface AtomicSlotHost {
+  readonly index: number;
+  readonly highlightedIds: ReadonlySet<string>;
+  readonly bounds: RawBounds;
+}
+
+function resolveCommentOwnersByHost(
+  hosts: readonly AtomicSlotHost[],
+  expectedAnchors: readonly ExpectedCommentAnchor[],
+): { readonly idsByHost: ReadonlyMap<number, string[]>; readonly unownedIds: readonly string[] } {
+  const idsByHost = new Map<number, string[]>();
+  const unownedIds: string[] = [];
+  const assign = (hostIndex: number, id: string) => {
+    const list = idsByHost.get(hostIndex);
+    if (list) list.push(id);
+    else idsByHost.set(hostIndex, [id]);
+  };
+
+  const assigned = new Set<string>();
+  for (const anchor of expectedAnchors) {
+    if (assigned.has(anchor.id)) continue;
+    assigned.add(anchor.id);
+    let bestTier: 0 | 1 | 2 = 0;
+    let bestIndex = -1;
+    for (const host of hosts) {
+      const slotDecision = commentBlockSlotDecision({
+        anchorRawStart: anchor.rawStart,
+        anchorRawEnd: anchor.rawEnd,
+        blockHasHighlightedSpan: host.highlightedIds.has(anchor.id),
+        blockHasPos: host.bounds.hasPos,
+        blockRawStart: host.bounds.start,
+        blockRawEnd: host.bounds.end,
+      });
+      const next = commentHostOwnershipStep({
+        bestTier,
+        bestIndex,
+        candHasHighlight: slotDecision.reason === "highlight",
+        candHasRawOverlap: slotDecision.reason === "ast_block_overlap",
+        candIndex: host.index,
+      });
+      bestTier = next.tier;
+      bestIndex = next.hostIndex;
+    }
+    if (bestTier > 0 && bestIndex >= 0) {
+      assign(bestIndex, anchor.id);
+    } else {
+      unownedIds.push(anchor.id);
+    }
+  }
+
+  // Also honor any pre-highlighted `<span data-comment-id>` not listed in expectedAnchors,
+  // anchoring to its final highlighted host in document order.
+  const extraLastHost = new Map<string, number>();
+  for (const host of hosts) {
+    for (const id of host.highlightedIds) {
+      if (!assigned.has(id)) extraLastHost.set(id, host.index);
+    }
+  }
+  for (const [id, hostIndex] of extraLastHost) {
+    assign(hostIndex, id);
+  }
+
+  return { idsByHost, unownedIds };
+}
+
 /**
  * Injects `<xmatrix-comment-slot>` in-flow directly after the exact visual
- * line (when `visualLineBreaks` marks a mid-paragraph/mid-item wrap) or block
- * containing each comment passage. Uses Z3-proved `commentBlockSlotDecision`
- * and `commentVisualLineSlotPos` so comments attach directly beneath the
- * highlighted line without breaking sentences mid-line or drifting to block end.
+ * line (when `visualLineBreaks` marks a mid-paragraph/mid-item wrap) or leaf
+ * block owning each comment passage.
+ *
+ * Uses two-phase global leaf-host ownership (`commentBlockSlotDecision` +
+ * `commentHostOwnershipStep` + `commentVisualLineSlotPos`):
+ * - Phase 1 enumerates every atomic leaf host (leaf blocks and tight `<li>`
+ *   inline segments bounded strictly by their own inline children, never by an
+ *   enclosing `<li>` covering nested lists) and resolves one global owner per
+ *   comment where highlighted spans strictly dominate raw-overlap fallbacks and
+ *   multi-block highlights anchor to their final block.
+ * - Phase 2 emits each comment slot solely at its resolved owner host.
  */
 function insertInlineCommentSlots(
   root: SelectionHastNode,
   expectedAnchors: readonly ExpectedCommentAnchor[] = [],
   visualLineBreaks?: ReadonlyMap<string, number>,
 ): void {
-  const emitted = new Set<string>();
-  let splitGroupSeq = 0;
+  const walkSlotTree = (
+    node: SelectionHastNode,
+    handlers: {
+      readonly onTightLiSegment: (
+        inlineNodes: readonly SelectionHastNode[],
+        ownIds: ReadonlySet<string>,
+        hasVisible: boolean,
+        target: SelectionHastNode[] | null,
+      ) => void;
+      readonly onLeafBlock: (
+        child: SelectionHastNode,
+        target: SelectionHastNode[] | null,
+      ) => void;
+    },
+    mutate: boolean,
+  ): void => {
+    if (!Array.isArray(node.children) || node.children.length === 0) return;
+    const nextChildren = mutate ? ([] as SelectionHastNode[]) : null;
 
-  const claimMatchingAnchors = (
-    highlightedIds: ReadonlySet<string>,
-    blockNode: SelectionHastNode,
-  ): string[] => {
-    const bounds = nodeRawBounds(blockNode);
-    const fresh: string[] = [];
-    for (const anchor of expectedAnchors) {
-      if (emitted.has(anchor.id)) continue;
-      const decision = commentBlockSlotDecision({
-        anchorRawStart: anchor.rawStart,
-        anchorRawEnd: anchor.rawEnd,
-        blockHasHighlightedSpan: highlightedIds.has(anchor.id),
-        blockHasPos: bounds.hasPos,
-        blockRawStart: bounds.start,
-        blockRawEnd: bounds.end,
-      });
-      if (!decision.shouldEmit) continue;
-      emitted.add(anchor.id);
-      fresh.push(anchor.id);
+    if (node.type === "element" && node.tagName === "li") {
+      let ownIds = new Set<string>();
+      let ownInlineBuffer: SelectionHastNode[] = [];
+
+      const flushOwnInline = () => {
+        if (ownInlineBuffer.length === 0) return;
+        const hasVisible = ownIds.size > 0 || ownInlineBuffer.some(isNonWhitespaceInlineNode);
+        handlers.onTightLiSegment(ownInlineBuffer, ownIds, hasVisible, nextChildren);
+        ownIds = new Set<string>();
+        ownInlineBuffer = [];
+      };
+
+      for (const child of node.children) {
+        if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+          flushOwnInline();
+          handlers.onLeafBlock(child, nextChildren);
+          continue;
+        }
+        if (child.type === "element" && child.tagName && CONTAINER_COMMENT_BLOCKS.has(child.tagName)) {
+          flushOwnInline();
+          walkSlotTree(child, handlers, mutate);
+          nextChildren?.push(child);
+          continue;
+        }
+        collectCommentIds(child, ownIds, true);
+        ownInlineBuffer.push(child);
+      }
+      flushOwnInline();
+      if (nextChildren) node.children = nextChildren;
+      return;
     }
-    for (const id of highlightedIds) {
-      if (emitted.has(id)) continue;
-      emitted.add(id);
-      fresh.push(id);
+
+    for (const child of node.children) {
+      if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+        handlers.onLeafBlock(child, nextChildren);
+        continue;
+      }
+      walkSlotTree(child, handlers, mutate);
+      nextChildren?.push(child);
     }
-    return fresh;
+    if (nextChildren) node.children = nextChildren;
   };
+
+  const hosts: AtomicSlotHost[] = [];
+  walkSlotTree(
+    root,
+    {
+      onTightLiSegment: (inlineNodes, ownIds, hasVisible) => {
+        if (!hasVisible) return;
+        hosts.push({
+          index: hosts.length,
+          highlightedIds: ownIds,
+          bounds: tightInlineRawBounds(inlineNodes),
+        });
+      },
+      onLeafBlock: (child) => {
+        const childIds = new Set<string>();
+        collectCommentIds(child, childIds, false);
+        hosts.push({
+          index: hosts.length,
+          highlightedIds: childIds,
+          bounds: nodeRawBounds(child),
+        });
+      },
+    },
+    false,
+  );
+  const { idsByHost, unownedIds } = resolveCommentOwnersByHost(hosts, expectedAnchors);
+
+  let splitGroupSeq = 0;
+  let hostCursor = 0;
+  const takeHostIds = (): readonly string[] => idsByHost.get(hostCursor++) ?? [];
 
   const partitionVisualLineSlots = (
     fresh: readonly string[],
@@ -812,69 +991,25 @@ function insertInlineCommentSlots(
     });
   };
 
-  const walk = (node: SelectionHastNode): void => {
-    if (!Array.isArray(node.children) || node.children.length === 0) return;
-
-    if (node.type === "element" && node.tagName === "li") {
-      const nextChildren: SelectionHastNode[] = [];
-      let insertedOwnSlot = false;
-      const ownIds = new Set<string>();
-      const ownInlineBuffer: SelectionHastNode[] = [];
-
-      const flushOwnInline = () => {
-        if (insertedOwnSlot) return;
-        const fresh = claimMatchingAnchors(ownIds, node);
-        emitTightListInlineWithSlots(ownInlineBuffer, fresh, nextChildren);
-        ownInlineBuffer.length = 0;
-        insertedOwnSlot = true;
-      };
-
-      for (const child of node.children) {
-        if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
-          if (ownInlineBuffer.length > 0) {
-            nextChildren.push(...ownInlineBuffer);
-            ownInlineBuffer.length = 0;
-          }
-          const childIds = new Set<string>();
-          collectCommentIds(child, childIds, false);
-          const fresh = claimMatchingAnchors(childIds, child);
-          emitBlockWithSlots(child, fresh, nextChildren);
-          continue;
+  walkSlotTree(
+    root,
+    {
+      onTightLiSegment: (inlineNodes, _ownIds, hasVisible, target) => {
+        if (!target) return;
+        if (hasVisible) {
+          emitTightListInlineWithSlots(inlineNodes, takeHostIds(), target);
+        } else {
+          target.push(...inlineNodes);
         }
-        if (child.type === "element" && child.tagName && LIST_CONTAINERS.has(child.tagName)) {
-          flushOwnInline();
-          walk(child);
-          nextChildren.push(child);
-          continue;
-        }
-        collectCommentIds(child, ownIds, true);
-        walk(child);
-        if (insertedOwnSlot) nextChildren.push(child);
-        else ownInlineBuffer.push(child);
-      }
-      flushOwnInline();
-      node.children = nextChildren;
-      return;
-    }
-
-    const nextChildren: SelectionHastNode[] = [];
-    for (const child of node.children) {
-      if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
-        const childIds = new Set<string>();
-        collectCommentIds(child, childIds, false);
-        const fresh = claimMatchingAnchors(childIds, child);
-        emitBlockWithSlots(child, fresh, nextChildren);
-        continue;
-      }
-      walk(child);
-      nextChildren.push(child);
-    }
-    node.children = nextChildren;
-  };
-
-  walk(root);
-  const missing = expectedAnchors.filter((anchor) => !emitted.has(anchor.id)).map((anchor) => anchor.id);
-  if (missing.length > 0 && Array.isArray(root.children)) {
-    root.children = [...root.children, makeCommentSlotNode(missing)];
+      },
+      onLeafBlock: (child, target) => {
+        if (!target) return;
+        emitBlockWithSlots(child, takeHostIds(), target);
+      },
+    },
+    true,
+  );
+  if (unownedIds.length > 0 && Array.isArray(root.children)) {
+    root.children = [...root.children, makeCommentSlotNode(unownedIds)];
   }
 }

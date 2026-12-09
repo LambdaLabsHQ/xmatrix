@@ -311,8 +311,15 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
     scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt,
     scope?.launchStatusUnavailable, scope?.nornDelivery?.address]);
   if (!operational) return <PageReferenceRichText text={text} />;
-  return <>{segments.map((segment, index) =>
-    <InteractionSegmentView key={index} segment={segment} scope={scope} starting={starting} />)}</>;
+  return <>{segments.map((segment, index) => {
+    const rendered = <InteractionSegmentView segment={segment} scope={scope} starting={starting} />;
+    if (segment.presentationRef === null) return <Fragment key={index}>{rendered}</Fragment>;
+    return (
+      <span key={index} data-hast-len={segment.text.length} className="inline">
+        {rendered}
+      </span>
+    );
+  })}</>;
 });
 
 /**
