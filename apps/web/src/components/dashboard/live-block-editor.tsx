@@ -2836,7 +2836,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         crdtToken = crdtConfig.token;
         if (crdtConfig.sessionPool) {
           crdtPoolRef = crdtConfig.sessionPool;
-          crdtSession = crdtConfig.sessionPool.acquire(sessionInput).session;
+          crdtSession = crdtConfig.sessionPool.acquire(
+            sessionInput,
+            (input) => new ChannelBlockYjsSession(input),
+          ).session;
         } else {
           crdtSession = new ChannelBlockYjsSession(sessionInput);
           crdtSession.start();

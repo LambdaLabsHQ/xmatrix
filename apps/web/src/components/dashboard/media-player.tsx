@@ -76,8 +76,12 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
       }
     }
   };
+  const coarseMobile = typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
   const props = {
-    src, controls: true, preload: "metadata", autoPlay,
+    src,
+    controls: true,
+    preload: autoPlay ? "auto" : kind === "video" && coarseMobile ? "none" : "metadata",
+    autoPlay,
     "aria-label": name,
     onError: handleError,
   };

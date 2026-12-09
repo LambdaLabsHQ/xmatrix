@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
+import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { renderPageDocument } from "./page-document-render";
 import { positionPageFocusElement, resolvePageFocusElement, type PageFocusTarget } from "./page-focus-target";
@@ -51,7 +52,9 @@ export function PageDocumentStatic({
   useLayoutEffect(() => {
     const target = host.current;
     if (!target) return;
-    const parsedDoc = documentSessionPool ? documentSessionPool.pool.getOrParseDoc(body) : null;
+    const parsedDoc = documentSessionPool
+      ? documentSessionPool.pool.getOrParseDoc(body, markdownToPageDoc)
+      : null;
     const headings = renderPageDocument(body, target, references, mediaUrl, {
       deferCodeHighlight: true,
       parsedDoc,

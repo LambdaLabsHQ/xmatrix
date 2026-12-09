@@ -331,6 +331,8 @@ export class ProductTailCacheStore {
   private async trimStoreByCachedAt(storeName: string, keyField: string, maxEntries: number): Promise<void> {
     const tx = this.db.transaction(storeName, "readwrite");
     const store = tx.objectStore(storeName);
+    const total = await request(store.count());
+    if (total <= maxEntries) return;
     const rows = await request(store.getAll()) as Array<Record<string, unknown>>;
     if (rows.length <= maxEntries) return;
     rows.sort((left, right) => Number(left.cachedAt ?? 0) - Number(right.cachedAt ?? 0));
