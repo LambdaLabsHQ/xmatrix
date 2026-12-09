@@ -2420,6 +2420,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
+  const mobileOverviewSection = useMemo(
+    () => (isMobileViewport ? (
+      <MobileFlowOverviewEntry
+        spaceId={currentSpaceId}
+        token={token ?? ""}
+        channels={spaceChannels}
+        enabled={startupBackgroundReady}
+        onOpen={handleOpenFlowOverview}
+      />
+    ) : null),
+    [currentSpaceId, handleOpenFlowOverview, isMobileViewport, spaceChannels, startupBackgroundReady, token],
+  );
 
   if (loading || !user) {
     return (
@@ -2466,18 +2478,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </div>
   );
 
-  const mobileOverviewSection = useMemo(
-    () => (isMobileViewport ? (
-      <MobileFlowOverviewEntry
-        spaceId={currentSpaceId}
-        token={token ?? ""}
-        channels={spaceChannels}
-        enabled={startupBackgroundReady}
-        onOpen={handleOpenFlowOverview}
-      />
-    ) : null),
-    [currentSpaceId, handleOpenFlowOverview, isMobileViewport, spaceChannels, startupBackgroundReady, token],
-  );
   const mobileChannelListPane = (
     /* The outer slab clips the fixed edge lighting. The texture lives
        on the full-height content wrapper inside the scroll viewport,
