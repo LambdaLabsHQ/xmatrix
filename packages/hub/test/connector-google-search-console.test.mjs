@@ -1,7 +1,7 @@
 import { withProviderResponses as fetched } from "./support/fetch-responses.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GOOGLE_SEARCH_CONSOLE_ACTIONS as ACTIONS, searchAnalyticsOptions, searchConsoleSite, verifyGoogleSearchConsole }
+import { GOOGLE_SEARCH_CONSOLE_ACTIONS as ACTIONS, searchAnalyticsOptions, searchConsoleProperty, searchConsoleSite, verifyGoogleSearchConsole }
   from "../src/connectors/actions/google-search-console.ts";
 import { exchangeOAuthGrant, oauthAuthorizeUrl, oauthClient, oauthProviderIds, refreshOAuthFields, verifyOAuthState } from "../src/connectors/oauth.ts";
 import { parseActionCommand } from "../src/connectors/action-parse.ts";
@@ -61,24 +61,33 @@ test("Search Console code exchange and refresh require both scopes for new conse
     () => assert.rejects(refreshOAuthFields(env, "googlesearchconsole", stored, now)));
 });
 
-test("properties are domain or exact URL-prefix addresses", () => {
+test("properties distinguish website/domain addresses from read-only platform properties", () => {
   for (const site of ["sc-domain:example.com", "sc-domain:shop.example.co.uk", "https://www.example.com/", "http://example.com/blog/"]) {
     assert.equal(searchConsoleSite(site), site);
+    assert.equal(searchConsoleProperty(site), site);
   }
-  for (const site of ["sc-domain:", "sc-domain:localhost", "sc-domain:exa mple.com", "https://www.example.com", "https://user@example.com/",
-    "https://example.com/?a=1", "https://example.com/#x", "ftp://example.com/", "https://127.0.0.1/", "example.com", "*"]) {
+  for (const platform of ["sc-creator-profile:tiktok.com/user/xyz", "sc-creator-profile:youtube.com/channel/UC123"]) {
+    assert.equal(searchConsoleSite(platform), undefined, platform);
+    assert.equal(searchConsoleProperty(platform), platform);
+  }
+  for (const site of ["sc-domain:", "sc-domain:localhost", "sc-domain:exa mple.com", "sc-creator-profile:", "sc-creator-profile:a b",
+    "https://www.example.com", "https://user@example.com/", "https://example.com/?a=1", "https://example.com/#x",
+    "ftp://example.com/", "https://127.0.0.1/", "example.com", "*"]) {
     assert.equal(searchConsoleSite(site), undefined, site);
+    assert.equal(searchConsoleProperty(site), undefined, site);
   }
 });
 
-test("query options default, bound and reject unknown or repeated keys", () => {
+test("query options default, support scope/type passthrough, and enforce bounds", () => {
   assert.deepEqual(searchAnalyticsOptions("", now),
     { dimensions: ["query"], startDate: "2026-09-10", endDate: "2026-10-07", rowLimit: 25, type: "web" });
   assert.deepEqual(searchAnalyticsOptions("by=page,country days=7 limit=250 type=discover", now),
     { dimensions: ["page", "country"], startDate: "2026-10-01", endDate: "2026-10-07", rowLimit: 250, type: "discover" });
+  assert.deepEqual(searchAnalyticsOptions("scope=generativeAi type=webMultimodal days=7", now),
+    { dimensions: ["page"], startDate: "2026-10-01", endDate: "2026-10-07", rowLimit: 25, type: "webMultimodal", scope: "generativeAi" });
   assert.deepEqual(searchAnalyticsOptions("by=none days=1", now).dimensions, []);
-  for (const text of ["by=keyword", "by=query,query", "by=query,page,country,device", "days=0", "days=481", "days=1.5",
-    "limit=251", "type=shopping", "days=7 days=8", "sort=clicks", "query"]) {
+  for (const text of ["by=a/b", "by=query,query", "by=query,page,country,device", "days=0", "days=481", "days=1.5",
+    "limit=251", "type=a/b", "scope=a/b", "days=7 days=8", "sort=clicks", "query"]) {
     assert.equal(typeof searchAnalyticsOptions(text, now), "string", text);
   }
 });
@@ -104,16 +113,19 @@ test("manifest and executors agree on action effects", () => {
   assert.deepEqual(manifest.oauth.scopes, ["openid", "https://www.googleapis.com/auth/userinfo.email", legacyScope, verificationScope]);
   const effects = Object.fromEntries(manifest.actions.map(action => [action.id, [action.effect]]));
   assert.deepEqual(effects.submit_sitemap, ["write"]);
-  for (const id of ["list_sites", "query", "list_sitemaps", "inspect_url"]) assert.equal(effects[id][0], "read");
+  for (const id of ["api_schema", "list_sites", "query", "list_sitemaps", "inspect_url"]) assert.equal(effects[id][0], "read");
   for (const [id, action] of Object.entries(ACTIONS)) assert.equal(action.effect, effects[id][0], id);
 });
 
 test("actions call the documented endpoints with the escaped property and fence retrieved text", async () => {
-  const sites = await fetched([{ body: { siteEntry: [{ siteUrl: "sc-domain:example.com", permissionLevel: "siteOwner" }] } }],
-    () => ACTIONS.list_sites.execute({ credentials }, {}));
+  const sites = await fetched([{ body: { siteEntry: [
+    { siteUrl: "sc-domain:example.com", permissionLevel: "siteOwner" },
+    { siteUrl: "sc-creator-profile:youtube.com/channel/UC123", permissionLevel: "siteOwner", platformProperty: { platform: "youtube", handle: "@example" } },
+  ] } }], () => ACTIONS.list_sites.execute({ credentials }, {}));
   assert.equal(sites.calls[0].url, "https://www.googleapis.com/webmasters/v3/sites");
   assert.equal(sites.calls[0].headers.get("authorization"), "Bearer fixture-access");
-  assert.match(sites.result.summary, /sc-domain:example\.com\tsiteOwner/u);
+  assert.match(sites.result.summary, /sc-domain:example\.com\tsiteOwner\n/u);
+  assert.match(sites.result.summary, /sc-creator-profile:youtube\.com\/channel\/UC123\tsiteOwner\tyoutube @example/u);
   const empty = await fetched([{ body: {} }], () => ACTIONS.list_sites.execute({ credentials }, {}));
   assert.match(empty.result.summary, /no properties/u);
 
@@ -155,4 +167,34 @@ test("verify and actions fail closed without a token or on malformed provider da
   await fetched([{ body: {} }], () => verifyGoogleSearchConsole(credentials));
   await fetched([{ body: { siteEntry: "x" } }], () => assert.rejects(verifyGoogleSearchConsole(credentials)));
   await fetched([{ status: 403, body: { error: { message: "denied" } } }], () => assert.rejects(ACTIONS.list_sites.execute({ credentials }, {}), /403/u));
+});
+
+test("api_schema reads the live Search Console Discovery document and resolves nested $ref paths", async () => {
+  const discovery = {
+    revision: "20261208",
+    resources: {
+      searchanalytics: { methods: { query: { httpMethod: "POST", path: "webmasters/v3/sites/{siteUrl}/searchAnalytics/query",
+        request: { $ref: "SearchAnalyticsQueryRequest" }, response: { $ref: "SearchAnalyticsQueryResponse" } } } },
+    },
+    schemas: {
+      SearchAnalyticsQueryRequest: { type: "object", properties: { scope: { type: "string", enum: ["OVERALL", "GENERATIVE_AI"] } } },
+    },
+  };
+  const listed = await fetched([{ body: discovery }], () => ACTIONS.api_schema.execute({ credentials: {} }, parse("@googlesearchconsole:api_schema:*")));
+  assert.equal(listed.calls[0].url, "https://searchconsole.googleapis.com/$discovery/rest?version=v1");
+  assert.match(listed.result.summary, /revision 20261208/u);
+  assert.match(listed.result.summary, /searchanalytics\.query\tPOST/u);
+  assert.match(listed.result.summary, /SearchAnalyticsQueryRequest/u);
+
+  const drilled = await fetched([{ body: discovery }],
+    () => ACTIONS.api_schema.execute({ credentials: {} }, parse("@googlesearchconsole:api_schema:searchanalytics.query request.properties.scope")));
+  assert.match(drilled.result.summary, /GENERATIVE_AI/u);
+
+  await fetched([{ body: discovery }],
+    () => assert.rejects(ACTIONS.api_schema.execute({ credentials: {} }, parse("@googlesearchconsole:api_schema:MissingSchema")), /Unknown Search Console/u));
+  await fetched([{ body: discovery }],
+    () => assert.rejects(ACTIONS.api_schema.execute({ credentials: {} }, parse("@googlesearchconsole:api_schema:SearchAnalyticsQueryRequest properties.nope")), /does not exist/u));
+  await fetched([{ body: { revision: "bad" } }],
+    () => assert.rejects(ACTIONS.api_schema.execute({ credentials: {} }, parse("@googlesearchconsole:api_schema:*")), /discovery document/u));
+  assert.equal(typeof parse("@googlesearchconsole:api_schema:* extra"), "string");
 });

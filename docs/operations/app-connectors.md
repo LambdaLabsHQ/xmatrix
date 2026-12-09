@@ -276,7 +276,7 @@ section, and none is ever shown again.
 | Telegram | `send:<chat id>` |
 | Discord | `post:<channel id>` (mentions never ping) |
 | Notion | `append:<page id>`, `create_page:<parent page id>` |
-| Google Search Console | Property `list_sites/get_site/add_site/delete_site`; sitemap `list_sitemaps/get_sitemap/submit_sitemap/delete_sitemap`; `query` (concise options or bounded API JSON); `inspect_url`; ownership `get_verification_token/verify_site/list_verifications/get_verification/update_verification_owners/delete_verification`. See the onboarding procedure below. |
+| Google Search Console | Schema `api_schema`; property `list_sites/get_site/add_site/delete_site` (including platform properties on read); sitemap `list_sitemaps/get_sitemap/submit_sitemap/delete_sitemap`; `query` (concise options or bounded passthrough API JSON, including `scope` and platform properties); `inspect_url`; ownership `get_verification_token/verify_site/list_verifications/get_verification/update_verification_owners/delete_verification`. See the onboarding procedure below. |
 | Google Calendar | `list_calendars:*`, `list_events:<calendar> <JSON interval/search>`, `get_event:<calendar> <event id>`, `freebusy:<calendar> <JSON interval>`; `create_event`, `update_event`, `delete_event` take JSON and ask by default. [Calendar contract and setup](../connectors/google-calendar.md). |
 | Google Analytics | `list_properties:*`, `report:<property id> [by=…] [days=…] [limit=…] [channel=…] [metrics=traffic\|app]` (reads) |
 | Google AdSense | `list_accounts:*`, `list_sites:<pub-…>`, `list_adunits:<pub-…>`, `report:<pub-…> [by=…] [days=…] [limit=…] [domain=…] [include_today]`, `list_payments:<pub-…>`, `list_alerts:<pub-…>`, `list_policy_issues:<pub-…>` (reads). See the [AdSense contract](../connectors/google-adsense.md). |
@@ -333,8 +333,9 @@ requires an exact resource id and `{"owners":["email@example.com"]}`; it replace
 the full list and does not remove verification tokens from DNS or the website.
 Google rejects removal while the affected owner's tokens remain published.
 
-Advanced analytics example (Pacific dates; at most 250 rows per call):
-`@googlesearchconsole:query:sc-domain:example.com {"startDate":"2026-10-01","endDate":"2026-10-07","dimensions":["page","query"],"startRow":250,"rowLimit":250,"dataState":"all","dimensionFilterGroups":[{"filters":[{"dimension":"query","operator":"contains","expression":"pixel art"}]}]}`.
+Advanced analytics example (Pacific dates; at most 250 rows per call; bounded JSON passthrough — inspect live fields and enums with `@googlesearchconsole:api_schema:SearchAnalyticsQueryRequest`):
+`@googlesearchconsole:query:sc-domain:example.com {"startDate":"2026-10-01","endDate":"2026-10-07","type":"web","scope":"generativeAi","dimensions":["page"],"rowLimit":50}`.
+Platform properties returned by `list_sites` (with the `sc-creator-profile:` prefix and `platformProperty` metadata) work with `get_site` and `query`.
 The result identifies the requested data state, next offset and incomplete-data
 metadata. Receipts are capped at 16000 retrieved characters and explicitly mark
 truncation; request a smaller page to inspect omitted content. Explicit offsets
