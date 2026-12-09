@@ -2,7 +2,7 @@
 
 ## Unreleased: launch iOS app on Flow instead of Memory on cold start
 
-Changes iOS `WebContainerView` (`apps/ios/xMatrix/WebContainerView.swift`) to start on `Flow` (`defaultLaunchTab = .messages`) instead of `Memory` (`.pages`) during cold launch and WKWebView process-termination fallback recovery, matching Web, Android, and Desktop default landing behavior and the `Flow`-first dock order; covered by `WebContainerTests.testDefaultLaunchTabAndProcessTerminationFallbackStartOnFlow` (`apps/ios/xMatrixTests/WebContainerTests.swift`). iOS only. Recovery is a CI-validated beta reverting this change.
+Changes iOS `WebContainerView` (`apps/ios/xMatrix/WebContainerView.swift`) to start on `Flow` (`defaultLaunchTab = .messages`) instead of `Memory` (`.pages`) during cold launch and WKWebView process-termination fallback recovery, matching Web, Android, and Desktop default landing behavior and the `Flow`-first dock order; covered by `WebContainerTests.testDefaultLaunchTabStartsOnFlow` (`apps/ios/xMatrixTests/WebContainerTests.swift`). iOS only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: align Overview skeletons with real layout frames and keep mobile top wood plank fixed across dock tab switches
 
