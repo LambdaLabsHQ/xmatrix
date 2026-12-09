@@ -172,13 +172,9 @@ jobs:
             next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: Restore the Turbo cache
         id: turbo-cache
-        uses: actions/cache/restore@v6
+        uses: ./.github/actions/scoped-turbo-cache-restore
         with:
-          path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
-            turbo-${{ runner.os }}-${{ matrix.scope }}-
+          scope: ${{ matrix.scope }}
       - name: Prepare the restored Turbo cache for LRU pruning
         if: steps.turbo-cache.outputs.cache-matched-key != ''
         run: node scripts/turbo-cache.mjs prepare
@@ -190,15 +186,11 @@ jobs:
         with:
           path: ~/.cache/xmatrix/next-cache/hosted
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
-      - name: Trim the Turbo cache
-        if: success() && steps.turbo-cache.outputs.cache-hit != 'true'
-        run: node scripts/turbo-cache.mjs prune --max-mb 160
       - name: Save the Turbo cache
         if: success() && steps.turbo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: ./.github/actions/scoped-turbo-cache-save
         with:
-          path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          scope: ${{ matrix.scope }}
 
   warm-rust:
     needs: detect

@@ -116,19 +116,40 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
 
   const ciWebTurbo = stepById(ciWebSteps, "turbo-cache");
   const warmWebTurbo = stepById(warmWebSteps, "turbo-cache");
-  assert.equal(warmWebTurbo.with.path, ciWebTurbo.with.path);
-  assert.equal(warmWebTurbo.with.key, ciWebTurbo.with.key);
+  assert.equal(ciWebTurbo.uses, "./.github/actions/scoped-turbo-cache-restore");
+  assert.equal(warmWebTurbo.uses, ciWebTurbo.uses);
+  assert.equal(ciWebTurbo.with.scope, "${{ matrix.scope }}");
+  assert.equal(warmWebTurbo.with.scope, ciWebTurbo.with.scope);
   assert.equal(
-    warmWebTurbo.with["restore-keys"].trim(),
-    ciWebTurbo.with["restore-keys"].trim(),
+    stepByName(ciWebSteps, "Save the Turbo cache").uses,
+    "./.github/actions/scoped-turbo-cache-save",
   );
   assert.equal(
-    stepByName(warmWebSteps, "Save the Turbo cache").with.key,
-    stepByName(ciWebSteps, "Save the Turbo cache").with.key,
+    stepByName(warmWebSteps, "Save the Turbo cache").uses,
+    stepByName(ciWebSteps, "Save the Turbo cache").uses,
   );
+  assert.equal(stepByName(ciWebSteps, "Save the Turbo cache").with.scope, "${{ matrix.scope }}");
+  assert.equal(
+    stepByName(warmWebSteps, "Save the Turbo cache").with.scope,
+    stepByName(ciWebSteps, "Save the Turbo cache").with.scope,
+  );
+  assert.match(stepByName(ciWebSteps, "Save the Turbo cache").if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
   assert.match(
     stepByName(warmWebSteps, "Warm fixture Web ${{ matrix.partition }} caches").run,
     /node scripts\/ci\.mjs \$\{\{ matrix\.partition \}\}/u,
+  );
+
+  const scopedRestore = parse(readRepoFile(".github/actions/scoped-turbo-cache-restore/action.yml"));
+  const scopedSave = parse(readRepoFile(".github/actions/scoped-turbo-cache-save/action.yml"));
+  assert.equal(scopedRestore.inputs.scope.required, true);
+  assert.match(
+    stepById(scopedRestore.runs.steps, "turbo-cache").with.key,
+    /turbo-\$\{\{ runner\.os \}\}-\$\{\{ inputs\.scope \}\}-/u,
+  );
+  assert.equal(scopedSave.inputs.scope.required, true);
+  assert.match(
+    stepByName(scopedSave.runs.steps, "Save the Turbo cache").with.key,
+    /turbo-\$\{\{ runner\.os \}\}-\$\{\{ inputs\.scope \}\}-/u,
   );
 
   // Collision safety: exact-SHA hits skip duplicate saves across node, web, hub, and rust.

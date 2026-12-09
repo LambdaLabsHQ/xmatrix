@@ -1,0 +1,24 @@
+name: Save a scoped Turbo Actions cache
+description: >-
+  LRU-prunes `~/.cache/xmatrix/turbo` and saves it under the exact-SHA key for
+  one Turbo scope. Callers gate this step on `cache-hit != 'true'` so exact-SHA
+  hits never collide with a second save of the same key.
+inputs:
+  scope:
+    description: Turbo Actions cache scope segment (must not be a prefix of another scope)
+    required: true
+  max-mb:
+    description: LRU prune budget in MiB before save
+    required: false
+    default: "160"
+runs:
+  using: composite
+  steps:
+    - name: Trim the Turbo cache
+      shell: bash
+      run: node scripts/turbo-cache.mjs prune --max-mb ${{ inputs.max-mb }}
+    - name: Save the Turbo cache
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/turbo
+        key: turbo-${{ runner.os }}-${{ inputs.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
