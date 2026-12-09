@@ -1,6 +1,7 @@
 import type { ConnectorAction } from "../provider";
 import { record } from "../command-support";
-import { providerJson, ProviderRequestError } from "../http";
+import { createDeclarativeGatewayActions } from "../gateway";
+import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import { quoteRetrievedText } from "./common";
 import { googleHeaders } from "./google-headers";
 import { cell, isoDate, keyedOptions, mappedChoices, trailingDays } from "./google-report";
@@ -97,7 +98,30 @@ function readable(dimensions: string[], row: string[]): string[] {
   });
 }
 
+const GA_GATEWAY = createDeclarativeGatewayActions({
+  providerId: "googleanalytics",
+  providerName: SERVICE,
+  requires: ["oauthToken"],
+  resolveUrl: (_credentials, path) => {
+    const isData = /:(?:runReport|runRealtimeReport|runPivotReport|batchRunReports|getMetadata)$/u.test(path);
+    return providerUrl(isData ? "https://analyticsdata.googleapis.com" : "https://analyticsadmin.googleapis.com", path);
+  },
+  headers: credentials => googleHeaders(credentials, SERVICE),
+  recipes: [
+    "Read-only (`analytics.readonly` scope). Admin routes go to `analyticsadmin.googleapis.com`; `:runReport` / `:runRealtimeReport` go to `analyticsdata.googleapis.com`.",
+  ],
+  routes: [
+    { method: "GET", pattern: "/v1beta/accountSummaries", effect: "read", summary: "List GA4 account and property summaries" },
+    { method: "GET", pattern: "/v1beta/properties/{property}", effect: "read", params: { property: /^\d{1,20}$/u }, summary: "Read GA4 property settings" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/dataStreams", effect: "read", params: { property: /^\d{1,20}$/u }, summary: "List web/iOS/Android data streams" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/keyEvents", effect: "read", params: { property: /^\d{1,20}$/u }, summary: "List configured key events (conversions)" },
+    { method: "GET", pattern: "/v1beta/properties/{property}/metadata", effect: "read", params: { property: /^\d{1,20}:getMetadata$/u }, summary: "Read custom dimensions and metrics (:getMetadata)" },
+    { method: "POST", pattern: "/v1beta/properties/{propertyAndVerb}", effect: "read", params: { propertyAndVerb: /^\d{1,20}:(?:runReport|runRealtimeReport|runPivotReport)$/u }, summary: "Run custom GA4 report (`POST:/v1beta/properties/12345:runReport`)" },
+  ],
+});
+
 export const GOOGLE_ANALYTICS_ACTIONS: Record<string, ConnectorAction> = {
+  ...GA_GATEWAY,
   list_properties: {
     effect: "read", requires: ["oauthToken"],
     parse(statement) {
