@@ -15,7 +15,8 @@ import {
 export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
 export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
 import { commentBodyForPreview } from "./reduction-request";
-import { directMediaLink } from "./attachment-media-type";
+import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
+import { DOCUMENT_PROSE_READ_CLASS } from "./document-prose-typography";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
 import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
 import { useMessageProgramFlow } from "./message-program-flow";
@@ -145,14 +146,14 @@ export function createMessageMarkdownComponents(
     if (cached) return cached;
   }
   const components: Components = {
-  // Typography matches `.page-document` (page-document.css) so Channels read like Pages.
-  h1: ({ children, node }) => <CommentPassage as="h1" node={node} className="mt-[1.2em] text-[1.75em] font-extrabold leading-[1.3] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
-  h2: ({ children, node }) => <CommentPassage as="h2" node={node} className="mt-[1.1em] text-[1.35em] font-[750] leading-[1.35] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
-  h3: ({ children, node }) => <CommentPassage as="h3" node={node} className="mt-[1em] text-[1.12em] font-bold leading-[1.4] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
-  h4: ({ children, node }) => <CommentPassage as="h4" node={node} className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
-  h5: ({ children, node }) => <CommentPassage as="h5" node={node} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
-  h6: ({ children, node }) => <CommentPassage as="h6" node={node} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
-  hr: () => <hr className="my-[1.5em] border-0 border-t border-border first:mt-0" />,
+  // Typography matches `.page-document` (page-document.css) via shared DOCUMENT_PROSE_READ_CLASS.
+  h1: ({ children, node }) => <CommentPassage as="h1" node={node} className={DOCUMENT_PROSE_READ_CLASS.h1}>{renderMentionChildren(children, node)}</CommentPassage>,
+  h2: ({ children, node }) => <CommentPassage as="h2" node={node} className={DOCUMENT_PROSE_READ_CLASS.h2}>{renderMentionChildren(children, node)}</CommentPassage>,
+  h3: ({ children, node }) => <CommentPassage as="h3" node={node} className={DOCUMENT_PROSE_READ_CLASS.h3}>{renderMentionChildren(children, node)}</CommentPassage>,
+  h4: ({ children, node }) => <CommentPassage as="h4" node={node} className={DOCUMENT_PROSE_READ_CLASS.h4}>{renderMentionChildren(children, node)}</CommentPassage>,
+  h5: ({ children, node }) => <CommentPassage as="h5" node={node} className={DOCUMENT_PROSE_READ_CLASS.h5}>{renderMentionChildren(children, node)}</CommentPassage>,
+  h6: ({ children, node }) => <CommentPassage as="h6" node={node} className={DOCUMENT_PROSE_READ_CLASS.h6}>{renderMentionChildren(children, node)}</CommentPassage>,
+  hr: () => <hr className={DOCUMENT_PROSE_READ_CLASS.hr} />,
   // Mentions carry read state, so body text runs pass through the mention
   // renderer. Code spans keep their children untouched.
   p: ({ children, node }) => {
@@ -187,12 +188,12 @@ export function createMessageMarkdownComponents(
     );
   },
   blockquote: ({ children }) => (
-    <blockquote className="message-quote mt-2 min-w-0 max-w-full border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
+    <blockquote className={DOCUMENT_PROSE_READ_CLASS.blockquote}>
       <NonOperationalMentions>{children}</NonOperationalMentions>
     </blockquote>
   ),
-  ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
-  ol: ({ children, start }) => <ol start={start} className="mt-2 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
+  ul: ({ children }) => <ul className={DOCUMENT_PROSE_READ_CLASS.ul}>{children}</ul>,
+  ol: ({ children, start }) => <ol start={start} className={DOCUMENT_PROSE_READ_CLASS.ol}>{children}</ol>,
   li: ({ children, node, className }) => {
     const rendered = renderMentionChildren(children, node);
     if (!className?.includes("task-list-item")) {
@@ -264,7 +265,7 @@ export function createMessageMarkdownComponents(
       }
     };
     return (
-      <a href={safeHref} target="_blank" rel="noreferrer" className="font-medium text-primary underline underline-offset-2" onClick={handleClick}>
+      <a href={safeHref} target="_blank" rel="noreferrer" className={DOCUMENT_PROSE_READ_CLASS.a} onClick={handleClick}>
         {children}
       </a>
     );
@@ -278,7 +279,7 @@ export function createMessageMarkdownComponents(
     // Agents often wrap `page:<id>` or `channel:<id>` in backticks; promote a lone reference to the same live chip.
     const span = loneMessageReference(markdownTextContent(children));
     if (span) return <MessageReferenceChip span={span} />;
-    return <code className="rounded-[4px] border-0! bg-muted px-[0.3em] py-0 font-mono text-[0.9em] [overflow-wrap:anywhere]">{children}</code>;
+    return <code className={DOCUMENT_PROSE_READ_CLASS.inlineCode}>{children}</code>;
   },
   pre: MarkdownPre,
   table: ({ children, node }) => (
@@ -286,9 +287,9 @@ export function createMessageMarkdownComponents(
       <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
     </CommentPassage>
   ),
-  th: ({ children, node }) => <CommentPassage as="th" node={node} scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</CommentPassage>,
-  td: ({ children, node }) => <CommentPassage as="td" node={node} data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</CommentPassage>,
-  del: ({ children }) => <del className="text-muted-foreground"><NonOperationalMentions>{children}</NonOperationalMentions></del>,
+  th: ({ children, node }) => <CommentPassage as="th" node={node} scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className={DOCUMENT_PROSE_READ_CLASS.th}>{renderMentionChildren(children, node)}</CommentPassage>,
+  td: ({ children, node }) => <CommentPassage as="td" node={node} data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className={DOCUMENT_PROSE_READ_CLASS.td}>{renderMentionChildren(children, node)}</CommentPassage>,
+  del: ({ children }) => <del className={DOCUMENT_PROSE_READ_CLASS.del}><NonOperationalMentions>{children}</NonOperationalMentions></del>,
   span: ({ children, node: _node, ...props }) => {
     const isSelection = "data-collaborative-selection" in props;
     return <span {...props}>{isSelection ? renderMentionChildren(children) : children}</span>;
@@ -438,20 +439,7 @@ export function MarkdownPre({
   </>);
 }
 
-export function isSafeMessageImageSrc(src: string): boolean {
-  if (src.startsWith("/") && !src.startsWith("//")) return true;
-  if (src.startsWith("blob:") || src.startsWith("data:image/")) return true;
-  return isSafeRichTextHref(src);
-}
-
-export function isSafeRichTextHref(href: string): boolean {
-  try {
-    const url = new URL(href);
-    return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+export { isSafeMessageImageSrc, isSafeRichTextHref };
 
 export function spacePreferredLanguage(space: SerializedSpace | null): "zh" | "en" | undefined {
   const locale = space?.metadata?.locale;
