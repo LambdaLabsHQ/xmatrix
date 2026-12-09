@@ -858,24 +858,28 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       yCursorPluginKey, discussionsKey, pageInlineCommentsKey, programsKey, referencesKey, suggestionsKey, "placeholder",
     ];
     let editorRef: EditorView | null = null;
+    const syncAfterIme = (activeView: EditorView) => {
+      if (pendingEditableSyncRef.current !== null && !activeView.isDestroyed) {
+        const nextEditable = pendingEditableSyncRef.current;
+        pendingEditableSyncRef.current = null;
+        if (lastAppliedEditableRef.current !== nextEditable) {
+          lastAppliedEditableRef.current = nextEditable;
+          activeView.setProps({ editable: () => nextEditable });
+          activeView.dom.dataset.editable = nextEditable ? "true" : "false";
+        }
+      }
+      if (pageFieldRef.current) {
+        if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+        else pageComposerCompletionRef.current.setCursor(-1);
+      }
+    };
     const imeGuard = createDocumentImeGuard({
       getView: () => editorRef,
       busyRef: imeBusyRef,
+      onBareImeKeySettled: syncAfterIme,
       onSettled: (activeView, deferredMetas) => {
-        if (pendingEditableSyncRef.current !== null && !activeView.isDestroyed) {
-          const nextEditable = pendingEditableSyncRef.current;
-          pendingEditableSyncRef.current = null;
-          if (lastAppliedEditableRef.current !== nextEditable) {
-            lastAppliedEditableRef.current = nextEditable;
-            activeView.setProps({ editable: () => nextEditable });
-            activeView.dom.dataset.editable = nextEditable ? "true" : "false";
-          }
-        }
         dispatchDeferredImeMetas(activeView, deferredMetas);
-        if (pageFieldRef.current) {
-          if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
-          else pageComposerCompletionRef.current.setCursor(-1);
-        }
+        syncAfterIme(activeView);
       },
     });
 
@@ -935,7 +939,11 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
             else pageComposerCompletionRef.current.setCursor(-1);
           }
         };
-        if (nextBlockText.includes("@") || pageComposerCompletionRef.current.isCompletionOpen) {
+        if (
+          nextBlockText.includes("@")
+          || nextBlockText.includes("＠")
+          || pageComposerCompletionRef.current.isCompletionOpen
+        ) {
           syncComposer();
         } else {
           startTransition(syncComposer);
