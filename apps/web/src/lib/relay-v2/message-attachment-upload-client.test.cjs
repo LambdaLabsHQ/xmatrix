@@ -491,3 +491,49 @@ test("a file larger than one request resumes in parts, sends a dropped part agai
   assert.match(calls.at(-1), /\/multipart\/complete\/scope\/space%3Aspace-1$/u);
   assert.equal(progress.at(-1), 100);
 });
+
+test("sha256Blob stops immediately when its AbortSignal is aborted", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    sha256Blob(new Blob([new Uint8Array([1, 2, 3])]), undefined, controller.signal),
+    (error) => error instanceof DOMException && error.name === "AbortError",
+  );
+});
+
+test("prepareMessageAttachmentUpload aborts multipart retry backoff immediately when caller signal aborts", async () => {
+  fetchImpl = async (url, init) => {
+    if (url.endsWith("/upload-intents")) {
+      const { intentId, visibilityScopeId } = JSON.parse(init.body);
+      return Response.json({
+        upload: {
+          finalPath: `/api/relay-v2/private-r2/uploads/${encodeURIComponent(intentId)}/scope/${encodeURIComponent(visibilityScopeId)}`,
+          partBytes: 4,
+        },
+      });
+    }
+    if (/\/multipart\/scope\//u.test(url)) {
+      return Response.json({ partBytes: 4, partCount: 2, uploadedParts: 0, complete: false });
+    }
+    return Response.json({ disposition: "created" });
+  };
+  requests = [];
+  const controller = new AbortController();
+  const file = new Blob([new Uint8Array([1, 2, 3, 4, 5, 6])]);
+  const pending = prepareMessageAttachmentUpload(uploadInput({
+    file,
+    signal: controller.signal,
+    retryDelayMs: () => 60_000,
+  }));
+  const first = await sentRequest(0);
+  // Fail part 1 transiently so uploadInParts enters a 60s retry backoff sleep.
+  first.onerror();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  await assert.rejects(
+    pending,
+    (error) => error instanceof DOMException && error.name === "AbortError",
+    "aborting during retry backoff must reject immediately instead of retrying in the background",
+  );
+  assert.equal(requests.length, 1, "no further part request may be sent after abort");
+});

@@ -11,7 +11,8 @@ import {
   XMatrixApiError, isTransientFailure, shouldRetryXMatrixQuery, xmatrixRawResponse, xmatrixRetryDelayMs,
 } from "../query/api-client";
 import { directHubRequest } from "../query/hub-read";
-const HASH_CHUNK_BYTES = 4 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 1024 * 1024;
+const SUBTLE_HASH_MAX_BYTES = 8 * 1024 * 1024;
 const UPLOAD_INTENT_TTL_MS = 60 * 60 * 1_000;
 
 /**
@@ -91,16 +92,34 @@ function uploadCancelled(): DOMException {
  * Reject once `deadlineMs` elapses. Distinguished from a caller cancellation so
  * the UI can say "timed out" rather than "cancelled".
  */
-function deadlineSignal(deadlineMs: number): { signal: AbortSignal; done: () => void } {
+function deadlineSignal(deadlineMs: number, callerSignal?: AbortSignal): { signal: AbortSignal; done: () => void } {
   const controller = new AbortController();
+  const onCallerAbort = () => {
+    clearTimeout(timer);
+    controller.abort(uploadCancelled());
+  };
   const timer = setTimeout(
     () => controller.abort(new DOMException("Request exceeded its deadline", "TimeoutError")),
     deadlineMs,
   );
-  return { signal: controller.signal, done: () => clearTimeout(timer) };
+  if (callerSignal?.aborted) {
+    onCallerAbort();
+  } else {
+    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    done: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    },
+  };
 }
 
 function deadlineError(error: unknown, what: string): Error {
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return uploadCancelled();
+  }
   if (error instanceof DOMException && error.name === "TimeoutError") {
     return new DOMException(`${what} timed out`, "TimeoutError");
   }
@@ -158,8 +177,10 @@ async function withControlDeadline<T>(
   deadlineMs: number,
   what: string,
   run: (signal: AbortSignal) => Promise<T>,
+  callerSignal?: AbortSignal,
 ): Promise<T> {
-  const deadline = deadlineSignal(deadlineMs);
+  if (callerSignal?.aborted) throw uploadCancelled();
+  const deadline = deadlineSignal(deadlineMs, callerSignal);
   try {
     return await run(deadline.signal);
   } catch (error) {
@@ -177,6 +198,7 @@ async function replayControlJson(input: {
   what: string;
   deadlineMs: number;
   retryDelayMs?: RetryDelayFn;
+  signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
   return withControlDeadline(input.deadlineMs, input.what, (signal) =>
     retryTransient(async () => jsonResponse(
@@ -193,20 +215,65 @@ async function replayControlJson(input: {
       input.fallback,
       signal,
     ), shouldRetryXMatrixQuery, input.retryDelayMs, signal),
+    input.signal,
   );
+}
+
+function yieldToEventLoop(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(uploadCancelled());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(uploadCancelled());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, 0);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export async function sha256Blob(
   blob: Blob,
   onProgress?: (progress: number) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw uploadCancelled();
+  if (
+    blob.size <= SUBTLE_HASH_MAX_BYTES &&
+    typeof crypto !== "undefined" &&
+    typeof crypto.subtle?.digest === "function"
+  ) {
+    const buffer = await blob.arrayBuffer();
+    if (signal?.aborted) throw uploadCancelled();
+    const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
+    if (signal?.aborted) throw uploadCancelled();
+    onProgress?.(100);
+    return lowercaseHex(new Uint8Array(hashBuffer));
+  }
+  if (blob.size > SUBTLE_HASH_MAX_BYTES && typeof window !== "undefined" && typeof Worker === "function") {
+    try {
+      const { hashBlobInWorker } = await import("./blob-sha256-worker-client");
+      return await hashBlobInWorker(blob, onProgress, signal);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") throw error;
+      // Fall back to cooperative chunked hashing if Worker startup is blocked.
+    }
+  }
   const digest = sha256.create();
   for (let offset = 0; offset < blob.size; offset += HASH_CHUNK_BYTES) {
+    if (signal?.aborted) throw uploadCancelled();
     const bytes = new Uint8Array(
       await blob.slice(offset, Math.min(blob.size, offset + HASH_CHUNK_BYTES)).arrayBuffer(),
     );
+    if (signal?.aborted) throw uploadCancelled();
     digest.update(bytes);
-    onProgress?.(Math.round((Math.min(blob.size, offset + bytes.byteLength) / blob.size) * 100));
+    const nextEnd = Math.min(blob.size, offset + bytes.byteLength);
+    onProgress?.(Math.round((nextEnd / blob.size) * 100));
+    if (nextEnd < blob.size) {
+      await yieldToEventLoop(signal);
+    }
   }
   return lowercaseHex(digest.digest());
 }
@@ -223,6 +290,8 @@ export async function prepareMessageAttachmentUpload(input: {
    * that has not been sent yet is a no-op, so a late cancel could not stop it.
    */
   onRequest?: (request: XMLHttpRequest) => boolean | void;
+  /** Cancels hashing, control hops, active transfers, and retry backoffs immediately. */
+  signal?: AbortSignal;
   /** Overridden by tests; defaults to `UPLOAD_CONTROL_DEADLINE_MS`. */
   controlDeadlineMs?: number;
   /** Overridden by tests; defaults to `UPLOAD_STALL_DEADLINE_MS`. */
@@ -230,9 +299,15 @@ export async function prepareMessageAttachmentUpload(input: {
   /** Overridden by tests; defaults to `xmatrixRetryDelayMs`. */
   retryDelayMs?: RetryDelayFn;
 }): Promise<PreparedMessageAttachmentUpload> {
-  const contentHash = await sha256Blob(input.file, (progress) => {
-    input.onProgress?.(Math.max(1, Math.min(8, Math.round(progress * 0.08))));
-  });
+  if (input.signal?.aborted) throw uploadCancelled();
+  const contentHash = await sha256Blob(
+    input.file,
+    (progress) => {
+      input.onProgress?.(Math.max(1, Math.min(8, Math.round(progress * 0.08))));
+    },
+    input.signal,
+  );
+  if (input.signal?.aborted) throw uploadCancelled();
   const intentId = randomId();
   const paths = relayV2BlobUploadPaths(intentId, input.visibilityScopeId);
   let partBytes: number | undefined;
@@ -252,6 +327,7 @@ export async function prepareMessageAttachmentUpload(input: {
     what: "Creating the attachment upload",
     deadlineMs: input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS,
     retryDelayMs: input.retryDelayMs,
+    signal: input.signal,
   });
   const upload = (admitted.upload && typeof admitted.upload === "object" ? admitted.upload : {}) as {
     finalPath?: unknown; partBytes?: unknown;
@@ -266,6 +342,10 @@ export async function prepareMessageAttachmentUpload(input: {
   /** One PUT of `body`, which starts `offset` bytes into the file, for progress. */
   const put = (url: string, headers: Record<string, string>, body: Blob, offset: number) =>
     new Promise<void>((resolve, reject) => {
+    if (input.signal?.aborted) {
+      reject(uploadCancelled());
+      return;
+    }
     const request = new XMLHttpRequest();
     request.open("PUT", url);
     request.setRequestHeader("Authorization", `Bearer ${input.token}`);
@@ -282,9 +362,18 @@ export async function prepareMessageAttachmentUpload(input: {
     // let it stay "uploading" forever — the very hang being bounded.
     let lastLoaded = -1;
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const onCallerAbort = () => {
+      stalled = false;
+      clearStall();
+      request.abort();
+    };
     const clearStall = () => {
       if (stallTimer !== undefined) clearTimeout(stallTimer);
       stallTimer = undefined;
+    };
+    const cleanup = () => {
+      clearStall();
+      input.signal?.removeEventListener("abort", onCallerAbort);
     };
     const armStall = () => {
       clearStall();
@@ -306,7 +395,7 @@ export async function prepareMessageAttachmentUpload(input: {
       );
     };
     request.onload = () => {
-      clearStall();
+      cleanup();
       let payload: unknown = {};
       try {
         payload = request.responseText ? JSON.parse(request.responseText) : {};
@@ -321,20 +410,21 @@ export async function prepareMessageAttachmentUpload(input: {
       resolve();
     };
     request.onerror = () => {
-      clearStall();
-      reject(transferLost("Failed to upload attachment", "network_error"));
+      cleanup();
+      reject(input.signal?.aborted ? uploadCancelled() : transferLost("Failed to upload attachment", "network_error"));
     };
     request.onabort = () => {
-      clearStall();
-      reject(stalled ? transferLost("Attachment upload stalled", "upload_stalled") : uploadCancelled());
+      cleanup();
+      reject(stalled && !input.signal?.aborted ? transferLost("Attachment upload stalled", "upload_stalled") : uploadCancelled());
     };
     // Registered only now: before `open` and the abort handler there is nothing
     // an abort could act on, and the send below would have gone out anyway.
-    if (input.onRequest?.(request) === false) {
-      clearStall();
+    if (input.signal?.aborted || input.onRequest?.(request) === false) {
+      cleanup();
       reject(uploadCancelled());
       return;
     }
+    input.signal?.addEventListener("abort", onCallerAbort, { once: true });
     // Armed before `send` as well: a connection that never emits a single
     // progress event is exactly the hang this bounds. A synchronous throw from
     // `send` must still disarm it, or the watchdog outlives the request.
@@ -342,7 +432,7 @@ export async function prepareMessageAttachmentUpload(input: {
     try {
       request.send(body);
     } catch (error) {
-      clearStall();
+      cleanup();
       reject(error instanceof Error ? error : new Error("Failed to upload attachment"));
     }
   });
@@ -396,10 +486,12 @@ async function uploadInParts(input: {
   token: string;
   paths: ReturnType<typeof relayV2BlobUploadPaths>;
   partBytes: number;
+  signal?: AbortSignal;
   controlDeadlineMs?: number;
   retryDelayMs?: RetryDelayFn;
   send: (path: string, body: Blob, offset: number) => Promise<void>;
 }): Promise<void> {
+  if (input.signal?.aborted) throw uploadCancelled();
   const controlMs = input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS;
   const status = await replayControlJson({
     path: input.paths.multipart,
@@ -408,6 +500,7 @@ async function uploadInParts(input: {
     what: "Start the attachment upload",
     deadlineMs: controlMs,
     retryDelayMs: input.retryDelayMs,
+    signal: input.signal,
   });
   if (status.complete === true) return;
   const partBytes = status.partBytes;
@@ -417,12 +510,14 @@ async function uploadInParts(input: {
   }
   const partCount = status.partCount as number;
   for (let part = (status.uploadedParts as number) + 1; part <= partCount; part += 1) {
+    if (input.signal?.aborted) throw uploadCancelled();
     const offset = (part - 1) * partBytes;
     const body = input.file.slice(offset, Math.min(input.file.size, offset + partBytes));
     await retryTransient(
       () => input.send(input.paths.part(part), body, offset),
       (failures, error) => failures + 1 < PART_ATTEMPTS && isTransientFailure(error),
       input.retryDelayMs,
+      input.signal,
     );
   }
   await replayControlJson({
@@ -432,6 +527,7 @@ async function uploadInParts(input: {
     what: "Finish the attachment upload",
     deadlineMs: Math.max(controlMs, MULTIPART_COMPLETE_DEADLINE_MS),
     retryDelayMs: input.retryDelayMs,
+    signal: input.signal,
   });
 }
 

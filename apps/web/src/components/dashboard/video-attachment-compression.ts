@@ -1,22 +1,104 @@
 import { fitImageDimensions } from "./image-attachment-compression";
-import type { Conversion } from "mediabunny";
+import type { Conversion, Output } from "mediabunny";
 
-/** Best effort: unsupported codecs and failed conversions keep the original. */
+/** @testonly */
+export const MIN_CLIENT_VIDEO_COMPRESSION_BYTES = 1_000_000;
+/**
+ * `mediabunny` writes into an in-memory `BufferTarget` and slices a copy on
+ * finalize (2x peak JS heap). Above 128 MB, skip client re-encoding so large
+ * recordings stream straight to multipart upload without OOMing the tab.
+ *
+ * @testonly
+ */
+export const MAX_CLIENT_VIDEO_COMPRESSION_BYTES = 128 * 1024 * 1024;
+
+/** @testonly */
+export interface VideoCompressionEligibilityInput {
+  readonly fileSize: number;
+  readonly hasVideoEncoder: boolean;
+  readonly aborted?: boolean;
+  readonly isMobileClient?: boolean;
+  readonly deviceMemoryGb?: number | null;
+}
+
+/**
+ * Pure decision gate for browser-side WebCodecs video re-encoding.
+ *
+ * Mobile WebViews/browsers (iOS WKWebView, Mobile Safari, Android Chrome)
+ * expose `VideoEncoder`, but running frame-by-frame WebCodecs transcoding and
+ * in-memory `BufferTarget` allocation on the main thread saturates CPU/GPU/RAM
+ * and triggers iOS thermal throttling that lingers long after an upload fails.
+ * Phones already capture and export compatible H.264/HEVC clips natively, and
+ * the Hub streams channel video via signed Range tickets, so skip re-encoding
+ * on mobile and low-memory devices.
+ *
+ * @testonly
+ */
+export function shouldCompressVideoAttachment(input: VideoCompressionEligibilityInput): boolean {
+  if (input.aborted || !input.hasVideoEncoder) return false;
+  if (!Number.isFinite(input.fileSize)) return false;
+  if (input.fileSize <= MIN_CLIENT_VIDEO_COMPRESSION_BYTES) return false;
+  if (input.fileSize > MAX_CLIENT_VIDEO_COMPRESSION_BYTES) return false;
+  if (input.isMobileClient) return false;
+  if (typeof input.deviceMemoryGb === "number" && Number.isFinite(input.deviceMemoryGb) && input.deviceMemoryGb > 0 && input.deviceMemoryGb <= 2) {
+    return false;
+  }
+  return true;
+}
+
+/** @testonly */
+export function isMobileVideoCompressionClient(): boolean {
+  if (typeof navigator !== "undefined") {
+    const ua = navigator.userAgent || "";
+    if (/iPhone|iPad|iPod|Android|Mobile/iu.test(ua)) return true;
+  }
+  if (typeof window !== "undefined") {
+    try {
+      if (window.matchMedia?.("(pointer: coarse)")?.matches) return true;
+    } catch {
+      // Ignore matchMedia failures in synthetic environments.
+    }
+    if (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && window.innerWidth > 0 && window.innerWidth < 1024) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readDeviceMemoryGb(): number | null {
+  if (typeof navigator === "undefined") return null;
+  const raw = (navigator as Navigator & { deviceMemory?: unknown }).deviceMemory;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
+
+/** Best effort: unsupported codecs, mobile clients, and failed conversions keep the original. */
 export async function prepareVideoAttachmentFile(
   file: File,
   options: { signal?: AbortSignal; onProgress?: (progress: number) => void } = {},
 ): Promise<File> {
-  if (file.size <= 1_000_000 || typeof VideoEncoder === "undefined" || options.signal?.aborted) return file;
+  if (
+    !shouldCompressVideoAttachment({
+      fileSize: file.size,
+      hasVideoEncoder: typeof VideoEncoder !== "undefined",
+      aborted: options.signal?.aborted,
+      isMobileClient: isMobileVideoCompressionClient(),
+      deviceMemoryGb: readDeviceMemoryGb(),
+    })
+  ) {
+    return file;
+  }
 
   // Load the demuxer/encoder only when a video actually needs compression.
   const media = await import("mediabunny").catch(() => null);
   if (!media || options.signal?.aborted) return file;
   const input = new media.Input({ source: new media.BlobSource(file), formats: media.ALL_FORMATS });
   let conversion: Conversion | undefined;
+  let output: Output | undefined;
   let stopped = false;
   const stop = () => {
     stopped = true;
     void conversion?.cancel().catch(() => undefined);
+    void output?.cancel().catch(() => undefined);
     input.dispose();
   };
   options.signal?.addEventListener("abort", stop, { once: true });
@@ -44,7 +126,7 @@ export async function prepareVideoAttachmentFile(
     target.on("write", ({ end }) => {
       if (end >= file.size) throw new Error("Compressed video is larger than its source.");
     });
-    const output = new media.Output({
+    output = new media.Output({
       format: mp4 ? new media.Mp4OutputFormat({ fastStart: "fragmented" }) : new media.WebMOutputFormat(),
       target,
     });
@@ -95,7 +177,12 @@ export async function prepareVideoAttachmentFile(
   } finally {
     clearTimeout(deadline);
     options.signal?.removeEventListener("abort", stop);
+    // `conversion.execute()` calls `void this.cancel()` on error, which flips
+    // `_state = 'canceled'` immediately so a second `conversion.cancel()` can
+    // return before `output.cancel()` finishes closing WebCodecs encoders.
+    // Explicitly await `output.cancel()` too before disposing the input.
     await conversion?.cancel().catch(() => undefined);
+    await output?.cancel().catch(() => undefined);
     input.dispose();
   }
 }

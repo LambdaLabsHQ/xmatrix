@@ -5,6 +5,7 @@ import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { sha256Blob } from "@/lib/relay-v2/message-attachment-upload-client";
+import { releaseMediaElement } from "../dashboard/live-block-node-views";
 import {
   dropOwnedMedia, pageMediaOwnKey, pageMediaOwnSpec, releasePageMedia, rememberOwnedImages, retainPageMedia,
   type LocalMedia,
@@ -38,6 +39,8 @@ const SUPPORTED_MEDIA_MESSAGE = "Pages support PNG, JPEG, GIF, WebP, AVIF, MP4, 
 /** A file another writer has only just pasted is still uploading; it is read again a few times. */
 const UNSAVED_RETRY_MS = [2_000, 4_000, 8_000, 15_000, 30_000, 60_000];
 
+const mediaElementCleanups = new WeakMap<HTMLElement, () => void>();
+
 /**
  * The element a page shows a file as: an image, or a video with its controls.
  * A file not readable yet is tried again, a bounded number of times.
@@ -62,6 +65,8 @@ export function pageMediaElement(src: string, alt: string, source: PageMediaSour
   frame.append(element);
   const local = source?.local?.(media.file);
   const remote = source?.url(media.file);
+  let cleanupLocal: (() => void) | undefined;
+  let retryTimer: number | undefined;
   if (local) {
     element.src = local.url;
     const progress = () => {
@@ -70,6 +75,7 @@ export function pageMediaElement(src: string, alt: string, source: PageMediaSour
     };
     progress();
     local.listeners.add(progress);
+    cleanupLocal = () => { local.listeners.delete(progress); };
   } else if (remote) {
     let attempt = 0;
     frame.dataset.state = "loading";
@@ -81,7 +87,8 @@ export function pageMediaElement(src: string, alt: string, source: PageMediaSour
         frame.dataset.state = "missing";
         return;
       }
-      window.setTimeout(() => {
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined;
         if (frame.isConnected) element.src = `${remote}?attempt=${attempt}`;
       }, delay);
     });
@@ -89,6 +96,16 @@ export function pageMediaElement(src: string, alt: string, source: PageMediaSour
   } else {
     frame.dataset.state = "missing";
   }
+  mediaElementCleanups.set(frame, () => {
+    cleanupLocal?.();
+    if (retryTimer !== undefined) {
+      window.clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    if (element instanceof HTMLVideoElement) {
+      releaseMediaElement(element);
+    }
+  });
   return frame;
 }
 
@@ -106,6 +123,11 @@ class ImageView implements NodeView {
   update(node: DocNode) {
     return node.type === this.node.type && node.attrs.src === this.node.attrs.src && node.attrs.alt === this.node.attrs.alt
       && node.attrs.title === this.node.attrs.title;
+  }
+
+  destroy() {
+    mediaElementCleanups.get(this.dom)?.();
+    mediaElementCleanups.delete(this.dom);
   }
 
   /** A video's controls are its own. */
