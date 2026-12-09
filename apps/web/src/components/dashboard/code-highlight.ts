@@ -84,6 +84,8 @@ const LANGUAGE_TO_GRAMMAR: Record<string, GrammarName> = {
 // in a fence stays plain ink rather than taking a guess's colours.
 const DETECTED: GrammarName[] = ["bash", "json", "typescript", "python", "yaml", "sql", "diff", "swift", "rust", "go", "css", "xml"];
 const DETECTION_RELEVANCE = 4;
+const AUTO_DETECT_MAX_CHARS = 4_000;
+const SYNC_HIGHLIGHT_MAX_CHARS = 8_000;
 
 async function loadCore(): Promise<HLJSApi> {
   if (loaderState.core) return loaderState.core;
@@ -169,6 +171,8 @@ export function highlightCode(hljs: HLJSApi, text: string, language: string): st
   let result: string | null;
   if (language) {
     result = hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : null;
+  } else if (text.length > AUTO_DETECT_MAX_CHARS) {
+    result = null;
   } else {
     const detected = hljs.highlightAuto(text, DETECTED);
     result = detected.relevance >= DETECTION_RELEVANCE ? detected.value : null;
@@ -205,13 +209,15 @@ export function highlightRuns(hljs: HLJSApi, text: string, language: string): Co
 /** The block's highlighted markup (escaped by highlight.js), or null while loading or when nothing claims it. */
 export function useHighlightedCode(text: string, language: string): string | null {
   const [loadedLanguage, setLoadedLanguage] = useState<string | null>(null);
+  const [deferredHighlight, setDeferredHighlight] = useState<{ readonly cacheKey: string; readonly value: string | null } | null>(null);
   const key = language.trim().toLowerCase();
   const grammar = key ? LANGUAGE_TO_GRAMMAR[key] : undefined;
+  const skipAutoDetect = !key && text.length > AUTO_DETECT_MAX_CHARS;
   const currentCore = loaderState.core;
   const ready = Boolean(
-    currentCore && (key ? (grammar ? currentCore.getLanguage(grammar) : false) : DETECTED.every((name) => currentCore.getLanguage(name))),
+    !skipAutoDetect && currentCore && (key ? (grammar ? currentCore.getLanguage(grammar) : false) : DETECTED.every((name) => currentCore.getLanguage(name))),
   );
-  const needsLoad = !ready && (!key || Boolean(grammar));
+  const needsLoad = !skipAutoDetect && !ready && (!key || Boolean(grammar));
   useEffect(() => {
     if (!needsLoad) return;
     let live = true;
@@ -224,9 +230,45 @@ export function useHighlightedCode(text: string, language: string): string | nul
       live = false;
     };
   }, [key, language, needsLoad]);
-  const activeReady = ready || loadedLanguage === (key || "*");
+  const activeReady = !skipAutoDetect && (ready || loadedLanguage === (key || "*"));
+  const resolvedLang = key ? (grammar ?? "") : "";
+  const cacheKey = `${resolvedLang}\u0000${text}`;
+  const shouldDefer = activeReady && !highlightCache.has(cacheKey) && (!key || text.length > SYNC_HIGHLIGHT_MAX_CHARS);
+
+  useEffect(() => {
+    if (!shouldDefer) return;
+    const hljs = loaderState.core;
+    if (!hljs) return;
+    if (key && (!grammar || !hljs.getLanguage(grammar))) return;
+    if (!key && !DETECTED.every((name) => hljs.getLanguage(name))) return;
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      const value = highlightCode(hljs, text, resolvedLang);
+      if (!cancelled) setDeferredHighlight({ cacheKey, value });
+    };
+    const idleApi = typeof window !== "undefined"
+      ? (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void })
+      : null;
+    if (idleApi?.requestIdleCallback) {
+      const id = idleApi.requestIdleCallback(run, { timeout: 120 });
+      return () => {
+        cancelled = true;
+        idleApi.cancelIdleCallback?.(id);
+      };
+    }
+    const timer = window.setTimeout(run, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [cacheKey, grammar, key, resolvedLang, shouldDefer, text]);
+
   return useMemo(() => {
     if (!activeReady) return null;
+    if (shouldDefer) {
+      return deferredHighlight?.cacheKey === cacheKey ? deferredHighlight.value : null;
+    }
     const hljs = loaderState.core;
     if (!hljs) return null;
     if (key) {
@@ -235,7 +277,7 @@ export function useHighlightedCode(text: string, language: string): string | nul
     }
     if (!DETECTED.every((name) => hljs.getLanguage(name))) return null;
     return highlightCode(hljs, text, "");
-  }, [activeReady, grammar, key, text]);
+  }, [activeReady, cacheKey, deferredHighlight, grammar, key, shouldDefer, text]);
 }
 
 const LANGUAGE_NAMES: Record<string, string> = {

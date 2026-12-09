@@ -71,29 +71,30 @@ export function ToolSurface({
     profileUserId,
   } = model;
   const desktopAvailable = Boolean(desktopBridge);
+  const needsSpaceProjection = view !== "more" && view !== "admin";
   const currentSpaceChannelIds = useMemo(
-    () => spaceChannelIdSet(channels, currentSpace?.id),
-    [channels, currentSpace?.id],
+    () => (needsSpaceProjection ? spaceChannelIdSet(channels, currentSpace?.id) : new Set<string>()),
+    [channels, currentSpace?.id, needsSpaceProjection],
   );
   const currentSpaceChannels = useMemo(
-    () => channelsInSpace(channels, currentSpace?.id),
-    [channels, currentSpace?.id],
+    () => (needsSpaceProjection ? channelsInSpace(channels, currentSpace?.id) : []),
+    [channels, currentSpace?.id, needsSpaceProjection],
   );
   const currentSpaceMachines = useMemo(
-    () => machinesInSpace(machines, currentSpaceChannelIds, { ownerUserId: user.id }),
-    [currentSpaceChannelIds, machines, user.id],
+    () => (needsSpaceProjection ? machinesInSpace(machines, currentSpaceChannelIds, { ownerUserId: user.id }) : []),
+    [currentSpaceChannelIds, machines, needsSpaceProjection, user.id],
   );
   const currentSpaceLocalWorkspaces = useMemo(
-    () => workspacesInSpace(localWorkspaces, currentSpaceChannelIds, { includeUnbound: true }),
-    [currentSpaceChannelIds, localWorkspaces],
+    () => (needsSpaceProjection ? workspacesInSpace(localWorkspaces, currentSpaceChannelIds, { includeUnbound: true }) : []),
+    [currentSpaceChannelIds, localWorkspaces, needsSpaceProjection],
   );
   const currentSpaceLocalAgents = useMemo(
-    () => localManagedAgentsInSpace(localManagedAgents, currentSpace?.id),
-    [currentSpace?.id, localManagedAgents],
+    () => (needsSpaceProjection ? localManagedAgentsInSpace(localManagedAgents, currentSpace?.id) : []),
+    [currentSpace?.id, localManagedAgents, needsSpaceProjection],
   );
   const currentSpaceEvents = useMemo(
-    () => eventsInSpace(events, currentSpace?.id, currentSpaceChannelIds),
-    [currentSpace?.id, currentSpaceChannelIds, events],
+    () => (needsSpaceProjection ? eventsInSpace(events, currentSpace?.id, currentSpaceChannelIds) : []),
+    [currentSpace?.id, currentSpaceChannelIds, events, needsSpaceProjection],
   );
 
   if (view === "admin") return <PlatformAdminTabs token={token} />;

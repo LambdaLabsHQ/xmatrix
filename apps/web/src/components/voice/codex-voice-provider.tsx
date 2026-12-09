@@ -213,9 +213,11 @@ export function CodexVoiceProvider({
   const restrictedContextTouchedRef = useRef<boolean>(false);
 
   const normalizedMessages = useMemo(
-    () => normalizeChannelMessagesForVoice(activeChannelMessages),
-    [activeChannelMessages],
+    () => (uiState === "idle" ? [] : normalizeChannelMessagesForVoice(activeChannelMessages)),
+    [activeChannelMessages, uiState],
   );
+  const rawActiveChannelMessagesRef = useRef(activeChannelMessages);
+  rawActiveChannelMessagesRef.current = activeChannelMessages;
 
   const liveRef = useRef({
     spaceId,
@@ -228,7 +230,11 @@ export function CodexVoiceProvider({
     pages,
     channels,
     agentRegistrations,
-    normalizedMessages,
+    get normalizedMessages() {
+      return uiState === "idle"
+        ? normalizeChannelMessagesForVoice(rawActiveChannelMessagesRef.current)
+        : normalizedMessages;
+    },
     onOpenPage,
     onOpenChannel,
     onChannelCreated,
@@ -244,7 +250,11 @@ export function CodexVoiceProvider({
     pages: pages.length > 0 ? pages : fetchedPagesRef.current,
     channels,
     agentRegistrations,
-    normalizedMessages,
+    get normalizedMessages() {
+      return uiState === "idle"
+        ? normalizeChannelMessagesForVoice(rawActiveChannelMessagesRef.current)
+        : normalizedMessages;
+    },
     onOpenPage,
     onOpenChannel,
     onChannelCreated,

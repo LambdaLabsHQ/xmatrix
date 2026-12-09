@@ -254,39 +254,48 @@ export function useChannelInlineComments(options: {
     if (activeComposerSettledByThread) setActiveReductionComposer(null);
   }, [activeComposerSettledByThread, setActiveReductionComposer]);
 
+  const openReductionAnchorsByTarget = useMemo(() => {
+    const map = new Map<string, readonly ReductionAnchorReference[]>();
+    const targetIds = new Set<string>(threadsByTarget.keys());
+    if (activeReductionComposer) targetIds.add(activeReductionComposer.targetMessageId);
+    for (const targetId of targetIds) {
+      const rowCommentThreads = threadsByTarget.get(targetId);
+      const rowHandoff = commentComposerHandoffDecision({
+        hasActiveComposer: Boolean(activeReductionComposer),
+        composerMatchesRow: Boolean(activeReductionComposer && targetId === activeReductionComposer.targetMessageId),
+        hasPendingClientId: Boolean(activeReductionComposer?.pendingClientMessageId),
+        optimisticThreadPresent: activeComposerSettledByThread,
+        canEdit: Boolean(isJoined && !inPageMargin),
+        canReply: Boolean(composeContext?.commitInlineBlock),
+        hasServerMessageId: true,
+      });
+      const draftAnchorForRow = rowHandoff.showDraftComposer && activeReductionComposer
+        ? { commentMessageId: "__draft__", stableKey: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
+        : null;
+      if (rowCommentThreads?.length || draftAnchorForRow) {
+        map.set(targetId, [
+          ...(rowCommentThreads ?? []).map((thread) => ({
+            commentMessageId: thread.id,
+            stableKey: commentThreadMountKey(thread.root) || thread.id,
+            quote: thread.quote,
+            range: thread.parsed.range,
+            ...(thread.root.author ? { author: thread.root.author } : {}),
+          })),
+          ...(draftAnchorForRow ? [draftAnchorForRow] : []),
+        ]);
+      }
+    }
+    return map;
+  }, [activeComposerSettledByThread, activeReductionComposer, composeContext?.commitInlineBlock, inPageMargin, isJoined, threadsByTarget]);
+
   const resolveRowCommentState = useCallback((
     messageId: string | undefined,
-    rowCommentThreads: readonly InlineCommentThread<TimelineItem>[] | undefined,
+    _rowCommentThreads: readonly InlineCommentThread<TimelineItem>[] | undefined,
   ): {
     readonly openReductionAnchors: readonly ReductionAnchorReference[] | undefined;
-  } => {
-    const rowHandoff = commentComposerHandoffDecision({
-      hasActiveComposer: Boolean(activeReductionComposer),
-      composerMatchesRow: Boolean(activeReductionComposer && messageId === activeReductionComposer.targetMessageId),
-      hasPendingClientId: Boolean(activeReductionComposer?.pendingClientMessageId),
-      optimisticThreadPresent: activeComposerSettledByThread,
-      canEdit: Boolean(isJoined && !inPageMargin),
-      canReply: Boolean(composeContext?.commitInlineBlock),
-      hasServerMessageId: true,
-    });
-    const draftAnchorForRow = rowHandoff.showDraftComposer && activeReductionComposer
-      ? { commentMessageId: "__draft__", stableKey: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
-      : null;
-    const openReductionAnchors: readonly ReductionAnchorReference[] | undefined =
-      rowCommentThreads?.length || draftAnchorForRow
-        ? [
-            ...(rowCommentThreads ?? []).map((thread) => ({
-              commentMessageId: thread.id,
-              stableKey: commentThreadMountKey(thread.root) || thread.id,
-              quote: thread.quote,
-              range: thread.parsed.range,
-              ...(thread.root.author ? { author: thread.root.author } : {}),
-            })),
-            ...(draftAnchorForRow ? [draftAnchorForRow] : []),
-          ]
-        : undefined;
-    return { openReductionAnchors };
-  }, [activeComposerSettledByThread, activeReductionComposer, composeContext?.commitInlineBlock, inPageMargin, isJoined]);
+  } => ({
+    openReductionAnchors: messageId ? openReductionAnchorsByTarget.get(messageId) : undefined,
+  }), [openReductionAnchorsByTarget]);
 
   const renderInlineCommentSlot = useCallback((
     commentIds: readonly string[],

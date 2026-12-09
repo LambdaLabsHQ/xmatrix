@@ -19,7 +19,7 @@ import type {
 } from "@/lib/desktop/bridge";
 
 import {
-  useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties,
+  memo, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -48,7 +48,14 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
 
 const MOBILE_DOCK_PAGE_CLASS =
-  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]_*]:[animation-play-state:paused]! [&[inert]_*::before]:[animation-play-state:paused]! [&[inert]_*::after]:[animation-play-state:paused]!";
+  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]]:[content-visibility:hidden] group-data-[dock-sliding=true]/dock-track:[&[inert]]:[content-visibility:visible]";
+
+const FrozenDockPane = memo(
+  function FrozenDockPane({ active, children }: { readonly active: boolean; readonly children: ReactNode }) {
+    return <AnimationActivityScope active={active}>{children}</AnimationActivityScope>;
+  },
+  (prev, next) => !prev.active && !next.active,
+);
 
 import { AttachmentDropZoneProvider, useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { extractTransferFiles } from "./composer-attachment-drop";
@@ -720,8 +727,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const dockTabMounted = (tab: AppView) => tab === dockTabOf(view) || mountedDockTabs.includes(tab);
   const mobileDockSlot = DOCK_TAB_VIEWS.indexOf(dockTabOf(view));
   const isMobileDockView = view === "messages" || view === "more";
-  // A conversation and a new one are pushed screens over the dock track.
-  const mobileDockCovered = view === "messages" && (Boolean(selectedChannel) || composingConversation);
+  // A conversation, a new one, or a pushed Memory/Overview page are pushed
+  // screens over the dock track so Back restores the already-mounted dock tabs
+  // without remounting all visited tabs or losing scroll positions.
+  const mobilePagePushed = Boolean(mobileDockPager && view === "pages" && selectedPageId);
+  const mobileDockCoveredBeforePages =
+    (view === "messages" && (Boolean(selectedChannel) || composingConversation))
+    || mobilePagePushed;
   // Keep topbar transparency and zeroed mobile topbar offset while the search
   // shelf plays its closing glide, restoring them in the exact commit it unmounts.
   const [searchSurfaceMounted, setSearchSurfaceMounted] = useState(false);
@@ -745,7 +757,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const dockTabSlide = useDockTabSlide({
     tabTapped: dockTabTapped,
     slot: mobileDockSlot,
-    tabRootShowing: isMobileViewport && mobileDockPager && !mobileDockCovered && !(view === "pages" && selectedPageId) &&
+    tabRootShowing: isMobileViewport && mobileDockPager && !mobileDockCoveredBeforePages && !(view === "pages" && selectedPageId) &&
       !agentConfigDialog && !searchSurfaceActive && DOCK_TAB_VIEWS.includes(view),
     rootRef: shellRootRef,
   });
@@ -1134,6 +1146,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const canCreateChannel = Boolean(user && currentSpace);
   const canMovePages = Boolean(currentSpace && user &&
     ["owner", "admin"].includes(transferSpaceRole(currentSpace, user.id) || ""));
+  const mobilePagesEmptyMigration = Boolean(
+    mobileDockPager && view === "pages" && isMobileViewport && !selectedPageId
+      && pageTree.data?.length === 0 && canMovePages,
+  );
+  const mobileDockCovered = mobileDockCoveredBeforePages || mobilePagesEmptyMigration;
   // Both clients lead to the same action; each controls where it is visible.
   // What New conversation's composer opens holding: a welcome card's draft, else nothing.
   const [newConversationDraft, setNewConversationDraft] = useState("");
@@ -2117,6 +2134,24 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         : "tail:none";
   const selectedChannelSummary = selectedChannel?.summary;
   const hasSelectedChannel = Boolean(selectedChannel);
+  const handleOpenFlowOverview = useStableCallback(() => openPage(OVERVIEW_PAGE_ID));
+  const openPlacedMemoryPage = useStableCallback((pageId: string, blockId?: string | null, focusTexts?: readonly string[]) => {
+    openPageAt(pageId, blockId, focusTexts?.length ? { focusTexts } : undefined);
+  });
+  const selectedChannelIdForHeader = selectedChannel?.id ?? null;
+  const selectedChannelSpaceIdForHeader = selectedChannel?.spaceId ?? null;
+  const memoizedDocumentHeaderSlot = useMemo(
+    () => (!companion && !isMainDraftChannel && selectedChannelIdForHeader && selectedChannelSpaceIdForHeader && token ? (
+      <FlowPlacedMemoryWindows
+        spaceId={selectedChannelSpaceIdForHeader}
+        channelId={selectedChannelIdForHeader}
+        token={token}
+        canWriteFlow={canUseSelectedChannel}
+        onOpenPage={openPlacedMemoryPage}
+      />
+    ) : undefined),
+    [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, selectedChannelSpaceIdForHeader, token],
+  );
   const memoizedMobileHeaderSlot = useMemo(
     () => (!companion && hasSelectedChannel ? (
       <MobileChannelSummaryPlaque
@@ -2385,6 +2420,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
+  const mobileOverviewSection = useMemo(
+    () => (isMobileViewport ? (
+      <MobileFlowOverviewEntry
+        spaceId={currentSpaceId}
+        token={token ?? ""}
+        channels={spaceChannels}
+        enabled={startupBackgroundReady}
+        onOpen={handleOpenFlowOverview}
+      />
+    ) : null),
+    [currentSpaceId, handleOpenFlowOverview, isMobileViewport, spaceChannels, startupBackgroundReady, token],
+  );
 
   if (loading || !user) {
     return (
@@ -2451,22 +2498,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             readCountsBaselineReady={channelReadCountsBaselineReady}
             events={events}
             canCreateChannel={canCreateChannel}
-            overviewSection={
-              isMobileViewport ? (
-                <MobileFlowOverviewEntry
-                  spaceId={currentSpaceId}
-                  token={token ?? ""}
-                  channels={spaceChannels}
-                  enabled={startupBackgroundReady}
-                  onOpen={() => openPage(OVERVIEW_PAGE_ID)}
-                />
-              ) : null
-            }
-            onTogglePinned={(channelId) => toggleChannelPinned(channelId)}
-            onMarkDone={(channelId) => void markChannelResponded(channelId)}
-            onCopyChannelLink={(channel) => copyChannelLink(channel)}
+            overviewSection={mobileOverviewSection}
+            onTogglePinned={toggleSidebarPin}
+            onMarkDone={markSidebarDone}
+            onCopyChannelLink={copySidebarChannelLink}
             pendingChannelId={pendingChannelNavigationId}
-            onSelect={(channelId, messageId) => requestChannelNavigation(channelId, messageId)}
+            onSelect={selectSidebarChannel}
           />}
     </div>
   );
@@ -2572,14 +2609,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainInert={mobileChannelDetailsOpen}
     detailsDrawer={
       <>
-        {!companion && isDraftSurface && desktopDetailsOpen && (
+        {!companion && isDraftSurface && canDockDesktopDetails && desktopDetailsOpen && (
           <aside
             aria-hidden="true"
             data-details-drawer="new-conversation-placeholder"
             className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
           />
         )}
-        {!companion && !isDraftSurface && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
+        {!companion && !isDraftSurface && ((canDockDesktopDetails && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
           channel={deferredDetailsChannel}
           space={currentSpace}
           workspaces={projects}
@@ -2767,16 +2804,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         threadRootChannel={isDraftSurface ? undefined : selectedThreadRootContext?.channel}
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
-        documentHeaderSlot={!companion && !isDraftSurface && selectedChannel && token ? (
-          <FlowPlacedMemoryWindows
-            spaceId={selectedChannel.spaceId}
-            channelId={selectedChannel.id}
-            token={token}
-            canWriteFlow={canUseSelectedChannel}
-            onOpenPage={(pageId, blockId, focusTexts) =>
-              openPageAt(pageId, blockId, focusTexts?.length ? { focusTexts } : undefined)}
-          />
-        ) : undefined}
+        documentHeaderSlot={!isDraftSurface ? memoizedDocumentHeaderSlot : undefined}
         linkedMemoryPages={
           isDraftSurface
             ? undefined
@@ -2854,7 +2882,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   </DocumentSurface>
     );
   };
-  const channelConversationSurface = renderConversationSurface("main");
+  const channelConversationSurface = view === "messages" || inlinePopover ? renderConversationSurface("main") : null;
 
   // The Pages dock root on a phone: the same list the desktop sidebar shows,
   // in the dock's own pane so switching tabs does not rebuild it. It mounts on
@@ -3225,22 +3253,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 openLocalAgentDiscovery();
               } : undefined}
             />
-          ) : view === "pages" && selectedPageId && mobileDockPager ? (
-            // On a phone an open page is a pushed screen over the Pages list.
-            // Desktop lets the page view draw the margin/dock conversation itself.
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-              <div className={cn("flex min-h-0 min-w-0 flex-1", phonePageConversation && "hidden")}>
-                {pagesViewSurface}
-              </div>
-              {selectedChannel && selectedPageId && renderConversationSurface("beside-page")}
-            </div>
-          ) : view === "pages" && isMobileViewport && !selectedPageId
-              && pageTree.data?.length === 0 && canMovePages ? (
-            // Moving the Space to pages replaces the list while it is still empty.
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row"
-              style={{ paddingTop: searchSurfaceActive ? "0px" : "var(--mobile-topbar-space)" }}>
-              <div className="flex min-h-0 min-w-0 flex-1">{pagesViewSurface}</div>
-            </div>
           ) : companion && composingConversation && view === "messages" && !mobileDockPager ? (
             newConversationSurface
           ) : (view === "messages" && (Boolean(selectedChannel) || composingConversation)) || mobileDockPager ? (
@@ -3249,14 +3261,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             <>
               {/* A phone's main content. Each dock root stays mounted in one track,
                   so switching tabs slides between screens that are already painted.
-                  A conversation or a new one is pushed over the track, which stays
-                  mounted and scrolled underneath: rebuilding it on Back painted the
-                  list empty for a frame while its rows measured. */}
+                  A conversation, a new one, or a pushed Memory/Overview page sits over
+                  the track, which stays mounted and scrolled underneath: rebuilding it
+                  on Back painted the list empty for a frame while its rows measured. */}
               {mobileDockPager && (
                 <div
                   style={searchSurfaceActive ? ({ "--mobile-topbar-space": "0px" } as CSSProperties) : undefined}
                   className={cn(
-                    "app-mobile-dock-pager relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip [&[inert]_*]:[animation-play-state:paused]! [&[inert]_*::before]:[animation-play-state:paused]! [&[inert]_*::after]:[animation-play-state:paused]!",
+                    "app-mobile-dock-pager relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip",
                     mobileDockCovered && "invisible absolute inset-0 [content-visibility:hidden]"
                   )}
                   inert={mobileDockCovered}
@@ -3264,26 +3276,43 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   <AnimationActivityScope active={!mobileDockCovered}>
                   <div
                     ref={dockTabSlide.trackRef}
-                    className="app-mobile-dock-track flex min-h-0 flex-1 w-[400%] [transform:translateX(calc(var(--app-mobile-dock-slot,0)*-25%))]"
+                    className="app-mobile-dock-track group/dock-track flex min-h-0 flex-1 w-[400%] [transform:translateX(calc(var(--app-mobile-dock-slot,0)*-25%))]"
                     style={{ "--app-mobile-dock-slot": mobileDockSlot } as CSSProperties}
                   >
                     {/* One pane per dock tab, in DOCK_TAB_VIEWS order: Flow,
                         Memory, Agents, More. Each is independent; nothing is
                         swapped in place, so a tab's screen never rebuilds. */}
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0}>
-                      <AnimationActivityScope active={mobileDockSlot === 0}>{mobileChannelListPane}</AnimationActivityScope>
+                      <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 0}>{mobileChannelListPane}</FrozenDockPane>
                     </div>
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1}>
-                      <AnimationActivityScope active={mobileDockSlot === 1}>{pagesDockPane}</AnimationActivityScope>
+                      <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 1}>{pagesDockPane}</FrozenDockPane>
                     </div>
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2}>
-                      <AnimationActivityScope active={mobileDockSlot === 2}>{statusSurface}</AnimationActivityScope>
+                      <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 2}>{statusSurface}</FrozenDockPane>
                     </div>
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 3}>
-                      <AnimationActivityScope active={mobileDockSlot === 3}>{moreSurface}</AnimationActivityScope>
+                      <FrozenDockPane active={!mobileDockCovered && mobileDockSlot === 3}>{moreSurface}</FrozenDockPane>
                     </div>
                   </div>
                   </AnimationActivityScope>
+                </div>
+              )}
+              {mobilePagePushed && (
+                // On a phone an open page is a pushed screen over the Pages list.
+                // Desktop lets the page view draw the margin/dock conversation itself.
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+                  <div className={cn("flex min-h-0 min-w-0 flex-1", phonePageConversation && "hidden")}>
+                    {pagesViewSurface}
+                  </div>
+                  {selectedChannel && selectedPageId && renderConversationSurface("beside-page")}
+                </div>
+              )}
+              {mobilePagesEmptyMigration && (
+                // Moving the Space to pages replaces the list while it is still empty.
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row"
+                  style={{ paddingTop: searchSurfaceActive ? "0px" : "var(--mobile-topbar-space)" }}>
+                  <div className="flex min-h-0 min-w-0 flex-1">{pagesViewSurface}</div>
                 </div>
               )}
               {view === "messages" && companion && composingConversation && newConversationSurface}

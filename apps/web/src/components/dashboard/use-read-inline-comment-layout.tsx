@@ -68,15 +68,22 @@ export function useReadInlineCommentLayout(options: {
     return map;
   }, [enabled, matchedAnchors]);
 
+  const matchedAnchorsRef = useRef(matchedAnchors);
+  matchedAnchorsRef.current = matchedAnchors;
+  const commentIdsRef = useRef(commentIds);
+  commentIdsRef.current = commentIds;
+
   useLayoutEffect(() => {
+    const currentMatchedAnchors = matchedAnchorsRef.current;
+    const currentCommentIds = commentIdsRef.current;
     const activeMountKeys = new Set(
-      enabled ? matchedAnchors.map((a) => a.stableKey ?? a.commentMessageId) : [],
+      enabled ? currentMatchedAnchors.map((a) => a.stableKey ?? a.commentMessageId) : [],
     );
     for (const [key] of hostsByMountKeyRef.current) {
       if (!activeMountKeys.has(key)) hostsByMountKeyRef.current.delete(key);
     }
 
-    if (!enabled || commentIds.length === 0) {
+    if (!enabled || currentCommentIds.length === 0) {
       setLayout((prev) => (prev.lineBreaks.size === 0 && prev.alignments.size === 0 ? prev : EMPTY_READ_COMMENT_LAYOUT));
       return;
     }
@@ -87,7 +94,7 @@ export function useReadInlineCommentLayout(options: {
     const runMeasure = () => {
       const target = containerRef.current;
       if (!target) return;
-      const next = measureReadMessageCommentLayout(target, commentIds);
+      const next = measureReadMessageCommentLayout(target, commentIdsRef.current);
       setLayout((prev) => (areReadCommentLayoutsEqual(prev, next) ? prev : next));
     };
 
@@ -118,7 +125,7 @@ export function useReadInlineCommentLayout(options: {
       alive = false;
       observer.disconnect();
     };
-  }, [enabled, anchorSignature, bodyKey, commentIds, containerRef, matchedAnchors]);
+  }, [enabled, anchorSignature, bodyKey, containerRef]);
 
   const slotContextValue = useMemo<InlineCommentSlotContextValue | InlineCommentSlotRenderFn | undefined>(() => {
     if (!renderSlot) return undefined;

@@ -259,7 +259,7 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
                   <span className="app-channel-agent-avatars flex shrink-0 items-center -space-x-1.5 px-0.5" data-testid="page-tree-agents">
                     {[...new Map(agents.map((a) => [a.name, a])).values()].slice(0, 3).map((agent) => (
                       <Face key={agent.instanceId} of={{ kind: "agent", name: agent.name, harness: agent.harness ?? null, id: agent.instanceId }}
-                        status={agent.status} size="sm" showKindBadge={false} className="app-channel-agent-avatar rounded-full" />
+                        status={agent.status} size="sm" showKindBadge={false} glass={false} className="app-channel-agent-avatar rounded-full" />
                     ))}
                   </span>
                 )}
