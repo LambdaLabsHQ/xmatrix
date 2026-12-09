@@ -157,16 +157,18 @@ test("message headers and the details rail distinguish same-name Agents by owner
     })), hasMore: false,
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const provenance = page.getByTestId("block-provenance");
   for (const [index] of agents.entries()) {
     const row = page.locator(".app-message-row", { hasText: `Report from machine ${index}` });
-    const labels = row.locator(".app-agent-identity-labels");
+    await row.locator(".rich-message").click({ button: "right" });
+    const labels = provenance.locator(".app-agent-identity-labels");
     // The icon names the field, so the tag carries the value alone — no "owner:" prefix.
     await expect(labels.locator("[data-status-chip=owner]")).toHaveText(`Owner ${index}`);
     await expect(labels.locator("[data-status-chip=machine]")).toHaveText(`Chosen Machine ${index}`);
     await expect(labels).not.toContainText(`Owner ${1 - index}`);
     // The time is a property of the message, so it comes before every tag the
     // sender happens to carry — identity tags included.
-    await expect.poll(() => row.evaluate((element) => {
+    await expect.poll(() => provenance.evaluate((element) => {
       const time = element.querySelector(".app-message-timestamp");
       const tags = Array.from(element.querySelectorAll(
         ".app-agent-identity-labels, .app-status-chip-badge, .app-sender-kind-badge, .app-message-branch-badge",
@@ -175,11 +177,15 @@ test("message headers and the details rail distinguish same-name Agents by owner
       const before = tags.every((tag) => (time.compareDocumentPosition(tag) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       return before ? "time first" : "a tag precedes the time";
     })).toBe("time first");
+    await page.keyboard.press("Escape");
   }
   const rail = await openChannelDetails(page);
-  for (const [index] of agents.entries()) {
-    const railLabels = rail.locator(".app-agent-identity-labels").filter({ hasText: `Owner ${index}` });
+  for (const [index, agent] of agents.entries()) {
+    await rail.locator(`[data-rail-agent-details-trigger="${agent.instanceId}"]`).click();
+    const popover = rail.locator(`[data-rail-agent-popover="${agent.instanceId}"]`);
+    const railLabels = popover.locator(".app-agent-identity-labels").filter({ hasText: `Owner ${index}` });
     await expect(railLabels.locator("[data-status-chip=machine]")).toHaveText(`Chosen Machine ${index}`);
+    await page.keyboard.press("Escape");
   }
 });
 
@@ -204,7 +210,8 @@ test("a Machine tag ignores disk for its fill but shows disk in its hover detail
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
   const row = page.locator(".app-message-row", { hasText: "Report from grok" });
-  const tag = row.locator("[data-machine-load-tag]");
+  await row.locator(".rich-message").click({ button: "right" });
+  const tag = page.getByTestId("block-provenance").locator("[data-machine-load-tag]");
   await expect(tag.locator("[data-status-chip=machine]")).toHaveText("Grok");
   const fill = tag.locator("[data-status-chip=machine] .app-usage-meter-fill");
   await expect(fill).toHaveAttribute("data-tone", "green");
@@ -244,10 +251,14 @@ test("the details rail tags where an Agent works: repository when there is one, 
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
   const rail = await openChannelDetails(page);
-  await expect(rail.locator("[data-status-chip=repo]")).toHaveText("LambdaLabsHQ/xmatrix");
-  await expect(rail.locator("[data-status-chip=workspace]")).toHaveText("code/scratchpad");
+  await rail.locator('[data-rail-agent-details-trigger="instance-1"]').click();
+  await expect(rail.locator('[data-rail-agent-popover="instance-1"] [data-status-chip=repo]')).toHaveText("LambdaLabsHQ/xmatrix");
+  await page.keyboard.press("Escape");
+  await rail.locator('[data-rail-agent-details-trigger="instance-2"]').click();
+  const secondPopover = rail.locator('[data-rail-agent-popover="instance-2"]');
+  await expect(secondPopover.locator("[data-status-chip=workspace]")).toHaveText("code/scratchpad");
   // The machine is its own tag; the working directory never repeats it.
-  await expect(rail.locator("[data-status-chip=workspace]")).not.toContainText("Workstation");
+  await expect(secondPopover.locator("[data-status-chip=workspace]")).not.toContainText("Workstation");
 });
 
 test("a historical failure notice displays the current Machine name rather than its old hostname", async ({ page }) => {
@@ -307,13 +318,20 @@ test("a Machine tag and its hover card open that Machine's page, only for a Mach
     hasMore: false,
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const ownTag = page.locator(".app-message-row", { hasText: "Report from grok" }).locator("[data-machine-load-tag]");
-  const otherTag = page.locator(".app-message-row", { hasText: "Report from elsewhere" }).locator("[data-machine-load-tag]");
-  await expect(ownTag.locator("[data-status-chip=machine]")).toHaveText("Grok");
-  await expect(ownTag).toHaveAttribute("role", "link");
+  const provenance = page.getByTestId("block-provenance");
+  const grokRow = page.locator(".app-message-row", { hasText: "Report from grok" });
+  const otherRow = page.locator(".app-message-row", { hasText: "Report from elsewhere" });
+  await otherRow.locator(".rich-message").click({ button: "right" });
+  const otherTag = provenance.locator("[data-machine-load-tag]");
   await expect(otherTag.locator("[data-status-chip=machine]")).toHaveText("Elsewhere");
   await expect(otherTag).not.toHaveAttribute("role", "link");
   await expect(otherTag).not.toHaveAttribute("data-machine-link", /.*/);
+  await page.keyboard.press("Escape");
+
+  await grokRow.locator(".rich-message").click({ button: "right" });
+  const ownTag = provenance.locator("[data-machine-load-tag]");
+  await expect(ownTag.locator("[data-status-chip=machine]")).toHaveText("Grok");
+  await expect(ownTag).toHaveAttribute("role", "link");
 
   // The card stays up while the pointer crosses into it, and clicking it opens the Machine.
   await ownTag.hover();
@@ -325,6 +343,7 @@ test("a Machine tag and its hover card open that Machine's page, only for a Mach
 
   // The tag itself opens the same page.
   await page.goBack();
+  await grokRow.locator(".rich-message").click({ button: "right" });
   await ownTag.locator("[data-status-chip=machine]").click();
   await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/machines\?machine=machine%3Agrok$/);
 });
@@ -340,12 +359,16 @@ test("a picked mention reuses the viewing-state chip in the draft: single pill, 
   const style = await chip.evaluate((node) => {
     const cs = getComputedStyle(node);
     return {
+      commandState: node.getAttribute("data-command-state"),
       fill: cs.backgroundColor,
+      outlineStyle: cs.outlineStyle,
       weight: cs.fontWeight,
       radius: cs.borderTopLeftRadius,
     };
   });
-  expect(style.fill).not.toBe("rgba(0, 0, 0, 0)");
+  // Unlanded commands draw hollow (dashed outline, transparent fill) in the viewing-state chip until ↵ lands them.
+  expect(style.commandState).toBe("editing");
+  expect(style.outlineStyle).toBe("dashed");
   expect(Number(style.weight)).toBeGreaterThanOrEqual(600);
   expect(parseFloat(style.radius)).toBeGreaterThan(0);
   await page.screenshot({ path: testInfo.outputPath("draft-chip.png") });
