@@ -352,6 +352,8 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/quota-retries/${encodeURIComponent(retryId)}`,
     channel_page_edits: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/page-edits/query`,
+    channel_memory_cursor_trail: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/memory-cursor-trail`,
     channel_message_decision_evidence: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/decision-evidence`,
     channel_message_connector_result: (channelId: string, messageId: string) =>

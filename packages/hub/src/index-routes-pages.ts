@@ -71,6 +71,14 @@ export function linkedPages(env: Env, conversationId: string, reader: PagePrinci
   return repository(env).conversationPages({ requestId: crypto.randomUUID(), conversationId, principal: reader });
 }
 
+/** Records bounded Memory cursor trail visits at a Hub read/write authority boundary. */
+export function recordMemoryCursorTrail(
+  env: Env,
+  input: Parameters<PostgresPageRepository["recordCursorTrail"]>[0],
+) {
+  return repository(env).recordCursorTrail(input);
+}
+
 /** A private media ref may only be bound by a writer of its target Page. */
 export async function authorizePageMediaCommit(env: Env, authUser: AuthUser, value: Record<string, unknown>): Promise<void> {
   if (value.ownerKind !== "page_media") return;
@@ -278,6 +286,55 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   const base = "/api/spaces/:spaceId/pages";
   const run = <T>(c: Context<{ Bindings: Env }>, work: () => Promise<T>) =>
     work().then((result) => c.json(result as Record<string, unknown>, 200, NO_STORE), (error) => failure(c, error));
+  const waitUntilSafe = (c: Context<{ Bindings: Env }>, task: Promise<unknown>) => {
+    const guarded = task.then(() => undefined, () => undefined);
+    try {
+      c.executionCtx.waitUntil(guarded);
+    } catch {
+      // Unit tests often invoke Hono routes without an executionCtx.
+    }
+  };
+  const notifyAgentPageReading = (
+    c: Context<{ Bindings: Env }>,
+    authUser: AuthUser,
+    spaceId: string,
+    pageId: string,
+    blockId: string,
+    conversationId?: string,
+  ) => {
+    if (!authUser.agentRun) return;
+    scheduleAgentRunAttention(c, authUser.agentRun, {
+      containerKind: "page",
+      containerId: pageId,
+      blockId: blockId || pageId,
+      verb: "reading",
+      source: "explicit_read",
+    });
+    if (c.env.RELAY_PAGE_SESSION) {
+      waitUntilSafe(c, sessionCall(c.env, spaceId, pageId, "/internal/view", {
+        principal: sessionPrincipal(authUser, conversationId),
+        blockId,
+      }));
+    }
+  };
+  const withCachedChannelRoute = async <T>(
+    env: Env,
+    channelId: string,
+    tag: string,
+    execute: (requestId: string, spaceId?: string) => Promise<T>,
+  ): Promise<T> => {
+    const requestId = crypto.randomUUID();
+    const { placement, fromCache } = await postgresCachedMessageRoute(env, channelId, `${tag}:${requestId}`);
+    try {
+      return await execute(requestId, placement.spaceId);
+    } catch (error) {
+      if (fromCache && error instanceof PageControlError && error.status === 404) {
+        evictCachedMessageRoute(env, channelId);
+        return execute(crypto.randomUUID(), undefined);
+      }
+      throw error;
+    }
+  };
 
   app.post("/api/channels/:channelId/page-output", async (c) => {
     try {
@@ -300,6 +357,15 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         method: "POST", headers: { "content-type": "application/json", [RELAY_RUNTIME_CELL_HEADER]: ownerCell },
         body: JSON.stringify({ spaceId: bound.spaceId, principal: sessionPrincipal(auth), input }),
       }));
+      if (response.ok && input.type === "text" && input.target?.page) {
+        scheduleAgentRunAttention(c, bound, {
+          containerKind: "page",
+          containerId: input.target.page,
+          blockId: input.target.page,
+          verb: "writing",
+          source: "explicit_write",
+        });
+      }
       return relayResponse(response, NO_STORE);
     } catch (error) { return failure(c, error); }
   });
@@ -324,10 +390,45 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   })));
 
   // Ctrl+F: title and current text of every page the caller can read.
-  app.get(`${base}/search`, async (c) => run(c, async () => repository(c.env).search({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: await principal(c),
-    query: c.req.query("query") ?? "",
-  })));
+  app.get(`${base}/search`, async (c) => run(c, async () => {
+    const spaceId = c.req.param("spaceId");
+    const query = c.req.query("query") ?? "";
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const caller = runPrincipalOf(authUser);
+    const result = await repository(c.env).search({
+      requestId: crypto.randomUUID(), spaceId, principal: caller, query,
+    });
+    if (authUser.agentRun && result.results.length > 0) {
+      const top = result.results[0]!;
+      const topBlockId = top.blockId.trim() || top.pageId;
+      scheduleAgentRunAttention(c, authUser.agentRun, {
+        containerKind: "page",
+        containerId: top.pageId,
+        blockId: topBlockId,
+        verb: "reading",
+        source: "explicit_read",
+        object: query.trim().slice(0, 120) || undefined,
+      });
+      const conversationId = c.req.query("conversationId")?.trim() || authUser.agentRun.channelId;
+      if (conversationId) {
+        const entries = result.results.slice(0, 5).map((hit) => ({
+          pageId: hit.pageId,
+          blockId: hit.blockId.trim(),
+          verb: "reading" as const,
+          scope: "search" as const,
+          focusText: query.trim() || null,
+        }));
+        waitUntilSafe(c, repository(c.env).recordCursorTrail({
+          requestId: crypto.randomUUID(),
+          spaceId,
+          conversationId,
+          principal: caller,
+          entries,
+        }));
+      }
+    }
+    return result;
+  }));
 
   // The Pages list's Recent changes: the pages that changed last and what each change was.
   app.get(`${base}/recent-changes`, async (c) => run(c, async () => {
@@ -411,41 +512,33 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.get(`${base}/:pageId`, async (c) => run(c, async () => {
     const revision = c.req.query("revision");
-    const conversationId = c.req.query("conversationId");
-    const blockId = c.req.query("blockId");
+    const outline = Boolean(c.req.query("outline"));
+    const sectionId = c.req.query("section");
+    const rawBlockId = c.req.query("blockId");
+    const effectiveBlockId = rawBlockId?.trim() || sectionId?.trim() || "";
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
     const authUser = await requireAuth(c.req.raw, c.env);
+    const conversationId = c.req.query("conversationId")?.trim() || undefined;
+    const trailConversationId = conversationId ?? authUser.agentRun?.channelId;
+    const cursorScope = outline ? "outline" : effectiveBlockId ? "section" : "full";
     const result = await repository(c.env).read({
       requestId: crypto.randomUUID(), spaceId, pageId, principal: runPrincipalOf(authUser),
       ...(revision ? { revision: Number(revision) } : {}),
-      ...(conversationId ? { conversationId } : {}),
-      ...(blockId ? { blockId } : {}),
+      ...(trailConversationId ? { conversationId: trailConversationId } : {}),
+      ...(effectiveBlockId ? { blockId: effectiveBlockId } : {}),
+      ...(outline || !conversationId ? { skipImplicitLink: true } : {}),
+      cursorScope,
     });
     // An Agent reading a page shows on it, where someone has it open, and moves
     // its single-stream attention trace away from any previous Channel.
-    if (authUser.agentRun) {
-      const focusBlockId = blockId?.trim() || c.req.query("section")?.trim() || pageId;
-      scheduleAgentRunAttention(c, authUser.agentRun, {
-        containerKind: "page",
-        containerId: pageId,
-        blockId: focusBlockId,
-        verb: "reading",
-        source: "explicit_read",
-      });
-      if (c.env.RELAY_PAGE_SESSION) {
-        c.executionCtx.waitUntil(sessionCall(c.env, spaceId, pageId, "/internal/view", {
-          principal: sessionPrincipal(authUser, conversationId), blockId: blockId ?? "",
-        }).then(() => undefined, () => undefined));
-      }
-    }
+    notifyAgentPageReading(c, authUser, spaceId, pageId, effectiveBlockId, trailConversationId);
     // A large page is read a level at a time: its headings and their sizes, then the one section the
     // work is in. Neither is the page, so neither can be written back as it: a section goes back
     // through the edit's `sectionId`.
-    if (c.req.query("outline")) {
+    if (outline) {
       return { page: { ...result.page, body: "" }, outline: pageOutline(result.page.body) };
     }
-    const sectionId = c.req.query("section");
     if (sectionId !== undefined) {
       const section = pageSection(result.page.body, sectionId);
       if (!section) throw noSuchSection(sectionId);
@@ -837,12 +930,33 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!Number.isSafeInteger(since) || since < 1) throw new PageControlError("invalid_request", 400, "since is a revision");
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
-    const caller = await principal(c);
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const caller = runPrincipalOf(authUser);
     const read = (revision?: number) => repository(c.env).read({ requestId: crypto.randomUUID(), spaceId, pageId,
       principal: caller, ...(revision ? { revision } : {}) }).then((result) => result.page);
     const [head, before] = await Promise.all([read(), read(since)]);
     const { revisions } = await repository(c.env).history({ requestId: crypto.randomUUID(), spaceId, pageId,
       principal: caller, limit: 50 });
+    if (authUser.agentRun) {
+      notifyAgentPageReading(c, authUser, spaceId, pageId, "");
+      const conversationId = c.req.query("conversationId")?.trim() || authUser.agentRun.channelId;
+      if (conversationId) {
+        waitUntilSafe(c, repository(c.env).recordCursorTrail({
+          requestId: crypto.randomUUID(),
+          spaceId,
+          conversationId,
+          principal: caller,
+          entries: [{
+            pageId,
+            blockId: "",
+            verb: "reading",
+            scope: "changes",
+            revision: head.headRevision,
+            baseRevision: since,
+          }],
+        }));
+      }
+    }
     return {
       pageId, since, headRevision: head.headRevision,
       revisions: revisions.filter((revision) => revision.revision > since && revision.kind !== "suggestion")
@@ -1154,28 +1268,32 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     const channelId = c.req.param("channelId");
     const actor = await principal(c);
-    const requestId = crypto.randomUUID();
-    const { placement, fromCache } = await postgresCachedMessageRoute(c.env, channelId, `page-edits-route:${requestId}`);
-    try {
-      return await repository(c.env).conversationPageEdits({
+    return withCachedChannelRoute(c.env, channelId, "page-edits-route", (requestId, spaceId) =>
+      repository(c.env).conversationPageEdits({
         requestId,
         conversationId: channelId,
-        spaceId: placement.spaceId,
+        ...(spaceId ? { spaceId } : {}),
         messageIds: body.messageIds as string[],
         principal: actor,
-      });
-    } catch (error) {
-      if (fromCache && error instanceof PageControlError && error.status === 404) {
-        evictCachedMessageRoute(c.env, channelId);
-        return repository(c.env).conversationPageEdits({
-          requestId: crypto.randomUUID(),
-          conversationId: channelId,
-          messageIds: body.messageIds as string[],
-          principal: actor,
-        });
-      }
-      throw error;
-    }
+      }),
+    );
+  }));
+
+  // Durable Memory cursor trail for a Flow: every authorized read/edit visit to a Memory page/section.
+  app.get("/api/channels/:channelId/memory-cursor-trail", async (c) => run(c, async () => {
+    const channelId = c.req.param("channelId");
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit !== undefined && /^\d+$/u.test(rawLimit) ? Number(rawLimit) : undefined;
+    const actor = await principal(c);
+    return withCachedChannelRoute(c.env, channelId, "memory-cursor-trail", (requestId, spaceId) =>
+      repository(c.env).conversationCursorTrail({
+        requestId,
+        conversationId: channelId,
+        ...(spaceId ? { spaceId } : {}),
+        principal: actor,
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    );
   }));
 
   const daemonRead = <T>(c: Context<{ Bindings: Env }>, read: (caller: PagePrincipal) => Promise<T>) =>

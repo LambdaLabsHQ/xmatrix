@@ -275,7 +275,7 @@ export const SPACE_PURGE_STEPS: readonly { table: string; predicate: string }[] 
     "data.message_sequence_reservations", "data.messages",
     "data.block_evaluation_traces", "data.block_revisions", "data.container_blocks", "data.container_revisions", "data.container_block_events",
     "data.page_access",
-    "data.page_briefing_readers", "data.page_briefings", "data.page_co_writing", "data.page_comments", "data.page_guests", "data.page_links", "data.page_unlinks", "data.page_migrations",
+    "data.page_briefing_readers", "data.page_briefings", "data.page_co_writing", "data.page_comments", "data.page_cursor_trail", "data.page_guests", "data.page_links", "data.page_unlinks", "data.page_migrations",
     "data.page_overview_reads",
     "data.page_reads", "data.page_result_marks", "data.page_results",
     "data.page_revisions", "data.pages", "data.registration_access_changes",
