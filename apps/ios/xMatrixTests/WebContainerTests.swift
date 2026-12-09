@@ -963,6 +963,23 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(target?.absoluteString.contains("chan-42") == true)
     }
 
+    func testDefaultLaunchTabAndProcessTerminationFallbackStartOnFlow() {
+        XCTAssertEqual(WebContainerView.defaultLaunchTab, .messages)
+        XCTAssertEqual(AppConfiguration.mobileTabURL(WebContainerView.defaultLaunchTab).query?.contains("view=messages"), true)
+
+        let coordinator = WebContainerView.Coordinator(
+            webViewFactory: { RecordingWebView(frame: .zero, configuration: $0) },
+            runScript: { _, _ in },
+            askScript: { _, _, answer in answer(false) },
+            isBackgrounded: { false }
+        )
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        coordinator.attach(to: container)
+        let webView = page(coordinator)
+        webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
+        XCTAssertEqual(webView.requests.map(\.url), [AppConfiguration.mobileTabURL(.messages)])
+    }
+
     func testVideoCompressionPolicyTargetsLarge4KAndRemuxesMovWhileSkippingSmallMP4() {
         XCTAssertTrue(VideoCompressionPolicy.isVideo(typeIdentifier: "com.apple.quicktime-movie", fileExtension: "mov"))
         XCTAssertTrue(VideoCompressionPolicy.isVideo(typeIdentifier: "public.data", fileExtension: "MP4"))
