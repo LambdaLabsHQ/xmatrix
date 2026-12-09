@@ -61,7 +61,18 @@ interface PageGutterBlock {
   readonly timestamp: string | null;
   readonly compactTimeLabel: string | null;
   readonly meta: string | null;
-  readonly isHeading: boolean;
+}
+
+const GUTTER_AVATAR_PX = 20;
+
+/** Computes vertical top offset inside a top-level block so the 20px avatar centers on line 1. */
+function measureFirstLineAvatarOffset(dom: HTMLElement): number {
+  const style = window.getComputedStyle(dom);
+  const paddingTop = Number.parseFloat(style.paddingTop) || 0;
+  const parsedLineHeight = Number.parseFloat(style.lineHeight);
+  const fontSize = Number.parseFloat(style.fontSize) || 15;
+  const lineHeight = Number.isFinite(parsedLineHeight) ? parsedLineHeight : fontSize * 1.65;
+  return Math.max(0, Math.round(paddingTop + (lineHeight - GUTTER_AVATAR_PX) / 2));
 }
 
 /**
@@ -109,7 +120,6 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
         timestamp: newest.at,
         compactTimeLabel: formatRelativeAge(newest.at),
         meta: summary.writing ? "being written" : null,
-        isHeading: node.type.name === "heading",
       });
     });
     return entries;
@@ -131,8 +141,7 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
         if (!(dom instanceof HTMLElement)) continue;
         const rect = dom.getBoundingClientRect();
         if (rect.height <= 0) continue;
-        // Align 20px avatar cleanly with the first line of prose or heading.
-        const firstLineOffset = item.isHeading ? 5 : 2;
+        const firstLineOffset = measureFirstLineAvatarOffset(dom);
         nextTops.set(item.pos, Math.round(rect.top - frameRect.top + firstLineOffset));
       }
       setLayout({ availableLeftPx, tops: nextTops });
@@ -199,10 +208,10 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
     };
   }, [blocks.length, frame, view]);
 
-  if (blocks.length === 0 || layout.availableLeftPx < 36) return null;
-  const gutterLayout = layout.availableLeftPx >= 104 ? "inline" : "stacked";
-  const showTime = layout.availableLeftPx >= 44;
-  const gapPx = gutterLayout === "inline" ? 14 : 10;
+  if (blocks.length === 0 || layout.availableLeftPx < 44) return null;
+  const gutterLayout = layout.availableLeftPx >= 116 ? "inline" : "stacked";
+  const showTime = layout.availableLeftPx >= 48;
+  const stackedSlotPx = Math.min(layout.availableLeftPx, 56);
 
   return (
     <div data-testid="page-author-gutter-layer" className="pointer-events-none absolute inset-0 z-10">
@@ -220,8 +229,12 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
             meta={item.meta}
             showTime={showTime}
             layout={gutterLayout}
-            style={{ top, right: "100%", paddingRight: gapPx }}
-            className="inline-flex absolute box-content"
+            style={
+              gutterLayout === "stacked"
+                ? { top, right: "100%", width: stackedSlotPx }
+                : { top, right: "100%", paddingRight: 16 }
+            }
+            className={gutterLayout === "stacked" ? "inline-flex absolute box-border" : "inline-flex absolute box-content"}
           />
         );
       })}

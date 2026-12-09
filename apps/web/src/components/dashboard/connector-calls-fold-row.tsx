@@ -4,7 +4,7 @@ import { memo, useMemo, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Clock3, Lock, TriangleAlert } from "lucide-react";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
-import { BlockAuthorGutter } from "./block-author-gutter";
+import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { Face } from "./face";
@@ -66,22 +66,19 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
         </span>
       ))}
 
-      {!compactLayout && !inPageMargin && !insideFold && authors.length > 0 && (
-        <BlockAuthorGutter
-          authors={authors}
-          timestamp={message.sentAt}
-          meta={`${calls.length} connector calls`}
-          className={cn(
-            "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.5rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
-            message.continuation ? "top-[6px]" : "top-[16px]",
-          )}
-        />
-      )}
-
       <div className={insideFold
         ? (compactLayout ? "pl-3 pr-4" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
         : (compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}
       >
+        <div className="relative">
+        {!compactLayout && !inPageMargin && !insideFold && authors.length > 0 && (
+          <BlockAuthorGutter
+            authors={authors}
+            timestamp={message.sentAt}
+            meta={`${calls.length} connector calls`}
+            className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[3px]")}
+          />
+        )}
         <div className="-mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] leading-[1.4] text-muted-foreground hover:bg-muted/35">
           <button
             type="button"
@@ -167,6 +164,7 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
               </span>
             )}
           </button>
+        </div>
         </div>
       </div>
 
