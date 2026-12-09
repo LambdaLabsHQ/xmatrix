@@ -13,19 +13,19 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import renderMarkdown, { type Components } from "react-markdown";
-import { nornRunBlock, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
-import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
+import { markdownToPageJson, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
-import {
-  collapsedMessagePreview,
-  createMessageMarkdownComponents,
-} from "./workspace-shell-formatters";
+import { collapsedMessagePreview } from "./workspace-shell-formatters";
 import { ConnectorCommandChip, MarkdownSourceBaseOffsetProvider, MentionRichText } from "./mention-read-chip";
 import { RICH_MESSAGE_CLASS_NAME, RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { cn } from "@/lib/utils";
-import { messageUrlTransform, picturingComponents, recordMessagePictures } from "./inline-pictures";
+import { pageJsonToHast } from "./page-doc-hast";
+import {
+  PAGE_DOC_COLLABORATIVE_CURSOR_TAG,
+  renderPageHastToReact,
+  type PageHastRenderOptions,
+} from "./page-doc-react-renderer";
 import {
   PageCollaborativeCursor,
   type CollaborativeCursorNodeOptions,
@@ -33,7 +33,6 @@ import {
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
-  INLINE_COMMENT_SLOT_TAG,
   applyCollaborativeSelectionsToHast,
   collectVisibleHastText,
   normalizeSelectionRange,
@@ -45,8 +44,6 @@ import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
-
-export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
 
 /** Inline blinking collaborative caret matching Pages' `.ProseMirror-yjs-cursor` (thin bar + top square flag). */
 export function WorkingCursorCaret({ color, className }: { color: string; className?: string }) {
@@ -99,7 +96,7 @@ export interface RichMessageCollaborativeCursor {
 const CARET_BLOCK_CONTAINERS = new Set([
   "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "td", "th", "dd", "dt", "section", "ul", "ol",
 ]);
-const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
+const COLLABORATIVE_CURSOR_TAG = PAGE_DOC_COLLABORATIVE_CURSOR_TAG;
 const CollaborativeCursorContext = createContext<RichMessageCollaborativeCursor | undefined>(undefined);
 export type InlineCommentSlotRenderFn = (
   commentIds: readonly string[],
@@ -430,7 +427,10 @@ type RichMessageInput = {
   collapsed?: boolean;
   /** True while actively streaming a live reply: enables O(1) per-block incremental Markdown caching. */
   streaming?: boolean;
-  components?: Components;
+  /** Intercepts internal app links (e.g. `/channels/...`, `/pages/...`) without full reload. */
+  onOpenInternalAppLink?: (href: string) => boolean;
+  /** False for private connector results so external images & MediaLink previews never fire network requests. */
+  allowExternalMedia?: boolean;
   connector?: ConnectorInvocation;
   /** Draws the connector command with what it returned, in place of its plain chip. */
   connectorChip?: (invocation: ConnectorInvocation, text: string) => ReactNode;
@@ -446,54 +446,43 @@ export const RichMessageContent = memo(function RichMessageContent(input: RichMe
   return prepareRichMessageContent(input).content;
 });
 
-/** Marks each top-level `norn run` fenced block with its 0-based index, matching the Hub's `nornProgramsIn`. */
-function remarkNornRunBlocks(counter: { count: number }) {
-  return (tree: { children?: Array<{ type?: string; lang?: string | null; meta?: string | null; data?: { hProperties?: Record<string, unknown> } }> }) => {
-    for (const node of tree.children ?? []) {
-      if (node.type !== "code") continue;
-      const info = [node.lang, node.meta].filter(Boolean).join(" ");
-      if (!nornRunBlock(info)) continue;
-      node.data ??= {};
-      node.data.hProperties = { ...node.data.hProperties, "data-norn-run-index": String(counter.count++) };
-    }
-  };
-}
-
 interface CachedStableBlock {
   readonly node: ReactNode;
   readonly picturedPlaces: readonly number[];
   readonly nornRunBlockCount: number;
 }
 
+type InternalLinkHandler = (href: string) => boolean;
+const DEFAULT_LINK_HANDLER_KEY = {};
 const STABLE_BLOCK_CACHE_LIMIT = 1024;
-const stableBlockCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
+const stableBlockCacheByHandler = new WeakMap<object, Map<string, CachedStableBlock>>();
 const STATIC_MESSAGE_CACHE_LIMIT = 1024;
-const staticMessageCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
+const staticMessageCacheByHandler = new WeakMap<object, Map<string, CachedStableBlock>>();
 
-function getComponentsMarkdownCache(
-  byComponents: WeakMap<Components, Map<string, CachedStableBlock>>,
-  components: Components,
+function getHandlerMarkdownCache(
+  byHandler: WeakMap<object, Map<string, CachedStableBlock>>,
+  handler: InternalLinkHandler | undefined,
 ): Map<string, CachedStableBlock> {
-  let cache = byComponents.get(components);
+  const bucketKey: object = handler ?? DEFAULT_LINK_HANDLER_KEY;
+  let cache = byHandler.get(bucketKey);
   if (!cache) {
     cache = new Map();
-    byComponents.set(components, cache);
+    byHandler.set(bucketKey, cache);
   }
   return cache;
 }
 
 function renderCachedMarkdownEntry(params: {
-  readonly byComponents: WeakMap<Components, Map<string, CachedStableBlock>>;
+  readonly byHandler: WeakMap<object, Map<string, CachedStableBlock>>;
   readonly limit: number;
   readonly key: string;
   readonly source: string;
-  readonly baseComponents: Components;
-  readonly resolvedComponents: Components;
+  readonly renderOptions: PageHastRenderOptions;
   readonly nornStartIndex: number;
   readonly refreshLru?: boolean;
 }): CachedStableBlock {
-  const { byComponents, limit, key, source, baseComponents, resolvedComponents, nornStartIndex, refreshLru } = params;
-  const cache = getComponentsMarkdownCache(byComponents, baseComponents);
+  const { byHandler, limit, key, source, renderOptions, nornStartIndex, refreshLru } = params;
+  const cache = getHandlerMarkdownCache(byHandler, renderOptions.onOpenInternalAppLink);
   const hit = cache.get(key);
   if (hit) {
     if (refreshLru) {
@@ -505,15 +494,9 @@ function renderCachedMarkdownEntry(params: {
 
   const blockPictures = new Set<number>();
   const blockNorn = { count: nornStartIndex };
-  const rehypePlugins = [[recordMessagePictures, blockPictures]];
-
-  const node = renderMarkdown({
-    children: source,
-    remarkPlugins: [...markdownRemarkPlugins, [remarkNornRunBlocks, blockNorn]],
-    rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
-    urlTransform: messageUrlTransform,
-    components: resolvedComponents,
-  });
+  const doc = markdownToPageJson(source, { includeSourceSpans: true });
+  const tree = pageJsonToHast(doc, blockPictures, blockNorn);
+  const node = renderPageHastToReact(tree, renderOptions);
 
   const entry: CachedStableBlock = {
     node,
@@ -530,16 +513,15 @@ function renderCachedMarkdownEntry(params: {
 
 function renderCachedStaticMessage(
   markdownBody: string,
-  baseComponents: Components,
-  resolvedComponents: Components,
+  renderOptions: PageHastRenderOptions,
 ): CachedStableBlock {
+  const mediaFlag = renderOptions.allowExternalMedia === false ? "0" : "1";
   return renderCachedMarkdownEntry({
-    byComponents: staticMessageCacheByComponents,
+    byHandler: staticMessageCacheByHandler,
     limit: STATIC_MESSAGE_CACHE_LIMIT,
-    key: markdownBody,
+    key: `${mediaFlag}\0${markdownBody}`,
     source: markdownBody,
-    baseComponents,
-    resolvedComponents,
+    renderOptions,
     nornStartIndex: 0,
     refreshLru: true,
   });
@@ -547,29 +529,28 @@ function renderCachedStaticMessage(
 
 function renderCachedStableBlock(
   blockBody: string,
-  baseComponents: Components,
-  resolvedComponents: Components,
+  renderOptions: PageHastRenderOptions,
   nornStartIndex: number,
 ): CachedStableBlock {
+  const mediaFlag = renderOptions.allowExternalMedia === false ? "0" : "1";
   return renderCachedMarkdownEntry({
-    byComponents: stableBlockCacheByComponents,
+    byHandler: stableBlockCacheByHandler,
     limit: STABLE_BLOCK_CACHE_LIMIT,
-    key: `${nornStartIndex}\0${blockBody}`,
+    key: `${mediaFlag}\0${nornStartIndex}\0${blockBody}`,
     source: blockBody,
-    baseComponents,
-    resolvedComponents,
+    renderOptions,
     nornStartIndex,
   });
 }
 
-/** Prepare the displayed body and the attachments it actually draws together.
- * react-markdown's synchronous API runs its plugins now and returns React nodes;
- * only those image nodes consume attachments from the message's fallback grid. */
+/** Prepare the displayed body and the attachments it actually draws together
+ * using `@xmatrix/protocol`'s single `pageSchema` AST (`markdownToPageJson`). */
 export function prepareRichMessageContent({
   body,
   collapsed = false,
   streaming = false,
-  components = messageMarkdownComponents,
+  onOpenInternalAppLink,
+  allowExternalMedia = true,
   connector,
   connectorChip,
   collaborativeCursor,
@@ -606,16 +587,19 @@ export function prepareRichMessageContent({
     ? renderedBody.slice(0, invocation.end).replace(/[^\r\n]/g, " ") + renderedBody.slice(invocation.end)
     : renderedBody;
 
-  const baseComponents = picturingComponents(components);
+  const baseRenderOptions: PageHastRenderOptions = {
+    ...(onOpenInternalAppLink ? { onOpenInternalAppLink } : {}),
+    allowExternalMedia,
+  };
   const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
   const hasCommentAnchors = activeSelections.some((selection) => selection.kind === "anchor" && Boolean(selection.commentId));
-  const resolvedComponents = collaborativeCursor || hasCommentAnchors
-    ? ({
-        ...baseComponents,
-        ...(collaborativeCursor ? { [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot } : {}),
-        ...(hasCommentAnchors ? { [INLINE_COMMENT_SLOT_TAG]: InlineCommentSlot } : {}),
-      } as Components)
-    : baseComponents;
+  const activeRenderOptions: PageHastRenderOptions = collaborativeCursor || hasCommentAnchors
+    ? {
+        ...baseRenderOptions,
+        ...(collaborativeCursor ? { renderCollaborativeCursor: () => <CollaborativeCursorSlot /> } : {}),
+        ...(hasCommentAnchors ? { renderInlineCommentSlot: (rawIds) => <InlineCommentSlot data-comment-ids={rawIds} /> } : {}),
+      }
+    : baseRenderOptions;
   // Use the exact same top-level block split during streaming AND after commit so
   // finalizing a streamed block never swaps React tree shape or remounts DOM nodes.
   const canSplitMarkdownBlocks = !collapsed && !renderPlainText && !command
@@ -638,27 +622,16 @@ export function prepareRichMessageContent({
     );
   } else {
     const renderActiveChunk = (chunk: string, rawSource?: string) => {
-      const rehypePlugins = collaborativeCursor || activeSelections.length > 0
-        ? [
-          [recordMessagePictures, picturedPlaces],
-          [
-            rehypeCollaborativeCursor,
-            collaborativeCursor,
-            {
-              ...(rawSource ? { rawSource } : {}),
-              ...(activeSelections.length > 0 ? { selections: activeSelections } : {}),
-              ...(visualLineBreaks && visualLineBreaks.size > 0 ? { visualLineBreaks } : {}),
-            },
-          ],
-        ]
-        : [[recordMessagePictures, picturedPlaces]];
-      return renderMarkdown({
-        children: chunk,
-        remarkPlugins: [...markdownRemarkPlugins, [remarkNornRunBlocks, nornRunBlocks]],
-        rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
-        urlTransform: messageUrlTransform,
-        components: resolvedComponents,
-      });
+      const doc = markdownToPageJson(chunk, { includeSourceSpans: true });
+      const tree = pageJsonToHast(doc, picturedPlaces, nornRunBlocks);
+      if (collaborativeCursor || activeSelections.length > 0) {
+        rehypeCollaborativeCursor(collaborativeCursor, {
+          ...(rawSource ? { rawSource } : {}),
+          ...(activeSelections.length > 0 ? { selections: activeSelections } : {}),
+          ...(visualLineBreaks && visualLineBreaks.size > 0 ? { visualLineBreaks } : {}),
+        })(tree);
+      }
+      return renderPageHastToReact(tree, activeRenderOptions);
     };
 
     const split = canSplitMarkdownBlocks ? splitStreamingMarkdownBlocks(markdownBody) : null;
@@ -667,8 +640,7 @@ export function prepareRichMessageContent({
       for (let i = 0; i < split.stableBlocks.length; i += 1) {
         const cached = renderCachedStableBlock(
           split.stableBlocks[i]!,
-          components,
-          baseComponents,
+          baseRenderOptions,
           nornRunBlocks.count,
         );
         for (const place of cached.picturedPlaces) picturedPlaces.add(place);
@@ -685,8 +657,7 @@ export function prepareRichMessageContent({
         if (!collaborativeCursor) {
           const cachedTail = renderCachedStableBlock(
             split.activeTail,
-            components,
-            baseComponents,
+            baseRenderOptions,
             nornRunBlocks.count,
           );
           for (const place of cachedTail.picturedPlaces) picturedPlaces.add(place);
@@ -717,7 +688,7 @@ export function prepareRichMessageContent({
         </>
       );
     } else if (!streaming && !collaborativeCursor && activeSelections.length === 0) {
-      const cached = renderCachedStaticMessage(markdownBody, components, baseComponents);
+      const cached = renderCachedStaticMessage(markdownBody, baseRenderOptions);
       for (const place of cached.picturedPlaces) picturedPlaces.add(place);
       nornRunBlocks.count += cached.nornRunBlockCount;
       prose = cached.node;

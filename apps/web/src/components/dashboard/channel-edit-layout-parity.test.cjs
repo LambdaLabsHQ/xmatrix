@@ -228,7 +228,6 @@ function editSelectorSpec(sel) {
 
 function extractCssModel() {
   const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
-  const formattersSrc = readFile("apps/web/src/components/dashboard/workspace-shell-formatters.tsx");
   const proseTypographySrc = readFile("apps/web/src/components/dashboard/document-prose-typography.ts");
   const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
@@ -248,21 +247,34 @@ function extractCssModel() {
     }
     return out;
   };
-  const proseReadMap = extractProseMap("DOCUMENT_PROSE_READ_CLASS");
-  const proseEditMap = extractProseMap("DOCUMENT_PROSE_EDIT_CLASS");
-  assert.deepEqual(
-    Object.keys(proseReadMap).sort(),
-    Object.keys(proseEditMap).sort(),
-    "DOCUMENT_PROSE_READ_CLASS and DOCUMENT_PROSE_EDIT_CLASS must have identical element keys",
+  assert.ok(
+    !proseTypographySrc.includes("DOCUMENT_PROSE_READ_CLASS") && !proseTypographySrc.includes("DOCUMENT_PROSE_EDIT_CLASS"),
+    "Read and Edit must share one single DOCUMENT_PROSE_CONTAINER_CLASS without split Read/Edit maps",
   );
+  const proseElementMap = extractProseMap("DOCUMENT_PROSE_ELEMENT_CLASS");
+  const proseContainerMatch = /export const DOCUMENT_PROSE_CONTAINER_CLASS = \[([\s\S]*?)\]\.join\(" "\);/.exec(proseTypographySrc);
+  assert.ok(proseContainerMatch, "DOCUMENT_PROSE_CONTAINER_CLASS must exist in document-prose-typography.ts");
+  assert.ok(
+    rowFramesSrc.includes("${DOCUMENT_PROSE_CONTAINER_CLASS}"),
+    "RICH_MESSAGE_CLASS_NAME must embed DOCUMENT_PROSE_CONTAINER_CLASS so Read and Edit share one prose stylesheet",
+  );
+  assert.ok(
+    liveEditorSrc.includes("LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS,") && liveEditorSrc.includes("RICH_MESSAGE_CLASS_NAME,"),
+    "LiveBlockEditor must apply RICH_MESSAGE_CLASS_NAME so Edit inherits the exact same DOCUMENT_PROSE_CONTAINER_CLASS as Read",
+  );
+
+  const sharedProseTokens = [];
+  for (const m of proseContainerMatch[1].matchAll(/"([^"]+)"|DOCUMENT_PROSE_ELEMENT_CLASS\.([a-zA-Z0-9_]+)/g)) {
+    const raw = m[1] ?? proseElementMap[m[2]];
+    assert.ok(raw, `Missing DOCUMENT_PROSE_ELEMENT_CLASS.${m[2]}`);
+    for (const tok of raw.split(/\s+/).filter(Boolean)) sharedProseTokens.push(tok);
+  }
 
   const liveTypoMatch = /const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn\(([\s\S]*?)\n\);/.exec(liveEditorSrc);
   assert.ok(liveTypoMatch, "LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS must exist");
-  const liveTokens = [];
-  for (const m of liveTypoMatch[1].matchAll(/"([^"]+)"|DOCUMENT_PROSE_EDIT_CLASS\.([a-zA-Z0-9_]+)/g)) {
-    const raw = m[1] ?? proseEditMap[m[2]];
-    assert.ok(raw, `Missing DOCUMENT_PROSE_EDIT_CLASS.${m[2]}`);
-    for (const tok of raw.split(/\s+/).filter(Boolean)) liveTokens.push(tok);
+  const liveTokens = [...sharedProseTokens];
+  for (const m of liveTypoMatch[1].matchAll(/"([^"]+)"/g)) {
+    for (const tok of m[1].split(/\s+/).filter(Boolean)) liveTokens.push(tok);
   }
   const pClassMatch = /export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "([^"]+)"/.exec(rowFramesSrc);
   assert.ok(pClassMatch, "RICH_MESSAGE_PARAGRAPH_CLASS_NAME must exist");
@@ -299,6 +311,17 @@ function extractCssModel() {
     ["true", "backdrop-filter", "none"],
   ];
 
+  const addArbitraryToken = (rules, nextOrder, tok) => {
+    const m = /^\[([^\]]+)\]:(.+)$/.exec(tok);
+    if (!m) return;
+    const pred = editSelectorPred(m[1]);
+    if (!pred) return;
+    const spec = editSelectorSpec(m[1]);
+    for (const decl of parseTwDecl(m[2])) {
+      rules.push({ pred, layer: "utilities", spec, important: decl.important, order: nextOrder(), prop: decl.prop, val: decl.val });
+    }
+  };
+
   // --- EDIT RULES ---
   const editRules = [];
   let eSeq = 1;
@@ -314,14 +337,7 @@ function extractCssModel() {
       editRules.push({ pred: "true", layer: "utilities", spec: 100, important: false, order: eSeq++, prop: "white-space", val: "normal" });
       continue;
     }
-    const m = /^\[([^\]]+)\]:(.+)$/.exec(tok);
-    if (!m) continue;
-    const pred = editSelectorPred(m[1]);
-    if (!pred) continue;
-    const spec = editSelectorSpec(m[1]);
-    for (const decl of parseTwDecl(m[2])) {
-      editRules.push({ pred, layer: "utilities", spec, important: decl.important, order: eSeq++, prop: decl.prop, val: decl.val });
-    }
+    addArbitraryToken(editRules, () => eSeq++, tok);
   }
   // Extract split image classes from LiveBlockImageNodeView + shared message-media-frame
   // (natural markdown image vs attachment tile; video shares the tile path's read parity).
@@ -444,8 +460,13 @@ function extractCssModel() {
       editRules.push({ pred: "(= tag 14)", layer: tablesLayer, spec: 101, important: false, order: eSeq++, prop: "width", val: "100%" });
     }
   }
-  // Unlayered page-document.css task rules
-  if (/:is\(\.page-document, \.app-live-block-editor\) li\.page-task/.test(pageDocCss)) {
+  // Unlayered page-document.css task rules (shared identically by Page, Channel Read `.app-document-prose`, and Edit `.app-live-block-editor`)
+  const hasUnifiedTaskRule = /:is\(\.page-document,\s*\.app-document-prose,\s*\.app-live-block-editor\)\s+li\.page-task/.test(pageDocCss);
+  assert.ok(
+    hasUnifiedTaskRule,
+    "page-document.css must style li.page-task uniformly across .page-document, .app-document-prose (Read), and .app-live-block-editor (Edit)",
+  );
+  if (hasUnifiedTaskRule) {
     editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "display", val: "flex" });
     editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "list-style-type", val: "none" });
     editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "margin-left", val: "-1.5em" });
@@ -456,10 +477,20 @@ function extractCssModel() {
   }
 
   // --- READ RULES ---
+  // Read mode inherits the EXACT SAME `DOCUMENT_PROSE_CONTAINER_CLASS` via `RICH_MESSAGE_CLASS_NAME`
+  // and the exact same unlayered `li.page-task` rule in `page-document.css`.
   const readRules = [];
   let rSeq = 1;
   for (const [pred, prop, val] of baseDefaults) {
     readRules.push({ pred, layer: "base", spec: 1, important: false, order: rSeq++, prop, val });
+  }
+  for (const tok of sharedProseTokens) {
+    addArbitraryToken(readRules, () => rSeq++, tok);
+  }
+  if (hasUnifiedTaskRule) {
+    readRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: rSeq++, prop: "display", val: "flex" });
+    readRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: rSeq++, prop: "list-style-type", val: "none" });
+    readRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: rSeq++, prop: "margin-left", val: "-1.5em" });
   }
   function addReadTokens(pred, tokenStr) {
     for (const tok of tokenStr.split(/\s+/).filter(Boolean)) {
@@ -467,36 +498,11 @@ function extractCssModel() {
         readRules.push({ pred: `(and ${pred} is_first)`, layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
         continue;
       }
-      if (tok === "space-y-1") {
-        readRules.push({ pred: "(and (or (= tag 10) (= tag 11)) prev_is_li)", layer: "utilities", spec: 100, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
-        continue;
-      }
       for (const decl of parseTwDecl(tok)) {
         readRules.push({ pred, layer: "utilities", spec: 100, important: decl.important, order: rSeq++, prop: decl.prop, val: decl.val });
       }
     }
   }
-  addReadTokens("(= tag 0)", pClassMatch[1]);
-  for (const [pred, key, re] of [
-    ["(= tag 1)", "h1", /h1:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h1\}/],
-    ["(= tag 2)", "h2", /h2:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h2\}/],
-    ["(= tag 3)", "h3", /h3:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h3\}/],
-    ["(= tag 4)", "h4", /h4:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h4\}/],
-    ["(= tag 5)", "h5", /h5:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h5\}/],
-    ["(= tag 6)", "h6", /h6:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h6\}/],
-    ["(= tag 17)", "hr", /hr:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.hr\}/],
-    ["(= tag 7)", "blockquote", /blockquote:[\s\S]*?className=\{DOCUMENT_PROSE_READ_CLASS\.blockquote\}/],
-    ["(= tag 8)", "ul", /ul:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.ul\}/],
-    ["(= tag 9)", "ol", /ol:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.ol\}/],
-    ["(= tag 13)", "inlineCode", /return <code className=\{DOCUMENT_PROSE_READ_CLASS\.inlineCode\}/],
-    ["(= tag 15)", "th", /th:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.th\}/],
-    ["(= tag 16)", "td", /td:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.td\}/],
-  ]) {
-    assert.ok(re.test(formattersSrc), `Read formatter must reference DOCUMENT_PROSE_READ_CLASS.${key} verbatim`);
-    assert.ok(proseReadMap[key], `Expected DOCUMENT_PROSE_READ_CLASS.${key}`);
-    addReadTokens(pred, proseReadMap[key]);
-  }
-  addReadTokens("(= tag 11)", "list-none -ml-[1.5em] flex items-start gap-[0.5em]");
   addReadTokens("(= tag 14)", `${tableScrollMatch[1].replace(/\boverflow-x-auto\b/g, "")} ${tableClassMatch[1]} table-auto overflow-visible`);
   // Extract table-scoped `[&_:is(th,td)]:...` rules from MESSAGE_TABLE_CLASS_NAME
   for (const tok of tableClassMatch[1].split(/\s+/)) {
@@ -537,14 +543,11 @@ function extractCssModel() {
   );
   addReadTokens("(= tag 21)", readVideoClass);
   // globals.css @layer utilities rules for nested lists and task items
-  if (/\.xmatrix-app \.rich-message li > p:first-of-type/.test(globalsSrc)) {
+  if (/\.xmatrix-app \.rich-message li > div > p:first-child/.test(globalsSrc)) {
     readRules.push({ pred: "(and (= tag 0) (or (= parent 2) (= parent 3)) is_first)", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
   }
-  if (/\.xmatrix-app \.rich-message li > :is\(ul, ol\)/.test(globalsSrc)) {
-    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (= parent 2))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
-  }
-  if (/\.xmatrix-app \.rich-message li\.task-list-item > div > :is\(ul, ol\)/.test(globalsSrc)) {
-    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (= parent 3))", layer: "utilities", spec: 302, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
+  if (/\.xmatrix-app \.rich-message li > div > :is\(ul, ol\)/.test(globalsSrc)) {
+    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (or (= parent 2) (= parent 3)))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
   }
   readRules.push({ pred: "(= tag 13)", layer: "unlayered", spec: 201, important: true, order: rSeq++, prop: "border-radius", val: "var(--app-field-shell-radius)" });
 
@@ -808,51 +811,59 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     );
   }
 
-  // Closed-world Read-renderer inventory gate:
-  // Every custom element rendered in Read mode (`createMessageMarkdownComponents`) MUST be
-  // explicitly mapped to a verified Edit-mode counterpart so future Read-only features cannot
-  // silently bypass Read/Edit parity verification.
-  const formattersSrc = readFile("apps/web/src/components/dashboard/workspace-shell-formatters.tsx");
-  const componentsBlock = /const components: Components = \{([\s\S]*?)\n  \};\n  if \(onOpenInternalAppLink\)/u.exec(formattersSrc);
-  assert.ok(componentsBlock, "Expected components literal inside createMessageMarkdownComponents");
-  const readComponentKeys = [...componentsBlock[1].matchAll(/^  ([a-z0-9]+):/gmu)].map((m) => m[1]).sort();
-  const VERIFIED_READ_EDIT_COUNTERPARTS = [
-    "a",
-    "blockquote",
-    "code",
-    "del",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "hr",
-    "img",
-    "input",
-    "li",
-    "ol",
-    "p",
-    "pre",
-    "section",
-    "span",
-    "table",
-    "td",
-    "th",
-    "ul",
-  ].sort();
+  // Closed-world single-engine gate:
+  // 1. ZERO `react-markdown` imports anywhere in `apps/web/src/components/dashboard/`.
+  // 2. Both Read (`workspace-shell-rich-message.tsx`) and Edit (`packages/protocol/src/page-document.ts`)
+  //    parse Markdown via `@xmatrix/protocol`'s single `markdownToPageJson` (`pageSchema` AST).
+  // 3. `RENDERED_PAGE_SCHEMA_NODES` and `RENDERED_PAGE_SCHEMA_MARKS` in `page-doc-react-renderer.tsx`
+  //    MUST match `pageSchema.nodes` and `pageSchema.marks` with exact 1-to-1 equality.
+  const dashboardDir = path.join(ROOT, "apps/web/src/components/dashboard");
+  const reactMarkdownViolations = [];
+  for (const entry of fs.readdirSync(dashboardDir)) {
+    if (!/\.(?:ts|tsx)$/u.test(entry)) continue;
+    const src = fs.readFileSync(path.join(dashboardDir, entry), "utf8");
+    if (/from\s+["']react-markdown["']/u.test(src)) {
+      reactMarkdownViolations.push(entry);
+    }
+  }
   assert.deepEqual(
-    readComponentKeys,
-    VERIFIED_READ_EDIT_COUNTERPARTS,
-    "Read-mode markdown components changed without updating the Read/Edit parity manifest & Z3 proof",
+    reactMarkdownViolations,
+    [],
+    "Channel dashboard must not import react-markdown; Read and Edit must share @xmatrix/protocol pageSchema via markdownToPageJson",
   );
 
-  // Closed-world Edit-schema inventory gate:
-  // Every ProseMirror node & mark in `pageSchema` MUST be explicitly accounted for so
-  // adding a new Edit node/mark cannot silently skip Read/Edit parity verification.
+  const richMessageSrc = readFile("apps/web/src/components/dashboard/workspace-shell-rich-message.tsx");
+  const pageDocumentSrc = readFile("packages/protocol/src/page-document.ts");
+  const pageDocHastSrc = readFile("apps/web/src/components/dashboard/page-doc-hast.ts");
+  assert.ok(
+    richMessageSrc.includes("markdownToPageJson("),
+    "Channel Read mode must parse Markdown via shared @xmatrix/protocol markdownToPageJson",
+  );
+  assert.ok(
+    pageDocumentSrc.includes("markdownToPageJson("),
+    "Edit mode markdownToPageDoc must build from the same shared markdownToPageJson",
+  );
+
+  const extractStringList = (src, constName) => {
+    const m = new RegExp(`const ${constName} = \\[([\\s\\S]*?)\\] as const;`).exec(src);
+    assert.ok(m, `Expected ${constName} in page-doc-hast.ts`);
+    return [...m[1].matchAll(/"([a-z_]+)"/g)].map((hit) => hit[1]).sort();
+  };
   const { pageSchema } = require("@xmatrix/protocol/page-document");
+  const schemaNodes = Object.keys(pageSchema.nodes).sort();
+  const schemaMarks = Object.keys(pageSchema.marks).sort();
   assert.deepEqual(
-    Object.keys(pageSchema.nodes).sort(),
+    extractStringList(pageDocHastSrc, "RENDERED_PAGE_SCHEMA_NODES"),
+    schemaNodes,
+    "Read renderer RENDERED_PAGE_SCHEMA_NODES must match pageSchema.nodes 1-to-1",
+  );
+  assert.deepEqual(
+    extractStringList(pageDocHastSrc, "RENDERED_PAGE_SCHEMA_MARKS"),
+    schemaMarks,
+    "Read renderer RENDERED_PAGE_SCHEMA_MARKS must match pageSchema.marks 1-to-1",
+  );
+  assert.deepEqual(
+    schemaNodes,
     [
       "blockquote",
       "bullet_list",
@@ -873,11 +884,11 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
       "table_row",
       "text",
     ],
-    "Edit-mode pageSchema.nodes changed without updating the Read/Edit parity manifest & Z3 proof",
+    "pageSchema.nodes changed without updating Read/Edit parity manifest & Z3 proof",
   );
   assert.deepEqual(
-    Object.keys(pageSchema.marks).sort(),
+    schemaMarks,
     ["code", "em", "link", "strike", "strong"],
-    "Edit-mode pageSchema.marks changed without updating the Read/Edit parity manifest & Z3 proof",
+    "pageSchema.marks changed without updating Read/Edit parity manifest & Z3 proof",
   );
 });

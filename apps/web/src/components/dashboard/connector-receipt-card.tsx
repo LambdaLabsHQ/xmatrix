@@ -1,6 +1,5 @@
 "use client";
 
-import type { Components } from "react-markdown";
 import { Ban, CircleCheck, CircleMinus, CircleX, Clock, Lock } from "lucide-react";
 import type { ConnectorReceiptEntry, ConnectorReceiptStatus } from "@xmatrix/protocol";
 import { statusInkClass, type StatusTone } from "@/components/ui/status-tone";
@@ -37,12 +36,12 @@ export const CONNECTOR_RECEIPT_DETAIL_CLASS =
  * statement, what ran and how it ended, then what it returned. Private results have a separate owner view;
  * a legacy call with no retained original stays caller-only.
  */
-export function ConnectorReceiptCard({ entries, collapsed = false, components, privateResult }: {
+export function ConnectorReceiptCard({ entries, collapsed = false, onOpenInternalAppLink, privateResult }: {
   entries: readonly ConnectorReceiptEntry[];
   privateResult?: { channelId: string; messageId: string; ownerUserId: string; token: string | null };
   /** A long receipt folds its results under the row's "Show more". Channel prose does not. */
   collapsed?: boolean;
-  components: Components;
+  onOpenInternalAppLink?: (href: string) => boolean;
 }) {
   return (
     <div className={CONNECTOR_RECEIPT_CLASS} data-testid="connector-receipt">
@@ -71,7 +70,7 @@ export function ConnectorReceiptCard({ entries, collapsed = false, components, p
               <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}><GmailMessageCard message={email} /></div>
             ) : result ? (
               <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}>
-                <RichMessageContent body={result.body} collapsed={collapsed} components={components} />
+                <RichMessageContent body={result.body} collapsed={collapsed} onOpenInternalAppLink={onOpenInternalAppLink} />
                 {result.link && <ConnectorResultLinkAction link={result.link} />}
               </div>
             ) : null}

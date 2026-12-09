@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo } from "react";
-import type { Components } from "react-markdown";
 import { Lock } from "lucide-react";
 import {
   connectorResultPreviewOf, parseConnectorReceipt, type ConnectorInvocation, type ConnectorReceiptStatus,
@@ -46,12 +45,12 @@ function receiptsOf(items: readonly TimelineItem[]): Receipt[] {
  * command inside its highlight, in the same tone, and hovering or pressing it opens the whole receipt.
  * After it comes the preview its connector chose (`ConnectorResultPreview`), which opens the same card.
  */
-export function ConnectorResultChip({ invocation, text, results, components, channelId, token }: {
+export function ConnectorResultChip({ invocation, text, results, onOpenInternalAppLink, channelId, token }: {
   invocation: ConnectorInvocation;
   text: string;
   /** The receipts that answered this command, oldest first; the newest one is previewed. */
   results: readonly TimelineItem[];
-  components: Components;
+  onOpenInternalAppLink?: (href: string) => boolean;
   channelId?: string;
   token: string | null;
 }) {
@@ -79,7 +78,7 @@ export function ConnectorResultChip({ invocation, text, results, components, cha
       subtitle={entry.subject || "Connector call"}
       view={{ ...invocationChipStatus(word, ""), steps: [], terminal: true }}
       context={receipts.map((receipt, index) => (
-        <ConnectorReceiptCard key={receipt.messageId ?? index} entries={receipt.entries} components={components}
+        <ConnectorReceiptCard key={receipt.messageId ?? index} entries={receipt.entries} onOpenInternalAppLink={onOpenInternalAppLink}
           {...(channelId && receipt.messageId && receipt.privateOwner
             ? { privateResult: { channelId, messageId: receipt.messageId, ownerUserId: receipt.privateOwner, token } } : {})} />
       ))}

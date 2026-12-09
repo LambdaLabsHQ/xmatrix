@@ -297,6 +297,13 @@ export * from "./agent-quota-retry.js";
 export * from "./quota-handoff-consistency.js";
 export * from "./stripe-accounts.js";
 export * from "./markdown.js";
+export { markdownToPageJson } from "./page-document-ast.js";
+export type {
+  PageDocumentJsonBuildOptions,
+  PageDocumentJsonNode,
+  PageDocumentMarkSpec,
+  PageDocumentSourceSpan,
+} from "./page-document-ast.js";
 export * from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";

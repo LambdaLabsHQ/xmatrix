@@ -1,0 +1,125 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { markdownToPageJson } = require("@xmatrix/protocol");
+const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
+const { pageJsonToHast } = require("./page-doc-hast.ts");
+const { applyCollaborativeSelectionsToHast } = require("./collaborative-selection.ts");
+
+test("markdownToPageJson and markdownToPageDoc produce identical pageSchema AST across all GFM constructs", () => {
+  const sample = [
+    "# Heading 1",
+    "",
+    "Visit https://example.com/a，继续写 **bold *italic*** ~~strike~~ `code`",
+    "",
+    "- [x] done item",
+    "- [ ] open item",
+    "",
+    "3. third item",
+    "",
+    "> quoted line",
+    "",
+    "| Col A | Col B |",
+    "| :--- | ---: |",
+    "| alpha | beta |",
+    "",
+    "```norn run daily",
+    "after(1h)->wait",
+    "```",
+    "",
+    "![clip.mp4](attachment:1)",
+    "![shot.png](attachment:2)",
+    "",
+    "---",
+  ].join("\n");
+
+  const json = markdownToPageJson(sample);
+  const pmDoc = markdownToPageDoc(sample);
+  assert.equal(pageSchema.nodeFromJSON(json).eq(pmDoc), true);
+});
+
+test("pageJsonToHast maps all pageSchema nodes/marks, picture rows, norn run indices, and task items identically to Edit", () => {
+  const sample = [
+    "# Title",
+    "",
+    "Check https://example.com/a，然后看 `page:abc` 和 ~~old~~",
+    "",
+    "- [x] completed",
+    "- [ ] todo",
+    "",
+    "| H1 | H2 |",
+    "| :--- | ---: |",
+    "| left | right |",
+    "",
+    "```norn run hourly",
+    "say(@a, \"hi\")",
+    "```",
+    "",
+    "```ts",
+    "const x = 1;",
+    "```",
+    "",
+    "![v.mp4](attachment:1)",
+    "![i.png](attachment:2)",
+    "",
+    "<custom-tag>",
+  ].join("\n");
+
+  const doc = markdownToPageJson(sample, { includeSourceSpans: true });
+  const picturedPlaces = new Set();
+  const nornRunBlocks = { count: 0 };
+  const hast = pageJsonToHast(doc, picturedPlaces, nornRunBlocks);
+
+  assert.deepEqual([...picturedPlaces].sort((a, b) => a - b), [1, 2]);
+  assert.equal(nornRunBlocks.count, 1);
+
+  const tags = hast.children.map((node) => node.tagName);
+  assert.deepEqual(tags, ["h1", "p", "ul", "table", "pre", "pre", "p", "pre"]);
+
+  // CJK autolink split produces exact <a> + trailing Chinese text (same as Edit)
+  const para = hast.children[1];
+  const link = para.children.find((child) => child.tagName === "a");
+  assert.equal(link.properties.href, "https://example.com/a");
+  const strike = para.children.find((child) => child.tagName === "s");
+  assert.equal(strike.children[0].value, "old");
+
+  // Task list items carry dataChecked="true"/"false" and wrap paragraph children
+  const listItems = hast.children[2].children;
+  assert.equal(listItems[0].properties.dataChecked, "true");
+  assert.equal(listItems[1].properties.dataChecked, "false");
+  assert.equal(listItems[0].children[0].tagName, "p");
+
+  // Table matches ProseMirror table > tbody > tr > th|td
+  const table = hast.children[3];
+  assert.equal(table.children[0].tagName, "tbody");
+  assert.equal(table.children[0].children[0].children[0].tagName, "th");
+  assert.equal(table.children[0].children[0].children[0].properties.dataAlign, "left");
+  assert.equal(table.children[0].children[1].children[1].tagName, "td");
+  assert.equal(table.children[0].children[1].children[1].properties.dataAlign, "right");
+
+  // Norn run code block extracts language="norn" and dataNornRunIndex="0"
+  assert.equal(hast.children[4].properties.dataLanguage, "norn");
+  assert.equal(hast.children[4].properties.dataNornRunIndex, "0");
+  assert.equal(hast.children[5].properties.dataLanguage, "ts");
+  assert.equal(hast.children[5].properties.dataNornRunIndex, undefined);
+
+  // Adjacent attachment images form a picture row
+  assert.equal(hast.children[6].properties.dataPictureRow, "true");
+
+  // Unmodeled raw HTML stays verbatim as markdown block (<pre data-markdown>)
+  assert.equal(hast.children[7].properties.dataMarkdown, "");
+});
+
+test("pageJsonToHast preserves source offsets for collaborative selections and inline comment anchors", () => {
+  const sample = "Hello `foo` world @alice";
+  const doc = markdownToPageJson(sample, { includeSourceSpans: true });
+  const hast = pageJsonToHast(doc, new Set(), { count: 0 });
+  const applied = applyCollaborativeSelectionsToHast(
+    hast,
+    [{ start: 6, end: 11, color: "#f2b632", kind: "anchor", commentId: "c1" }],
+    { rawSource: sample },
+  );
+  assert.equal(applied, true);
+  const slot = hast.children.find((node) => node.tagName === "xmatrix-comment-slot");
+  assert.ok(slot, "Inline comment slot should be injected beneath the owning paragraph");
+  assert.equal(slot.properties.dataCommentIds ?? slot.properties["data-comment-ids"], "c1");
+});

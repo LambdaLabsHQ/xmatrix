@@ -1,6 +1,7 @@
 /* The boxes of a message row, a conversation row and a list row, each written
    once. The row that shows the content and the skeleton that stands in for it
    while it loads both read these, so a skeleton cannot drift from its row. */
+import { DOCUMENT_PROSE_CONTAINER_CLASS } from "./document-prose-typography";
 
 /** Adaptive desktop Channel reading column: holds a 48rem floor plus the side
     reading margin (`--app-doc-inset`, 48px at 768px growing to 56px at ≥1024px)
@@ -55,9 +56,10 @@ export const MESSAGE_META_CLASS_NAME =
 export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[11px] font-semibold leading-[20px] text-foreground/85";
 export const MESSAGE_TIMESTAMP_CLASS_NAME = "app-message-timestamp shrink-0 tabular-nums";
 export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[10.5px] leading-[20px] text-muted-foreground";
-/** Reading rhythm for channel prose: matches `.page-document` (line-height 1.65, 8px between paragraphs). */
+/** Reading rhythm for channel prose: matches `.page-document` (line-height 1.65, 8px between paragraphs)
+ * and embeds the single shared `DOCUMENT_PROSE_CONTAINER_CLASS` used by both Read and Edit. */
 export const RICH_MESSAGE_CLASS_NAME =
-  "rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.65] text-foreground";
+  `rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.65] text-foreground ${DOCUMENT_PROSE_CONTAINER_CLASS}`;
 export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "mt-2 whitespace-pre-wrap first:mt-0";
 
 export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row";
