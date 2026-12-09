@@ -392,32 +392,35 @@ test("product-media and stream endpoints neutralize active document MIME types w
       },
     };
 
+    const assertHardenedMediaResponse = (res, requireNoStore) => {
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), entry.expectedType);
+      assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      if (entry.expectAttachment) {
+        assert.match(res.headers.get("content-disposition") ?? "", /^attachment; filename=/u);
+        if (requireNoStore) assert.equal(res.headers.get("cache-control"), "private, no-store");
+      } else {
+        assert.equal(res.headers.get("content-disposition"), null);
+      }
+    };
+
+    const postRequest = (path) => new Request(`https://hub.example${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ channelId: "channel-1", messageId: "message-1", attachmentId: `att-${index}` }),
+    });
+
     const postRes = await handleRelayV2MessageAttachmentProductMedia({
-      request: new Request("https://hub.example/api/relay-v2/message-attachments/product-media", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ channelId: "channel-1", messageId: "message-1", attachmentId: `att-${index}` }),
-      }),
+      request: postRequest("/api/relay-v2/message-attachments/product-media"),
       userId: "owner-1",
       attachmentAuthority,
       bucket,
     });
-    assert.equal(postRes.status, 200);
-    assert.equal(postRes.headers.get("content-type"), entry.expectedType);
-    assert.equal(postRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
-    assert.equal(postRes.headers.get("x-content-type-options"), "nosniff");
-    if (entry.expectAttachment) {
-      assert.match(postRes.headers.get("content-disposition") ?? "", /^attachment; filename=/u);
-    } else {
-      assert.equal(postRes.headers.get("content-disposition"), null);
-    }
+    assertHardenedMediaResponse(postRes, false);
 
     const ticketRes = await handleRelayV2MessageAttachmentProductMediaStreamTicket({
-      request: new Request("https://hub.example/api/relay-v2/message-attachments/product-media/stream-ticket", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ channelId: "channel-1", messageId: "message-1", attachmentId: `att-${index}` }),
-      }),
+      request: postRequest("/api/relay-v2/message-attachments/product-media/stream-ticket"),
       userId: "owner-1",
       signingSecret: TEST_SIGNING_SECRET,
       nowMs,
@@ -433,15 +436,6 @@ test("product-media and stream endpoints neutralize active document MIME types w
       signingSecret: TEST_SIGNING_SECRET,
       nowMs: nowMs + 1_000,
     });
-    assert.equal(streamRes.status, 200);
-    assert.equal(streamRes.headers.get("content-type"), entry.expectedType);
-    assert.equal(streamRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
-    assert.equal(streamRes.headers.get("x-content-type-options"), "nosniff");
-    if (entry.expectAttachment) {
-      assert.match(streamRes.headers.get("content-disposition") ?? "", /^attachment; filename=/u);
-      assert.equal(streamRes.headers.get("cache-control"), "private, no-store");
-    } else {
-      assert.equal(streamRes.headers.get("content-disposition"), null);
-    }
+    assertHardenedMediaResponse(streamRes, true);
   }
 });
