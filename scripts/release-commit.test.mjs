@@ -37,19 +37,26 @@ test("a release commit is one child of its source differing only by the version 
   assert.match(problem({ parents: [b, "c".repeat(40)] }), /not a release commit/u);
   assert.match(releaseCommitProblem({ deploySha: "short", sourceSha: b, parents: [b] }), /full commit SHAs/u);
 
-  // Stable release commits may additionally stamp docs/releases/<version>.md from main.
-  const validNotes = change("docs/releases/1.0.1.md", null, "# xMatrix 1.0.1\n\nUser-facing fixes.\n", ["000000", "100644"]);
-  assert.equal(problem({ changes: [...stamped, validNotes] }), null);
+  // Stable release commits may additionally stamp docs/releases/<version>/<part>.md from main.
+  const validNotes = [
+    change("docs/releases/1.0.1/summary.md", null, "User-facing fixes.\n", ["000000", "100644"]),
+    change("docs/releases/1.0.1/ios.md", null, "- Native shell fix.\n", ["000000", "100644"]),
+  ];
+  assert.equal(problem({ changes: [...stamped, ...validNotes] }), null);
   assert.match(
-    problem({ changes: [...stamped, change("docs/releases/1.0.1.md", null, "# xMatrix 1.0.2\n\nWrong version.\n", ["000000", "100644"])] }),
+    problem({ changes: [...stamped, change("docs/releases/1.0.1/web.md", null, "# xMatrix 1.0.1\n\nBanner.\n", ["000000", "100644"])] }),
     /failed release notes validation/u,
   );
   assert.match(
-    problem({ changes: [...stamped, change("docs/releases/1.0.1.md", null, "# xMatrix 1.0.1\n\nExecutable.\n", ["000000", "100755"])] }),
+    problem({ changes: [...stamped, change("docs/releases/1.0.1/unknown.md", null, "- Bad part.\n", ["000000", "100644"])] }),
+    /not a valid release notes part/u,
+  );
+  assert.match(
+    problem({ changes: [...stamped, change("docs/releases/1.0.1/ios.md", null, "- Executable.\n", ["000000", "100755"])] }),
     /invalid mode/u,
   );
   assert.match(
-    problem({ changes: [...stamped, change("docs/releases/1.0.2.md", null, "# xMatrix 1.0.2\n\nWrong file.\n", ["000000", "100644"])] }),
+    problem({ changes: [...stamped, change("docs/releases/1.0.2/ios.md", null, "- Wrong version dir.\n", ["000000", "100644"])] }),
     /not a versioned file/u,
   );
   // Beta release commits still forbid touching docs/releases/.
@@ -58,7 +65,7 @@ test("a release commit is one child of its source differing only by the version 
       version: "1.0.1-beta.1",
       changes: [
         change("version.json", '{\n  "version": "1.0.0"\n}\n', '{\n  "version": "1.0.1-beta.1"\n}\n'),
-        change("docs/releases/1.0.1-beta.1.md", null, "# xMatrix 1.0.1-beta.1\n\nNope.\n", ["000000", "100644"]),
+        change("docs/releases/1.0.1-beta.1/ios.md", null, "- Nope.\n", ["000000", "100644"]),
       ],
     }),
     /not a versioned file/u,

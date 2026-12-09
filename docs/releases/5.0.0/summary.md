@@ -1,0 +1,1 @@
+xMatrix 5.0.0 unifies **Flow** (active collaboration) and **Memory** (living team knowledge) into one live-evaluated document workspace across iOS, Android, Web, CLI/daemon, and Desktop. Mobile shells (`iOS` and `Android`) ship first in Wave 1 under `5.0.0`, followed by `Web`, `CLI`, and `Desktop` in Wave 2 under the same `5.0.0` release.
