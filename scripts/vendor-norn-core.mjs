@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-const revision = "882fd4d3418fb51c0e514c51524fa35dc5e50e0a";
+const revision = "d26288c6fba5659768f1c9938d03a0054ad0f874";
 const legacyV2StdRevision = "1976fc0837f22feb4f2688e31617e551e91e3c0c";
 const legacyV1StdRevision = "38245c85e0afacad4ce937b6b84fa1d72442af9a";
 const checkout = process.argv[2];
@@ -22,7 +22,7 @@ const excludedFrontend = new Set([
 const frontend = git("ls-tree", "-r", "--name-only", revision, "src/frontend").trim().split("\n")
   .map(path => path.slice("src/".length)).filter(file => !excludedFrontend.has(file));
 // The evaluator and the ledger; not the simulated team or the browser entry.
-const runtime = ["code", "continuation", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts"].map(name => `runtime/${name}.ts`);
+const runtime = ["code", "continuation", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts", "generated/ledger_core"].map(name => `runtime/${name}.ts`);
 const files = [...frontend, ...runtime].sort();
 // Each patch must find its text, so a refresh cannot silently drop one.
 const patches = {
