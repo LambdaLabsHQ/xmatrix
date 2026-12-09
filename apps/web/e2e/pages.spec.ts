@@ -388,10 +388,10 @@ test("a conversation embeds linked Memory directly inside the Flow body instead 
   await expect(browser).toHaveURL(/\/pages\?page=p-relay/u);
 });
 
-test("whole-page Memory reads render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
+test("whole-page Memory links render as flat inline slips inside the Flow body with unlink support", async ({ page: browser }) => {
   await openChannelTouchingRelay(browser, undefined, async () => {
     await fixtureJson(browser, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
-      links: [{ linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "read",
+      links: [{ linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "", source: "manual",
         createdAt: NOW, lastSeenAt: NOW }],
     });
     await fixtureJson(browser, "unlink-relay", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*pageId=p-relay/u,
@@ -401,7 +401,7 @@ test("whole-page Memory reads render as flat inline slips inside the Flow body w
   await expect(browser.getByTestId("channel-details-memory")).toHaveCount(0);
   const refSlip = browser.getByTestId("flow-linked-memory-ref");
   await expect(refSlip).toBeVisible();
-  await expect(refSlip.getByTestId("flow-linked-memory-badge")).toHaveText("Memory read");
+  await expect(refSlip.getByTestId("flow-linked-memory-badge")).toHaveText("Memory linked");
   await expect(refSlip).toContainText("Relay");
   await expect(refSlip).toContainText("In progress");
   await refSlip.getByTestId("flow-linked-memory-unlink").click();

@@ -666,6 +666,23 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
+  const prevPageReferences = new Set(pageReferencesIn(input.previousBody));
+  const addedPageReferences = pageReferencesIn(input.body).filter((pageId) => !prevPageReferences.has(pageId));
+  if (addedPageReferences.length > 0) {
+    tasks.push(
+      new PostgresPageRepository(createPostgresAuthorityDatabase(input.env, {
+        applicationName: "xmatrix-page-references", statementTimeoutMs: 5_000,
+        transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
+      })).linkReferences({
+        requestId: crypto.randomUUID(),
+        conversationId: input.channelId,
+        principal: { kind: "user", id: input.actorUserId },
+        pageIds: addedPageReferences,
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.page_references", baseInput, error);
+      }),
+    );
+  }
   if (hasNornRunLine(input.body) || hasNornRunLine(input.previousBody)) {
     tasks.push(
       syncChannelMessageNornPrograms({ ...baseInput, previousBody: input.previousBody }).catch((error): { refusal: string } => {

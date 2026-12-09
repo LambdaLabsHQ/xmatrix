@@ -565,8 +565,8 @@ integration("co-writing: a person starts it from a linked conversation, and the 
   }
 });
 
-// An Agent reading or editing a page from a conversation links it there, so deleting the links alone was undone by the
-// next read: the page came back into every new Run's launch context.
+// Exploratory reads never implicitly link pages into a conversation; only edits, citations,
+// and explicit links attach a page, and unlinking keeps it out until someone links it again.
 integration("unlinking a page from a conversation keeps it out until someone links it again", async () => {
   const { client, ids, pages, owner, member, agent } = await pageTest("page-unlink");
   try {
@@ -575,20 +575,22 @@ integration("unlinking a page from a conversation keeps it out until someone lin
       conversationId: ids.open, principal: member })).pages.map((page) => page.pageId);
     const { page } = await call("create", { principal: owner, title: "Plan", body: "# Plan\n\n## Status\n\nOne\n" });
     const pageId = page.pageId;
+    // Exploratory read records cursor trail without polluting data.page_links or launch context.
     await call("read", { principal: agent, pageId, conversationId: ids.open, blockId: "status" });
+    assert.deepEqual(await linked(), [], "reading alone must not implicitly link a page into the conversation");
     await call("link", { principal: member, conversationId: ids.open, pageId, source: "manual" });
     await call("startCoWriting", { principal: member, pageId, conversationId: ids.open });
     assert.deepEqual(await linked(), [pageId]);
-    // A page only read from the conversation comes after the ones it works on, and is named as read only.
+    // Reading an unrelated background page does not attach it to conversationPages.
     const { page: looked } = await call("create", { principal: owner, title: "Background", body: "# Background\n" });
     await call("read", { principal: agent, pageId: looked.pageId, conversationId: ids.open });
-    const both = await pages.conversationPages({ requestId: crypto.randomUUID(), conversationId: ids.open, principal: member });
-    assert.deepEqual(both.pages.map((item) => item.pageId), [pageId, looked.pageId]);
-    assert.deepEqual(both.readOnlyPageIds, [looked.pageId]);
+    const afterRead = await pages.conversationPages({ requestId: crypto.randomUUID(), conversationId: ids.open, principal: member });
+    assert.deepEqual(afterRead.pages.map((item) => item.pageId), [pageId]);
+    assert.deepEqual(afterRead.readOnlyPageIds, []);
     await call("remove", { principal: owner, pageId: looked.pageId });
 
-    assert.deepEqual(await call("unlinkPage", { principal: member, pageId, conversationId: ids.open }), { removed: 2 },
-      "every link between the page and the conversation goes, section links included");
+    assert.deepEqual(await call("unlinkPage", { principal: member, pageId, conversationId: ids.open }), { removed: 1 },
+      "every link between the page and the conversation goes");
     assert.deepEqual(await linked(), []);
     assert.deepEqual(await call("coWritersToWake", { pageId }), [], "typing on the page no longer wakes its Agent");
 
@@ -602,13 +604,13 @@ integration("unlinking a page from a conversation keeps it out until someone lin
     await call("link", { principal: member, conversationId: ids.open, pageId, source: "manual" });
     assert.deepEqual(await linked(), [pageId], "an explicit link brings it back");
     await call("read", { principal: agent, pageId, conversationId: ids.open, blockId: "status" });
-    assert.equal((await call("links", { principal: member, conversationId: ids.open })).links.length, 2,
-      "and reads link it as before");
+    assert.equal((await call("links", { principal: member, conversationId: ids.open })).links.length, 1,
+      "reading still does not add extra implicit links");
     await call("edit", { principal: agent, pageId, baseRevision: 2, body: "# Plan\n\n## Status\n\nThree\n",
       conversationIds: [ids.open], blockIds: ["status"] });
     const statusLink = (await call("links", { principal: member, conversationId: ids.open })).links
       .find((link) => link.pageId === pageId && link.blockId === "status");
-    assert.equal(statusLink?.source, "edit", "editing a previously read section upgrades its link source to edit");
+    assert.equal(statusLink?.source, "edit", "editing a section records an edit link");
 
     await assert.rejects(call("unlinkPage", { principal: member, pageId, conversationId: ids.closed }),
       code("channel_not_found"), "only someone in the conversation unlinks a page from it");

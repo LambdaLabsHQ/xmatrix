@@ -1,4 +1,5 @@
 import {
+  messageReferenceSpans,
   parseNaturalInstanceId,
   type PageCursorTrailEntry,
   type PageCursorTrailScope,
@@ -42,14 +43,22 @@ export interface MemoryTrailContextChip {
 }
 
 export interface MemoryCursorTrailProjection {
-  /** Durable per-message Memory slices derived directly from the cursor trail (preserving multi-section reads). */
+  /** Durable per-message Memory slices for confirmed-relevant pages derived from the cursor trail. */
   readonly slicesByMessageId: ReadonlyMap<string, readonly ProjectedMemoryTrailItem[]>;
-  /** Compact secondary context chips (`outline` / `injected`) per message so table-of-contents scans never fake full-page reads. */
+  /** Kept empty: exploratory `outline`/`injected` process chips stay out of the Flow document stream. */
   readonly contextChipsByMessageId: ReadonlyMap<string, readonly MemoryTrailContextChip[]>;
   /** Live cursor-following Memory windows for Agents currently reading or editing Memory right now. */
   readonly activeLiveItems: readonly ProjectedMemoryTrailItem[];
-  /** Page IDs that have at least one durable cursor-trail event (so legacy `page_links` fallback skips them). */
+  /** Page IDs covered by durable cursor-trail slices so legacy `page_links` fallback does not duplicate them. */
   readonly trailCoveredPageIds: ReadonlySet<string>;
+  /** Deduplicated Agent readers keyed by `pageId#blockId` (for inline section embeds). */
+  readonly readersByTargetKey: ReadonlyMap<string, readonly MemoryTrailReader[]>;
+  /** Deduplicated Agent readers keyed by `pageId` (fallback when an Agent read the whole page and cited a section). */
+  readonly readersByPageId: ReadonlyMap<string, readonly MemoryTrailReader[]>;
+}
+
+export function isExploratoryTrailScope(scope: PageCursorTrailScope): boolean {
+  return scope === "outline" || scope === "injected" || scope === "search";
 }
 
 export function isSecondaryTrailScope(scope: PageCursorTrailScope): scope is "outline" | "injected" {
@@ -99,17 +108,21 @@ function upsertTrailReader(readers: MemoryTrailReader[], incoming: MemoryTrailRe
 /**
  * Pure functional projection turning durable Memory cursor trail events + live Agent Memory cursors
  * into Flow Memory windows:
- * - Preserves multiple distinct sections per page (never collapsing 3 read sections to 1).
- * - Keeps reads and edits independent per `(pageId, blockId)` so editing section B never hides reading section A.
- * - Routes `outline` and `injected` scopes into compact context chips rather than misleading full-page read cards.
- * - Projects live Agent Memory cursors directly onto the active Memory slice so readers follow the AI cursor live.
+ * - Only confirmed-relevant pages (edited, cited in Flow prose via `page:<id>`, or explicitly linked
+ *   via `confirmedPageIds`) project into settled Flow Memory cards; exploratory reads (`page read`
+ *   never cited/edited/linked, `search`, `outline`, `injected`) stay out of the Flow stream.
+ * - Preserves multiple distinct sections per confirmed page and deduplicates against `PageEditCard`
+ *   and inline `MessageMemoryEmbeds` while exposing Agent reader maps for inline attribution.
+ * - Projects live Agent Memory cursors mid-turn onto `activeLiveItems` while the Agent is actively focused.
  */
 export function projectMemoryCursorTrail(input: {
   readonly trailEntries: readonly PageCursorTrailEntry[];
   readonly liveMemoryCursors: readonly PlacedMemoryCursor[];
   readonly messages: readonly FlowLinkedMemoryMessage[];
+  readonly confirmedPageIds?: ReadonlySet<string>;
   readonly editedSectionKeys?: ReadonlySet<string>;
   readonly editedWholePageIds?: ReadonlySet<string>;
+  readonly embeddedSectionKeys?: ReadonlySet<string>;
   readonly pageTitleLookup?: ReadonlyMap<string, string>;
   readonly excludePageId?: string | null;
 }): MemoryCursorTrailProjection {
@@ -117,8 +130,10 @@ export function projectMemoryCursorTrail(input: {
     trailEntries,
     liveMemoryCursors,
     messages,
+    confirmedPageIds,
     editedSectionKeys = new Set<string>(),
     editedWholePageIds = new Set<string>(),
+    embeddedSectionKeys = new Set<string>(),
     pageTitleLookup,
     excludePageId = null,
   } = input;
@@ -129,6 +144,30 @@ export function projectMemoryCursorTrail(input: {
     sentAtMs: parseFlowMemoryIsoMs(message.sentAt),
   }));
   const lastMessageId = activeMessages.at(-1)?.id ?? null;
+
+  const confirmedPages = new Set<string>(confirmedPageIds);
+  for (const pageId of editedWholePageIds) confirmedPages.add(pageId);
+  for (const key of editedSectionKeys) {
+    const hash = key.indexOf("#");
+    confirmedPages.add(hash >= 0 ? key.slice(0, hash) : key);
+  }
+  for (const key of embeddedSectionKeys) {
+    const hash = key.indexOf("#");
+    confirmedPages.add(hash >= 0 ? key.slice(0, hash) : key);
+  }
+  for (const message of activeMessages) {
+    if (message.editedPageIds) {
+      for (const pageId of message.editedPageIds) confirmedPages.add(pageId);
+    }
+    if (message.body) {
+      for (const span of messageReferenceSpans(message.body)) {
+        if (span.kind === "page") confirmedPages.add(span.pageId);
+      }
+    }
+  }
+  for (const entry of trailEntries) {
+    if (entry.pageId && entry.verb === "editing") confirmedPages.add(entry.pageId);
+  }
 
   const trailCoveredPageIds = new Set<string>();
   const knownPageTitles = new Map<string, string>(pageTitleLookup);
@@ -164,21 +203,33 @@ export function projectMemoryCursorTrail(input: {
     lastSeenAt: string;
   };
 
-  type MutableChip = {
-    key: string;
-    pageId: string;
-    pageTitle: string;
-    scope: "outline" | "injected";
-    revision: number | null;
-    readers: MemoryTrailReader[];
-  };
-
   const slicesByMessageMut = new Map<string, Map<string, MutableItem>>();
-  const contextByMessageMut = new Map<string, Map<string, MutableChip>>();
+  const readersByTargetMut = new Map<string, MemoryTrailReader[]>();
+  const readersByPageMut = new Map<string, MemoryTrailReader[]>();
 
   for (const entry of trailEntries) {
     if (!entry.pageId || entry.pageId === excludePageId) continue;
-    trailCoveredPageIds.add(entry.pageId);
+    if (entry.verb === "reading" && isExploratoryTrailScope(entry.scope)) continue;
+
+    const reader = agentReaderFromTrailEntry(entry);
+    const trimmedBlockId = entry.blockId.trim();
+    const key = targetKey(entry.pageId, trimmedBlockId);
+
+    if (reader) {
+      const targetList = readersByTargetMut.get(key) ?? [];
+      upsertTrailReader(targetList, reader);
+      readersByTargetMut.set(key, targetList);
+
+      const pageList = readersByPageMut.get(entry.pageId) ?? [];
+      upsertTrailReader(pageList, reader);
+      readersByPageMut.set(entry.pageId, pageList);
+    }
+
+    // Exploratory reads that were never edited, cited in Flow prose, or explicitly linked
+    // remain silent in the trail and do not clutter the Flow document stream.
+    if (entry.verb === "reading" && !confirmedPages.has(entry.pageId)) {
+      continue;
+    }
 
     const ownerId = resolveFlowMemoryOwnerMessageId(
       parseFlowMemoryIsoMs(entry.createdAt),
@@ -188,42 +239,18 @@ export function projectMemoryCursorTrail(input: {
     );
     if (!ownerId) continue;
 
-    const reader = agentReaderFromTrailEntry(entry);
-    const trimmedBlockId = entry.blockId.trim();
-    const key = targetKey(entry.pageId, trimmedBlockId);
-
-    if (entry.verb === "reading" && isSecondaryTrailScope(entry.scope)) {
-      let chipBucket = contextByMessageMut.get(ownerId);
-      if (!chipBucket) {
-        chipBucket = new Map();
-        contextByMessageMut.set(ownerId, chipBucket);
+    // Deduplicate against PageEditCard and inline MessageMemoryEmbeds at exact `(pageId, blockId)` granularity.
+    if (entry.verb === "editing") {
+      if (editedSectionKeys.has(key) || (!trimmedBlockId && editedWholePageIds.has(entry.pageId))) {
+        trailCoveredPageIds.add(entry.pageId);
+        continue;
       }
-      const chipKey = `${entry.pageId}:${entry.scope}`;
-      const existingChip = chipBucket.get(chipKey);
-      if (!existingChip) {
-        if (chipBucket.size < MAX_CONTEXT_CHIPS_PER_MESSAGE) {
-          chipBucket.set(chipKey, {
-            key: chipKey,
-            pageId: entry.pageId,
-            pageTitle: entry.pageTitle,
-            scope: entry.scope,
-            revision: entry.revision,
-            readers: reader ? [reader] : [],
-          });
-        }
-      } else {
-        upsertTrailReader(existingChip.readers, reader);
-      }
+    } else if (trimmedBlockId && embeddedSectionKeys.has(key)) {
+      trailCoveredPageIds.add(entry.pageId);
       continue;
     }
 
-    // Deduplicate against PageEditCard at exact `(pageId, blockId)` granularity — never dropping
-    // unrelated read sections on the same page.
-    if (entry.verb === "editing") {
-      if (editedSectionKeys.has(key) || (!trimmedBlockId && editedWholePageIds.has(entry.pageId))) {
-        continue;
-      }
-    }
+    trailCoveredPageIds.add(entry.pageId);
 
     let bucket = slicesByMessageMut.get(ownerId);
     if (!bucket) {
@@ -262,18 +289,7 @@ export function projectMemoryCursorTrail(input: {
     }
   }
 
-  // Drop secondary `outline`/`injected` chips for a message when that same message already has a primary
-  // read/edit slice on the same page, keeping the Flow uncluttered.
   const contextChipsByMessageId = new Map<string, readonly MemoryTrailContextChip[]>();
-  for (const [messageId, chipMap] of contextByMessageMut) {
-    const primaryPages = new Set(
-      [...(slicesByMessageMut.get(messageId)?.values() ?? [])].map((item) => item.pageId),
-    );
-    const kept = [...chipMap.values()].filter((chip) => !primaryPages.has(chip.pageId));
-    if (kept.length > 0) {
-      contextChipsByMessageId.set(messageId, kept);
-    }
-  }
 
   const slicesByMessageId = new Map<string, readonly ProjectedMemoryTrailItem[]>();
   for (const [messageId, itemMap] of slicesByMessageMut) {
@@ -350,5 +366,7 @@ export function projectMemoryCursorTrail(input: {
     contextChipsByMessageId,
     activeLiveItems: [...activeLiveByKey.values()],
     trailCoveredPageIds,
+    readersByTargetKey: readersByTargetMut,
+    readersByPageId: readersByPageMut,
   };
 }
