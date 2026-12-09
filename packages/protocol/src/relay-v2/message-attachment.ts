@@ -4,6 +4,12 @@ import type { ProjectionObjectRef } from "./projection.js";
 /** Product UX media read-through companion to Authority channel-history (no Local Replica required). */
 export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH =
   "/api/relay-v2/message-attachments/product-media" as const;
+/** Mints a short-lived signed stream ticket for browser-native Range playback and downloads. */
+export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH =
+  "/api/relay-v2/message-attachments/product-media/stream-ticket" as const;
+/** Streams a single attachment by signed ticket with HTTP Range (`206 Partial Content`) support. */
+export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH =
+  "/api/relay-v2/message-attachments/product-media/stream" as const;
 export const RELAY_V2_BLOB_UPLOAD_INTENT_PATH =
   "/api/relay-v2/private-r2/upload-intents" as const;
 export const RELAY_V2_BLOB_UPLOAD_PREFIX =
@@ -63,6 +69,13 @@ export interface RelayV2MessageAttachmentDescriptor {
   height?: number;
   /** Open presentation state; consumers must tolerate future values. */
   transcodingStatus?: string;
+}
+
+/** Short-lived signed URL ticket returned by `stream-ticket` for native `<video>`/`<audio>` streaming. */
+export interface RelayV2MessageAttachmentStreamTicket {
+  ticket: string;
+  expiresAt: string;
+  attachment: RelayV2MessageAttachmentDescriptor;
 }
 
 /** Canonical metadata selected by Authority; no client-provided object coordinates are accepted. */

@@ -14,6 +14,8 @@ import {
   RELAY_V2_BLOB_REF_PATH,
   RELAY_V2_BLOB_UPLOAD_INTENT_PATH,
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH,
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH,
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH,
   relayV2BlobUploadPaths,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 import {
@@ -23,7 +25,7 @@ import {
   withSearchParams,
 } from "@/lib/xmatrix-proxy";
 
-type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Params = Record<string, string>;
 type ForwardOpts = {
   body?: boolean;
@@ -31,6 +33,7 @@ type ForwardOpts = {
   requestHeaders?: readonly string[];
   streamResponse?: boolean;
   responseHeaders?: readonly string[];
+  skipAuthorization?: boolean;
 };
 type RouteTarget =
   | string
@@ -68,8 +71,13 @@ const spaceSubpath = (
 
 const PRODUCT_MEDIA_HEADERS = [
   "content-type", "content-length", "accept-ranges", "content-range", "cache-control",
-  "x-content-type-options", "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
+  "x-content-type-options", "referrer-policy", "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
+] as const;
+
+const PRODUCT_MEDIA_STREAM_HEADERS = [
+  ...PRODUCT_MEDIA_HEADERS,
+  "content-disposition",
 ] as const;
 
 const ROUTES: readonly RouteSpec[] = [
@@ -249,6 +257,11 @@ const ROUTES: readonly RouteSpec[] = [
   ["relay-v2/message-attachments/product-media", {
     POST: { requestHeaders: ["range"], streamResponse: true, responseHeaders: PRODUCT_MEDIA_HEADERS },
   }, RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH],
+  ["relay-v2/message-attachments/product-media/stream-ticket", P, RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH],
+  ["relay-v2/message-attachments/product-media/stream", {
+    GET: { requestHeaders: ["range"], streamResponse: true, skipAuthorization: true, responseHeaders: PRODUCT_MEDIA_STREAM_HEADERS },
+    HEAD: { requestHeaders: ["range"], streamResponse: true, skipAuthorization: true, responseHeaders: PRODUCT_MEDIA_STREAM_HEADERS },
+  }, picked(RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH, ["ticket", "download"])],
   ["relay-v2/private-r2/blob-refs", P, RELAY_V2_BLOB_REF_PATH],
   ["relay-v2/private-r2/upload-intents", P, RELAY_V2_BLOB_UPLOAD_INTENT_PATH],
   ["relay-v2/private-r2/uploads/:intentId/multipart/complete/scope/:visibilityScopeId", P, (p) => relayV2BlobUploadPaths(p.intentId, p.visibilityScopeId).complete],
@@ -419,6 +432,7 @@ async function dispatch(method: Method, request: Request, context: { params: Pro
 }
 
 export const GET = (request: Request, context: { params: Promise<{ path: string[] }> }) => dispatch("GET", request, context);
+export const HEAD = (request: Request, context: { params: Promise<{ path: string[] }> }) => dispatch("HEAD", request, context);
 export const POST = (request: Request, context: { params: Promise<{ path: string[] }> }) => dispatch("POST", request, context);
 export const PUT = (request: Request, context: { params: Promise<{ path: string[] }> }) => dispatch("PUT", request, context);
 export const PATCH = (request: Request, context: { params: Promise<{ path: string[] }> }) => dispatch("PATCH", request, context);
