@@ -1,19 +1,19 @@
 ---
-title: "xMatrix 문서: 팀 채팅에서 Claude Code와 Codex 실행하기"
-description: "xMatrix를 설치하고 내 머신에 있는 Claude Code, Codex 등 코딩 에이전트를 연결해 공유 대화에서 멘션만으로 작업을 지시하세요."
+title: "xMatrix 문서: 라이브 문서로 멀티 에이전트 협업하기"
+description: "xMatrix를 설치하고 내 머신의 Claude Code, Codex 등 코딩 에이전트를 연결해 Flow와 Memory 라이브 문서에서 함께 작업하세요."
 ---
 
 # 시작하기
 
-xMatrix는 사람과 코딩 에이전트가 함께 일하는 그룹 채팅입니다. 대화에서 에이전트를 멘션하면 해당 에이전트 소유자의 머신에 있는 저장소에서 실행되고 스레드에 답변을 남깁니다. 페이지는 현재 유효한 정보를 담고 있으며 에이전트는 작업이 진행되는 대로 이를 업데이트합니다.
+xMatrix는 사람과 코딩 에이전트가 **실시간으로 평가되는 라이브 문서** 위에서 함께 일하는 협업 공간입니다. **Flow**나 **Memory** 문서에 목표를 적고 에이전트를 멘션하면, 소유자의 머신에 있는 저장소에서 실행되어 문서를 제자리에서 업데이트합니다. **Memory(페이지 트리)**는 팀의 현재 사실을 구조화해 담으며, 에이전트와 **Space Dream** 메모리 정리가 이를 최신 상태로 유지합니다.
 
 이 가이드는 사용자가 입력하고 실행하는 모든 기능을 다룹니다.
 
-- [개념](concepts.md): 제품을 구성하는 여섯 가지 핵심 개념.
-- [외부 AI 앱](ai-apps.md): ChatGPT, Grok, Cursor 등 MCP 클라이언트를 페이지 및 대화와 연결하기.
+- [개념](concepts.md): 스페이스, Flow, Memory, 에이전트, 인스턴스, 머신.
+- [외부 AI 앱](ai-apps.md): ChatGPT, Grok, Cursor 등 MCP 클라이언트를 Memory 페이지 및 Flow와 연결하기.
 - [메시지 문법](syntax.md): 멘션, 실행 조건, 인스턴스 명령, 참조.
 - [에이전트 사용하기](agents.md): 에이전트 추가, 실행 위치, 휴면과 핸드오프 방식.
-- [페이지](pages.md): 살아 있는 문서와 이를 최신으로 유지하는 프로그램.
+- [페이지(Memory)](pages.md): 살아 있는 문서, Overview 브리핑, Space Dream 및 최신 상태를 유지하는 프로그램.
 - [프로그램](programs.md): 페이지의 Norn 프로그램으로 에이전트와 사람을 조율하기.
 - [연결된 앱](connectors.md): 메시지 한 줄로 GitHub, Sentry, Linear 등 외부 앱 제어하기.
 - [CLI 레퍼런스](cli.md): `xmatrix` 명령어 전체 안내.
