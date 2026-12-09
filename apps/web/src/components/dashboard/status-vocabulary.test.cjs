@@ -293,16 +293,20 @@ test("message jump highlight uses warm paper style without a square black left r
   );
 });
 
-test("NornRequestCard options render as flat ruled paper lines without nested sub-card boxes or hover rings", () => {
-  /* Product owner ruling (2026-12-09): Norn choice/question cards must follow
-     xMatrix's editorial paper style — a gentle warm paper slip with hairline-
-     separated option rows aligned on the card's left axis, never stacked white
-     rounded sub-cards or hover border rings inside a heavy tan box. */
-  const target = tree.files(/norn-request-card\.tsx$/);
+test("NornRequestCard options render as minimal flat paper rows without nested sub-cards, divider grids, or hover rings", () => {
+  /* Product owner ruling (2026-12-09): Norn choice/question cards follow
+     xMatrix's ultra-minimal warm paper slip style — transparent option rows
+     aligned on the card's left axis with no nested sub-cards, no divider-line
+     grid, no hover border rings, and native semibold heading weights. */
+  const target = tree.files(/\.tsx$/).filter((file) => tree.basename(file) === "norn-request-card.tsx");
+  const askCard = tree.files(/\.tsx$/).filter((file) => tree.basename(file) === "ask-card.tsx");
   assert.equal(target.length, 1, "expected norn-request-card.tsx");
+  assert.equal(askCard.length, 1, "expected ask-card.tsx");
   const src = strippedOfComments(tree.read(target[0]));
   assert.doesNotMatch(src, /\bREDEX_OPTION_(?:BASE|CHOSEN|PENDING)\b/u, "legacy nested-box REDEX_OPTION_* styles must stay retired");
-  assert.match(src, /\bPAPER_OPTION_LIST\b/u, "NornRequestCard must render options as hairline-divided paper lines");
+  assert.match(src, /\bPAPER_OPTION_LIST\b/u, "NornRequestCard must use minimal PAPER_OPTION_LIST layout");
+  assert.doesNotMatch(src, /\bdivide-y\b/u, "NornRequestCard options must not draw horizontal divider-line grids");
+  assert.doesNotMatch(strippedOfComments(tree.read(askCard[0])), /\bfont-\[650\]\b/u, "AskCard must use native font-semibold instead of faux-bold 650");
   const offenders = findForbiddenMatches(target, [
     { name: "nested paper sub-card fill", re: /bg-\[color-mix\(in_oklch,var\(--app-panel-paper/u },
     { name: "hover border ring on option row", re: /\bhover:ring-/u },
@@ -311,7 +315,7 @@ test("NornRequestCard options render as flat ruled paper lines without nested su
   assert.deepEqual(
     offenders,
     [],
-    "NornRequestCard option rows must stay flat hairline paper rows without nested sub-card boxes or hover rings:\n" +
+    "NornRequestCard option rows must stay minimal flat paper rows without nested sub-card boxes or hover rings:\n" +
       offenders.join("\n")
   );
 });
