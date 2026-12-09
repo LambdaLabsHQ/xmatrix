@@ -1,18 +1,25 @@
 "use client";
 
-import { useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type { PageBriefing, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageSummary } from "@xmatrix/protocol";
 import { ChevronRight, FileText } from "lucide-react";
 
 import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
+import { FloatingSelectionActionPopover } from "@/components/dashboard/floating-selection-action-popover";
 import { dateTimeFormat } from "@/components/dashboard/time-display";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
-import { overviewTreeKey, overviewWindows, type OverviewWindow } from "./page-overview-model";
+import {
+  overviewSuggestedActions,
+  overviewTreeKey,
+  overviewWindows,
+  type OverviewSuggestedActions,
+  type OverviewWindow,
+} from "./page-overview-model";
 
 /**
  * What changed, as it is told (docs/design/pages-overview.md §1): a pyramid of briefings, the last 24 hours on
@@ -20,8 +27,9 @@ import { overviewTreeKey, overviewWindows, type OverviewWindow } from "./page-ov
  * the way a chief of staff reports to whoever runs the Space. There is no range to pick: every stretch is there,
  * named by what it covers. The words are the writer's own; the parts are named, so they are drawn as a board:
  * a band for what the stretch comes to, a block for each thing told at length with how it weighs and the figures
- * that carry it, a line for each smaller thing, and what waits on the reader set apart. A page it draws on
- * is a chip that opens it.
+ * that carry it, a line for each smaller thing, and suggested actions lifted once into the right-hand rail.
+ * Selecting any passage in a briefing or suggested action opens a Discuss popover that starts a conversation
+ * right beside the Overview.
  *
  * The Hub writes every stretch in the background as the Space's pages change, a wider one less often, so the
  * Overview opens on what is already written and says as of when (§2.2). Only a reader's very first briefing of
@@ -31,6 +39,7 @@ import { overviewTreeKey, overviewWindows, type OverviewWindow } from "./page-ov
 export const BRIEFING_WINDOW_NAME: Record<OverviewWindow["key"], string> = {
   day: "Last 24 hours", week: "Last 7 days", month: "Last 30 days", year: "Last year",
 };
+export const OVERVIEW_SUGGESTED_ACTIONS_TITLE = "Suggested actions";
 const OPEN_AT_FIRST: ReadonlySet<OverviewWindow["key"]> = new Set(["day", "week", "month"]);
 /** Height of each sticky stretch header in pixels; divisible by 4 to avoid fractional-DPR seams when stacked. */
 const STRETCH_HEADER_HEIGHT = 44;
@@ -72,6 +81,130 @@ export function useBriefingStretch({ spaceId, token, stretch, moved, enabled, li
   });
 }
 
+/**
+ * Owns the four Overview briefing stretch queries once so the left-hand briefing pyramid and the right-hand
+ * Suggested actions card read the exact same data without duplicate fetches.
+ */
+export function useOverviewBriefingStretches({ spaceId, token, now, pages }: {
+  spaceId: string | null; token: string; now: Date; pages: readonly PageSummary[];
+}) {
+  const windows = useMemo(() => overviewWindows(now), [now]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(OPEN_AT_FIRST));
+  const moved = useMemo(() => overviewTreeKey(pages), [pages]);
+  const day = useBriefingStretch({ spaceId, token, stretch: windows[0]!, moved, enabled: opened.has(windows[0]!.key) });
+  const week = useBriefingStretch({ spaceId, token, stretch: windows[1]!, moved, enabled: opened.has(windows[1]!.key) });
+  const month = useBriefingStretch({ spaceId, token, stretch: windows[2]!, moved, enabled: opened.has(windows[2]!.key) });
+  const year = useBriefingStretch({ spaceId, token, stretch: windows[3]!, moved, enabled: opened.has(windows[3]!.key) });
+  const reads = useMemo(() => [day, week, month, year] as const, [day, week, month, year]);
+  const suggestedActions = useMemo(
+    () => overviewSuggestedActions(windows.map((stretch, index) => ({
+      key: stretch.key,
+      label: BRIEFING_WINDOW_NAME[stretch.key],
+      read: reads[index]?.data,
+    }))),
+    [windows, reads],
+  );
+  const toggle = useCallback((key: OverviewWindow["key"]) => {
+    setOpened((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
+  return { windows, opened, toggle, reads, suggestedActions };
+}
+
+/** A passage selected inside an Overview briefing or Suggested actions card, ready to open a Discuss thread. */
+export interface BriefingSelection {
+  readonly quote: string;
+  readonly windowLabel: string;
+  readonly partLabel: string | null;
+  readonly pageIds: readonly string[];
+}
+
+function elementOf(node: Node | null): Element | null {
+  if (!node) return null;
+  return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+}
+
+function isExcludedBriefingNode(node: Node | null): boolean {
+  const el = elementOf(node);
+  if (!el) return false;
+  return Boolean(el.closest(
+    "button, input, textarea, .ProseMirror, [data-testid='overview-briefing'], [data-testid='overview-briefing-page'], [data-testid='overview-briefing-pages']",
+  ));
+}
+
+function briefingSelectableHost(node: Node | null, container: HTMLElement): HTMLElement | null {
+  if (!node || isExcludedBriefingNode(node)) return null;
+  const host = elementOf(node)?.closest<HTMLElement>("[data-briefing-selectable='true']");
+  return host && container.contains(host) ? host : null;
+}
+
+function parseDataPages(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw.split(",").map((id) => id.trim()).filter(Boolean);
+}
+
+/**
+ * Floating "Discuss" selection toolbar for Overview briefings and Suggested actions, matching PageEditor's
+ * PaperPopover (desktop floating beside pointer/selection, mobile thumb-reachable bottom dock).
+ */
+export function BriefingSelectionPopover({
+  containerRef,
+  onDiscuss,
+}: {
+  readonly containerRef: RefObject<HTMLElement | null>;
+  readonly onDiscuss: (selection: BriefingSelection) => void;
+}) {
+  return (
+    <FloatingSelectionActionPopover<BriefingSelection>
+      containerRef={containerRef}
+      toolbarTestId="overview-briefing-selection-menu"
+      action={{ label: "Discuss", dataAction: "discuss-overview-briefing" }}
+      quoteOf={(selection) => selection.quote}
+      readSelection={({ container, range, quote }) => {
+        if (!quote) return null;
+        if (isExcludedBriefingNode(range.startContainer) || isExcludedBriefingNode(range.endContainer)) return null;
+        const startHost = briefingSelectableHost(range.startContainer, container);
+        const endHost = briefingSelectableHost(range.endContainer, container);
+        if (!startHost && !endHost) return null;
+        const startWindow = elementOf(startHost ?? range.startContainer)?.closest<HTMLElement>("[data-briefing-window-label]");
+        const endWindow = elementOf(endHost ?? range.endContainer)?.closest<HTMLElement>("[data-briefing-window-label]");
+        const windowEl = startWindow && container.contains(startWindow) ? startWindow
+          : endWindow && container.contains(endWindow) ? endWindow : null;
+        if (!windowEl) return null;
+
+        let partLabel: string | null = null;
+        let pageIds: string[] = [];
+        if (startHost && startHost === endHost) {
+          partLabel = startHost.dataset.briefingLabel?.trim() || null;
+          pageIds = parseDataPages(startHost.dataset.briefingPages);
+        } else {
+          const touched = new Set<string>();
+          const parts = windowEl.querySelectorAll<HTMLElement>("[data-briefing-selectable='true']");
+          for (const part of parts) {
+            try {
+              if (!range.intersectsNode(part)) continue;
+            } catch {
+              continue;
+            }
+            for (const id of parseDataPages(part.dataset.briefingPages)) touched.add(id);
+          }
+          pageIds = [...touched];
+        }
+        return {
+          quote,
+          windowLabel: windowEl.dataset.briefingWindowLabel?.trim() || "Briefing",
+          partLabel,
+          pageIds,
+        };
+      }}
+      onActivate={onDiscuss}
+    />
+  );
+}
+
 /** The pages a part draws on, each a chip that opens its page; one the reader's tree does not hold is not drawn. */
 function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pageId: string) => string | null;
   onOpen: (pageId: string) => void }) {
@@ -89,17 +222,59 @@ function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pag
   );
 }
 
-function Briefing({ briefing, title, onOpen }: { briefing: PageBriefing; title: (pageId: string) => string | null;
-  onOpen: (pageId: string) => void }) {
+/**
+ * Right-hand rail card for the briefing's suggested actions, lifted once from the freshest written stretch so
+ * they are never repeated across 24h, 7d, 30d, and year stretches. Selecting text inside any item pops up Discuss.
+ */
+export function OverviewSuggestedActionsCard({ suggestedActions, title, onOpen }: {
+  suggestedActions: OverviewSuggestedActions;
+  title: (pageId: string) => string | null;
+  onOpen: (pageId: string) => void;
+}) {
+  return (
+    <div
+      className="w-full rounded-2xl bg-foreground/[0.035] px-4 py-3"
+      data-testid="overview-briefing-calls"
+      data-briefing-window-label={suggestedActions.windowLabel}
+    >
+      <ul className="min-w-0 divide-y divide-foreground/10">
+        {suggestedActions.calls.map((call, index) => (
+          <li
+            key={index}
+            className="min-w-0 py-2.5 first:pt-0.5 last:pb-0.5"
+            data-briefing-selectable="true"
+            data-briefing-part="call"
+            data-briefing-label={call.title}
+            data-briefing-pages={call.pages.join(",")}
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <b className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{call.title}</b>
+              <span className={statusChipClass(call.urgency === "now" ? "attention" : "settled")}>
+                {call.urgency === "now" ? "Now" : "Soon"}
+              </span>
+            </div>
+            {call.text && <p className="mt-0.5 text-[14px] leading-relaxed [overflow-wrap:anywhere]">{call.text}</p>}
+            <div className="mt-1.5"><PageChips ids={call.pages} title={title} onOpen={onOpen} /></div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Briefing({ briefing, windowLabel, title, onOpen }: { briefing: PageBriefing; windowLabel: string;
+  title: (pageId: string) => string | null; onOpen: (pageId: string) => void }) {
   const chips = (ids: readonly string[]) => <PageChips ids={ids} title={title} onOpen={onOpen} />;
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid="overview-briefing-body">
+    <div className="flex min-w-0 flex-col gap-3" data-testid="overview-briefing-body" data-briefing-window-label={windowLabel}>
       {briefing.lead && (
         <p className="rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[15.5px] leading-relaxed font-medium [overflow-wrap:anywhere]"
-          data-testid="overview-briefing-lead">{briefing.lead}</p>
+          data-testid="overview-briefing-lead" data-briefing-selectable="true" data-briefing-part="lead">{briefing.lead}</p>
       )}
       {briefing.items.map((item, index) => (
-        <article key={index} className="flex min-w-0 gap-3" data-testid="overview-briefing-item" data-tone={item.tone}>
+        <article key={index} className="flex min-w-0 gap-3" data-testid="overview-briefing-item" data-tone={item.tone}
+          data-briefing-selectable="true" data-briefing-part="item" data-briefing-label={item.topic}
+          data-briefing-pages={item.pages.join(",")}>
           <span className={cn("w-[3px] shrink-0 self-stretch rounded-full bg-current", BRIEFING_TONE[item.tone].ink)} role="img"
             aria-label={BRIEFING_TONE[item.tone].word} />
           <div className="min-w-0 flex-1">
@@ -120,30 +295,15 @@ function Briefing({ briefing, title, onOpen }: { briefing: PageBriefing; title: 
       {briefing.notes.length > 0 && (
         <ul className="min-w-0 divide-y divide-foreground/10" data-testid="overview-briefing-notes">
           {briefing.notes.map((note, index) => (
-            <li key={index} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-1.5 text-[14px] leading-snug">
+            <li key={index} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-1.5 text-[14px] leading-snug"
+              data-briefing-selectable="true" data-briefing-part="note" data-briefing-label={note.label ?? ""}
+              data-briefing-pages={note.pages.join(",")}>
               {note.label && <b className="shrink-0 font-bold">{note.label}</b>}
               <span className="min-w-0 flex-1 basis-64 [overflow-wrap:anywhere]">{note.text}</span>
               {chips(note.pages)}
             </li>
           ))}
         </ul>
-      )}
-      {briefing.calls.length > 0 && (
-        <div className="app-paper-card app-ask-card w-full px-4 py-3" data-ask-card="open" data-testid="overview-briefing-calls">
-          <h3 className={cn("mb-1 text-[13px] font-extrabold tracking-tight", statusInkClass("attention"))}>Your call</h3>
-          <ul className="min-w-0 divide-y divide-foreground/10">
-            {briefing.calls.map((call, index) => (
-              <li key={index} className="min-w-0 py-2 first:pt-1 last:pb-0">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <b className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{call.title}</b>
-                  <span className={statusChipClass(call.urgency === "now" ? "attention" : "settled")}>{call.urgency === "now" ? "Now" : "Soon"}</span>
-                </div>
-                {call.text && <p className="mt-0.5 text-[14px] leading-relaxed [overflow-wrap:anywhere]">{call.text}</p>}
-                <div className="mt-1.5">{chips(call.pages)}</div>
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
     </div>
   );
@@ -177,9 +337,9 @@ function BriefingPages({ pages, onOpen }: { pages: readonly PageBriefingPage[]; 
   );
 }
 
-function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, spaceId, token, moved, title, onOpen }: {
+function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, read, title, onOpen }: {
   stretch: OverviewWindow; index: number; count: number; open: boolean; onToggle: () => void;
-  scrollerRef: RefObject<HTMLDivElement | null>; spaceId: string; token: string; moved: string;
+  scrollerRef: RefObject<HTMLDivElement | null>; read: UseQueryResult<PageBriefingRead>;
   title: (pageId: string) => string | null; onOpen: (pageId: string) => void;
 }) {
   const headingId = useId();
@@ -187,7 +347,6 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, s
   const bodyRef = useRef<HTMLElement | null>(null);
   const topOffset = index * STRETCH_HEADER_HEIGHT;
   const bottomOffset = (count - 1 - index) * STRETCH_HEADER_HEIGHT;
-  const read = useBriefingStretch({ spaceId, token, stretch, moved, enabled: open });
   const data = read.data;
   const shown = data?.state === "written" ? data.briefing : undefined;
   const behind = data?.state === "written" ? data.behind : undefined;
@@ -261,7 +420,7 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, s
         {open && (
           <>
             {waiting}
-            {shown && <Briefing briefing={shown} title={title} onOpen={onOpen} />}
+            {shown && <Briefing briefing={shown} windowLabel={name} title={title} onOpen={onOpen} />}
             <BriefingPages pages={data?.state === "written" ? data.briefing.pages : data && data.state !== "none" ? data.pages : []} onOpen={onOpen} />
           </>
         )}
@@ -270,26 +429,22 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, s
   );
 }
 
-export function OverviewBriefings({ spaceId, token, now, pages, onOpenSection, scrollerRef }: {
-  spaceId: string; token: string; now: Date; pages: readonly PageSummary[];
+export function OverviewBriefings({ windows, opened, onToggle, reads, title, onOpenSection, scrollerRef }: {
+  windows: readonly OverviewWindow[];
+  opened: ReadonlySet<string>;
+  onToggle: (key: OverviewWindow["key"]) => void;
+  reads: readonly UseQueryResult<PageBriefingRead>[];
+  title: (pageId: string) => string | null;
   onOpenSection: (pageId: string, blockId: string | null) => void;
   scrollerRef: RefObject<HTMLDivElement | null>;
 }) {
-  const windows = useMemo(() => overviewWindows(now), [now]);
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(OPEN_AT_FIRST));
-  const titles = useMemo(() => new Map(pages.map((page) => [page.pageId, page.title])), [pages]);
-  const moved = useMemo(() => overviewTreeKey(pages), [pages]);
   return (
     <div className="min-w-0" data-testid="overview-briefings">
       {windows.map((stretch, index) => (
         <StretchBriefing key={stretch.key} stretch={stretch} index={index} count={windows.length}
-          open={opened.has(stretch.key)} scrollerRef={scrollerRef} spaceId={spaceId} token={token} moved={moved}
-          title={(pageId) => titles.get(pageId) ?? null} onOpen={(pageId) => onOpenSection(pageId, null)}
-          onToggle={() => setOpened((current) => {
-            const next = new Set(current);
-            if (!next.delete(stretch.key)) next.add(stretch.key);
-            return next;
-          })} />
+          open={opened.has(stretch.key)} scrollerRef={scrollerRef} read={reads[index]!}
+          title={title} onOpen={(pageId) => onOpenSection(pageId, null)}
+          onToggle={() => onToggle(stretch.key)} />
       ))}
     </div>
   );

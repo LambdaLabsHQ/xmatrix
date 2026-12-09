@@ -55,18 +55,30 @@ were handled on this visit):
    as a person talks, but its parts are named: a band for what the stretch comes
    to; a block for each thing told at length, with a bar for how it weighs (at
    risk, a change of course, good news, worth knowing) and the one or two
-   figures that carry it; a line for each smaller thing; and what waits on the
-   reader set apart, marked now or soon. A page a part draws on is a chip that
-   opens it.
+   figures that carry it; and a line for each smaller thing. A page a part draws
+   on is a chip that opens it. Selecting any passage in a briefing or in
+   `Suggested actions` opens a floating `Discuss` popover (matching a page's
+   selection toolbar) that starts a real conversation beside the Overview with
+   the passage quoted and the cited readable pages linked.
 
    The first builds listed things instead of telling them: first one line per
    change, then one line per changed page. Daniel, on real data: "这看的出来个
    啥？你不是应该 AI 总结吗", then of free prose "起码我愿意读下去，像是读一个
    报告", then "需要输出更结构化的信息避免 UI 像是文档". So the prose is the
    writer's and the frame is the board's.
-2. **Needs you** (beside it; first in one column while a conversation is open
-   beside the board): what waits on this person in the Space and was asked
-   within the week, as one list with the newest first.
+2. **Right-hand rail (`Suggested actions`, `System status`, `Needs you`,
+   `Problems`)** (beside the briefings on desktop; first in one column while a
+   conversation is open beside the board):
+   - **Suggested actions**: the chief-of-staff calls lifted once from the
+     freshest written stretch that has them (`Last 24 hours`, falling back to
+     `Last 7 days` / `Last 30 days`), marked `Now` or `Soon`, with clickable
+     page chips and selection-driven `Discuss` (renamed from `Your call` and
+     moved out of each stretch so the pyramid never repeats the same box).
+   - **System status**: live Space machines and working Agent count from the
+     client's existing fleet state, linking straight into Agents or an
+     individual Machine.
+   - **Needs you**: what waits on this person in the Space and was asked within
+     the week, as one list with the newest first.
    - Each open Norn request they hold (`ask`, `choose`, `confirm`), answered
      where it stands: an option, their own words, or declined.
    - Each conversation with a declared wait on them (`xmatrix send --wait`):
@@ -84,7 +96,9 @@ were handled on this visit):
    not counted as left: it does not stand in front of the week.
 3. **Problems**: results of kind `problem` they have not handled. A problem is
    handled by replying (the reply goes to the Agent that made the change, in a
-   conversation about that section of the page) or by checking it off.
+   conversation about that section of the page) or by checking it off. The
+   "Nothing left to handle." placeholder only appears when the rail has nothing
+   else (`Suggested actions`, `System status`, `Needs you`, `Problems`) to show.
 
 What is handled stays where it stood as a receipt of what the reader did, for
 as long as they stay, so nothing moves from under their hands; it counts as
@@ -269,7 +283,7 @@ card: it is the list's own row, flat on the list surface.
   falling back to `Last 7 days` when the last 24 hours are quiet) with an
   `Overview` text action at the right end of the heading, and the row directly
   displays the briefing's lead, up to three weighted highlights (tone bar, topic
-  and figures), the top `Your call` when present, and a compact footer with what
+  and figures), the top `Suggested actions` item when present, and a compact footer with what
   waits and the `as of` time. When no briefing is written yet, it surfaces the
   top unhandled problems, recent waiting items, or freshly changed pages
   directly; when truly caught up, it reads `All caught up`. Tapping opens the
