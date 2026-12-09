@@ -29,9 +29,9 @@ function loadMentionSourceOffsets() {
 
 test("chunk-local AST offsets map back onto the full birthplace body", () => {
   const { mentionSourceAbsoluteOffsets } = loadMentionSourceOffsets();
-  const sourceBody = "有没有什么做小红书 AI 搜索的站\n\n@antigravity:1 machine:srv2006562 model:gemini-4-neon";
+  const sourceBody = "有没有什么做小红书 AI 搜索的站\n\n@antigravity:1 machine:devbox-alpha model:gemini-4-neon";
   const split = splitStreamingMarkdownBlocks(sourceBody);
-  assert.equal(split.activeTail, "@antigravity:1 machine:srv2006562 model:gemini-4-neon");
+  assert.equal(split.activeTail, "@antigravity:1 machine:devbox-alpha model:gemini-4-neon");
 
   // A chunk-local markdown text node covering the whole summon line starts at 0.
   // Against the full sourceBody with base 0 that slice is the Chinese prose, so mapping fails.
@@ -56,7 +56,7 @@ test("chunk-local AST offsets map back onto the full birthplace body", () => {
 
 test("full-document offsets stay identity-mapped when chunk base is 0", () => {
   const { mentionSourceAbsoluteOffsets } = loadMentionSourceOffsets();
-  const sourceBody = "@antigravity:1 machine:srv2006562 model:gemini-4-neon";
+  const sourceBody = "@antigravity:1 machine:devbox-alpha model:gemini-4-neon";
   const mapped = mentionSourceAbsoluteOffsets(
     sourceBody,
     { start: 0, end: sourceBody.length },

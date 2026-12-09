@@ -69,10 +69,10 @@ test("trailing blank lines keep the last block in activeTail", () => {
 });
 
 test("multi-paragraph summon keeps absolute offsets for the trailing @ line", () => {
-  const body = "有没有什么做小红书 AI 搜索的站\n\n@antigravity:1 machine:srv2006562 model:gemini-4-neon";
+  const body = "有没有什么做小红书 AI 搜索的站\n\n@antigravity:1 machine:devbox-alpha model:gemini-4-neon";
   const result = splitStreamingMarkdownBlocks(body);
   assert.deepEqual(result.stableBlocks, ["有没有什么做小红书 AI 搜索的站"]);
-  assert.equal(result.activeTail, "@antigravity:1 machine:srv2006562 model:gemini-4-neon");
+  assert.equal(result.activeTail, "@antigravity:1 machine:devbox-alpha model:gemini-4-neon");
   assert.equal(result.stableOffset, body.indexOf("@antigravity:1"));
   assert.equal(body.slice(result.stableOffset), result.activeTail);
 });
