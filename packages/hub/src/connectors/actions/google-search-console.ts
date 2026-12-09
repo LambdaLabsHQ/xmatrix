@@ -2,7 +2,8 @@ import { record } from "../command-support";
 import { providerJson, ProviderRequestError } from "../http";
 import type { ConnectorAction } from "../provider";
 import { quoteRetrievedText } from "./common";
-import { pageUrl, searchConsoleSite, searchConsoleSiteContains } from "./google-search-console-site";
+import { pageUrl, searchConsoleProperty, searchConsoleSite, searchConsoleSiteContains } from "./google-search-console-site";
+import { GOOGLE_SEARCH_CONSOLE_SCHEMA_ACTION } from "./google-search-console-schema";
 import { GOOGLE_SITE_VERIFICATION_ACTIONS } from "./google-site-verification";
 import { searchAnalyticsOptions } from "./google-search-analytics";
 import { describeGoogleError } from "../google-provider-error";
@@ -23,9 +24,16 @@ function siteUrl(site: string, path = ""): string {
   return `${API}/sites/${encodeURIComponent(site)}${path}`;
 }
 
-function siteOnly(statement: { target: string; text: string }, usage: string): Record<string, string> | string {
-  const site = searchConsoleSite(statement.target);
+function siteOnly(statement: { target: string; text: string }, usage: string, parseSite: (target: string) => string | undefined = searchConsoleSite): Record<string, string> | string {
+  const site = parseSite(statement.target);
   return site && !statement.text.trim() ? { site } : usage;
+}
+
+function formatPlatformProperty(value: unknown): string | undefined {
+  const platform = record(value);
+  const parts = [typeof platform.platform === "string" ? cell(platform.platform) : "",
+    typeof platform.handle === "string" ? cell(platform.handle) : ""].filter(Boolean);
+  return parts.length ? parts.join(" ") : undefined;
 }
 
 function siteAndPage(statement: { target: string; text: string }, usage: string): Record<string, string> | string {
@@ -36,16 +44,19 @@ function siteAndPage(statement: { target: string; text: string }, usage: string)
 
 export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
   ...GOOGLE_SITE_VERIFICATION_ACTIONS,
+  api_schema: GOOGLE_SEARCH_CONSOLE_SCHEMA_ACTION,
   ...Object.fromEntries((["get_site", "add_site", "delete_site"] as const).map(id => {
     const method = id === "get_site" ? "GET" : id === "add_site" ? "PUT" : "DELETE";
     return [id, { effect: method === "GET" ? "read" : "write", requires: ["oauthToken"],
-      parse: statement => siteOnly(statement, "name an exact Search Console property"),
+      parse: statement => siteOnly(statement, "name an exact Search Console property", method === "GET" ? searchConsoleProperty : searchConsoleSite),
       async execute({ credentials }, input) {
         const result = await providerJson(siteUrl(input.site!), { method, describeError: describeGoogleError, headers: googleHeaders(credentials, "Google Search Console") });
         if (method === "GET" && (result.siteUrl !== input.site || typeof result.permissionLevel !== "string")) {
           throw new ProviderRequestError(502, "Google did not return the requested property");
         }
-        return { summary: method === "GET" ? `Property ${input.site}:\n` + quoteRetrievedText(cell(result.permissionLevel)) :
+        const platform = method === "GET" ? formatPlatformProperty(result.platformProperty) : undefined;
+        const siteDetails = platform ? `${cell(result.permissionLevel)}\t${platform}` : cell(result.permissionLevel);
+        return { summary: method === "GET" ? `Property ${input.site}:\n` + quoteRetrievedText(siteDetails) :
           method === "PUT" ? `Added ${input.site} to the connected account; ownership verification is a separate step.` :
           `Removed ${input.site} from the connected account's Search Console property list; site content is unchanged.` };
       },
@@ -78,7 +89,9 @@ export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
       const entries = (result.siteEntry as unknown[] | undefined) ?? [];
       const lines = entries.slice(0, MAX_LINES).map(value => {
         const entry = record(value);
-        return `${cell(entry.siteUrl)}\t${cell(entry.permissionLevel)}`;
+        const platform = formatPlatformProperty(entry.platformProperty);
+        return platform ? `${cell(entry.siteUrl)}\t${cell(entry.permissionLevel)}\t${platform}`
+          : `${cell(entry.siteUrl)}\t${cell(entry.permissionLevel)}`;
       });
       return { summary: `Search Console properties (${entries.length}${entries.length > MAX_LINES ? `; first ${MAX_LINES} shown` : ""}):\n` +
         quoteRetrievedText(lines.join("\n") || "(no properties for the connected Google account)") };
@@ -87,8 +100,8 @@ export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
   query: {
     effect: "read", requires: ["oauthToken"],
     parse(statement) {
-      const site = searchConsoleSite(statement.target);
-      if (!site) return "name a property: sc-domain:example.com or https://www.example.com/";
+      const site = searchConsoleProperty(statement.target);
+      if (!site) return "name a property: sc-domain:example.com, https://www.example.com/, or sc-creator-profile:...";
       const options = searchAnalyticsOptions(statement.text);
       return typeof options === "string" ? options : { site, options: JSON.stringify(options) };
     },
@@ -100,15 +113,20 @@ export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
         throw new ProviderRequestError(502, "Google did not return Search Analytics rows");
       }
       const rows = (result.rows as unknown[] | undefined) ?? [];
-      const lines = [[...options.dimensions, "clicks", "impressions", "ctr", "position"].join("\t"),
+      const dimensions = Array.isArray(options.dimensions) ? options.dimensions : [];
+      const lines = [[...dimensions, "clicks", "impressions", "ctr", "position"].join("\t"),
         ...rows.slice(0, options.rowLimit).map(value => {
           const row = record(value);
           const keys = Array.isArray(row.keys) ? row.keys.map(cell) : [];
+          const position = typeof row.position === "number" ? row.position.toFixed(1) : "-";
           return [...keys, Number(row.clicks ?? 0), Number(row.impressions ?? 0),
-            `${(Number(row.ctr ?? 0) * 100).toFixed(2)}%`, Number(row.position ?? 0).toFixed(1)].join("\t");
+            `${(Number(row.ctr ?? 0) * 100).toFixed(2)}%`, position].join("\t");
         })];
-      return { summary: `Search performance for ${input.site} (${options.type}, ${options.startDate} to ${options.endDate} Pacific Time; ` +
-        `by ${options.dimensions.join(", ") || "total"}; dataState=${options.dataState ?? "final"}):\n` +
+      const typeLabel = typeof options.type === "string" ? options.type : "web";
+      const scopeLabel = typeof options.scope === "string" ? `, scope=${options.scope}` : "";
+      const dataStateLabel = typeof options.dataState === "string" ? options.dataState : "final";
+      return { summary: `Search performance for ${input.site} (${typeLabel}${scopeLabel}, ${options.startDate} to ${options.endDate} Pacific Time; ` +
+        `by ${dimensions.join(", ") || "total"}; dataState=${dataStateLabel}):\n` +
         `Next startRow: ${(options.startRow ?? 0) + rows.length}; returned ${rows.length} rows; Google returns top rows, not a complete export.\n` +
         quoteRetrievedText(JSON.stringify({ responseAggregationType: result.responseAggregationType, metadata: result.metadata }) + "\n" +
           (rows.length ? lines.join("\n") : "(no data for this range)"), 16_000) };
@@ -178,6 +196,6 @@ export async function verifyGoogleSearchConsole(credentials: Readonly<Record<str
   }
 }
 
-export { searchConsoleSite } from "./google-search-console-site";
+export { searchConsoleProperty, searchConsoleSite } from "./google-search-console-site";
 
 export { searchAnalyticsOptions } from "./google-search-analytics";

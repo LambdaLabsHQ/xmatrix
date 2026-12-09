@@ -1,5 +1,6 @@
 const MAX_URL = 2_048;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/u;
+const PLATFORM_PROPERTY = /^sc-[a-z][a-z0-9-]{0,62}:[^\s\p{Cc}]{1,1900}$/u;
 
 /** A public http(s) page or sitemap address without credentials or fragments. */
 export function pageUrl(value: string): URL | undefined {
@@ -18,6 +19,13 @@ export function searchConsoleSite(target: string): string | undefined {
   }
   const url = pageUrl(target);
   return url && !url.search && url.pathname.endsWith("/") && url.href === target ? target : undefined;
+}
+
+/** Website/domain property or a platform property such as `sc-creator-profile:tiktok.com/user/xyz`. */
+export function searchConsoleProperty(target: string): string | undefined {
+  if (target.startsWith("sc-domain:")) return searchConsoleSite(target);
+  if (target.startsWith("sc-")) return target.length <= MAX_URL && PLATFORM_PROPERTY.test(target) ? target : undefined;
+  return searchConsoleSite(target);
 }
 
 /** Whether a page belongs to the property, so Google is never asked about another site. */
