@@ -369,15 +369,15 @@ var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1292 = new _M
 var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1293 = new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(0, 0, 0);
 var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1310 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false);
 var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1311 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1418 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1419 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1437 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 3);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1438 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 3);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1439 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 2);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1440 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 2);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1441 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 1);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1442 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(4, 0);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1443 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 1);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1420 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1421 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1439 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 3);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1440 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 3);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1441 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 2);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1442 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 2);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1443 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 1);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1444 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(4, 0);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1445 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 1);
 var _M0FP27xmatrix4core24parse__fence__info__tailN6recordS9 = new _M0TP27xmatrix4core14FenceLineParse(0, 0, 0, 0, false);
 var _M0FP27xmatrix4core28markdown__parse__fence__lineN6recordS24 = new _M0TP27xmatrix4core14FenceLineParse(0, 0, 0, 0, false);
 var _M0FP27xmatrix4core28markdown__parse__fence__lineN6recordS25 = new _M0TP27xmatrix4core14FenceLineParse(0, 0, 0, 0, false);
@@ -2841,9 +2841,9 @@ function _M0FP27xmatrix4core27block__stream__do__op__plan(has_active_stream, sam
 function _M0FP27xmatrix4core43block__session__should__refill__after__wait(dirty, notify_agents, unnotified_commit, has_selections) {
   return dirty || (notify_agents && unnotified_commit || has_selections);
 }
-function _M0FP27xmatrix4core29block__session__flush__action(body_eq_committed, notify_agents, unnotified_commit, has_selections, has_editor, body_blank, epoch_unchanged) {
+function _M0FP27xmatrix4core29block__session__flush__action(body_eq_committed, notify_agents, unnotified_commit, has_selections, has_editor, body_blank, epoch_unchanged, allow_tombstone_empty, defer_empty_while_editing) {
   const needs_notify = notify_agents && unnotified_commit;
-  return body_eq_committed && (!needs_notify && !has_selections) ? (epoch_unchanged ? 1 : 0) : !has_editor ? 0 : body_blank ? 2 : 3;
+  return body_eq_committed && (!needs_notify && !has_selections) ? (epoch_unchanged ? 1 : 0) : !has_editor ? 0 : body_blank ? (allow_tombstone_empty ? 4 : defer_empty_while_editing ? 0 : 2) : 3;
 }
 function _M0FP27xmatrix4core35block__session__post__commit__dirty(persisted_eq_body, reconciled_eq_persisted, epoch_unchanged, prior_dirty) {
   return !persisted_eq_body ? !reconciled_eq_persisted : epoch_unchanged ? false : prior_dirty;
@@ -2874,7 +2874,7 @@ function _M0FP27xmatrix4core34block__resolve__one__level__parent(is_under, targe
     const kind = target_has_parent ? 1 : 2;
     return new _M0TP27xmatrix4core21OneLevelPlacementPlan(kind, kind);
   } else {
-    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1418 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1419;
+    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1420 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1421;
   }
 }
 function _M0FP27xmatrix4core29block__resolve__reply__intent(has_edit, has_coalesced, has_under, has_after, has_default_under) {
@@ -2889,7 +2889,7 @@ function _M0FP27xmatrix4core38cross__space__grant__effective__status(stored_stat
   return (stored_status === 0 || stored_status === 1) && is_expired ? 4 : stored_status;
 }
 function _M0FP27xmatrix4core27cross__space__grant__decide(current_status, action, scope_matches, widens_channel_to_space) {
-  return action === 2 ? (current_status === 3 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1437 : current_status === 1 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1438 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(2, current_status)) : action === 1 ? (current_status === 2 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1439 : current_status === 0 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1440 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status)) : current_status === 1 && scope_matches ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1441 : current_status !== 0 ? new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status) : widens_channel_to_space ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1442 : _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1443;
+  return action === 2 ? (current_status === 3 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1439 : current_status === 1 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1440 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(2, current_status)) : action === 1 ? (current_status === 2 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1441 : current_status === 0 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1442 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status)) : current_status === 1 && scope_matches ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1443 : current_status !== 0 ? new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status) : widens_channel_to_space ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1444 : _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1445;
 }
 function _M0FP27xmatrix4core27attention__is__active__verb(verb) {
   return verb !== 0;

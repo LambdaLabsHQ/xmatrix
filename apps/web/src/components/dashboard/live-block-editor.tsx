@@ -341,6 +341,10 @@ export interface LiveBlockEditorProps {
    * takes over display cleanly.
    */
   readonly onReleaseBoundBlock?: (blockId: string) => void;
+  /** Called when an existing edited block is emptied and committed (blur/shortcut/navigate) so the block is tombstoned instead of reverting to stale PG text. */
+  readonly onDeleteEmptyBlock?: (meta: { readonly crdtFlushed: boolean; readonly settled?: Promise<void> }) => void | Promise<void>;
+  /** Called when an in-place bound insert block is emptied and committed. */
+  readonly onDeleteBoundBlock?: (blockId: string) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onMergeWithPrevious?: (currentBody: string) => boolean;
   readonly onMergeWithNext?: (currentBody: string) => boolean;
@@ -1252,6 +1256,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let pendingCrdtAttach = false;
     let crdtFallback = false;
     let flushedBeforeDestroy = false;
+    let skipParkOnUnmount = false;
 
     const isCrdtActive = (): boolean => Boolean(
       crdtSession && crdtAttached && !crdtFallback && crdtSession.synced,
@@ -1654,6 +1659,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const attachments = isBoundInsert
         ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
         : allAttachments;
+      const remainingExistingFileAttachments = (propsRef.current.existingAttachments ?? [])
+        .filter((item) => detectLiveMediaKind(item) === "file")
+        .length;
+      const canDeleteEmpty = Boolean(
+        (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
+        || (isBoundInsert && propsRef.current.onDeleteBoundBlock),
+      );
       const zeroAgentChannel = isZeroAgentChannel();
 
       const decision = planLiveBlockCommit({
@@ -1669,11 +1681,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         hasUserDocChange,
         initialDirty: Boolean(propsRef.current.initialDirty),
         allowUnchangedShortcutCommit: propsRef.current.allowUnchangedShortcutCommit,
-        totalAttachmentCount: allAttachments.length,
+        totalAttachmentCount: allAttachments.length + remainingExistingFileAttachments,
         pendingAttachmentCount: attachments.length,
         pendingAutoSummonSettle,
         isZeroAgentChannel: zeroAgentChannel,
         isAutoSummonCandidate: isAutoSummonCandidateBody(rawMd),
+        canDeleteEmpty,
       });
 
       if (decision.kind === "reject_incomplete") {
@@ -1683,6 +1696,40 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (decision.kind === "noop" || decision.kind === "hold") {
         if (decision.shouldDismiss) dismissAndClose();
         return false;
+      }
+      if (decision.kind === "delete_empty") {
+        const flushReason = reason === "keepup" ? "pause" : reason;
+        if (isCrdtActive() && propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock) {
+          const settled = crdtSession!.flushDelete(flushReason);
+          if (settled) {
+            flushedBeforeDestroy = true;
+            skipParkOnUnmount = true;
+            dismissed = true;
+            writeLoop.stop();
+            clearTimers();
+            emitDraft(false, true);
+            releaseBoundOwnership();
+            void propsRef.current.onDeleteEmptyBlock({ crdtFlushed: true, settled });
+            return true;
+          }
+        }
+        const activeBoundId = isBoundInsert ? boundBlockId : null;
+        skipParkOnUnmount = true;
+        dismissed = true;
+        writeLoop.stop();
+        clearTimers();
+        emitDraft(false, true);
+        releaseBoundOwnership();
+        if (activeBoundId && propsRef.current.onDeleteBoundBlock) {
+          void propsRef.current.onDeleteBoundBlock(activeBoundId);
+          return true;
+        }
+        if (propsRef.current.onDeleteEmptyBlock) {
+          void propsRef.current.onDeleteEmptyBlock({ crdtFlushed: false });
+          return true;
+        }
+        propsRef.current.onCancel();
+        return true;
       }
 
       const {
@@ -2385,6 +2432,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         : currentMarkdown();
       const handled = propsRef.current.onMergeWithPrevious(md);
       if (!handled) return false;
+      skipParkOnUnmount = true;
       dismissed = true;
       clearTimers();
       emitDraft(false, true);
@@ -3367,10 +3415,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const unsentOnUnmount = isBoundOrEdit
         ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id))
         : attachedFilesRef.current;
+      const remainingExistingFileAttachmentsOnUnmount = (propsRef.current.existingAttachments ?? [])
+        .filter((item) => detectLiveMediaKind(item) === "file")
+        .length;
+      const canDeleteEmptyOnUnmount = Boolean(
+        (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
+        || (boundBlockId !== null && propsRef.current.onDeleteBoundBlock),
+      );
+      const hasEmptyDeleteOnUnmount =
+        isBoundOrEdit
+        && canDeleteEmptyOnUnmount
+        && hasUserDocChange
+        && currentMdOnUnmount.trim().length === 0
+        && unsentOnUnmount.length === 0
+        && remainingExistingFileAttachmentsOnUnmount === 0;
       const hasDirtyOnUnmount =
         (currentMdOnUnmount.trim().length > 0 && currentMdOnUnmount.trim() !== baselineMarkdown.trim())
         || unsentOnUnmount.length > 0
-        || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0));
+        || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0))
+        || hasEmptyDeleteOnUnmount;
       const activeImeComposing = imeGuard.isComposing() || (!view.isDestroyed && view.composing);
       const unmountAction = liveInsertUnmountFlushAction({
         dismissed,
@@ -3440,11 +3503,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         URL.revokeObjectURL(url);
       }
       if (crdtSession) {
-        if (crdtPoolRef && crdtChannelId && crdtBlockId && crdtToken && !crdtFallback && crdtSession.canPark()) {
+        if (
+          !skipParkOnUnmount
+          && crdtPoolRef
+          && crdtChannelId
+          && crdtBlockId
+          && crdtToken
+          && !crdtFallback
+          && crdtSession.canPark()
+        ) {
           crdtPoolRef.release(crdtChannelId, crdtBlockId, crdtToken, crdtSession, {
             drainFlush: flushedBeforeDestroy,
           });
         } else {
+          if (crdtPoolRef && crdtChannelId && crdtBlockId) {
+            crdtPoolRef.evict(crdtChannelId, crdtBlockId);
+          }
           crdtSession.destroy({ drainFlush: flushedBeforeDestroy });
         }
         crdtSession = null;

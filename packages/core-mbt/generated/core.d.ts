@@ -151,7 +151,9 @@ export function block_session_flush_action(body_eq_committed: MoonBit.Bool,
                                            has_selections: MoonBit.Bool,
                                            has_editor: MoonBit.Bool,
                                            body_blank: MoonBit.Bool,
-                                           epoch_unchanged: MoonBit.Bool): MoonBit.Int;
+                                           epoch_unchanged: MoonBit.Bool,
+                                           allow_tombstone_empty: MoonBit.Bool,
+                                           defer_empty_while_editing: MoonBit.Bool): MoonBit.Int;
 
 export function block_session_should_refill_after_wait(dirty: MoonBit.Bool,
                                                        notify_agents: MoonBit.Bool,

@@ -124,13 +124,14 @@ function makeYjsPeer(id, principal, { canEdit = true } = {}) {
   return peer;
 }
 
-function createHarness({ initialBody = "Hello world", initialVersion = 1, onCommit } = {}) {
+function createHarness({ initialBody = "Hello world", initialVersion = 1, onCommit, onTombstone } = {}) {
   const peers = new Map();
   let loadCount = 0;
   let clearCount = 0;
   let persisted = null;
   let version = initialVersion;
   const commits = [];
+  const tombstones = [];
 
   const session = new ChannelBlockSession({
     channelId: "chan-crdt",
@@ -155,6 +156,14 @@ function createHarness({ initialBody = "Hello world", initialVersion = 1, onComm
         ...(input.notifyAgents ? { wokenInstanceIds: ["chan-crdt:1"] } : {}),
       };
     },
+    ...(onTombstone
+      ? {
+          tombstoneBlock: async (input) => {
+            await onTombstone(input);
+            tombstones.push(input);
+          },
+        }
+      : {}),
     persist: async (state) => {
       persisted = state;
     },
@@ -199,6 +208,7 @@ function createHarness({ initialBody = "Hello world", initialVersion = 1, onComm
     session,
     peers,
     commits,
+    tombstones,
     join,
     get loadCount() {
       return loadCount;
@@ -1420,5 +1430,82 @@ test("ChannelBlockSession.ensureLoaded hydrates directly from prefetchedHead wit
     assert.equal(session.currentEntityVersion, 4);
   } finally {
     session.hibernate();
+  }
+});
+
+test("ChannelBlockSession emptying a block stays quiet on pause/idle and tombstones unidirectionally on blur/disconnect", async () => {
+  const h = createHarness({
+    initialBody: "这是 Stripe Payment Links 的产品介绍 @antigravity",
+    initialVersion: 1,
+    onTombstone: async () => {},
+  });
+  const daniel = makeYjsPeer("c-daniel-del", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+
+  try {
+    // 1. User clears the entire Agent block (including an @mention).
+    const clearUpdate = daniel.mutate((_doc, frag) => {
+      frag.delete(0, frag.length);
+      frag.insert(0, [new Y.XmlElement("paragraph")]);
+    });
+    await h.session.receive(daniel.id, clearUpdate);
+    assert.equal(h.session.currentMarkdown(), "");
+    assert.equal(h.session.hasPendingEdits, true);
+
+    // 2. While still editing, pause & idle defer silently without error notices or premature deletion.
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+    assert.equal(h.session.shouldDeferIdleFlush({ allowTombstoneEmpty: true }), false);
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.tombstones.length, 0);
+    assert.equal(h.commits.length, 0);
+    assert.equal(daniel.notices.filter((n) => n.type === "error").length, 0);
+
+    // 3. Explicit blur flushes empty Y.Doc -> single-writer DO tombstones in PG, broadcasts `closed`, clears DO storage.
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+    assert.equal(h.commits.length, 0, "empty block must tombstone rather than commit blank body");
+    assert.equal(h.tombstones.length, 1);
+    assert.equal(h.tombstones[0].principal.id, "u-daniel");
+    assert.equal(h.tombstones[0].reason, "recalled");
+    assert.equal(daniel.notices.at(-1)?.type, "closed");
+    assert.equal(daniel.notices.at(-1)?.reason, "recalled");
+    assert.equal(daniel.closed?.code, 1000);
+    assert.equal(h.session.loaded, false);
+    assert.equal(h.clearCount, 1);
+    assert.equal(h.persisted, null);
+  } finally {
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession rolls back empty Y.Doc to committedBody when tombstoneBlock is rejected (zero split-brain)", async () => {
+  const originalBody = "Protected block content";
+  const h = createHarness({
+    initialBody: originalBody,
+    initialVersion: 1,
+    onTombstone: async () => {
+      throw Object.assign(new Error("Forbidden"), { code: "forbidden", status: 403 });
+    },
+  });
+  const user = makeYjsPeer("c-user-reject", { id: "u-viewer", label: "Viewer" });
+  await h.join(user);
+
+  try {
+    const clearUpdate = user.mutate((_doc, frag) => {
+      frag.delete(0, frag.length);
+      frag.insert(0, [new Y.XmlElement("paragraph")]);
+    });
+    await h.session.receive(user.id, clearUpdate);
+    await h.session.receive(user.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+
+    assert.equal(user.notices.at(-1)?.type, "error");
+    assert.equal(user.notices.at(-1)?.code, "forbidden");
+    assert.equal(h.session.currentMarkdown(), originalBody, "DO memory must revert to committedBody on tombstone error");
+    assert.equal(readClientMarkdown(user.doc), originalBody, "peer Y.Doc must receive rollback so memory and PG match");
+    assert.equal(h.session.hasPendingEdits, false);
+    assert.equal(h.persisted?.dirty, false);
+  } finally {
+    await h.session.disconnect(user.id);
+    h.peers.delete(user.id);
+    user.destroy();
   }
 });
