@@ -129,6 +129,7 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
       if (running.current === slide) running.current = null;
       slide.track.cancel();
       trackRef.current?.style.removeProperty("will-change");
+      if (trackRef.current) delete trackRef.current.dataset.dockSliding;
       for (const animation of slide.others) animation.cancel();
       slide.copy?.remove();
       pending.set(null);
@@ -196,6 +197,7 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
         slot: target, commit, from, to, speed: 0, track: moveTrack(track, from, to, 0), others, copy,
         createArrives: !fab && create,
       };
+      track.dataset.dockSliding = "true";
       track.style.willChange = "transform";
       running.current = started;
       pending.set(target);
@@ -216,6 +218,7 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
     trackSlide.current?.cancel();
     trackSlide.current = null;
     if (track && !reducedMotion()) {
+      track.dataset.dockSliding = "true";
       track.style.willChange = "transform";
       const duration = springDuration(Math.abs(slot - from) * window.innerWidth, 0);
       const animation = track.animate(springFrames(from * -25, slot * -25, duration, (value) => `translate3d(${value}%, 0, 0)`),
@@ -224,7 +227,10 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
       void animation.finished.finally(() => {
         if (trackSlide.current === animation) {
           trackSlide.current = null;
-          if (!running.current) track.style.removeProperty("will-change");
+          if (!running.current) {
+            track.style.removeProperty("will-change");
+            delete track.dataset.dockSliding;
+          }
         }
       });
       startAfterPaint([animation]);

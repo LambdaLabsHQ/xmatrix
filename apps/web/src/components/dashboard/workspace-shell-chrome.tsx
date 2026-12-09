@@ -1703,6 +1703,7 @@ export function ChannelPresenceAvatars({
             status="online"
             size="sm"
             showKindBadge={false}
+            glass={false}
             className="app-channel-human-avatar rounded-full"
           />
         );
@@ -1720,6 +1721,7 @@ export function ChannelPresenceAvatars({
             status={status}
             size="sm"
             showKindBadge={false}
+            glass={false}
             className="app-channel-agent-avatar rounded-full"
           />
         );

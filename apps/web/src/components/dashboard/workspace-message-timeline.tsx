@@ -376,6 +376,7 @@ import {
   TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS,
   TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX,
 } from "./workspace-shell-constants";
+const MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX = { top: 320, bottom: 240 };
 import { isLongMessageBody } from "./workspace-shell-formatters";
 import {
   attachmentDownloadHref,
@@ -2560,9 +2561,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!wasNearBottomRef.current && !tailFocused) {
       return;
     }
-    const pinTailInView = () => {
+    const pinTailInView = (force = false) => {
       const root = timelineScrollRef.current;
       if (!root) return;
+      if (!force && root.scrollHeight - root.scrollTop - root.clientHeight <= 2) {
+        wasNearBottomRef.current = true;
+        return;
+      }
       readingAnchor.setReadingMode(false);
       readingAnchor.release();
       if (rows.length > 0) {
@@ -2574,13 +2579,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       root.scrollTop = root.scrollHeight;
       wasNearBottomRef.current = true;
     };
-    pinTailInView();
+    pinTailInView(true);
     const frame = window.requestAnimationFrame(() => {
       pinTailInView();
-      window.requestAnimationFrame(pinTailInView);
+      window.requestAnimationFrame(() => pinTailInView());
     });
-    const timer = window.setTimeout(pinTailInView, 80);
-    const timer2 = window.setTimeout(pinTailInView, 220);
+    const timer = window.setTimeout(() => pinTailInView(), 80);
+    const timer2 = window.setTimeout(() => pinTailInView(), 220);
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
@@ -3137,7 +3142,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
                     initialTopMostItemIndex={{ index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
                     heightEstimates={timelineHeightEstimates}
-                    increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
+                    increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}
                     atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
                     itemSize={exactTimelineRowHeight} itemsRendered={handleTimelineItemsRendered}
@@ -4520,10 +4525,12 @@ const MessageRow = memo(function MessageRow({
     }),
     [hasCardBody, parsedReductionRequest, displayBody, isActivelyStreaming, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
-  const drawPicture = (place: number) => {
+  const renderAttachmentRef = useRef(renderAttachment);
+  renderAttachmentRef.current = renderAttachment;
+  const drawPicture = useCallback((place: number) => {
     const attachment = message.attachments?.[place - 1];
-    return attachment ? renderAttachment(attachment) : null;
-  };
+    return attachment ? renderAttachmentRef.current(attachment) : null;
+  }, [message.attachments]);
   const renderInlineAttachment = (refId: string): ReactNode => {
     if (/^[1-9][0-9]*$/u.test(refId)) {
       return drawPicture(Number(refId));
@@ -4940,7 +4947,7 @@ const MessageRow = memo(function MessageRow({
           <div className="app-thread-reply-preview mt-2 max-w-xl space-y-2 border-l-2 border-border pl-3">
             {message.threadReplies.map((reply) => (
               <div key={reply.id} className="flex w-full items-start gap-2 p-1 text-left text-xs">
-                <Face of={reply.face} size="xs" shape="circle" showKindBadge={false} />
+                <Face of={reply.face} size="xs" shape="circle" showKindBadge={false} glass={false} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-bold">{reply.author}</span>
                   <span className="line-clamp-2 whitespace-pre-wrap break-words text-muted-foreground">{reply.body}</span>
@@ -4955,7 +4962,7 @@ const MessageRow = memo(function MessageRow({
             {message.threadReplyParticipants?.length ? (
               <span aria-hidden="true" className="app-thread-participant-stack flex shrink-0 -space-x-1.5">
                 {message.threadReplyParticipants.map((p) => (
-                  <Face key={p.id} of={p.face} size="xs" shape="circle" showKindBadge={false} className="app-thread-participant-avatar rounded-full ring-2 ring-background" />
+                  <Face key={p.id} of={p.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="app-thread-participant-avatar rounded-full ring-2 ring-background" />
                 ))}
               </span>
             ) : <MessageSquare aria-hidden="true" className="size-3.5 shrink-0" />}

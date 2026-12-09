@@ -13,8 +13,14 @@ interface MarkdownNodeLike {
   children?: MarkdownNodeLike[];
 }
 
+const GFM_MICROMARK_EXTENSIONS = [gfm()];
+const GFM_MDAST_EXTENSIONS = [gfmFromMarkdown()];
+
 function parseRawMarkdown(markdown: string): MarkdownRoot {
-  return fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  return fromMarkdown(markdown, {
+    extensions: GFM_MICROMARK_EXTENSIONS,
+    mdastExtensions: GFM_MDAST_EXTENSIONS,
+  });
 }
 
 function defaultParseInline(source: string): MarkdownNodeLike[] {

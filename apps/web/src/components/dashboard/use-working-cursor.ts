@@ -159,6 +159,24 @@ export function findCursorElement(
   };
 }
 
+const SCROLL_MEASURE_MIN_INTERVAL_MS = 96;
+
+interface RowPaddingCache {
+  width: number;
+  paddingLeft: number;
+}
+
+function readCachedRowPaddingLeft(hostRow: HTMLElement, rowWidth: number, cache?: RowPaddingCache): number {
+  const roundedWidth = Math.round(rowWidth);
+  if (cache && roundedWidth === cache.width) return cache.paddingLeft;
+  const paddingLeft = Number.parseFloat(getComputedStyle(hostRow).paddingLeft || "0") || 0;
+  if (cache) {
+    cache.width = roundedWidth;
+    cache.paddingLeft = paddingLeft;
+  }
+  return paddingLeft;
+}
+
 /**
  * Measures the horizontal offset (px) of an actor's in-document cursor flag relative to the
  * document column's content left edge so off-viewport edge pills align with the exact X
@@ -168,6 +186,7 @@ function measureBlockCursorAnchorX(
   scrollRoot: HTMLElement,
   blockId: string,
   actorKey: string,
+  paddingCache?: RowPaddingCache,
 ): number | undefined {
   const { blockEl, caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
   if (!caretEl) return undefined;
@@ -179,7 +198,7 @@ function measureBlockCursorAnchorX(
   const flagRect = flagEl.getBoundingClientRect();
   if (flagRect.width === 0 && flagRect.height === 0) return undefined;
   const rowRect = hostRow.getBoundingClientRect();
-  const paddingLeft = Number.parseFloat(getComputedStyle(hostRow).paddingLeft || "0") || 0;
+  const paddingLeft = readCachedRowPaddingLeft(hostRow, rowRect.width, paddingCache);
   const contentLeft = rowRect.left + paddingLeft;
   return Math.max(0, Math.round(flagRect.left - contentLeft));
 }
@@ -315,8 +334,12 @@ export function useWorkingCursorViewportPartition(
     }
 
     let rafId: number | null = null;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastMeasuredAt = 0;
+    const paddingCache: RowPaddingCache = { width: -1, paddingLeft: 0 };
     const measure = () => {
       rafId = null;
+      lastMeasuredAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
       const actorBounds = new Map<string, BlockVerticalBounds>();
@@ -343,7 +366,7 @@ export function useWorkingCursorViewportPartition(
         const actorKey = workingPresenceActorKey(record.actor);
         const exactCursorBounds = measureActorCursorBounds(scrollRoot, hostRect, record.blockId, actorKey);
         if (exactCursorBounds) actorBounds.set(actorKey, exactCursorBounds);
-        const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey);
+        const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey, paddingCache);
         if (measuredX !== undefined) {
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
           anchorXByActor.set(actorKey, measuredX);
@@ -369,20 +392,39 @@ export function useWorkingCursorViewportPartition(
       setPartition((prev) => (partitionSignature(prev) === partitionSignature(next) ? prev : next));
     };
 
-    const schedule = () => {
+    const enqueueRaf = () => {
       if (rafId !== null) return;
       rafId = typeof requestAnimationFrame === "function"
         ? requestAnimationFrame(measure)
         : (setTimeout(measure, 16) as unknown as number);
     };
+    const schedule = () => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsed = now - lastMeasuredAt;
+      if (elapsed >= SCROLL_MEASURE_MIN_INTERVAL_MS) {
+        if (throttleTimer !== null) {
+          clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        enqueueRaf();
+        return;
+      }
+      if (throttleTimer === null) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          enqueueRaf();
+        }, SCROLL_MEASURE_MIN_INTERVAL_MS - elapsed);
+      }
+    };
 
     measure();
     scrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(enqueueRaf) : null;
     observer?.observe(scrollRoot);
     return () => {
       scrollRoot.removeEventListener("scroll", schedule);
       observer?.disconnect();
+      if (throttleTimer !== null) clearTimeout(throttleTimer);
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
     };
   }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages, blockAliases]);
