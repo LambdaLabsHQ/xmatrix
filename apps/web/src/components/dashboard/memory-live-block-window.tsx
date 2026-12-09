@@ -41,10 +41,11 @@ import {
 import { hasNonEmptyDocumentSelection, isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { captureTableScrollOffsets, toggleMarkdownTaskCheckbox } from "./live-block-node-views";
 import {
-  MEMORY_DIFF_LINE_CLASS,
-  MemoryDiffSegments,
+  MemoryChangeResultBanner,
+  MemoryDiffLine,
   MemoryDiffStats,
 } from "./memory-diff-lines";
+import { shouldAwaitRevisionSummary } from "./memory-diff-model";
 import { MemoryActivityBadge } from "./memory-activity-badge";
 import {
   isLatestRevisionAuthoredInFlow,
@@ -235,6 +236,15 @@ export function MemoryLiveBlockWindow({
     enabled: Boolean(spaceId && pageId && token && !placedBlock),
     staleTime: 15_000,
     retry: false,
+    refetchInterval: (query) => {
+      const doc = query.state.data;
+      const expectedActivity: MemoryWindowActivity = embeddedInEditCard
+        ? "live"
+        : justSavedLocally || activity === "updated" || isLatestRevisionAuthoredInFlow(doc?.revisionInfo, hostContainerId)
+          ? "updated"
+          : (activity ?? "linked");
+      return shouldAwaitRevisionSummary(doc, expectedActivity) ? 6_000 : false;
+    },
     queryFn: ({ signal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((result) => result.page),
   });
 
@@ -499,6 +509,9 @@ export function MemoryLiveBlockWindow({
 
   const diffAddedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "removed").length : 0;
   const diffRemovedCount = latestDiff ? latestDiff.glimpses.filter((g) => g.kind !== "added").length : 0;
+  const revisionResult = !embeddedInEditCard && (effectiveActivity === "updated" || diffOpen)
+    ? (pageQuery.data?.revisionInfo?.result ?? null)
+    : null;
 
   const openInlineEdit = useCallback((caret?: LiveBlockCaretTarget) => {
     if (editAuthority !== "direct_edit" || !slice) return;
@@ -829,6 +842,9 @@ export function MemoryLiveBlockWindow({
             </button>
           )}
         </div>
+        {revisionResult && (
+          <MemoryChangeResultBanner result={revisionResult} className="w-full pt-0.5" />
+        )}
       </header>
 
       {!collapsed && (
@@ -856,9 +872,7 @@ export function MemoryLiveBlockWindow({
                     {!latestDiff.scopedToSection && resolvedSectionTitle ? " · latest page changes" : ""}
                   </p>
                   {latestDiff.glimpses.map((glimpse, index) => (
-                    <p key={index} className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind}>
-                      <MemoryDiffSegments segments={glimpse.segments} lineKind={glimpse.kind} />
-                    </p>
+                    <MemoryDiffLine key={index} glimpse={glimpse} />
                   ))}
                 </div>
               ) : (

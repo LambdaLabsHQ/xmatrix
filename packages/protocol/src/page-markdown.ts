@@ -546,12 +546,148 @@ export interface PageEditGlimpse {
   section: string;
   kind: "added" | "changed" | "removed";
   segments: PageEditSegment[];
+  /**
+   * Original paragraph text when a line was heavily rewritten (or its clauses were
+   * reordered beyond readable inline word-diff): `segments` carries the clean new
+   * text while UI can fold `replacedText` behind an optional disclosure toggle.
+   */
+  replacedText?: string;
 }
 
 /** Words of Latin script whole, and each CJK character alone, so a rewrite marks what a reader changed. */
 const EDIT_TOKEN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}_]+|\s+|[^\s]/gu;
 /** Past this many tokens a rewritten line is shown as taken out and added whole, not word by word. */
 const EDIT_TOKENS = 600;
+const BRIDGE_STOP_PUNCTUATION = /[。！？；.!?;:\n]/u;
+
+function contentTokens(text: string): string[] {
+  return text.match(EDIT_TOKEN)?.filter((token) => token.trim()) ?? [];
+}
+
+function trimCommonBoundarySpaces(removed: string, added: string): {
+  lead: string;
+  removed: string;
+  added: string;
+  trail: string;
+} {
+  let lead = "";
+  while (removed.startsWith(" ") && added.startsWith(" ")) {
+    lead += " ";
+    removed = removed.slice(1);
+    added = added.slice(1);
+  }
+  let trail = "";
+  while (removed.endsWith(" ") && added.endsWith(" ")) {
+    trail = " " + trail;
+    removed = removed.slice(0, -1);
+    added = added.slice(0, -1);
+  }
+  return { lead, removed, added, trail };
+}
+
+/**
+ * Semantic cleanup for inline word diffs: absorbs tiny 1–2 character unchanged islands
+ * (such as a lone shared CJK character or connector word sandwiched between edits) into
+ * the surrounding edit run so `前端正[式][在推]进[入]` reads cleanly as `前端正[式进入][在推进]`.
+ */
+function coalesceEditSegments(raw: readonly PageEditSegment[]): PageEditSegment[] {
+  if (raw.length < 3) return [...raw];
+
+  const isFoldableBridge = (index: number): boolean => {
+    const seg = raw[index];
+    if (!seg || seg.change) return false;
+    if (index === 0 || index === raw.length - 1) return false;
+    const prev = raw[index - 1];
+    const next = raw[index + 1];
+    if (!prev?.change || !next?.change) return false;
+    if (BRIDGE_STOP_PUNCTUATION.test(seg.text)) return false;
+    const nonWs = seg.text.replace(/\s+/gu, "");
+    const nonWsLen = [...nonWs].length;
+    if (nonWsLen > 2 || [...seg.text].length > 4) return false;
+    // Only absorb a pure-whitespace gap if the adjacent edits actually form a multi-part replacement
+    // or share the same change kind (never glue an unrelated lone deletion to a lone addition).
+    if (nonWsLen === 0) {
+      const prev2 = raw[index - 2];
+      const next2 = raw[index + 2];
+      const prevHasPair = Boolean(prev2?.change && prev2.change !== prev.change);
+      const nextHasPair = Boolean(next2?.change && next2.change !== next.change);
+      return prev.change === next.change || prevHasPair || nextHasPair;
+    }
+    return true;
+  };
+
+  const out: PageEditSegment[] = [];
+  const push = (text: string, change?: PageEditSegment["change"]) => {
+    if (!text) return;
+    const last = out.at(-1);
+    if (last && last.change === change) last.text += text;
+    else out.push(change ? { text, change } : { text });
+  };
+
+  let i = 0;
+  while (i < raw.length) {
+    const seg = raw[i]!;
+    if (!seg.change) {
+      push(seg.text);
+      i += 1;
+      continue;
+    }
+    // Gather a contiguous edit cluster including any foldable tiny unchanged bridges.
+    let end = i;
+    while (end < raw.length) {
+      if (raw[end]!.change) {
+        end += 1;
+        continue;
+      }
+      if (isFoldableBridge(end)) {
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    let hasBridge = false;
+    for (let k = i; k < end; k++) {
+      if (!raw[k]!.change) {
+        hasBridge = true;
+        break;
+      }
+    }
+    if (!hasBridge) {
+      for (let k = i; k < end; k++) push(raw[k]!.text, raw[k]!.change);
+    } else {
+      let removedText = "";
+      let addedText = "";
+      let hasRemoved = false;
+      let hasAdded = false;
+      for (let k = i; k < end; k++) {
+        const part = raw[k]!;
+        if (part.change === "removed") {
+          removedText += part.text;
+          hasRemoved = true;
+        } else if (part.change === "added") {
+          addedText += part.text;
+          hasAdded = true;
+        } else {
+          removedText += part.text;
+          addedText += part.text;
+        }
+      }
+      if (hasRemoved && hasAdded) {
+        const trimmed = trimCommonBoundarySpaces(removedText, addedText);
+        push(trimmed.lead);
+        push(trimmed.removed, "removed");
+        push(trimmed.added, "added");
+        push(trimmed.trail);
+      } else if (hasRemoved) {
+        push(removedText, "removed");
+      } else if (hasAdded) {
+        push(addedText, "added");
+      }
+    }
+    i = end;
+  }
+  return out;
+}
 
 function lineSegments(before: string, after: string): PageEditSegment[] {
   const a = before.match(EDIT_TOKEN) ?? [];
@@ -573,18 +709,64 @@ function lineSegments(before: string, after: string): PageEditSegment[] {
       push((part.buffer2 ?? []).join(""), "added");
     }
   }
-  return segments;
+  return coalesceEditSegments(segments);
 }
 
-/** Whether two lines share enough of their words to be one line rewritten. */
-function alike(before: string, after: string): boolean {
-  const a = before.match(EDIT_TOKEN)?.filter((token) => token.trim()) ?? [];
-  const b = after.match(EDIT_TOKEN)?.filter((token) => token.trim()) ?? [];
-  if (!a.length || !b.length) return false;
-  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) return false;
-  const kept = diffComm(a, b).reduce((count, part) => count + (part.common?.length ?? 0), 0);
-  // Measured against the shorter line, so a line grown well past what it said still reads as rewritten.
-  return kept / Math.min(a.length, b.length) >= 0.5;
+/** Order-sensitive LCS overlap measured against the shorter line. */
+function lcsSimilarity(a: readonly string[], b: readonly string[]): number {
+  if (!a.length || !b.length) return 0;
+  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) return 0;
+  const kept = diffComm([...a], [...b]).reduce((count, part) => count + (part.common?.length ?? 0), 0);
+  return kept / Math.min(a.length, b.length);
+}
+
+/** Order-insensitive multiset token overlap measured against the shorter line. */
+function bagSimilarity(a: readonly string[], b: readonly string[]): number {
+  if (!a.length || !b.length) return 0;
+  if (a.length > EDIT_TOKENS || b.length > EDIT_TOKENS) return 0;
+  const counts = new Map<string, number>();
+  for (const token of a) counts.set(token, (counts.get(token) ?? 0) + 1);
+  let shared = 0;
+  for (const token of b) {
+    const left = counts.get(token) ?? 0;
+    if (left > 0) {
+      shared += 1;
+      counts.set(token, left - 1);
+    }
+  }
+  return shared / Math.min(a.length, b.length);
+}
+
+/** Extracts a bullet's short topic label before the first colon, ignoring parenthetical tags. */
+function leadTopic(text: string): string {
+  const colon = text.search(/[：:]/u);
+  if (colon <= 0 || colon > 60) return "";
+  const raw = text.slice(0, colon)
+    .replace(/[（(][^）)]*[）)]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const len = [...raw].length;
+  return len >= 3 && len <= 30 ? raw : "";
+}
+
+function topicsAlike(aTopic: string, bTopic: string): boolean {
+  if (!aTopic || !bTopic) return false;
+  if (aTopic === bTopic) return true;
+  if (aTopic.startsWith(bTopic) || bTopic.startsWith(aTopic)) return true;
+  const aTokens = contentTokens(aTopic);
+  const bTokens = contentTokens(bTopic);
+  return Math.min(aTokens.length, bTokens.length) >= 3 && bagSimilarity(aTokens, bTokens) >= 0.55;
+}
+
+function unchangedCharRatio(segments: readonly PageEditSegment[]): number {
+  let kept = 0;
+  let total = 0;
+  for (const seg of segments) {
+    const len = [...seg.text.replace(/\s+/gu, "")].length;
+    total += len;
+    if (!seg.change) kept += len;
+  }
+  return total === 0 ? 1 : kept / total;
 }
 
 /** A markdown line as words: a heading's text too, and nothing for a fence or a rule. */
@@ -595,8 +777,9 @@ function shownLine(line: string): string {
 
 /**
  * What changed from `before` to `after`, line by line as a reader sees it (see `PageEditGlimpse`), in the order
- * of the page. A line rewritten in place is one glimpse with its words marked; lines only added or only taken out
- * are glimpses of their own. Lines that only changed syntax, and code, are left out.
+ * of the page. Reordered lines within a hunk or section are paired by best similarity rather than strict order;
+ * lines rewritten cleanly in place carry inline word marks, while heavily rewritten paragraphs carry the clean
+ * new text plus `replacedText` so readers are not confronted with interleaved red/green walls.
  */
 export function pageEditGlimpses(before: string, after: string): PageEditGlimpse[] {
   const prose = (text: string) => [...markdownLines(text)];
@@ -609,38 +792,166 @@ export function pageEditGlimpses(before: string, after: string): PageEditGlimpse
     for (const block of blocks) if (block.start <= offset) found = block;
     return found ? { blockId: found.id, section: found.title } : { blockId: "", section: "" };
   };
-  const glimpses: PageEditGlimpse[] = [];
-  for (const hunk of diffIndices(lines(before), lines(after))) {
+
+  interface HunkLine {
+    readonly hunkIndex: number;
+    readonly localIndex: number;
+    readonly offset: number;
+    readonly text: string;
+    readonly heading: boolean;
+    readonly blockId: string;
+    readonly section: string;
+    readonly tokens: readonly string[];
+    readonly topic: string;
+  }
+
+  const hunks = diffIndices(lines(before), lines(after));
+  const takenAll: HunkLine[] = [];
+  const addedAll: HunkLine[] = [];
+  const hunkTaken: HunkLine[][] = [];
+  const hunkAdded: HunkLine[][] = [];
+
+  hunks.forEach((hunk, hunkIndex) => {
     const [oldStart, oldLength] = hunk.buffer1;
     const [newStart, newLength] = hunk.buffer2;
-    const shown = (line: { line: string; offset: number }) => ({ ...line, text: shownLine(line.line),
-      heading: HEADING.test(line.line) });
-    const taken = oldLines.slice(oldStart, oldStart + oldLength).filter((line) => line.prose).map(shown)
-      .filter((line) => line.text);
-    const added = newLines.slice(newStart, newStart + newLength).filter((line) => line.prose).map(shown)
-      .filter((line) => line.text);
-    // A line is rewritten in place only by a line like it: otherwise one went and another came.
-    const pairs = new Map<number, (typeof taken)[number]>();
-    let from = 0;
-    for (const was of taken) {
-      const index = added.findIndex((now, at) => at >= from && !pairs.has(at) && now.heading === was.heading
-        && alike(was.text, now.text));
-      if (index < 0) continue;
-      pairs.set(index, was);
-      from = index + 1;
+    const build = (
+      slice: readonly { line: string; offset: number; prose: boolean }[],
+      blocks: PageBlock[],
+    ): HunkLine[] =>
+      slice
+        .filter((line) => line.prose)
+        .map((line) => ({ line, text: shownLine(line.line), heading: HEADING.test(line.line) }))
+        .filter((item) => item.text)
+        .map((item, localIndex) => ({
+          hunkIndex,
+          localIndex,
+          offset: item.line.offset,
+          text: item.text,
+          heading: item.heading,
+          ...sectionAt(blocks, item.line.offset),
+          tokens: contentTokens(item.text),
+          topic: leadTopic(item.text),
+        }));
+    const taken = build(oldLines.slice(oldStart, oldStart + oldLength), oldBlocks);
+    const added = build(newLines.slice(newStart, newStart + newLength), newBlocks);
+    hunkTaken.push(taken);
+    hunkAdded.push(added);
+    takenAll.push(...taken);
+    addedAll.push(...added);
+  });
+
+  interface MatchPair {
+    readonly was: HunkLine;
+    readonly now: HunkLine;
+    readonly lcs: number;
+    readonly score: number;
+    readonly distance: number;
+  }
+
+  const pairedTaken = new Set<HunkLine>();
+  const pairByAdded = new Map<HunkLine, MatchPair>();
+
+  const scoreCandidate = (was: HunkLine, now: HunkLine, allowCrossHunk: boolean): MatchPair | null => {
+    if (was.heading !== now.heading) return null;
+    if (was.text === now.text) {
+      return { was, now, lcs: 1, score: 2, distance: Math.abs(was.localIndex - now.localIndex) };
     }
-    const paired = new Set(pairs.values());
-    for (const was of taken) {
-      if (paired.has(was)) continue;
-      glimpses.push({ ...sectionAt(oldBlocks, was.offset), kind: "removed", segments: [{ text: was.text, change: "removed" }] });
+    const minTokens = Math.min(was.tokens.length, now.tokens.length);
+    if (minTokens === 0) return null;
+    const lcs = lcsSimilarity(was.tokens, now.tokens);
+    const bag = bagSimilarity(was.tokens, now.tokens);
+    const sameTopic = topicsAlike(was.topic, now.topic);
+    const matchesInPlace = lcs >= 0.5;
+    const matchesRewrite = !allowCrossHunk
+      ? minTokens >= 8 && (bag >= 0.45 || (sameTopic && bag >= 0.32))
+      : minTokens >= 8 && (bag >= 0.52 || (sameTopic && bag >= 0.4));
+    if (!matchesInPlace && !matchesRewrite) return null;
+    const score = Math.max(lcs, bag) + (sameTopic ? 0.08 : 0);
+    const distance = was.hunkIndex === now.hunkIndex
+      ? Math.abs(was.localIndex - now.localIndex)
+      : Math.abs(was.offset - now.offset);
+    return { was, now, lcs, score, distance };
+  };
+
+  const assignBestMatches = (candidates: MatchPair[]) => {
+    candidates.sort((a, b) => (b.score - a.score) || (a.distance - b.distance));
+    for (const pair of candidates) {
+      if (pairedTaken.has(pair.was) || pairByAdded.has(pair.now)) continue;
+      pairedTaken.add(pair.was);
+      pairByAdded.set(pair.now, pair);
     }
-    added.forEach((now, index) => {
-      const was = pairs.get(index);
-      // A new section is named by the lines under it.
-      if (was?.text === now.text || (!was && now.heading)) return;
-      glimpses.push(was ? { ...sectionAt(newBlocks, now.offset), kind: "changed", segments: lineSegments(was.text, now.text) }
-        : { ...sectionAt(newBlocks, now.offset), kind: "added", segments: [{ text: now.text, change: "added" }] });
-    });
+  };
+
+  // Pass 1: best-score matching within each hunk (supports reordered paragraphs and heavy rewrites).
+  for (let h = 0; h < hunks.length; h++) {
+    const candidates: MatchPair[] = [];
+    for (const was of hunkTaken[h]!) {
+      for (const now of hunkAdded[h]!) {
+        const match = scoreCandidate(was, now, false);
+        if (match) candidates.push(match);
+      }
+    }
+    assignBestMatches(candidates);
+  }
+
+  // Pass 2: cross-hunk reorder matching within the same section.
+  const crossCandidates: MatchPair[] = [];
+  for (const was of takenAll) {
+    if (pairedTaken.has(was)) continue;
+    for (const now of addedAll) {
+      if (pairByAdded.has(now) || was.blockId !== now.blockId) continue;
+      const match = scoreCandidate(was, now, true);
+      if (match) crossCandidates.push(match);
+    }
+  }
+  assignBestMatches(crossCandidates);
+
+  const glimpses: PageEditGlimpse[] = [];
+  for (let h = 0; h < hunks.length; h++) {
+    for (const was of hunkTaken[h]!) {
+      if (pairedTaken.has(was)) continue;
+      glimpses.push({
+        blockId: was.blockId,
+        section: was.section,
+        kind: "removed",
+        segments: [{ text: was.text, change: "removed" }],
+      });
+    }
+    for (const now of hunkAdded[h]!) {
+      const pair = pairByAdded.get(now);
+      if (!pair) {
+        if (now.heading) continue;
+        glimpses.push({
+          blockId: now.blockId,
+          section: now.section,
+          kind: "added",
+          segments: [{ text: now.text, change: "added" }],
+        });
+        continue;
+      }
+      if (pair.was.text === now.text) continue;
+      const segments = lineSegments(pair.was.text, now.text);
+      const maxLen = Math.max([...pair.was.text].length, [...now.text].length);
+      const isHeavyRewrite =
+        pair.lcs < 0.5 ||
+        (maxLen >= 90 && unchangedCharRatio(segments) < 0.45);
+      if (isHeavyRewrite) {
+        glimpses.push({
+          blockId: now.blockId,
+          section: now.section,
+          kind: "changed",
+          segments: [{ text: now.text, change: "added" }],
+          replacedText: pair.was.text,
+        });
+      } else {
+        glimpses.push({
+          blockId: now.blockId,
+          section: now.section,
+          kind: "changed",
+          segments,
+        });
+      }
+    }
   }
   return glimpses;
 }

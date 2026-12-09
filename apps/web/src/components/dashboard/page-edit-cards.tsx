@@ -14,7 +14,13 @@ import { useDocumentSessionPool } from "@/components/document/document-session-c
 import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
 import { MemoryActivityBadge } from "./memory-activity-badge";
 import { MemoryLiveBlockWindow, useMemoryTransclusionDepth } from "./memory-live-block-window";
-import { MEMORY_DIFF_LINE_CLASS, MemoryDiffSegments, MemoryDiffStats } from "./memory-diff-lines";
+import {
+  MEMORY_DIFF_LINE_CLASS,
+  MemoryChangeResultBanner,
+  MemoryDiffLine,
+  MemoryDiffSegments,
+  MemoryDiffStats,
+} from "./memory-diff-lines";
 import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { heldPageMessageEdits } from "./page-message-edits-hold";
@@ -227,6 +233,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const primaryFocusTexts = primarySlice?.focusTexts;
   const visibleSlices = showAllSlices ? editedSlices : editedSlices.slice(0, MAX_VISIBLE_EDIT_SLICES);
   const hiddenSliceCount = Math.max(0, editedSlices.length - visibleSlices.length);
+  const revisionResult = edit.result ?? latestPage?.revisionInfo?.result ?? null;
   return (
     <div
       className="app-paper-card app-page-edit rounded-[10px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-3.5 pt-2.5 pb-3 md:px-4"
@@ -241,12 +248,15 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
         <MemoryDiffStats added={added} removed={removed} className="ml-auto" />
         <ChevronDown aria-hidden="true" className={`app-page-edit-chevron size-3.5 flex-none opacity-55 transition-transform duration-160${open ? " rotate-180" : ""}`} />
       </button>
+      {revisionResult && (
+        <MemoryChangeResultBanner result={revisionResult} className="mt-1.5" />
+      )}
       <div id={body} className="app-page-edit-body mt-2">
         {open ? sections.map((section) => (
           <section key={section} className="app-page-edit-section">
             {named.length > 1 && section && <p className="app-page-edit-where mt-1.5 mb-0.5 text-[12px] leading-[1.4] text-muted-foreground">{section}</p>}
             {glimpses.filter((glimpse) => glimpse.section === section).map((glimpse, index) => (
-              <p key={index} className={MEMORY_DIFF_LINE_CLASS} data-kind={glimpse.kind}><Segments segments={glimpse.segments} lineKind={glimpse.kind} /></p>
+              <MemoryDiffLine key={index} glimpse={glimpse} />
             ))}
           </section>
         )) : preview.map((glimpse, index) => (
