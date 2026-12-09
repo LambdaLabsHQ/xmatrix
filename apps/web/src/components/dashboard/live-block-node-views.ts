@@ -159,6 +159,17 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     this.render();
   }
 
+  private resetBody(): void {
+    this.dom.replaceChildren();
+    this.mediaEl = null;
+    this.downloadProgressRefs = null;
+    this.overlayEl = null;
+    this.removeBtn = null;
+    this.lastRemovable = false;
+    this.lastUrl = undefined;
+    this.lastFallbackText = undefined;
+  }
+
   private mountPortalHost(
     target: LiveBlockMediaPortalTarget,
     portalKey: string,
@@ -169,14 +180,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     this.dom.dataset.attachmentSrc = rawSrc;
     this.dom.dataset.testid = testId;
     if (this.portalKey === null) {
-      this.dom.replaceChildren();
-      this.mediaEl = null;
-      this.downloadProgressRefs = null;
-      this.overlayEl = null;
-      this.removeBtn = null;
-      this.lastRemovable = false;
-      this.lastUrl = undefined;
-      this.lastFallbackText = undefined;
+      this.resetBody();
       this.lastSurfaceState = null;
       this.lastFrame = null;
       this.dom.style.removeProperty("--message-video-aspect");
@@ -260,17 +264,6 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.dom.style.removeProperty("--message-video-aspect");
     }
 
-    const resetBody = () => {
-      this.dom.replaceChildren();
-      this.mediaEl = null;
-      this.downloadProgressRefs = null;
-      this.overlayEl = null;
-      this.removeBtn = null;
-      this.lastRemovable = false;
-      this.lastUrl = undefined;
-      this.lastFallbackText = undefined;
-    };
-
     // Keep the same <img>/<video>/progressbar mounted across progress ticks and
     // pending→uploaded id handoff so the browser never flashes or swaps labels.
     if (surfaceState === "media" && effectiveUrl) {
@@ -279,7 +272,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         || this.lastUrl !== effectiveUrl
         || (isVideo ? !(this.mediaEl instanceof HTMLVideoElement) : !(this.mediaEl instanceof HTMLImageElement));
       if (needsMedia) {
-        resetBody();
+        this.resetBody();
         if (isVideo) {
           const video = document.createElement("video");
           video.src = effectiveUrl;
@@ -317,7 +310,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.lastSurfaceState = "media";
     } else if (surfaceState === "download_progress") {
       if (this.lastSurfaceState !== "download_progress" || !this.downloadProgressRefs) {
-        resetBody();
+        this.resetBody();
         const root = document.createElement("span");
         root.setAttribute("role", "progressbar");
         root.setAttribute("aria-label", MEDIA_VIDEO_DOWNLOAD_LABEL);
@@ -363,7 +356,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       }
     } else if (surfaceState === "unavailable") {
       if (this.lastSurfaceState !== "unavailable") {
-        resetBody();
+        this.resetBody();
         const notice = document.createElement("span");
         notice.className = MEDIA_UNAVAILABLE_CLASS;
         notice.dataset.state = "failed";
@@ -374,7 +367,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       }
     } else if (surfaceState === "loading_skeleton") {
       if (this.lastSurfaceState !== "loading_skeleton") {
-        resetBody();
+        this.resetBody();
         const skeleton = document.createElement("span");
         skeleton.className = MEDIA_IMAGE_LOADING_SKELETON_CLASS;
         skeleton.setAttribute("role", "status");
@@ -383,7 +376,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         this.lastSurfaceState = "loading_skeleton";
       }
     } else if (this.lastSurfaceState !== "fallback_label" || this.lastFallbackText !== label) {
-      resetBody();
+      this.resetBody();
       this.lastFallbackText = label;
       const fallback = document.createElement("span");
       fallback.dataset.testid = "live-block-media-placeholder";
