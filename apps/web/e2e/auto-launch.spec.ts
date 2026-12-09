@@ -150,7 +150,6 @@ for (const [name, body, expected] of [
   ["ordinary prose", "Any words\nremain exactly as written", "Any words\n\nremain exactly as written"],
   ["summon without task", "@auto repo:owner/xmatrix", "@auto repo:owner/xmatrix"],
   ["multiple summons", '@auto effort:high repo:"owner/xmatrix"  first\n@auto second', '@auto effort:high repo:"owner/xmatrix"  first\n\n@auto second'],
-  ["malformed syntax", "@auto effort:high effort:low", "@auto effort:high effort:low"],
   ["retired syntax", "@codex:new: Check tests", "@codex:new: Check tests"],
 ]) {
   test(`sending ${name} preserves the original message`, async ({ page }) => {
@@ -164,6 +163,18 @@ for (const [name, body, expected] of [
     expect((await fixtureRequestBodies(page, "source"))[0].body).toBe(expected);
   });
 }
+
+test("sending malformed duplicate-condition syntax fails closed without silently dropping the draft", async ({ page }) => {
+  await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
+    { message: { id: "source-id" } }, { method: "POST" });
+  const input = page.locator('[data-live-block-editor="insert"]').first();
+  await input.fill("@auto effort:high effort:low");
+  await input.press("Escape");
+  await input.press("ControlOrMeta+Enter");
+  await expect(page.getByText(/Finish the command before it lands/u)).toBeVisible();
+  expect((await fixtureRequestBodies(page, "source")).length).toBe(0);
+  await expectDraft(input, "@auto effort:high effort:low");
+});
 
 test("retired launch input has no workspace picker", async ({ page }) => {
   const input = page.locator('[data-live-block-editor="insert"]').first();
@@ -525,7 +536,7 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   await expect(input.getByTestId("live-block-command-land-hint")).toBeVisible();
 
   // Clicking outside (blur) before pressing Enter must NEVER silently post/execute the unlanded summon.
-  await page.getByRole("heading", { name: "Recent" }).click();
+  await page.locator(".app-panel-header").first().click();
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-post")).length).toBe(0);
 
@@ -547,7 +558,7 @@ test("declarative expression edits stay in draft across blur until confirmed wit
   await expectDraft(input, "@codex model:test-model ");
   await expect(input.locator('[data-command-state="editing"]')).toHaveCount(1);
   await expect(input.getByTestId("live-block-command-land-hint")).toBeVisible();
-  await page.getByRole("heading", { name: "Recent" }).click();
+  await page.locator(".app-panel-header").first().click();
   await page.waitForTimeout(600);
   expect((await fixtureRequestBodies(page, "draft-patch")).length).toBe(0);
 
