@@ -138,6 +138,7 @@ function markToElement(mark: PageDocumentMarkSpec): SelectionHastNode {
 function convertInlineNodes(
   nodes: readonly PageDocumentJsonNode[] | undefined,
   picturedPlaces: Set<number>,
+  inBlockquote = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
   const out: SelectionHastNode[] = [];
@@ -184,9 +185,13 @@ function convertInlineNodes(
       const rawSrc = typeof node.attrs?.src === "string" ? node.attrs.src : "";
       const transformed = messageUrlTransform(rawSrc);
       const place = attachmentPlaceFromSrc(transformed);
-      if (place !== null) picturedPlaces.add(place);
       const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : "";
       const title = typeof node.attrs?.title === "string" ? node.attrs.title : undefined;
+      if (inBlockquote && place !== null) {
+        append({ type: "text", value: `![${alt}](${rawSrc})`, ...(pos ? { position: pos } : {}) });
+        continue;
+      }
+      if (place !== null) picturedPlaces.add(place);
       append({
         type: "element",
         tagName: "img",
@@ -219,17 +224,18 @@ function convertBlockNode(
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
   isTopLevel: boolean,
+  inBlockquote = false,
 ): SelectionHastNode | null {
   const pos = toPosition(node.sourceSpan);
   switch (node.type) {
     case "paragraph": {
-      const pictureRow = isAttachmentPictureRowJson(node);
+      const pictureRow = !inBlockquote && isAttachmentPictureRowJson(node);
       return {
         type: "element",
         tagName: "p",
         ...(pos ? { position: pos } : {}),
         properties: pictureRow ? { dataPictureRow: "true" } : {},
-        children: convertInlineNodes(node.content, picturedPlaces),
+        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
       };
     }
     case "heading": {
@@ -240,7 +246,7 @@ function convertBlockNode(
         tagName: `h${level}`,
         ...(pos ? { position: pos } : {}),
         properties: {},
-        children: convertInlineNodes(node.content, picturedPlaces),
+        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
       };
     }
     case "horizontal_rule":
@@ -251,7 +257,7 @@ function convertBlockNode(
         tagName: "blockquote",
         ...(pos ? { position: pos } : {}),
         properties: {},
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, true),
       };
     case "code_block": {
       const rawInfo = typeof node.attrs?.language === "string" ? node.attrs.language.trim() : "";
@@ -277,12 +283,13 @@ function convertBlockNode(
       };
     }
     case "bullet_list":
+    case "table_row":
       return {
         type: "element",
-        tagName: "ul",
+        tagName: node.type === "bullet_list" ? "ul" : "tr",
         ...(pos ? { position: pos } : {}),
         properties: {},
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
       };
     case "ordered_list": {
       const order = typeof node.attrs?.order === "number" ? node.attrs.order : 1;
@@ -291,7 +298,7 @@ function convertBlockNode(
         tagName: "ol",
         ...(pos ? { position: pos } : {}),
         properties: order !== 1 ? { start: order } : {},
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
       };
     }
     case "list_item": {
@@ -301,7 +308,7 @@ function convertBlockNode(
         tagName: "li",
         ...(pos ? { position: pos } : {}),
         properties: checked === true || checked === false ? { dataChecked: String(checked) } : {},
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false),
+        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
       };
     }
     case "table":
@@ -315,17 +322,9 @@ function convertBlockNode(
             type: "element",
             tagName: "tbody",
             properties: {},
-            children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false),
+            children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false, inBlockquote),
           },
         ],
-      };
-    case "table_row":
-      return {
-        type: "element",
-        tagName: "tr",
-        ...(pos ? { position: pos } : {}),
-        properties: {},
-        children: convertBlockNodes(node.content, picturedPlaces, nornRunBlocks, false),
       };
     case "table_header":
     case "table_cell": {
@@ -335,7 +334,7 @@ function convertBlockNode(
         tagName: node.type === "table_header" ? "th" : "td",
         ...(pos ? { position: pos } : {}),
         properties: align ? { dataAlign: align } : {},
-        children: convertInlineNodes(node.content, picturedPlaces),
+        children: convertInlineNodes(node.content, picturedPlaces, inBlockquote),
       };
     }
     case "markdown": {
@@ -358,11 +357,12 @@ function convertBlockNodes(
   picturedPlaces: Set<number>,
   nornRunBlocks: { count: number },
   isTopLevel: boolean,
+  inBlockquote = false,
 ): SelectionHastNode[] {
   if (!nodes || nodes.length === 0) return [];
   const out: SelectionHastNode[] = [];
   for (const node of nodes) {
-    const converted = convertBlockNode(node, picturedPlaces, nornRunBlocks, isTopLevel);
+    const converted = convertBlockNode(node, picturedPlaces, nornRunBlocks, isTopLevel, inBlockquote);
     if (converted) out.push(converted);
   }
   return out;

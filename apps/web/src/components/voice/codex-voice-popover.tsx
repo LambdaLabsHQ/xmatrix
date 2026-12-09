@@ -7,6 +7,7 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { formatVoiceWatchSummary, type VoiceUiState } from "./codex-voice-protocol";
+import { useCodexVoiceMicrophoneLevel, type CodexVoiceContextValue } from "./codex-voice-provider";
 import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
 
 const FULL_METER_BARS = [
@@ -39,12 +40,14 @@ export function VoiceLevelMeter({
   className,
 }: {
   uiState: VoiceUiState;
-  microphoneLevel: number | null;
+  microphoneLevel?: number | null;
   compact?: boolean;
   className?: string;
 }) {
+  const liveMicrophoneLevel = useCodexVoiceMicrophoneLevel();
+  const resolvedLevel = microphoneLevel !== undefined ? microphoneLevel : liveMicrophoneLevel;
   const bars = compact ? COMPACT_METER_BARS : FULL_METER_BARS;
-  const displayedLevel = uiState === "muted" ? 0 : microphoneLevel;
+  const displayedLevel = uiState === "muted" ? 0 : resolvedLevel;
   const isConnecting = uiState === "connecting";
   const label =
     uiState === "muted"
@@ -144,15 +147,12 @@ export function CodexVoiceUnavailablePopover({
   );
 }
 
-import type { CodexVoiceContextValue } from "./codex-voice-provider";
-
 type VoiceStatusFields = Pick<
   CodexVoiceContextValue,
   | "uiState"
   | "detail"
   | "lastAction"
   | "surfaceLabel"
-  | "microphoneLevel"
   | "transcripts"
   | "activeWatches"
   | "voiceChannel"
@@ -167,7 +167,6 @@ export function CodexVoiceStatusPopover({
   detail,
   lastAction,
   surfaceLabel,
-  microphoneLevel,
   transcripts,
   activeWatches,
   voiceChannel,
@@ -220,7 +219,7 @@ export function CodexVoiceStatusPopover({
             {uiState === "error" ? (
               <AlertCircle className="size-4 text-destructive" aria-hidden="true" />
             ) : (
-              <VoiceLevelMeter uiState={uiState} microphoneLevel={microphoneLevel} />
+              <VoiceLevelMeter uiState={uiState} />
             )}
           </div>
           <div className="min-w-0 flex-1">

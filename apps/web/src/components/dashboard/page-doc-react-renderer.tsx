@@ -177,11 +177,11 @@ function toSpanDomProps(properties: Record<string, unknown> | undefined): Record
       out.style = parseInlineStyle(value);
     } else if (key === "title") {
       out.title = String(value);
-    } else if (key.startsWith("data") && key.length > 4) {
-      const attr = `data-${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
-      out[attr] = String(value);
     } else if (key.startsWith("data-")) {
       out[key] = String(value);
+    } else if (key.startsWith("data") && key.length > 4) {
+      const attr = `data${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
+      out[attr] = String(value);
     }
   }
   return out;
