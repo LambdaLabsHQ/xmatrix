@@ -3,7 +3,7 @@
    while it loads both read these, so a skeleton cannot drift from its row. */
 
 /** Adaptive desktop Channel reading column: holds a 48rem floor plus the side
-    reading margin (`--app-doc-inset`, 32px at 768px growing to 40px at ≥1024px)
+    reading margin (`--app-doc-inset`, 48px at 768px growing to 56px at ≥1024px)
     on compact panes and expands proportionally with the pane (82%) when widening
     or zooming out so prose, cards, folded rows, approvals and the tail draft
     share one centered adaptive column on desktop and stay flush to

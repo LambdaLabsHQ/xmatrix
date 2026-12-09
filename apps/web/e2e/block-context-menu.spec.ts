@@ -138,7 +138,7 @@ test("blocks and the tail draft slot keep the desktop document reading margin", 
     const cs = getComputedStyle(el);
     return { pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), vw: window.innerWidth };
   });
-  const expected = Math.round(Math.min(40, Math.max(32, 32 + (inset.vw - 768) / 32)));
+  const expected = Math.round(Math.min(56, Math.max(48, 48 + (inset.vw - 768) / 32)));
   expect(inset.pl).toBe(expected);
   expect(inset.pr).toBe(expected);
 
@@ -206,14 +206,48 @@ test("desktop left-gutter author avatars and time stay pure paper at rest, revea
   await expect.poll(async () => Number.parseFloat(await agentGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
   await expect.poll(async () => Number.parseFloat(await firstGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(0);
 
-  const [agentAvatarBox, gutterBox, proseBox] = await Promise.all([
+  // Default 1440x900 desktop with right Collaborators drawer open (~760px doc-surface):
+  // stacked avatar and timestamp stay symmetrically centered in the 56px left margin track
+  // with flat paper styling (no glass shadow), zero truncation, and line-1 vertical centering.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await agentRow.hover();
+  await expect.poll(async () => Number.parseFloat(await agentGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+
+  const [agentAvatarBox, agentTimeBox, gutterBox, proseBox, paneBox, avatarFaceStyle, proseLineHeight, timeClipped] = await Promise.all([
     agentGutter.locator(".identity-avatar").first().boundingBox(),
+    agentGutter.getByTestId("block-author-time").boundingBox(),
     agentGutter.boundingBox(),
     agentRow.locator(".rich-message").boundingBox(),
+    page.locator(".app-message-timeline-frame").boundingBox(),
+    agentGutter.locator(".identity-avatar-face").first().evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter };
+    }),
+    agentRow.locator(".rich-message").evaluate((el) => parseFloat(getComputedStyle(el).lineHeight)),
+    agentGutter.getByTestId("block-author-time").evaluate((el) => el.scrollWidth > el.clientWidth + 1),
   ]);
+  expect(avatarFaceStyle.boxShadow).toBe("none");
+  expect(avatarFaceStyle.backdropFilter).toBe("none");
+  expect(timeClipped).toBe(false);
   expect(Math.abs((firstAvatarBox.x + firstAvatarBox.width) - (agentAvatarBox!.x + agentAvatarBox!.width))).toBeLessThanOrEqual(1);
-  expect(proseBox!.x - (agentAvatarBox!.x + agentAvatarBox!.width)).toBeLessThanOrEqual(20);
+  expect(gutterBox!.x).toBeGreaterThanOrEqual(paneBox!.x + 3);
   expect(gutterBox!.x + gutterBox!.width).toBeLessThan(proseBox!.x);
+
+  const marginLeft = paneBox!.x;
+  const marginRight = proseBox!.x;
+  const marginCenterX = (marginLeft + marginRight) / 2;
+  const stackedAvatarCenterX = agentAvatarBox!.x + agentAvatarBox!.width / 2;
+  const stackedTimeCenterX = agentTimeBox!.x + agentTimeBox!.width / 2;
+  expect(Math.abs(stackedAvatarCenterX - marginCenterX)).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(stackedTimeCenterX - stackedAvatarCenterX)).toBeLessThanOrEqual(1.5);
+  expect(agentAvatarBox!.x - marginLeft).toBeGreaterThanOrEqual(14);
+  expect(marginRight - (agentAvatarBox!.x + agentAvatarBox!.width)).toBeGreaterThanOrEqual(14);
+  expect(agentTimeBox!.x - marginLeft).toBeGreaterThanOrEqual(5);
+  expect(marginRight - (agentTimeBox!.x + agentTimeBox!.width)).toBeGreaterThanOrEqual(5);
+  expect(agentTimeBox!.y - (agentAvatarBox!.y + agentAvatarBox!.height)).toBeGreaterThanOrEqual(3);
+  // Avatar vertically centers on the first line of prose.
+  const proseFirstLineCenterY = proseBox!.y + proseLineHeight / 2;
+  expect(Math.abs((agentAvatarBox!.y + agentAvatarBox!.height / 2) - proseFirstLineCenterY)).toBeLessThanOrEqual(2.5);
 
   // Hovering the revealed gutter opens the provenance popover strictly left of prose.
   await agentGutter.hover();
@@ -223,7 +257,32 @@ test("desktop left-gutter author avatars and time stay pure paper at rest, revea
   const popoverBox = await popover.boundingBox();
   expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(proseBox!.x);
 
-  // Narrow mobile viewport hides the left gutter so prose keeps full width.
+  // Wide desktop pane (>= 1000px doc-surface): switches to inline single-row mode with
+  // 16px prose clearance, aligned horizontal centers, and generous left breathing room.
+  await page.setViewportSize({ width: 1760, height: 900 });
+  await firstRow.hover();
+  await expect.poll(async () => Number.parseFloat(await firstGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+  const [inlineAvatar, inlineTime, inlineGutter, inlineProse, inlinePane, inlineLineHeight] = await Promise.all([
+    firstGutter.locator(".identity-avatar").first().boundingBox(),
+    firstGutter.getByTestId("block-author-time").boundingBox(),
+    firstGutter.boundingBox(),
+    firstRow.locator(".rich-message").boundingBox(),
+    page.locator(".app-message-timeline-frame").boundingBox(),
+    firstRow.locator(".rich-message").evaluate((el) => parseFloat(getComputedStyle(el).lineHeight)),
+  ]);
+  expect(inlineProse!.x - (inlineAvatar!.x + inlineAvatar!.width)).toBeGreaterThanOrEqual(12);
+  expect(inlineProse!.x - (inlineAvatar!.x + inlineAvatar!.width)).toBeLessThanOrEqual(20);
+  expect(inlineGutter!.x).toBeGreaterThanOrEqual(inlinePane!.x + 12);
+  expect(inlineGutter!.x + inlineGutter!.width).toBeLessThan(inlineProse!.x);
+  expect(inlineTime!.x + inlineTime!.width).toBeLessThan(inlineAvatar!.x);
+  const inlineAvatarCenterY = inlineAvatar!.y + inlineAvatar!.height / 2;
+  const inlineTimeCenterY = inlineTime!.y + inlineTime!.height / 2;
+  expect(Math.abs(inlineAvatarCenterY - inlineTimeCenterY)).toBeLessThanOrEqual(2);
+  expect(Math.abs(inlineAvatarCenterY - (inlineProse!.y + inlineLineHeight / 2))).toBeLessThanOrEqual(2.5);
+
+  // Sub-md viewport (< 768px) and mobile viewport (390x844) hide the desktop left gutter completely.
+  await page.setViewportSize({ width: 640, height: 860 });
+  await expect(firstGutter).not.toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(firstGutter).not.toBeVisible();
 });

@@ -4,7 +4,7 @@ import { memo } from "react";
 import { ChevronDown, ChevronRight, GitPullRequest } from "lucide-react";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
-import { BlockAuthorGutter } from "./block-author-gutter";
+import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { PendingReviewsList } from "./conversation-activity-row";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
@@ -48,12 +48,13 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
         "group/row relative py-1",
       )}
     >
+      <div className="relative">
       {!compactLayout && prAuthors.length > 0 && (
         <BlockAuthorGutter
           authors={prAuthors}
           timestamp={latestTimestamp}
           meta={items.length > 1 ? `PR #${ref.number} · ${items.length} events` : `PR #${ref.number}`}
-          className="hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.5rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)] top-[9px]"
+          className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]")}
         />
       )}
       <div className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
@@ -102,6 +103,7 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
         >
           GitHub
         </a>
+      </div>
       </div>
 
       {pendingReviews && pendingReviews.length > 0 ? (

@@ -1376,10 +1376,10 @@ export function StartupShell({
                 </div>
               </div>
               <div className="hidden min-h-0 min-w-0 flex-1 flex-col md:flex">
-                <div className="app-page-band shrink-0 px-6 lg:px-12">
+                <div className="app-page-band shrink-0 px-[var(--app-doc-inset,3rem)]">
                   <header className={cn(PAGE_COLUMN_CLASS_NAME, "app-band-header flex items-center")} aria-hidden="true" />
                 </div>
-                <article className="app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-4 pb-6 lg:px-12">
+                <article className="app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-4 pb-6">
                   <div className={PAGE_COLUMN_CLASS_NAME}>
                     <PageDocumentSkeleton label="Loading page" />
                     <StartupStatus />
