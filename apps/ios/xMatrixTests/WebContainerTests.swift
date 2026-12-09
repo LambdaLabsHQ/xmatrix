@@ -853,5 +853,111 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(StoreReviewPrompt.recordAndShouldPrompt(defaults: defaults, now: day3.addingTimeInterval(90 * 86_400)))
         XCTAssertTrue(NativeBridge.injectionScript.contains("requestStoreReview: () => invoke(\"requestStoreReview\")"))
         XCTAssertTrue(NativeBridge.injectionScript.contains("version: \"\(NativeBridge.appVersion)\""))
+        XCTAssertTrue(NativeBridge.injectionScript.contains("setTitle: () => Promise.resolve()"))
+    }
+
+    func testEdgeSwipeMoveCoalescesWhilePreviousScriptIsInFlight() {
+        var ran: [String] = []
+        var completions: [() -> Void] = []
+        let coordinator = WebContainerView.Coordinator(
+            webViewFactory: { RecordingWebView(frame: .zero, configuration: $0) },
+            runScript: { _, script in ran.append(script) },
+            runScriptAsync: { _, script, done in
+                ran.append(script)
+                completions.append(done)
+            },
+            askScript: { _, _, answer in answer(true) }
+        )
+        let container = UIView()
+        coordinator.attach(to: container)
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+
+        coordinator.edgeSwipeBegan()
+        coordinator.edgeSwipeMoved(distance: 10)
+        coordinator.edgeSwipeMoved(distance: 20)
+        coordinator.edgeSwipeMoved(distance: 35)
+        coordinator.edgeSwipeMoved(distance: 50)
+        // Only the first move is sent immediately; intermediate frames coalesce to the latest distance.
+        XCTAssertEqual(ran, ["window.__xmatrixBackGesture?.move(10.0)"])
+        XCTAssertEqual(completions.count, 1)
+
+        completions.removeFirst()()
+        XCTAssertEqual(ran, [
+            "window.__xmatrixBackGesture?.move(10.0)",
+            "window.__xmatrixBackGesture?.move(50.0)",
+        ])
+        XCTAssertEqual(completions.count, 1)
+
+        completions.removeFirst()()
+        coordinator.edgeSwipeEnded(distance: 50, speed: 700)
+        XCTAssertEqual(ran.last, "window.__xmatrixBackGesture?.end(true, 700.0)")
+    }
+
+    func testWebContentProcessTerminationDefersInBackgroundAndGuardsCrashLoops() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        var backgrounded = true
+        let coordinator = WebContainerView.Coordinator(
+            webViewFactory: { RecordingWebView(frame: .zero, configuration: $0) },
+            runScript: { _, _ in },
+            askScript: { _, _, answer in answer(false) },
+            now: { now },
+            isBackgrounded: { backgrounded }
+        )
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        coordinator.attach(to: container)
+        let initialURL = AppConfiguration.mobileTabURL(.pages)
+        coordinator.load(initialURL)
+        let webView = page(coordinator)
+        let delegate = webView.navigationDelegate!
+
+        // Terminating in background defers recovery until foreground.
+        delegate.webViewWebContentProcessDidTerminate?(webView)
+        XCTAssertEqual(webView.requests.count, 1)
+
+        backgrounded = false
+        coordinator.handleWillEnterForeground()
+        // RecordingWebView has non-nil url so reload() ran without showing failure UI.
+        XCTAssertEqual(container.subviews.count, 1)
+
+        // Rapid repeated crashes in foreground trip the crash-loop guard and show LoadFailureView.
+        for _ in 0..<3 {
+            now = now.addingTimeInterval(1)
+            delegate.webViewWebContentProcessDidTerminate?(webView)
+        }
+        XCTAssertTrue(container.subviews.contains { $0 is LoadFailureView })
+    }
+
+    func testDockAndDisplayMetricsPersistForColdStartInjection() throws {
+        let suite = "sh.xmatrix.app.tests.metrics.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            DockBand.height = 0
+            DockBand.inset = 0
+            DisplayCorner.radius = 0
+        }
+
+        let size = CGSize(width: 390, height: 844)
+        DockBand.record(height: 64, inset: 22, screenSize: size, scale: 3, defaults: defaults)
+        DisplayCorner.record(55, screenSize: size, scale: 3, defaults: defaults)
+
+        // Simulate a cold launch where in-memory values start at 0.
+        DockBand.height = 0
+        DockBand.inset = 0
+        DisplayCorner.radius = 0
+
+        let restoredDock = DockBand.initialMetrics(screenSize: size, scale: 3, defaults: defaults)
+        XCTAssertEqual(restoredDock.height, 64, accuracy: 0.5)
+        XCTAssertEqual(restoredDock.inset, 22, accuracy: 0.5)
+        XCTAssertEqual(DisplayCorner.initialRadius(screenSize: size, scale: 3, defaults: defaults), 55, accuracy: 0.5)
+    }
+
+    func testColdLaunchNotificationDestinationResolvesWithoutLoadingPagesFirst() {
+        NotificationTaps.shared.tapped(["channelId": "chan-42"])
+        let pending = NotificationTaps.shared.takePending()
+        XCTAssertNotNil(pending)
+        XCTAssertNil(NotificationTaps.shared.takePending())
+        let target = pending.flatMap { NativeBridge.notificationDestination(from: $0) }
+        XCTAssertTrue(target?.absoluteString.contains("chan-42") == true)
     }
 }
