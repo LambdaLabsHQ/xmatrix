@@ -7,7 +7,7 @@
  * opens it. The header's page bookmarks are the same chip, listed under the
  * channel; this is it mid-sentence.
  */
-import { createContext, Fragment, memo, useContext, useMemo, type ReactNode } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ClipboardList, FileText, Hash, Lock } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
@@ -221,10 +221,23 @@ function UnavailableReference({ kind }: { kind: "page" | "channel" }) {
 
 const ChannelReferenceChip = memo(function ChannelReferenceChip({ span }: { span: ChannelReferenceSpan }) {
   const catalog = useMessageReferenceCatalog();
+  const channel = catalog?.channels.find((candidate) => candidate.id === span.channelId);
+  const requestChannel = catalog?.requestChannel;
+  useEffect(() => {
+    if (!channel && requestChannel) requestChannel(span.channelId);
+  }, [channel, requestChannel, span.channelId]);
   if (!catalog) return <UnavailableReference kind="channel" />;
-  const channel = catalog.channels.find((candidate) => candidate.id === span.channelId);
-  // A channel this reader cannot see says so, and names nothing about it.
   if (!channel) {
+    if (catalog.channelResolutionState?.(span.channelId) === "resolving") {
+      return (
+        <span className={PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS}
+          data-testid="channel-reference-chip" data-channel-id={span.channelId} data-resolving="true">
+          <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true"><Hash /></span>
+          <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>…</span>
+        </span>
+      );
+    }
+    // A channel this reader cannot see says so, and names nothing about it.
     return (
       <span className={PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS}
         data-testid="channel-reference-chip" data-channel-id={span.channelId}>
