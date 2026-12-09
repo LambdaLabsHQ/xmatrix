@@ -1228,8 +1228,10 @@ export class PageSession {
         authoredAs(this.doc, clientId, () => this.doc.transact(change, connection.id));
       },
       present: ({ activity, cursor, say, undoable, wrote, since, stalled }) => {
-        const at = cursor ? Y.relativePositionToJSON(cursor) : null;
-        this.agentAwareness(principal, { user: { name: principal.label, color: pageAuthorColor(principal),
+        const restingCursor = this.resting.get(clientId)?.state.cursor;
+        const resolvedCursor = cursor ?? (!restingCursor ? pageFragmentBlockCursor(this.fragment, "") : null);
+        const at = resolvedCursor ? Y.relativePositionToJSON(resolvedCursor) : null;
+        this.agentAwareness(principal, { user: { id: principal.id, name: principal.label, color: pageAuthorColor(principal),
           kind: principal.kind, conversationId: principal.conversationId ?? null }, activity, since,
         ...(stalled ? { stalled: true } : {}),
         ...(at ? { cursor: { anchor: at, head: at } } : {}), ...(say ? { say } : {}), ...(undoable ? { undo: true } : {}),
@@ -1270,12 +1272,13 @@ export class PageSession {
   private agentAwareness(principal: PageSessionPrincipal, state: Record<string, unknown> | null): void {
     const clientId = agentClientId(principalKey(principal));
     if (state) {
+      const now = Date.now();
       // Reading elsewhere moves its section, not the caret it left at its last edit, nor what it wrote.
       const resting = this.resting.get(clientId)?.state;
       const cursor = state.cursor ?? resting?.cursor;
       const wrote = state.wrote ?? resting?.wrote;
-      const next = { ...state, ...(cursor ? { cursor } : {}), ...(wrote ? { wrote } : {}) };
-      this.resting.set(clientId, { clientId, state: next, at: Date.now() });
+      const next = { ...state, updatedAt: now, ...(cursor ? { cursor } : {}), ...(wrote ? { wrote } : {}) };
+      this.resting.set(clientId, { clientId, state: next, at: now });
       this.applyAgentState(clientId, next);
     } else {
       this.resting.delete(clientId);
@@ -1310,6 +1313,7 @@ export class PageSession {
     const at = viewCursor ? Y.relativePositionToJSON(viewCursor) : null;
     this.agentAwareness(principal, {
       user: {
+        id: principal.id,
         name: principal.label,
         color: pageAuthorColor(principal),
         kind: principal.kind,
@@ -1437,7 +1441,7 @@ export class PageSession {
       const live = this.markdown();
       const into = live === current ? target : canonicalPageMarkdown(mergePageWords(current, live, target, "ours").text);
       const clientId = agentClientId(key);
-      const user = { name: principal.label, color: pageAuthorColor(principal), kind: principal.kind, conversationId };
+      const user = { id: principal.id, name: principal.label, color: pageAuthorColor(principal), kind: principal.kind, conversationId };
       // Whole, in one transaction: edits people make meanwhile can never shift its positions, and no reader
       // ever sees a part of it the head does not hold. It is written under the editor's awareness id, so
       // readers see whose text it is, and what it changed stays marked in its colour while fresh.

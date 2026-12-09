@@ -2,6 +2,7 @@ import {
   pageAuthorLabel,
   type FaceOf,
   type PageAuthor,
+  type PageTreeAgent,
   type SpaceMember,
 } from "@xmatrix/protocol";
 import { plainOutlineHeadingText } from "@/components/dashboard/document-heading-outline-model";
@@ -12,7 +13,68 @@ export interface PageCollaboratorRow {
   readonly name: string;
   readonly status: string;
   readonly active: boolean;
+  /** True while actively editing, writing, or thinking (renders with Flow's live doing ink). */
+  readonly live?: boolean;
+  /** Avatar presence status matching Flow's `Face` (`"online" | "busy" | "idle" | undefined`). */
+  readonly avatarStatus?: "online" | "busy" | "idle";
+  readonly kind?: "agent" | "user";
+  readonly isSelf?: boolean;
+  readonly canJump?: boolean;
   readonly face: FaceOf;
+}
+
+/** How long a freshly-emitted Agent awareness state stays active even before `usePageAgents` refreshes. */
+export const AGENT_LIVE_AWARENESS_FRESH_MS = 30_000;
+
+function matchLiveRun(
+  state: PagePresenceState,
+  agents: readonly PageTreeAgent[],
+): PageTreeAgent | undefined {
+  const user = state.user;
+  if (user?.kind !== "agent") return undefined;
+  return agents.find((a) =>
+    (!user.conversationId || a.conversationId === user.conversationId)
+    && (a.name === user.name || a.name.startsWith(`${user.name}:`)),
+  );
+}
+
+/** Returns the freshest timestamp (ms) carried on an Agent's awareness state, or 0 when absent. */
+export function agentAwarenessFreshTimestamp(state: PagePresenceState): number {
+  let latest = typeof state.updatedAt === "number" && Number.isFinite(state.updatedAt) ? state.updatedAt : 0;
+  if (Array.isArray(state.wrote)) {
+    for (const item of state.wrote) {
+      if (typeof item?.at === "number" && Number.isFinite(item.at) && item.at > latest) {
+        latest = item.at;
+      }
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves whether a Page awareness state should render as `"active"`, `"idle"` (parked), or `null` (hidden).
+ * Agents whose live Yjs awareness was freshly updated remain visible and active even before `usePageAgents`
+ * finishes its periodic refresh, while stale resting carets of stopped Runs still hide cleanly.
+ */
+export function resolvePageCursorPresence(
+  state: PagePresenceState,
+  liveOnPage: readonly PageTreeAgent[],
+  now = Date.now(),
+): "active" | "idle" | null {
+  if (state.user?.kind !== "agent") return state.idle ? "idle" : "active";
+  const run = matchLiveRun(state, liveOnPage);
+  const freshAt = agentAwarenessFreshTimestamp(state);
+  const isFresh = freshAt > 0 && now - freshAt < AGENT_LIVE_AWARENESS_FRESH_MS;
+  const isLiveVerb =
+    state.activity === "editing"
+    || state.activity === "writing"
+    || state.activity === "thinking"
+    || state.activity === "viewing";
+  if (run) {
+    if (run.status === "busy" || (isFresh && isLiveVerb)) return "active";
+    return "idle";
+  }
+  return isFresh ? "active" : null;
 }
 
 export interface PageAwarenessUpdate {
@@ -85,40 +147,127 @@ function collaboratorKey(kind: "agent" | "user", idOrName: string): string {
   return `${kind}:${idOrName.trim().toLowerCase()}`;
 }
 
+function normalizeCollaboratorName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function agentBaseName(name: string): string {
+  const normalized = normalizeCollaboratorName(name);
+  const colon = normalized.indexOf(":");
+  return colon > 0 ? normalized.slice(0, colon) : normalized;
+}
+
+function isLivePresenceActivity(activity: PagePresenceState["activity"] | undefined): boolean {
+  return activity === "editing" || activity === "writing" || activity === "thinking";
+}
+
 export function buildPageCollaborators({
   present,
   presentFace,
   awarenessUpdates,
   members,
   currentUser,
+  currentUserActivity,
 }: {
   readonly present: readonly { readonly state: PagePresenceState }[];
   readonly presentFace: (state: PagePresenceState) => FaceOf;
   readonly awarenessUpdates: readonly PageAwarenessUpdate[];
   readonly members: readonly SpaceMember[];
   readonly currentUser?: { readonly id?: string; readonly name?: string } | null;
+  readonly currentUserActivity?: PagePresenceState["activity"];
 }): PageCollaboratorRow[] {
-  const rows: PageCollaboratorRow[] = [];
-  const seen = new Set<string>();
+  const activeHumans: PageCollaboratorRow[] = [];
+  const liveAgents: PageCollaboratorRow[] = [];
+  const inactiveRows: PageCollaboratorRow[] = [];
+  const seenKeys = new Set<string>();
+  const seenNames = new Set<string>();
+  const seenLiveAgentBases = new Set<string>();
+
+  const markSeen = (kind: "agent" | "user", key: string, name: string, isLiveAgent = false) => {
+    seenKeys.add(key);
+    const norm = normalizeCollaboratorName(name);
+    if (norm) seenNames.add(`${kind}:${norm}`);
+    if (isLiveAgent && norm) seenLiveAgentBases.add(agentBaseName(norm));
+  };
+
+  const alreadySeen = (kind: "agent" | "user", key: string, name: string, matchAgentBase = false): boolean => {
+    if (seenKeys.has(key)) return true;
+    const norm = normalizeCollaboratorName(name);
+    if (norm && seenNames.has(`${kind}:${norm}`)) return true;
+    if (matchAgentBase && kind === "agent" && norm && seenLiveAgentBases.has(agentBaseName(norm))) return true;
+    return false;
+  };
+
+  const selfId = currentUser?.id?.trim() || "";
+  const selfName = currentUser?.name?.trim() || "";
+  const selfInPresent = Boolean(
+    (selfId || selfName) && present.some(({ state }) => {
+      const u = state.user;
+      if (!u || u.kind === "agent") return false;
+      if (selfId && u.id && u.id === selfId) return true;
+      return Boolean(selfName && normalizeCollaboratorName(u.name) === normalizeCollaboratorName(selfName));
+    }),
+  );
+
+  // Include the signed-in viewer first when `usePresence` excludes self, matching Flow's Collaborators rail.
+  if (!selfInPresent && (selfId || selfName)) {
+    const label = selfName || "You";
+    const key = collaboratorKey("user", selfId || label);
+    const live = isLivePresenceActivity(currentUserActivity);
+    const status = currentUserActivity ? PRESENCE_ACTIVITY_LABEL[currentUserActivity] : "Online";
+    markSeen("user", key, label);
+    activeHumans.push({
+      key,
+      name: label,
+      status,
+      active: true,
+      live,
+      avatarStatus: "online",
+      kind: "user",
+      isSelf: true,
+      canJump: false,
+      face: { kind: "user", id: selfId || label, name: label },
+    });
+  }
 
   for (const { state } of present) {
     const u = state.user;
     if (!u) continue;
     const kind = u.kind === "agent" ? "agent" : "user";
     const key = collaboratorKey(kind, u.id || u.name);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (alreadySeen(kind, key, u.name)) continue;
+    const active = !state.idle;
+    const live = active && isLivePresenceActivity(state.activity);
     const status = state.idle
       ? "Away"
       : (state.activity ? PRESENCE_ACTIVITY_LABEL[state.activity] : "Online");
-    rows.push({
+    const isSelf = kind === "user" && Boolean(
+      (selfId && u.id === selfId)
+      || (selfName && normalizeCollaboratorName(u.name) === normalizeCollaboratorName(selfName)),
+    );
+    markSeen(kind, key, u.name, kind === "agent");
+    const row: PageCollaboratorRow = {
       key,
       name: u.name,
       status,
-      active: !state.idle,
+      active,
+      live,
+      avatarStatus: state.idle ? "idle" : (kind === "agent" && live ? "busy" : "online"),
+      kind,
+      isSelf,
+      canJump: true,
       face: presentFace(state),
-    });
+    };
+    if (kind === "agent") {
+      liveAgents.push(row);
+    } else if (active) {
+      activeHumans.push(row);
+    } else {
+      inactiveRows.push(row);
+    }
   }
+
+  liveAgents.sort((a, b) => Number(b.active) - Number(a.active) || Number(Boolean(b.live)) - Number(Boolean(a.live)));
 
   const latestByAuthor = new Map<string, { author: PageAuthor; revision: number }>();
   for (const update of awarenessUpdates) {
@@ -134,50 +283,48 @@ export function buildPageCollaborators({
 
   const sortedRecent = [...latestByAuthor.entries()].sort((a, b) => b[1].revision - a[1].revision);
   for (const [key, { author, revision }] of sortedRecent) {
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const kind = author.kind === "agent" ? "agent" : "user";
     const label = pageAuthorLabel(author);
-    rows.push({
+    if (alreadySeen(kind, key, label, true)) continue;
+    markSeen(kind, key, label);
+    inactiveRows.push({
       key,
       name: label,
       status: `Edited r${revision}`,
       active: false,
-      face: author.kind === "agent"
+      live: false,
+      avatarStatus: undefined,
+      kind,
+      canJump: false,
+      face: kind === "agent"
         ? { kind: "agent", name: label, id: author.id }
         : { kind: "user", id: author.id, name: label },
     });
   }
 
+  const count = () => activeHumans.length + liveAgents.length + inactiveRows.length;
   for (const member of members) {
     const memberName = member.name || member.handle || member.email || "Member";
     const key = collaboratorKey("user", member.userId || memberName);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const isSelf = Boolean(currentUser?.id && member.userId === currentUser.id);
-    rows.push({
+    if (alreadySeen("user", key, memberName)) continue;
+    markSeen("user", key, memberName);
+    inactiveRows.push({
       key,
       name: memberName,
-      status: isSelf ? "Online" : "Member",
-      active: isSelf,
+      status: "Member",
+      active: false,
+      live: false,
+      avatarStatus: undefined,
+      kind: "user",
+      canJump: false,
       face: {
         kind: "user",
         id: member.userId,
         name: memberName,
       },
     });
-    if (rows.length >= 8) break;
+    if (count() >= 8) break;
   }
 
-  if (rows.length === 0 && currentUser?.name) {
-    const key = collaboratorKey("user", currentUser.id || currentUser.name);
-    rows.push({
-      key,
-      name: currentUser.name,
-      status: "Online",
-      active: true,
-      face: { kind: "user", id: currentUser.id ?? currentUser.name, name: currentUser.name },
-    });
-  }
-
-  return rows;
+  return [...activeHumans, ...liveAgents, ...inactiveRows];
 }
