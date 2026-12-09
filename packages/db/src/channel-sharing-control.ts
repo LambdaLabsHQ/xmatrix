@@ -1,0 +1,471 @@
+import type { QueryResultRow } from "pg";
+import type { ChannelGuestRecord, ChannelSharingState } from "@xmatrix/protocol";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { inActiveSpace } from "./page-control.js";
+import { SpaceControlError } from "./space-control.js";
+
+export type { ChannelGuestRecord, ChannelSharingState };
+
+const MAX_CHANNEL_GUESTS = 50;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+
+export interface ChannelReaderBlockRow {
+  readonly messageId: string;
+  readonly position: string | null;
+  readonly sequence: number;
+  readonly payloadBundleBase64: string;
+  readonly authorKind: string;
+  readonly authorId: string;
+  readonly sentAt: string;
+}
+
+export interface ChannelReaderMeta {
+  readonly spaceId: string;
+  readonly channelId: string;
+  readonly spaceName: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly publishedAt: string | null;
+  readonly role: "public" | "member" | "guest";
+  readonly blocks: readonly ChannelReaderBlockRow[];
+}
+
+interface ChannelShareRow extends QueryResultRow {
+  channel_id: string;
+  space_id: string;
+  name: string;
+  mode: string;
+  published_at: Date | string | null;
+  agent_suggest_only: boolean;
+  updated_at: Date | string;
+}
+
+interface GuestRow extends QueryResultRow {
+  email: string;
+  created_at: Date | string;
+  opened_at: Date | string | null;
+}
+
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function parseGuestEmail(raw: string): string | null {
+  const email = raw.trim().toLowerCase();
+  return email.length >= 3 && email.length <= 320 && EMAIL_PATTERN.test(email) ? email : null;
+}
+
+async function queryChannelWithSpace(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  requirePublic: boolean,
+): Promise<(ChannelShareRow & { space_name: string }) | undefined> {
+  const filter = requirePublic
+    ? "c.mode = 'open' AND c.published_at IS NOT NULL"
+    : "c.mode <> 'deleted'";
+  const rows = await tx.query<ChannelShareRow & { space_name: string }>({
+    name: requirePublic ? "channel_sharing_public_meta_v1" : "channel_sharing_shared_meta_v1",
+    text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.agent_suggest_only, c.updated_at,
+        s.name AS space_name
+      FROM data.channels c
+      JOIN data.spaces s ON s.space_id = c.space_id
+      WHERE c.space_id = $1 AND c.channel_id = $2 AND ${filter}
+      LIMIT 1`,
+    values: [spaceId, channelId],
+    maxRows: 1,
+  });
+  return rows[0];
+}
+
+async function requireSpaceRole(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  userId: string,
+  requireAdmin: boolean,
+): Promise<{ readonly role: string }> {
+  const [row] = await tx.query<QueryResultRow & { role: string }>({
+    name: "channel_sharing_member_role_v1",
+    text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
+    values: [spaceId, userId],
+    maxRows: 1,
+  });
+  if (!row) throw new SpaceControlError("channel_forbidden", 403, "Not a member of this Space");
+  if (requireAdmin && row.role !== "owner" && row.role !== "admin") {
+    throw new SpaceControlError("channel_sharing_forbidden", 403, "Only Space owners and admins can manage sharing");
+  }
+  if (!requireAdmin && row.role === "viewer") {
+    throw new SpaceControlError("channel_edit_forbidden", 403, "Viewers cannot change channel editing rules");
+  }
+  return { role: row.role };
+}
+
+async function loadChannelRow(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  lock = false,
+): Promise<ChannelShareRow> {
+  const [row] = await tx.query<ChannelShareRow>({
+    name: lock ? "channel_sharing_channel_lock_v1" : "channel_sharing_channel_read_v1",
+    text: `SELECT channel_id, space_id, name, mode, published_at, agent_suggest_only, updated_at
+      FROM data.channels
+      WHERE space_id = $1 AND channel_id = $2 AND mode <> 'deleted'
+      LIMIT 1${lock ? " FOR UPDATE" : ""}`,
+    values: [spaceId, channelId],
+    maxRows: 1,
+  });
+  if (!row) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
+  return row;
+}
+
+async function listGuests(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+): Promise<ChannelGuestRecord[]> {
+  const rows = await tx.query<GuestRow>({
+    name: "channel_guests_list_v1",
+    text: `SELECT email, created_at, opened_at
+      FROM data.channel_guests
+      WHERE space_id = $1 AND channel_id = $2
+      ORDER BY created_at ASC, email ASC`,
+    values: [spaceId, channelId],
+    maxRows: MAX_CHANNEL_GUESTS + 5,
+  });
+  return rows.map((row) => ({
+    email: row.email,
+    createdAt: toIsoString(row.created_at),
+    openedAt: row.opened_at ? toIsoString(row.opened_at) : null,
+  }));
+}
+
+async function readChannelBlocks(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+): Promise<ChannelReaderBlockRow[]> {
+  const rows = await tx.query<QueryResultRow & {
+    message_id: string;
+    position: string | null;
+    timeline_sequence: string | number;
+    payload_bundle_base64: string | null;
+    author_kind: string;
+    author_id: string;
+    sent_at: Date | string;
+  }>({
+    name: "channel_sharing_reader_blocks_v1",
+    text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at
+      FROM data.messages
+      WHERE space_id = $1 AND channel_id = $2
+        AND container_kind = 'channel'
+        AND deleted_at IS NULL AND recalled_at IS NULL
+        AND message_kind = 'xmatrix.message.text'
+        AND payload_bundle_base64 IS NOT NULL
+      ORDER BY position ASC NULLS LAST, timeline_sequence ASC
+      LIMIT 200`,
+    values: [spaceId, channelId],
+    maxRows: 200,
+  });
+  return rows
+    .filter((row) => typeof row.payload_bundle_base64 === "string" && row.payload_bundle_base64.length > 0)
+    .map((row) => ({
+      messageId: String(row.message_id),
+      position: row.position === null ? null : String(row.position),
+      sequence: Number(row.timeline_sequence),
+      payloadBundleBase64: String(row.payload_bundle_base64),
+      authorKind: String(row.author_kind),
+      authorId: String(row.author_id),
+      sentAt: toIsoString(row.sent_at),
+    }));
+}
+
+function serializeSharing(row: ChannelShareRow, guests: readonly ChannelGuestRecord[]): ChannelSharingState {
+  const mode = row.mode === "closed" ? "closed" : "open";
+  const published = mode === "open" && row.published_at !== null;
+  return {
+    channelId: row.channel_id,
+    spaceId: row.space_id,
+    mode,
+    published,
+    publishedAt: published && row.published_at ? toIsoString(row.published_at) : null,
+    agentSuggestOnly: Boolean(row.agent_suggest_only),
+    guests,
+  };
+}
+
+class ChannelSharingSpaceError extends SpaceControlError {
+  constructor(code: string, status: number, message = code) {
+    super(code, status, message);
+  }
+}
+
+/**
+ * Authority repository for Flow sharing, public publication (`/f/<space>/<channel>`),
+ * external email guests, and Agent suggest-only mode (M3B).
+ */
+export class PostgresChannelSharingRepository {
+  constructor(private readonly database: AuthorityDatabase) {}
+
+  private run<T>(
+    requestId: string,
+    operation: string,
+    spaceId: string,
+    fn: (tx: DatabaseTransaction) => Promise<T>,
+  ): Promise<T> {
+    return inActiveSpace(this.database, { requestId, operation, spaceId }, ChannelSharingSpaceError, fn);
+  }
+
+  async sharing(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actorUserId: string;
+  }): Promise<ChannelSharingState> {
+    return this.run(input.requestId, "channel-sharing.read", input.spaceId, async (tx) => {
+      const [member] = await tx.query<QueryResultRow & { role: string }>({
+        name: "channel_sharing_viewer_role_v1",
+        text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
+        values: [input.spaceId, input.actorUserId],
+        maxRows: 1,
+      });
+      if (!member) throw new SpaceControlError("channel_forbidden", 403, "Not a member of this Space");
+      const row = await loadChannelRow(tx, input.spaceId, input.channelId);
+      const isAdmin = member.role === "owner" || member.role === "admin";
+      const guests = isAdmin ? await listGuests(tx, input.spaceId, input.channelId) : [];
+      return serializeSharing(row, guests);
+    });
+  }
+
+  async setPublication(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actorUserId: string;
+    readonly published: boolean;
+  }): Promise<ChannelSharingState> {
+    return this.run(input.requestId, "channel-sharing.publish", input.spaceId, async (tx) => {
+      await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
+      const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
+      if (input.published && row.mode !== "open") {
+        throw new SpaceControlError("channel_restricted", 409, "A private channel cannot be published to anyone with the link");
+      }
+      const [updated] = await tx.query<ChannelShareRow>({
+        name: "channel_sharing_set_publication_v1",
+        text: `UPDATE data.channels
+          SET published_at = CASE WHEN $3 THEN COALESCE(published_at, now()) ELSE NULL END,
+              version = version + 1,
+              updated_at = now()
+          WHERE space_id = $1 AND channel_id = $2
+          RETURNING channel_id, space_id, name, mode, published_at, agent_suggest_only, updated_at`,
+        values: [input.spaceId, input.channelId, input.published],
+        maxRows: 1,
+      });
+      const guests = await listGuests(tx, input.spaceId, input.channelId);
+      return serializeSharing(updated!, guests);
+    });
+  }
+
+  async setAgentSuggestOnly(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actorUserId: string;
+    readonly agentSuggestOnly: boolean;
+  }): Promise<ChannelSharingState> {
+    return this.run(input.requestId, "channel-sharing.suggest-only", input.spaceId, async (tx) => {
+      const { role } = await requireSpaceRole(tx, input.spaceId, input.actorUserId, false);
+      await loadChannelRow(tx, input.spaceId, input.channelId, true);
+      const [updated] = await tx.query<ChannelShareRow>({
+        name: "channel_sharing_set_suggest_only_v1",
+        text: `UPDATE data.channels
+          SET agent_suggest_only = $3,
+              version = version + 1,
+              updated_at = now()
+          WHERE space_id = $1 AND channel_id = $2
+          RETURNING channel_id, space_id, name, mode, published_at, agent_suggest_only, updated_at`,
+        values: [input.spaceId, input.channelId, input.agentSuggestOnly],
+        maxRows: 1,
+      });
+      const guests = (role === "owner" || role === "admin")
+        ? await listGuests(tx, input.spaceId, input.channelId)
+        : [];
+      return serializeSharing(updated!, guests);
+    });
+  }
+
+  async addGuests(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actorUserId: string;
+    readonly emails: readonly string[];
+  }): Promise<{
+    readonly sharing: ChannelSharingState;
+    readonly added: readonly string[];
+    readonly spaceName: string;
+    readonly title: string;
+  }> {
+    const normalized = [...new Set(input.emails.map(parseGuestEmail).filter((v): v is string => v !== null))];
+    if (normalized.length === 0) {
+      throw new SpaceControlError("invalid_email", 400, "Provide at least one valid email address");
+    }
+    return this.run(input.requestId, "channel-sharing.add-guests", input.spaceId, async (tx) => {
+      await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
+      const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
+      const existing = await listGuests(tx, input.spaceId, input.channelId);
+      const existingSet = new Set(existing.map((g) => g.email));
+      const added: string[] = [];
+      for (const email of normalized) {
+        if (existingSet.has(email)) continue;
+        await tx.query({
+          name: "channel_guests_add_v1",
+          text: `INSERT INTO data.channel_guests (space_id, channel_id, email, invited_by_user_id, created_at)
+            VALUES ($1, $2, $3, $4, now())
+            ON CONFLICT (space_id, channel_id, email) DO NOTHING`,
+          values: [input.spaceId, input.channelId, email, input.actorUserId],
+          maxRows: 0,
+        });
+        added.push(email);
+      }
+      const [countRow] = await tx.query<QueryResultRow & { n: number }>({
+        name: "channel_guests_count_v1",
+        text: "SELECT count(*)::int AS n FROM data.channel_guests WHERE space_id = $1 AND channel_id = $2",
+        values: [input.spaceId, input.channelId],
+        maxRows: 1,
+      });
+      if ((countRow?.n ?? 0) > MAX_CHANNEL_GUESTS) {
+        throw new SpaceControlError("channel_guests_too_many", 409, `A channel is shared with at most ${MAX_CHANNEL_GUESTS} addresses`);
+      }
+      const [spaceRow] = await tx.query<QueryResultRow & { name: string }>({
+        name: "channel_guests_space_v1",
+        text: "SELECT name FROM data.spaces WHERE space_id = $1 LIMIT 1",
+        values: [input.spaceId],
+        maxRows: 1,
+      });
+      const guests = await listGuests(tx, input.spaceId, input.channelId);
+      return {
+        sharing: serializeSharing(row, guests),
+        added,
+        spaceName: spaceRow?.name ?? "xMatrix",
+        title: row.name,
+      };
+    });
+  }
+
+  async removeGuest(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actorUserId: string;
+    readonly email: string;
+  }): Promise<ChannelSharingState> {
+    const email = parseGuestEmail(input.email);
+    if (!email) throw new SpaceControlError("invalid_email", 400, "Invalid guest email");
+    return this.run(input.requestId, "channel-sharing.remove-guest", input.spaceId, async (tx) => {
+      await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
+      const row = await loadChannelRow(tx, input.spaceId, input.channelId);
+      await tx.query({
+        name: "channel_guests_remove_v1",
+        text: "DELETE FROM data.channel_guests WHERE space_id = $1 AND channel_id = $2 AND email = $3",
+        values: [input.spaceId, input.channelId, email],
+        maxRows: 0,
+      });
+      const guests = await listGuests(tx, input.spaceId, input.channelId);
+      return serializeSharing(row, guests);
+    });
+  }
+
+  private async assembleReaderMeta(
+    tx: DatabaseTransaction,
+    row: ChannelShareRow & { space_name: string },
+    role: ChannelReaderMeta["role"],
+  ): Promise<ChannelReaderMeta> {
+    return {
+      spaceId: row.space_id,
+      channelId: row.channel_id,
+      spaceName: row.space_name,
+      title: row.name,
+      updatedAt: toIsoString(row.updated_at),
+      publishedAt: row.published_at ? toIsoString(row.published_at) : null,
+      role,
+      blocks: await readChannelBlocks(tx, row.space_id, row.channel_id),
+    };
+  }
+
+  async readPublicMeta(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+  }): Promise<ChannelReaderMeta | null> {
+    return this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
+      const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, true);
+      return row ? this.assembleReaderMeta(tx, row, "public") : null;
+    });
+  }
+
+  async readSharedMeta(input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly userId: string;
+    readonly email: string;
+  }): Promise<ChannelReaderMeta | null> {
+    const email = parseGuestEmail(input.email);
+    return this.run(input.requestId, "channel-sharing.shared-read", input.spaceId, async (tx) => {
+      const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, false);
+      if (!row) return null;
+
+      const buildMeta = (role: ChannelReaderMeta["role"]) => this.assembleReaderMeta(tx, row, role);
+
+      // 1. Space member check
+      const [member] = await tx.query<QueryResultRow & { role: string }>({
+        name: "channel_sharing_reader_member_v1",
+        text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
+        values: [input.spaceId, input.userId],
+        maxRows: 1,
+      });
+      if (member) {
+        if (row.mode === "open" || member.role === "owner" || member.role === "admin") {
+          return buildMeta("member");
+        }
+        const [access] = await tx.query<QueryResultRow & { channel_id: string }>({
+          name: "channel_sharing_reader_access_v1",
+          text: `SELECT channel_id FROM data.channel_access
+            WHERE space_id = $1 AND channel_id = $2 AND principal_kind = 'user' AND principal_id = $3 LIMIT 1`,
+          values: [input.spaceId, input.channelId, input.userId],
+          maxRows: 1,
+        });
+        if (access) {
+          return buildMeta("member");
+        }
+      }
+
+      // 2. Public open channel
+      if (row.mode === "open" && row.published_at !== null) {
+        return buildMeta("public");
+      }
+
+      // 3. Invited external guest
+      if (email) {
+        const [guest] = await tx.query<QueryResultRow & { email: string }>({
+          name: "channel_sharing_reader_guest_v1",
+          text: "SELECT email FROM data.channel_guests WHERE space_id = $1 AND channel_id = $2 AND email = $3 LIMIT 1",
+          values: [input.spaceId, input.channelId, email],
+          maxRows: 1,
+        });
+        if (guest) {
+          await tx.query({
+            name: "channel_sharing_reader_guest_open_v1",
+            text: "UPDATE data.channel_guests SET opened_at = now() WHERE space_id = $1 AND channel_id = $2 AND email = $3",
+            values: [input.spaceId, input.channelId, email],
+            maxRows: 0,
+          });
+          return buildMeta("guest");
+        }
+      }
+
+      return null;
+    });
+  }
+}

@@ -1,0 +1,217 @@
+import type { Context, Hono } from "hono";
+import {
+  PostgresChannelSharingRepository,
+  SpaceControlError,
+  type ChannelReaderMeta,
+} from "@xmatrix/db";
+import {
+  CHANNEL_DOCUMENT_SEPARATOR,
+  type PublicPage,
+  type SharedPageRead,
+} from "@xmatrix/protocol";
+import { isVisibleDocumentChunk } from "./channel-document-adapter";
+import { appOrigin, appOrigins } from "./deployment-origins";
+import { pageDatabaseOptions } from "./index-routes-pages";
+import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
+import { sendPageShareEmails } from "./page-share-email";
+import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { postgresCachedMessageRoute } from "./postgres-message-authority";
+import {
+  decodeRelayV2MessagePayloadBundle,
+  relayV2MessageRichFieldsFromBundle,
+} from "./relay-v2-message-record";
+import { base64UrlDecodeBytes } from "./relay-v2-primitives";
+import { jsonBody } from "./route-json";
+import type { AuthUser } from "./auth";
+import type { Env } from "./types";
+
+const NO_STORE = { "cache-control": "private, no-store" };
+
+function sharingRepo(env: Env): PostgresChannelSharingRepository {
+  return new PostgresChannelSharingRepository(createPostgresAuthorityDatabase(env, pageDatabaseOptions));
+}
+
+/** Projects a channel's decoded visible blocks into a `PublicPage` payload for `/f/<space>/<channel>`. */
+export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage {
+  const parts: string[] = [];
+  const seenAuthors = new Map<string, { kind: "user" | "agent"; label: string }>();
+
+  for (const row of meta.blocks) {
+    try {
+      const bundle = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(row.payloadBundleBase64));
+      const rich = relayV2MessageRichFieldsFromBundle(bundle);
+      if (!isVisibleDocumentChunk({
+        messageId: row.messageId,
+        sequence: row.sequence,
+        position: row.position,
+        body: bundle.body,
+        metadata: rich.appMetadata ?? null,
+      })) {
+        continue;
+      }
+      if (!bundle.body.trim()) continue;
+      parts.push(bundle.body);
+      const kind: "user" | "agent" = row.authorKind === "agent" ? "agent" : "user";
+      const snapshotName = typeof bundle.senderSnapshot?.name === "string" ? bundle.senderSnapshot.name.trim() : "";
+      const label = snapshotName || row.authorId;
+      seenAuthors.set(`${kind}:${label}`, { kind, label });
+    } catch {
+      // Skip unreadable archived/corrupt payload rows in public projection.
+    }
+  }
+
+  return {
+    spaceId: meta.spaceId,
+    spaceName: meta.spaceName,
+    pageId: meta.channelId,
+    title: meta.title,
+    body: parts.join(CHANNEL_DOCUMENT_SEPARATOR),
+    headRevision: Math.max(1, parts.length),
+    updatedAt: meta.updatedAt,
+    authors: [...seenAuthors.values()],
+    children: [],
+    openToJoin: false,
+  };
+}
+
+interface ResolvedChannelShareCall {
+  readonly authUser: AuthUser;
+  readonly spaceId: string;
+  readonly channelId: string;
+  readonly repo: PostgresChannelSharingRepository;
+  readonly requestId: string;
+}
+
+function handleChannelSharing(
+  c: Context<{ Bindings: Env }>,
+  work: (call: ResolvedChannelShareCall) => Promise<Record<string, unknown>>,
+): Promise<Response> {
+  return jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const channelId = c.req.param("channelId") ?? "";
+    const route = await postgresCachedMessageRoute(c.env, channelId, crypto.randomUUID());
+    const spaceId = route?.placement.spaceId;
+    if (!spaceId) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
+    try {
+      const payload = await work({
+        authUser,
+        spaceId,
+        channelId,
+        repo: sharingRepo(c.env),
+        requestId: crypto.randomUUID(),
+      });
+      return c.json(payload, 200, NO_STORE);
+    } catch (error) {
+      if (error instanceof SpaceControlError) {
+        return c.json({ error: error.message, code: error.code }, error.status as 400 | 403 | 404 | 409);
+      }
+      throw error;
+    }
+  });
+}
+
+/**
+ * Flow sharing, public publication (`/f/<space>/<channel>`), external guests,
+ * and Agent suggest-only governance routes (M3B).
+ */
+export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.get("/api/channels/:channelId/sharing", (c) =>
+    handleChannelSharing(c, async ({ authUser, spaceId, channelId, repo, requestId }) => ({
+      sharing: await repo.sharing({ requestId, spaceId, channelId, actorUserId: authUser.id }),
+    })),
+  );
+
+  app.put("/api/channels/:channelId/publication", (c) =>
+    handleChannelSharing(c, async ({ authUser, spaceId, channelId, repo, requestId }) => {
+      const body = await jsonBody(c);
+      return {
+        sharing: await repo.setPublication({
+          requestId, spaceId, channelId, actorUserId: authUser.id, published: body.published === true,
+        }),
+      };
+    }),
+  );
+
+  app.put("/api/channels/:channelId/suggest-only", (c) =>
+    handleChannelSharing(c, async ({ authUser, spaceId, channelId, repo, requestId }) => {
+      const body = await jsonBody(c);
+      return {
+        sharing: await repo.setAgentSuggestOnly({
+          requestId, spaceId, channelId, actorUserId: authUser.id, agentSuggestOnly: body.agentSuggestOnly === true,
+        }),
+      };
+    }),
+  );
+
+  app.post("/api/channels/:channelId/guests", (c) =>
+    handleChannelSharing(c, async ({ authUser, spaceId, channelId, repo, requestId }) => {
+      const body = await jsonBody(c);
+      const emails = Array.isArray(body.emails)
+        ? body.emails.filter((entry): entry is string => typeof entry === "string")
+        : [];
+      const shared = await repo.addGuests({
+        requestId, spaceId, channelId, actorUserId: authUser.id, emails,
+      });
+      const origin = typeof body.origin === "string" && appOrigins(c.env).includes(body.origin)
+        ? body.origin
+        : appOrigin(c.env);
+      const url = `${origin}/f/${encodeURIComponent(spaceId)}/${encodeURIComponent(channelId)}`;
+      const told = shared.added.length > 0
+        ? await sendPageShareEmails(c.env, [...shared.added], {
+            sharedBy: authUser.name?.trim() || authUser.email,
+            spaceName: shared.spaceName,
+            title: shared.title,
+            url,
+          })
+        : { sent: [], failed: [] };
+      return { sharing: shared.sharing, sent: told.sent, failed: told.failed };
+    }),
+  );
+
+  app.delete("/api/channels/:channelId/guests/:email", (c) =>
+    handleChannelSharing(c, async ({ authUser, spaceId, channelId, repo, requestId }) => ({
+      sharing: await repo.removeGuest({
+        requestId,
+        spaceId,
+        channelId,
+        actorUserId: authUser.id,
+        email: decodeURIComponent(c.req.param("email")),
+      }),
+    })),
+  );
+
+  // Anonymous public read-only view for published open Flows (`/f/<space>/<channel>`).
+  app.get("/api/public/spaces/:spaceId/channels/:channelId", (c) => jsonErrors(c, async () => {
+    const spaceId = c.req.param("spaceId");
+    const channelId = c.req.param("channelId");
+    const meta = await sharingRepo(c.env).readPublicMeta({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      channelId,
+    });
+    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
+    const page = buildPublicChannelDocument(meta);
+    return c.json({ page, present: [] }, 200, { "cache-control": "public, max-age=15" });
+  }));
+
+  // Signed-in reader view for Space members or invited email guests (`/f/<space>/<channel>`).
+  app.get("/api/spaces/:spaceId/channels/:channelId/reader", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const spaceId = c.req.param("spaceId");
+    const channelId = c.req.param("channelId");
+    const meta = await sharingRepo(c.env).readSharedMeta({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      channelId,
+      userId: authUser.id,
+      email: authUser.email,
+    });
+    if (!meta) return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
+    const response: SharedPageRead & { present: [] } = {
+      page: buildPublicChannelDocument(meta),
+      audience: meta.role,
+      present: [],
+    };
+    return c.json(response, 200, NO_STORE);
+  }));
+}
