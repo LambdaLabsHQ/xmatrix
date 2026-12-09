@@ -395,7 +395,8 @@ mod real_protocol_tests {
 
     /// The Hub's xMatrix management sender snapshot carries no `email`
     /// (`index-routes-channel-agent.ts`, `trustedAgentSenderPresentation`).
-    /// Before this module that one absence failed the whole history page.
+    /// `MessageSender.email` now defaults cleanly, while an absent required
+    /// wire field such as `from.label` must still be repaired and reported.
     fn management_authored_message() -> Value {
         serde_json::json!({
             "messageId": "msg-1",
@@ -417,23 +418,37 @@ mod real_protocol_tests {
         })
     }
 
+    fn management_message_missing_required_label() -> Value {
+        let mut msg = management_authored_message();
+        msg["from"].as_object_mut().unwrap().remove("label");
+        msg
+    }
+
     #[test]
     fn a_management_authored_message_is_readable_and_reported() {
-        let decoded = decode_tolerant::<ChannelMessage>(&management_authored_message()).unwrap();
+        let clean = decode_tolerant::<ChannelMessage>(&management_authored_message()).unwrap();
+        assert_eq!(clean.value.message_id, "msg-1");
+        assert_eq!(clean.value.body, "Channel About refreshed.");
+        assert_eq!(clean.value.from.label, "xMatrix");
+        assert_eq!(clean.value.from.user_id, "user-1");
+        assert_eq!(clean.value.from.email, "");
+        assert!(clean.repairs.is_empty());
+
+        let decoded =
+            decode_tolerant::<ChannelMessage>(&management_message_missing_required_label())
+                .unwrap();
         assert_eq!(decoded.value.message_id, "msg-1");
         assert_eq!(decoded.value.body, "Channel About refreshed.");
-        assert_eq!(decoded.value.from.label, "xMatrix");
-        assert_eq!(decoded.value.from.user_id, "user-1");
-        assert_eq!(decoded.value.from.email, "");
+        assert_eq!(decoded.value.from.label, "");
         assert_eq!(
             decoded.repairs,
             vec![WireRepair {
-                field: "email".into()
+                field: "label".into()
             }]
         );
 
         let report = compatibility_report(&repair_summary(&decoded.repairs), 0, None).unwrap();
-        assert!(report.contains("`email` (1)"), "{report}");
+        assert!(report.contains("`label` (1)"), "{report}");
     }
 
     #[test]
@@ -449,10 +464,10 @@ mod real_protocol_tests {
             "body": "second",
             "sentAt": "2026-09-16T21:29:00.000Z"
         });
-        let rows = vec![management_authored_message(), ordinary];
+        let rows = vec![management_message_missing_required_label(), ordinary];
         let (decoded, repairs, failures) = decode_rows_tolerant::<ChannelMessage>(&rows);
         assert_eq!(decoded.len(), 2, "no row may be lost to the other's shape");
         assert!(failures.is_empty());
-        assert_eq!(repair_summary(&repairs), vec![("email".to_string(), 1)]);
+        assert_eq!(repair_summary(&repairs), vec![("label".to_string(), 1)]);
     }
 }

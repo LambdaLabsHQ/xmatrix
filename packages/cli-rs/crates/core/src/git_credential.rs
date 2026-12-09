@@ -444,11 +444,14 @@ mod tests {
 
         // Single-branch partial clone of `main` does not hold `retired_commit`,
         // even though the promisor remote can serve it on lazy fetch.
+        // `--no-local` forces upload-pack so Git actually applies `--filter=blob:none`
+        // instead of hardlinking all bare-remote objects into the clone.
         git(
             &root,
             &[
                 "clone",
                 "-q",
+                "--no-local",
                 "--single-branch",
                 "--branch",
                 "main",
