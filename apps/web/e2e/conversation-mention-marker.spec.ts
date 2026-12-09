@@ -73,7 +73,7 @@ test.describe("conversation mention marker", () => {
       await expectMentionMarks(mentioned, page.locator(`[data-channel-row-id="${replyOnlyChannel.id}"]`));
 
       await mentioned.click();
-      await expect(page).toHaveURL(/#message:channel-design-mention/);
+      await expect(page).toHaveURL(/#doc:channel-design-mention/);
     });
   });
 

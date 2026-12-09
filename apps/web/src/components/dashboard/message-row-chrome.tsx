@@ -100,7 +100,7 @@ export function MessageTimelineSkeleton({
         </div>
       ))}
       {reserveDesktopTail && !short && (
-        <div aria-hidden="true" className={cn("hidden shrink-0 md:block", DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME)} />
+        <div aria-hidden="true" className={cn("shrink-0", DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME)} />
       )}
     </div>
   );
