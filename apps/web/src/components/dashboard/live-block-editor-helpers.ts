@@ -70,16 +70,20 @@ export interface LiveBlockBlurPolicyInput {
   readonly hasDocumentFocus: boolean;
   readonly hasRelatedTarget: boolean;
   readonly pointerDownOutside: boolean;
+  readonly attachmentPickerOpen?: boolean;
 }
 
 /**
  * Keeps an active `LiveBlockEditor` mounted in place when blur originates from
  * an OS-level window focus loss (e.g. macOS Dictation, voice-input floating HUD,
- * IME panel, or switching apps) rather than an in-app click or Tab transfer.
- * Dirty edits still flush in place while the caret stays anchored so returning
- * focus or voice-injected text never falls through to the channel tail.
+ * IME panel, or switching apps) or an in-flight attachment/file picker rather
+ * than an in-app click or Tab transfer.
+ * Dirty edits still flush in place on OS window blur while the caret stays
+ * anchored so returning focus or voice-injected text never falls through to the
+ * channel tail.
  */
 export function shouldKeepLiveBlockOpenOnBlur(input: LiveBlockBlurPolicyInput): boolean {
+  if (input.attachmentPickerOpen) return true;
   return !input.hasDocumentFocus && !input.hasRelatedTarget && !input.pointerDownOutside;
 }
 

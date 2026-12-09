@@ -566,6 +566,26 @@ test("OS window blur keeps inline editor open for voice dictation while in-page 
     shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: false, pointerDownOutside: true }),
     false,
   );
+  // Active native or browser attachment picker always keeps the live editor mounted
+  // even while document focus is still true or the trigger lives outside the editor wrap.
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({
+      hasDocumentFocus: true,
+      hasRelatedTarget: false,
+      pointerDownOutside: false,
+      attachmentPickerOpen: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({
+      hasDocumentFocus: true,
+      hasRelatedTarget: false,
+      pointerDownOutside: true,
+      attachmentPickerOpen: true,
+    }),
+    true,
+  );
 
   // Global tail keydown guard blocks hijack whenever an inline editor is mounted, even if event.target is body.
   const prevElement = globalThis.Element;

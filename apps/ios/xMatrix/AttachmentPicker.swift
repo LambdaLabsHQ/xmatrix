@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -199,6 +200,7 @@ private final class StagedURLBatch: @unchecked Sendable {
     private let lock = NSLock()
     private var urlsByIndex: [Int: URL] = [:]
     private var capacityExceeded = false
+    private var failedCount = 0
 
     func record(index: Int, url: URL) {
         lock.withLock { urlsByIndex[index] = url }
@@ -208,9 +210,13 @@ private final class StagedURLBatch: @unchecked Sendable {
         lock.withLock { capacityExceeded = true }
     }
 
-    func result(count: Int) -> (urls: [URL], capacityExceeded: Bool) {
+    func markFailed() {
+        lock.withLock { failedCount += 1 }
+    }
+
+    func result(count: Int) -> (urls: [URL], capacityExceeded: Bool, failedCount: Int) {
         lock.withLock {
-            ((0..<count).compactMap { urlsByIndex[$0] }, capacityExceeded)
+            ((0..<count).compactMap { urlsByIndex[$0] }, capacityExceeded, failedCount)
         }
     }
 }
@@ -270,18 +276,82 @@ final class NativeAttachmentPicker: NSObject {
         return AttachmentPickerSource(rawValue: value)
     }
 
-    nonisolated static func preferredTypeIdentifier(for registeredIdentifiers: [String]) -> String? {
+    nonisolated static func candidateTypeIdentifiers(for registeredIdentifiers: [String]) -> [String] {
+        var movies: [String] = []
+        var images: [String] = []
+        var others: [String] = []
+        var seen = Set<String>()
+
         for identifier in registeredIdentifiers {
+            guard seen.insert(identifier).inserted else { continue }
             if let type = UTType(identifier), type.conforms(to: .movie) {
-                return identifier
+                movies.append(identifier)
+            } else if let type = UTType(identifier), type.conforms(to: .image) {
+                images.append(identifier)
+            } else {
+                others.append(identifier)
             }
         }
-        for identifier in registeredIdentifiers {
-            if let type = UTType(identifier), type.conforms(to: .image) {
-                return identifier
-            }
+
+        if !movies.isEmpty, !movies.contains(UTType.movie.identifier) {
+            movies.append(UTType.movie.identifier)
         }
-        return registeredIdentifiers.first
+        return movies + images + others
+    }
+
+    nonisolated static func preferredTypeIdentifier(for registeredIdentifiers: [String]) -> String? {
+        candidateTypeIdentifiers(for: registeredIdentifiers).first
+    }
+
+    nonisolated static func needsJPEGConversion(typeIdentifier: String, fileExtension: String?) -> Bool {
+        if let type = UTType(typeIdentifier),
+           type.conforms(to: .heic) || type.conforms(to: .heif) {
+            return true
+        }
+        let ext = fileExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased() ?? ""
+        return ext == "heic" || ext == "heif"
+    }
+
+    nonisolated private static func convertImageFileToJPEGData(at url: URL) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.92,
+        ]
+        CGImageDestinationAddImageFromSource(destination, source, 0, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
+    nonisolated static func stagePickedFile(
+        from url: URL,
+        typeIdentifier: String,
+        suggestedName: String?,
+        into store: AttachmentStagingStore
+    ) throws -> StagedAttachment {
+        let rawName = suggestedName?.isEmpty == false ? suggestedName! : url.lastPathComponent
+        if needsJPEGConversion(typeIdentifier: typeIdentifier, fileExtension: url.pathExtension),
+           let jpegData = convertImageFileToJPEGData(at: url) {
+            let base = ((rawName as NSString).lastPathComponent as NSString).deletingPathExtension
+            let jpegName = AttachmentStagingStore.sanitizedFilename(
+                base.isEmpty ? "photo.jpg" : "\(base).jpg",
+                fallbackExtension: "jpg"
+            )
+            return try store.stage(data: jpegData, name: jpegName, fallbackExtension: "jpg")
+        }
+        let ext = url.pathExtension.isEmpty
+            ? UTType(typeIdentifier)?.preferredFilenameExtension
+            : url.pathExtension
+        let name = AttachmentStagingStore.sanitizedFilename(rawName, fallbackExtension: ext)
+        return try store.stage(copying: url, suggestedName: name)
     }
 
     func presentOpenPanel(
@@ -358,7 +428,11 @@ final class NativeAttachmentPicker: NSObject {
             var configuration = PHPickerConfiguration()
             configuration.selectionLimit = allowsMultipleSelection ? AttachmentStagingStore.maxBatchSelection : 1
             configuration.filter = allowsMultipleSelection ? .any(of: [.images, .videos]) : .images
-            configuration.preferredAssetRepresentationMode = .compatible
+            // Use `.current` so Photos hands over videos (screen recordings, 4K,
+            // HEVC, Slow-Mo) directly without forcing XPC transcoding that often
+            // hangs or fails with NSItemProviderErrorDomain Code=-1000. HEIC/HEIF
+            // photos are converted to JPEG locally in `stagePickedFile`.
+            configuration.preferredAssetRepresentationMode = .current
             let picker = PHPickerViewController(configuration: configuration)
             picker.delegate = self
             picker.presentationController?.delegate = self
@@ -457,25 +531,30 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
 
             for (index, item) in results.prefix(AttachmentStagingStore.maxBatchSelection).enumerated() {
                 let provider = item.itemProvider
-                guard let typeIdentifier = Self.preferredTypeIdentifier(for: provider.registeredTypeIdentifiers) else {
+                let candidates = Self.candidateTypeIdentifiers(for: provider.registeredTypeIdentifiers)
+                guard !candidates.isEmpty else {
+                    batch.markFailed()
                     continue
                 }
                 let suggestedName = provider.suggestedName
                 group.enter()
-                provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                Self.loadProviderAttachment(
+                    provider: provider,
+                    candidates: candidates,
+                    candidateIndex: 0,
+                    inPlaceFallback: false,
+                    suggestedName: suggestedName,
+                    stagingStore: stagingStore
+                ) { outcome in
                     defer { group.leave() }
-                    guard let url else { return }
-                    let ext = url.pathExtension.isEmpty
-                        ? UTType(typeIdentifier)?.preferredFilenameExtension
-                        : url.pathExtension
-                    let rawName = suggestedName?.isEmpty == false ? suggestedName! : url.lastPathComponent
-                    let name = AttachmentStagingStore.sanitizedFilename(rawName, fallbackExtension: ext)
-                    do {
-                        let staged = try stagingStore.stage(copying: url, suggestedName: name)
-                        batch.record(index: index, url: staged.fileURL)
-                    } catch AttachmentStagingError.capacityReached {
+                    switch outcome {
+                    case .staged(let url):
+                        batch.record(index: index, url: url)
+                    case .capacityReached:
                         batch.markCapacityExceeded()
-                    } catch {}
+                    case .failed:
+                        batch.markFailed()
+                    }
                 }
             }
 
@@ -487,8 +566,91 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
                     self.finish(outcome.urls)
                     if outcome.capacityExceeded {
                         self.presentCapacityNotice()
+                    } else if outcome.failedCount > 0 {
+                        self.presentNotice(
+                            title: "Could not load selected media",
+                            message: "Some selected items could not be loaded from Photos. If a video is stored in iCloud, wait for it to download and try again."
+                        )
                     }
                 }
+            }
+        }
+    }
+
+    private enum ProviderLoadOutcome {
+        case staged(URL)
+        case capacityReached
+        case failed
+    }
+
+    nonisolated private static func loadProviderAttachment(
+        provider: NSItemProvider,
+        candidates: [String],
+        candidateIndex: Int,
+        inPlaceFallback: Bool,
+        suggestedName: String?,
+        stagingStore: AttachmentStagingStore,
+        completion: @escaping @Sendable (ProviderLoadOutcome) -> Void
+    ) {
+        guard candidateIndex < candidates.count else {
+            if !inPlaceFallback {
+                loadProviderAttachment(
+                    provider: provider,
+                    candidates: candidates,
+                    candidateIndex: 0,
+                    inPlaceFallback: true,
+                    suggestedName: suggestedName,
+                    stagingStore: stagingStore,
+                    completion: completion
+                )
+                return
+            }
+            completion(.failed)
+            return
+        }
+
+        let typeIdentifier = candidates[candidateIndex]
+        let tryNext: @Sendable () -> Void = {
+            loadProviderAttachment(
+                provider: provider,
+                candidates: candidates,
+                candidateIndex: candidateIndex + 1,
+                inPlaceFallback: inPlaceFallback,
+                suggestedName: suggestedName,
+                stagingStore: stagingStore,
+                completion: completion
+            )
+        }
+
+        let handleLoadedURL: @Sendable (URL?, Bool) -> Void = { url, requiresSecurityScope in
+            guard let url else {
+                tryNext()
+                return
+            }
+            let scoped = requiresSecurityScope && url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let staged = try stagePickedFile(
+                    from: url,
+                    typeIdentifier: typeIdentifier,
+                    suggestedName: suggestedName,
+                    into: stagingStore
+                )
+                completion(.staged(staged.fileURL))
+            } catch AttachmentStagingError.capacityReached {
+                completion(.capacityReached)
+            } catch {
+                tryNext()
+            }
+        }
+
+        if inPlaceFallback {
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _, _ in
+                handleLoadedURL(url, true)
+            }
+        } else {
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                handleLoadedURL(url, false)
             }
         }
     }

@@ -84,7 +84,7 @@ import {
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
-import { openNativeAttachmentPanel } from "./composer-attachment-picker";
+import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteRefresh } from "@/lib/support-handoff";
@@ -2524,7 +2524,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
       return;
     }
-    tailAttachInputRef.current?.click();
+    openBrowserFileInput(tailAttachInputRef.current);
   });
   const stableOnFocusTailComposer = useStableCallback(() => {
     if (effectiveTailSlot) onFocusTailComposer?.();
@@ -2890,6 +2890,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 aria-label="Attach photo or video"
                 title="Attach photo, video, or file"
                 data-testid="document-tail-attach"
+                data-live-block-attach-trigger="true"
                 onClick={(event) => {
                   event.stopPropagation();
                   openTailMediaPicker();
