@@ -609,14 +609,14 @@ test("a rich choice NornRequestCard renders as a calm warm paper slip with hairl
     expect(optionStyles.boxShadow).toBe("none");
     expect(optionStyles.borderTopWidth).toBe("0px");
 
-    // Option indicator shares the exact left typographic axis with the heading.
-    const [headingBox, indicatorBox] = await Promise.all([
+    // Option label shares the exact left typographic axis with the heading (no radio-circle chrome).
+    const [headingBox, labelBox] = await Promise.all([
       heading.boundingBox(),
-      firstOption.locator("span[aria-hidden='true']").first().boundingBox(),
+      firstOption.locator('[data-redex-option-label="true"]').boundingBox(),
     ]);
     expect(headingBox).not.toBeNull();
-    expect(indicatorBox).not.toBeNull();
-    expect(Math.abs(indicatorBox!.x - headingBox!.x)).toBeLessThanOrEqual(1.5);
+    expect(labelBox).not.toBeNull();
+    expect(Math.abs(labelBox!.x - headingBox!.x)).toBeLessThanOrEqual(1.5);
 
     await page.screenshot({ path: test.info().outputPath(`norn-paper-choice-open-${viewport.name}.png`) });
 
