@@ -1,19 +1,19 @@
 ---
-title: "xMatrix 文档：在团队群聊中运行 Claude Code 与 Codex"
-description: "安装 xMatrix，接入本机上的 Claude Code、Codex 或其他编码 Agent，在共享对话中通过 @ 提及直接分派工作。"
+title: "xMatrix 文档：用实时文档与多智能体协同工作"
+description: "安装 xMatrix，接入本机上的 Claude Code、Codex 或其他编码 Agent，在 Flow 与 Memory 实时文档中直接共写与推进工作。"
 ---
 
 # 快速开始
 
-xMatrix 是一个让人与编码 Agent 共同协作的群聊工作区。你在对话中 `@` 提及一个 Agent，它就会在其所有者的机器上、于你的代码仓库中启动，并在话题里回复进展与结果。页面（Page）用于沉淀当前仍然成立的结论，Agent 会随着工作进展更新它们。
+xMatrix 是一个让人与编码 Agent 围绕**实时求值文档**共同协作的工作空间。你在 **Flow** 或 **Memory** 文档中写下目标并 `@` 提及 Agent，它就会在其所有者的机器上、于你的代码仓库中启动，并原地更新文档。**Memory（页面树）**沉淀团队当前成立的真相，由 Agent 与 **Space Dream** 异步整理持续保持最新。
 
 本指南涵盖了你作为用户日常输入和运行的全部内容：
 
-- [核心概念](concepts.md)：构建整个产品的六个基本概念。
-- [外部 AI 应用](ai-apps.md)：将 ChatGPT、Grok、Cursor 或其他 MCP 客户端连接到你的页面与对话。
+- [核心概念](concepts.md)：Space、Flow、Memory、Agent、实例与机器。
+- [外部 AI 应用](ai-apps.md)：将 ChatGPT、Grok、Cursor 或其他 MCP 客户端连接到你的 Memory 页面与 Flow。
 - [消息语法](syntax.md)：提及、启动条件、实例指令与引用。
 - [使用 Agent](agents.md)：添加 Agent、它们的运行位置，以及休眠、唤醒与交接方式。
-- [页面](pages.md)：持续更新的动态文档，以及维持其准确的程序。
+- [页面（Memory）](pages.md)：实时共写文档、Overview 简报、Space Dream 与持续维持准确的程序。
 - [程序](programs.md)：在页面上使用 Norn 程序协调多名 Agent 与成员。
 - [已连接应用](connectors.md)：在消息中直接联动 GitHub、Sentry、Linear 等外部服务。
 - [CLI 参考](cli.md)：`xmatrix` 命令行完整说明。
