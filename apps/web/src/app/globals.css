@@ -4369,9 +4369,9 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     background: transparent !important;
   }
 
-  /* The list's bar lies over the conversation's for the length of the change:
-     clear, so the sign and glyphs under it show, and out of reach. */
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell[data-list-transition] .app-topbar.app-list-transition-target {
+  /* The transition overlay bar lies over the live bar for the length of the change:
+     clear, so the single fixed wood plank under it shows, and out of reach. */
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell:is([data-list-transition], [data-dock-sign-morph]) .app-topbar:is(.app-list-transition-target, .app-dock-tab-slide-outgoing) {
     border-color: transparent !important;
     background: transparent !important;
     box-shadow: none !important;
@@ -4380,16 +4380,15 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     pointer-events: none !important;
   }
 
-  /* One board: the conversation's sign keeps its wood and the list's lends
-     only its window, so the names pass through a single board. Every rule here
-     names the elements it styles: toggling the root attribute restyles only
-     them, where a rule ending in `*` would restyle the whole page. */
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell[data-list-transition] .app-topbar.app-topbar.app-topbar.app-list-transition-target :is(.app-mobile-title, .app-mobile-space-trigger) {
+  /* One board: the live sign keeps its wood and the overlay bar lends only its
+     window, so the names pass through a single fixed wood plank whose length
+     morphs smoothly. Every rule here names the elements it styles. */
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell:is([data-list-transition], [data-dock-sign-morph]) .app-topbar.app-topbar.app-topbar:is(.app-list-transition-target, .app-dock-tab-slide-outgoing) :is(.app-mobile-back-sign, .app-mobile-title, .app-mobile-space-trigger) {
     background: none !important;
     box-shadow: none !important;
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell[data-list-transition] .app-topbar.app-topbar.app-topbar :is(.app-mobile-back-sign, .app-list-transition-target :is(.app-mobile-title, .app-mobile-space-trigger)) {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell:is([data-list-transition], [data-dock-sign-morph]) .app-topbar.app-topbar.app-topbar :is(.app-mobile-back-sign, .app-mobile-title, .app-mobile-space-trigger) {
     overflow: hidden !important;
   }
 

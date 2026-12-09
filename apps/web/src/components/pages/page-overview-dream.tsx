@@ -12,7 +12,7 @@ import type {
 } from "@xmatrix/protocol";
 import { Check, ChevronRight, FileText, Loader2, MoonStar, Sparkles, X } from "lucide-react";
 
-import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
+import { SkeletonBar } from "@/components/dashboard/content-skeleton";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
@@ -20,7 +20,7 @@ import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
-import { formatBriefingAsOf } from "./page-overview-briefing";
+import { BRIEFING_LEAD_CLASS, formatBriefingAsOf } from "./page-overview-briefing";
 import { overviewTreeKey } from "./page-overview-model";
 
 const RUNNING_POLL_MS = 4_000;
@@ -287,7 +287,12 @@ export function OverviewDreamSection({
             </p>
           )}
 
-          {dreamQuery.isLoading && <ContentSkeleton label="Loading Memory Dream" lines={3} />}
+          {dreamQuery.isLoading && (
+            <div className={cn(BRIEFING_LEAD_CLASS, "app-skeleton-inert flex flex-col gap-1.5 text-[14.5px]")} role="status" aria-label="Loading Memory Dream">
+              <SkeletonBar width="90%" />
+              <SkeletonBar width="68%" />
+            </div>
+          )}
 
           {running && (
             <div className="rounded-2xl bg-foreground/[0.04] px-4 py-3 text-[13.5px] text-muted-foreground" data-testid="overview-dream-running">
@@ -311,7 +316,7 @@ export function OverviewDreamSection({
             <>
               {activeDream.report.lead && (
                 <p
-                  className="rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[14.5px] leading-relaxed font-medium [overflow-wrap:anywhere]"
+                  className={cn(BRIEFING_LEAD_CLASS, "text-[14.5px]")}
                   data-testid="overview-dream-lead"
                 >
                   {activeDream.report.lead}

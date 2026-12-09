@@ -4,7 +4,7 @@ import { useLayoutEffect, useSyncExternalStore, type ComponentProps, type Mutabl
 import type { SerializedSpace } from "@xmatrix/protocol";
 
 import type { CreateAction } from "./list-create";
-import { slideDockTabBars, type DockTabSlideStore } from "./use-dock-tab-slide";
+import { morphDockTabSign, type DockTabSlideStore } from "./use-dock-tab-slide";
 import type { MobileListTransitionStore } from "./use-mobile-list-transition";
 import { CreateFab, MobileTabDock, TopWorkspaceBar } from "./workspace-shell-chrome";
 import { DOCK_TAB_VIEWS, type AppView } from "./workspace-shell-navigation";
@@ -84,23 +84,26 @@ export function SlidingMobileTabDock({ slide, activeView, ...dock }: ComponentPr
   return <MobileTabDock activeView={DOCK_TAB_VIEWS[pendingSlot ?? -1] ?? activeView} {...dock} />;
 }
 
-/** The bar of the dock tab being left, sliding out with its page (use-dock-tab-slide). */
-export function DockTabSlideLayer({ store, rootRef, view, bar }: {
+/** The leaving bar's text layer when a dock tab switch changes the fixed wood plank's title/length. */
+export function DockTabSlideLayer({ store, rootRef, bar }: {
   store: DockTabSlideStore;
   rootRef: MutableRefObject<HTMLElement | null>;
-  view: AppView;
   bar: TabRootBar;
 }) {
   const slide = useSyncExternalStore(store.subscribe, store.get, noServerSnapshot);
   useLayoutEffect(() => {
     if (!slide) return;
-    const leaving = rootRef.current ? slideDockTabBars(rootRef.current, slide) : null;
+    const morph = rootRef.current ? morphDockTabSign(rootRef.current, slide) : null;
     const clear = () => {
+      morph?.cleanup();
       if (store.get() === slide) store.set(null);
     };
-    if (leaving) leaving.finished.then(clear, clear);
-    else clear();
+    if (morph) {
+      void morph.finished.then(clear, clear);
+      return () => morph.cleanup();
+    }
+    clear();
   }, [rootRef, slide, store]);
   if (!slide) return null;
-  return <TopWorkspaceBar key={slide.key} ghost="app-dock-tab-slide-outgoing" channel={null} view={view} {...bar} />;
+  return <TopWorkspaceBar key={slide.key} ghost="app-dock-tab-slide-outgoing" channel={null} view={slide.leavingView} {...bar} />;
 }

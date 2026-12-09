@@ -3,6 +3,7 @@
 import { useRef, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
+import { preparePoseElements, readWoodSignPair, setUpWoodSign, woodSignPoses, type WoodSignPair } from "./mobile-wood-sign-morph";
 import { useScreenChangeStore, type ScreenChangeStore } from "./screen-change-store";
 import { SPRING_SAMPLES, springDuration, springOffset } from "./screen-spring";
 import { whenQuiet } from "./start-after-paint";
@@ -36,7 +37,7 @@ type Parts = {
   conversation: HTMLElement[];
   conversationPaper: HTMLElement[];
   band: HTMLElement | null;
-  sign: { from: number; to: number; boards: HTMLElement[]; leaving: HTMLElement[]; arriving: HTMLElement[] } | null;
+  sign: WoodSignPair | null;
   leavingGlyphs: HTMLElement[];
   arrivingGlyphs: HTMLElement[];
   composer: HTMLElement | null;
@@ -47,15 +48,8 @@ type Pose = { transform?: string; opacity?: string; clipPath?: string };
 
 function findParts(root: HTMLElement): Parts {
   const target = root.querySelector<HTMLElement>(".app-list-transition-target");
-  const fromBoard = root.querySelector<HTMLElement>(".app-topbar:not(.app-list-transition-target) .app-mobile-back-sign");
-  const toBoard = target?.querySelector<HTMLElement>(":is(.app-mobile-title, .app-mobile-space-trigger)") ?? null;
-  const sign = fromBoard && toBoard ? {
-    from: fromBoard.getBoundingClientRect().width,
-    to: toBoard.getBoundingClientRect().width,
-    boards: [fromBoard, toBoard],
-    leaving: Array.from(fromBoard.children) as HTMLElement[],
-    arriving: Array.from(toBoard.children) as HTMLElement[],
-  } : null;
+  const fromBar = root.querySelector<HTMLElement>(".app-topbar:not(.app-list-transition-target)");
+  const sign = readWoodSignPair(fromBar, target);
   return {
     width: root.clientWidth || window.innerWidth,
     list: root.querySelector<HTMLElement>(".app-mobile-dock-pager"),
@@ -81,14 +75,7 @@ function poses(parts: Parts, x: number): Array<[HTMLElement, Pose]> {
   for (const el of parts.conversation) out.push([el, { transform: shift(x) }]);
   if (parts.band) out.push([parts.band, { opacity: String(1 - p) }]);
   if (parts.sign) {
-    const { from, to, boards, leaving, arriving } = parts.sign;
-    const maxWidth = Math.max(from, to);
-    const currentWidth = from + (to - from) * p;
-    const clipRight = Math.max(0, maxWidth - currentWidth);
-    const clip = `inset(0px ${clipRight}px 0px 0px round 999px)`;
-    for (const board of boards) out.push([board, { clipPath: clip }]);
-    for (const name of leaving) out.push([name, { transform: shift((from + 6) * p) }]);
-    for (const name of arriving) out.push([name, { transform: shift((to + 6) * (p - 1)) }]);
+    out.push(...woodSignPoses(parts.sign, p, -1));
   }
   for (const g of parts.leavingGlyphs) out.push([g, { opacity: fadeOut(BAR_FADE), transform: shift(14 * p) }]);
   for (const g of parts.arrivingGlyphs) out.push([g, { opacity: fadeIn(BAR_FADE), transform: shift(-14 * (1 - p)) }]);
@@ -111,22 +98,9 @@ const seek = (animations: readonly Animation[], x: number) => { for (const a of 
 const cancelAll = (animations: readonly Animation[]) => { for (const a of animations) a.cancel(); };
 
 function setUp(parts: Parts) {
-  if (parts.sign) {
-    const maxWidth = Math.max(parts.sign.from, parts.sign.to);
-    for (const board of parts.sign.boards) {
-      board.style.setProperty("width", `${maxWidth}px`, "important");
-    }
-  }
-  for (const [el, pose] of poses(parts, 0)) {
-    el.style.setProperty("transition", "none", "important");
-    const layered = Object.keys(pose).map((prop) => (prop === "clipPath" ? "clip-path" : prop));
-    if (layered.length) el.style.setProperty("will-change", layered.join(", "));
-  }
+  if (parts.sign) setUpWoodSign(parts.sign);
+  preparePoseElements(poses(parts, 0));
   for (const el of parts.conversationPaper) el.style.setProperty("background", "var(--background)", "important");
-  for (const name of parts.sign ? [...parts.sign.leaving, ...parts.sign.arriving] : []) {
-    name.style.setProperty("flex-shrink", "0", "important");
-    name.style.setProperty("min-width", "max-content", "important");
-  }
 }
 
 function tearDown(parts: Parts) {
