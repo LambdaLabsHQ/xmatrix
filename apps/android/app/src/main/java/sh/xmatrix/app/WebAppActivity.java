@@ -8,9 +8,12 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -29,6 +32,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.WebViewAssetLoader;
+import java.util.ArrayDeque;
 
 /**
  * The app's page. Not exported: other apps reach it only through MainActivity,
@@ -37,12 +41,19 @@ import androidx.webkit.WebViewAssetLoader;
 public final class WebAppActivity extends ComponentActivity {
   private static final int NOTIFICATION_PERMISSION_REQUEST = 9001;
   private static final int AUDIO_PERMISSION_REQUEST = 9002;
+  private static final long RENDER_CRASH_WINDOW_MS = 10_000L;
+  private static final int MAX_RENDER_CRASHES_IN_WINDOW = 2;
+  private FrameLayout contentRoot;
   private WebView webView;
   private NativeBridge bridge;
+  private PackagedWebAssets packagedWebAssets;
   private WebViewAssetLoader assetLoader;
   private boolean bridgeInstalled;
   private boolean backRequestInFlight;
+  private boolean stoppedSinceLastResume;
   private volatile boolean usePackagedAssets;
+  private String lastRequestedUrl;
+  private final ArrayDeque<Long> renderCrashTimestamps = new ArrayDeque<>();
   private PermissionRequest pendingAudioPermissionRequest;
   private ValueCallback<Uri[]> pendingFilePathCallback;
   /** The link the running page is asked to open; it collects it over the bridge. */
@@ -66,13 +77,14 @@ public final class WebAppActivity extends ComponentActivity {
 
     webView = new WebView(this);
     bridge = new NativeBridge(this);
+    packagedWebAssets = new PackagedWebAssets(this);
     assetLoader = new WebViewAssetLoader.Builder()
       .setDomain(AppConfiguration.WEB_HOST)
-      .addPathHandler("/", new PackagedWebAssets(this))
+      .addPathHandler("/", packagedWebAssets)
       .build();
 
     bridgeInstalled = configureWebView(webView);
-    FrameLayout contentRoot = createInsetAwareContentRoot();
+    contentRoot = createInsetAwareContentRoot();
     contentRoot.addView(webView, new FrameLayout.LayoutParams(
       ViewGroup.LayoutParams.MATCH_PARENT,
       ViewGroup.LayoutParams.MATCH_PARENT
@@ -93,17 +105,23 @@ public final class WebAppActivity extends ComponentActivity {
     ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (view, windowInsets) -> {
       Insets systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
       Insets displayCutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
+      Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
       SystemBarInsets padding = SystemBarInsets.resolve(
         systemBars.left,
         systemBars.top,
         systemBars.right,
-        systemBars.bottom,
+        Math.max(systemBars.bottom, ime.bottom),
         displayCutout.left,
         displayCutout.top,
         displayCutout.right,
         displayCutout.bottom
       );
-      view.setPadding(padding.left(), padding.top(), padding.right(), padding.bottom());
+      if (view.getPaddingLeft() != padding.left()
+        || view.getPaddingTop() != padding.top()
+        || view.getPaddingRight() != padding.right()
+        || view.getPaddingBottom() != padding.bottom()) {
+        view.setPadding(padding.left(), padding.top(), padding.right(), padding.bottom());
+      }
       return windowInsets.inset(padding.left(), padding.top(), padding.right(), padding.bottom());
     });
     return contentRoot;
@@ -127,8 +145,31 @@ public final class WebAppActivity extends ComponentActivity {
   }
 
   @Override
+  protected void onPause() {
+    if (webView != null) {
+      webView.onPause();
+    }
+    super.onPause();
+  }
+
+  @Override
+  protected void onStop() {
+    stoppedSinceLastResume = true;
+    super.onStop();
+  }
+
+  @Override
   protected void onResume() {
     super.onResume();
+    if (webView != null) {
+      webView.onResume();
+      if (stoppedSinceLastResume) {
+        stoppedSinceLastResume = false;
+        if (bridgeInstalled && webView.getUrl() != null) {
+          webView.evaluateJavascript("window.dispatchEvent(new Event('xmatrix:native-resume'));", null);
+        }
+      }
+    }
     if (bridge != null && bridge.signInPending() && webView != null) {
       // A returning sign-in arrives through onNewIntent first; anything still waiting
       // a moment later means the tab was closed.
@@ -143,11 +184,25 @@ public final class WebAppActivity extends ComponentActivity {
     backRequestInFlight = false;
     denyPendingAudioPermission();
     cancelPendingFileChooser();
-    if (webView != null) {
-      webView.destroy();
-      webView = null;
+    if (bridge != null) {
+      bridge.destroy();
+      bridge = null;
     }
+    teardownWebView(webView);
+    webView = null;
     super.onDestroy();
+  }
+
+  private void teardownWebView(WebView view) {
+    if (view == null) return;
+    ViewParent parent = view.getParent();
+    if (parent instanceof ViewGroup) {
+      ((ViewGroup) parent).removeView(view);
+    }
+    view.stopLoading();
+    view.setWebChromeClient(null);
+    view.setWebViewClient(new WebViewClient());
+    view.destroy();
   }
 
   private void dispatchBackToWeb() {
@@ -294,7 +349,10 @@ public final class WebAppActivity extends ComponentActivity {
     view.setWebViewClient(new WebViewClient() {
       @Override
       public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
-        return usePackagedAssets ? assetLoader.shouldInterceptRequest(request.getUrl()) : null;
+        if (usePackagedAssets) {
+          return assetLoader.shouldInterceptRequest(request.getUrl());
+        }
+        return packagedWebAssets.handleImmutableStatic(request);
       }
 
       @Override
@@ -317,6 +375,15 @@ public final class WebAppActivity extends ComponentActivity {
           loadPackagedFallback(request.getUrl());
         }
       }
+
+      @Override
+      public boolean onRenderProcessGone(WebView crashedView, RenderProcessGoneDetail detail) {
+        if (crashedView != webView) {
+          return true;
+        }
+        handleRenderProcessGone(crashedView);
+        return true;
+      }
     });
 
     WebSettings settings = view.getSettings();
@@ -334,10 +401,47 @@ public final class WebAppActivity extends ComponentActivity {
     return TrustedWebBridge.install(view, bridge);
   }
 
+  private void handleRenderProcessGone(WebView crashedView) {
+    String resumeUrl = crashedView.getUrl();
+    if (resumeUrl == null || resumeUrl.isEmpty()) {
+      resumeUrl = lastRequestedUrl != null ? lastRequestedUrl : AppConfiguration.START_URL;
+    }
+    teardownWebView(crashedView);
+    webView = null;
+    if (isFinishing() || isDestroyed() || contentRoot == null || bridge == null) {
+      return;
+    }
+    long now = SystemClock.elapsedRealtime();
+    while (!renderCrashTimestamps.isEmpty() && now - renderCrashTimestamps.peekFirst() > RENDER_CRASH_WINDOW_MS) {
+      renderCrashTimestamps.pollFirst();
+    }
+    renderCrashTimestamps.addLast(now);
+
+    WebView replacement = new WebView(this);
+    webView = replacement;
+    bridgeInstalled = configureWebView(replacement);
+    contentRoot.addView(replacement, new FrameLayout.LayoutParams(
+      ViewGroup.LayoutParams.MATCH_PARENT,
+      ViewGroup.LayoutParams.MATCH_PARENT
+    ));
+    if (!bridgeInstalled) {
+      showUnsupportedWebView();
+      return;
+    }
+    if (renderCrashTimestamps.size() > MAX_RENDER_CRASHES_IN_WINDOW) {
+      loadPackagedFallback(Uri.parse(resumeUrl));
+      return;
+    }
+    lastRequestedUrl = resumeUrl;
+    replacement.loadUrl(resumeUrl);
+  }
+
   private void loadInitialUrl(Intent intent) {
     usePackagedAssets = false;
     String targetUrl = intentUrl(intent);
-    webView.loadUrl(targetUrl == null ? AppConfiguration.START_URL : targetUrl);
+    String url = targetUrl == null ? AppConfiguration.START_URL : targetUrl;
+    lastRequestedUrl = url;
+    webView.loadUrl(url);
   }
 
   /**
@@ -370,6 +474,7 @@ public final class WebAppActivity extends ComponentActivity {
     pendingAppLink = null;
     if (opened || targetUrl == null || webView == null) return;
     usePackagedAssets = false;
+    lastRequestedUrl = targetUrl;
     webView.loadUrl(targetUrl);
   }
 
@@ -388,6 +493,7 @@ public final class WebAppActivity extends ComponentActivity {
     if (AppConfiguration.APP_SCHEME.equalsIgnoreCase(uri.getScheme())) {
       usePackagedAssets = false;
       String targetUrl = AppConfiguration.mapDeepLink(uri);
+      lastRequestedUrl = targetUrl;
       webView.loadUrl(targetUrl);
       return true;
     }
@@ -453,6 +559,7 @@ public final class WebAppActivity extends ComponentActivity {
   private void loadPackagedFallback(Uri uri) {
     usePackagedAssets = true;
     String targetUrl = uri == null ? AppConfiguration.START_URL : uri.toString();
+    lastRequestedUrl = targetUrl;
     webView.loadUrl(targetUrl);
   }
 

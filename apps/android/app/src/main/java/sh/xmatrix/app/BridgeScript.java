@@ -44,8 +44,8 @@ final class BridgeScript {
     "    platform: 'android',\n" +
     "    version: " + quotedVersion + ",\n" +
     "    getContext: () => invoke('getContext'),\n" +
-    "    setBadge: (count) => invoke('setBadge', { count }),\n" +
-    "    setTitle: (title) => invoke('setTitle', { title }),\n" +
+    "    setBadge: () => Promise.resolve(),\n" +
+    "    setTitle: () => Promise.resolve(),\n" +
     "    getNotificationSettings: () => invoke('getNotificationSettings'),\n" +
     "    requestNotifications: () => invoke('requestNotifications'),\n" +
     "    pushDevice: () => invoke('pushDevice'),\n" +

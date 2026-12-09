@@ -29,10 +29,43 @@ extension Notification.Name {
     static let xmatrixBackSwipeFollow = Notification.Name("xmatrixBackSwipeFollow")
 }
 
+private func screenMetricCacheKey(prefix: String, screenSize: CGSize, scale: CGFloat) -> String? {
+    guard screenSize.width > 0, screenSize.height > 0, scale > 0 else { return nil }
+    let short = Int(min(screenSize.width, screenSize.height).rounded())
+    let long = Int(max(screenSize.width, screenSize.height).rounded())
+    let roundedScale = Int(scale.rounded())
+    return "\(prefix).\(short)x\(long)@\(roundedScale)"
+}
+
 /// The display corner radius as last measured, for observers that start
 /// after the measurement (the web container, a reloaded page). 0 = not yet.
 enum DisplayCorner {
     static var radius: CGFloat = 0
+
+    static func record(_ value: CGFloat, for screen: UIScreen?, defaults: UserDefaults = .standard) {
+        radius = value
+        guard let screen else { return }
+        record(value, screenSize: screen.bounds.size, scale: screen.scale, defaults: defaults)
+    }
+
+    static func record(_ value: CGFloat, screenSize: CGSize, scale: CGFloat, defaults: UserDefaults = .standard) {
+        radius = value
+        guard value > 1, let key = screenMetricCacheKey(prefix: "xmatrix.displayCorner.v1", screenSize: screenSize, scale: scale) else { return }
+        defaults.set(Double(value), forKey: key)
+    }
+
+    static func initialRadius(for screen: UIScreen?, defaults: UserDefaults = .standard) -> CGFloat {
+        if radius > 0 { return radius }
+        guard let screen else { return 0 }
+        return initialRadius(screenSize: screen.bounds.size, scale: screen.scale, defaults: defaults)
+    }
+
+    static func initialRadius(screenSize: CGSize, scale: CGFloat, defaults: UserDefaults = .standard) -> CGFloat {
+        if radius > 0 { return radius }
+        guard let key = screenMetricCacheKey(prefix: "xmatrix.displayCorner.v1", screenSize: screenSize, scale: scale) else { return 0 }
+        let cached = defaults.double(forKey: key)
+        return cached > 1 ? CGFloat(cached) : 0
+    }
 }
 
 /// The dock's band as last reported, for observers that start after the
@@ -44,6 +77,37 @@ enum DockBand {
     static var height: CGFloat = 0
     /// The gap from the right screen edge to the capsule.
     static var inset: CGFloat = 0
+
+    static func record(height newHeight: CGFloat, inset newInset: CGFloat, for screen: UIScreen?, defaults: UserDefaults = .standard) {
+        height = newHeight
+        inset = newInset
+        guard let screen else { return }
+        record(height: newHeight, inset: newInset, screenSize: screen.bounds.size, scale: screen.scale, defaults: defaults)
+    }
+
+    static func record(height newHeight: CGFloat, inset newInset: CGFloat, screenSize: CGSize, scale: CGFloat, defaults: UserDefaults = .standard) {
+        height = newHeight
+        inset = newInset
+        guard newHeight > 0, let key = screenMetricCacheKey(prefix: "xmatrix.dockBand.v1", screenSize: screenSize, scale: scale) else { return }
+        defaults.set([Double(newHeight), Double(max(0, newInset))], forKey: key)
+    }
+
+    static func initialMetrics(for screen: UIScreen?, defaults: UserDefaults = .standard) -> (height: CGFloat, inset: CGFloat) {
+        if height > 0 { return (height, inset) }
+        guard let screen else { return (0, 0) }
+        return initialMetrics(screenSize: screen.bounds.size, scale: screen.scale, defaults: defaults)
+    }
+
+    static func initialMetrics(screenSize: CGSize, scale: CGFloat, defaults: UserDefaults = .standard) -> (height: CGFloat, inset: CGFloat) {
+        if height > 0 { return (height, inset) }
+        guard let key = screenMetricCacheKey(prefix: "xmatrix.dockBand.v1", screenSize: screenSize, scale: scale),
+              let values = defaults.array(forKey: key) as? [Double],
+              values.count == 2,
+              values[0] > 0 else {
+            return (0, 0)
+        }
+        return (CGFloat(values[0]), CGFloat(max(0, values[1])))
+    }
 }
 
 /// Where a capsule has to sit so its corners share a center with the device corners.
@@ -159,6 +223,8 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     private var widthConstraint: NSLayoutConstraint?
     private var bottomConstraint: NSLayoutConstraint?
     private var appActive = true
+    private weak var cachedGlassPlatter: UIView?
+    private var pulseAttached = false
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -276,21 +342,22 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
         if !placementBounds.equalTo(view.bounds) {
             placementBounds = view.bounds
             placementPasses = 0
+            cachedGlassPlatter = nil
         }
+        let platter = resolvedGlassPlatter(in: tabBar)
         // A pass spent waiting for the display radius does not count: the
         // reader resolves only once the view is in the window.
-        if alignDockToDeviceCorners(adjustSize: placementPasses < 3), placementPasses < 3 {
+        if alignDockToDeviceCorners(platter: platter, adjustSize: placementPasses < 3), placementPasses < 3 {
             placementPasses += 1
         }
-        reportDockBand()
-        applyStatusPulse()
+        reportDockBand(platter: platter)
+        applyStatusPulse(platter: platter)
     }
 
     /// Moves the system platter so its visible capsule is concentric with the
     /// device corners. The glass itself stays UIKit's; only the frame changes.
     /// Returns false until the display radius and the dock can be measured.
-    private func alignDockToDeviceCorners(adjustSize: Bool) -> Bool {
-        let platter = glassPlatter(in: tabBar)
+    private func alignDockToDeviceCorners(platter: UIView?, adjustSize: Bool) -> Bool {
         let dock = platter ?? tabBar
         guard dock.bounds.height > 1 else { return false }
         let platterFrame = dock.convert(dock.bounds, to: view)
@@ -339,8 +406,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
         return true
     }
 
-    private func reportDockBand() {
-        let platter = glassPlatter(in: tabBar)
+    private func reportDockBand(platter: UIView?) {
         (view as? TabBarPassthroughView)?.dockPlatter = platter
         let dock = platter ?? tabBar
         guard dock.bounds.height > 1 else { return }
@@ -352,8 +418,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
         guard abs(aboveSafeArea - reportedTabBarHeight) > 0.5 || abs(inset - reportedInset) > 0.5 else { return }
         reportedTabBarHeight = aboveSafeArea
         reportedInset = inset
-        DockBand.height = aboveSafeArea
-        DockBand.inset = inset
+        DockBand.record(height: aboveSafeArea, inset: inset, for: view.window?.windowScene?.screen)
         NotificationCenter.default.post(
             name: .xmatrixMobileTabBarHeightChanged,
             object: nil,
@@ -364,18 +429,24 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     /// The glass capsule iOS 26 draws inside a UITabBar. The widest match is
     /// the dock; a selection blob is narrower. Nil if this OS draws the bar
     /// itself, in which case the bar bounds are the capsule.
-    private func glassPlatter(in bar: UITabBar) -> UIView? {
-        var matches: [UIView] = []
+    private func resolvedGlassPlatter(in bar: UITabBar) -> UIView? {
+        if let cached = cachedGlassPlatter, cached.isDescendant(of: bar), cached.bounds.width > 1 {
+            return cached
+        }
+        var widest: UIView?
         func walk(_ candidate: UIView) {
-            if String(describing: type(of: candidate)).contains("Platter") {
-                matches.append(candidate)
+            if NSStringFromClass(type(of: candidate)).contains("Platter") {
+                if widest == nil || candidate.bounds.width > widest!.bounds.width {
+                    widest = candidate
+                }
             }
             for child in candidate.subviews {
                 walk(child)
             }
         }
         walk(bar)
-        return matches.max { $0.bounds.width < $1.bounds.width }
+        cachedGlassPlatter = widest
+        return widest
     }
 
     // The web dock marks the active tab with the plain foreground color on a
@@ -423,29 +494,37 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     /// the web dock's pulse. UITabBar takes no animation for an item, so the
     /// break is a mask swept over the item's symbol; if UIKit's layout hides
     /// the symbol from us, the line just stays whole.
-    private func applyStatusPulse() {
+    private func applyStatusPulse(platter: UIView? = nil) {
         let live = appActive && mobileTabState.visible && mobileTabState.statusLive && !UIAccessibility.isReduceMotionEnabled
-        for imageView in statusSymbolViews() {
+        if !live && !pulseAttached {
+            return
+        }
+        let symbols = statusSymbolViews(platter: platter ?? resolvedGlassPlatter(in: tabBar))
+        var anyAttached = false
+        for imageView in symbols {
             let mask = imageView.layer.mask
             guard live else {
                 if mask?.name == Self.statusPulseMaskName { imageView.layer.mask = nil }
                 continue
             }
             if let mask, mask.name == Self.statusPulseMaskName, mask.frame.equalTo(imageView.bounds) {
+                anyAttached = true
                 continue
             }
             imageView.layer.mask = Self.statusPulseMask(
                 frame: imageView.bounds,
                 scale: view.window?.windowScene?.screen.scale ?? traitCollection.displayScale
             )
+            anyAttached = true
         }
+        pulseAttached = live ? anyAttached : false
     }
 
     /// The symbol views UIKit draws for the Status item, found by the slot
     /// they sit in across the visible capsule.
-    private func statusSymbolViews() -> [UIImageView] {
+    private func statusSymbolViews(platter: UIView?) -> [UIImageView] {
         guard let index = mobileTabViews.firstIndex(of: .status) else { return [] }
-        let dock = glassPlatter(in: tabBar) ?? tabBar
+        let dock = platter ?? tabBar
         let slot = dock.bounds.width / CGFloat(mobileTabViews.count)
         guard slot > 1 else { return [] }
         var matches: [UIImageView] = []
@@ -561,7 +640,7 @@ private final class DisplayCornerReader: UIView {
         // 0 means "not resolved yet" as often as "square corners"; a square
         // display needs no report, since the web floor already applies.
         guard radius > 1, abs(radius - DisplayCorner.radius) > 0.5 else { return }
-        DisplayCorner.radius = radius
+        DisplayCorner.record(radius, for: window?.windowScene?.screen)
         NotificationCenter.default.post(name: .xmatrixDisplayCornerRadiusChanged, object: nil)
     }
 }

@@ -56,5 +56,12 @@ public final class BridgeProtocolTest {
 
     JSONObject failure = new JSONObject(BridgeProtocol.reply("android-8", "not-json"));
     assertFalse(failure.getJSONObject("response").getBoolean("ok"));
+
+    JSONObject direct = new JSONObject(
+      BridgeProtocol.reply("android-9", new JSONObject().put("ok", true).put("value", "direct"))
+    );
+    assertEquals("android-9", direct.getString("id"));
+    assertTrue(direct.getJSONObject("response").getBoolean("ok"));
+    assertEquals("direct", direct.getJSONObject("response").getString("value"));
   }
 }
