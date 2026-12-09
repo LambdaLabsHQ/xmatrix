@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -48,6 +49,7 @@ import {
   type VoiceLaunchTicket,
   type VoiceSessionSlot,
 } from "./codex-voice-session-slot";
+import { createMicrophoneLevelStore, type MicrophoneLevelStore } from "./microphone-level";
 import {
   buildSpaceVoiceInitialItems,
   createChannelSnapshotState,
@@ -103,7 +105,6 @@ export interface CodexVoiceContextValue {
   detail: string | null;
   lastAction: string | null;
   surfaceLabel: string | null;
-  microphoneLevel: number | null;
   transcripts: readonly VoiceTranscriptEntry[];
   activeWatches: readonly SpaceVoiceWatchSummary[];
   voiceChannel: VoiceSessionChannelInfo | null;
@@ -120,9 +121,23 @@ export interface CodexVoiceContextValue {
 }
 
 const CodexVoiceContext = createContext<CodexVoiceContextValue | null>(null);
+const CodexVoiceMicrophoneLevelContext = createContext<MicrophoneLevelStore | null>(null);
+
+const NOOP_SUBSCRIBE = () => () => {};
+const NULL_SNAPSHOT = () => null;
 
 export function useCodexVoice(): CodexVoiceContextValue | null {
   return useContext(CodexVoiceContext);
+}
+
+/** Subscribes only the live level meter to 80ms microphone ticks without re-rendering the voice provider. */
+export function useCodexVoiceMicrophoneLevel(): number | null {
+  const store = useContext(CodexVoiceMicrophoneLevelContext);
+  return useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    store ? store.getSnapshot : NULL_SNAPSHOT,
+    NULL_SNAPSHOT,
+  );
 }
 
 function readActivePageDomText(): string {
@@ -183,7 +198,10 @@ export function CodexVoiceProvider({
   } | null>(null);
   const [uiState, setUiState] = useState<VoiceUiState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
-  const [microphoneLevel, setMicrophoneLevel] = useState<number | null>(null);
+  const microphoneLevelStoreRef = useRef<MicrophoneLevelStore | null>(null);
+  if (!microphoneLevelStoreRef.current) {
+    microphoneLevelStoreRef.current = createMicrophoneLevelStore();
+  }
   const [lastAction, setLastAction] = useState<string | null>(null);
   const [pendingSend, setPendingSend] = useState<PendingVoiceSend | null>(null);
   const [sendingPending, setSendingPending] = useState(false);
@@ -313,7 +331,7 @@ export function CodexVoiceProvider({
     resetSessionSurfaceState();
     setUiState("idle");
     setDetail(null);
-    setMicrophoneLevel(null);
+    microphoneLevelStoreRef.current?.setLevel(null);
     await slotRef.current?.stop(options);
   }, [resetSessionSurfaceState]);
 
@@ -886,14 +904,14 @@ export function CodexVoiceProvider({
               slot.detachSession(session);
               setUiState("idle");
               setDetail(null);
-              setMicrophoneLevel(null);
+              microphoneLevelStoreRef.current?.setLevel(null);
               return;
             }
             if (next === "error") {
               slot.detachSession(session);
               setUiState("error");
               setDetail(message ?? "Voice connection failed");
-              setMicrophoneLevel(null);
+              microphoneLevelStoreRef.current?.setLevel(null);
               return;
             }
             setUiState(next);
@@ -908,7 +926,7 @@ export function CodexVoiceProvider({
           },
           onMicrophoneLevel(level) {
             if (!slot.isCurrentSession(session)) return;
-            setMicrophoneLevel(level);
+            microphoneLevelStoreRef.current?.setLevel(level);
           },
           onTranscript(entry) {
             if (!slot.isCurrentSession(session)) return;
@@ -1300,7 +1318,6 @@ export function CodexVoiceProvider({
       detail,
       lastAction,
       surfaceLabel,
-      microphoneLevel,
       transcripts,
       activeWatches,
       voiceChannel,
@@ -1323,7 +1340,6 @@ export function CodexVoiceProvider({
       confirmPendingSend,
       detail,
       lastAction,
-      microphoneLevel,
       openVoiceChannel,
       pendingSend,
       refreshAvailability,
@@ -1340,18 +1356,20 @@ export function CodexVoiceProvider({
   );
 
   return (
-    <CodexVoiceContext.Provider value={contextValue}>
-      {children}
-      <CodexVoiceFirstRunDialog
-        open={firstRunMachine !== null}
-        userId={user?.id ?? null}
-        token={token}
-        spaceId={spaceId}
-        machineId={firstRunMachine?.machineId ?? null}
-        machineName={firstRunMachine?.machineName ?? ""}
-        onCancel={() => setFirstRunMachine(null)}
-        onConfirm={confirmFirstRunVoice}
-      />
-    </CodexVoiceContext.Provider>
+    <CodexVoiceMicrophoneLevelContext.Provider value={microphoneLevelStoreRef.current}>
+      <CodexVoiceContext.Provider value={contextValue}>
+        {children}
+        <CodexVoiceFirstRunDialog
+          open={firstRunMachine !== null}
+          userId={user?.id ?? null}
+          token={token}
+          spaceId={spaceId}
+          machineId={firstRunMachine?.machineId ?? null}
+          machineName={firstRunMachine?.machineName ?? ""}
+          onCancel={() => setFirstRunMachine(null)}
+          onConfirm={confirmFirstRunVoice}
+        />
+      </CodexVoiceContext.Provider>
+    </CodexVoiceMicrophoneLevelContext.Provider>
   );
 }

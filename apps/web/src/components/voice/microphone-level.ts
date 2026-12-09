@@ -1,6 +1,35 @@
 const SAMPLE_INTERVAL_MS = 100;
 export const MICROPHONE_LEVEL_STEPS = 5;
 
+export interface MicrophoneLevelStore {
+  getSnapshot(): number | null;
+  subscribe(listener: () => void): () => void;
+  setLevel(level: number | null): void;
+}
+
+/**
+ * External subscription store for live microphone level ticks so high-frequency
+ * audio metering only re-renders the tiny meter bars instead of the whole voice provider.
+ */
+export function createMicrophoneLevelStore(): MicrophoneLevelStore {
+  let current: number | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setLevel: (level) => {
+      if (level === current) return;
+      current = level;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 interface PeerAudioStatsEntry {
   type?: string;
   kind?: string;

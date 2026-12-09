@@ -24,9 +24,13 @@ import {
 } from "./space-voice-context";
 
 const POLL_INTERVAL_MS = 250;
+const SIDEBAND_POLL_INTERVALS_MS = [350, 500, 750, 950] as const;
 const POLL_TIMEOUT_MS = 25_000;
-const ICE_GATHER_TIMEOUT_MS = 3_000;
+const ICE_GATHER_TIMEOUT_MS = 1_500;
+const ICE_GATHER_SRFLX_GRACE_MS = 200;
 const TRANSPORT_READY_TIMEOUT_MS = 12_000;
+const CONTEXT_BATCH_WINDOW_MS = 180;
+const CONTEXT_BATCH_MAX_CHARS = 4_800;
 
 /**
  * Mono speech-optimized capture constraints so MacBook multi-capsule arrays do
@@ -42,9 +46,8 @@ const VOICE_CAPTURE_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
 const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
   {
     urls: [
-      "stun:stun.l.google.com:19302",
-      "stun:stun1.l.google.com:19302",
       "stun:stun.cloudflare.com:3478",
+      "stun:stun.l.google.com:19302",
     ],
   },
 ];
@@ -98,8 +101,9 @@ export async function fetchCodexVoicePreference(
   token: string,
   signal?: AbortSignal,
 ): Promise<CodexVoicePreference> {
-  return xmatrixApiRequest<CodexVoicePreference>({
-    url: WEB_PROXY_ROUTES.me_codex_voice,
+  return xmatrixHubRead<CodexVoicePreference>({
+    hubPath: HUB_ROUTES.me_codex_voice,
+    webUrl: WEB_PROXY_ROUTES.me_codex_voice,
     token,
     signal,
   });
@@ -109,8 +113,9 @@ export async function saveCodexVoicePreference(
   token: string,
   voice: string | null,
 ): Promise<CodexVoicePreference> {
-  return xmatrixApiRequest<CodexVoicePreference>({
-    url: WEB_PROXY_ROUTES.me_codex_voice,
+  return xmatrixHubRead<CodexVoicePreference>({
+    hubPath: HUB_ROUTES.me_codex_voice,
+    webUrl: WEB_PROXY_ROUTES.me_codex_voice,
     method: "PUT",
     token,
     body: { voice },
@@ -122,8 +127,9 @@ export async function fetchCodexVoiceStatus(
   token: string,
   signal?: AbortSignal,
 ): Promise<CodexVoiceAvailability> {
-  return xmatrixApiRequest<CodexVoiceAvailability>({
-    url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/voice/codex/status`,
+  return xmatrixHubRead<CodexVoiceAvailability>({
+    hubPath: HUB_ROUTES.space_codex_voice_status(spaceId),
+    webUrl: WEB_PROXY_ROUTES.space_codex_voice_status(spaceId),
     token,
     signal,
   });
@@ -163,31 +169,46 @@ export async function fetchCodexVoiceCatalog(
   throw new Error(rawError || "Couldn't load available Codex voices");
 }
 
-async function runCodexVoiceAction(
+async function postCodexVoiceAction(
   spaceId: string,
   token: string,
   body: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<CodexVoiceActionStatus> {
-  const queued = await xmatrixApiRequest<{ controlId: string }>({
-    url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/voice/codex/actions`,
+): Promise<{ controlId: string }> {
+  return xmatrixHubRead<{ controlId: string }>({
+    hubPath: HUB_ROUTES.space_codex_voice_actions(spaceId),
+    webUrl: WEB_PROXY_ROUTES.space_codex_voice_actions(spaceId),
     method: "POST",
     token,
     body,
     signal,
   });
+}
+
+async function runCodexVoiceAction(
+  spaceId: string,
+  token: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  pollIntervalsMs: readonly number[] = [POLL_INTERVAL_MS],
+): Promise<CodexVoiceActionStatus> {
+  const queued = await postCodexVoiceAction(spaceId, token, body, signal);
   const deadline = Date.now() + POLL_TIMEOUT_MS;
+  let pollIndex = 0;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new Error("Cancelled");
-    const status = await xmatrixApiRequest<CodexVoiceActionStatus>({
-      url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/voice/codex/actions/${encodeURIComponent(queued.controlId)}`,
+    const status = await xmatrixHubRead<CodexVoiceActionStatus>({
+      hubPath: HUB_ROUTES.space_codex_voice_action(spaceId, queued.controlId),
+      webUrl: WEB_PROXY_ROUTES.space_codex_voice_action(spaceId, queued.controlId),
       token,
       signal,
     });
     if (status.status !== "queued" && status.status !== "running") {
       return status;
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    const delayMs = pollIntervalsMs[Math.min(pollIndex, pollIntervalsMs.length - 1)] ?? POLL_INTERVAL_MS;
+    pollIndex += 1;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   throw new Error("Timed out waiting for your Codex machine to answer");
 }
@@ -249,18 +270,35 @@ export async function patchVoiceChannelMessage(input: {
 function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    let srflxTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (srflxTimer) clearTimeout(srflxTimer);
       pc.removeEventListener("icegatheringstatechange", onStateChange);
+      pc.removeEventListener("icecandidate", onCandidate);
       resolve();
-    }, ICE_GATHER_TIMEOUT_MS);
+    };
+    const timer = setTimeout(finish, ICE_GATHER_TIMEOUT_MS);
     const onStateChange = () => {
-      if (pc.iceGatheringState === "complete") {
-        clearTimeout(timer);
-        pc.removeEventListener("icegatheringstatechange", onStateChange);
-        resolve();
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+      if (!event.candidate) {
+        finish();
+        return;
+      }
+      // Once a reachable STUN server yields a srflx candidate (e.g. Cloudflare STUN in CN),
+      // stop waiting early instead of blocking on an unreachable secondary STUN server.
+      const candidateLine = event.candidate.candidate ?? "";
+      if (!srflxTimer && (event.candidate.type === "srflx" || candidateLine.includes(" typ srflx"))) {
+        srflxTimer = setTimeout(finish, ICE_GATHER_SRFLX_GRACE_MS);
       }
     };
     pc.addEventListener("icegatheringstatechange", onStateChange);
+    pc.addEventListener("icecandidate", onCandidate);
   });
 }
 
@@ -335,6 +373,11 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   private playbackBlockedNotified = false;
   private sawDataChannelServerEvent = false;
   private sidebandNextSeq = 0;
+  private pendingContextRole: CodexVoiceRole | null = null;
+  private pendingContextTexts: string[] = [];
+  private pendingContextChars = 0;
+  private contextFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private contextFlushChain: Promise<void> = Promise.resolve();
   private readonly seenDelegationIds = new Set<string>();
   private readonly seenToolCallIds = new Set<string>();
   private muted = false;
@@ -689,6 +732,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
             waitMs: 8_000,
           },
           this.abortController.signal,
+          SIDEBAND_POLL_INTERVALS_MS,
         );
         if (this.closed || this.abortController.signal.aborted) return;
 
@@ -780,24 +824,76 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
+  private flushPendingContext(): Promise<void> {
+    if (this.contextFlushTimer) {
+      clearTimeout(this.contextFlushTimer);
+      this.contextFlushTimer = null;
+    }
+    if (this.closed || this.pendingContextTexts.length === 0 || !this.pendingContextRole) {
+      this.pendingContextTexts = [];
+      this.pendingContextChars = 0;
+      this.pendingContextRole = null;
+      return this.contextFlushChain;
+    }
+    const role = this.pendingContextRole;
+    const mergedText = this.pendingContextTexts.join("\n\n");
+    this.pendingContextTexts = [];
+    this.pendingContextChars = 0;
+    this.pendingContextRole = null;
+    const chunks = chunkVoiceContextUtf8(mergedText, CODEX_VOICE_CONTEXT_MAX_BYTES);
+    if (chunks.length === 0) return this.contextFlushChain;
+    if (this.trySendDataChannelContext("commentary", chunks)) {
+      return this.contextFlushChain;
+    }
+    // Fire-and-forget POST to Hub: sideband context updates do not need a 250ms status poll loop.
+    this.contextFlushChain = this.contextFlushChain
+      .then(() =>
+        postCodexVoiceAction(
+          this.spaceId,
+          this.token,
+          {
+            sessionId: this.sessionId,
+            machineId: this.machineId,
+            action: "append_context",
+            role,
+            text: chunks.join("\n"),
+          },
+          this.abortController.signal,
+        ).then(() => undefined),
+      )
+      .catch(() => {
+        // Best-effort context push; never tear down an active voice call.
+      });
+    return this.contextFlushChain;
+  }
+
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {
     if (this.closed) return;
-    const chunks = chunkVoiceContextUtf8(text, CODEX_VOICE_CONTEXT_MAX_BYTES);
-    if (chunks.length === 0) return;
-
-    if (this.trySendDataChannelContext("commentary", chunks)) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
+      const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
+      if (chunks.length > 0 && this.trySendDataChannelContext("commentary", chunks)) {
+        return;
+      }
+    }
+    if (
+      this.pendingContextRole &&
+      (this.pendingContextRole !== role || this.pendingContextChars + trimmed.length > CONTEXT_BATCH_MAX_CHARS)
+    ) {
+      void this.flushPendingContext();
+    }
+    this.pendingContextRole = role;
+    this.pendingContextTexts.push(trimmed);
+    this.pendingContextChars += trimmed.length;
+    if (this.pendingContextChars >= CONTEXT_BATCH_MAX_CHARS) {
+      await this.flushPendingContext();
       return;
     }
-    try {
-      await runCodexVoiceAction(this.spaceId, this.token, {
-        sessionId: this.sessionId,
-        machineId: this.machineId,
-        action: "append_context",
-        role,
-        text: chunks.join("\n"),
-      });
-    } catch {
-      // Best-effort context push; never tear down an active voice call.
+    if (!this.contextFlushTimer) {
+      this.contextFlushTimer = setTimeout(() => {
+        void this.flushPendingContext();
+      }, CONTEXT_BATCH_WINDOW_MS);
     }
   }
 
@@ -810,6 +906,8 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     if (this.closed) return;
     const trimmed = text.trim();
     if (!trimmed) return;
+    await this.flushPendingContext();
+    if (this.closed) return;
     const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
 
@@ -828,6 +926,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         // Smooth compatibility fallback when an older daemon has not yet been updated for `append_speech`.
         if (msg.includes("unsupported") || msg.includes("unknown") || msg.includes("invalid codex voice action")) {
           await this.appendContext("user", trimmed);
+          await this.flushPendingContext();
         }
       }
     } catch {
@@ -887,6 +986,13 @@ export class CodexVoiceSession implements VoiceSessionTransport {
 
   private cleanupLocal(): void {
     this.abortController.abort();
+    if (this.contextFlushTimer) {
+      clearTimeout(this.contextFlushTimer);
+      this.contextFlushTimer = null;
+    }
+    this.pendingContextTexts = [];
+    this.pendingContextChars = 0;
+    this.pendingContextRole = null;
     this.stopMicrophoneMeter?.();
     this.stopMicrophoneMeter = undefined;
     this.callbacks.onMicrophoneLevel(null);
