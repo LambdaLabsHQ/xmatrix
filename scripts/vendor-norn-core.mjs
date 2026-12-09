@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-const revision = "b47d4af28d6913557444e0cdb959fe6b6bd773d6";
+const revision = "2b8db91ed1ce3c15a526103ac5cb34861922576a";
 const legacyV2StdRevision = "1976fc0837f22feb4f2688e31617e551e91e3c0c";
 const legacyV1StdRevision = "38245c85e0afacad4ce937b6b84fa1d72442af9a";
 const checkout = process.argv[2];
@@ -22,7 +22,7 @@ const excludedFrontend = new Set([
 const frontend = git("ls-tree", "-r", "--name-only", revision, "src/frontend").trim().split("\n")
   .map(path => path.slice("src/".length)).filter(file => !excludedFrontend.has(file));
 // The evaluator and the ledger; not the simulated team or the browser entry.
-const runtime = ["code", "continuation", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts", "generated/ledger_core", "generated/env_core", "generated/fiber_core"].map(name => `runtime/${name}.ts`);
+const runtime = ["code", "continuation", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts", "generated/ledger_core", "generated/env_core", "generated/fiber_core", "generated/decode_core", "generated/stream_core"].map(name => `runtime/${name}.ts`);
 const files = [...frontend, ...runtime].sort();
 // Each patch must find its text, so a refresh cannot silently drop one.
 const patches = {
