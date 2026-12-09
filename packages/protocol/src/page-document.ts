@@ -1,9 +1,9 @@
 import { trimAsciiSpacesEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
-import { parseMarkdown } from "./markdown.js";
 import { gfmToMarkdown } from "mdast-util-gfm";
 import { toMarkdown } from "mdast-util-to-markdown";
 import { diffIndices } from "node-diff3";
 import { Fragment, Schema, type Mark, type Node as DocNode } from "prosemirror-model";
+import { markdownToPageJson, type MdNodeLike } from "./page-document-ast.js";
 import { pageBlocks } from "./page-markdown.js";
 
 export * from "./page-blame.js";
@@ -120,141 +120,6 @@ function cellDom(node: DocNode): Record<string, string> {
   return node.attrs.align ? { style: `text-align: ${node.attrs.align}` } : {};
 }
 
-interface MdNode {
-  type: string;
-  value?: string;
-  children?: MdNode[];
-  depth?: number;
-  ordered?: boolean | null;
-  start?: number | null;
-  spread?: boolean | null;
-  checked?: boolean | null;
-  lang?: string | null;
-  meta?: string | null;
-  url?: string;
-  title?: string | null;
-  alt?: string | null;
-  align?: Array<"left" | "right" | "center" | null> | null;
-  identifier?: string;
-  referenceType?: string;
-  position?: { start: { offset?: number }; end: { offset?: number } };
-}
-
-type MarkSpec = { type: string; attrs?: Record<string, unknown> };
-type JsonNode = { type: string; attrs?: Record<string, unknown>; content?: JsonNode[]; text?: string; marks?: MarkSpec[] };
-
-function source(markdown: string, node: MdNode): string {
-  const start = node.position?.start.offset;
-  const end = node.position?.end.offset;
-  return typeof start === "number" && typeof end === "number" ? markdown.slice(start, end) : (node.value ?? "");
-}
-
-function blocksFrom(markdown: string, nodes: readonly MdNode[], definitions: Map<string, MdNode>): JsonNode[] {
-  const out: JsonNode[] = [];
-  for (const node of nodes) {
-    switch (node.type) {
-      case "paragraph": out.push({ type: "paragraph", content: inlinesFrom(markdown, node.children ?? [], [], definitions) }); break;
-      case "heading": out.push({ type: "heading", attrs: { level: node.depth ?? 1 },
-        content: inlinesFrom(markdown, node.children ?? [], [], definitions) }); break;
-      case "thematicBreak": out.push({ type: "horizontal_rule" }); break;
-      case "blockquote": {
-        const content = blocksFrom(markdown, node.children ?? [], definitions);
-        out.push({ type: "blockquote", content: content.length ? content : [{ type: "paragraph" }] });
-        break;
-      }
-      case "code": sourceText(markdown, node, node.value ?? "", true);
-        out.push({ type: "code_block", attrs: { language: [node.lang, node.meta].filter(Boolean).join(" ") },
-        ...(node.value ? { content: [{ type: "text", text: node.value }] } : {}) }); break;
-      case "list": {
-        const items = (node.children ?? []).map((item): JsonNode => {
-          let content = blocksFrom(markdown, item.children ?? [], definitions);
-          if (content[0]?.type !== "paragraph") content = [{ type: "paragraph" }, ...content];
-          return { type: "list_item", attrs: { checked: item.checked ?? null }, content };
-        });
-        const tight = !node.spread && !(node.children ?? []).some((item) => item.spread);
-        out.push(node.ordered
-          ? { type: "ordered_list", attrs: { order: node.start ?? 1, tight }, content: items }
-          : { type: "bullet_list", attrs: { tight }, content: items });
-        break;
-      }
-      case "table": {
-        const align = node.align ?? [];
-        // As GFM reads a table: every row has the header's cells; a row's extra cells are ignored.
-        const width = node.children?.[0]?.children?.length ?? 0;
-        out.push({ type: "table", content: (node.children ?? []).map((row, rowIndex) => ({
-          type: "table_row", content: Array.from({ length: width }, (_, column) => ({
-            type: rowIndex === 0 ? "table_header" : "table_cell", attrs: { align: align[column] ?? null },
-            content: inlinesFrom(markdown, row.children?.[column]?.children ?? [], [], definitions),
-          })),
-        })) });
-        break;
-      }
-      case "definition": break; // References are resolved into their links and images.
-      default: {
-        const text = source(markdown, node);
-        sourceText(markdown, node, text);
-        out.push({ type: "markdown", ...(text ? { content: [{ type: "text", text }] } : {}) });
-      }
-    }
-  }
-  return out;
-}
-
-function addMark(marks: readonly MarkSpec[], next: MarkSpec): MarkSpec[] {
-  if (marks.some((mark) => mark.type === next.type)) {
-    return next.type === "link"
-      ? [...marks.filter((mark) => mark.type !== "link"), next]
-      : [...marks];
-  }
-  return [...marks, next];
-}
-
-function inlinesFrom(markdown: string, nodes: readonly MdNode[], marks: MarkSpec[],
-  definitions: Map<string, MdNode>): JsonNode[] {
-  const out: JsonNode[] = [];
-  const withMarks = (node: JsonNode): JsonNode => (marks.length ? { ...node, marks } : node);
-  for (const node of nodes) {
-    switch (node.type) {
-      case "text": if (node.value) { sourceText(markdown, node, node.value); out.push(withMarks({ type: "text", text: node.value })); } break;
-      case "strong": out.push(...inlinesFrom(markdown, node.children ?? [], addMark(marks, { type: "strong" }), definitions)); break;
-      case "emphasis": out.push(...inlinesFrom(markdown, node.children ?? [], addMark(marks, { type: "em" }), definitions)); break;
-      case "delete": out.push(...inlinesFrom(markdown, node.children ?? [], addMark(marks, { type: "strike" }), definitions)); break;
-      // A code span's line endings are spaces (CommonMark 6.1).
-      case "inlineCode": if (node.value) { sourceText(markdown, node, node.value);
-        out.push({ type: "text", text: node.value.replace(/\n/gu, " "), marks: addMark(marks, { type: "code" }) }); } break;
-      case "break": sourceAtom(node); out.push({ type: "hard_break" }); break;
-      case "link": out.push(...inlinesFrom(markdown, node.children ?? [],
-        addMark(marks, { type: "link", attrs: { href: node.url ?? "", title: node.title ?? null } }), definitions)); break;
-      case "image": sourceAtom(node); out.push(withMarks({ type: "image",
-        attrs: { src: node.url ?? "", alt: node.alt ?? "", title: node.title ?? null } })); break;
-      case "linkReference":
-      case "imageReference": {
-        const definition = definitions.get(node.identifier ?? "");
-        if (!definition) {
-          sourceAtom(node);
-          out.push(withMarks({ type: "markdown_inline", attrs: { source: source(markdown, node) } }));
-        } else if (node.type === "imageReference") {
-          sourceAtom(node);
-          out.push(withMarks({ type: "image",
-            attrs: { src: definition.url ?? "", alt: node.alt ?? "", title: definition.title ?? null } }));
-        } else {
-          out.push(...inlinesFrom(markdown, node.children ?? [],
-            addMark(marks, { type: "link", attrs: { href: definition.url ?? "", title: definition.title ?? null } }), definitions));
-        }
-        break;
-      }
-      default: sourceAtom(node); out.push(withMarks({ type: "markdown_inline", attrs: { source: source(markdown, node) } }));
-    }
-  }
-  return out;
-}
-
-function collectDefinitions(node: MdNode, into: Map<string, MdNode>): Map<string, MdNode> {
-  if (node.type === "definition" && node.identifier && !into.has(node.identifier)) into.set(node.identifier, node);
-  for (const child of node.children ?? []) collectDefinitions(child, into);
-  return into;
-}
-
 /**
  * Where in the markdown each inline position of the document being parsed came from, in the order the parse
  * meets them, while `markdownToPageDocSources` collects them; null otherwise.
@@ -262,10 +127,10 @@ function collectDefinitions(node: MdNode, into: Map<string, MdNode>): Map<string
 let sourcing: number[] | null = null;
 
 /** `text`, as the document holds it, came from `node`'s markdown: each character from where it stands there. */
-function sourceText(markdown: string, node: MdNode, text: string, fenced = false) {
+function sourceText(markdown: string, node: MdNodeLike, text: string, fenced = false) {
   if (!sourcing || !text) return;
-  let from = node.position?.start.offset ?? 0;
-  const end = node.position?.end.offset ?? from;
+  let from = node.position?.start?.offset ?? 0;
+  const end = node.position?.end?.offset ?? from;
   // A fenced block's text starts on the line after its fence.
   if (fenced && /^ {0,3}(?:`{3,}|~{3,})/u.test(markdown.slice(from, end))) from = markdown.indexOf("\n", from) + 1 || end;
   // Escapes, entities and markers stand between the characters: each is matched to the next one like it.
@@ -279,8 +144,8 @@ function sourceText(markdown: string, node: MdNode, text: string, fenced = false
 }
 
 /** An inline node the document holds whole (an image, a break): it came from where it starts. */
-function sourceAtom(node: MdNode) {
-  sourcing?.push(node.position?.start.offset ?? 0);
+function sourceAtom(node: MdNodeLike) {
+  sourcing?.push(node.position?.start?.offset ?? 0);
 }
 
 /**
@@ -309,9 +174,8 @@ export function markdownToPageDocSources(markdown: string): { doc: DocNode; sour
 
 /** The document a page's markdown describes. */
 export function markdownToPageDoc(markdown: string): DocNode {
-  const root = parseMarkdown(markdown.replace(/\r\n?/gu, "\n"));
-  const content = blocksFrom(markdown.replace(/\r\n?/gu, "\n"), root.children ?? [], collectDefinitions(root, new Map()));
-  return pageSchema.nodeFromJSON({ type: "doc", content: content.length ? content : [{ type: "paragraph" }] });
+  const json = markdownToPageJson(markdown, sourcing ? { onSourceText: sourceText, onSourceAtom: sourceAtom } : {});
+  return pageSchema.nodeFromJSON(json);
 }
 
 function isEmptyParagraphNode(node: DocNode): boolean {
@@ -412,6 +276,23 @@ export function preserveLiveEmptyParagraphs(before: DocNode, target: DocNode): D
   }
   const result = pageSchema.topNodeType.create(target.attrs, Fragment.fromArray(children));
   return result.eq(target) ? target : result;
+}
+
+interface MdNode {
+  type: string;
+  value?: string;
+  children?: MdNode[];
+  depth?: number;
+  ordered?: boolean | null;
+  start?: number | null;
+  spread?: boolean | null;
+  checked?: boolean | null;
+  lang?: string | null;
+  meta?: string | null;
+  url?: string;
+  title?: string | null;
+  alt?: string | null;
+  align?: Array<"left" | "right" | "center" | null> | null;
 }
 
 function inlineChildren(node: DocNode): MdNode[] {

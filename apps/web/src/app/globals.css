@@ -314,16 +314,17 @@
 
   /* A task item's checkbox sits before its paragraph, so first:mt-0 does not
      clear the reading gap. Only the first paragraph in an item stays flush. */
-  .xmatrix-app .rich-message li > p:first-of-type {
+  .xmatrix-app .rich-message li > p:first-of-type,
+  .xmatrix-app .rich-message li > div > p:first-child {
     margin-top: 0;
   }
 
   /* A nested list follows its item's text inline, so first:mt-0 would glue it
      to that text. Give it the same 4px an item has from its sibling, so a
      child never sits farther from its parent than siblings sit apart.
-     Task items wrap their content in `li > div`, so include that path too. */
+     List items wrap their content in `li > div`, matching ProseMirror `ListItemView`. */
   .xmatrix-app .rich-message li > :is(ul, ol),
-  .xmatrix-app .rich-message li.task-list-item > div > :is(ul, ol) {
+  .xmatrix-app .rich-message li > div > :is(ul, ol) {
     margin-top: 0.25rem;
   }
 

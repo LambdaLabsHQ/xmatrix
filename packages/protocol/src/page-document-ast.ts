@@ -1,0 +1,333 @@
+import { parseMarkdown } from "./markdown.js";
+
+/**
+ * Pure `pageSchema`-compatible Markdown -> JSON AST converter.
+ *
+ * Lives below `page-document.ts` with ZERO ProseMirror runtime imports so both
+ * Channel Read mode (React) and Channel/Page Edit mode (`markdownToPageDoc`)
+ * parse Markdown through the exact same parser (`parseMarkdown`) and the exact
+ * same 18-node / 5-mark `pageSchema` document structure.
+ */
+
+export interface MdNodeLike {
+  readonly type: string;
+  readonly value?: string;
+  readonly children?: readonly MdNodeLike[];
+  readonly depth?: number;
+  readonly ordered?: boolean | null;
+  readonly start?: number | null;
+  readonly spread?: boolean | null;
+  readonly checked?: boolean | null;
+  readonly lang?: string | null;
+  readonly meta?: string | null;
+  readonly url?: string;
+  readonly title?: string | null;
+  readonly alt?: string | null;
+  readonly align?: readonly ("left" | "right" | "center" | null)[] | null;
+  readonly identifier?: string;
+  readonly referenceType?: string;
+  readonly position?: { readonly start?: { readonly offset?: number }; readonly end?: { readonly offset?: number } };
+}
+
+export interface PageDocumentSourceSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface PageDocumentMarkSpec {
+  readonly type: "link" | "strong" | "em" | "strike" | "code";
+  readonly attrs?: Record<string, unknown>;
+}
+
+export interface PageDocumentJsonNode {
+  readonly type: string;
+  readonly attrs?: Record<string, unknown>;
+  readonly content?: PageDocumentJsonNode[];
+  readonly text?: string;
+  readonly marks?: PageDocumentMarkSpec[];
+  /** Present only when `includeSourceSpans: true` is requested. */
+  readonly sourceSpan?: PageDocumentSourceSpan;
+}
+
+export interface PageDocumentJsonBuildOptions {
+  readonly includeSourceSpans?: boolean;
+  readonly onSourceText?: (markdown: string, node: MdNodeLike, text: string, fenced: boolean) => void;
+  readonly onSourceAtom?: (node: MdNodeLike) => void;
+}
+
+function nodeSourceSpan(node: MdNodeLike, include: boolean): { sourceSpan?: PageDocumentSourceSpan } {
+  if (!include) return {};
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  return typeof start === "number" && typeof end === "number" && end >= start
+    ? { sourceSpan: { start, end } }
+    : {};
+}
+
+function sourceSlice(markdown: string, node: MdNodeLike): string {
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  return typeof start === "number" && typeof end === "number" ? markdown.slice(start, end) : (node.value ?? "");
+}
+
+function addMark(marks: readonly PageDocumentMarkSpec[], next: PageDocumentMarkSpec): PageDocumentMarkSpec[] {
+  if (marks.some((mark) => mark.type === next.type)) {
+    return next.type === "link"
+      ? [...marks.filter((mark) => mark.type !== "link"), next]
+      : [...marks];
+  }
+  return [...marks, next];
+}
+
+interface AstBuildContext extends Pick<PageDocumentJsonBuildOptions, "onSourceText" | "onSourceAtom"> {
+  readonly markdown: string;
+  readonly definitions: Map<string, MdNodeLike>;
+  readonly includeSpans: boolean;
+}
+
+function inlinesFrom(
+  ctx: AstBuildContext,
+  nodes: readonly MdNodeLike[],
+  marks: PageDocumentMarkSpec[],
+): PageDocumentJsonNode[] {
+  const { markdown, includeSpans } = ctx;
+  const out: PageDocumentJsonNode[] = [];
+  const withMarks = (node: PageDocumentJsonNode): PageDocumentJsonNode => (marks.length ? { ...node, marks } : node);
+  for (const node of nodes) {
+    switch (node.type) {
+      case "text":
+        if (node.value) {
+          ctx.onSourceText?.(markdown, node, node.value, false);
+          out.push(withMarks({ type: "text", text: node.value, ...nodeSourceSpan(node, includeSpans) }));
+        }
+        break;
+      case "strong":
+        out.push(...inlinesFrom(ctx, node.children ?? [], addMark(marks, { type: "strong" })));
+        break;
+      case "emphasis":
+        out.push(...inlinesFrom(ctx, node.children ?? [], addMark(marks, { type: "em" })));
+        break;
+      case "delete":
+        out.push(...inlinesFrom(ctx, node.children ?? [], addMark(marks, { type: "strike" })));
+        break;
+      // A code span's line endings are spaces (CommonMark 6.1).
+      case "inlineCode":
+        if (node.value) {
+          ctx.onSourceText?.(markdown, node, node.value, false);
+          out.push({
+            type: "text",
+            text: node.value.replace(/\n/gu, " "),
+            marks: addMark(marks, { type: "code" }),
+            ...nodeSourceSpan(node, includeSpans),
+          });
+        }
+        break;
+      case "break":
+        ctx.onSourceAtom?.(node);
+        out.push({ type: "hard_break", ...nodeSourceSpan(node, includeSpans) });
+        break;
+      case "link":
+        out.push(
+          ...inlinesFrom(
+            ctx,
+            node.children ?? [],
+            addMark(marks, { type: "link", attrs: { href: node.url ?? "", title: node.title ?? null } }),
+          ),
+        );
+        break;
+      case "image":
+        ctx.onSourceAtom?.(node);
+        out.push(
+          withMarks({
+            type: "image",
+            attrs: { src: node.url ?? "", alt: node.alt ?? "", title: node.title ?? null },
+            ...nodeSourceSpan(node, includeSpans),
+          }),
+        );
+        break;
+      case "linkReference":
+      case "imageReference": {
+        const definition = ctx.definitions.get(node.identifier ?? "");
+        if (!definition) {
+          ctx.onSourceAtom?.(node);
+          out.push(
+            withMarks({
+              type: "markdown_inline",
+              attrs: { source: sourceSlice(markdown, node) },
+              ...nodeSourceSpan(node, includeSpans),
+            }),
+          );
+        } else if (node.type === "imageReference") {
+          ctx.onSourceAtom?.(node);
+          out.push(
+            withMarks({
+              type: "image",
+              attrs: { src: definition.url ?? "", alt: node.alt ?? "", title: definition.title ?? null },
+              ...nodeSourceSpan(node, includeSpans),
+            }),
+          );
+        } else {
+          out.push(
+            ...inlinesFrom(
+              ctx,
+              node.children ?? [],
+              addMark(marks, { type: "link", attrs: { href: definition.url ?? "", title: definition.title ?? null } }),
+            ),
+          );
+        }
+        break;
+      }
+      default:
+        ctx.onSourceAtom?.(node);
+        out.push(
+          withMarks({
+            type: "markdown_inline",
+            attrs: { source: sourceSlice(markdown, node) },
+            ...nodeSourceSpan(node, includeSpans),
+          }),
+        );
+    }
+  }
+  return out;
+}
+
+function blocksFrom(ctx: AstBuildContext, nodes: readonly MdNodeLike[]): PageDocumentJsonNode[] {
+  const { markdown, includeSpans } = ctx;
+  const out: PageDocumentJsonNode[] = [];
+  for (const node of nodes) {
+    switch (node.type) {
+      case "paragraph":
+        out.push({
+          type: "paragraph",
+          content: inlinesFrom(ctx, node.children ?? [], []),
+          ...nodeSourceSpan(node, includeSpans),
+        });
+        break;
+      case "heading":
+        out.push({
+          type: "heading",
+          attrs: { level: node.depth ?? 1 },
+          content: inlinesFrom(ctx, node.children ?? [], []),
+          ...nodeSourceSpan(node, includeSpans),
+        });
+        break;
+      case "thematicBreak":
+        out.push({ type: "horizontal_rule", ...nodeSourceSpan(node, includeSpans) });
+        break;
+      case "blockquote": {
+        const content = blocksFrom(ctx, node.children ?? []);
+        out.push({
+          type: "blockquote",
+          content: content.length ? content : [{ type: "paragraph" }],
+          ...nodeSourceSpan(node, includeSpans),
+        });
+        break;
+      }
+      case "code":
+        ctx.onSourceText?.(markdown, node, node.value ?? "", true);
+        out.push({
+          type: "code_block",
+          attrs: { language: [node.lang, node.meta].filter(Boolean).join(" ") },
+          ...(node.value ? { content: [{ type: "text", text: node.value }] } : {}),
+          ...nodeSourceSpan(node, includeSpans),
+        });
+        break;
+      case "list": {
+        const items = (node.children ?? []).map((item): PageDocumentJsonNode => {
+          let content = blocksFrom(ctx, item.children ?? []);
+          if (content[0]?.type !== "paragraph") content = [{ type: "paragraph" }, ...content];
+          return {
+            type: "list_item",
+            attrs: { checked: item.checked ?? null },
+            content,
+            ...nodeSourceSpan(item, includeSpans),
+          };
+        });
+        const tight = !node.spread && !(node.children ?? []).some((item) => item.spread);
+        out.push(
+          node.ordered
+            ? {
+                type: "ordered_list",
+                attrs: { order: node.start ?? 1, tight },
+                content: items,
+                ...nodeSourceSpan(node, includeSpans),
+              }
+            : {
+                type: "bullet_list",
+                attrs: { tight },
+                content: items,
+                ...nodeSourceSpan(node, includeSpans),
+              },
+        );
+        break;
+      }
+      case "table": {
+        const align = node.align ?? [];
+        // As GFM reads a table: every row has the header's cells; a row's extra cells are ignored.
+        const width = node.children?.[0]?.children?.length ?? 0;
+        out.push({
+          type: "table",
+          content: (node.children ?? []).map((row, rowIndex) => ({
+            type: "table_row",
+            content: Array.from({ length: width }, (_, column) => {
+              const cell = row.children?.[column];
+              return {
+                type: rowIndex === 0 ? "table_header" : "table_cell",
+                attrs: { align: align[column] ?? null },
+                content: inlinesFrom(ctx, cell?.children ?? [], []),
+                ...(cell ? nodeSourceSpan(cell, includeSpans) : {}),
+              };
+            }),
+            ...nodeSourceSpan(row, includeSpans),
+          })),
+          ...nodeSourceSpan(node, includeSpans),
+        });
+        break;
+      }
+      case "definition":
+        break; // References are resolved into their links and images.
+      default: {
+        const text = sourceSlice(markdown, node);
+        ctx.onSourceText?.(markdown, node, text, false);
+        out.push({
+          type: "markdown",
+          ...(text ? { content: [{ type: "text", text }] } : {}),
+          ...nodeSourceSpan(node, includeSpans),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Map<string, MdNodeLike> {
+  if (node.type === "definition" && node.identifier && !into.has(node.identifier)) into.set(node.identifier, node);
+  for (const child of node.children ?? []) collectDefinitions(child, into);
+  return into;
+}
+
+/**
+ * Parses Markdown into the canonical `pageSchema` JSON document tree without
+ * loading ProseMirror. Consumed directly by Channel Read rendering and wrapped
+ * by `markdownToPageDoc` for ProseMirror editing.
+ */
+export function markdownToPageJson(
+  markdown: string,
+  options: PageDocumentJsonBuildOptions = {},
+): PageDocumentJsonNode {
+  const normalized = markdown.replace(/\r\n?/gu, "\n");
+  const root = parseMarkdown(normalized) as unknown as MdNodeLike;
+  const ctx: AstBuildContext = {
+    markdown: normalized,
+    definitions: collectDefinitions(root, new Map()),
+    includeSpans: Boolean(options.includeSourceSpans),
+    onSourceText: options.onSourceText,
+    onSourceAtom: options.onSourceAtom,
+  };
+  const content = blocksFrom(ctx, root.children ?? []);
+  return {
+    type: "doc",
+    content: content.length ? content : [{ type: "paragraph" }],
+    ...nodeSourceSpan(root, ctx.includeSpans),
+  };
+}

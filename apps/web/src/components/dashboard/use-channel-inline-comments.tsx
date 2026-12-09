@@ -21,7 +21,6 @@ import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layou
 import { renderInlineCommentSlotItems, type CommentThreadLocalCursor } from "./reduction-request-card";
 import { useReportHumanWorkingCursor } from "./use-working-cursor";
 import type { BlockAttachedCursorItem } from "./working-cursor-row";
-import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
   attachmentSource,
   productMessageAttachmentMediaClient,
@@ -93,11 +92,6 @@ export function useChannelInlineComments(options: {
       reportHumanCursor({ blockId, verb, object: "评论" });
     },
     [reportHumanCursor],
-  );
-
-  const commentMarkdownComponents = useMemo(
-    () => createMessageMarkdownComponents(onOpenInternalAppLink),
-    [onOpenInternalAppLink],
   );
 
   // Keep the originating compose context when a comment action resumes after an await.
@@ -309,7 +303,7 @@ export function useChannelInlineComments(options: {
       onCursorClick,
       onCommentPresenceChange: !inPageMargin ? handleCommentPresenceChange : undefined,
       canEdit: Boolean(isJoined && !inPageMargin),
-      renderBody: (markdown) => <RichMessageContent body={markdown} components={commentMarkdownComponents} />,
+      renderBody: (markdown) => <RichMessageContent body={markdown} onOpenInternalAppLink={onOpenInternalAppLink} />,
       onUploadImage: composeContext?.uploadInlineImage,
       resolveAttachmentUrl: resolveCommentAttachmentUrl,
       onCancelComposer: () => setActiveReductionComposer(null),
@@ -322,7 +316,7 @@ export function useChannelInlineComments(options: {
       canReply: Boolean(composeContext?.commitInlineBlock),
     }), [
     activeReductionComposer,
-    commentMarkdownComponents,
+    onOpenInternalAppLink,
     commitCommentReply,
     commitComposerDraft,
     composeContext?.commitInlineBlock,

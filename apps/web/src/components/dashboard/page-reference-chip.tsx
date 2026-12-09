@@ -318,7 +318,7 @@ export const RequestReferenceBlock = memo(function RequestReferenceBlock({ reque
   const paragraphs = found?.text.split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean) ?? [];
   return (
     <div
-      className="app-request-block mt-3 flex max-w-[72ch] flex-col gap-[0.6em] border-l-2 border-border pl-3 [&>p]:m-0 [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:rounded-[4px] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:bg-muted [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:px-[0.3em] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:py-[0.05em] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:font-mono [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:text-[0.92em]"
+      className="app-request-block mt-3 flex max-w-[72ch] flex-col gap-[0.6em] border-l-2 border-border pl-3 [&>p]:m-0! [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:rounded-[4px] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:bg-muted [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:px-[0.3em] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:py-[0.05em] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:font-mono [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:text-[0.92em]"
       data-testid="request-reference-block"
       data-request-state={found?.state}
     >
