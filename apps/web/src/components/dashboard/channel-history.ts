@@ -320,16 +320,39 @@ export function editedHistoryMessage<
     editedAt?: string;
     editedBy?: CoEditActorIdentity;
     recalledAt?: string;
+    entityVersion?: number;
   },
 >(
   messages: readonly T[],
   edit: T,
 ): T | undefined {
   const held = messages.find((message) => message.messageId === edit.messageId);
-  if (!held || !edit.editedAt) return undefined;
-  if (!historyCanApplyEdit({
+  if (!held || !edit.editedAt || held.recalledAt) return undefined;
+  const editTimestampMs = Date.parse(edit.editedAt);
+  if (!Number.isFinite(editTimestampMs)) return undefined;
+  const heldVersion =
+    typeof held.entityVersion === "number" && Number.isSafeInteger(held.entityVersion) && held.entityVersion >= 1
+      ? held.entityVersion
+      : undefined;
+  const incomingVersion =
+    typeof edit.entityVersion === "number" && Number.isSafeInteger(edit.entityVersion) && edit.entityVersion >= 1
+      ? edit.entityVersion
+      : undefined;
+  if (heldVersion !== undefined && incomingVersion !== undefined) {
+    if (incomingVersion < heldVersion) return undefined;
+    if (
+      incomingVersion === heldVersion &&
+      !historyCanApplyEdit({
+        heldRecalled: Boolean(held.recalledAt),
+        editTimestampMs,
+        heldEditTimestampMs: held.editedAt ? Date.parse(held.editedAt) : undefined,
+      })
+    ) {
+      return undefined;
+    }
+  } else if (!historyCanApplyEdit({
     heldRecalled: Boolean(held.recalledAt),
-    editTimestampMs: Date.parse(edit.editedAt),
+    editTimestampMs,
     heldEditTimestampMs: held.editedAt ? Date.parse(held.editedAt) : undefined,
   })) {
     return undefined;

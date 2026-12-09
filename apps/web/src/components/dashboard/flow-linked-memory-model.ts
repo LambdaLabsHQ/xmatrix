@@ -12,6 +12,7 @@ export interface FlowLinkedMemoryCandidate {
 export interface FlowLinkedMemoryMessage {
   readonly id: string;
   readonly sentAt: string;
+  readonly editedAt?: string | null;
   readonly body: string;
   readonly recalled?: boolean;
   readonly isAgent?: boolean;
@@ -34,9 +35,49 @@ export function parseFlowMemoryIsoMs(iso: string | null | undefined): number | n
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+type TimedFlowMemoryMessage = {
+  readonly message: FlowLinkedMemoryMessage;
+  readonly sentAtMs: number | null;
+};
+
+function coversFlowMemoryTimestamp(item: TimedFlowMemoryMessage, timestampMs: number): boolean {
+  if (item.sentAtMs === null) return false;
+  const editedAtMs = parseFlowMemoryIsoMs(item.message.editedAt);
+  const endMs = editedAtMs !== null ? Math.max(item.sentAtMs, editedAtMs) : item.sentAtMs;
+  return timestampMs >= item.sentAtMs - TIMESTAMP_MATCH_SLACK_MS
+    && timestampMs <= endMs + TIMESTAMP_MATCH_SLACK_MS;
+}
+
+function hasInterveningHumanTurn(
+  timestampMs: number,
+  candidateSentAtMs: number,
+  timedMessages: readonly TimedFlowMemoryMessage[],
+): boolean {
+  return timedMessages.some(
+    (other) =>
+      !other.message.isAgent
+      && other.sentAtMs !== null
+      && other.sentAtMs > timestampMs + TIMESTAMP_MATCH_SLACK_MS
+      && other.sentAtMs < candidateSentAtMs,
+  );
+}
+
+function lastPrecedingMessage(
+  candidates: readonly TimedFlowMemoryMessage[],
+  timestampMs: number,
+): TimedFlowMemoryMessage | undefined {
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const item = candidates[i]!;
+    if (item.sentAtMs !== null && item.sentAtMs < timestampMs) {
+      return item;
+    }
+  }
+  return undefined;
+}
+
 export function resolveFlowMemoryOwnerMessageId(
   timestampMs: number | null,
-  timedMessages: readonly { readonly message: FlowLinkedMemoryMessage; readonly sentAtMs: number | null }[],
+  timedMessages: readonly TimedFlowMemoryMessage[],
   lastMessageId: string | null,
   actor?: { readonly kind: "agent" | "user"; readonly id: string } | null,
 ): string | null {
@@ -48,10 +89,21 @@ export function resolveFlowMemoryOwnerMessageId(
     );
     if (sameInstanceMessages.length > 0) {
       if (timestampMs !== null) {
+        // An Agent editing its existing progress block in place owns every Memory touch
+        // during `[sentAt - slack, editedAt + slack]` permanently, even after later turns arrive.
+        const coveringSameInstance = sameInstanceMessages.find((item) => coversFlowMemoryTimestamp(item, timestampMs));
+        if (coveringSameInstance) return coveringSameInstance.message.id;
+
         const followingSameInstance = sameInstanceMessages.find(
           (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
         );
-        if (followingSameInstance) return followingSameInstance.message.id;
+        if (followingSameInstance && followingSameInstance.sentAtMs !== null) {
+          const priorSameInstance = lastPrecedingMessage(sameInstanceMessages, timestampMs);
+          if (priorSameInstance && hasInterveningHumanTurn(timestampMs, followingSameInstance.sentAtMs, timedMessages)) {
+            return priorSameInstance.message.id;
+          }
+          return followingSameInstance.message.id;
+        }
       }
       // When the same Agent instance edited its existing block in place or read after posting,
       // keep the attribution attached to that Agent's latest turn rather than a peer Agent's message.
@@ -59,14 +111,38 @@ export function resolveFlowMemoryOwnerMessageId(
     }
   }
   if (timestampMs !== null) {
-    const agentOwner = timedMessages.find(
-      (item) => item.message.isAgent && item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
+    const coveringAgent = timedMessages.find(
+      (item) => item.message.isAgent && coversFlowMemoryTimestamp(item, timestampMs),
     );
-    if (agentOwner) return agentOwner.message.id;
+    if (coveringAgent) return coveringAgent.message.id;
+    const coveringAny = timedMessages.find((item) => coversFlowMemoryTimestamp(item, timestampMs));
+    if (coveringAny) return coveringAny.message.id;
+
+    const agentMessages = timedMessages.filter((item) => item.message.isAgent);
+    const agentOwner = agentMessages.find(
+      (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
+    );
+    if (agentOwner && agentOwner.sentAtMs !== null) {
+      const priorAgent = lastPrecedingMessage(agentMessages, timestampMs);
+      if (priorAgent && hasInterveningHumanTurn(timestampMs, agentOwner.sentAtMs, timedMessages)) {
+        return priorAgent.message.id;
+      }
+      return agentOwner.message.id;
+    }
     const anyOwner = timedMessages.find(
       (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
     );
-    if (anyOwner) return anyOwner.message.id;
+    if (anyOwner && anyOwner.sentAtMs !== null) {
+      const priorAgent = lastPrecedingMessage(agentMessages, timestampMs);
+      if (
+        priorAgent
+        && !anyOwner.message.isAgent
+        && anyOwner.sentAtMs - timestampMs > DISCUSSION_HEAD_SLACK_MS
+      ) {
+        return priorAgent.message.id;
+      }
+      return anyOwner.message.id;
+    }
   }
   return lastMessageId;
 }
