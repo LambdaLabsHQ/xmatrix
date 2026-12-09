@@ -29,6 +29,7 @@ import {
   desktopPermissionCheckDecision,
   desktopPermissionDecision,
 } from "./media-permissions";
+import { configureDesktopWebRtcAudioFlags } from "./webrtc-audio-flags";
 import {
   commandLooksLikeXmatrixDaemon,
   daemonLockReadRefused,
@@ -219,6 +220,7 @@ if (!singleInstanceLock) {
 }
 
 app.setName("xMatrix");
+configureDesktopWebRtcAudioFlags(app.commandLine);
 
 /** The page a window opens: this build's channel's Web, unless a development override names another. */
 function getStartUrl(): string {
