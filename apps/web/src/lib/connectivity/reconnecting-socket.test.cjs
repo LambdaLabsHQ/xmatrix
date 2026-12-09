@@ -265,3 +265,16 @@ test("stop closes the live socket and ends every wait", async (t) => {
   await flush();
   assert.equal(sockets.length, 1);
 });
+
+test("heartbeat pings pause while document.hidden is true so backgrounded mobile tabs do not wake the radio", async (t) => {
+  const { sockets } = await opened(t);
+  doc.hidden = true;
+  t.mock.timers.tick(75_000);
+  await flush();
+  assert.deepEqual(sockets[0].sent, [], "no heartbeat probes while hidden");
+  assert.equal(sockets.length, 1, "socket is not replaced while hidden");
+  doc.hidden = false;
+  t.mock.timers.tick(25_000);
+  await flush();
+  assert.deepEqual(sockets[0].sent, ["ping"], "heartbeat resumes once visible");
+});

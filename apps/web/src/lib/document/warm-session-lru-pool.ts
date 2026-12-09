@@ -5,6 +5,27 @@ export interface WarmParkedEntry<TSession, TMeta> {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+const DESKTOP_MAX_PARKED = 6;
+const DESKTOP_IDLE_TTL_MS = 120_000;
+const MOBILE_MAX_PARKED = 2;
+const MOBILE_IDLE_TTL_MS = 30_000;
+
+/**
+ * Returns the parked-WebSocket LRU budget for the current viewport/pointer tier:
+ * phones keep at most 2 parked CRDT sockets for 30s to avoid radio/heartbeat
+ * drain while desktop keeps 6 for 120s.
+ */
+export function warmSessionPoolBudget(): { readonly maxParked: number; readonly idleTtlMs: number } {
+  if (
+    typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && (window.matchMedia("(max-width: 767px)").matches || window.matchMedia("(pointer: coarse)").matches)
+  ) {
+    return { maxParked: MOBILE_MAX_PARKED, idleTtlMs: MOBILE_IDLE_TTL_MS };
+  }
+  return { maxParked: DESKTOP_MAX_PARKED, idleTtlMs: DESKTOP_IDLE_TTL_MS };
+}
+
 export interface WarmSessionLruPoolConfig<TSession, TMeta> {
   readonly maxParked: number;
   readonly idleTtlMs: number;

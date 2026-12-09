@@ -913,7 +913,7 @@ function PagesView({
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
     enabled: Boolean(spaceId && pageId && hasProgram),
-    refetchInterval: () => refetchUnlessHumanPush(30_000),
+    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
     queryFn: ({ signal }) => pageApi.programs(spaceId!, pageId!, token, signal).then((r) => r.programs),
   });
   const programsByName = useMemo(() => new Map((programs.data ?? []).map((i) => [i.name, i])), [programs.data]);

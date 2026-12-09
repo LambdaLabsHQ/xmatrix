@@ -19,7 +19,7 @@ struct XMatrixApp: App {
                 router.open(url)
             }
             .onReceive(NotificationCenter.default.publisher(for: .xmatrixMobileTabStateChanged)) { notification in
-                if let state = notification.object as? MobileTabState {
+                if let state = notification.object as? MobileTabState, state != mobileTabState {
                     mobileTabState = state
                 }
             }

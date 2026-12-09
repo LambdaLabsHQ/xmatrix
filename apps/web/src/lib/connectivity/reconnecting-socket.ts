@@ -249,7 +249,12 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
       socket.addEventListener("open", () => {
         if (!live()) return;
         clearTimeout(connectTimer);
-        if (heartbeat) pingTimer = setInterval(() => this.probe(), heartbeat.intervalMs);
+        if (heartbeat) {
+          pingTimer = setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
+            this.probe();
+          }, heartbeat.intervalMs);
+        }
         this.options.onOpen?.(socket);
       });
       if (this.options.onPacket && socket.subscribePackets) {

@@ -1,0 +1,84 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const webSrc = path.join(__dirname, "..");
+const read = (rel) => fs.readFileSync(path.join(webSrc, rel), "utf8");
+
+test("globals.css keeps app-live-doing-sweep GPU-composited and avoids forcing glass backdrop-filter onto glass={false} or page-tree avatars", () => {
+  const globals = read("app/globals.css");
+  const liveDoingBlock = globals.match(/@keyframes\s+app-live-doing-sweep\s*\{[\s\S]*?\}/u)?.[0] ?? "";
+  assert.ok(liveDoingBlock.length > 0, "app-live-doing-sweep keyframe must exist");
+  assert.doesNotMatch(liveDoingBlock, /mask-position/u, "app-live-doing-sweep must not animate non-composited mask-position");
+
+  assert.match(
+    globals,
+    /\.identity-avatar-face\.app-liquid-glass-surface/u,
+    "avatar glass recipe must scope to .app-liquid-glass-surface so glass={false} avatars never trigger backdrop-filter blur layers",
+  );
+  assert.doesNotMatch(
+    globals,
+    /\.xmatrix-app\s+:is\(\.identity-avatar-face,/u,
+    "unscoped .identity-avatar-face must not force backdrop-filter onto glass={false} avatars",
+  );
+  assert.match(
+    globals,
+    /:is\(\.app-channel-row\.app-channel-chat-row,\s*\.app-page-row\)\s*\{\s*--app-liquid-backdrop-filter:\s*none;/u,
+    "Memory tree .app-page-row must disable avatar/chip liquid backdrop-filter just like .app-channel-row.app-channel-chat-row",
+  );
+});
+
+test("collaborative and local cursors pause offscreen/hidden breathing animations and avoid permanent idle will-change layers", () => {
+  const collab = read("components/pages/collaborative-cursor.tsx");
+  assert.match(collab, /useAnimationVisibility\(/u, "PageCollaborativeCursor must pause breathing caret via useAnimationVisibility");
+
+  const localCursor = read("components/pages/local-human-editor-cursor.tsx");
+  assert.match(localCursor, /useAnimationVisibility\(/u, "LocalHumanEditorCursor must pause breathing caret via useAnimationVisibility");
+  assert.doesNotMatch(localCursor, /will-change-transform/u, "LocalHumanEditorCursor must not keep permanent will-change-transform GPU layers");
+
+  const cursorDom = read("components/pages/page-cursor-dom.ts");
+  assert.doesNotMatch(cursorDom, /willChange\s*=\s*["']transform["']/u, "buildUnifiedPageCursorElement must not pin permanent willChange on idle cursors");
+
+  const cursorMotion = read("components/pages/cursor-motion.ts");
+  assert.match(
+    cursorMotion,
+    /\}, \[actorKey, blockId, ref, streaming, textOffset, tracker\]\);/u,
+    "useCursorGlide useLayoutEffect must carry an explicit dependency array to avoid forced reflows on unrelated parent renders",
+  );
+
+  const editorPlugins = read("components/document/document-editor-plugins.ts");
+  assert.match(editorPlugins, /observeAnimationVisibility/u, "cursorGlide must observe .ProseMirror-yjs-cursor animation visibility");
+  assert.match(editorPlugins, /if \(liveCursors\.length === 0\)/u, "cursorGlide must short-circuit before layout reads when no remote cursors exist");
+});
+
+test("touch-scroll pointerdown/pointerenter never triggers speculative CRDT WebSocket prewarming", () => {
+  const files = [
+    "components/dashboard/use-channel-block-yjs-pool.ts",
+    "components/pages/page-tree-panel.tsx",
+    "components/dashboard/memory-live-block-window.tsx",
+    "components/dashboard/page-edit-cards.tsx",
+    "components/dashboard/page-reference-chip.tsx",
+  ];
+  for (const file of files) {
+    const src = read(file);
+    assert.match(src, /pointerType\s*[!=]==\s*["']touch["']/u, `${file} must ignore touch pointer events before speculative prewarm`);
+  }
+});
+
+test("inline page/request/program chips gate 30s HTTP polling on pane activity and WS push state", () => {
+  const refChip = read("components/dashboard/page-reference-chip.tsx");
+  assert.doesNotMatch(refChip, /refetchInterval:\s*30_000/u, "PageReferenceChip must not poll unconditionally every 30s");
+  assert.match(refChip, /refetchUnlessHumanPush\(30_000\)/u, "PageReferenceChip/useNornRequest must pause polling while human push is connected");
+  assert.match(refChip, /useAnimationActivity\(\)/u, "PageReferenceChip/useNornRequest must pause polling when pane is inactive");
+
+  const programFlow = read("components/dashboard/message-program-flow.tsx");
+  assert.match(programFlow, /refetchUnlessHumanPush\(30_000\)/u, "MessageProgramFlowProvider must pause polling while human push is connected");
+  assert.match(programFlow, /useAnimationActivity\(\)/u, "MessageProgramFlowProvider must pause polling when pane is inactive");
+
+  const mentionChip = read("components/dashboard/mention-invocation-chip.tsx");
+  assert.match(mentionChip, /useNow\(1_000,\s*working\)/u, "MentionInstanceCallChip must stop ticking once settled");
+
+  const workIntent = read("components/dashboard/agent-work-intent.tsx");
+  assert.match(workIntent, /sharedClocksByWindow/u, "useNow must coalesce active timers into one shared clock per intervalMs");
+});

@@ -12,6 +12,7 @@ import {
 } from "react";
 import { pageAuthorColor } from "@xmatrix/protocol";
 import { DocumentSessionPool } from "@/lib/document/document-session-pool";
+import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
 import { preloadDocumentEditor } from "./lazy-document-editor";
 import { preloadPagesSurface } from "./lazy-pages-surface";
 
@@ -46,7 +47,7 @@ export function DocumentSessionPoolProvider({
   readonly token: string | null | undefined;
   readonly children: ReactNode;
 }) {
-  const [pool] = useState(() => new DocumentSessionPool());
+  const [pool] = useState(() => new DocumentSessionPool(warmSessionPoolBudget()));
   const latestRef = useRef({ spaceId, userId, userName, token });
   latestRef.current = { spaceId, userId, userName, token };
   const hoverTimerRef = useRef<{ pageId: string; id: number } | null>(null);
