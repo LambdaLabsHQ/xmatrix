@@ -25,6 +25,13 @@ test("a language no grammar knows stays plain ink", () => {
   assert.equal(highlightCode(hljs, "anything", "not-a-language"), null);
 });
 
+test("large unlabelled code blocks skip 12-grammar auto-detection to keep mobile scrolling fast", () => {
+  const bigJson = `{\n${Array.from({ length: 200 }, (_, i) => `  "key_${i}": "value_${i}"`).join(",\n")}\n}`;
+  assert.ok(bigJson.length > 4_000);
+  assert.equal(highlightCode(hljs, bigJson, ""), null);
+  assert.match(highlightCode(hljs, bigJson, "json"), /hljs-/);
+});
+
 test("a Norn program shows who is asked, what is asked and the outcomes it handles", () => {
   hljs.registerLanguage("norn", require("./norn-grammar.ts").default);
   const html = highlightCode(hljs, `// review

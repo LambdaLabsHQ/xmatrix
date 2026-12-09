@@ -97,3 +97,18 @@ test("video uploads skip main-thread mobile transcoding, release video decoders 
   const rowFrames = read("components/dashboard/row-frames.ts");
   assert.match(rowFrames, /max-md:backdrop-blur-none/u, "message meta pills must disable backdrop-blur on mobile");
 });
+
+test("mobile GPU/thermal boundaries stay off Android SVG lens, 24px mobile blur override, universal inert restyle, and hidden mobile details rail", () => {
+  const globals = read("app/globals.css");
+  assert.doesNotMatch(globals, /blur\(24px\)/u, "globals.css must not reintroduce mobile 24px backdrop-filter blur override");
+
+  const materials = read("app/themes/materials.css");
+  assert.doesNotMatch(materials, /\.xmatrix-app\.xmatrix-app\.xmatrix-app\s*\*/u, "materials.css must not apply a mobile universal * rule");
+
+  const lens = read("components/ui/liquid-glass-lens.tsx");
+  assert.match(lens, /Android\|Mobile/u, "LiquidGlassLens must disable Canvas-PNG + SVG feDisplacementMap refraction on mobile/Android");
+
+  const shellView = read("components/dashboard/workspace-shell-view.tsx");
+  assert.doesNotMatch(shellView, /\[&\[inert\]_\*\]/u, "mobile dock panes must not apply universal [inert] * restyle selectors");
+  assert.match(shellView, /\(\(canDockDesktopDetails && desktopDetailsOpen\) \|\| mobileChannelDetailsOpen\)/u, "ChannelDetails must stay gated by canDockDesktopDetails on mobile viewports");
+});

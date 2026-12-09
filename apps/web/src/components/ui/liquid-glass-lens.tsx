@@ -93,7 +93,13 @@ function isLensCapable() {
     return false;
   }
   const ua = navigator.userAgent;
-  const chromium = /(Chrome|Chromium|Edg|OPR|Electron)\//.test(ua) && !/\b(Firefox|FxiOS|CriOS|EdgiOS)\//.test(ua);
+  const mobileOrCoarse =
+    /\b(Android|Mobile|iPhone|iPad|iPod)\b/i.test(ua) ||
+    (window.matchMedia?.("(pointer: coarse)").matches ?? false);
+  const chromium =
+    !mobileOrCoarse &&
+    /(Chrome|Chromium|Edg|OPR|Electron)\//.test(ua) &&
+    !/\b(Firefox|FxiOS|CriOS|EdgiOS)\//.test(ua);
   const reduced = window.matchMedia?.("(prefers-reduced-transparency: reduce)").matches ?? false;
   capable = chromium && !reduced && CSS.supports("backdrop-filter", 'url("#x") blur(1px)');
   return capable;

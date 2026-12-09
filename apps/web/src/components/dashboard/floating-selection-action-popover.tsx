@@ -114,6 +114,10 @@ export function FloatingSelectionActionPopover<T>({
     }
   }, []);
 
+  const floatingRef = useRef<FloatingSelectionState<T> | null>(null);
+  floatingRef.current = floating;
+  const scheduleSyncRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     if (!enabled) {
       pressingPopoverRef.current = false;
@@ -158,9 +162,14 @@ export function FloatingSelectionActionPopover<T>({
       setFloating(next);
     };
     const schedule = () => {
+      if (!floatingRef.current && typeof window !== "undefined") {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      }
       if (frameId) window.cancelAnimationFrame(frameId);
       frameId = window.requestAnimationFrame(sync);
     };
+    scheduleSyncRef.current = schedule;
     const handleMouseUp = (event: MouseEvent) => {
       lastPointerRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
       schedule();
@@ -193,8 +202,8 @@ export function FloatingSelectionActionPopover<T>({
     window.addEventListener("pointerup", releasePressLater);
     window.addEventListener("pointercancel", releasePressLater);
     window.addEventListener("touchend", releasePressLater);
-    const unsubViewport = subscribeViewportLayoutEvents(schedule);
     return () => {
+      scheduleSyncRef.current = () => {};
       if (frameId) window.cancelAnimationFrame(frameId);
       clearPressReleaseTimer();
       pressingPopoverRef.current = false;
@@ -206,9 +215,14 @@ export function FloatingSelectionActionPopover<T>({
       window.removeEventListener("pointerup", releasePressLater);
       window.removeEventListener("pointercancel", releasePressLater);
       window.removeEventListener("touchend", releasePressLater);
-      unsubViewport();
     };
   }, [clearPressReleaseTimer, containerRef, enabled]);
+
+  const hasFloating = floating !== null;
+  useEffect(() => {
+    if (!enabled || !hasFloating) return;
+    return subscribeViewportLayoutEvents(() => scheduleSyncRef.current());
+  }, [enabled, hasFloating]);
 
   if (!enabled || !floating || typeof document === "undefined") return null;
 
