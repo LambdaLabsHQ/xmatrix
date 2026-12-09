@@ -60,9 +60,9 @@ export function usageOf(connected: ReadonlySet<string>): ConnectorUsage[] {
       return [{
         command, effect: action.effect, via: callable ? "call" as const : "send" as const,
         description: action.description + (executor?.callerOnly
-          ? ` Run xmatrix call "${command}": the result returns to you alone and is always masked in the Channel; it cannot run as a Channel message.`
+          ? ` Run xmatrix call (caller-only; masked in Channel).`
           : callable
-          ? ` Run xmatrix call "${command}" for a normal Channel result; add --private only to mask the result. Invocation parameters are visible in both modes; private originals are also visible to the calling Agent’s Human owner in the Web for ${privateDays} days.`
+          ? ` Run xmatrix call (--private masks Channel output; Human owner in the Web for ${privateDays} days).`
           : action.effect === "read" ? " It runs only as a Channel message (write it inside `⟦say⟧ … ⟦/say⟧`); xmatrix call cannot run it." : "") +
           (retention ? ` ${retention}` : ""),
       }];

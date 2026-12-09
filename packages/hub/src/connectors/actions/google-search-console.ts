@@ -1,32 +1,25 @@
 import { record } from "../command-support";
-import { providerJson, ProviderRequestError } from "../http";
+import { createDeclarativeGatewayActions } from "../gateway";
+import { describeGoogleError } from "../google-provider-error";
+import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import type { ConnectorAction } from "../provider";
 import { quoteRetrievedText } from "./common";
-import { pageUrl, searchConsoleProperty, searchConsoleSite, searchConsoleSiteContains } from "./google-search-console-site";
-import { GOOGLE_SEARCH_CONSOLE_SCHEMA_ACTION } from "./google-search-console-schema";
-import { GOOGLE_SITE_VERIFICATION_ACTIONS } from "./google-site-verification";
-import { searchAnalyticsOptions } from "./google-search-analytics";
-import { describeGoogleError } from "../google-provider-error";
 import { googleHeaders } from "./google-headers";
 import { cell } from "./google-report";
-
-/*
- * Google Search Console (Search Console API v1 / webmasters v3). The grant is
- * `webmasters` and `siteverification` scopes; Google decides
- * whether the connected account may read or submit for it.
- */
+import { searchAnalyticsOptions } from "./google-search-analytics";
+import { GOOGLE_SEARCH_CONSOLE_SCHEMA_ACTION } from "./google-search-console-schema";
+import { pageUrl, searchConsoleProperty, searchConsoleSite, searchConsoleSiteContains } from "./google-search-console-site";
 
 const API = "https://www.googleapis.com/webmasters/v3";
 const INSPECT = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect";
+const VERIFICATION_SCOPE = "https://www.googleapis.com/auth/siteverification";
 const MAX_LINES = 250;
+const SITE_PARAM = { siteUrl: /^[^\s]{1,2000}$/u };
+const SITEMAP_PARAMS = { siteUrl: /^[^\s]{1,2000}$/u, feedpath: /^https?:\/\/[^\s]{1,2000}$/u };
+const VERIFY_ID = { id: /^[^\s]{1,2048}$/u };
 
 function siteUrl(site: string, path = ""): string {
   return `${API}/sites/${encodeURIComponent(site)}${path}`;
-}
-
-function siteOnly(statement: { target: string; text: string }, usage: string, parseSite: (target: string) => string | undefined = searchConsoleSite): Record<string, string> | string {
-  const site = parseSite(statement.target);
-  return site && !statement.text.trim() ? { site } : usage;
 }
 
 function formatPlatformProperty(value: unknown): string | undefined {
@@ -35,54 +28,56 @@ function formatPlatformProperty(value: unknown): string | undefined {
     typeof platform.handle === "string" ? cell(platform.handle) : ""].filter(Boolean);
   return parts.length ? parts.join(" ") : undefined;
 }
-
 function siteAndPage(statement: { target: string; text: string }, usage: string): Record<string, string> | string {
   const site = searchConsoleSite(statement.target);
   const page = pageUrl(statement.text.trim());
   return site && page && searchConsoleSiteContains(site, page) ? { site, page: page.href } : usage;
 }
 
+function requireVerificationScope({ context }: { context: { credentials: Readonly<Record<string, string>> } }): void {
+  if (!new Set(context.credentials.oauthScopes?.split(/\s+/u)).has(VERIFICATION_SCOPE)) {
+    throw new ProviderRequestError(403, "Reconnect Google Search Console to authorize site verification; existing Search Console actions still work");
+  }
+}
+
+const GSC_GATEWAY = createDeclarativeGatewayActions({
+  providerId: "googlesearchconsole",
+  providerName: "Google Search Console",
+  requires: ["oauthToken"],
+  resolveUrl: (_credentials, path) => providerUrl("https://www.googleapis.com", path),
+  headers: credentials => googleHeaders(credentials, "Google Search Console"),
+  describeError: describeGoogleError,
+  recipes: [
+    "URL-encode property URLs and sitemap URLs in path segments (e.g. `sc-domain%3Aexample.com` or `https%3A%2F%2Fwww.example.com%2F`).",
+    "Site Verification routes (`/siteVerification/v1/...`) require the `siteverification` OAuth scope on the connection.",
+  ],
+  routes: [
+    { method: "GET", pattern: "/webmasters/v3/sites", effect: "read", summary: "List Search Console properties" },
+    { method: "GET", pattern: "/webmasters/v3/sites/{siteUrl}", effect: "read", params: SITE_PARAM, summary: "Read one Search Console property" },
+    { method: "PUT", pattern: "/webmasters/v3/sites/{siteUrl}", effect: "write", params: SITE_PARAM, allowMissingSnapshot: true, summary: "Add a Search Console property" },
+    { method: "DELETE", pattern: "/webmasters/v3/sites/{siteUrl}", effect: "write", params: SITE_PARAM, summary: "Remove a Search Console property" },
+    { method: "GET", pattern: "/webmasters/v3/sites/{siteUrl}/sitemaps", effect: "read", params: SITE_PARAM, summary: "List submitted sitemaps for a property" },
+    { method: "GET", pattern: "/webmasters/v3/sites/{siteUrl}/sitemaps/{feedpath}", effect: "read", params: SITEMAP_PARAMS, summary: "Read one submitted sitemap" },
+    { method: "PUT", pattern: "/webmasters/v3/sites/{siteUrl}/sitemaps/{feedpath}", effect: "write", params: SITEMAP_PARAMS, allowMissingSnapshot: true, summary: "Submit or resubmit a sitemap" },
+    { method: "DELETE", pattern: "/webmasters/v3/sites/{siteUrl}/sitemaps/{feedpath}", effect: "write", params: SITEMAP_PARAMS, summary: "Remove a sitemap submission" },
+    { method: "POST", pattern: "/webmasters/v3/sites/{siteUrl}/searchAnalytics/query", effect: "read", params: SITE_PARAM, summary: "Query raw Search Analytics rows" },
+    { method: "POST", pattern: "/siteVerification/v1/token", effect: "read", guard: requireVerificationScope, summary: "Generate a DNS/HTML site verification token" },
+    { method: "GET", pattern: "/siteVerification/v1/webResource", effect: "read", guard: requireVerificationScope, summary: "List verified site resources and owners" },
+    { method: "POST", pattern: "/siteVerification/v1/webResource", effect: "write", snapshotPath: null, guard: requireVerificationScope, summary: "Verify site ownership (?verificationMethod=DNS_TXT|...)" },
+    { method: "GET", pattern: "/siteVerification/v1/webResource/{id}", effect: "read", params: VERIFY_ID, guard: requireVerificationScope, summary: "Read one verified site resource" },
+    { method: "PUT", pattern: "/siteVerification/v1/webResource/{id}", effect: "write", params: VERIFY_ID, guard: requireVerificationScope, summary: "Replace verified resource owner list" },
+    { method: "DELETE", pattern: "/siteVerification/v1/webResource/{id}", effect: "write", params: VERIFY_ID, guard: requireVerificationScope, summary: "Unverify connected account ownership" },
+  ],
+});
+
 export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
-  ...GOOGLE_SITE_VERIFICATION_ACTIONS,
+  ...GSC_GATEWAY,
   api_schema: GOOGLE_SEARCH_CONSOLE_SCHEMA_ACTION,
-  ...Object.fromEntries((["get_site", "add_site", "delete_site"] as const).map(id => {
-    const method = id === "get_site" ? "GET" : id === "add_site" ? "PUT" : "DELETE";
-    return [id, { effect: method === "GET" ? "read" : "write", requires: ["oauthToken"],
-      parse: statement => siteOnly(statement, "name an exact Search Console property", method === "GET" ? searchConsoleProperty : searchConsoleSite),
-      async execute({ credentials }, input) {
-        const result = await providerJson(siteUrl(input.site!), { method, describeError: describeGoogleError, headers: googleHeaders(credentials, "Google Search Console") });
-        if (method === "GET" && (result.siteUrl !== input.site || typeof result.permissionLevel !== "string")) {
-          throw new ProviderRequestError(502, "Google did not return the requested property");
-        }
-        const platform = method === "GET" ? formatPlatformProperty(result.platformProperty) : undefined;
-        const siteDetails = platform ? `${cell(result.permissionLevel)}\t${platform}` : cell(result.permissionLevel);
-        return { summary: method === "GET" ? `Property ${input.site}:\n` + quoteRetrievedText(siteDetails) :
-          method === "PUT" ? `Added ${input.site} to the connected account; ownership verification is a separate step.` :
-          `Removed ${input.site} from the connected account's Search Console property list; site content is unchanged.` };
-      },
-    } satisfies ConnectorAction];
-  })),
-  ...Object.fromEntries((["get_sitemap", "delete_sitemap"] as const).map(id => {
-    const method = id === "get_sitemap" ? "GET" : "DELETE";
-    return [id, { effect: method === "GET" ? "read" : "write", requires: ["oauthToken"],
-      parse: statement => siteAndPage(statement, "name a property and a sitemap URL inside it"),
-      async execute({ credentials }, input) {
-        const result = await providerJson(siteUrl(input.site!, `/sitemaps/${encodeURIComponent(input.page!)}`), {
-          method, describeError: describeGoogleError, headers: googleHeaders(credentials, "Google Search Console") });
-        if (method === "GET" && result.path !== input.page) throw new ProviderRequestError(502, "Google did not return the requested sitemap");
-        return { summary: method === "GET" ? `Sitemap ${input.page}:\n` + quoteRetrievedText(JSON.stringify(result), 16_000) :
-          `Removed sitemap ${input.page} from ${input.site}; the sitemap file is unchanged.` };
-      },
-    } satisfies ConnectorAction];
-  })),
   list_sites: {
     effect: "read", requires: ["oauthToken"],
-    parse(statement) {
-      return statement.target === "*" && !statement.text.trim() ? {} : "use @googlesearchconsole:list_sites:*";
-    },
+    parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "use @googlesearchconsole:list_sites:*",
     async execute({ credentials }) {
       const result = await providerJson(`${API}/sites`, { describeError: describeGoogleError, headers: googleHeaders(credentials, "Google Search Console") });
-      // Google omits siteEntry entirely when the account has no properties.
       if (result.siteEntry !== undefined && !Array.isArray(result.siteEntry)) {
         throw new ProviderRequestError(502, "Google did not return a Search Console site list");
       }
@@ -132,28 +127,6 @@ export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
           (rows.length ? lines.join("\n") : "(no data for this range)"), 16_000) };
     },
   },
-  list_sitemaps: {
-    effect: "read", requires: ["oauthToken"],
-    parse: statement => siteOnly(statement, "name a property: sc-domain:example.com or https://www.example.com/"),
-    async execute({ credentials }, input) {
-      const result = await providerJson(siteUrl(input.site!, "/sitemaps"), { describeError: describeGoogleError, headers: googleHeaders(credentials, "Google Search Console") });
-      if (result.sitemap !== undefined && !Array.isArray(result.sitemap)) {
-        throw new ProviderRequestError(502, "Google did not return a sitemap list");
-      }
-      const sitemaps = (result.sitemap as unknown[] | undefined) ?? [];
-      const lines = ["path\tlast submitted\tlast downloaded\tpending\terrors\twarnings\tsubmitted/indexed",
-        ...sitemaps.slice(0, MAX_LINES).map(value => {
-          const sitemap = record(value);
-          const contents = Array.isArray(sitemap.contents) ? sitemap.contents.map(item => {
-            const content = record(item);
-            return `${cell(content.type)} ${cell(content.submitted)}/${cell(content.indexed ?? "-")}`;
-          }).join(", ") : "";
-          return [cell(sitemap.path), cell(sitemap.lastSubmitted), cell(sitemap.lastDownloaded), cell(sitemap.isPending),
-            cell(sitemap.errors), cell(sitemap.warnings), contents].join("\t");
-        })];
-      return { summary: `Sitemaps for ${input.site}:\n` + quoteRetrievedText(sitemaps.length ? lines.join("\n") : "(no sitemaps submitted)") };
-    },
-  },
   inspect_url: {
     effect: "read", requires: ["oauthToken"],
     parse(statement) {
@@ -188,7 +161,6 @@ export const GOOGLE_SEARCH_CONSOLE_ACTIONS: Record<string, ConnectorAction> = {
   },
 };
 
-/** Confirm the grant with a real read; the property list is not stored. */
 export async function verifyGoogleSearchConsole(credentials: Readonly<Record<string, string>>): Promise<void> {
   const result = await providerJson(`${API}/sites`, { describeError: describeGoogleError, headers: googleHeaders(credentials, "Google Search Console") });
   if (result.siteEntry !== undefined && !Array.isArray(result.siteEntry)) {
@@ -197,5 +169,4 @@ export async function verifyGoogleSearchConsole(credentials: Readonly<Record<str
 }
 
 export { searchConsoleProperty, searchConsoleSite } from "./google-search-console-site";
-
 export { searchAnalyticsOptions } from "./google-search-analytics";

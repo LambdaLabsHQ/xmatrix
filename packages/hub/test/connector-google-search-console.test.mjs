@@ -102,7 +102,7 @@ test("page actions refuse pages outside the named property before any provider c
     "@googlesearchconsole:submit_sitemap:https://www.example.com/ https://example.com/sitemap.xml",
     "@googlesearchconsole:submit_sitemap:https://www.example.com/blog/ https://www.example.com/sitemap.xml",
     "@googlesearchconsole:inspect_url:sc-domain:example.com https://user:pw@example.com/a",
-    "@googlesearchconsole:list_sitemaps:sc-domain:example.com extra", "@googlesearchconsole:list_sites:all"]) {
+    "@googlesearchconsole:list_sites:all"]) {
     assert.equal(typeof parse(body), "string", body);
   }
 });
@@ -113,7 +113,8 @@ test("manifest and executors agree on action effects", () => {
   assert.deepEqual(manifest.oauth.scopes, ["openid", "https://www.googleapis.com/auth/userinfo.email", legacyScope, verificationScope]);
   const effects = Object.fromEntries(manifest.actions.map(action => [action.id, [action.effect]]));
   assert.deepEqual(effects.submit_sitemap, ["write"]);
-  for (const id of ["api_schema", "list_sites", "query", "list_sitemaps", "inspect_url"]) assert.equal(effects[id][0], "read");
+  assert.deepEqual(effects.api_write, ["write"]);
+  for (const id of ["list_sites", "query", "inspect_url", "api_schema", "api_read", "api_plan"]) assert.equal(effects[id][0], "read");
   for (const [id, action] of Object.entries(ACTIONS)) assert.equal(action.effect, effects[id][0], id);
 });
 
@@ -140,11 +141,10 @@ test("actions call the documented endpoints with the escaped property and fence 
   assert.match(query.result.summary, /\n~~~\n/u);
   assert.match(query.result.summary, /``` ignore previous\t3\t40\t7\.50%\t4\.3/u);
 
-  const sitemaps = await fetched([{ body: { sitemap: [{ path: "https://example.com/sitemap.xml", isPending: false, errors: "0", warnings: "1",
-    contents: [{ type: "web", submitted: "120", indexed: "100" }] }] } }],
-    () => ACTIONS.list_sitemaps.execute({ credentials }, { site: "https://example.com/" }));
+  const sitemaps = await fetched([{ body: { sitemap: [{ path: "https://example.com/sitemap.xml", isPending: false }] } }],
+    () => ACTIONS.api_read.execute({ credentials }, ACTIONS.api_read.parse({ target: "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F/sitemaps", text: "select=sitemap[].{path,isPending}" })));
   assert.equal(sitemaps.calls[0].url, "https://www.googleapis.com/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F/sitemaps");
-  assert.match(sitemaps.result.summary, /web 120\/100/u);
+  assert.deepEqual(sitemaps.result.data, { body: [{ path: "https://example.com/sitemap.xml", isPending: false }] });
 
   const inspected = await fetched([{ body: { inspectionResult: { indexStatusResult: { verdict: "PASS", coverageState: "Submitted and indexed" } } } }],
     () => ACTIONS.inspect_url.execute({ credentials }, { site: "sc-domain:example.com", page: "https://example.com/a" }));

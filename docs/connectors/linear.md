@@ -9,28 +9,31 @@ An inaccessible object can return `Entity not found`, even when a separate
 personal Linear connection can read it. Check the workspace and team grant
 before reconnecting; xMatrix never tries another Space's credentials.
 
-## Discovery and reads
+## Discovery, shortcuts, and GraphQL REPL gateway
 
-Every invocation is `@linear:<action>:<target> <optional JSON>`. Run
-`xmatrix connector list` for current commands. Lists make one provider request,
-return at most 50 rows (25 by default), and expose `pageInfo.hasNextPage` and
-`pageInfo.endCursor`. Supply `{"after":"<endCursor>","limit":25}` for the next
-page. `includeArchived` is explicit. Text output is bounded at 12,000 characters;
-use a smaller page when large entries are omitted. Retrieved content is fenced,
-untrusted data. Links are never fetched as instructions or credentials.
+Linear keeps six ergonomic key-resolving task shortcuts (`workspace`, `search_issues`,
+`read_issue`, `create_issue`, `update_issue`, `comment`) and exposes the full
+Linear GraphQL model (teams, projects, cycles, labels, documents, milestones,
+project updates, relations, attachments, workflow states, and trash/archive
+lifecycle) through the unified GraphQL REPL gateway:
 
-| Actions | Target | Contents |
+- `@linear:graphql_schema:*` or `@linear:graphql_schema:<TypeName>` — inspect root operations or live-introspect a named GraphQL type.
+- `@linear:graphql_read:* [select=path]\nquery { ... }\n[---\n{variables}]` — bounded read-only GraphQL query (max depth 12, max 150 fields, subscriptions refused) returning structured `body: json` for Norn programs.
+- `@linear:graphql_plan:* intent="Why"\nmutation { ... }` — validate a mutation and compute its SHA-256 `digest` without writing.
+- `@linear:graphql_write:* digest=<sha256> intent="Why"\nmutation { ... }` — execute the mutation once after verifying the `digest`, confirming `success: true`, and returning structured `body: json`.
+
+Personal profile emails/avatars, API key and webhook mutations, and
+`permanentlyDelete` are blocked at the gateway. Retrieved content is fenced,
+untrusted data.
+
+| Shortcut Action | Target | Contents |
 | --- | --- | --- |
 | `workspace` | `*` | Connected workspace ID/name/key and current user ID/name |
-| `list_teams`, `list_users`, `list_project_statuses` | `*` | IDs for team, assignee and project-status selection; member reads omit email, avatars and full profiles |
-| `read_team` | Team key or UUID | Team identity and whether cycles are enabled |
-| `list_states`, `list_labels`, `list_cycles`, `list_projects` | Team key/UUID or `*` | Workflow state IDs, labels (including workspace labels), cycles and projects |
-| `list_issues`, `search_issues` | Team key/UUID or `*` | Task metadata, state, priority, assignee, project, cycle, parent and milestone |
+| `search_issues` | Team key/UUID or `*` | Task metadata, state, priority, assignee, project, cycle, parent and milestone |
 | `read_issue` | Issue key or UUID | Description, state and the first 20 comments; omissions are marked |
-| `list_comments`, `list_relations`, `list_subissues`, `list_attachments` | Issue key or UUID | Explicit cursor pages with resource IDs |
-| `read_project`, `read_cycle`, `read_comment`, `read_document` | Resource UUID | Selected resource content and metadata |
-| `list_milestones`, `list_project_updates` | Project UUID | Project milestone/status and health-update pages |
-| `list_documents` | `*` | Document IDs, titles and addresses |
+| `create_issue` | Team key or UUID | Create an issue from `<title>\n<description>` or typed JSON fields |
+| `update_issue` | Issue key or UUID | Edit issue fields, move team/state, assign/unassign, labels, due date and estimate |
+| `comment` | Issue key or UUID | Add a comment to an issue |
 
 Search accepts only the documented filters, not arbitrary GraphQL:
 

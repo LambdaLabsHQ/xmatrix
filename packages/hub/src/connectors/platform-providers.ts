@@ -59,7 +59,7 @@ import { receiveFeishuDelivery } from "./feishu-events";
 import { receiveGitLabDelivery } from "./gitlab-events";
 import { receiveJiraDelivery } from "./jira-events";
 import { receiveLinearDelivery } from "./linear-events";
-import { verifyNetlify } from "./netlify-api";
+import { NETLIFY_ACTIONS, verifyNetlify } from "./netlify-api";
 import { receivePagerDutyDelivery } from "./pagerduty-events";
 import { receiveSentryDelivery } from "./sentry-events";
 import { receiveSlackDelivery } from "./slack-events";
@@ -119,7 +119,7 @@ const PROVIDERS: Record<string, {
   stripe: { receive: (delivery) => receiveStripeDelivery(delivery), actions: STRIPE_ACTIONS, verify: verifyStripe },
   grafana: { receive: receiveGrafanaDelivery },
   opsgenie: { receive: receiveOpsgenieDelivery },
-  netlify: { receive: receiveNetlifyDelivery, verify: verifyNetlify },
+  netlify: { receive: receiveNetlifyDelivery, actions: NETLIFY_ACTIONS, verify: verifyNetlify },
   telegram: { receive: receiveTelegramDelivery, actions: TELEGRAM_ACTIONS, verify: verifyTelegram },
   teams: { actions: TEAMS_ACTIONS },
   googlechat: { actions: GOOGLE_CHAT_ACTIONS },

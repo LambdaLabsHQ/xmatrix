@@ -1,4 +1,5 @@
-import { providerJson, ProviderRequestError } from "../http";
+import { createDeclarativeGatewayActions } from "../gateway";
+import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import type { ConnectorAction, ConnectorActionStatement } from "../provider";
 import { requireText } from "./common";
 import { taskContextExcerpt } from "./task-context";
@@ -32,7 +33,40 @@ export async function verifyBitbucket(credentials: Readonly<Record<string, strin
   }
 }
 
+function scrubMentionsDeep(value: unknown): unknown {
+  if (typeof value === "string") return withoutMentions(value);
+  if (Array.isArray(value)) return value.map(scrubMentionsDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubMentionsDeep(v)]));
+  }
+  return value;
+}
+
+const BB_REPO = { workspace: /^[a-z0-9][a-z0-9_.-]{0,99}$/u, repo: /^[a-z0-9][a-z0-9_.-]{0,99}$/u };
+const BITBUCKET_GATEWAY = createDeclarativeGatewayActions({
+  providerId: "bitbucket",
+  providerName: "Bitbucket",
+  requires: ["oauthToken"],
+  resolveUrl: (_credentials, path) => providerUrl("https://api.bitbucket.org", path),
+  headers: credentials => headers(credentials),
+  omitOutputKey: key => /^(?:account_id|email|avatar)$/iu.test(key),
+  transformOutput: scrubMentionsDeep,
+  routes: [
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}", effect: "read", params: BB_REPO, summary: "Read repository metadata" },
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}/pullrequests", effect: "read", params: BB_REPO, summary: "List pull requests" },
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}/pullrequests/{id}", effect: "read", params: BB_REPO, summary: "Read one pull request" },
+    { method: "POST", pattern: "/2.0/repositories/{workspace}/{repo}/pullrequests", effect: "write", params: BB_REPO, snapshotPath: null, summary: "Open a pull request" },
+    { method: "PUT", pattern: "/2.0/repositories/{workspace}/{repo}/pullrequests/{id}", effect: "write", params: BB_REPO, summary: "Update a pull request" },
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}/pullrequests/{id}/comments", effect: "read", params: BB_REPO, summary: "List pull request comments" },
+    { method: "POST", pattern: "/2.0/repositories/{workspace}/{repo}/pullrequests/{id}/comments", effect: "write", params: BB_REPO, snapshotPath: null, summary: "Comment on a pull request" },
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}/commits", effect: "read", params: BB_REPO, summary: "List repository commits" },
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}/refs/branches", effect: "read", params: BB_REPO, summary: "List repository branches" },
+    { method: "GET", pattern: "/2.0/repositories/{workspace}/{repo}/pipelines/", effect: "read", params: BB_REPO, summary: "List Bitbucket Pipelines runs" },
+  ],
+});
+
 export const BITBUCKET_ACTIONS: Record<string, ConnectorAction> = {
+  ...BITBUCKET_GATEWAY,
   read_pull_request: {
     effect: "read", requires: ["oauthToken"],
     parse(statement) {

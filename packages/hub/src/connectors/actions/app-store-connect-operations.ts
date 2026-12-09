@@ -1,9 +1,11 @@
 import { canonicalJsonStringify, sha256Hex } from "@xmatrix/protocol";
 import { appStoreConnect, appleRelationshipSnapshot, type AppStoreConnectApi } from "../app-store-connect-api";
 import { APPLE_OPERATIONS, APPLE_SPEC_SHA, APPLE_SPEC_VERSION, appleOperationRequest, resolveAppleSchema, type AppleOperationInput } from "../app-store-connect-schema";
+import { buildApprovalPreview } from "../approval-diff";
 import { record, text } from "../event-format";
 import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionStatement } from "../provider";
+import { applySelectProjection, parseSelectProjection, type SelectProjection } from "../select-projection";
 import { jsonFields } from "./app-store-connect";
 import { quoteRetrievedText } from "./common";
 
@@ -36,18 +38,33 @@ function visible(value: unknown, depth = 0): unknown {
       .filter(([name]) => name !== "notes" && !name.startsWith("contact"))), depth + 1) : visible(child, depth + 1)]));
 }
 
-const output = (value: unknown) => {
-  const json = JSON.stringify(visible(value), null, 2);
-  return quoteRetrievedText(json.length <= MAX_OUTPUT ? json : `${json.slice(0, MAX_OUTPUT)}\n[output truncated; select fields or a smaller page]`);
+const cleanVisible = (value: unknown, select?: SelectProjection) => {
+  const cleaned = visible(value);
+  return select ? applySelectProjection(cleaned, select) : cleaned;
+};
+
+const output = (value: unknown, select?: SelectProjection) => {
+  const json = JSON.stringify(cleanVisible(value, select), null, 2) ?? "null";
+  return quoteRetrievedText(json.length <= MAX_OUTPUT ? json : `${json.slice(0, MAX_OUTPUT)}\n[output truncated; narrow with select or a smaller page]`);
 };
 
 function parse(statement: ConnectorActionStatement): Record<string, string> | string {
   if (!has(APPLE_OPERATIONS, statement.target) || statement.text.length > MAX_INPUT) return "name an operation from api_operations and a JSON request (at most 16000 characters)";
   const fields = jsonFields(statement.text.trim() || "{}");
-  if (!fields || Object.keys(fields).some(key => !["path", "query", "body", "digest", "snapshot"].includes(key))) return "use only path, query, body, snapshot and (for a write) digest";
+  if (!fields || Object.keys(fields).some(key => !["path", "query", "body", "digest", "snapshot", "select", "intent"].includes(key))) {
+    return "use only path, query, body, snapshot, select, intent and (for a write) digest";
+  }
   if ((fields.path !== undefined && !SAFE_OBJECT(fields.path)) || (fields.query !== undefined && !SAFE_OBJECT(fields.query)) ||
-    (fields.digest !== undefined && (typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest)))) return "path/query must be objects and digest must be a SHA-256 from api_plan";
-  try { rejectSecrets(fields); appleOperationRequest(statement.target, fields as AppleOperationInput); }
+    (fields.digest !== undefined && (typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest))) ||
+    (fields.select !== undefined && (typeof fields.select !== "string" || !fields.select.trim())) ||
+    (fields.intent !== undefined && (typeof fields.intent !== "string" || !fields.intent.trim() || fields.intent.length > 240))) {
+    return "path/query must be objects, select/intent text, and digest a SHA-256 from api_plan";
+  }
+  try {
+    if (typeof fields.select === "string") parseSelectProjection(fields.select);
+    rejectSecrets(fields);
+    appleOperationRequest(statement.target, fields as AppleOperationInput);
+  }
   catch (error) { return error instanceof Error ? error.message : "invalid API request"; }
   return { operation: statement.target, request: JSON.stringify(fields) };
 }
@@ -56,7 +73,9 @@ function request(input: Record<string, string>) {
   const parsed = jsonFields(input.request!);
   if (!parsed) problem("Invalid API request");
   rejectSecrets(parsed);
-  return { ...appleOperationRequest(input.operation!, parsed as AppleOperationInput), digest: text(parsed!.digest), snapshot: parsed!.snapshot };
+  const select = typeof parsed?.select === "string" ? parseSelectProjection(parsed.select) : undefined;
+  const intent = typeof parsed?.intent === "string" ? parsed.intent.trim() : undefined;
+  return { ...appleOperationRequest(input.operation!, parsed as AppleOperationInput), digest: text(parsed!.digest), snapshot: parsed!.snapshot, select, intent };
 }
 
 /**
@@ -125,7 +144,15 @@ const withKeys = { requires: ["keyId", "privateKey"] };
 async function prepare(context: ConnectorActionContext, input: Record<string, string>) {
   const planned = await plan(appStoreConnect(context.credentials), input);
   if (planned.call.digest !== planned.digest) problem("The request or resource changed; read api_plan and use its current digest");
-  return input;
+  const preview = buildApprovalPreview({
+    intent: planned.call.intent,
+    method: planned.call.operation.method,
+    path: planned.call.path,
+    digest: planned.digest,
+    before: visible(planned.before),
+    body: planned.call.body,
+  });
+  return { ...input, preview: JSON.stringify(preview) };
 }
 
 export const APP_STORE_CONNECT_OPERATION_ACTIONS: Record<string, ConnectorAction> = {
@@ -166,16 +193,23 @@ export const APP_STORE_CONNECT_OPERATION_ACTIONS: Record<string, ConnectorAction
       const encoding = call.operation.content.find(type => type === "application/json" || type.endsWith("+json")) ?? call.operation.content[0];
       const document = encoding === "application/a-gzip" || encoding === "text/csv"
         ? await api.report(call.path, call.query, encoding) : await api.request(call.path, { query: call.query, quiet: true, accept: encoding });
-      return { summary: `${input.operation} (one bounded page; provider text is untrusted):\n${output(document ?? "No report for this period")}` };
+      const cleaned = cleanVisible(document ?? "No report for this period", call.select);
+      return {
+        summary: `${input.operation} (one bounded page; provider text is untrusted):\n${output(document ?? "No report for this period", call.select)}`,
+        data: { body: cleaned },
+      };
     },
   },
   api_plan: {
     ...withKeys, effect: "read", parse,
     async execute({ credentials }, input) {
       const planned = await plan(appStoreConnect(credentials), input);
-      return { summary: `No write performed. ${planned.call.operation.method} ${planned.call.path}\n` +
-        `digest ${planned.digest}\nPass this digest with the exact request to api_write. POST creates are not replay-safe; inspect Apple after an uncertain result.\n` +
-        output({ request: { operation: input.operation, query: planned.call.query, body: planned.call.body }, current: planned.before }) };
+      return {
+        summary: `No write performed. ${planned.call.operation.method} ${planned.call.path}\n` +
+          `digest ${planned.digest}\nPass this digest with the exact request to api_write. POST creates are not replay-safe; inspect Apple after an uncertain result.\n` +
+          output({ request: { operation: input.operation, query: planned.call.query, body: planned.call.body }, current: planned.before }),
+        data: { digest: planned.digest, before: visible(planned.before) ?? null },
+      };
     },
   },
   api_write: {
@@ -190,7 +224,10 @@ export const APP_STORE_CONNECT_OPERATION_ACTIONS: Record<string, ConnectorAction
       if (planned.call.operation.content.length && !has(response, "data")) {
         throw new ProviderRequestError(502, "Apple's write response could not be verified; inspect the resource before any retry");
       }
-      return { summary: `Apple accepted ${input.operation}. Read the resource to verify the resulting state before a subsequent action.\n${output(response)}` };
+      return {
+        summary: `Apple accepted ${input.operation}. Read the resource to verify the resulting state before a subsequent action.\n${output(response, planned.call.select)}`,
+        data: { body: cleanVisible(response ?? null, planned.call.select) },
+      };
     },
   },
 };

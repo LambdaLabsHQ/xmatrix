@@ -35,6 +35,8 @@ const GITHUB_BRANCH_FIELDS = [field("branch", "string"), field("defaultBranch", 
 
 /** What every action answers: the receipt's words, and the link it gave when it gave one. */
 const ACTION_OUTPUT: readonly ConnectorFieldSpec[] = [field("summary", "string"), field("url", "string", false)];
+const GATEWAY_READ_OUTPUT: readonly ConnectorFieldSpec[] = [...ACTION_OUTPUT, field("body", "json")];
+const GATEWAY_PLAN_OUTPUT: readonly ConnectorFieldSpec[] = [...ACTION_OUTPUT, field("digest", "string"), field("before", "json")];
 /** Extra structured fields a read action returns alongside `summary` and `url`. */
 const ACTION_OUTPUTS: Readonly<Record<string, Readonly<Record<string, readonly ConnectorFieldSpec[]>>>> = {
   cloudflare: {
@@ -42,6 +44,14 @@ const ACTION_OUTPUTS: Readonly<Record<string, Readonly<Record<string, readonly C
     query_logs: [...ACTION_OUTPUT, field("counts", "json")],
   },
 };
+function actionOutputFor(app: string, actionId: string): readonly ConnectorFieldSpec[] {
+  const explicit = ACTION_OUTPUTS[app]?.[actionId];
+  if (explicit) return explicit;
+  if (actionId === "api_read" || actionId === "graphql_read" || actionId === "mcp_read"
+      || actionId === "api_write" || actionId === "graphql_write" || actionId === "mcp_write") return GATEWAY_READ_OUTPUT;
+  if (actionId === "api_plan" || actionId === "graphql_plan") return GATEWAY_PLAN_OUTPUT;
+  return ACTION_OUTPUT;
+}
 /** An action as a Channel command writes it: `@app:action:<target> <text>`. */
 const commandAction = (name: string, effect: "read" | "write", output: readonly ConnectorFieldSpec[] = ACTION_OUTPUT): ConnectorActionSpec =>
   ({ name, effect, input: [field("target", "string"), field("text", "string")], output });
@@ -63,11 +73,10 @@ function manifestActions(app: string): readonly ConnectorActionSpec[] {
   if (app === "github") return [];
   const declared = APP_CONNECTOR_PROVIDER_MANIFESTS.find(manifest => manifest.id === app)?.actions ?? [];
   const fields = FIELD_ACTIONS[app] ?? [];
-  const outputs = ACTION_OUTPUTS[app] ?? {};
   return declared.filter(action => Boolean(action.effect)).map(action => {
     const custom = fields.find(spec => spec.name === action.id);
     if (custom) return { ...custom, effect: action.effect };
-    return commandAction(action.id, action.effect!, outputs[action.id] ?? ACTION_OUTPUT);
+    return commandAction(action.id, action.effect!, actionOutputFor(app, action.id));
   });
 }
 
