@@ -69,6 +69,10 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   }
   assert.equal(warm.jobs["warm-node"].concurrency["cancel-in-progress"], true);
   assert.equal(warm.jobs["warm-web"].concurrency["cancel-in-progress"], true);
+  assert.equal(
+    warm.jobs["warm-web"].concurrency.group,
+    "ci-cache-warm-web-${{ matrix.scope }}",
+  );
   assert.equal(warm.jobs["warm-rust"].concurrency["cancel-in-progress"], true);
 
   // Node and Rust cache steps share composite actions between ci.yml and ci-cache-warm.yml.
@@ -84,21 +88,47 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.ok(stepByUses(ci.jobs["rust-cli"].steps, "./.github/actions/rust-cli-kache-save"));
   assert.ok(stepByUses(warm.jobs["warm-rust"].steps, "./.github/actions/rust-cli-kache-save"));
 
-  // Web cache key parity: same-lockfile Next.js cache and product Turbo scope.
+  // Web cache key parity: same-lockfile Next.js cache and Turbo scopes that
+  // match fast-tier `ci.yml` (`product`, `web-check`, `web-unit`).
   const ciWebSteps = ci.jobs.web.steps;
-  const warmWebSteps = warm.jobs["warm-web"].steps;
+  const warmWeb = warm.jobs["warm-web"];
+  const warmWebSteps = warmWeb.steps;
+  const warmWebMatrix = warmWeb.strategy.matrix.include;
+  assert.deepEqual(
+    warmWebMatrix.map((entry) => ({
+      scope: entry.scope,
+      partition: entry.partition,
+      next: entry.next,
+    })),
+    [
+      { scope: "product", partition: "web-build", next: "true" },
+      { scope: "web-check", partition: "web-check", next: "false" },
+      { scope: "web-unit", partition: "web-unit", next: "false" },
+    ],
+  );
   const ciNext = stepById(ciWebSteps, "next-cache");
   const warmNext = stepById(warmWebSteps, "next-cache");
+  assert.equal(warmNext.if, "matrix.next == 'true'");
   assert.equal(warmNext.with.path, ciNext.with.path);
   assert.equal(warmNext.with.key, ciNext.with.key);
   assert.equal(warmNext.with["restore-keys"].trim(), ciNext.with["restore-keys"].trim());
+  assert.match(stepByName(warmWebSteps, "Save the Next.js build cache").if, /matrix\.next == 'true'/u);
 
   const ciWebTurbo = stepById(ciWebSteps, "turbo-cache");
   const warmWebTurbo = stepById(warmWebSteps, "turbo-cache");
   assert.equal(warmWebTurbo.with.path, ciWebTurbo.with.path);
+  assert.equal(warmWebTurbo.with.key, ciWebTurbo.with.key);
   assert.equal(
-    warmWebTurbo.with.key,
-    ciWebTurbo.with.key.replace("${{ matrix.scope }}", "product"),
+    warmWebTurbo.with["restore-keys"].trim(),
+    ciWebTurbo.with["restore-keys"].trim(),
+  );
+  assert.equal(
+    stepByName(warmWebSteps, "Save the Turbo cache").with.key,
+    stepByName(ciWebSteps, "Save the Turbo cache").with.key,
+  );
+  assert.match(
+    stepByName(warmWebSteps, "Warm fixture Web ${{ matrix.partition }} caches").run,
+    /node scripts\/ci\.mjs \$\{\{ matrix\.partition \}\}/u,
   );
 
   // Collision safety: exact-SHA hits skip duplicate saves across node, web, hub, and rust.

@@ -5,9 +5,9 @@ name: CI Cache Warm
 # releases. Pull requests (`refs/pull/<N>/merge`) can restore caches scoped to
 # `main` but cannot read caches written by earlier pull requests; because
 # `ci.yml` does not run on `push: main` and release trains skip ledgered CI
-# partitions, `main`'s `node-tests`, `web-build`, and `rust-clippy` caches
-# otherwise drift stale and force every new PR to cold-compile and re-run
-# unchanged tests.
+# partitions, `main`'s `node-tests`, `web-build`/`web-check`/`web-unit`, and
+# `rust-clippy` caches otherwise drift stale and force every new PR to
+# cold-compile and re-run unchanged tests.
 #
 # This workflow holds read-only repository permissions and never writes to
 # `refs/ci-ledger/`; it only warms Actions caches incrementally for changed
@@ -125,11 +125,27 @@ jobs:
             packages/db/dist
           key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
 
+  # Fast-tier Web splits Turbo by non-prefix scopes (`product`, `web-check`,
+  # `web-unit`). Warm each on `main` so PR jobs do not cold-run `check:ci` /
+  # `test:ci` after Actions prune drops the last PR-written entry.
   warm-web:
     needs: detect
     if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && needs.detect.outputs.web == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: product
+            partition: web-build
+            next: "true"
+          - scope: web-check
+            partition: web-check
+            next: "false"
+          - scope: web-unit
+            partition: web-unit
+            next: "false"
     concurrency:
-      group: ci-cache-warm-web
+      group: ci-cache-warm-web-${{ matrix.scope }}
       cancel-in-progress: true
     runs-on: *warm_runner
     timeout-minutes: 10
@@ -142,9 +158,11 @@ jobs:
           setup-node: "false"
           pnpm-filter: ". @xmatrix/web..."
       - name: Point the Next.js build cache at the Actions cache
+        if: matrix.next == 'true'
         shell: bash
         run: echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/hosted" >> "$GITHUB_ENV"
       - name: Restore the Next.js build cache
+        if: matrix.next == 'true'
         id: next-cache
         uses: actions/cache/restore@v6
         with:
@@ -157,17 +175,17 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-product-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
           restore-keys: |
-            turbo-${{ runner.os }}-product-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
-            turbo-${{ runner.os }}-product-
+            turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-${{ matrix.scope }}-
       - name: Prepare the restored Turbo cache for LRU pruning
         if: steps.turbo-cache.outputs.cache-matched-key != ''
         run: node scripts/turbo-cache.mjs prepare
-      - name: Warm fixture Web build caches
-        run: node scripts/ci.mjs web-build
+      - name: Warm fixture Web ${{ matrix.partition }} caches
+        run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Save the Next.js build cache
-        if: success() && steps.next-cache.outputs.cache-hit != 'true'
+        if: matrix.next == 'true' && success() && steps.next-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/next-cache/hosted
@@ -180,7 +198,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-product-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
 
   warm-rust:
     needs: detect
