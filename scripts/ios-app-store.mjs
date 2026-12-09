@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { appleClientFromEnv, AppleApiError } from "./app-store-connect.mjs";
 import { runCliMain } from "./cli-entrypoint.mjs";
 import { parseReleaseTag, releaseChannel, releaseCore } from "./release-version-order.mjs";
-import { appleTextLength, appStoreReleaseNotes } from "./release-notes.mjs";
+import { appleTextLength, appStoreReleaseNotes, assertAppStoreTextClean } from "./release-notes.mjs";
 import { fileURLToPath } from "node:url";
 
 export const IOS_RELEASE_TYPES = Object.freeze(["AFTER_APPROVAL", "MANUAL"]);
@@ -43,6 +43,9 @@ export function validateMetadata(metadata) {
     if (Object.keys(entry).some((key) => key !== "locale" && !(key in limits))) throw new Error("Unrecognized public metadata field.");
     for (const [key, limit] of Object.entries(limits)) {
       if (typeof entry[key] !== "string" || !entry[key].length || [...entry[key]].length > limit) throw new Error(`Invalid metadata field: ${key}.`);
+    }
+    for (const key of ["description", "promotionalText", "keywords"]) {
+      assertAppStoreTextClean(entry[key], `Metadata ${key} (${entry.locale})`);
     }
     // Guideline 3.1.2(c): every localization of an app with auto-renewable
     // subscriptions must link the Terms of Use (EULA) and privacy policy. The
@@ -192,8 +195,11 @@ export async function submitRelease(api, { appId, version, buildNumber, metadata
   if (!IOS_RELEASE_TYPES.includes(releaseType)) {
     throw new Error(`Invalid App Store releaseType '${releaseType}'. Expected ${IOS_RELEASE_TYPES.join(" or ")}.`);
   }
-  if (releaseNotes !== undefined && (typeof releaseNotes !== "string" || !releaseNotes.trim() || appleTextLength(releaseNotes) > 4_000 || /[<>]/u.test(releaseNotes))) {
-    throw new Error("App Store release notes must contain at most 4,000 characters.");
+  if (releaseNotes !== undefined) {
+    if (typeof releaseNotes !== "string" || !releaseNotes.trim() || appleTextLength(releaseNotes) > 4_000 || /[<>]/u.test(releaseNotes)) {
+      throw new Error("App Store release notes must contain at most 4,000 characters.");
+    }
+    assertAppStoreTextClean(releaseNotes, "App Store What's New");
   }
   const build = await waitForValidBuild(api, { appId, version, buildNumber, waitFor, attempts });
 

@@ -85,6 +85,14 @@ test("public metadata has only publishable fields and respects Apple limits", ()
     const description = metadata.localizations[0].description.split(link).join("");
     assert.throws(() => validateMetadata({ ...metadata, localizations: [{ ...metadata.localizations[0], description }] }), /must link/);
   }
+  assert.throws(
+    () => validateMetadata({ ...metadata, localizations: [{ ...metadata.localizations[0], description: `${metadata.localizations[0].description}\nWorks on Android.` }] }),
+    /Guideline 2\.3\.10/,
+  );
+  assert.throws(
+    () => validateMetadata({ ...metadata, localizations: [{ ...metadata.localizations[0], promotionalText: "Available on Google Play." }] }),
+    /Guideline 2\.3\.10/,
+  );
 });
 
 test("submits exact build, preserves private review fields and unrelated localizations", async () => {
@@ -111,6 +119,7 @@ test("stable What's New uses the authored public notes and preserves private rev
   assert.equal(localization.data.attributes.whatsNew, notes);
   assert.equal(JSON.stringify(localization).includes("SENSITIVE"), false);
   await assert.rejects(submitRelease(fixture().api, { ...args, releaseNotes: "x".repeat(4001) }), /4,000/u);
+  await assert.rejects(submitRelease(fixture().api, { ...args, releaseNotes: "iOS\n\n- Better performance.\n\nAndroid\n\n- Smaller APK." }), /Guideline 2\.3\.10/u);
 });
 
 test("rerun verifies same submitted version's build and does no writes", async () => {
