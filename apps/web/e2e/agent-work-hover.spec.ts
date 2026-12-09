@@ -175,7 +175,7 @@ test("opening Trace from the Agents rail exposes live lifecycle controls in the 
   await expect(dialog).toHaveCount(0);
 });
 
-test("Stop asks in place and posts the instance address on the second press", async ({ page }) => {
+test("Stop asks in place and reconciles declaratively on the second press without posting chat commands", async ({ page }) => {
   await openActiveAgentWorkspace(page);
   const { toolbar } = await openCodexControlsWithSend(page, "stop-send");
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
@@ -185,6 +185,7 @@ test("Stop asks in place and posts the instance address on the second press", as
   await expect(confirm).toHaveText("Confirm");
   await expect(page.locator(".app-agent-instance-window")).toHaveCount(0);
   expect(await fixtureRequestBodies(page, "stop-send")).toEqual([]);
+  expect(await fixtureRequestBodies(page, "stop-send-reconcile")).toEqual([]);
 
   // Pressing Escape disarms it.
   await page.keyboard.press("Escape");
@@ -193,11 +194,15 @@ test("Stop asks in place and posts the instance address on the second press", as
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
   await confirm.click();
   await expect(page.getByText("This instance has no channel address to stop.")).toHaveCount(0);
-  await expect.poll(async () => (await fixtureRequestBodies(page, "stop-send")).map((body) => body.body))
-    .toEqual([expect.stringMatching(/^@codex:1:stop$/iu)]);
+  await expect.poll(async () => fixtureRequestBodies(page, "stop-send-reconcile")).toEqual([
+    expect.objectContaining({
+      action: expect.objectContaining({ kind: "stop", ordinal: 1, instanceId: "instance-codex-1" }),
+    }),
+  ]);
+  expect(await fixtureRequestBodies(page, "stop-send")).toEqual([]);
 });
 
-test("Reborn asks in place and posts the reborn mention on the second press", async ({ page }) => {
+test("Reborn asks in place and reconciles declaratively on the second press without posting chat commands", async ({ page }) => {
   // Colours are read at once, so skip the 120ms tint transition.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openActiveAgentWorkspace(page);
@@ -207,6 +212,7 @@ test("Reborn asks in place and posts the reborn mention on the second press", as
   const confirm = toolbar.getByRole("button", { name: "Confirm reborn codex:1" });
   await expect(confirm).toHaveText("Confirm");
   expect(await fixtureRequestBodies(page, "reborn-send")).toEqual([]);
+  expect(await fixtureRequestBodies(page, "reborn-send-reconcile")).toEqual([]);
   // An armed Reborn wears Stop's armed colour, not its own hover tint.
   const paint = (button: Locator) => button.evaluate((element) => {
     const style = getComputedStyle(element);
@@ -221,14 +227,20 @@ test("Reborn asks in place and posts the reborn mention on the second press", as
 
   await toolbar.getByRole("button", { name: "Reborn codex:1" }).click();
   await confirm.click();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "reborn-send")).map((body) => body.body))
-    .toEqual([expect.stringMatching(/^@codex:1:reborn$/iu)]);
+  await expect.poll(async () => fixtureRequestBodies(page, "reborn-send-reconcile")).toEqual([
+    expect.objectContaining({
+      action: expect.objectContaining({ kind: "reborn", ordinal: 1, instanceId: "instance-codex-1" }),
+    }),
+  ]);
+  expect(await fixtureRequestBodies(page, "reborn-send")).toEqual([]);
 });
 
-/** Records Channel sends under `key` and locates codex:1's rail controls. */
+/** Records Channel sends and declarative collaborator reconciles under `key`, and locates codex:1's rail controls. */
 async function openCodexControlsWithSend(page: Page, key: string) {
   await fixtureJson(page, key, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: `m-${key}` } }, { method: "POST" });
+  await fixtureJson(page, `${key}-reconcile`, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/collaborators/reconcile$`, "u"),
+    { ok: true, applied: [{ status: "applied" }] }, { method: "POST" });
   const rail = await openChannelDetails(page);
   await rail.locator('[data-rail-agent-details-trigger]').first().click();
   const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
@@ -251,60 +263,61 @@ const HANDOFF_TEST_REGISTRATIONS = [
   },
 ];
 
-async function openHandoffComposer(page: Page, fixtureKey: string) {
+test("Handoff reconciles declaratively without posting imperative chat commands or touching the composer", async ({ page }) => {
   await openWorkspaceWithStubs(page, {
     spaces: [E2E_SPACE],
     channels: [ACTIVE_AGENT_CHANNEL],
     registrations: HANDOFF_TEST_REGISTRATIONS,
   });
-  const { toolbar } = await openCodexControlsWithSend(page, fixtureKey);
+  const { toolbar } = await openCodexControlsWithSend(page, "handoff-send");
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
-  return { composer, listbox: page.getByRole("listbox") };
-}
 
-test("Handoff fills the composer and opens agent + parameter completion without sending immediately", async ({ page }) => {
-  const { composer, listbox } = await openHandoffComposer(page, "handoff-send");
-
-  // Clicking Handoff fills the composer instead of sending immediately.
+  await expect.poll(async () => fixtureRequestBodies(page, "handoff-send-reconcile")).toEqual([
+    expect.objectContaining({
+      action: expect.objectContaining({
+        kind: "handoff",
+        ordinal: 1,
+        instanceId: "instance-codex-1",
+        to: expect.objectContaining({ agent: "auto", ordinal: 1 }),
+      }),
+    }),
+  ]);
   expect(await fixtureRequestBodies(page, "handoff-send")).toEqual([]);
-  await expect(composer).toHaveText("@Codex:1:handoff:@");
-  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("");
+});
 
+test("retired imperative handoff syntax opens no completion while fresh @ offers agent and condition-first completion", async ({ page }) => {
+  await openWorkspaceWithStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [ACTIVE_AGENT_CHANNEL],
+    registrations: HANDOFF_TEST_REGISTRATIONS,
+  });
+  await fixtureJson(page, "handoff-params", new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
+    { message: { messageId: "m-handoff-params" } }, { method: "POST" });
+  const composer = page.locator('[data-live-block-editor="insert"]').first();
+  await composer.click();
+  await composer.pressSequentially("@Codex:1:handoff:@");
+  const listbox = page.getByRole("listbox");
+  await expect(listbox).toHaveCount(0);
+
+  await composer.press("ControlOrMeta+A");
+  await composer.press("Backspace");
+  await composer.pressSequentially("@");
   await expect(listbox).toBeVisible();
   await expect(listbox.getByRole("option", { name: /^auto\b/ })).toBeVisible();
   const claudeOption = listbox.getByRole("option", { name: /^claude\b/ });
   await expect(claudeOption).toBeVisible();
-  // Registered handoff targets must not show a bogus "offline" badge.
   await expect(claudeOption).not.toContainText("offline");
-  // Condition-first parameters are visible right away without guessing syntax.
-  await expect(listbox.getByRole("option", { name: /@machine:Laptop/ })).toBeVisible();
-  await expect(listbox.getByRole("option", { name: /@model:claude-opus-4-6/ })).toBeVisible();
 
-  // Picking @claude keeps parameter completion open for machine/model/effort, then Enter sends.
-  await claudeOption.click();
-  await expect(composer).toHaveText("@Codex:1:handoff:@claude ");
-  await expect(listbox.getByRole("option", { name: /machine:Laptop/ })).toBeVisible();
-  await listbox.getByRole("option", { name: /machine:Laptop/ }).click();
-  await listbox.getByRole("option", { name: /model:claude-opus-4-6/ }).click();
-  await listbox.getByRole("option", { name: /effort:high/ }).click();
-  await expect(composer).toHaveText("@Codex:1:handoff:@claude machine:Laptop model:claude-opus-4-6 effort:high ");
-  await composer.pressSequentially("continue the fix");
-  await composer.press("ControlOrMeta+Enter");
-  await expect.poll(async () => (await fixtureRequestBodies(page, "handoff-send")).map((body) => body.body))
-    .toEqual(["@Codex:1:handoff:@claude machine:Laptop model:claude-opus-4-6 effort:high continue the fix"]);
-});
-
-test("Handoff supports condition-first selection directly from the composer menu", async ({ page }) => {
-  const { composer, listbox } = await openHandoffComposer(page, "handoff-params");
-
+  await composer.pressSequentially("Lap");
   await listbox.getByRole("option", { name: /@machine:Laptop/ }).click();
-  await expect(composer).toHaveText("@Codex:1:handoff:@machine:Laptop ");
+  await expect(composer).toContainText("@machine:Laptop ");
   await listbox.getByRole("option", { name: /model:claude-opus-4-6/ }).click();
-  await expect(composer).toHaveText("@Codex:1:handoff:@machine:Laptop model:claude-opus-4-6 ");
+  await expect(composer).toContainText("@machine:Laptop model:claude-opus-4-6 ");
   await composer.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "handoff-params")).map((body) => body.body.trim()))
-    .toEqual(["@Codex:1:handoff:@machine:Laptop model:claude-opus-4-6"]);
+    .toEqual(["@machine:Laptop model:claude-opus-4-6"]);
 });
 
 test("right-side Agent navigation is limited to a flat avatar button and hosts direct lifecycle controls", async ({ page }) => {
@@ -316,6 +329,8 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
   });
   await fixtureJson(page, "rail-lifecycle-send", new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: "m-rail-lifecycle" } }, { method: "POST" });
+  await fixtureJson(page, "rail-lifecycle-reconcile", new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/collaborators/reconcile$`, "u"),
+    { ok: true, applied: [{ status: "applied" }] }, { method: "POST" });
 
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   const rail = await openChannelDetails(page);
@@ -341,11 +356,18 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
   await toolbar.getByRole("button", { name: "Reborn codex:1" }).click();
   await expect(toolbar.getByRole("button", { name: "Stop codex:1" })).toBeVisible();
   await toolbar.getByRole("button", { name: "Confirm reborn codex:1" }).click();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "rail-lifecycle-send")).map((body) => body.body))
-    .toEqual([expect.stringMatching(/^@codex:1:reborn$/iu)]);
+  await expect.poll(async () => fixtureRequestBodies(page, "rail-lifecycle-reconcile")).toEqual([
+    expect.objectContaining({
+      action: expect.objectContaining({ kind: "reborn", ordinal: 1, instanceId: "instance-codex-1" }),
+    }),
+  ]);
 
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
-  await expect(page.locator('[data-live-block-editor="insert"]').first()).toHaveText("@Codex:1:handoff:@");
+  await expect.poll(async () => fixtureRequestBodies(page, "rail-lifecycle-reconcile")).toEqual([
+    expect.objectContaining({ action: expect.objectContaining({ kind: "reborn", ordinal: 1 }) }),
+    expect.objectContaining({ action: expect.objectContaining({ kind: "handoff", ordinal: 1 }) }),
+  ]);
+  expect(await fixtureRequestBodies(page, "rail-lifecycle-send")).toEqual([]);
 });
 
 test.describe("mobile agent controls", () => {
@@ -367,9 +389,11 @@ test.describe("mobile agent controls", () => {
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
     await fixtureJson(page, key, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
       { message: { messageId: `m-${key}` } }, { method: "POST" });
+    await fixtureJson(page, `${key}-reconcile`, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/collaborators/reconcile$`, "u"),
+      { ok: true, applied: [{ status: "applied" }] }, { method: "POST" });
   }
 
-  test("mobile drawer Handoff closes the sheet into the composer and Stop confirmation survives WebKit blur", async ({ page }) => {
+  test("mobile drawer Handoff closes the sheet and reconciles declaratively, and Stop confirmation survives WebKit blur", async ({ page }) => {
     // WebKit (iOS WKWebView / Safari) does not focus `<button>` on touch:
     // tapping a button while another inside the item holds focus blurs the
     // focused button with `relatedTarget === null` before `click`.
@@ -394,19 +418,15 @@ test.describe("mobile agent controls", () => {
     const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:1" });
     await expect(toolbar).toBeVisible();
 
-    // Tapping Handoff closes the mobile details sheet, fills the tail editor, and opens completion.
+    // Tapping Handoff closes the mobile details sheet and reconciles declaratively without posting a chat command.
     await toolbar.getByRole("button", { name: "Hand off codex:1" }).tap();
     await expect(drawerDialog).toHaveCount(0);
-    const composer = page.locator('[data-live-block-editor="insert"]').first();
-    await expect(composer).toHaveText("@Codex:1:handoff:@");
+    await expect.poll(async () => fixtureRequestBodies(page, "mobile-confirm-send-reconcile")).toEqual([
+      expect.objectContaining({
+        action: expect.objectContaining({ kind: "handoff", ordinal: 1, instanceId: "instance-codex-1" }),
+      }),
+    ]);
     expect(await fixtureRequestBodies(page, "mobile-confirm-send")).toEqual([]);
-    const listbox = page.getByRole("listbox");
-    await expect(listbox).toBeVisible();
-    await listbox.getByRole("option", { name: /^claude\b/ }).tap();
-    await expect(composer).toHaveText("@Codex:1:handoff:@claude ");
-    await composer.press("ControlOrMeta+Enter");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-send")).map((body) => body.body.trim()))
-      .toEqual(["@Codex:1:handoff:@claude"]);
 
     // Reopen drawer and confirm two-step Stop survives WebKit pointerdown blur.
     await moreButton.tap();
@@ -416,8 +436,11 @@ test.describe("mobile agent controls", () => {
     const confirmStop = drawer.getByRole("toolbar", { name: "Controls for codex:1" }).getByRole("button", { name: "Confirm stop codex:1" });
     await expect(confirmStop).toBeVisible();
     await confirmStop.tap();
-    await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-send")).map((body) => body.body.trim()))
-      .toEqual(["@Codex:1:handoff:@claude", expect.stringMatching(/^@codex:1:stop$/iu)]);
+    await expect.poll(async () => fixtureRequestBodies(page, "mobile-confirm-send-reconcile")).toEqual([
+      expect.objectContaining({ action: expect.objectContaining({ kind: "handoff", ordinal: 1 }) }),
+      expect.objectContaining({ action: expect.objectContaining({ kind: "stop", ordinal: 1, instanceId: "instance-codex-1" }) }),
+    ]);
+    expect(await fixtureRequestBodies(page, "mobile-confirm-send")).toEqual([]);
   });
 
   test("mobile drawer keeps controls tappable for multiple resident Agents", async ({ page }) => {
@@ -457,7 +480,11 @@ test.describe("mobile agent controls", () => {
     const confirmStop = toolbar.getByRole("button", { name: "Confirm stop codex:2" });
     await expect(confirmStop).toHaveText("Confirm");
     await confirmStop.tap();
-    await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-second-send")).map((body) => body.body))
-      .toEqual([expect.stringMatching(/^@codex:2:stop$/iu)]);
+    await expect.poll(async () => fixtureRequestBodies(page, "mobile-second-send-reconcile")).toEqual([
+      expect.objectContaining({
+        action: expect.objectContaining({ kind: "stop", ordinal: 2, instanceId: "instance-codex-2" }),
+      }),
+    ]);
+    expect(await fixtureRequestBodies(page, "mobile-second-send")).toEqual([]);
   });
 });

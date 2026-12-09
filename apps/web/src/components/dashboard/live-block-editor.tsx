@@ -3281,7 +3281,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         focusRaf = 0;
         if (dismissed || view.isDestroyed || propsRef.current.autoFocus === false) return;
         const active = document.activeElement;
-        if (!active || active === document.body || active === document.documentElement) {
+        if (
+          !active
+          || active === document.body
+          || active === document.documentElement
+          || (propsRef.current.mode === "insert" && active instanceof HTMLButtonElement)
+        ) {
           focusEditorView();
           recommitFocusedSelection(view.dom);
         }

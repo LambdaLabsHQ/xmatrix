@@ -177,13 +177,40 @@ function toSpanDomProps(properties: Record<string, unknown> | undefined): Record
       out.style = parseInlineStyle(value);
     } else if (key === "title") {
       out.title = String(value);
-    } else if (key.startsWith("data") && key.length > 4) {
-      const attr = `data-${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
-      out[attr] = String(value);
     } else if (key.startsWith("data-")) {
       out[key] = String(value);
+    } else if (key.startsWith("data") && key.length > 4) {
+      const attr = `data${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
+      out[attr] = String(value);
     }
   }
+  return out;
+}
+
+function collectSelectionSpanDomProps(
+  nodes: readonly SelectionHastNode[] | undefined,
+): Record<string, unknown>[] {
+  if (!nodes || nodes.length === 0) return [];
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  const visit = (list: readonly SelectionHastNode[] | undefined) => {
+    if (!list) return;
+    for (const child of list) {
+      if (child.type !== "element") continue;
+      if (child.tagName === "span") {
+        const domProps = toSpanDomProps(child.properties);
+        if ("data-collaborative-selection" in domProps) {
+          const sig = `${domProps["data-comment-id"] ?? ""}:${domProps["data-selection-color"] ?? ""}:${domProps["data-selection-actor-id"] ?? ""}:${domProps["data-reading-selection"] ?? ""}:${domProps["data-coedit-trace"] ?? ""}`;
+          if (!seen.has(sig)) {
+            seen.add(sig);
+            out.push(domProps);
+          }
+        }
+      }
+      visit(child.children);
+    }
+  };
+  visit(nodes);
   return out;
 }
 
@@ -346,7 +373,30 @@ function renderHastNode(
         return <code key={key} data-markdown="">{text}</code>;
       }
       const span = loneMessageReference(text);
-      if (span) return <MessageReferenceChip key={key} span={span} />;
+      if (span) {
+        const selectionWrappers = collectSelectionSpanDomProps(node.children);
+        const atomicChip = (
+          <span
+            key={selectionWrappers.length === 0 ? key : undefined}
+            data-hast-len={text.length}
+            data-comment-raw-text={text}
+            className="inline"
+          >
+            <MessageReferenceChip span={span} />
+          </span>
+        );
+        if (selectionWrappers.length === 0) return atomicChip;
+        let wrapped: ReactNode = atomicChip;
+        for (let i = selectionWrappers.length - 1; i >= 0; i -= 1) {
+          const domProps = selectionWrappers[i]!;
+          wrapped = (
+            <span key={i === 0 ? key : undefined} {...domProps}>
+              {wrapped}
+            </span>
+          );
+        }
+        return wrapped;
+      }
       return <code key={key}>{renderHastChildren(node.children, options, false)}</code>;
     }
     case "table":

@@ -530,7 +530,10 @@ const RailAgentRow = memo(function RailAgentRow({
     if (!armedAction && !detailsOpen) return;
     return listenForOverlayDismissal(
       (event) => {
-        if (event.target instanceof Element && event.target.closest("[data-agent-tag-selector-popover]")) {
+        if (
+          event.target instanceof Element
+          && event.target.closest("[data-agent-tag-selector-popover], [data-machine-load-tip]")
+        ) {
           return;
         }
         if (!(event.target instanceof Node && rowRef.current?.contains(event.target))) {

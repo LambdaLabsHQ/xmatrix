@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Type inference for Norn programs (docs/types.md §1–§6a).
  *
@@ -276,8 +276,8 @@ export class Checker {
   private readonly eventKindCalls: { app: string; kind: string; payload: Type; span: A.Span }[] = [];
   /** `Actions.action(app, name)` calls queued for manifest validation once types settle. */
   private readonly actionCalls: { app: string; name: string; input: Type; output: Type; span: A.Span }[] = [];
-  /** `JSON.decode(x)` calls queued for external opaque-type check. */
-  private readonly jsonDecodeCalls: { target: Type; span: A.Span }[] = [];
+  /** `JSON.decode(x)` calls queued for opaque-type check and target Form elaboration. */
+  private readonly jsonDecodeCalls: { node: A.Call | A.Pipe; target: Type; span: A.Span }[] = [];
   /** Pure stream/validator callbacks queued for static purity verification (`{}`). */
   private readonly pureCallbacks: { name: string; fn: A.Expression; span: A.Span }[] = [];
   readonly reports: { node: A.Call | A.Pipe; form: ReportForm; defaulted?: boolean }[] = [];
@@ -1203,7 +1203,7 @@ export class Checker {
     if (callee.binding?.library === "JSON" && callee.binding.name === "decode") {
       const res = resolve(shape.result);
       if (res.tag === "con" && res.name === "result" && res.args[0]) {
-        this.jsonDecodeCalls.push({ target: res.args[0], span: node.span });
+        this.jsonDecodeCalls.push({ node, target: res.args[0], span: node.span });
       }
     }
     return shape.result;
@@ -1977,7 +1977,9 @@ export class Checker {
         this.diagnostics.push(d);
       }
     }
-    // Anti-leakage rule 1 for `JSON.decode`: cannot decode into an external opaque type.
+    // Anti-leakage rule 1 & runtime form contract for `JSON.decode`:
+    // refuse external opaque types statically and elaborate concrete target Forms
+    // so runtime `JSON.decode` rejects mismatched JSON shapes before returning `Ok`.
     for (const dec of this.jsonDecodeCalls) {
       const form = formOf(dec.target, this.table);
       if (typeof form === "object" && "opaque" in form) {
@@ -1986,6 +1988,8 @@ export class Checker {
           `JSON.decode cannot construct opaque type ${form.library}.${form.name}: only ${form.library} can construct ${form.name}`,
           dec.span,
         );
+      } else if (typeof form !== "string" && form.form.kind !== "any") {
+        this.reports.push({ node: dec.node, form });
       }
     }
     // Static purity enforcement (`{}`) on stream combinators & accepting callbacks.

@@ -120,6 +120,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 
   const status = deriveVoiceControlStatus({
     uiState,
+    detail: voice.detail,
     lastAction: voice.lastAction,
     activeWatchCount: voice.activeWatches.length,
     hasPendingSend: voice.pendingSend !== null,
@@ -159,7 +160,6 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         detail={voice.detail}
         lastAction={voice.lastAction}
         surfaceLabel={voice.surfaceLabel}
-        microphoneLevel={voice.microphoneLevel}
         transcripts={voice.transcripts}
         activeWatches={voice.activeWatches}
         voiceChannel={voice.voiceChannel}
@@ -221,7 +221,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
             {uiState === "error" ? (
               <AlertCircle className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
             ) : (
-              <VoiceLevelMeter uiState={uiState} microphoneLevel={voice.microphoneLevel} />
+              <VoiceLevelMeter uiState={uiState} />
             )}
             <span className={statusInkClass(status.tone, "max-w-[7.5rem] truncate")}>{status.label}</span>
             {voice.pendingSend && (
@@ -366,7 +366,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         ) : uiState === "muted" ? (
           <MicOff className={cn(iconClass, "text-destructive")} aria-hidden="true" />
         ) : isActive ? (
-          <VoiceLevelMeter uiState={uiState} microphoneLevel={voice.microphoneLevel} compact />
+          <VoiceLevelMeter uiState={uiState} compact />
         ) : (
           <Mic className={iconClass} aria-hidden="true" />
         )}

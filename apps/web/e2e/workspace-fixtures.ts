@@ -541,10 +541,11 @@ export async function closeChannelDetails(page: Page): Promise<void> {
     return;
   }
   const details = page.locator(".app-details");
-  if (await details.isVisible()) {
-    const trigger = page.locator('button[aria-label="Channel details"]:visible').first();
+  const trigger = page.locator('button[aria-label="Channel details"]:visible').first();
+  if (await details.isVisible() || (await trigger.isVisible() && await trigger.getAttribute("aria-expanded") === "true")) {
     await expect(trigger).toBeVisible();
     await trigger.click();
     await expect(details).toHaveCount(0);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
   }
 }

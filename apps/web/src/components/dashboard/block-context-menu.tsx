@@ -65,6 +65,7 @@ export const BlockContextMenu = memo(function BlockContextMenu({
 
   useLayoutEffect(() => {
     const stop = listenForOverlayDismissal((event) => {
+      if (event.target instanceof Element && event.target.closest("[data-machine-load-tip]")) return;
       if (event.target instanceof Node && ref.current?.contains(event.target)) return;
       onClose();
     }, onClose);

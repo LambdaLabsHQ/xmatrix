@@ -26,6 +26,7 @@ export interface CodexVoiceOption {
 /** Derives the concise in-place top-bar status label and semantic tone for Codex Voice. */
 export function deriveVoiceControlStatus(input: {
   uiState: VoiceUiState;
+  detail?: string | null;
   lastAction: string | null;
   activeWatchCount: number;
   hasPendingSend: boolean;
@@ -34,6 +35,9 @@ export function deriveVoiceControlStatus(input: {
     return { label: "Voice", tone: "secondary" };
   }
   if (input.uiState === "connecting") {
+    if (input.detail && /^retrying\b/iu.test(input.detail.trim())) {
+      return { label: "Retrying…", tone: "attention" };
+    }
     return { label: "Connecting…", tone: "attention" };
   }
   if (input.uiState === "error") {

@@ -142,3 +142,22 @@ test("channel message direct PATCH answers app origins only for instant collabor
     assert.equal((await preflight("/api/channels/ch-1/messages/msg-1", "PATCH", origin)).headers.get("access-control-allow-origin"), null, origin);
   }
 });
+
+test("Codex Voice direct routes answer app origins only with matching methods", async () => {
+  const preflight = makeDirectCorsPreflight();
+  const routes = [
+    ["/api/me/codex-voice", "GET", "GET, PUT"],
+    ["/api/me/codex-voice", "PUT", "GET, PUT"],
+    ["/api/spaces/sp-1/voice/codex/status", "GET", "GET"],
+    ["/api/spaces/sp-1/voice/codex/actions", "POST", "POST"],
+    ["/api/spaces/sp-1/voice/codex/actions/voice:1", "GET", "GET"],
+  ];
+  for (const [path, method, expectedMethods] of routes) {
+    const ok = await preflight(path, method, "https://beta.xmatrix.sh");
+    assert.equal(ok.status, 204, `${method} ${path}`);
+    assert.equal(ok.headers.get("access-control-allow-origin"), "https://beta.xmatrix.sh");
+    assert.equal(ok.headers.get("access-control-allow-methods"), expectedMethods);
+    assert.equal((await preflight(path, method, strangers[0])).headers.get("access-control-allow-origin"), null);
+  }
+  assert.equal((await preflight("/api/spaces/sp-1/voice/codex/status", "POST")).headers.get("access-control-allow-origin"), null);
+});

@@ -147,10 +147,14 @@ test("picking a photo opens the crop step: drag reframes, save uploads", async (
 
 test("message author opens that member's profile page, and the timeline does not move", async ({ page }) => {
   await openChannel(page);
-  const row = page.locator(".app-message-timeline .app-message-row", { hasText: "Yiming Hu" }).first();
+  const row = page.locator(".app-message-timeline .app-message-row", { hasText: "我之前成功过" }).first();
   await row.waitFor({ state: "visible", timeout: 30_000 });
-  await row.hover();
-  const author = row.locator(".app-message-author-name", { hasText: "Yiming Hu" }).first();
+  const before = await row.boundingBox();
+  await row.locator(".rich-message").click({ button: "right" });
+  const provenance = page.getByTestId("block-provenance");
+  await expect(provenance).toBeVisible();
+  expect(await row.boundingBox()).toEqual(before);
+  const author = provenance.locator(".app-message-author-name", { hasText: "Yiming Hu" }).first();
   await author.click();
   await expect(page.getByRole("heading", { name: "Yiming Hu" })).toBeVisible();
   // A colleague's profile is read-only: no editor, no sign-in email.

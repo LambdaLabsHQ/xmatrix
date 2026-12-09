@@ -41,7 +41,10 @@ function createApp(user, { daemons = [codexDaemon()], member = true, initialVoic
   registerCodexVoiceRoutes(app, {
     authenticate: async () => user,
     isSpaceMember: async () => member,
-    daemons: async () => daemons,
+    daemons: async () => {
+      calls.push({ name: "daemons" });
+      return daemons;
+    },
     issue: async (_env, input) => {
       calls.push({ name: "issue", input });
       return { ok: true };
@@ -187,8 +190,23 @@ test("availability prefers reachable low-latency Codex machines over unreachable
     },
   });
 
+  const recentlyFailedVoiceBox = codexDaemon({
+    id: "daemon:flaky-voice",
+    name: "Flaky Voice",
+    machineName: "Flaky Voice",
+    machineId: "machine:flaky-voice",
+    lastSeenAt: "2026-12-09T20:59:59.500Z",
+    codexVoiceFailedAt: "2026-12-09T20:59:00.000Z",
+    metadata: {
+      ...codexDaemon().metadata,
+      machineResources: {
+        network: networkWithCodex({ attempts: 6, failures: 0, latencyMedianMs: 4, latencyP95Ms: 8 }),
+      },
+    },
+  });
+
   const result = selectOwnerCodexVoiceAvailability(
-    [unreachableWorkstation, silentBox, unmeasuredBox, healthyLaptop, healthyServer],
+    [unreachableWorkstation, silentBox, recentlyFailedVoiceBox, unmeasuredBox, healthyLaptop, healthyServer],
     undefined,
     now,
   );
@@ -196,7 +214,7 @@ test("availability prefers reachable low-latency Codex machines over unreachable
   assert.equal(result.machineId, "machine:studio-server");
   assert.deepEqual(
     result.candidates?.map((c) => c.machineId),
-    ["machine:studio-server", "machine:laptop", "machine:box", "machine:workstation", "machine:silent"],
+    ["machine:studio-server", "machine:laptop", "machine:box", "machine:flaky-voice", "machine:workstation", "machine:silent"],
   );
 });
 
@@ -212,6 +230,8 @@ test("a Space member with their own online Codex machine starts voice and polls 
     sdpOffer: "v=0\r\n",
   });
   assert.equal(postRes.status, 202);
+  // One status call + one action post = 2 daemon list reads total (never double-queried on POST).
+  assert.equal(owner.calls.filter((c) => c.name === "daemons").length, 2);
   const posted = await postRes.json();
   assert.match(posted.controlId, /^voice:[0-9a-f-]{36}$/u);
   const issued = owner.calls.find((c) => c.name === "issue").input;
