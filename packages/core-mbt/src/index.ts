@@ -1796,11 +1796,6 @@ export const channelEditFocusPreventScroll = (
   hasPointerCoords: boolean,
 ): boolean => mbt.channel_edit_focus_prevent_scroll(isEditMode, hasPointerCoords);
 
-export const channelEditImageLayoutMode = (
-  isAttachmentRef: boolean,
-): "natural" | "attachment_tile" =>
-  mbt.channel_edit_image_layout_mode(isAttachmentRef) === 1 ? "attachment_tile" : "natural";
-
 export type ChannelEditMediaFrameMode = "natural" | "image_tile" | "video";
 
 export const channelEditMediaFrameMode = (
