@@ -1,0 +1,261 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { SpaceDreamSnapshotPage } from "@xmatrix/db";
+import {
+  analyzeSpaceDreamEntropy,
+  buildSpaceDreamRequestId,
+  evaluateSpaceDreamProposalGuard,
+  evaluateSpaceDreamSchedule,
+  isTrulyEmptyPageBody,
+  mergeDeterministicDreamProposals,
+  parseSpaceDreamAnswer,
+  SPACE_DREAM_MIN_INTERVAL_MS,
+  spaceDreamRequest,
+  spaceDreamTreeHash,
+} from "../src/space-dream-policy";
+
+function makePage(overrides: Partial<SpaceDreamSnapshotPage> = {}): SpaceDreamSnapshotPage {
+  return {
+    pageId: "p-1",
+    parentPageId: null,
+    title: "Product Strategy",
+    accessMode: "open",
+    headRevision: 10,
+    updatedAt: "2026-12-08T10:00:00.000Z",
+    summary: "Current strategy summary.",
+    summaryRevision: 10,
+    charLength: 1_200,
+    bodyPreview: "# Product Strategy\n\nCurrent strategy body.",
+    hasChildren: false,
+    governance: false,
+    agentSuggestOnly: false,
+    canEdit: true,
+    ...overrides,
+  };
+}
+
+describe("space-dream policy & Z3 guardrails", () => {
+  it("computes deterministic Memory tree entropy accurately", () => {
+    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const pages: SpaceDreamSnapshotPage[] = [
+      makePage({ pageId: "bloat-1", title: "Mega Doc", charLength: 42_000 }),
+      makePage({ pageId: "empty-1", title: "Untitled", charLength: 2, bodyPreview: "#\n", summary: null }),
+      makePage({ pageId: "empty-parent", title: "Folder", charLength: 2, bodyPreview: "# ", hasChildren: true, summary: null }),
+      makePage({ pageId: "img-only", title: "![image.png](xmatrix:page-media/abc.png)", charLength: 42, bodyPreview: "![image.png](xmatrix:page-media/abc.png)", summary: "The page contains one image." }),
+      makePage({ pageId: "dup-a", title: "ASO Vendors" }),
+      makePage({ pageId: "dup-b", title: "aso-vendors!" }),
+      makePage({
+        pageId: "stale-1",
+        title: "Old Migration",
+        updatedAt: "2026-11-10T00:00:00.000Z",
+        summary: "首轮核对进行中，待 11-15 复核",
+      }),
+    ];
+
+    const entropy = analyzeSpaceDreamEntropy(pages, nowMs);
+    assert.deepEqual(entropy.bloatedPageIds, ["bloat-1"]);
+    assert.deepEqual(entropy.emptyOrphanPageIds, ["empty-1"]);
+    assert.deepEqual(entropy.untitledPageIds, ["empty-1", "img-only"]);
+    assert.equal(entropy.duplicateClusters.length, 1);
+    assert.deepEqual(entropy.duplicateClusters[0], ["dup-a", "dup-b"]);
+    assert.deepEqual(entropy.stalePageIds, ["stale-1"]);
+    assert.equal(entropy.metrics.pageCount, 7);
+    assert.equal(isTrulyEmptyPageBody("#   \n  ", 6), true);
+    assert.equal(isTrulyEmptyPageBody("![img](https://example.com/a.png)", 33), false);
+    assert.equal(isTrulyEmptyPageBody("```norn run a\n```", 17), false);
+  });
+
+  it("enforces Z3 schedule decisions for manual and periodic dreams", () => {
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 0,
+        treeChanged: true,
+        elapsedSinceLastMs: SPACE_DREAM_MIN_INTERVAL_MS,
+        hasInFlight: false,
+        manualTrigger: true,
+        failedAttempts: 0,
+        retryBackoffElapsed: true,
+      }),
+      "skip_no_pages",
+    );
+
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 10,
+        treeChanged: true,
+        elapsedSinceLastMs: SPACE_DREAM_MIN_INTERVAL_MS,
+        hasInFlight: true,
+        manualTrigger: true,
+        failedAttempts: 0,
+        retryBackoffElapsed: true,
+      }),
+      "defer_in_flight",
+    );
+
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 10,
+        treeChanged: false,
+        elapsedSinceLastMs: 1_000,
+        hasInFlight: false,
+        manualTrigger: true,
+        failedAttempts: 5,
+        retryBackoffElapsed: false,
+      }),
+      "run_dream",
+    );
+
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 10,
+        treeChanged: false,
+        elapsedSinceLastMs: SPACE_DREAM_MIN_INTERVAL_MS * 2,
+        hasInFlight: false,
+        manualTrigger: false,
+        failedAttempts: 0,
+        retryBackoffElapsed: true,
+      }),
+      "skip_up_to_date",
+    );
+
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 10,
+        treeChanged: true,
+        elapsedSinceLastMs: 60_000,
+        hasInFlight: false,
+        manualTrigger: false,
+        failedAttempts: 0,
+        retryBackoffElapsed: true,
+      }),
+      "defer_cooldown",
+    );
+
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 10,
+        treeChanged: true,
+        elapsedSinceLastMs: SPACE_DREAM_MIN_INTERVAL_MS * 2,
+        hasInFlight: false,
+        manualTrigger: false,
+        failedAttempts: 3,
+        retryBackoffElapsed: false,
+      }),
+      "defer_retry_backoff",
+    );
+
+    assert.equal(
+      evaluateSpaceDreamSchedule({
+        pageCount: 10,
+        treeChanged: true,
+        elapsedSinceLastMs: SPACE_DREAM_MIN_INTERVAL_MS,
+        hasInFlight: false,
+        manualTrigger: false,
+        failedAttempts: 0,
+        retryBackoffElapsed: true,
+      }),
+      "run_dream",
+    );
+  });
+
+  it("enforces Z3 proposal apply guardrails for privacy, emptiness, and governance", () => {
+    const base = {
+      kind: "delete_empty" as const,
+      targetCanEdit: true,
+      targetIsGovernance: false,
+      targetAgentSuggestOnly: false,
+      targetIsRestricted: false,
+      dreamScopeIsOpen: true,
+      targetHasChildren: false,
+      targetHasRunningPrograms: false,
+      targetIsTrulyEmpty: true,
+      parentAccessWidens: false,
+    };
+
+    assert.equal(evaluateSpaceDreamProposalGuard(base), "allow_direct_apply");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetCanEdit: false }), "block_unauthorized");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetIsRestricted: true }), "block_privacy_boundary");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, kind: "reparent_page", parentAccessWidens: true }), "block_privacy_boundary");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetIsTrulyEmpty: false }), "block_destructive_precondition");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetHasChildren: true }), "block_destructive_precondition");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetHasRunningPrograms: true }), "block_destructive_precondition");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetIsGovernance: true }), "require_agent_consolidation");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, targetAgentSuggestOnly: true }), "require_agent_consolidation");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, kind: "merge_pages" }), "require_agent_consolidation");
+    assert.equal(evaluateSpaceDreamProposalGuard({ ...base, kind: "prune_page" }), "require_agent_consolidation");
+  });
+
+  it("strips hallucinated pageIds and merges deterministic empty-orphan cleanups", () => {
+    const pages: SpaceDreamSnapshotPage[] = [
+      makePage({ pageId: "p-a", title: "Growth" }),
+      makePage({ pageId: "p-b", title: "Strategy" }),
+      makePage({ pageId: "p-empty", title: "Untitled", charLength: 1, bodyPreview: "#", summary: null }),
+    ];
+    const valid = new Set(pages.map((p) => p.pageId));
+    const raw = JSON.stringify({
+      lead: "Found one cross-page WAU discrepancy and one empty page.",
+      findings: [
+        {
+          id: "f1",
+          kind: "contradiction",
+          severity: "high",
+          title: "WAU mismatch",
+          detail: "Growth says 5 while Strategy still says 9.",
+          pages: ["page:p-a", "p-b", "p-hallucinated"],
+        },
+        {
+          id: "f-bad",
+          kind: "stale",
+          severity: "low",
+          title: "Ghost finding",
+          detail: "Only references nonexistent page.",
+          pages: ["p-nonexistent"],
+        },
+      ],
+      proposals: [
+        {
+          id: "p1",
+          kind: "resolve_contradiction",
+          title: "Sync WAU across Growth and Strategy",
+          rationale: "Keep both pages aligned on the Dec 6 reading.",
+          targetPageId: "p-b",
+          sourcePageIds: ["p-a", "p-hallucinated"],
+          agentBrief: "Read p-a and update p-b.",
+        },
+        {
+          id: "p-bad-rename",
+          kind: "rename_page",
+          title: "Missing suggestedTitle",
+          rationale: "Should be rejected.",
+          targetPageId: "p-a",
+        },
+      ],
+    });
+
+    const parsed = parseSpaceDreamAnswer(raw, valid);
+    assert.ok(parsed);
+    assert.equal(parsed.findings.length, 1);
+    assert.deepEqual(parsed.findings[0]!.pages, ["p-a", "p-b"]);
+    assert.equal(parsed.proposals.length, 1);
+    assert.deepEqual(parsed.proposals[0]!.sourcePageIds, ["p-a"]);
+    assert.equal(parsed.proposals[0]!.risk, "agent");
+
+    const entropy = analyzeSpaceDreamEntropy(pages, Date.now());
+    const merged = mergeDeterministicDreamProposals(parsed, pages, entropy, "zh");
+    assert.equal(merged.proposals.length, 2);
+    assert.equal(merged.proposals[1]!.kind, "delete_empty");
+    assert.equal(merged.proposals[1]!.targetPageId, "p-empty");
+  });
+
+  it("round-trips request IDs and computes deterministic tree hashes", async () => {
+    const reqId = buildSpaceDreamRequestId({ spaceId: "sp-1", dreamId: "dr-1" });
+    assert.deepEqual(spaceDreamRequest(reqId), { spaceId: "sp-1", dreamId: "dr-1" });
+    assert.equal(spaceDreamRequest("memory-organizer:ch-1:sp-1:1:r1:00000000-0000-0000-0000-000000000000"), null);
+
+    const h1 = await spaceDreamTreeHash([makePage({ pageId: "a", headRevision: 1 }), makePage({ pageId: "b", headRevision: 2 })]);
+    const h2 = await spaceDreamTreeHash([makePage({ pageId: "b", headRevision: 2 }), makePage({ pageId: "a", headRevision: 1 })]);
+    const h3 = await spaceDreamTreeHash([makePage({ pageId: "a", headRevision: 2 }), makePage({ pageId: "b", headRevision: 2 })]);
+    assert.equal(h1, h2);
+    assert.notEqual(h1, h3);
+  });
+});

@@ -92,7 +92,7 @@ async function addSleepingInstance(client, ids) {
 }
 
 async function cleanup(client, ids) {
-  for (const table of ["page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing", "page_comments", "page_guests",
+  for (const table of ["space_dreams", "page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing", "page_comments", "page_guests",
     "page_links", "page_unlinks", "page_access", "page_revisions", "pages"]) {
     await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [ids.space]).catch(() => {});
   }
