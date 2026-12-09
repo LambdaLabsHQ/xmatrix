@@ -2,19 +2,16 @@
 
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import {
-  selectionBarVerticalPlacement,
-  selectionToolbarCapabilities,
-} from "@xmatrix/core-mbt";
+import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
-  BetweenHorizontalEnd, BetweenVerticalEnd, Code2, Columns3, FileCode2, ImagePlus, Rows3, Trash2, Heading1, Heading2, Heading3, Link2,
+  Code2, FileCode2, ImagePlus, Heading1, Heading2, Heading3,
   FileText, Hash, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, Table,
 } from "lucide-react";
 import { toggleMark } from "prosemirror-commands";
-import type { Node as DocNode, ResolvedPos } from "prosemirror-model";
+import type { Node as DocNode } from "prosemirror-model";
 import { EditorState, Selection, TextSelection, type Command } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
@@ -34,13 +31,10 @@ import {
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
-import {
-  isDeferrableImeDecorationTransaction,
-  isLiveBlockImeInputEvent,
-  isLiveBlockImeKeyEvent,
-  LIVE_BLOCK_IME_SETTLE_MS,
-  minimalTextPatch,
-} from "@/components/dashboard/live-block-editor-helpers";
+import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import { createDocumentImeGuard, dispatchDeferredImeMetas } from "@/components/document/document-ime-guard";
+import { DocumentLinkPopover, DocumentSelectionToolbar } from "@/components/document/document-selection-toolbar";
+import { DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
@@ -49,7 +43,7 @@ import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
 } from "@/components/dashboard/reference-complete";
 import { PaperPopover } from "@/components/ui/material-surfaces";
-import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
+import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
@@ -66,7 +60,7 @@ import { PageAuthorGutterLayer, type PageBlameSource } from "./page-blame";
 import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-mention-summons";
 import type { PageSessionChanges } from "./page-session-changes";
 import {
-  addColumnAfter, addRowAfter, anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, deleteColumn, deleteRow, deleteTable, discussionsKey,
+  anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, discussionsKey,
   editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
   selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
   type ReadCard,
@@ -352,20 +346,6 @@ function matchingItems(query: string, canUploadMedia: boolean): InsertItem[] {
   const needle = query.toLowerCase();
   return needle ? available.filter((item) => item.keywords.includes(needle) || item.label.toLowerCase().includes(needle))
     : available;
-}
-
-function ToolButton({ label, active = false, disabled = false, onRun, children }: {
-  label: string; active?: boolean; disabled?: boolean; onRun: () => void; children: ReactNode;
-}) {
-  return (
-    <button type="button" title={label} aria-label={label} aria-pressed={active} disabled={disabled}
-      // Keep the editor's selection: the button acts on it.
-      onMouseDown={(event) => event.preventDefault()} onClick={onRun}
-      className={`flex size-8 shrink-0 items-center justify-center text-muted-foreground transition-colors
-        hover:text-foreground disabled:opacity-40 [&_svg]:size-4 ${active ? "bg-muted text-foreground" : ""}`}>
-      {children}
-    </button>
-  );
 }
 
 const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
@@ -871,63 +851,30 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       lastBlocks = key;
       blocksChange.current?.(blocks);
     };
-    let imeComposing = false;
-    let imeSettling = false;
-    let imeFlushTimer: number | null = null;
-    let imeKeyGraceTimer: number | null = null;
-    const isPageImeBusy = (view: EditorView) => imeComposing || imeSettling || imeKeyGraceTimer !== null || (!view.isDestroyed && view.composing);
-    const deferredImeMetas = new Map<unknown, unknown>();
-    const flushDeferredImeMetas = () => {
-      imeFlushTimer = null;
-      if (editor.isDestroyed || imeComposing) return;
-      if (editor.composing) {
-        imeFlushTimer = window.setTimeout(flushDeferredImeMetas, LIVE_BLOCK_IME_SETTLE_MS);
-        return;
-      }
-      imeSettling = false;
-      imeBusyRef.current = false;
-      if (pendingEditableSyncRef.current !== null && !editor.isDestroyed) {
-        const nextEditable = pendingEditableSyncRef.current;
-        pendingEditableSyncRef.current = null;
-        if (lastAppliedEditableRef.current !== nextEditable) {
-          lastAppliedEditableRef.current = nextEditable;
-          editor.setProps({ editable: () => nextEditable });
-          editor.dom.dataset.editable = nextEditable ? "true" : "false";
+    const PAGE_DEFERRABLE_IME_KEYS: readonly unknown[] = [
+      yCursorPluginKey, discussionsKey, pageInlineCommentsKey, programsKey, referencesKey, suggestionsKey, "placeholder",
+    ];
+    let editorRef: EditorView | null = null;
+    const imeGuard = createDocumentImeGuard({
+      getView: () => editorRef,
+      busyRef: imeBusyRef,
+      onSettled: (activeView, deferredMetas) => {
+        if (pendingEditableSyncRef.current !== null && !activeView.isDestroyed) {
+          const nextEditable = pendingEditableSyncRef.current;
+          pendingEditableSyncRef.current = null;
+          if (lastAppliedEditableRef.current !== nextEditable) {
+            lastAppliedEditableRef.current = nextEditable;
+            activeView.setProps({ editable: () => nextEditable });
+            activeView.dom.dataset.editable = nextEditable ? "true" : "false";
+          }
         }
-      }
-      if (deferredImeMetas.size > 0) {
-        let tr = editor.state.tr;
-        for (const [key, value] of deferredImeMetas) {
-          tr = tr.setMeta(key as Parameters<typeof tr.setMeta>[0], value);
+        dispatchDeferredImeMetas(activeView, deferredMetas);
+        if (pageFieldRef.current) {
+          if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+          else pageComposerCompletionRef.current.setCursor(-1);
         }
-        deferredImeMetas.clear();
-        editor.dispatch(tr);
-      }
-      if (pageFieldRef.current) {
-        if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
-        else pageComposerCompletionRef.current.setCursor(-1);
-      }
-    };
-    const enterPageImeComposition = () => {
-      imeComposing = true;
-      imeSettling = false;
-      imeBusyRef.current = true;
-      if (imeFlushTimer !== null) {
-        window.clearTimeout(imeFlushTimer);
-        imeFlushTimer = null;
-      }
-      if (imeKeyGraceTimer !== null) {
-        window.clearTimeout(imeKeyGraceTimer);
-        imeKeyGraceTimer = null;
-      }
-    };
-    const schedulePageImeSettle = () => {
-      imeComposing = false;
-      imeSettling = true;
-      imeBusyRef.current = true;
-      if (imeFlushTimer !== null) window.clearTimeout(imeFlushTimer);
-      imeFlushTimer = window.setTimeout(flushDeferredImeMetas, LIVE_BLOCK_IME_SETTLE_MS);
-    };
+      },
+    });
 
     const editor = new EditorView(host.current, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
@@ -959,20 +906,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         if (this.isDestroyed) return;
         // Remote readers, presence ticks, and overlay refreshes mutate decoration DOM inside
         // contenteditable and abort active CJK IME composition; defer until compositionend.
-        if (isDeferrableImeDecorationTransaction(tr, isPageImeBusy(this))) {
-          const deferrableKeys: readonly unknown[] = [
-            yCursorPluginKey, discussionsKey, pageInlineCommentsKey, programsKey, referencesKey, suggestionsKey, "placeholder",
-          ];
-          let captured = false;
-          for (const key of deferrableKeys) {
-            const value = tr.getMeta(key as Parameters<typeof tr.getMeta>[0]);
-            if (value !== undefined) {
-              deferredImeMetas.set(key, value);
-              captured = true;
-            }
-          }
-          if (captured) return;
-        }
+        if (imeGuard.deferTransaction(tr, this, PAGE_DEFERRABLE_IME_KEYS)) return;
         this.updateState(this.state.apply(tr));
         if (tr.docChanged || tr.selectionSet) {
           localCursorSyncRef.current?.();
@@ -993,7 +927,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         const nextBlockText = blockSnap?.text ?? "";
         const syncComposer = () => {
           setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-          if (!isPageImeBusy(this) && pageFieldRef.current) {
+          if (!imeGuard.isBusy(this) && pageFieldRef.current) {
             if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
             else pageComposerCompletionRef.current.setCursor(-1);
           }
@@ -1013,51 +947,10 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
-          const keyEvt = event as KeyboardEvent;
-          if (isLiveBlockImeKeyEvent(keyEvt)) {
-            if (keyEvt.isComposing) {
-              enterPageImeComposition();
-            } else {
-              imeBusyRef.current = true;
-              if (imeKeyGraceTimer !== null) window.clearTimeout(imeKeyGraceTimer);
-              imeKeyGraceTimer = window.setTimeout(() => {
-                imeKeyGraceTimer = null;
-                if (!imeComposing && !imeSettling) {
-                  imeBusyRef.current = false;
-                  flushDeferredImeMetas();
-                }
-              }, LIVE_BLOCK_IME_SETTLE_MS);
-            }
-          }
+          imeGuard.handleKeyDown(event as KeyboardEvent);
           return false;
         },
-        beforeinput: (_view, event) => {
-          if (isLiveBlockImeInputEvent(event as InputEvent)) {
-            enterPageImeComposition();
-          }
-          return false;
-        },
-        input: (_view, event) => {
-          const input = event as InputEvent;
-          if (isLiveBlockImeInputEvent(input)) {
-            enterPageImeComposition();
-          } else if (imeComposing && !editor.composing) {
-            schedulePageImeSettle();
-          }
-          return false;
-        },
-        compositionstart: () => {
-          enterPageImeComposition();
-          return false;
-        },
-        compositionupdate: () => {
-          enterPageImeComposition();
-          return false;
-        },
-        compositionend: () => {
-          schedulePageImeSettle();
-          return false;
-        },
+        ...imeGuard.domEvents,
         focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused)); return false; },
         blur: (blurred, event) => {
           // Leaving for the page's own menus keeps them open.
@@ -1077,6 +970,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         },
       },
     });
+    editorRef = editor;
     view.current = editor;
     lastAppliedEditableRef.current = editable.current;
     pendingEditableSyncRef.current = null;
@@ -1128,22 +1022,14 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     measure();
     ready.current?.();
     return () => {
-      if (imeFlushTimer !== null) {
-        window.clearTimeout(imeFlushTimer);
-        imeFlushTimer = null;
-      }
-      if (imeKeyGraceTimer !== null) {
-        window.clearTimeout(imeKeyGraceTimer);
-        imeKeyGraceTimer = null;
-      }
-      imeBusyRef.current = false;
+      imeGuard.destroy();
       pendingEditableSyncRef.current = null;
-      deferredImeMetas.clear();
       resized.disconnect();
       session.awareness.off("change", measure);
       cancelAnimationFrame(measureFrame.current);
       measureFrame.current = 0;
       editor.destroy();
+      editorRef = null;
       pageFieldRef.current = null;
       view.current = null;
       setDrawn(null);
@@ -1320,18 +1206,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     if (!at) return null;
     return { left: at.left - box.left, top: at.top - box.top, bottom: at.bottom - box.top, viewportTop: at.top };
   };
-  const placeTable = ($pos: ResolvedPos) => {
-    if (!current || !frame.current) return null;
-    for (let depth = $pos.depth; depth > 0; depth--) {
-      if ($pos.node(depth).type.spec.tableRole !== "table") continue;
-      const table = current.nodeDOM($pos.before(depth));
-      if (!(table instanceof HTMLElement)) return null;
-      const box = frame.current.getBoundingClientRect();
-      const at = table.getBoundingClientRect();
-      return { left: at.left - box.left, top: at.top - box.top };
-    }
-    return null;
-  };
   const section = current ? pageDocBlockAt(current.state.doc, current.state.selection.from) : "";
   const selectionActions = Boolean(actions?.discuss || actions?.comment);
   const selectionCaps = toolbar && current
@@ -1349,7 +1223,9 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       })
     : null;
   const selectionMenu = selectionCaps?.showToolbar && current ? place(current.state.selection.from) : null;
-  const tableAt = toolbar?.inTable && current ? placeTable(current.state.selection.$from) : null;
+  const tableAt = toolbar?.inTable && current
+    ? measureTableToolbarPosition(current, frame.current, current.state.selection.$from)
+    : null;
   const linkAtPos = linkDraft !== null && current ? place(current.state.selection.from) : null;
   const fileAtPos = fileDraft !== null && current ? place(current.state.selection.from) : null;
   const trigger = canEdit && toolbar?.trigger && toolbar.focused ? toolbar.trigger : null;
@@ -1407,33 +1283,27 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       {/* Surfaces are slips of the page's paper (PaperPopover); the wrappers place them. */}
       {/* Over the page, above the table: taking room in the page would move the text under the pointer. */}
       {canEdit && toolbar?.inTable && tableAt && (
-        <div className="absolute z-10 w-fit -translate-y-full" style={{ left: tableAt.left, top: tableAt.top - 6 }}>
-        <PaperPopover role="toolbar" aria-label="Table" className="flex items-center"
-          data-testid="page-table-tools">
-          <ToolButton label="Add a row below" onRun={() => run(addRowAfter)}><BetweenHorizontalEnd /></ToolButton>
-          <ToolButton label="Add a column to the right" onRun={() => run(addColumnAfter)}><BetweenVerticalEnd /></ToolButton>
-          <ToolButton label="Delete this row" onRun={() => run(deleteRow)}><Rows3 /></ToolButton>
-          <ToolButton label="Delete this column" onRun={() => run(deleteColumn)}><Columns3 /></ToolButton>
-          <ToolButton label="Delete the table" onRun={() => run(deleteTable)}><Trash2 /></ToolButton>
-        </PaperPopover>
-        </div>
+        <DocumentTableToolbar position={tableAt} onRun={run} testId="page-table-tools" />
       )}
       {linkDraft !== null && (
-        <div className={linkAtPos ? "absolute z-30" : "mb-2"}
-          style={linkAtPos ? { left: Math.max(0, linkAtPos.left - 8), top: linkAtPos.top - 6, transform: "translateY(-100%)" } : undefined}>
-        <PaperPopover as="form" className="flex items-center gap-2 p-2"
-          onSubmit={(event) => { event.preventDefault(); run(setLink(linkDraft)); setLinkDraft(null); }}>
-          <Link2 className="size-4 shrink-0 text-muted-foreground" />
-          <input autoFocus value={linkDraft} onChange={(event) => setLinkDraft(event.target.value)} placeholder="Paste a link"
-            aria-label="Link address" className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
-            onKeyDown={(event) => { if (event.key === "Escape") { setLinkDraft(null); view.current?.focus(); } }} />
-          <button type="submit" className="text-sm font-semibold">Apply</button>
-          {toolbar?.link && (
-            <button type="button" className="text-sm text-muted-foreground"
-              onClick={() => { run(setLink("")); setLinkDraft(null); }}>Remove</button>
-          )}
-        </PaperPopover>
-        </div>
+        <DocumentLinkPopover
+          value={linkDraft}
+          hasExistingLink={Boolean(toolbar?.link)}
+          anchor={linkAtPos}
+          onChange={setLinkDraft}
+          onApply={() => {
+            run(setLink(linkDraft));
+            setLinkDraft(null);
+          }}
+          onRemove={() => {
+            run(setLink(""));
+            setLinkDraft(null);
+          }}
+          onCancel={() => {
+            setLinkDraft(null);
+            view.current?.focus();
+          }}
+        />
       )}
       {fileDraft !== null && (
         <div className={fileAtPos ? "absolute z-30" : "mb-2"}
@@ -1483,7 +1353,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         typingStatusText="正在改"
         idleStatusText="在看"
       />
-      {selectionMenu && selectionCaps && (() => {
+      {selectionMenu && selectionCaps && current && (() => {
         const formatting = selectionCaps.showFormatting && toolbar
           ? {
               marks: toolbar.marks,
@@ -1496,58 +1366,24 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           ? (actions?.comment
               ? {
                   label: "Comment",
-                  onClick: () => { if (current) openComment(current, false); },
+                  onClick: () => { openComment(current, false); },
                 }
               : actions?.discuss
                 ? {
                     label: "Discuss",
-                    onClick: () => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined : undefined),
+                    onClick: () => actions.discuss!(section, selectionAnchor(current.state, session.fragment) ?? undefined),
                   }
                 : null)
           : null;
-        const isCoarseMobile = typeof window !== "undefined"
-          && typeof window.matchMedia === "function"
-          && (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches);
-        if (isCoarseMobile && primaryAction && current && typeof document !== "undefined") {
-          const selectedText = current.state.doc.textBetween(current.state.selection.from, current.state.selection.to, " ").replace(/\s+/gu, " ").trim();
-          const vv = window.visualViewport;
-          const bottomInset = vv ? Math.max(0, Math.round(window.innerHeight - (vv.offsetTop + vv.height))) : 0;
-          return createPortal(
-            <div
-              data-popover-mode="mobile-dock"
-              style={{
-                position: "fixed",
-                left: "50%",
-                bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomInset + 16}px)`,
-                transform: "translateX(-50%)",
-              }}
-              className="z-50"
-            >
-              <SelectionToolbarPopover
-                testId="page-selection-menu"
-                primaryAction={primaryAction}
-                mobileQuote={selectedText}
-              />
-            </div>,
-            document.body,
-          );
-        }
-        const vertical = selectionBarVerticalPlacement({
-          selectionTopViewport: selectionMenu.viewportTop,
-          selectionTopLocal: selectionMenu.top,
-          selectionBottomLocal: selectionMenu.bottom,
-          clearancePx: 56,
-          gapPx: 6,
-        });
+        const selectedText = current.state.doc.textBetween(current.state.selection.from, current.state.selection.to, " ").replace(/\s+/gu, " ").trim();
         return (
-          <div className={vertical.placeBelow ? "absolute z-20" : "absolute z-20 -translate-y-full"}
-            style={{ left: Math.max(0, selectionMenu.left - 8), top: vertical.topPx }}>
-            <SelectionToolbarPopover
-              testId="page-selection-menu"
-              formatting={formatting}
-              primaryAction={primaryAction}
-            />
-          </div>
+          <DocumentSelectionToolbar
+            anchor={selectionMenu}
+            testId="page-selection-menu"
+            formatting={formatting}
+            primaryAction={primaryAction}
+            mobileQuote={selectedText}
+          />
         );
       })()}
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
