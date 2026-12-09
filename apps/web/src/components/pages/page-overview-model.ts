@@ -1,4 +1,5 @@
-import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type PageBriefingWindowKey, type PageOverview, type PageResult } from "@xmatrix/protocol";
+import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type PageBriefingCall, type PageBriefingRead, type PageBriefingWindowKey, type PageOverview, type PageResult } from "@xmatrix/protocol";
+import { discussionQuote, discussionTitle, type DiscussionQuote } from "../dashboard/selection-discussion";
 
 /**
  * The Overview (docs/design/pages-overview.md) as its view reads it: what
@@ -219,4 +220,124 @@ export function overviewTreeKey(pages: ReadonlyArray<{ headRevision: number; sum
     summaries += page.summary?.revision ?? 0;
   }
   return `${pages.length}:${heads}:${summaries}`;
+}
+
+/** Max cited pages automatically linked when starting a discussion from a briefing selection. */
+const BRIEFING_DISCUSSION_MAX_PAGES = 3;
+
+export interface BriefingDiscussionInput {
+  readonly quote: string;
+  readonly windowLabel: string;
+  readonly partLabel?: string | null;
+  readonly pageIds: readonly string[];
+  readonly readablePageIds: ReadonlySet<string>;
+  readonly restricted: (pageId: string) => boolean;
+  readonly overviewUrl: string;
+}
+
+export interface BriefingDiscussionTarget {
+  readonly name: string;
+  readonly pageId?: string;
+  readonly pageIds: readonly string[];
+  readonly restricted: boolean;
+  readonly quote: DiscussionQuote;
+  readonly autoName: true;
+}
+
+/**
+ * Turns a text selection inside an Overview briefing into a real conversation started beside the Overview:
+ * names it from the selected passage, seeds the composer with the passage and its Overview source label,
+ * links only the readable pages cited by that part (capped to avoid linking whole-space briefings), and
+ * closes the conversation whenever any linked page is restricted.
+ */
+export function overviewBriefingDiscussion(input: BriefingDiscussionInput): BriefingDiscussionTarget {
+  const cleanWindow = input.windowLabel.trim();
+  const cleanPart = input.partLabel?.trim() ?? "";
+  const label = cleanPart
+    ? `Overview · ${cleanWindow || "Briefing"} · ${cleanPart}`
+    : cleanWindow ? `Overview · ${cleanWindow}` : "Overview";
+  const linked = [...new Set(input.pageIds.map((id) => id.trim()).filter((id) => id && input.readablePageIds.has(id)))];
+  const pageIds = linked.length <= BRIEFING_DISCUSSION_MAX_PAGES ? linked : [];
+  return {
+    name: discussionTitle(input.quote),
+    ...(pageIds[0] ? { pageId: pageIds[0] } : {}),
+    pageIds,
+    restricted: pageIds.some((id) => input.restricted(id)),
+    quote: discussionQuote(input.quote, { label, href: input.overviewUrl }, false),
+    autoName: true,
+  };
+}
+
+export interface OverviewSuggestedActions {
+  readonly windowKey: PageBriefingWindowKey;
+  readonly windowLabel: string;
+  readonly calls: readonly PageBriefingCall[];
+}
+
+/**
+ * Picks the freshest written briefing stretch that has suggested actions so the right-hand rail surfaces
+ * them once instead of repeating a separate card inside the 24h, 7d, 30d, and year stretches.
+ */
+export function overviewSuggestedActions(
+  stretches: ReadonlyArray<{ key: PageBriefingWindowKey; label: string; read: PageBriefingRead | undefined }>,
+): OverviewSuggestedActions | null {
+  for (const stretch of stretches) {
+    if (stretch.read?.state !== "written") continue;
+    if (stretch.read.briefing.calls.length > 0) {
+      return { windowKey: stretch.key, windowLabel: stretch.label, calls: stretch.read.briefing.calls };
+    }
+  }
+  return null;
+}
+
+export interface OverviewSystemMachine {
+  readonly id: string;
+  readonly name: string;
+  readonly online: boolean;
+  readonly working: number;
+}
+
+export interface OverviewSystemStatus {
+  readonly onlineMachines: number;
+  readonly totalMachines: number;
+  readonly workingAgents: number;
+  readonly busyMachines: number;
+  readonly machines: readonly OverviewSystemMachine[];
+  readonly onOpenFleet?: () => void;
+  readonly onOpenMachine?: (machineId: string) => void;
+}
+
+/**
+ * Builds the compact live system status summary for the Overview rail from the Space's already-loaded
+ * machines and live fleet counts: online machines first, busiest first, then alphabetical.
+ */
+export function overviewSystemStatus<
+  M extends { id: string; machineId?: string; name: string; status: "online" | "offline"; activeRuns?: number },
+>(input: {
+  machines: readonly M[];
+  workingOn: (machine: M) => number | undefined;
+  workingAgents: number;
+  busyMachines: number;
+  onOpenFleet?: () => void;
+  onOpenMachine?: (machineId: string) => void;
+}): OverviewSystemStatus | null {
+  if (input.machines.length === 0 && input.workingAgents === 0) return null;
+  const machines: OverviewSystemMachine[] = input.machines.map((machine) => ({
+    id: machine.machineId ?? machine.id,
+    name: machine.name,
+    online: machine.status === "online",
+    working: machine.status === "online" ? Math.max(0, input.workingOn(machine) ?? machine.activeRuns ?? 0) : 0,
+  })).sort((left, right) => Number(right.online) - Number(left.online)
+    || right.working - left.working
+    || left.name.localeCompare(right.name));
+  const onlineMachines = machines.filter((machine) => machine.online).length;
+  return {
+    onlineMachines,
+    totalMachines: machines.length,
+    workingAgents: Math.max(0, input.workingAgents),
+    busyMachines: Math.max(0, input.busyMachines),
+    machines,
+    ...(input.onOpenFleet ? { onOpenFleet: input.onOpenFleet } : {}),
+    ...(input.onOpenMachine ? { onOpenMachine: input.onOpenMachine } : {}),
+  };
 }

@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
+const { overviewAttentionKey, overviewBriefingDiscussion, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
+  overviewSeenThrough, overviewSuggestedActions, overviewSystemStatus, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
@@ -137,4 +137,115 @@ test("phone digest fallback signals prioritize problems, then recent needs, then
     { key: "change:p-3", kind: "change", text: "Notes" },
   ]);
   assert.deepEqual(overviewDigestSignals({ problems: [], needs: [{ key: "empty", text: "   " }], changes: [] }), []);
+});
+
+test("a briefing text selection seeds a discussion with its quote, readable cited pages, and restricted mode", () => {
+  const readable = new Set(["p-relay", "p-plan", "p-secret"]);
+  const restricted = (id) => id === "p-secret";
+  const fromItem = overviewBriefingDiscussion({
+    quote: "  Search went to beta\n  and nobody new came. ",
+    windowLabel: "Last 24 hours",
+    partLabel: "Relay",
+    pageIds: ["p-relay", "p-gone", "p-relay"],
+    readablePageIds: readable,
+    restricted,
+    overviewUrl: "https://xmatrix.sh/app/s/pages?page=overview",
+  });
+  assert.equal(fromItem.name, "“Search went to beta and nobody new came.”");
+  assert.equal(fromItem.pageId, "p-relay");
+  assert.deepEqual(fromItem.pageIds, ["p-relay"]);
+  assert.equal(fromItem.restricted, false);
+  assert.equal(fromItem.autoName, true);
+  assert.deepEqual(fromItem.quote, {
+    text: "Search went to beta\n  and nobody new came.",
+    label: "Overview · Last 24 hours · Relay",
+    href: "https://xmatrix.sh/app/s/pages?page=overview",
+    anchored: false,
+  });
+
+  // Any restricted cited page marks the conversation closed.
+  const secret = overviewBriefingDiscussion({
+    quote: "Verify Gemini routing",
+    windowLabel: "Last 7 days",
+    partLabel: "Providers",
+    pageIds: ["p-plan", "p-secret"],
+    readablePageIds: readable,
+    restricted,
+    overviewUrl: "https://xmatrix.sh/app/s/pages?page=overview",
+  });
+  assert.equal(secret.restricted, true);
+  assert.deepEqual(secret.pageIds, ["p-plan", "p-secret"]);
+
+  // Selecting in lead (no cited pages) or spanning >3 pages leaves page linking to the conversation itself.
+  const fromLead = overviewBriefingDiscussion({
+    quote: "Sign-ups are flat.",
+    windowLabel: "Last 24 hours",
+    partLabel: null,
+    pageIds: [],
+    readablePageIds: readable,
+    restricted,
+    overviewUrl: "https://xmatrix.sh/app/s/pages?page=overview",
+  });
+  assert.equal(fromLead.pageId, undefined);
+  assert.deepEqual(fromLead.pageIds, []);
+  assert.equal(fromLead.quote.label, "Overview · Last 24 hours");
+
+  const tooMany = overviewBriefingDiscussion({
+    quote: "Whole week summary",
+    windowLabel: "Last 7 days",
+    pageIds: ["p-1", "p-2", "p-3", "p-4"],
+    readablePageIds: new Set(["p-1", "p-2", "p-3", "p-4"]),
+    restricted: () => false,
+    overviewUrl: "https://xmatrix.sh/app/s/pages?page=overview",
+  });
+  assert.deepEqual(tooMany.pageIds, []);
+});
+
+test("suggested actions are lifted once from the freshest written stretch that has them", () => {
+  const callA = { title: "Pick launch date", text: "Two weeks open.", urgency: "now", pages: ["p-plan"] };
+  const callB = { title: "Audit routing", text: "Check billing.", urgency: "soon", pages: ["p-relay"] };
+  const written = (calls) => ({ state: "written", briefing: { lead: null, items: [], notes: [], calls, pages: [], writtenAt: at(1) } });
+
+  const fromDay = overviewSuggestedActions([
+    { key: "day", label: "Last 24 hours", read: written([callA]) },
+    { key: "week", label: "Last 7 days", read: written([callB]) },
+  ]);
+  assert.deepEqual(fromDay, { windowKey: "day", windowLabel: "Last 24 hours", calls: [callA] });
+
+  const fallbackWeek = overviewSuggestedActions([
+    { key: "day", label: "Last 24 hours", read: written([]) },
+    { key: "week", label: "Last 7 days", read: written([callB]) },
+  ]);
+  assert.deepEqual(fallbackWeek, { windowKey: "week", windowLabel: "Last 7 days", calls: [callB] });
+
+  assert.equal(overviewSuggestedActions([
+    { key: "day", label: "Last 24 hours", read: { state: "none" } },
+    { key: "week", label: "Last 7 days", read: undefined },
+  ]), null);
+});
+
+test("overview system status orders online and busy machines first and hides when empty", () => {
+  assert.equal(overviewSystemStatus({ machines: [], workingOn: () => 0, workingAgents: 0, busyMachines: 0 }), null);
+
+  const summary = overviewSystemStatus({
+    machines: [
+      { id: "m-off", machineId: "mac-off", name: "Studio", status: "offline", activeRuns: 2 },
+      { id: "m-idle", machineId: "mac-idle", name: "Alpha", status: "online", activeRuns: 0 },
+      { id: "m-busy", machineId: "mac-busy", name: "Server", status: "online", activeRuns: 1 },
+    ],
+    workingOn: (machine) => (machine.machineId === "mac-busy" ? 3 : 0),
+    workingAgents: 3,
+    busyMachines: 1,
+  });
+  assert.deepEqual(summary, {
+    onlineMachines: 2,
+    totalMachines: 3,
+    workingAgents: 3,
+    busyMachines: 1,
+    machines: [
+      { id: "mac-busy", name: "Server", online: true, working: 3 },
+      { id: "mac-idle", name: "Alpha", online: true, working: 0 },
+      { id: "mac-off", name: "Studio", online: false, working: 0 },
+    ],
+  });
 });

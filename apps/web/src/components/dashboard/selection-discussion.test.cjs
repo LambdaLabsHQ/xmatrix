@@ -37,6 +37,11 @@ test("a page discussion's first message shows only what was written; a message's
     href: "https://xmatrix.sh/app/s/channels/c#message:m1" }, false);
   const forwarded = quotedMessage(message, { body: "Why so slow?", selections: [] }).body;
   assert.equal(foldedDiscussionBody(forwarded), forwarded);
+  // An Overview briefing quote keeps its passage too: Overview has no margin anchor header above the thread.
+  const overview = discussionQuote("Search went to beta", { label: "Overview · Last 24 hours · Relay",
+    href: "https://xmatrix.sh/app/s/pages?page=overview" }, false);
+  const fromOverview = quotedMessage(overview, { body: "@codex check signups", selections: [] }).body;
+  assert.equal(foldedDiscussionBody(fromOverview), fromOverview);
   // Anything else is shown as written, and a head with nothing after it keeps its quote.
   assert.equal(foldedDiscussionBody("> just a quote\n\nreply"), "> just a quote\n\nreply");
   assert.equal(foldedDiscussionBody(quotedMessage(page, { body: "", selections: [] }).body).startsWith("> In progress"), true);

@@ -125,7 +125,8 @@ export function pageShellActions(input: {
    * written, as a new conversation is.
    */
   async function startPageConversation(page: {
-    spaceId: string; pageId: string; blockId: string; name: string; restricted: boolean; anchor?: PageLinkAnchor;
+    spaceId: string; pageId?: string; pageIds?: readonly string[]; blockId?: string; name: string; restricted: boolean;
+    anchor?: PageLinkAnchor; autoName?: boolean;
   }, options: {
     open?: boolean; firstMessage?: string; quote?: DiscussionQuote; coWrite?: boolean;
     /** The Agents picked in the first message, measured against it. */
@@ -138,11 +139,13 @@ export function pageShellActions(input: {
   } = {}): Promise<string | null> {
     const { token, user } = input;
     if (!token || !user) return null;
+    const linkedPageIds = [...new Set([...(page.pageId ? [page.pageId] : []), ...(page.pageIds ?? [])].filter(Boolean))];
+    const primaryPageId = linkedPageIds[0];
     const { channel, created } = options.existing
       ? { channel: options.existing, created: Promise.resolve(options.existing) }
       : await input.beginConversation({ spaceId: page.spaceId,
       memberName: user.name || user.email || "Human", name: page.name, mode: page.restricted ? "closed" : "open",
-      metadata: { fromPageId: page.pageId, ...(page.anchor ? { autoName: true } : {}) } });
+      metadata: { ...(primaryPageId ? { fromPageId: primaryPageId } : {}), ...(page.anchor || page.autoName ? { autoName: true } : {}) } });
     options.planned?.(channel.id);
     // A comment is sent the moment it is written, as in the conversation itself: its message waits only for the
     // conversation, not for the page's link to it. Co-writing waits for the Hub's instruction to be there first.
@@ -154,8 +157,15 @@ export function pageShellActions(input: {
     if (opened) openPageConversation(channel.id, { focus: true });
     try {
       await created;
-      await pageApi.link(page.spaceId, token, { conversationId: channel.id, pageId: page.pageId,
-        ...(page.blockId ? { blockId: page.blockId } : {}), ...(page.anchor ? { anchor: page.anchor } : {}) });
+      for (let index = 0; index < linkedPageIds.length; index += 1) {
+        const linkedPageId = linkedPageIds[index]!;
+        await pageApi.link(page.spaceId, token, {
+          conversationId: channel.id,
+          pageId: linkedPageId,
+          ...(index === 0 && page.blockId ? { blockId: page.blockId } : {}),
+          ...(index === 0 && page.anchor ? { anchor: page.anchor } : {}),
+        });
+      }
     } catch (error) {
       // It never came to be: close it, unless the reader has moved on.
       if (opened && window.location.href.includes(channel.id)) closePageConversation();
@@ -163,7 +173,7 @@ export function pageShellActions(input: {
     }
     // Co-writing starts before its Agent is called, so the Hub's instruction to co-write the page live is
     // in the conversation when the Agent joins it.
-    if (options.coWrite) await pageApi.startCoWriting(page.spaceId, page.pageId, token, channel.id);
+    if (options.coWrite && primaryPageId) await pageApi.startCoWriting(page.spaceId, primaryPageId, token, channel.id);
     if (options.firstMessage) {
       const messageId = await (delivered ?? input.deliver(channel, options.firstMessage, options.firstSelections));
       options.sent?.(messageId);
