@@ -401,7 +401,7 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
     <>
       <div ref={headerRef} data-testid="overview-briefing" data-window={stretch.key} data-state={state} data-behind={behind}
         className={cn("sticky z-10 -mx-1 flex h-11 w-[calc(100%+0.5rem)] items-center bg-[var(--app-panel-paper,var(--background))]",
-          index > 0 && "border-t border-foreground/10")}
+          index > 0 && "border-t border-foreground/10 shadow-[0_-6px_14px_-8px_oklch(0_0_0/0.14)]")}
         style={{ top: topOffset, bottom: bottomOffset }}>
         <button type="button" aria-expanded={open} onClick={handleToggle}
           className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5 text-left hover:bg-foreground/[0.045]">

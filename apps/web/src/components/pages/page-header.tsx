@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  CornerLeftUp,
   FileText,
   History,
   ImagePlus,
@@ -193,10 +194,11 @@ export function PageHeader(props: PageHeaderProps) {
             type="button"
             data-testid="page-mobile-parent-chip"
             onClick={() => onSelectPage(breadcrumbs[breadcrumbs.length - 1]!.pageId)}
-            title={breadcrumbs[breadcrumbs.length - 1]!.title}
-            className="inline-flex min-h-[32px] max-w-[11rem] shrink items-center gap-0.5 rounded-full bg-foreground/[0.05] px-2.5 py-1 text-xs font-medium text-muted-foreground active:bg-foreground/[0.09]"
+            title={`Parent page: ${breadcrumbs[breadcrumbs.length - 1]!.title}`}
+            aria-label={`Parent page: ${breadcrumbs[breadcrumbs.length - 1]!.title}`}
+            className="inline-flex min-h-[32px] max-w-[11rem] shrink items-center gap-1 rounded-full bg-foreground/[0.05] px-2.5 py-1 text-xs font-medium text-muted-foreground active:bg-foreground/[0.09]"
           >
-            <ChevronLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <CornerLeftUp className="size-3 shrink-0 opacity-75" aria-hidden="true" />
             <span className="truncate">{breadcrumbs[breadcrumbs.length - 1]!.title}</span>
           </button>
         )}

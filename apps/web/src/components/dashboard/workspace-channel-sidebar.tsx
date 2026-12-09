@@ -1149,29 +1149,44 @@ function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinn
       for (const section of sectionsRef.current) {
         const index = section.channels.findIndex((channel) => channel.id === channelId);
         if (index >= 0) {
-          listRefs.current.get(section.label)?.scrollIntoView({ index });
+          const handle = listRefs.current.get(section.label);
+          if (handle) {
+            handle.scrollIntoView({ index });
+          } else {
+            const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(channelId) : channelId;
+            scrollRoot?.querySelector<HTMLElement>(`[data-direct-channel-row-id="${safeId}"]`)?.scrollIntoView({ block: "nearest" });
+          }
           return;
         }
       }
     };
     return () => { scrollToChannelRef.current = null; };
-  }, [scrollToChannelRef]);
-  if (!scrollRoot) return null;
+  }, [scrollRoot, scrollToChannelRef]);
+  const useDirectRows = channels.length <= 40;
+  if (!useDirectRows && !scrollRoot) return null;
   return sections.map((section) => (
     <Fragment key={section.label}>
       <ListSectionHeading label={section.label} count={section.count} mark={section.mark}
         action={markAllDoneAction(section, onMarkDone, markAllArmed, setMarkAllArmed)} />
-      <Virtuoso
-        ref={(handle) => {
-          if (handle) listRefs.current.set(section.label, handle);
-          else listRefs.current.delete(section.label);
-        }}
-        customScrollParent={scrollRoot}
-        data={section.channels}
-        computeItemKey={(_index, channel) => channel.id}
-        increaseViewportBy={CONVERSATION_LIST_PRELOAD_PX}
-        itemContent={(_index, channel) => row(channel)}
-      />
+      {useDirectRows ? (
+        <div role="list">
+          {section.channels.map((channel) => (
+            <div key={channel.id} role="listitem" data-direct-channel-row-id={channel.id}>{row(channel)}</div>
+          ))}
+        </div>
+      ) : (
+        <Virtuoso
+          ref={(handle) => {
+            if (handle) listRefs.current.set(section.label, handle);
+            else listRefs.current.delete(section.label);
+          }}
+          customScrollParent={scrollRoot!}
+          data={section.channels}
+          computeItemKey={(_index, channel) => channel.id}
+          increaseViewportBy={CONVERSATION_LIST_PRELOAD_PX}
+          itemContent={(_index, channel) => row(channel)}
+        />
+      )}
     </Fragment>
   ));
 }

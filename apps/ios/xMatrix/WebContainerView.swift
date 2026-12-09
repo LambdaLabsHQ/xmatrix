@@ -641,13 +641,22 @@ struct WebContainerView: UIViewRepresentable {
             let backdrop = swipeBackdrop
             swipeCover = nil
             swipeBackdrop = nil
-            if wentBack { backdrop?.removeFromSuperview() }
-            let width = cover.bounds.width
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-                cover.transform = wentBack ? CGAffineTransform(translationX: width, y: 0) : .identity
-            } completion: { _ in
-                cover.removeFromSuperview()
-                backdrop?.removeFromSuperview()
+            let slideOff = {
+                if wentBack { backdrop?.removeFromSuperview() }
+                let width = cover.bounds.width
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    cover.transform = wentBack ? CGAffineTransform(translationX: width, y: 0) : .identity
+                } completion: { _ in
+                    cover.removeFromSuperview()
+                    backdrop?.removeFromSuperview()
+                }
+            }
+            if wentBack {
+                // Give WKWebView one display refresh (~34 ms) to paint the newly committed
+                // parent screen underneath before uncovering it, preventing a stale duplicate frame.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.034, execute: slideOff)
+            } else {
+                slideOff()
             }
         }
 

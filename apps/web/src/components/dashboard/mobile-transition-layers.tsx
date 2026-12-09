@@ -28,10 +28,12 @@ type TabRootBar = {
  * It renders on its own, so starting or ending the change does not render the
  * shell around it.
  */
-export function MobileListTransitionLayer({ store, bar, listCreate, webDock, statusLive, onChangeView }: {
+export function MobileListTransitionLayer({ store, targetView = "messages", bar, listCreate, webDock, statusLive, onChangeView }: {
   store: MobileListTransitionStore;
+  /** The dock root view the list belongs to (Flow for conversations/Overview, Memory for pages). */
+  targetView?: AppView;
   bar: TabRootBar;
-  /** The list's + (a new conversation). */
+  /** The list's + (a new conversation or page). */
   listCreate: CreateAction | null;
   /** This client draws the web dock; the iOS app draws its own tab bar. */
   webDock: boolean;
@@ -44,15 +46,34 @@ export function MobileListTransitionLayer({ store, bar, listCreate, webDock, sta
     <>
       {/* The conversation bar's paper, which clears as the list arrives under it. */}
       <div className="app-list-transition-band max-md:fixed max-md:inset-x-0 max-md:top-0 max-md:h-[var(--mobile-topbar-space)] max-md:z-[calc(var(--z-nav)-1)] max-md:pointer-events-none" aria-hidden="true" />
-      <TopWorkspaceBar ghost="app-list-transition-target" channel={null} view="messages" {...bar} />
+      <TopWorkspaceBar ghost="app-list-transition-target" channel={null} view={targetView} {...bar} />
       <div className="app-list-transition-controls contents" inert aria-hidden="true">
         <CreateFab action={listCreate} />
-        {webDock && <MobileTabDock activeView="messages" statusLive={statusLive} onChangeView={onChangeView} />}
+        {webDock && <MobileTabDock activeView={targetView} statusLive={statusLive} onChangeView={onChangeView} />}
       </div>
       {/* Set up for a swipe that may not come, the page still takes taps. */}
       {stage !== "prepared" && <div className="app-list-transition-shield fixed inset-0 z-[var(--z-toast)]" aria-hidden="true" />}
     </>
   );
+}
+
+/**
+ * Keeps the + FAB responsive when sliding from a tab without one (Agents/More) to
+ * one that has it (Flow/Memory), while keeping an outgoing + mounted so the slide
+ * controller can carry it off-screen.
+ */
+export function SlidingCreateFab({
+  slide,
+  action,
+  actionForSlot,
+}: {
+  slide: DockTabSlideStore;
+  action: CreateAction | null;
+  actionForSlot: (slot: number) => CreateAction | null;
+}) {
+  const pendingSlot = useSyncExternalStore(slide.pending.subscribe, slide.pending.get, noServerSnapshot);
+  const resolved = action ?? (pendingSlot !== null ? actionForSlot(pendingSlot) : null);
+  return <CreateFab action={resolved} />;
 }
 
 /** The web dock, marking the tab a slide is going to from the moment it starts (use-dock-tab-slide). */

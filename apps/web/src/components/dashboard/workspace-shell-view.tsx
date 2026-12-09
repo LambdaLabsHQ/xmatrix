@@ -100,7 +100,7 @@ import { machinesInSpace, spaceChannelIdSet } from "./space-scoped-tool-content"
 import { channelHasWorkInHand } from "./workspace-shell-chrome";
 import { useBrowserBackEntry, useSystemBackHandler } from "./use-system-back";
 import { useMobileListTransition } from "./use-mobile-list-transition";
-import { DockTabSlideLayer, MobileListTransitionLayer, SlidingMobileTabDock } from "./mobile-transition-layers";
+import { DockTabSlideLayer, MobileListTransitionLayer, SlidingCreateFab, SlidingMobileTabDock } from "./mobile-transition-layers";
 import { useDockTabSlide } from "./use-dock-tab-slide";
 import { closeViewSelection } from "./url-query-state";
 import { ConnectionStatus } from "./connection-status";
@@ -131,7 +131,6 @@ import {
   DesktopUpdateRestartDialog,
   MessageTimeline,
   MobileChannelChatList,
-  CreateFab,
   MobileChannelSummaryPlaque,
   TopWorkspaceBar,
   WorkspaceRail,
@@ -725,7 +724,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setMountedDockTabs((current) => current.includes(tab) ? current : [...current, tab]);
   }, [view]);
   const dockTabMounted = (tab: AppView) => tab === dockTabOf(view) || mountedDockTabs.includes(tab);
-  const mobileDockSlot = DOCK_TAB_VIEWS.indexOf(dockTabOf(view));
+  const mobileDockView: AppView = isMobileViewport && view === "pages" && selectedPageId === OVERVIEW_PAGE_ID
+    ? "messages"
+    : dockTabOf(view);
+  const mobileDockSlot = DOCK_TAB_VIEWS.indexOf(mobileDockView);
   const isMobileDockView = view === "messages" || view === "more";
   // A conversation, a new one, or a pushed Memory/Overview page are pushed
   // screens over the dock track so Back restores the already-mounted dock tabs
@@ -740,17 +742,43 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   if (workspaceSearchOpen && !searchSurfaceMounted) setSearchSurfaceMounted(true);
   const searchSurfaceActive = workspaceSearchOpen || searchSurfaceMounted;
   const handleSearchExited = useCallback(() => setSearchSurfaceMounted(false), []);
-  // Between a conversation and its channel list only the lists move; the bar,
+  // A phone's page is a pushed screen like a conversation: its back bar
+  // replaces the dock, and its details are one more screen.
+  const phonePageOpen = isMobileViewport && view === "pages" && Boolean(selectedPageId);
+  // On a phone, a conversation opened from a page is a screen pushed over it; the page stays where it was.
+  const phonePageConversation = phonePageOpen && Boolean(selectedChannel);
+  // A page opened from the Overview goes back to the Overview: on a phone, where Back is the screen's parent.
+  const [pageFromOverview, setPageFromOverview] = useState<string | null>(null);
+  useEffect(() => {
+    if (pageFromOverview && selectedPageId !== pageFromOverview) setPageFromOverview(null);
+  }, [pageFromOverview, selectedPageId]);
+  const leavePage = useStableCallback(() => {
+    if (selectedPageId && selectedPageId === pageFromOverview) {
+      openPage(OVERVIEW_PAGE_ID, { replace: true });
+      return;
+    }
+    if (isMobileViewport && selectedPageId === OVERVIEW_PAGE_ID) {
+      closePage({ toFlow: true });
+      return;
+    }
+    closePage();
+  });
+  // Between a conversation/page and its list only the surfaces move; the bar,
   // its sign and the controls at the bottom stay (use-mobile-list-transition).
   const shellRootRef = useRef<HTMLDivElement | null>(null);
-  const listTransitionFree = isMobileViewport && mobileDockPager && view === "messages" && !composingConversation &&
+  const listTransitionChannel = view === "messages" && !composingConversation;
+  const listTransitionPage = view === "pages" && selectedPageId !== NEW_PAGE_ID && !phonePageConversation && !pageFromOverview;
+  const listTransitionFree = isMobileViewport && mobileDockPager && (listTransitionChannel || listTransitionPage) &&
     !mobileChannelDetailsOpen && !agentConfigDialog && !searchSurfaceActive;
   const listTransition = useMobileListTransition({
-    conversationOverList: listTransitionFree && Boolean(selectedChannel),
-    listShowing: listTransitionFree && !selectedChannel,
+    conversationOverList: listTransitionFree && (listTransitionChannel ? Boolean(selectedChannel) : Boolean(selectedPageId)),
+    listShowing: listTransitionFree && (listTransitionChannel ? !selectedChannel : !selectedPageId),
     rootRef: shellRootRef,
     driverRef: mobileListTransitionRef,
-    onBack: backToChannelList,
+    onBack: () => {
+      if (view === "pages") leavePage();
+      else backToChannelList();
+    },
   });
   // Switching dock tabs moves the whole page, its bar and sign with it.
   const dockTabTapped = useRef(false);
@@ -798,11 +826,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     void readPageConversation(conversationId)
       .catch(() => askedPageConversations.current.delete(conversationId));
   }, [readPageConversation]);
-  // A phone's page is a pushed screen like a conversation: its back bar
-  // replaces the dock, and its details are one more screen.
-  const phonePageOpen = isMobileViewport && view === "pages" && Boolean(selectedPageId);
-  // On a phone, a conversation opened from a page is a screen pushed over it; the page stays where it was.
-  const phonePageConversation = phonePageOpen && Boolean(selectedChannel);
   const pageTree = usePageTree(currentSpaceId, token ?? "", {
     live: view === "pages",
     enabled: view === "pages" || startupBackgroundReady,
@@ -899,22 +922,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       bridge.pending = target;
       openPage(pageId);
     }
-  });
-  // A page opened from the Overview goes back to the Overview: on a phone, where Back is the screen's parent.
-  const [pageFromOverview, setPageFromOverview] = useState<string | null>(null);
-  useEffect(() => {
-    if (pageFromOverview && selectedPageId !== pageFromOverview) setPageFromOverview(null);
-  }, [pageFromOverview, selectedPageId]);
-  const leavePage = useStableCallback(() => {
-    if (selectedPageId && selectedPageId === pageFromOverview) {
-      openPage(OVERVIEW_PAGE_ID, { replace: true });
-      return;
-    }
-    if (isMobileViewport && selectedPageId === OVERVIEW_PAGE_ID) {
-      closePage({ toFlow: true });
-      return;
-    }
-    closePage();
   });
   // `#` completion and `channel:<id>` chips read the channels this reader can see.
   const navigateToChannelRef = useRef(navigateToChannel);
@@ -1338,13 +1345,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ? absoluteChannelUrl(selectedChannel, spaces) : appAddressHref()),
   } : undefined, [companion, companionPage, askAboutPage, selectedChannel, composingConversation, spaces]);
   const createNewPage = useStableCallback(() => void pageCreation.create(null));
+  const createActionForView = useCallback((targetView: AppView): CreateAction | null => (
+    targetView === "messages" && canCreateChannel
+      ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
+      : targetView === "pages"
+        ? { label: "New memory", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
+        : null
+  ), [canCreateChannel, composingConversation, createNewPage, currentSpaceId, startNewConversation]);
   // One object while what it offers is the same: the list column that shows it is memoized.
-  const listCreate = useMemo<CreateAction | null>(() => view === "messages" && canCreateChannel
-    ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
-    : view === "pages"
-      ? { label: "New memory", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
-      : null,
-  [canCreateChannel, composingConversation, createNewPage, currentSpaceId, startNewConversation, view]);
+  const listCreate = useMemo<CreateAction | null>(() => createActionForView(view), [createActionForView, view]);
+  const listTransitionCreate = useMemo<CreateAction | null>(
+    () => createActionForView(mobileDockView),
+    [createActionForView, mobileDockView],
+  );
   const flowSidebarCreate = useMemo<CreateAction | null>(
     () => (!isMobileViewport && !agentConfigDialog && canCreateChannel && (view === "messages" || view === "pages")
       ? { label: "New flow", onCreate: startNewConversation, active: view === "messages" && composingConversation, shortcut: view === "messages" }
@@ -1380,14 +1393,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       .setMobileTabState({
         visible: nativeMobileTabVisible,
         // The tab a slide is going to, before it lands: an older one would take the tab bar back.
-        activeView: DOCK_TAB_VIEWS[dockTabSlide.pending.get() ?? -1] ?? (isFleetView(view) ? "status" : view),
+        // Phone Overview is hosted under Flow so returning from it never flashes Memory on the native dock.
+        activeView: DOCK_TAB_VIEWS[dockTabSlide.pending.get() ?? -1]
+          ?? (isMobileViewport && view === "pages" && selectedPageId === OVERVIEW_PAGE_ID
+            ? "messages"
+            : isFleetView(view) ? "status" : view),
         spaceId: currentSpaceId,
         statusLive,
         // Omit identity while auth is unresolved; null explicitly means signed out.
         ...(!loading ? { userId: user?.id ?? null } : {}),
       })
       .catch(() => undefined);
-  }, [desktopBridge, dockTabSlide.pending, isIOSNativeShell, nativeMobileTabVisible, view, currentSpaceId, statusLive,
+  }, [desktopBridge, dockTabSlide.pending, isIOSNativeShell, isMobileViewport, nativeMobileTabVisible, selectedPageId, view, currentSpaceId, statusLive,
     loading, user?.id]);
 
   useEffect(() => {
@@ -3064,7 +3081,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           spaceId={currentSpaceId}
           showVoice={!isMobileViewport && !(view === "pages" && Boolean(selectedPageId) && selectedPageId !== OVERVIEW_PAGE_ID)}
         />}
-        {!companion && <CreateFab action={mobileCreate} />}
+        {!companion && (
+          <SlidingCreateFab
+            slide={dockTabSlide}
+            action={mobileCreate}
+            actionForSlot={(slot) => {
+              const target = DOCK_TAB_VIEWS[slot];
+              return target && nativeMobileTabVisible && !agentConfigDialog ? createActionForView(target) : null;
+            }}
+          />
+        )}
         {!isIOSNativeShell && !companion && (
           <SlidingMobileTabDock
             slide={dockTabSlide}
@@ -3214,8 +3240,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           {!companion && <DockTabSlideLayer store={dockTabSlide} rootRef={shellRootRef} view={view} bar={tabRootBar} />}
           {!companion && <MobileListTransitionLayer
             store={listTransition}
+            targetView={mobileDockView}
             bar={tabRootBar}
-            listCreate={listCreate}
+            listCreate={listTransitionCreate}
             webDock={!isIOSNativeShell}
             statusLive={statusLive}
             onChangeView={changeDockTab}
@@ -3296,12 +3323,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     </div>
                   </div>
                   </AnimationActivityScope>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[calc(var(--app-mobile-dock-band,4.5rem)+0.5rem)] bg-gradient-to-t from-[var(--app-panel-paper,var(--background))] via-[color-mix(in_oklab,var(--app-panel-paper,var(--background))_78%,transparent)] to-transparent md:hidden"
+                  />
                 </div>
               )}
               {mobilePagePushed && (
                 // On a phone an open page is a pushed screen over the Pages list.
                 // Desktop lets the page view draw the margin/dock conversation itself.
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+                <div className="app-mobile-pushed-page flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
                   <div className={cn("flex min-h-0 min-w-0 flex-1", phonePageConversation && "hidden")}>
                     {pagesViewSurface}
                   </div>

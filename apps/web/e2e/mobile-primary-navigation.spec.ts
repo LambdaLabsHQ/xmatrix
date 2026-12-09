@@ -184,8 +184,8 @@ test("tapping Channels once opens the mobile channel list", async ({ page }) => 
   await openMoreChildWorkspace(page);
 
   const primaryNav = page.getByRole("navigation", { name: "Primary" });
-  // Pages, Channels, Agents and More; Agents holds the machines too.
-  await expect(primaryNav.getByRole("button")).toHaveText(["Memory", "Flow", "Agents", "More"]);
+  // Flow, Memory, Agents and More; Agents holds the machines too.
+  await expect(primaryNav.getByRole("button")).toHaveText(["Flow", "Memory", "Agents", "More"]);
   await expect(primaryNav.getByRole("button", { name: "Follow-ups", exact: true })).toHaveCount(0);
   // Direct messages live on the Channels page.
   await expect(primaryNav.getByRole("button", { name: "Direct", exact: true })).toHaveCount(0);
