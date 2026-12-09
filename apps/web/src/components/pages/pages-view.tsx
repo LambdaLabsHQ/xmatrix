@@ -47,8 +47,11 @@ import {
   buildPageCollaborators,
   extractPageSummaryExcerpt,
   resolvePageCursorPresence,
+  type PageCollaboratorRow,
 } from "./page-details-model";
 import { ChannelDetailsSkeleton, PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
+import { CursorInstancePopover, type CursorInstanceDetails } from "@/components/dashboard/cursor-instance-popover";
+import type { AgentTraceTarget } from "@/components/dashboard/workspace-shell-message-model";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
 import { useRealtimeChannelsSelection } from "@/components/dashboard/realtime-channels";
@@ -212,6 +215,7 @@ function PagesView({
   onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop",
   onRegisterSectionTarget, peekSectionTarget, onReturnToMessage,
   creation, members = NO_MEMBERS, commentComposer,
+  onOpenAgentTrace, onInterruptAgentInstance, onHandoffAgentInstance,
 }: {
   spaceId: string | null;
   commentComposer?: PageCommentComposerContext;
@@ -244,6 +248,9 @@ function PagesView({
   /** Non-mutating read of any queued focus target so Frame 1 positions synchronously before paint. */
   peekSectionTarget?: () => QueuedPageSectionTarget | null;
   onReturnToMessage?: (from: NonNullable<PageEditOpening["from"]>) => void;
+  onOpenAgentTrace?: (target: AgentTraceTarget) => void;
+  onInterruptAgentInstance?: (target: string, instanceId?: string) => void;
+  onHandoffAgentInstance?: (instanceId: string, name: string) => void;
   creation: PageCreation;
 }) {
   const { user } = useAuth();
@@ -840,9 +847,52 @@ function PagesView({
       members,
       currentUser: user ? { id: user.id, name: user.name } : null,
       currentUserActivity: localActivity,
+      liveOnPage,
     }),
-    [awareness.data?.blocks, localActivity, members, present, presentFace, user],
+    [awareness.data?.blocks, liveOnPage, localActivity, members, present, presentFace, user],
   );
+  const [inspectedCursor, setInspectedCursor] = useState<{
+    readonly channelId?: string;
+    readonly point: { readonly x: number; readonly y: number };
+    readonly details: CursorInstanceDetails;
+  } | null>(null);
+  useEffect(() => {
+    setInspectedCursor(null);
+  }, [pageId]);
+  const inspectPageAgentCursor = useCallback((info: { readonly clientId: number; readonly point: { readonly x: number; readonly y: number } }) => {
+    const matched = present.find((entry) => entry.clientId === info.clientId);
+    const u = matched?.state.user;
+    if (!matched || !u || u.kind !== "agent") return;
+    const run = liveRunOf(matched.state, liveOnPage);
+    const conversationId = run?.conversationId ?? (typeof u.conversationId === "string" && u.conversationId ? u.conversationId : undefined);
+    setInspectedCursor({
+      ...(conversationId ? { channelId: conversationId } : {}),
+      point: info.point,
+      details: {
+        instanceId: run?.instanceId ?? u.id ?? u.name,
+        name: run?.name ?? u.name,
+        face: presentFace(matched.state),
+        ...(u.color ? { color: u.color } : {}),
+        ...(run?.status ? { status: run.status } : {}),
+        ...(matched.state.activity ? { statusText: matched.state.activity } : {}),
+      },
+    });
+  }, [liveOnPage, present, presentFace]);
+  const inspectPageCollaborator = useCallback((entry: PageCollaboratorRow, point: { x: number; y: number }) => {
+    if (entry.kind !== "agent") return;
+    setInspectedCursor({
+      ...(entry.conversationId ? { channelId: entry.conversationId } : {}),
+      point,
+      details: {
+        instanceId: entry.instanceId ?? entry.key,
+        name: entry.name,
+        face: entry.face,
+        ...(entry.color ? { color: entry.color } : {}),
+        status: entry.live ? "busy" : entry.active ? "idle" : "stopped",
+        statusText: entry.status,
+      },
+    });
+  }, []);
   const getPageOutlineScrollContainer = useCallback(() => articleElement.current, []);
   const measurePageOutlineHeadings = useCallback(
     (container: HTMLElement): readonly OutlineHeadingSample[] => {
@@ -1548,6 +1598,7 @@ function PagesView({
               getOutlineEntryLink={getPageOutlineEntryLink}
               collaborators={pageCollaborators}
               onJumpToCollaborator={jumpToCollaborator}
+              onInspectCollaborator={inspectPageCollaborator}
               onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
               onOpenConversation={openConversation}
               onResolveConversation={(linkId) => void resolveDiscussion(linkId)}
@@ -1561,6 +1612,42 @@ function PagesView({
       asidePane={docked && renderConversation?.("dock")}
       overlays={
         <>
+          {inspectedCursor && (
+            <CursorInstancePopover
+              channelId={inspectedCursor.channelId}
+              point={inspectedCursor.point}
+              details={inspectedCursor.details}
+              onClose={() => setInspectedCursor(null)}
+              {...(inspectedCursor.channelId
+                ? { onOpenConversation: () => openConversation(inspectedCursor.channelId!) }
+                : {})}
+              {...(onOpenAgentTrace && inspectedCursor.channelId
+                ? {
+                    onOpenTrace: () => onOpenAgentTrace({
+                      instanceId: inspectedCursor.details.instanceId,
+                      name: inspectedCursor.details.name,
+                      channelId: inspectedCursor.channelId!,
+                    }),
+                  }
+                : {})}
+              {...(onInterruptAgentInstance
+                ? {
+                    onInterrupt: () => onInterruptAgentInstance(
+                      inspectedCursor.details.name,
+                      inspectedCursor.details.instanceId,
+                    ),
+                  }
+                : {})}
+              {...(onHandoffAgentInstance
+                ? {
+                    onHandoff: () => onHandoffAgentInstance(
+                      inspectedCursor.details.instanceId,
+                      inspectedCursor.details.name,
+                    ),
+                  }
+                : {})}
+            />
+          )}
           {sessionChanges && mode === "page" && (
             <>
               <PageUndoNotice notice={undoNotice} changes={sessionChanges} onShowChanges={() => setChangesOpen(true)} />
@@ -1678,6 +1765,7 @@ function PagesView({
                         }}
                         readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia}
                         insertMediaRef={insertMediaRef} renameTitleRef={renameTitleRef} onChanges={setSessionChanges}
+                        onAgentCursorClick={inspectPageAgentCursor}
                         blame={blame} />
                     )}
                     {pending && drawn && (

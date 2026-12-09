@@ -357,6 +357,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   pointer-events: none;
   opacity: 1;
 }
+.ProseMirror-yjs-cursor[data-agent] > div {
+  pointer-events: auto;
+  cursor: pointer;
+}
 .ProseMirror-yjs-cursor[data-pill-placement="inline"] > div {
   top: 50%;
   left: 6px;

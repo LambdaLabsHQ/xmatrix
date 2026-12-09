@@ -45,6 +45,7 @@ import {
   yUndoPlugin,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
+import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import {
   buildSharedFormattingBindings,
   buildSharedMarkdownPlugins,
@@ -55,6 +56,7 @@ import {
   linkAt,
   setLink,
 } from "@/components/document/document-editor-plugins";
+import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
 import { createDocumentImeGuard, dispatchDeferredImeMetas } from "@/components/document/document-ime-guard";
 import {
   DocumentLinkPopover,
@@ -313,6 +315,8 @@ export interface LiveBlockEditorProps {
   readonly onReleaseBoundBlock?: (blockId: string) => void;
   readonly onCancel: () => void;
   readonly onMergeWithPrevious?: (currentBody: string) => boolean;
+  readonly onMergeWithNext?: (currentBody: string) => boolean;
+  readonly onSelectAllDocument?: () => boolean;
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
   readonly className?: string;
 }
@@ -2244,6 +2248,39 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return true;
     };
 
+    const handleDelete = (): boolean => {
+      if (isImeBusy()) return false;
+      const { state } = view;
+      const { selection, doc } = state;
+      if (!selection.empty) return false;
+      const atEnd = selection.to >= Selection.atEnd(doc).to;
+      if (!atEnd || !propsRef.current.onMergeWithNext) return false;
+      const handled = propsRef.current.onMergeWithNext(currentMarkdown());
+      if (!handled) return false;
+      dismissed = true;
+      clearTimers();
+      emitDraft(false, true);
+      return true;
+    };
+
+    const handleSelectAll = (): boolean => {
+      if (isImeBusy()) return false;
+      const { state } = view;
+      if (!isFullBlockSelected(state)) {
+        const start = Selection.atStart(state.doc).from;
+        const end = Selection.atEnd(state.doc).to;
+        view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, start, end)));
+        return true;
+      }
+      if (!propsRef.current.onSelectAllDocument?.()) return true;
+      commitIfDirty("navigate", false);
+      dismissed = true;
+      clearTimers();
+      emitDraft(false, true);
+      releaseBoundOwnership();
+      return true;
+    };
+
     const navigateAcrossBoundary = (direction: "up" | "down", goalX: number): boolean => {
       if (!propsRef.current.onNavigateAdjacent) return false;
       const md = currentMarkdown();
@@ -2376,6 +2413,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const buildBasePlugins = (): Plugin[] => [
       keymap(buildSharedFormattingBindings({
+        "Mod-a": handleSelectAll,
         "Mod-z": runUndo,
         "Mod-Shift-z": runRedo,
         "Mod-y": runRedo,
@@ -2436,6 +2474,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           keymap({
             Enter: handleSplitEnter,
             Backspace: handleBackspace,
+            Delete: handleDelete,
           }),
         ],
         postMarkdownPlugins: [liveBlockPictureRowDecorations()],
@@ -3497,26 +3536,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           )}
         </div>
       )}
-      {completionEnabled && completion.isCompletionOpen && (() => {
-        const popover = (
-          <div
-            ref={menuRef}
-            className={caretPopoverPos ? COMPLETION_PORTAL_CLASS : "absolute left-0 top-full z-40 mt-1.5 w-[min(23rem,100%)]"}
-            style={caretPopoverPos ? buildCaretPopoverStyle(caretPopoverPos) : undefined}
-            data-testid="live-block-mention-menu"
-            data-live-block-completion-popover="true"
-            data-completion-placement={caretPopoverPos?.placement ?? "below"}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <CompletionPopover>
-              {completion.renderOverlays()}
-            </CompletionPopover>
-          </div>
-        );
-        return caretPopoverPos && typeof document !== "undefined"
-          ? createPortal(popover, document.body)
-          : popover;
-      })()}
+      {completionEnabled && completion.isCompletionOpen && (
+        <DocumentCompletionPortal
+          containerRef={menuRef}
+          position={caretPopoverPos}
+          fallbackClassName="absolute left-0 top-full z-40 mt-1.5 w-[min(23rem,100%)]"
+          testId="live-block-mention-menu"
+          liveBlockMarker
+          onClick={(event) => event.stopPropagation()}
+        >
+          {completion.renderOverlays()}
+        </DocumentCompletionPortal>
+      )}
       {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (() => {
         const popover = (
           <div

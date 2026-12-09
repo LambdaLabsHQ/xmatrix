@@ -1,7 +1,6 @@
 "use client";
 
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
@@ -20,18 +19,18 @@ import {
   staticFace, type AgentInvocationSelection, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
-import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "@/components/dashboard/composer-completion";
+import { useComposerCompletion } from "@/components/dashboard/composer-completion";
 import { openNativeAttachmentPanel } from "@/components/dashboard/composer-attachment-picker";
 import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { Face, FaceSpaceContext } from "@/components/dashboard/face";
 import {
-  buildCaretPopoverStyle,
   computeCaretPopoverPosition,
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import { createDocumentImeGuard, dispatchDeferredImeMetas } from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar } from "@/components/document/document-selection-toolbar";
 import { DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
@@ -442,6 +441,8 @@ export interface PageEditorProps {
   insertMediaRef?: MutableRefObject<(() => void) | null>;
   /** Imperative handle for the sticky PageHeader to rename the document's leading `# H1` in Yjs. */
   renameTitleRef?: MutableRefObject<((title: string) => void) | null>;
+  /** Called when the reader clicks an Agent's solid-color collaborative cursor pill in the document. */
+  onAgentCursorClick?: (info: { readonly clientId: number; readonly point: { readonly x: number; readonly y: number } }) => void;
 }
 
 export function PageEditor({ session, canEdit, visible = true, pendingCaret = null, onPendingCaretApplied,
@@ -450,10 +451,12 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   onFocusConversation, inlineComments,
   onAnchorOffsets, cursorPresence, cursorFace, onReady,
   suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons }: PageEditorProps) {
+  uploadMedia, insertMediaRef, renameTitleRef, onChanges, blame, summons, onAgentCursorClick }: PageEditorProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const onAgentCursorClickRef = useRef(onAgentCursorClick);
+  onAgentCursorClickRef.current = onAgentCursorClick;
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const spaceId = useContext(FaceSpaceContext);
   const authToken = useAuthToken();
@@ -959,6 +962,18 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           return false;
         },
         click: (current, event) => {
+          const agentCursor = (event.target as HTMLElement | null)?.closest<HTMLElement>(".ProseMirror-yjs-cursor[data-agent]");
+          if (agentCursor && onAgentCursorClickRef.current) {
+            const clientId = Number(agentCursor.dataset.client);
+            if (Number.isFinite(clientId)) {
+              event.preventDefault();
+              event.stopPropagation();
+              const pill = agentCursor.querySelector<HTMLElement>(".ProseMirror-yjs-cursor-label") ?? agentCursor;
+              const rect = pill.getBoundingClientRect();
+              onAgentCursorClickRef.current({ clientId, point: { x: rect.left, y: rect.bottom } });
+              return true;
+            }
+          }
           const anchor = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href]");
           if (!anchor) return false;
           event.preventDefault();
@@ -1387,28 +1402,17 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         );
       })()}
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
-      {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (() => {
-        const popover = (
-          <div
-            className={composerPopoverPos ? COMPLETION_PORTAL_CLASS : "absolute z-30 w-[min(23rem,calc(100vw-1.5rem))]"}
-            style={
-              composerPopoverPos
-                ? buildCaretPopoverStyle(composerPopoverPos)
-                : { left: Math.max(0, composerMenuAt!.left), top: composerMenuAt!.bottom + 6 }
-            }
-            data-testid="page-composer-completion"
-            data-completion-placement={composerPopoverPos?.placement ?? "below"}
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            <CompletionPopover>
-              {pageComposerCompletion.renderOverlays()}
-            </CompletionPopover>
-          </div>
-        );
-        return composerPopoverPos && typeof document !== "undefined"
-          ? createPortal(popover, document.body)
-          : popover;
-      })()}
+      {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (
+        <DocumentCompletionPortal
+          position={composerPopoverPos}
+          fallbackClassName="absolute z-30 w-[min(23rem,calc(100vw-1.5rem))]"
+          fallbackStyle={composerMenuAt ? { left: Math.max(0, composerMenuAt.left), top: composerMenuAt.bottom + 6 } : undefined}
+          testId="page-composer-completion"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {pageComposerCompletion.renderOverlays()}
+        </DocumentCompletionPortal>
+      )}
       {trigger && menuAt && (
         <div className="absolute z-20 w-64" style={{ left: menuAt.left, top: menuAt.bottom + 4 }}>
         <PaperPopover role="listbox" aria-label={MENU_LABELS[trigger.kind]} data-testid={`page-${trigger.kind}-menu`}

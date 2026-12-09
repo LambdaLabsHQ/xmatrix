@@ -160,6 +160,14 @@ import {
 } from "./repl-command-blocks";
 import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-card";
 import { CursorInstancePopover, type CursorInstanceDetails } from "./cursor-instance-popover";
+import {
+  computeMergedBlockBody,
+  findAdjacentCoEditableRow,
+  findLastCoEditableRow,
+  isCoEditableFlowRow,
+  type TimelineEditBridge,
+} from "@/components/document/document-flow-continuity";
+import { useFlowAllSelection } from "@/components/document/use-flow-all-selection";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
 import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
@@ -584,16 +592,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onInlineDraftOpenChange?: (open: boolean) => void;
   onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
   onFocusTailComposer?: () => void;
-  timelineEditBridgeRef?: React.MutableRefObject<{
-    focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
-    openBlockEdit: (
-      blockId: string,
-      caret: LiveBlockCaretTarget,
-      initialBodyOverride?: string,
-      initialBaselineBody?: string,
-    ) => void;
-    closeInlineDrafts: () => void;
-  } | null>;
+  timelineEditBridgeRef?: React.MutableRefObject<TimelineEditBridge | null>;
   consumePendingBlockEdit?: (channelId: string) => {
     blockId: string;
     caret?: LiveBlockCaretTarget;
@@ -2181,30 +2180,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const remoteEditPresentation = remoteEditDraft ? resolveRemoteDraftPresentation(remoteEditDraft) : undefined;
     const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
     const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
-    const findAdjacentCoEditable = (fromId: string, direction: "up" | "down"): TimelineItem | undefined => {
-      const idx = rows.findIndex((item) => item.messageId === fromId);
-      if (idx < 0) return undefined;
-      const step = direction === "up" ? -1 : 1;
-      for (let i = idx + step; i >= 0 && i < rows.length; i += step) {
-        const candidate = rows[i]!;
-        if (
-          !candidate.autoFold
-          && !candidate.connectorCalls?.length
-          && !candidate.recalledAt
-          && !candidate.isEvent
-          && !candidate.githubSlip
-          && !candidate.writing
-          && timelineItemActivity(candidate)?.kind !== "work"
-          && candidate.senderKind !== "system"
-          && candidate.senderKind !== "app"
-          && candidate.messageId
-          && !parseGoalCommandStatement(candidate.body)
-        ) {
-          return candidate;
-        }
-      }
-      return undefined;
-    };
+    const isFlowSelectedRow = flowAllSelected && isCoEditableFlowRow(message);
     return (
       <div key={message.id} className="flow-root">
       <div
@@ -2212,9 +2188,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         {...rowTrackingProps}
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
+        data-flow-all-selected={isFlowSelectedRow ? "true" : undefined}
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
           isJumpHighlighted && MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
+          isFlowSelectedRow && "rounded-md bg-primary/10",
           (Boolean(message.connectorResults?.length) || hasInsetLine || hasWorkingCursor) && "relative",
           hasWorkingCursor && "group/cursor",
         )}
@@ -2282,28 +2260,37 @@ export const MessageTimeline = memo(function MessageTimeline({
           onCancelLiveEdit={closeLiveEditBlock}
           onMergeBlockWithPrevious={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             if (!message.own || message.recalledAt) return false;
-            const prev = findAdjacentCoEditable(message.messageId!, "up");
+            const prev = findAdjacentCoEditableRow(rows, message.messageId!, "up");
             if (!prev?.messageId) return false;
-            const trimmedCurrent = currentBody.trim();
-            const merged = trimmedCurrent ? `${prev.body.trimEnd()}\n${currentBody}` : prev.body;
-            if (channel?.id) {
-              crdtSessionPool.evict(channel.id, prev.messageId);
-            }
-            if (trimmedCurrent) {
-              void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
-            }
+            const { merged, joinOffset } = computeMergedBlockBody(prev.body, currentBody);
+            if (channel?.id) crdtSessionPool.evict(channel.id, prev.messageId);
+            if (currentBody.trim()) void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
             stableOnRecall(message);
-            openLiveEditBlock(prev.messageId, { kind: "end" }, merged, merged);
+            openLiveEditBlock(prev.messageId, { kind: "offset", offset: joinOffset }, merged, merged);
             return true;
           } : undefined}
+          onMergeBlockWithNext={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
+            const next = findAdjacentCoEditableRow(rows, message.messageId!, "down");
+            if (!next?.messageId || !next.own || next.recalledAt) return false;
+            const { merged, joinOffset } = computeMergedBlockBody(currentBody, next.body);
+            if (channel?.id) crdtSessionPool.evict(channel.id, message.messageId!);
+            if (next.body.trim()) void stableOnEdit(message, merged, { notifyAgents: true, baseBody: message.body });
+            stableOnRecall(next);
+            openLiveEditBlock(message.messageId!, { kind: "offset", offset: joinOffset }, merged, merged);
+            return true;
+          } : undefined}
+          onSelectAllFlowDocument={isLiveEditingRow && !inPageMargin ? selectAllFlow : undefined}
           onNavigateAdjacentBlock={isLiveEditingRow && message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
-            const target = findAdjacentCoEditable(message.messageId!, direction);
-            if (!target?.messageId) return false;
-            openLiveEditBlock(target.messageId, {
-              kind: "edge",
-              edge: direction === "up" ? "bottom" : "top",
-              goalX,
-            });
+            const target = findAdjacentCoEditableRow(rows, message.messageId!, direction);
+            if (!target?.messageId) {
+              if (direction === "down" && onFocusTailComposer) {
+                closeLiveEditBlock(message.messageId);
+                onFocusTailComposer();
+                return true;
+              }
+              return false;
+            }
+            openLiveEditBlock(target.messageId, { kind: "edge", edge: direction === "up" ? "bottom" : "top", goalX });
             return true;
           } : undefined}
           reborningSender={reborningSenderKeys.size > 0
@@ -2379,24 +2366,27 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId)}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
-                  if (currentBody.trim().length > 0) return false;
+                  const target = isCoEditableRow ? message : findAdjacentCoEditableRow(rows, message.messageId!, "up");
+                  if (!target?.messageId) return false;
                   closeLiveInsert();
-                  if (isCoEditableRow && message.messageId) {
-                    openLiveEditBlock(message.messageId, { kind: "end" });
+                  if (currentBody.trim().length > 0) {
+                    const { merged, joinOffset } = computeMergedBlockBody(target.body, currentBody);
+                    if (channel?.id) crdtSessionPool.evict(channel.id, target.messageId);
+                    void stableOnEdit(target, merged, { notifyAgents: true, baseBody: target.body });
+                    openLiveEditBlock(target.messageId, { kind: "offset", offset: joinOffset }, merged, merged);
+                  } else {
+                    openLiveEditBlock(target.messageId, { kind: "end" });
                   }
                   return true;
                 }}
+                onSelectAllDocument={!inPageMargin ? selectAllFlow : undefined}
                 onNavigateAdjacent={(direction, goalX): boolean => {
                   const target = direction === "up"
-                    ? (isCoEditableRow ? message : findAdjacentCoEditable(message.messageId!, "up"))
-                    : findAdjacentCoEditable(message.messageId!, "down");
+                    ? (isCoEditableRow ? message : findAdjacentCoEditableRow(rows, message.messageId!, "up"))
+                    : findAdjacentCoEditableRow(rows, message.messageId!, "down");
                   if (!target?.messageId) return false;
                   closeLiveInsert();
-                  openLiveEditBlock(target.messageId, {
-                    kind: "edge",
-                    edge: direction === "up" ? "bottom" : "top",
-                    goalX,
-                  });
+                  openLiveEditBlock(target.messageId, { kind: "edge", edge: direction === "up" ? "bottom" : "top", goalX });
                   return true;
                 }}
               />
@@ -2697,15 +2687,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
   }, [tailDraftHost, tailInList]);
 
+  const { flowAllSelected, selectAllFlow } = useFlowAllSelection(rows, channel?.id, () => {
+    setActiveLiveEdit(null);
+    setActiveLiveInsert(null);
+  });
+
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
     timelineEditBridgeRef.current = {
-      openBlockEdit: (
-        blockId: string,
-        caret: LiveBlockCaretTarget,
-        initialBodyOverride?: string,
-        initialBaselineBody?: string,
-      ) => {
+      openBlockEdit: (blockId, caret, initialBodyOverride, initialBaselineBody) => {
         openLiveEditBlock(blockId, caret, initialBodyOverride, initialBaselineBody);
       },
       closeInlineDrafts: () => {
@@ -2714,32 +2704,29 @@ export const MessageTimeline = memo(function MessageTimeline({
         setActiveReductionComposer(null);
       },
       focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
-        for (let i = rows.length - 1; i >= 0; i -= 1) {
-          const candidate = rows[i]!;
-          if (
-            !candidate.autoFold
-            && !candidate.connectorCalls?.length
-            && !candidate.recalledAt
-            && !candidate.isEvent
-            && !candidate.githubSlip
-            && !candidate.writing
-            && timelineItemActivity(candidate)?.kind !== "work"
-            && candidate.senderKind !== "system"
-            && candidate.senderKind !== "app"
-            && candidate.messageId
-            && !parseGoalCommandStatement(candidate.body)
-          ) {
-            openLiveEditBlock(candidate.messageId, caret);
-            return true;
-          }
+        const last = findLastCoEditableRow(rows);
+        if (!last?.messageId) return false;
+        openLiveEditBlock(last.messageId, caret);
+        return true;
+      },
+      mergeTailWithLastCoEditable: (tailBody: string) => {
+        const last = findLastCoEditableRow(rows);
+        if (!last?.messageId) return false;
+        if (!tailBody.trim()) {
+          openLiveEditBlock(last.messageId, { kind: "end" });
+          return true;
         }
-        return false;
+        const { merged, joinOffset } = computeMergedBlockBody(last.body, tailBody);
+        if (channel?.id) crdtSessionPool.evict(channel.id, last.messageId);
+        void stableOnEdit(last, merged, { notifyAgents: true, baseBody: last.body });
+        openLiveEditBlock(last.messageId, { kind: "offset", offset: joinOffset }, merged, merged);
+        return true;
       },
     };
     return () => {
       timelineEditBridgeRef.current = null;
     };
-  }, [openLiveEditBlock, rows, timelineEditBridgeRef]);
+  }, [channel?.id, crdtSessionPool, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
   const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
@@ -3288,6 +3275,8 @@ const MessageRow = memo(function MessageRow({
   onPrewarmLiveEdit,
   onCancelLiveEdit,
   onMergeBlockWithPrevious,
+  onMergeBlockWithNext,
+  onSelectAllFlowDocument,
   onNavigateAdjacentBlock,
   currentUserIdentityId,
   channel,
@@ -3376,6 +3365,8 @@ const MessageRow = memo(function MessageRow({
   onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
+  onMergeBlockWithNext?: (currentBody: string) => boolean;
+  onSelectAllFlowDocument?: () => boolean;
   onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
@@ -4839,6 +4830,8 @@ const MessageRow = memo(function MessageRow({
               }}
               onCancel={cancelEdit}
               onMergeWithPrevious={onMergeBlockWithPrevious}
+              onMergeWithNext={onMergeBlockWithNext}
+              onSelectAllDocument={onSelectAllFlowDocument}
               onNavigateAdjacent={onNavigateAdjacentBlock
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
