@@ -373,7 +373,7 @@ export function AttachmentOriginalOption({ name, checked, onChange }: {
   // both light screenshots and dark photos without covering the preview.
   return (
     <label className={cn(
-      "absolute bottom-1 left-1 z-10 inline-flex h-[18px] select-none items-center gap-[3px] rounded-full pl-[3px] pr-1.5 text-[10px] font-medium leading-none backdrop-blur-md has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white",
+      "absolute bottom-1 left-1 z-10 inline-flex h-[18px] select-none items-center gap-[3px] rounded-full pl-[3px] pr-1.5 text-[10px] font-medium leading-none backdrop-blur-md max-md:backdrop-blur-none pointer-coarse:backdrop-blur-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white",
       checked ? "bg-black/60 text-white" : "bg-black/40 text-white/90",
       onChange ? "cursor-pointer" : "cursor-default opacity-70",
     )}>
@@ -496,7 +496,8 @@ export async function uploadChannelAttachment(
   file: File,
   onProgress?: (progress: number) => void,
   /** Return false to cancel before the request is sent; see prepareMessageAttachmentUpload. */
-  onRequest?: (request: XMLHttpRequest) => boolean | void
+  onRequest?: (request: XMLHttpRequest) => boolean | void,
+  signal?: AbortSignal,
 ): Promise<ChannelAttachment> {
   const mimeType = attachmentMimeTypeForFile(file);
   const upload = await prepareMessageAttachmentUpload({
@@ -506,6 +507,7 @@ export async function uploadChannelAttachment(
     mimeType,
     onProgress,
     onRequest,
+    signal,
   });
   return {
     id: upload.attachmentId,
@@ -563,6 +565,7 @@ export async function uploadDocumentAttachment(
     prepared,
     (progress) => options?.onProgress?.({ status: "uploading", progress }),
     options?.onRequest,
+    options?.signal,
   );
   if (options?.signal?.aborted) {
     if (uploaded.url) URL.revokeObjectURL(uploaded.url);
