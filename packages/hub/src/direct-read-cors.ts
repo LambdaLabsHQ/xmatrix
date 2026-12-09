@@ -87,8 +87,8 @@ const EXPOSED_HEADERS = [
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ].join(", ");
 
-/** The app's origin and the route's method when `request` is one of its direct requests or their preflight. */
-function directRequest(request: Request, env: Env): { origin: string; method: string } | null {
+/** The app's origin and the route's allowed methods when `request` is one of its direct requests or their preflight. */
+function directRequest(request: Request, env: Env): { origin: string; allowedMethods: string } | null {
   const origin = request.headers.get("origin");
   if (!origin) return null;
   const method = request.method === "OPTIONS" ? request.headers.get("access-control-request-method") : request.method;
@@ -100,8 +100,10 @@ function directRequest(request: Request, env: Env): { origin: string; method: st
   }
   if (!allowed.includes(origin)) return null;
   const pathname = new URL(request.url).pathname;
-  const route = DIRECT_ROUTES.find((item) => item.method === method && item.path.test(pathname));
-  return route ? { origin, method: route.method } : null;
+  const matched = DIRECT_ROUTES.filter((item) => item.path.test(pathname));
+  if (!matched.some((item) => item.method === method)) return null;
+  const allowedMethods = Array.from(new Set(matched.map((item) => item.method))).join(", ");
+  return { origin, allowedMethods };
 }
 
 /** Answers the app's direct requests across origins; registered before every route, the preflight included. */
@@ -113,7 +115,7 @@ export function registerDirectReadCors(app: Hono<{ Bindings: Env }>): void {
     if (context.req.method === "OPTIONS") {
       const headers = new Headers({
         "access-control-allow-origin": origin,
-        "access-control-allow-methods": direct.method,
+        "access-control-allow-methods": direct.allowedMethods,
         "access-control-allow-headers": ALLOWED_HEADERS,
         "access-control-max-age": String(PREFLIGHT_MAX_AGE_SECONDS),
       });

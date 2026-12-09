@@ -63,6 +63,7 @@ export function refreshSpaceAllowanceAfterRefusal(queryClient: QueryClient, user
 export function useSpaceAllowance(userId: string | undefined, spaceId: string | null | undefined) {
   const billing = useSpaceBilling(userId ?? "", userId && spaceId ? spaceId : null, {
     refetchInterval: (data) => {
+      if (typeof document !== "undefined" && document.hidden) return false;
       const notice = spaceAllowanceNotice(data);
       return notice ? 30_000 : data?.plan === "free" ? 120_000 : 300_000;
     },

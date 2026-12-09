@@ -534,7 +534,7 @@ function PagesView({
             userId,
             token: tokenRef.current,
             user: sessionUser,
-          }).session
+          }, (input) => new PageLiveSession(input)).session
         : new PageLiveSession({
             spaceId, pageId, token: tokenRef.current,
             user: sessionUser,

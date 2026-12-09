@@ -217,7 +217,14 @@ export function MediaSkeleton({
    memory cache, so a remount is complete before its first paint. Faces are
    few and small; attachments do not ask to be retained. */
 const RETAINED_IMAGES_LIMIT = 200;
+const MOBILE_RETAINED_IMAGES_LIMIT = 48;
 const retainedImages = new Map<string, HTMLImageElement>();
+
+function retainedImagesBudget(): number {
+  return typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false)
+    ? MOBILE_RETAINED_IMAGES_LIMIT
+    : RETAINED_IMAGES_LIMIT;
+}
 
 export function LoadingImage({
   src,
@@ -249,7 +256,7 @@ export function LoadingImage({
   );
   const loaded = (image: HTMLImageElement) => {
     setPhase("ready");
-    if (retain) setBounded(retainedImages, src, image, RETAINED_IMAGES_LIMIT);
+    if (retain) setBounded(retainedImages, src, image, retainedImagesBudget());
   };
 
   useEffect(() => {
@@ -293,6 +300,8 @@ export function LoadingImage({
           }}
           src={src}
           alt={phase === "ready" ? alt : ""}
+          loading={retain ? "eager" : "lazy"}
+          decoding="async"
           draggable={draggable}
           referrerPolicy={referrerPolicy}
           onContextMenu={onContextMenu}
