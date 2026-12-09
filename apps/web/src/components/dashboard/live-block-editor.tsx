@@ -96,7 +96,12 @@ import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
-import { openNativeAttachmentPanel } from "./composer-attachment-picker";
+import {
+  isAttachmentPickerActive,
+  openBrowserFileInput,
+  openNativeAttachmentPanel,
+  subscribeNativeAttachmentPanel,
+} from "./composer-attachment-picker";
 import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "./composer-completion";
 import {
   buildMentionSpanDecorations,
@@ -865,7 +870,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       setAttachMenuOpen((open) => !open);
       return;
     }
-    fileInputRef.current?.click();
+    openBrowserFileInput(fileInputRef.current);
   };
 
   const syncCaretRect = () => {
@@ -1265,8 +1270,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       imeGuard.destroy();
     };
 
+    const isAttachTriggerNode = (node: Node | null): boolean => {
+      if (!node) return false;
+      const el = node instanceof Element ? node : node.parentElement;
+      return Boolean(el?.closest('[data-live-block-attach-trigger="true"]'));
+    };
+
     const isInsideEditorSurface = (node: Node | null): boolean => Boolean(
-      node && (host.contains(node) || wrapRef.current?.contains(node) || menuRef.current?.contains(node) || isInsideCompletionSurface(node)),
+      node && (
+        host.contains(node)
+        || wrapRef.current?.contains(node)
+        || menuRef.current?.contains(node)
+        || isInsideCompletionSurface(node)
+        || isAttachTriggerNode(node)
+      ),
     );
 
     const scheduleBlurCommit = () => {
@@ -1278,16 +1295,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         pendingBlurCommit = false;
         if (dismissed || view.isDestroyed) return;
         if (isInsideEditorSurface(document.activeElement)) return;
+        const attachmentPickerOpen = isAttachmentPickerActive();
         if (
           shouldKeepLiveBlockOpenOnBlur({
             hasDocumentFocus: typeof document !== "undefined" ? document.hasFocus() : true,
             hasRelatedTarget: false,
             pointerDownOutside,
+            attachmentPickerOpen,
           })
         ) {
-          restoreFocusOnWindowReturn = true;
-          if (uploadingCountRef.current === 0) {
-            commitIfDirty("pause", false);
+          if (!attachmentPickerOpen) {
+            restoreFocusOnWindowReturn = true;
+            if (uploadingCountRef.current === 0) {
+              commitIfDirty("pause", false);
+            }
           }
           return;
         }
@@ -1950,6 +1971,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         || isImeBusy(targetView)
         || isAnyCompletionOpen()
         || uploadingCountRef.current > 0
+        || isAttachmentPickerActive()
       ) {
         return false;
       }
@@ -2925,16 +2947,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
             return false;
           }
+          const attachmentPickerOpen = isAttachmentPickerActive();
           if (
             shouldKeepLiveBlockOpenOnBlur({
               hasDocumentFocus: typeof document !== "undefined" ? document.hasFocus() : true,
               hasRelatedTarget: nextFocus instanceof Node,
               pointerDownOutside,
+              attachmentPickerOpen,
             })
           ) {
-            restoreFocusOnWindowReturn = true;
-            if (uploadingCountRef.current === 0) {
-              commitIfDirty("pause", false);
+            if (!attachmentPickerOpen) {
+              restoreFocusOnWindowReturn = true;
+              if (uploadingCountRef.current === 0) {
+                commitIfDirty("pause", false);
+              }
             }
             return false;
           }
@@ -3282,6 +3308,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
       }
     }
+    const unsubscribeAttachmentPicker = subscribeNativeAttachmentPanel(() => {
+      if (dismissed || view.isDestroyed) return;
+      if (isAttachmentPickerActive()) {
+        writeLoop.cancelTimers();
+        pendingBlurCommit = false;
+        if (blurCommitTimer !== null) {
+          window.clearTimeout(blurCommitTimer);
+          blurCommitTimer = null;
+        }
+        return;
+      }
+      if (uploadingCountRef.current === 0 && hasUserDocChange) {
+        scheduleAutoCommit();
+      }
+    });
     emitDraft(true, true);
     keepaliveTimer = window.setInterval(() => {
       if (!dismissed && !view.isDestroyed && !isImeBusy()) emitDraft(true, true);
@@ -3294,6 +3335,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       window.removeEventListener("pointercancel", onWindowPointerEnd, true);
       window.removeEventListener("blur", onWindowPointerEnd);
       window.removeEventListener("focus", onWindowFocus);
+      unsubscribeAttachmentPicker();
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
       const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();
       const isBoundOrEdit = propsRef.current.mode === "edit" || boundBlockId !== null;

@@ -810,9 +810,17 @@ final class WebContainerTests: XCTestCase {
             "public.mpeg-4"
         )
         XCTAssertEqual(
+            NativeAttachmentPicker.candidateTypeIdentifiers(for: ["public.jpeg", "com.apple.quicktime-movie", "public.mpeg-4"]),
+            ["com.apple.quicktime-movie", "public.mpeg-4", "public.movie", "public.jpeg"]
+        )
+        XCTAssertEqual(
             NativeAttachmentPicker.preferredTypeIdentifier(for: ["public.plain-text", "public.png"]),
             "public.png"
         )
+        XCTAssertTrue(NativeAttachmentPicker.needsJPEGConversion(typeIdentifier: "public.heic", fileExtension: "HEIC"))
+        XCTAssertTrue(NativeAttachmentPicker.needsJPEGConversion(typeIdentifier: "public.data", fileExtension: "heif"))
+        XCTAssertFalse(NativeAttachmentPicker.needsJPEGConversion(typeIdentifier: "com.apple.quicktime-movie", fileExtension: "mov"))
+        XCTAssertFalse(NativeAttachmentPicker.needsJPEGConversion(typeIdentifier: "public.jpeg", fileExtension: "jpg"))
         XCTAssertEqual(AttachmentStagingStore.sanitizedFilename("  ../photo  ", fallbackExtension: "jpg"), "photo.jpg")
         XCTAssertEqual(AttachmentStagingStore.sanitizedFilename("..", fallbackExtension: "png"), "attachment.png")
 

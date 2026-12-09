@@ -1,12 +1,49 @@
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { fitImageDimensions } from "./image-attachment-compression";
 import type { Conversion } from "mediabunny";
 
-/** Best effort: unsupported codecs and failed conversions keep the original. */
+export interface VideoCompressionEnvironment {
+  readonly userAgent?: string;
+  readonly maxTouchPoints?: number;
+  readonly nativeAttachmentOpenPanel?: boolean;
+  readonly coarsePointer?: boolean;
+}
+
+/**
+ * Mobile browsers and native mobile WebViews run WebCodecs transcoding on the
+ * main thread into an in-memory BufferTarget, causing severe UI lag, Jetsam
+ * OOM kills, or CPU-bound WebM fallbacks iOS cannot reliably play. Mobile
+ * clips already arrive in native MP4/MOV containers and upload directly via
+ * chunked hashing and streaming multipart PUTs.
+ */
+export function shouldSkipClientVideoCompression(env?: VideoCompressionEnvironment): boolean {
+  const userAgent = env?.userAgent ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const maxTouchPoints = env?.maxTouchPoints ?? (typeof navigator !== "undefined" ? (navigator.maxTouchPoints ?? 0) : 0);
+  const nativeAttachmentOpenPanel =
+    env?.nativeAttachmentOpenPanel ?? Boolean(getDesktopBridge()?.nativeAttachmentOpenPanel);
+  const coarsePointer = env?.coarsePointer ?? (
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: coarse)").matches
+      : false
+  );
+  if (nativeAttachmentOpenPanel) return true;
+  if (/iPhone|iPad|iPod|Android|Mobile/i.test(userAgent)) return true;
+  if (/Macintosh/i.test(userAgent) && maxTouchPoints > 1) return true;
+  if (coarsePointer && maxTouchPoints > 0) return true;
+  return false;
+}
+
+/** Best effort: unsupported codecs, mobile runtimes, and failed conversions keep the original. */
 export async function prepareVideoAttachmentFile(
   file: File,
   options: { signal?: AbortSignal; onProgress?: (progress: number) => void } = {},
 ): Promise<File> {
-  if (file.size <= 1_000_000 || typeof VideoEncoder === "undefined" || options.signal?.aborted) return file;
+  if (
+    file.size <= 1_000_000
+    || typeof VideoEncoder === "undefined"
+    || options.signal?.aborted
+    || shouldSkipClientVideoCompression()
+  ) return file;
 
   // Load the demuxer/encoder only when a video actually needs compression.
   const media = await import("mediabunny").catch(() => null);
