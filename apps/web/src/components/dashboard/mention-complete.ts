@@ -181,8 +181,17 @@ export type MentionDesktopContext = {
 
 type MentionSpace = Pick<SerializedSpace, "id" | "members">;
 
-const MENTION_OPEN_BEFORE_RE = /[\s([{]/u;
-const MENTION_QUERY_RE = /(?:^|[\s([{])[@＠](\S*)$/u;
+/** Characters the protocol's mention/summon grammar accepts immediately before `@`. */
+export const MENTION_GRAMMAR_OPEN_BEFORE_RE = /[\s([{]/u;
+/**
+ * Characters after which typing `@`/`＠` opens mention completion: whitespace,
+ * brackets/quotes, CJK punctuation, or CJK ideographs/kana/hangul. Emails and
+ * ASCII identifiers/paths (`user@host`, `a.b@c`, `scope/@pkg`, `@@`) stay excluded.
+ */
+const MENTION_OPEN_BEFORE_RE =
+  /[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const MENTION_QUERY_RE =
+  /(?:^|[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[@＠](\S*)$/u;
 const MENTION_TERMINATOR_RE = /[\s\]})，。！？；、）】》」』]/u;
 const COMPOSABLE_AGENT_MENTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,123}$/;
 const AGENT_COMMAND_QUERY_RE = /^\S+[\t\p{Zs}]+\/[^\r\n]*$/u;
@@ -1262,26 +1271,34 @@ export function completeMention(
   draft: string,
   cursor: number,
   candidate: MentionCandidate
-): { value: string; cursor: number } {
+): { value: string; cursor: number; mentionStart?: number } {
   const active = findActiveMention(draft, cursor);
   if (!active) return { value: draft, cursor };
 
   // From the token end, not the caret: the picked candidate replaces the whole
   // mention the human is pointing at.
+  const prefix = draft.slice(0, active.start);
   const suffix = draft.slice(active.tokenEnd);
+  // If `@` was typed directly after CJK text or punctuation (outside the
+  // protocol's space/bracket opener set), insert a leading space so the
+  // completed mention/summon parses canonically on Hub and renders as a chip.
+  const leadingSpace = active.start > 0 && !MENTION_GRAMMAR_OPEN_BEFORE_RE.test(draft.charAt(active.start - 1))
+    ? " "
+    : "";
   // The trailing space only separates the mention from text on the same line,
   // so only existing horizontal whitespace avoids adding a second one (and the
   // caret still advances past it so completion leaves the token instead of
   // trapping Enter). A newline after the mention still gets a trailing space.
   const separator = candidate.completionSuffix ?? " ";
   const hasHorizontalSpace = separator === " " && /^[\t\p{Zs}]/u.test(suffix);
-  const insert = `@${candidate.mention || candidate.name}${
+  const insert = `${leadingSpace}@${candidate.mention || candidate.name}${
     hasHorizontalSpace ? "" : separator
   }`;
-  const value = `${draft.slice(0, active.start)}${insert}${suffix}`;
+  const value = `${prefix}${insert}${suffix}`;
   return {
     value,
     cursor: active.start + insert.length + (hasHorizontalSpace ? 1 : 0),
+    ...(leadingSpace ? { mentionStart: active.start + leadingSpace.length } : {}),
   };
 }
 
