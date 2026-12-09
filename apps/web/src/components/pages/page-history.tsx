@@ -66,19 +66,36 @@ export interface PageHistoryState {
   jump: (index: number) => void;
 }
 
-export function usePageHistory({ open, spaceId, pageId, token, headRevision, since, onRestored }: {
-  open: boolean; spaceId: string | null; pageId: string | null; token: string; headRevision: number | null;
-  since: number | null; onRestored: () => void;
+export interface DocumentHistorySource {
+  readonly domain: "page" | "channel";
+  readonly cacheScope: readonly (string | number)[];
+  readonly listRevisions: (signal: AbortSignal) => Promise<readonly PageRevision[]>;
+  readonly readRevision: (revision: number, signal: AbortSignal) => Promise<string>;
+  readonly restoreRevision?: (revision: number, headRevision: number) => Promise<void>;
+}
+
+/**
+ * Shared History & Replay state hook for both Memory (Pages) and Flow (Channels).
+ * Reads revisions and revision bodies through a data-source-agnostic adapter.
+ */
+export function useDocumentHistory({ open, headRevision, since, source, onRestored }: {
+  open: boolean;
+  headRevision: number | null;
+  since: number | null;
+  source: DocumentHistorySource | null;
+  onRestored?: () => void;
 }): PageHistoryState {
   const { user } = useAuth();
   const userId = user?.id ?? "anonymous";
-  const reading = open && Boolean(spaceId && pageId) && headRevision !== null;
+  const reading = open && Boolean(source);
+  const historyKey = source ? [...source.cacheScope, headRevision ?? 0] : ["none"];
   const history = useQuery({
-    queryKey: xmatrixQueryKeys.domain({ userId }, "page-history", [spaceId ?? "", pageId ?? "", headRevision ?? 0]),
+    queryKey: xmatrixQueryKeys.domain({ userId }, `${source?.domain ?? "page"}-history`, historyKey),
     enabled: reading,
-    queryFn: ({ signal }) => pageApi.history(spaceId!, pageId!, token, signal).then((result) => result.revisions),
+    queryFn: ({ signal }) => source!.listRevisions(signal),
   });
   const revisions = history.data ?? NO_REVISIONS;
+  const effectiveHead = headRevision ?? revisions[0]?.revision ?? null;
   // A suggestion waits beside the page; it is not a version the page has been.
   const news = useMemo(() => since === null ? NO_REVISIONS
     : revisions.filter((revision) => revision.revision > since && revision.kind !== "suggestion"), [revisions, since]);
@@ -98,18 +115,21 @@ export function usePageHistory({ open, spaceId, pageId, token, headRevision, sin
   const choice: Choice | null = picked ?? (news.length ? "since" : revisions[0]?.revision ?? null);
   const version = typeof choice === "number" ? revisions.find((revision) => revision.revision === choice) ?? null : null;
   // A version reads as what it changed from the one it was based on; before the first, the page was empty.
-  const range = choice === "since" && since !== null && headRevision !== null ? { from: since, to: headRevision }
+  const range = choice === "since" && since !== null && effectiveHead !== null ? { from: since, to: effectiveHead }
     : version ? { from: version.basedOnRevision ?? version.revision - 1, to: version.revision } : null;
   const wanted = range ? [...new Set([range.from, range.to])].filter((revision) => revision > 0) : [];
   const read = useQueries({
     queries: wanted.map((revision) => ({
       // Shared with the conversation's page cards and edit cards: a version never changes.
-      queryKey: xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId ?? "", pageId ?? "", revision]),
+      queryKey: xmatrixQueryKeys.domain(
+        { userId },
+        source?.domain === "channel" ? "channel-document-revision" : "page-document-revision",
+        [...(source?.cacheScope ?? ["none"]), revision],
+      ),
       enabled: reading, staleTime: Infinity, retry: false,
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        pageApi.read(spaceId!, pageId!, token, revision, signal).then((result) => result.page),
+      queryFn: ({ signal }: { signal: AbortSignal }) => source!.readRevision(revision, signal),
     })),
-    combine: (results) => ({ bodies: results.map((result) => result.data?.body), failed: results.some((result) => result.isError) }),
+    combine: (results) => ({ bodies: results.map((result) => result.data), failed: results.some((result) => result.isError) }),
   });
   const body = (revision: number) => revision > 0 ? read.bodies[wanted.indexOf(revision)] : "";
   const before = range ? body(range.from) : undefined;
@@ -117,12 +137,12 @@ export function usePageHistory({ open, spaceId, pageId, token, headRevision, sin
   const shown = useMemo(() => before === undefined || after === undefined ? null
     : { after, ...pageDocDiff(markdownToPageDoc(before), markdownToPageDoc(after)) }, [before, after]);
   const host = useRef<HTMLDivElement | null>(null);
-  const restore = !version || headRevision === null || version.revision === headRevision || !spaceId || !pageId ? null
+  const restore = !version || effectiveHead === null || version.revision === effectiveHead || !source?.restoreRevision ? null
     : async () => {
       setError(null);
       try {
-        await pageApi.promote(spaceId, pageId, token, version.revision, headRevision);
-        onRestored();
+        await source.restoreRevision!(version.revision, effectiveHead);
+        onRestored?.();
       } catch (cause) {
         setError(userErrorMessage(cause, "Couldn't apply this revision"));
       }
@@ -132,6 +152,23 @@ export function usePageHistory({ open, spaceId, pageId, token, headRevision, sin
     mark: setMarked, restore, error, host, replay, setReplay, speed, setSpeed,
     jump: (index) => host.current?.children[index]?.scrollIntoView({ block: "center", behavior: "smooth" }),
   };
+}
+
+export function usePageHistory({ open, spaceId, pageId, token, headRevision, since, onRestored }: {
+  open: boolean; spaceId: string | null; pageId: string | null; token: string; headRevision: number | null;
+  since: number | null; onRestored: () => void;
+}): PageHistoryState {
+  const source = useMemo<DocumentHistorySource | null>(() => {
+    if (!spaceId || !pageId || headRevision === null) return null;
+    return {
+      domain: "page",
+      cacheScope: [spaceId, pageId],
+      listRevisions: (signal) => pageApi.history(spaceId, pageId, token, signal).then((result) => result.revisions),
+      readRevision: (revision, signal) => pageApi.read(spaceId, pageId, token, revision, signal).then((result) => result.page.body),
+      restoreRevision: (revision, currentHead) => pageApi.promote(spaceId, pageId, token, revision, currentHead).then(() => undefined),
+    };
+  }, [spaceId, pageId, token, headRevision]);
+  return useDocumentHistory({ open, headRevision, since, source, onRestored });
 }
 
 /** What a reader reads one at a time: a paragraph, a heading, code, a table's row, a rule. */
@@ -390,14 +427,15 @@ export function PageHistoryRail({ history, fold, conversationName, onOpenConvers
 }
 
 /** History's own header, in place of the page's: the way back, and putting the chosen version back. */
-export function PageHistoryBar({ history, canEdit, onClose, replayControls = true }: {
+export function PageHistoryBar({ history, canEdit, onClose, replayControls = true, backLabel = "Back to the page" }: {
   history: PageHistoryState; canEdit: boolean; onClose: () => void;
   /** Whether the replay's controls sit in this bar; on a phone they sit at the bottom instead (PageRewindDock). */
   replayControls?: boolean;
+  backLabel?: string;
 }) {
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={onClose} className="-ml-2"><ArrowLeft /> Back to the page</Button>
+      <Button variant="ghost" size="sm" onClick={onClose} className="-ml-2"><ArrowLeft /> {backLabel}</Button>
       <span className={cn("text-sm font-semibold", !replayControls && "mr-auto")}>Version history</span>
       {replayControls && <PageRewindTrack history={history} />}
       {history.error && <span role="alert" className={cn("text-xs", statusInkClass("alert"))}>{history.error}</span>}
