@@ -349,13 +349,80 @@ function attachmentContentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987}`;
 }
 
+const PRODUCT_MEDIA_SANDBOX_CSP = "default-src 'none'; sandbox";
+
+// Non-markup raster images and playable audio/video that browsers can safely
+// render inline as subresources (aligned with packages/protocol/src/media-types.json;
+// deliberately excludes SVG, HTML, XML, and every active document type).
+const SAFE_INLINE_PRODUCT_MEDIA_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-m4v",
+  "video/ogg",
+  "video/x-matroska",
+  "video/x-msvideo",
+  "video/mpeg",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/aac",
+  "audio/wav",
+  "audio/flac",
+  "audio/ogg",
+  "audio/webm",
+]);
+
+// Non-active document/data MIME types preserved only when paired with forced
+// `Content-Disposition: attachment`, `nosniff`, and sandboxed CSP.
+const SAFE_ATTACHMENT_ONLY_MEDIA_TYPES = new Set([
+  "text/plain",
+  "text/markdown",
+  "text/x-markdown",
+  "text/csv",
+  "application/json",
+  "application/pdf",
+  "application/zip",
+  "application/gzip",
+  "application/octet-stream",
+]);
+
+function bareMimeType(raw: string): string {
+  return raw.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+function safeProductMediaDisposition(
+  rawMimeType: string,
+  download: boolean,
+): { contentType: string; forceAttachment: boolean } {
+  const bare = bareMimeType(rawMimeType);
+  if (SAFE_INLINE_PRODUCT_MEDIA_TYPES.has(bare)) {
+    return { contentType: bare, forceAttachment: download };
+  }
+  if (SAFE_ATTACHMENT_ONLY_MEDIA_TYPES.has(bare)) {
+    return { contentType: bare, forceAttachment: true };
+  }
+  // Fail closed for HTML, SVG, XML, JS, CSS, or unknown types so a signed
+  // attachment URL can never render active content on the Hub or Web origin.
+  return { contentType: "application/octet-stream", forceAttachment: true };
+}
+
 function productMediaResponseHeaders(
   attachment: Pick<RelayV2MessageAttachmentDescriptor, "id" | "name" | "mimeType" | "version" | "size">,
   contentHash: string,
   options: { download?: boolean } = {},
 ): Headers {
+  const { contentType, forceAttachment } = safeProductMediaDisposition(
+    attachment.mimeType,
+    options.download === true,
+  );
   const headers = new Headers({
-    "content-type": attachment.mimeType,
+    "content-type": contentType,
+    "content-security-policy": PRODUCT_MEDIA_SANDBOX_CSP,
     "cache-control": "private, no-store",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
@@ -365,7 +432,7 @@ function productMediaResponseHeaders(
     "x-xmatrix-attachment-size": String(attachment.size),
     "x-xmatrix-content-hash": contentHash,
   });
-  if (options.download) {
+  if (forceAttachment) {
     headers.set("content-disposition", attachmentContentDisposition(attachment.name));
   }
   return headers;
@@ -622,8 +689,9 @@ export async function handleRelayV2MessageAttachmentProductMediaStream(input: {
   const headers = productMediaResponseHeaders(claims.attachment, claims.contentHash, { download });
   const etag = `"${claims.contentHash}"`;
   headers.set("etag", etag);
+  const forceDownload = download || headers.has("content-disposition");
   const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1000);
-  const cacheMaxAge = !download && claims.expiresAtSec > nowSec
+  const cacheMaxAge = !forceDownload && claims.expiresAtSec > nowSec
     ? Math.min(STREAM_PRIVATE_CACHE_MAX_SECONDS, claims.expiresAtSec - nowSec)
     : 0;
   if (cacheMaxAge > 0) {
@@ -634,7 +702,7 @@ export async function handleRelayV2MessageAttachmentProductMediaStream(input: {
 
   if (
     input.request.method === "GET" &&
-    !download &&
+    !forceDownload &&
     !input.request.headers.has("range") &&
     matchesIfNoneMatch(input.request.headers.get("if-none-match"), etag)
   ) {
