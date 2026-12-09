@@ -3,7 +3,7 @@ import UIKit
 
 struct MobileTabState: Equatable {
     var visible: Bool = false
-    var activeView: String = "pages"
+    var activeView: String = "messages"
     /// An Agent in the Space is working now: the Status pulse runs, as the
     /// web dock's does.
     var statusLive: Bool = false
@@ -69,18 +69,19 @@ enum DockGeometry {
 /// Follow-ups is now Focus, a personal view *inside* Channels, not a
 /// destination of its own.
 enum MobileTabView: String, CaseIterable {
-    // Pages come first: they are how the Space stands. The order and labels
-    // match the web dock: Agents is the Space's machines and the agents on them, and its
-    // web address stays `status`, which builds already installed send and expect.
-    case pages = "pages"
+    // Flow comes first (hosting the mobile Overview digest above active work),
+    // followed by Memory (pure knowledge tree), Agents, and More. The order and
+    // labels match the web dock; Agents' web address stays `status`, which builds
+    // already installed send and expect.
     case messages = "messages"
+    case pages = "pages"
     case status = "status"
     case more = "more"
 
     var label: String {
         switch self {
-        case .pages: return "Memory"
         case .messages: return "Flow"
+        case .pages: return "Memory"
         case .status: return "Agents"
         case .more: return "More"
         }
@@ -88,8 +89,8 @@ enum MobileTabView: String, CaseIterable {
 
     var icon: String {
         switch self {
-        case .pages: return "book.fill"
-        case .messages: return "bubble.left.and.bubble.right.fill"
+        case .messages: return "water.waves"
+        case .pages: return "square.3.layers.3d.top.filled"
         case .status: return "waveform.path.ecg"
         case .more: return "ellipsis"
         }

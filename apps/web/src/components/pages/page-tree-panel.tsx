@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
-import { ArrowUpRight, BookOpen, Check, Clock, Files, FileText, LayoutDashboard, Lock, MessageSquare, Plus } from "lucide-react";
+import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, Lock, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useAuth } from "@/lib/auth-context";
@@ -303,11 +303,12 @@ function useTreeOverviewSummary(
   token: string,
   channels: readonly ChannelSnapshot[],
   pages: readonly PageSummary[] | undefined,
+  enabled = true,
 ) {
   const childrenOf = useMemo(() => pageChildren(pages ?? []), [pages]);
   const roots = childrenOf.get(null) ?? [];
-  const overview = usePageOverview(spaceId, token, roots.length > 0 ? pages : undefined);
-  const waitingRequests = useWaitingRequests(roots.length > 0 ? spaceId : null, token, channels);
+  const overview = usePageOverview(enabled ? spaceId : null, token, enabled && roots.length > 0 ? pages : undefined);
+  const waitingRequests = useWaitingRequests(enabled && roots.length > 0 ? spaceId : null, token, channels);
   const left = useMemo(
     () => (overview.data && waitingRequests.data && pages
       ? overviewLeft(overview.data, waitingRequests.data, channels, pages, new Date())
@@ -407,6 +408,40 @@ export function UnifiedOverviewEntry({
         className="app-unified-overview-row [--app-overview-row-start:18px]"
       />
     </div>
+  );
+}
+
+/** Space-level Overview digest rendered at the top of the phone Flow list so Memory stays a pure knowledge tree. */
+export function MobileFlowOverviewEntry({
+  spaceId,
+  token,
+  channels,
+  enabled = true,
+  onOpen,
+}: {
+  spaceId: string | null;
+  token: string;
+  channels: readonly ChannelSnapshot[];
+  enabled?: boolean;
+  onOpen: () => void;
+}) {
+  const paneActive = useAnimationActivity();
+  const tree = usePageTree(spaceId, token, { live: paneActive, enabled });
+  const { roots, overview, waitingRequests, left } = useTreeOverviewSummary(spaceId, token, channels, tree.data, enabled);
+  if (!enabled || !spaceId || roots.length === 0) return null;
+  return (
+    <PhoneOverviewEntry
+      spaceId={spaceId}
+      token={token}
+      pages={tree.data ?? []}
+      overview={overview.data}
+      waitingRequests={waitingRequests.data}
+      channels={channels}
+      left={left}
+      live={paneActive}
+      compactInFlow
+      onOpen={onOpen}
+    />
   );
 }
 
@@ -521,11 +556,12 @@ export function PageTreePanel({
   const moveError = moveMutation.error ? userErrorMessage(moveMutation.error, "Couldn't move this page") : null;
   const drag = usePageRowDrag(tree.data ?? [], (pageId, drop) => moveMutation.mutate({ pageId, drop }));
 
-  const { childrenOf, roots, overview, waitingRequests, left } = useTreeOverviewSummary(
+  const { childrenOf, roots, left } = useTreeOverviewSummary(
     spaceId,
     token,
     channels,
     tree.data,
+    !hideOverview && layout !== "phone",
   );
   const forReader = (left ? left.needs + left.problems + left.changed : 0) > 0;
   const inset = "px-[var(--app-list-row-start)]";
@@ -533,7 +569,14 @@ export function PageTreePanel({
   const highlightedPageId = active ? selectedPageId : null;
   const listBody = (
     <>
-      {tree.isLoading && <PageListSkeleton label="Loading memory" rows={embedded ? 3 : 6} embedded={embedded} />}
+      {tree.isLoading && (
+        <PageListSkeleton
+          label="Loading memory"
+          rows={embedded ? 3 : 6}
+          embedded={embedded}
+          includeOverview={!embedded && layout !== "phone" && !hideOverview}
+        />
+      )}
       {tree.isError && <p className={`${inset} text-sm text-destructive`}>Memory is unavailable.</p>}
       {tree.data && roots.length === 0 && (
         <div className={`${inset} py-3 text-sm text-muted-foreground`}>
@@ -541,11 +584,7 @@ export function PageTreePanel({
           <Button className="mt-2" size="sm" variant="outline" onClick={() => void creation.create(null)}>Create the first memory</Button>
         </div>
       )}
-      {roots.length > 0 && !hideOverview && (layout === "phone" ? (
-        <PhoneOverviewEntry spaceId={spaceId} token={token} pages={tree.data ?? []} overview={overview.data}
-          waitingRequests={waitingRequests.data} channels={channels} left={left} live={paneActive}
-          onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} />
-      ) : (
+      {roots.length > 0 && !hideOverview && layout !== "phone" && (
         <section data-testid="page-overview-entry">
           {!embedded && (
             <ListSectionHeading label={forReader || !left ? OVERVIEW_AWAY_LABEL : "Up to date"}
@@ -553,8 +592,8 @@ export function PageTreePanel({
           )}
           <ul><OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} selected={active && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null)} /></ul>
         </section>
-      ))}
-      {roots.length > 0 && !embedded && <ListSectionHeading label="Memory" mark={{ icon: Files, tone: "primary" }} />}
+      )}
+      {roots.length > 0 && !embedded && <ListSectionHeading label="Memory" mark={{ icon: Layers, tone: "primary" }} />}
       {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}
       <ul>{roots.map((page) => (
         <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
@@ -577,7 +616,7 @@ export function PageTreePanel({
           className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-none bg-[oklch(0.26_0.03_58/0.068)] px-[18px] text-[var(--app-panel-ink,var(--foreground))]"
           data-testid="memory-section-header"
         >
-          <BookOpen className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
+          <Layers className="size-[14.5px] shrink-0 text-[var(--app-panel-ink-muted,var(--muted-foreground))]" aria-hidden="true" />
           <span className="[font-family:var(--font-heading-family)] text-[13.2px] font-[780] tracking-[-0.01em]">Memory</span>
           <button
             type="button"

@@ -1370,7 +1370,7 @@ export function StartupShell({
               <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
                 <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
                   <div className="app-material-scroll-content app-mobile-page-list min-h-full shrink-0 pb-1 text-base">
-                    <PageListSkeleton label="Loading pages" rows={6} />
+                    <PageListSkeleton label="Loading pages" rows={6} includeOverview={false} />
                     <StartupStatus />
                   </div>
                 </div>
@@ -1786,6 +1786,7 @@ export function MobileChannelChatList({
   readCountsBaselineReady,
   events,
   canCreateChannel,
+  overviewSection = null,
   onTogglePinned,
   onMarkDone,
   onCopyChannelLink,
@@ -1806,6 +1807,8 @@ export function MobileChannelChatList({
   events: ObservabilityEvent[];
   /** False until the signed-in person and their Space have loaded. */
   canCreateChannel: boolean;
+  /** Space-level Overview digest rendered at the top of the mobile Flow list. */
+  overviewSection?: ReactNode;
   onTogglePinned: (channelId: string) => void;
   /** The reader is done with what waits on them in this conversation. */
   onMarkDone: (channelId: string) => void;
@@ -1878,6 +1881,7 @@ export function MobileChannelChatList({
             {showChannelSkeleton && (
               <ChannelListSkeleton />
             )}
+            {!showChannelSkeleton && !page.error && overviewSection}
             {page.error && (
               <div className="app-mobile-list-empty px-3 py-6 text-center text-[13px] max-md:text-muted-foreground max-md:text-[0.6875rem]! max-md:leading-[1.2]!">
                 <p>{page.error}</p>

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, Fragment, useContext, type ReactNode } from "react";
-import { Files, Hash } from "lucide-react";
+import { Hash, Layers } from "lucide-react";
 
 import { PageTreeRow } from "@/components/pages/page-tree-row";
 import { cn } from "@/lib/utils";
@@ -350,19 +350,21 @@ export function PageListSkeleton({
   label = "Loading memory",
   rows = PAGE_SKELETON_ROWS.length,
   embedded = false,
+  includeOverview = !embedded,
 }: {
   label?: string;
   rows?: number;
   embedded?: boolean;
+  includeOverview?: boolean;
 }) {
   return (
     <div className="app-list-skeleton" role="status" aria-label={label}>
       <div aria-hidden="true" inert>
-        {/* The Overview's entry leads a Space's pages: its heading's room and its taller row are held too. */}
-        {!embedded && (
+        {/* Hold Overview room only where the Overview row sits inside the page list. */}
+        {includeOverview && (
           <>
             <div className="invisible">
-              <ListSectionHeading label="Up to date" mark={{ icon: Files, tone: "plain" }} />
+              <ListSectionHeading label="Up to date" mark={{ icon: Layers, tone: "plain" }} />
             </div>
             <ul>
               <li>
@@ -375,10 +377,12 @@ export function PageListSkeleton({
                 </div>
               </li>
             </ul>
-            <div className="invisible">
-              <ListSectionHeading label="Memory" mark={{ icon: Files, tone: "primary" }} />
-            </div>
           </>
+        )}
+        {!embedded && (
+          <div className="invisible">
+            <ListSectionHeading label="Memory" mark={{ icon: Layers, tone: "primary" }} />
+          </div>
         )}
         <ul>
           {PAGE_SKELETON_ROWS.slice(0, rows).map(([title, meta], index) => (

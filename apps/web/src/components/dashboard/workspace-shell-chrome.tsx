@@ -72,7 +72,6 @@ import { useSystemBackDismiss } from "./use-system-back";
 
 import {
   ArrowUp,
-  BookOpen,
   Building,
   BookText,
   Check,
@@ -84,7 +83,7 @@ import {
   Hash,
   History as HistoryIcon,
   ImagePlus,
-  MessagesSquare,
+  Layers,
   SquareArrowOutUpRight,
   Lock,
   Loader2,
@@ -103,6 +102,7 @@ import {
   Star,
   Trash2,
   Users,
+  Waves,
 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -409,8 +409,8 @@ export const MobileTabDock = memo(function MobileTabDock({
 }) {
   if (hidden) return null;
   const items: Array<{ view: AppView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { view: "pages", label: "Memory", icon: BookOpen },
-    { view: "messages", label: "Flow", icon: MessagesSquare },
+    { view: "messages", label: "Flow", icon: Waves },
+    { view: "pages", label: "Memory", icon: Layers },
     { view: "status", label: "Agents", icon: statusLive ? StatusPulseIconLive : StatusPulseIcon },
     { view: "more", label: "More", icon: MoreHorizontal },
   ];

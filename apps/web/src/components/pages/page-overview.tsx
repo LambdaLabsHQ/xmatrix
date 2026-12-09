@@ -105,7 +105,7 @@ export function overviewLeft(overview: PageOverview, requests: readonly WaitingR
  * latest written briefing (lead, weighted topics with figures, urgent call) or concrete waiting items/problems,
  * and tapping opens the full Overview board.
  */
-export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingRequests, channels, left, live, onOpen }: {
+export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingRequests, channels, left, live, onOpen, compactInFlow = false }: {
   spaceId: string | null;
   token: string;
   pages: readonly PageSummary[];
@@ -115,6 +115,8 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
   left: { changed: number; needs: number; problems: number } | null;
   live: boolean;
   onOpen: () => void;
+  /** Rendered at the top of the phone Flow list: keep briefing tight and skip channel waits already listed directly below. */
+  compactInFlow?: boolean;
 }) {
   const [now] = useState(() => new Date());
   const [dayWindow, weekWindow] = useMemo(() => overviewWindows(now), [now]);
@@ -136,16 +138,17 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
       return card ? [{ ...item, card }] : [];
     });
     const recentNeeds = overviewNeedsByAge(overviewNeeds(cards, overviewWaits(channels, waitingRequests)), now).recent;
+    const surfacedNeeds = compactInFlow ? recentNeeds.filter((need) => need.kind === "request") : recentNeeds;
     return overviewDigestSignals({
       problems: overviewLists(overview).problems,
-      needs: recentNeeds.map((need) => ({
+      needs: surfacedNeeds.map((need) => ({
         key: need.key,
         text: need.kind === "request" ? nornRequestWords(need.request.card.text).asked
           : need.channel.attention?.lastMessage?.bodyPreview || need.channel.name || "",
       })),
       changes: overviewChanges(pages, overview, now),
     }, 2);
-  }, [active, channels, now, overview, pages, waitingRequests]);
+  }, [active, channels, compactInFlow, now, overview, pages, waitingRequests]);
 
   const toHandle = left ? left.needs + left.problems : 0;
   const forReader = toHandle + (left?.changed ?? 0) > 0;
@@ -185,14 +188,17 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
             {briefing ? (
               <>
                 {briefing.lead && (
-                  <p className="line-clamp-3 text-[14.5px] leading-[1.48] font-medium [overflow-wrap:anywhere]"
+                  <p className={cn(
+                    compactInFlow ? "line-clamp-2" : "line-clamp-3",
+                    "text-[14.5px] leading-[1.48] font-medium [overflow-wrap:anywhere]",
+                  )}
                     data-testid="phone-overview-lead">
                     {briefing.lead}
                   </p>
                 )}
                 {briefing.items.length > 0 ? (
                   <ul className={cn("flex min-w-0 flex-col gap-1.5", briefing.lead && "mt-2")} data-testid="phone-overview-items">
-                    {briefing.items.slice(0, 3).map((item, index) => (
+                    {briefing.items.slice(0, compactInFlow ? 2 : 3).map((item, index) => (
                       <li key={index} className="flex min-w-0 items-center gap-2">
                         <span className={cn("h-3.5 w-[3px] shrink-0 rounded-full bg-current", BRIEFING_TONE[item.tone].ink)}
                           role="img" aria-label={BRIEFING_TONE[item.tone].word} />
