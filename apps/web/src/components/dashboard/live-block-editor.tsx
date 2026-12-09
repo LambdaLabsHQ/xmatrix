@@ -1230,6 +1230,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     window.addEventListener("focus", onWindowFocus);
 
     const currentMarkdown = (targetView: EditorView = view) => editableMarkdownOf(targetView.state.doc);
+    const syncUiAfterIme = (activeView: EditorView) => {
+      if (deferredCommitAfterIme) {
+        const deferred = deferredCommitAfterIme;
+        deferredCommitAfterIme = null;
+        const committed = commitIfDirty(deferred.reason, deferred.closeAfter);
+        if (committed && deferred.closeAfter) return;
+      }
+      if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+        scheduleCrdtAttach();
+      }
+      if (propsRef.current.completion?.enabled) {
+        decorationInputsRef.current = latestDecorationInputsRef.current;
+        activeView.setProps({});
+      }
+      updateMentionMenu(activeView);
+      syncSelectionBarRef.current(activeView);
+      emitDraft(true, false, activeView);
+      scheduleAutoCommit(activeView);
+    };
     const imeGuard = createDocumentImeGuard({
       getView: () => viewRef.current,
       busyRef: composingRef,
@@ -1247,32 +1266,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           crdtAttachTimer = null;
         }
       },
-      onBareImeKeySettled: () => {
-        if (!dismissed) scheduleAutoCommit();
+      onBareImeKeySettled: (activeView) => {
+        if (dismissed) return;
+        syncUiAfterIme(activeView);
       },
       onSettled: (activeView, deferredMetas) => {
         if (dismissed) return;
         crdtSession?.setComposing(false);
-        if (deferredCommitAfterIme) {
-          const deferred = deferredCommitAfterIme;
-          deferredCommitAfterIme = null;
-          const committed = commitIfDirty(deferred.reason, deferred.closeAfter);
-          if (committed && deferred.closeAfter) return;
-        }
-        if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-          scheduleCrdtAttach();
-        }
         if (crdtAttached && deferredMetas.size > 0) {
           dispatchDeferredImeMetas(activeView, deferredMetas);
         }
-        if (propsRef.current.completion?.enabled) {
-          decorationInputsRef.current = latestDecorationInputsRef.current;
-          activeView.setProps({});
-        }
-        updateMentionMenu(activeView);
-        syncSelectionBarRef.current(activeView);
-        emitDraft(true);
-        scheduleAutoCommit();
+        syncUiAfterIme(activeView);
       },
     });
     const isImeBusy = (targetView: EditorView = view): boolean => imeGuard.isBusy(targetView);

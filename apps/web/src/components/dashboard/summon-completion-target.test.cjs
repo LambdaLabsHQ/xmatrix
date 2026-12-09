@@ -521,3 +521,20 @@ test("isSummonAlreadyLanded suppresses passive continuation for landed summons w
   assert.ok(editedSummon);
   assert.equal(isSummonAlreadyLanded(line.trimEnd(), edited, editedSummon), false);
 });
+
+test("completeLaunchFragment prepends a space when completing @ directly after CJK text or punctuation so Hub parses the summon", () => {
+  const { parseAutoLaunchMentions } = require("@xmatrix/protocol");
+
+  const afterCjk = completeLaunchFragment("帮我看下@", { start: 4, tokenEnd: 5 }, { harness: "antigravity" });
+  assert.deepEqual(afterCjk, { value: "帮我看下 @antigravity ", cursor: "帮我看下 @antigravity ".length });
+  assert.equal(parseAutoLaunchMentions(afterCjk.value)[0]?.tags.harness, "antigravity");
+  assert.equal(summonAtCompletion(afterCjk.value, afterCjk.cursor)?.tags.harness, "antigravity");
+
+  const afterCommaAuto = completeLaunchFragment("有时候打完艾特他不出，@", { start: 11, tokenEnd: 12 }, {});
+  assert.deepEqual(afterCommaAuto, { value: "有时候打完艾特他不出， @auto ", cursor: "有时候打完艾特他不出， @auto ".length });
+  assert.equal(parseAutoLaunchMentions(afterCommaAuto.value).length, 1);
+
+  const afterCjkCond = completeLaunchFragment("帮我看下@Lap", { start: 4, tokenEnd: 8 }, { machine: "Laptop" });
+  assert.deepEqual(afterCjkCond, { value: "帮我看下 @machine:Laptop ", cursor: "帮我看下 @machine:Laptop ".length });
+  assert.equal(parseAutoLaunchMentions(afterCjkCond.value)[0]?.tags.machine, "Laptop");
+});

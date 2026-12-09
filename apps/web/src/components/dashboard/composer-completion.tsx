@@ -766,7 +766,8 @@ export function useComposerCompletion({
     setDismissedCompletion(null);
     if (candidate.invocationTarget && activeMention && onInvocationSelect) {
       const text = `@${candidate.mention || candidate.name}`;
-      onInvocationSelect(next.value, { start: activeMention.start, end: activeMention.start + text.length,
+      const start = next.mentionStart ?? activeMention.start;
+      onInvocationSelect(next.value, { start, end: start + text.length,
         text, target: candidate.invocationTarget }, candidate.name);
     } else onDraftChange(next.value);
     setCursor(next.cursor);

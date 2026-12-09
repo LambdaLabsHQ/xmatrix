@@ -975,3 +975,32 @@ test("completeMention appends a space before newlines and advances past an exist
   assert.deepEqual(beforeSpace, { value: "第一行 @antigravity 第二行", cursor: "第一行 @antigravity ".length });
   assert.equal(findActiveMention(beforeSpace.value, beforeSpace.cursor), null);
 });
+
+test("findActiveMention opens after CJK text and punctuation while excluding emails/paths, and completeMention inserts a leading space when grammar requires one", () => {
+  const agent = { id: "a1", name: "antigravity", kind: "agent", status: "online", mention: "antigravity" };
+  for (const draft of ["帮我看下@", "帮我看下＠ant", "有时候打完艾特他不出，@", "（@cod", "“@cod", "请看：@"]) {
+    const active = findActiveMention(draft, draft.length);
+    assert.ok(active, `expected active mention for ${JSON.stringify(draft)}`);
+  }
+  for (const draft of ["user@example.com", "a.b@c", "foo_bar@", "scope/@pkg", "@@"]) {
+    assert.equal(findActiveMention(draft, draft.length), null, `must ignore ${JSON.stringify(draft)}`);
+  }
+
+  const afterCjk = completeMention("帮我看下@ant", "帮我看下@ant".length, agent);
+  assert.deepEqual(afterCjk, {
+    value: "帮我看下 @antigravity ",
+    cursor: "帮我看下 @antigravity ".length,
+    mentionStart: 5,
+  });
+
+  const afterComma = completeMention("有时候打完艾特他不出，@", "有时候打完艾特他不出，@".length, agent);
+  assert.deepEqual(afterComma, {
+    value: "有时候打完艾特他不出， @antigravity ",
+    cursor: "有时候打完艾特他不出， @antigravity ".length,
+    mentionStart: 12,
+  });
+
+  // ASCII opening bracket already satisfies grammar; no extra space is inserted.
+  const afterParen = completeMention("(@ant", "(@ant".length, agent);
+  assert.deepEqual(afterParen, { value: "(@antigravity ", cursor: "(@antigravity ".length });
+});

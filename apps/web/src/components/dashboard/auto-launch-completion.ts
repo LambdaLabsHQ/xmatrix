@@ -18,7 +18,7 @@ import {
   type RoutingModelOption,
   type SpaceLaunchTargetsResponse,
 } from "@xmatrix/protocol";
-import type { ActiveMention, MentionCandidate } from "./mention-complete";
+import { MENTION_GRAMMAR_OPEN_BEFORE_RE, type ActiveMention, type MentionCandidate } from "./mention-complete";
 
 const HORIZONTAL_SPACE_RE = /[\t\p{Zs}]/u;
 const NON_HORIZONTAL_SPACE_RE = /[^\t\p{Zs}]/u;
@@ -316,19 +316,25 @@ export function completeLaunchFragment(body: string, active: ActiveMention, pick
   const hasHorizontalSpace = HORIZONTAL_SPACE_START_RE.test(suffix);
   if (picked.harness) {
     const start = summon?.start ?? active.start;
+    const leadingSpace = !summon && start > 0 && !MENTION_GRAMMAR_OPEN_BEFORE_RE.test(body.charAt(start - 1))
+      ? " "
+      : "";
     const fragment = formatAutoLaunchMention({ ...summon?.tags, ...picked }, true);
-    const inserted = fragment + (hasHorizontalSpace ? "" : " ");
+    const inserted = leadingSpace + fragment + (hasHorizontalSpace ? "" : " ");
     return {
       value: body.slice(0, start) + inserted + suffix,
       cursor: start + inserted.length + (hasHorizontalSpace ? 1 : 0),
     };
   }
+  const leadingSpace = !summon && active.start > 0 && !MENTION_GRAMMAR_OPEN_BEFORE_RE.test(body.charAt(active.start - 1))
+    ? " "
+    : "";
   const canonical = formatAutoLaunchMention(picked);
   // A condition after a summon is just a field. A fresh condition is itself the
   // summon's first word (`@machine:Laptop`); a fresh Auto inserts `@auto`.
   const fragment = !hasConditions ? canonical
     : `${summon ? "" : "@"}${canonical.slice("@auto ".length)}`;
-  const inserted = fragment + (hasHorizontalSpace ? "" : " ");
+  const inserted = leadingSpace + fragment + (hasHorizontalSpace ? "" : " ");
   return {
     value: prefix + inserted + suffix,
     cursor: prefix.length + inserted.length + (hasHorizontalSpace ? 1 : 0),

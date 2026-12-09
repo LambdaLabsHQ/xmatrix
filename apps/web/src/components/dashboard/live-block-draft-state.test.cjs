@@ -406,3 +406,17 @@ test("canonical channel:<id> insertion past bare # at line start or existing spa
   assert.equal(beforeSpace.markdown, `注意。${TOKEN} 后文`);
   assert.deepEqual(beforeSpace.keys, [`reference:${TOKEN}:xmatrix 频道输入文字丢失排查`]);
 });
+
+test("bare @ and ＠ after CJK text or punctuation trigger fallback detection and defer pause auto-commit", () => {
+  const { liveBlockPauseLanding } = require("./live-block-editor-helpers.ts");
+  for (const sample of ["帮我看下@", "帮我看下＠", "有时候打完艾特他不出，@", "（@"]) {
+    assert.equal(liveBlockPauseLanding("insert", "", sample), null, `pause must wait for bare trigger: ${sample}`);
+    const doc = markdownToPageDoc(sample);
+    const endPos = doc.content.size - 1;
+    const found = detectActiveMentionQuery(doc, endPos);
+    assert.ok(found, `expected detectActiveMentionQuery match for ${sample}`);
+    assert.equal(found.query, "");
+  }
+  const emailDoc = markdownToPageDoc("contact user@example");
+  assert.equal(detectActiveMentionQuery(emailDoc, emailDoc.content.size - 1), null);
+});

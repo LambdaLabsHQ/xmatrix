@@ -18,7 +18,7 @@ export interface DocumentImeGuardOptions {
   /** Called on a bare `Process`/keyCode-229 keydown (not yet `isComposing`). */
   readonly onBareImeKey?: () => void;
   /** Called once the bare IME key grace window elapses while idle. */
-  readonly onBareImeKeySettled?: () => void;
+  readonly onBareImeKeySettled?: (view: EditorView) => void;
   /** Called after `compositionend` settles and `view.composing` is false. */
   readonly onSettled?: (view: EditorView, deferredMetas: ReadonlyMap<unknown, unknown>) => void;
   /** Override settle delay (ms); defaults to `LIVE_BLOCK_IME_SETTLE_MS`. */
@@ -70,6 +70,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   const settleMs = options.settleMs ?? LIVE_BLOCK_IME_SETTLE_MS;
   let composing = false;
   let settling = false;
+  let pendingSettle = false;
   let destroyed = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let keyGraceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -107,10 +108,28 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     );
   };
 
+  const flushBareKeySettle = (view: EditorView) => {
+    if (destroyed || view.isDestroyed || composing || settling) return;
+    if (view.composing) {
+      scheduleSettle(0);
+      return;
+    }
+    const snapshot = new Map(deferredMetas);
+    deferredMetas.clear();
+    const shouldFlushSettle = pendingSettle || snapshot.size > 0;
+    pendingSettle = false;
+    if (shouldFlushSettle) {
+      options.onSettled?.(view, snapshot);
+    } else {
+      options.onBareImeKeySettled?.(view);
+    }
+  };
+
   const enterComposition = () => {
     if (destroyed) return;
     composing = true;
     settling = false;
+    pendingSettle = false;
     clearSettleTimer();
     clearKeyGraceTimer();
     syncBusyRef();
@@ -129,6 +148,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       const view = options.getView();
       if (!view || view.isDestroyed) {
         settling = false;
+        pendingSettle = false;
         syncBusyRef();
         return;
       }
@@ -138,6 +158,13 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       }
       settling = false;
       syncBusyRef();
+      if (keyGraceTimer !== null) {
+        // A bare IME keydown (e.g. Shift+2 `@` right after compositionend) extended the busy
+        // window; hand off the settle callback so it runs once `isBusy()` is actually false.
+        pendingSettle = true;
+        return;
+      }
+      pendingSettle = false;
       const snapshot = new Map(deferredMetas);
       deferredMetas.clear();
       options.onSettled?.(view, snapshot);
@@ -156,14 +183,8 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         syncBusyRef();
         if (!destroyed && !composing && !settling) {
           const view = options.getView();
-          if (view && !view.isDestroyed && !view.composing) {
-            const snapshot = new Map(deferredMetas);
-            deferredMetas.clear();
-            if (snapshot.size > 0) {
-              options.onSettled?.(view, snapshot);
-            } else {
-              options.onBareImeKeySettled?.();
-            }
+          if (view && !view.isDestroyed) {
+            flushBareKeySettle(view);
           }
         }
       }, settleMs);
@@ -189,18 +210,39 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     return captured;
   };
 
+  const isDirectNonComposingTextInput = (event: InputEvent, view: EditorView): boolean =>
+    !isLiveBlockImeInputEvent(event)
+    && event.inputType === "insertText"
+    && !composing
+    && !settling
+    && !view.composing;
+
   const domEvents = {
-    beforeinput: (_view: EditorView, event: Event) => {
-      if (isLiveBlockImeInputEvent(event as InputEvent)) {
+    beforeinput: (inputView: EditorView, event: Event) => {
+      const inputEvent = event as InputEvent;
+      if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
+      } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
+        // Chinese/CJK IMEs fire a bare `Process`/keyCode-229 keydown for punctuation like `@`/`＠`
+        // followed immediately by a plain non-composing `insertText`. Clear the speculative grace
+        // window before ProseMirror's transaction so `@` completion opens with zero delay.
+        clearKeyGraceTimer();
+        syncBusyRef();
       }
       return false;
     },
     input: (inputView: EditorView, event: Event) => {
-      if (isLiveBlockImeInputEvent(event as InputEvent)) {
+      const inputEvent = event as InputEvent;
+      if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
       } else if (composing && !inputView.composing) {
         scheduleSettle();
+      } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
+        clearKeyGraceTimer();
+        syncBusyRef();
+        flushBareKeySettle(inputView);
+      } else if ((pendingSettle || deferredMetas.size > 0) && keyGraceTimer === null && isDirectNonComposingTextInput(inputEvent, inputView)) {
+        flushBareKeySettle(inputView);
       }
       return false;
     },
@@ -222,6 +264,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     destroyed = true;
     composing = false;
     settling = false;
+    pendingSettle = false;
     clearSettleTimer();
     clearKeyGraceTimer();
     deferredMetas.clear();
