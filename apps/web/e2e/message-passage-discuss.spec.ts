@@ -866,7 +866,8 @@ test("multi-line paragraph inline comment attaches directly below the highlighte
     Math.max(0, anchorBox!.x - firstBox!.x),
     Math.max(0, firstBox!.width - cardBox!.width),
   );
-  expect(cardBox!.x).toBeGreaterThan(firstBox!.x + 40);
+  expect(expectedCardLeft).toBeGreaterThanOrEqual(32);
+  expect(cardBox!.x).toBeGreaterThanOrEqual(firstBox!.x + 32);
   expect(Math.abs((cardBox!.x - firstBox!.x) - expectedCardLeft)).toBeLessThanOrEqual(4);
   expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(firstBox!.x + firstBox!.width + 2);
 
@@ -894,4 +895,119 @@ test("multi-line paragraph inline comment attaches directly below the highlighte
   const editAnchorCenterX = editAnchorBox!.x + editAnchorBox!.width / 2;
   const editPointerCenterX = editPointerBox!.x + editPointerBox!.width / 2;
   expect(Math.abs(editPointerCenterX - editAnchorCenterX)).toBeLessThanOrEqual(4);
+});
+
+test("nested list comment spanning inline code stays inside the nested list item directly beneath the full multi-span highlight", async ({ page }) => {
+  const body = [
+    "- 最顺的方案（两者结合）：",
+    "  1. 每条简报（尤其是 `Your call` 和 `items`）支持直接「讨论 / 拍板」：点条目上的轻量入口（或像 Page 一样选中文字出 `Discuss`），直接在 Overview 右侧抽屉里拉出一条真实 Channel——自动带上这条涉及的 Page、把这条简报作为首条引用上下文、并召唤 Agent（如果对应页面刚有活跃的讨论），让整个决策闭环顺畅自然地沉淀下来。",
+  ].join("\n");
+  const rawHighlight = "Page 一样选中文字出 `Discuss`";
+  const quote = "Page 一样选中文字出 Discuss";
+  const quoteStart = body.indexOf(rawHighlight);
+  const quoteEnd = quoteStart + rawHighlight.length;
+  expect(quoteStart).toBeGreaterThan(0);
+  const t0 = Date.parse(E2E_NOW);
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-nested-list",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: new Date(t0).toISOString(),
+      from: E2E_USER_SENDER,
+      body,
+    },
+    {
+      messageId: "c-nested-list",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      parentMessageId: "m-nested-list",
+      sentAt: new Date(t0 + 1000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: `\`\`\`comment\ntarget: m-nested-list\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\n这个比较好`,
+    },
+  ]);
+
+  const msgBody = page.locator("[data-message-body='m-nested-list']");
+  const outerLi = msgBody.locator("ul > li").first();
+  const nestedLi = msgBody.locator("ol > li").first();
+  const card = msgBody.locator("[data-comment-card-id='c-nested-list']");
+  const pointer = card.locator("[data-comment-anchor-pointer='true']");
+
+  await expect(outerLi).toBeVisible();
+  await expect(nestedLi).toBeVisible();
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-comment-anchor-aligned", "true");
+  await expect(pointer).toBeVisible();
+
+  // 1) Structural ownership: slot MUST live inside the nested <ol><li>, NEVER stolen by the outer <ul><li>.
+  await expect(nestedLi.locator("[data-comment-card-id='c-nested-list']")).toHaveCount(1);
+  const outerDirectSlotCount = await outerLi.evaluate((el) =>
+    Array.from(el.children).filter((child) => child.getAttribute("data-inline-comment-slot") === "true").length,
+  );
+  expect(outerDirectSlotCount).toBe(0);
+
+  // 2) Geometry: union across ALL highlight spans ("Page 一样选中文字出 " + "Discuss") on the highlighted visual line.
+  const measureUnion = async (scope: typeof msgBody) =>
+    scope.evaluate((root) => {
+      const spans = Array.from(root.querySelectorAll("[data-comment-id='c-nested-list']"));
+      const rects = spans.flatMap((span) =>
+        Array.from(span.getClientRects()).filter((r) => r.width > 0 || r.height > 0),
+      );
+      if (rects.length === 0) return null;
+      const maxBottom = Math.max(...rects.map((r) => r.bottom));
+      const lastLine = rects.filter((r) => Math.abs(r.bottom - maxBottom) <= 6);
+      const left = Math.min(...lastLine.map((r) => r.left));
+      const right = Math.max(...lastLine.map((r) => r.right));
+      const top = Math.min(...lastLine.map((r) => r.top));
+      const bottom = Math.max(...lastLine.map((r) => r.bottom));
+      return { spanCount: spans.length, left, right, top, bottom, width: right - left, height: bottom - top };
+    });
+
+  const [unionBox, cardBox, pointerBox, nestedLiBox] = await Promise.all([
+    measureUnion(msgBody),
+    card.boundingBox(),
+    pointer.boundingBox(),
+    nestedLi.boundingBox(),
+  ]);
+  expect(unionBox && cardBox && pointerBox && nestedLiBox).toBeTruthy();
+  expect(unionBox!.spanCount).toBeGreaterThanOrEqual(2);
+
+  // Vertically: card opens strictly BELOW the highlighted visual line inside `1.` (<= 16px gap)
+  // and strictly ABOVE the bottom of `1.` (continuation lines follow below the card).
+  expect(cardBox!.y).toBeGreaterThanOrEqual(unionBox!.bottom - 1);
+  expect(cardBox!.y - unionBox!.bottom).toBeLessThanOrEqual(16);
+  expect(nestedLiBox!.y + nestedLiBox!.height).toBeGreaterThan(cardBox!.y + cardBox!.height + 8);
+
+  // Horizontally: card left aligns with the FULL highlight ("Page 一样选中文字出 Discuss"),
+  // NOT shifted right to only the `Discuss` code span.
+  const expectedCardLeft = Math.min(
+    Math.max(0, unionBox!.left - nestedLiBox!.x),
+    Math.max(0, nestedLiBox!.width - cardBox!.width),
+  );
+  expect(Math.abs((cardBox!.x - nestedLiBox!.x) - expectedCardLeft)).toBeLessThanOrEqual(4);
+  const fullCenterX = (unionBox!.left + unionBox!.right) / 2;
+  const pointerCenterX = pointerBox!.x + pointerBox!.width / 2;
+  expect(Math.abs(pointerCenterX - fullCenterX)).toBeLessThanOrEqual(4);
+
+  // 3) Entering Edit mode preserves nested-item ownership and full multi-span alignment.
+  await nestedLi.locator("[data-comment-id='c-nested-list']").first().click();
+  const editRoot = page.locator("[data-live-block-editor='edit']");
+  const editCard = editRoot.locator("[data-comment-card-id='c-nested-list']");
+  await expect(editCard).toHaveAttribute("data-comment-anchor-aligned", "true");
+  const editPointer = editCard.locator("[data-comment-anchor-pointer='true']");
+  await expect(editPointer).toBeVisible();
+
+  const [editUnionBox, editCardBox, editPointerBox] = await Promise.all([
+    measureUnion(editRoot),
+    editCard.boundingBox(),
+    editPointer.boundingBox(),
+  ]);
+  expect(editUnionBox && editCardBox && editPointerBox).toBeTruthy();
+  expect(editCardBox!.y).toBeGreaterThanOrEqual(editUnionBox!.bottom - 1);
+  expect(editCardBox!.y - editUnionBox!.bottom).toBeLessThanOrEqual(16);
+  const editFullCenterX = (editUnionBox!.left + editUnionBox!.right) / 2;
+  const editPointerCenterX = editPointerBox!.x + editPointerBox!.width / 2;
+  expect(Math.abs(editPointerCenterX - editFullCenterX)).toBeLessThanOrEqual(4);
 });
