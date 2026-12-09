@@ -1228,11 +1228,26 @@ export class PostgresMachineControlRepository {
     const capabilities = Array.isArray(input.input.capabilities) ? input.input.capabilities : [];
     const body: Record<string, unknown> = input.input.metadata && typeof input.input.metadata === "object" &&
       !Array.isArray(input.input.metadata) ? { ...input.input.metadata as Record<string, unknown> } : {};
-    // Connect metadata carries the daemon's cached inventory; keep only its validated shape.
+    // Connect metadata carries the daemon's cached inventory; keep only its validated shape,
+    // and preserve a newer stored inventory/resource snapshot when a fresh connect omits them.
+    const existingMetadata = input.current?.metadata_json && typeof input.current.metadata_json === "object" &&
+      !Array.isArray(input.current.metadata_json) ? input.current.metadata_json as Record<string, unknown> : undefined;
+    const existingHarnesses = parseHarnessInventory(existingMetadata?.harnesses);
     if (body.harnesses !== undefined) {
       const harnesses = parseHarnessInventory(body.harnesses);
-      if (harnesses) body.harnesses = harnesses;
-      else delete body.harnesses;
+      if (harnesses) {
+        body.harnesses = existingHarnesses && Date.parse(existingHarnesses.capturedAt) > Date.parse(harnesses.capturedAt)
+          ? existingHarnesses
+          : harnesses;
+      } else {
+        delete body.harnesses;
+      }
+    } else if (existingHarnesses && Object.keys(body).length > 0) {
+      body.harnesses = existingHarnesses;
+    }
+    if (body.machineResources === undefined && existingMetadata?.machineResources !== undefined &&
+      Object.keys(body).length > 0) {
+      body.machineResources = existingMetadata.machineResources;
     }
     const observedHostname = input.input.hostname ?? input.input.hostName ?? input.hostId;
     const hostName = typeof observedHostname === "string" && observedHostname.trim()

@@ -371,6 +371,87 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
     await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
   });
+
+  test("automatically fails over to the next candidate machine when the first machine fails voice start", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+    await fixtureJson(
+      page,
+      "voice-status-multi",
+      /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/status$/u,
+      {
+        available: true,
+        machineId: "machine-workstation",
+        machineName: "Workstation",
+        daemonId: "daemon-workstation",
+        candidates: [
+          { machineId: "machine-workstation", machineName: "Workstation", daemonId: "daemon-workstation" },
+          { machineId: "machine-studio-b", machineName: "Studio Server", daemonId: "daemon-studio-b" },
+        ],
+      },
+    );
+
+    const attemptedMachines: string[] = [];
+    await page.route(/\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions$/u, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON() as { action?: string; machineId?: string };
+      if (body.action === "start") {
+        attemptedMachines.push(body.machineId ?? "");
+        const controlId = body.machineId === "machine-workstation" ? "ctrl-fail-1" : "ctrl-ok-2";
+        return route.fulfill({
+          status: 202,
+          contentType: "application/json",
+          body: JSON.stringify({ controlId }),
+        });
+      }
+      return route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({ controlId: "ctrl-other" }),
+      });
+    });
+    await page.route(/\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u, async (route) => {
+      const url = route.request().url();
+      if (url.endsWith("/ctrl-fail-1")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            controlId: "ctrl-fail-1",
+            status: "failed",
+            error: "workspace routing discovery timed out",
+          }),
+        });
+      }
+      if (url.endsWith("/ctrl-ok-2")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            controlId: "ctrl-ok-2",
+            status: "ready",
+            sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ controlId: "ctrl-other", status: "events", events: [], nextSeq: 0 }),
+      });
+    });
+
+    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+    const header = page.locator(".app-panel-header");
+    await header.getByTestId("codex-voice-button").click();
+
+    const strip = header.getByTestId("codex-voice-control");
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+    expect(attemptedMachines).toEqual(["machine-workstation", "machine-studio-b"]);
+
+    await strip.getByTestId("codex-voice-button").click();
+    await expect(page.getByTestId("codex-voice-popover")).toContainText("Live · Studio Server · Cove");
+  });
 });
 
 test.describe("In-place Codex Voice UI — mobile", () => {
