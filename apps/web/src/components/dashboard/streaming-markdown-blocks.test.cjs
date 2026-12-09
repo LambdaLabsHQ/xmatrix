@@ -76,3 +76,13 @@ test("multi-paragraph summon keeps absolute offsets for the trailing @ line", ()
   assert.equal(result.stableOffset, body.indexOf("@antigravity:1"));
   assert.equal(body.slice(result.stableOffset), result.activeTail);
 });
+
+test("leading blank lines and CRLF separators preserve exact stableBlockStarts and stableOffset", () => {
+  const body = "\r\n\r\nFirst block\r\n\r\nSecond block\r\n\r\nTrailing block";
+  const result = splitStreamingMarkdownBlocks(body);
+  assert.deepEqual(result.stableBlocks, ["First block", "Second block"]);
+  assert.deepEqual(result.stableBlockStarts, [body.indexOf("First block"), body.indexOf("Second block")]);
+  assert.equal(result.activeTail, "Trailing block");
+  assert.equal(result.stableOffset, body.indexOf("Trailing block"));
+  assert.equal(body.slice(result.stableOffset), result.activeTail);
+});

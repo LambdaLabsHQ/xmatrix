@@ -66,3 +66,48 @@ test("full-document offsets stay identity-mapped when chunk base is 0", () => {
   assert.ok(mapped);
   assert.equal(mapped.get(0), 0);
 });
+
+test("CRLF and leading blank lines map middle and trailing chunk mentions to exact source offsets", () => {
+  const { mentionSourceAbsoluteOffsets } = loadMentionSourceOffsets();
+  const sourceBody = "\r\n\r\nIntro prose\r\n\r\nMiddle @codex repo:LambdaLabsHQ/xmatrix\r\n\r\n@antigravity:1 machine:devbox-alpha";
+  const split = splitStreamingMarkdownBlocks(sourceBody);
+  assert.equal(split.stableBlocks.length, 2);
+
+  const middleBlock = split.stableBlocks[1];
+  const middleAt = middleBlock.indexOf("@codex");
+  const middleMapped = mentionSourceAbsoluteOffsets(
+    sourceBody,
+    { start: 0, end: middleBlock.length },
+    middleBlock,
+    split.stableBlockStarts[1],
+  );
+  assert.ok(middleMapped);
+  assert.equal(middleMapped.get(middleAt), sourceBody.indexOf("@codex"));
+
+  const tailMapped = mentionSourceAbsoluteOffsets(
+    sourceBody,
+    { start: 0, end: split.activeTail.length },
+    split.activeTail,
+    split.stableOffset,
+  );
+  assert.ok(tailMapped);
+  assert.equal(tailMapped.get(0), sourceBody.indexOf("@antigravity:1"));
+});
+
+test("commentPassageAttribute shifts chunk-local AST offsets by chunkBaseOffset", () => {
+  const { commentPassageAttribute } = loadMentionSourceOffsets();
+  const sourceBody = "Repeated paragraph\n\nSecond paragraph\n\nRepeated paragraph";
+  const split = splitStreamingMarkdownBlocks(sourceBody);
+  assert.equal(split.stableBlocks.length, 2);
+
+  const first = commentPassageAttribute({ start: { offset: 0 }, end: { offset: split.stableBlocks[0].length } }, split.stableBlockStarts[0]);
+  const second = commentPassageAttribute({ start: { offset: 0 }, end: { offset: split.stableBlocks[1].length } }, split.stableBlockStarts[1]);
+  const third = commentPassageAttribute({ start: { offset: 0 }, end: { offset: split.activeTail.length } }, split.stableOffset);
+
+  assert.equal(first["data-comment-passage"], `0:${"Repeated paragraph".length}`);
+  assert.equal(second["data-comment-passage"], `${sourceBody.indexOf("Second paragraph")}:${sourceBody.indexOf("Second paragraph") + "Second paragraph".length}`);
+  const thirdStart = sourceBody.lastIndexOf("Repeated paragraph");
+  assert.equal(third["data-comment-passage"], `${thirdStart}:${thirdStart + "Repeated paragraph".length}`);
+  assert.deepEqual({ ...commentPassageAttribute(undefined, 10) }, {});
+  assert.deepEqual({ ...commentPassageAttribute({ start: { offset: 5 }, end: { offset: 5 } }, 10) }, {});
+});

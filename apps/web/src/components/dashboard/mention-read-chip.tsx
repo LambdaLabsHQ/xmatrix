@@ -225,6 +225,10 @@ export function MarkdownSourceBaseOffsetProvider({
   );
 }
 
+export function useMarkdownSourceBaseOffset(): number {
+  return useContext(MarkdownSourceBaseOffsetContext);
+}
+
 export function renderMentionChildren(children: ReactNode, node?: MarkdownSourceNode): ReactNode {
   let cursor = 0;
   const render = (text: string, key?: number) => {

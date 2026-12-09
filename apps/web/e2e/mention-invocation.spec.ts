@@ -1067,34 +1067,38 @@ for (const mobile of [false, true]) test(`@auto shows the Agent, machine and mea
   await expect(chips).toHaveCount(4);
 });
 
-test("edited birthplace message with bound :N keeps summon chip, condition highlights, and invocation details", async ({ page }) => {
-  const editedAt = "2026-09-13T00:00:11.000Z";
-  const boundMessageId = "message-bound-ordinal";
-  const fallbackMessageId = "message-bound-fallback";
-  const plainMentionMessageId = "message-plain-ordinal";
-  const boundLaunch = {
-    launchId: "launch:bound:1",
+function boundAntigravityLaunch(launchId: string, sourceMessageId: string, updatedAt: string) {
+  return {
+    launchId,
     channelId: E2E_CHANNEL.id,
-    sourceMessageId: boundMessageId,
+    sourceMessageId,
     targetName: "antigravity",
     targetHarness: "antigravity",
-    runId: "run:bound:1",
+    runId: `run:${launchId}`,
     instanceId: `${E2E_CHANNEL.id}:1`,
     launchKind: "registration",
     state: "connected",
     attempt: 0,
     retryable: false,
     createdAt: E2E_NOW,
-    updatedAt: editedAt,
+    updatedAt,
     preparedAt: E2E_NOW,
     commandDurableAt: E2E_NOW,
     admittedAt: E2E_NOW,
     spawnedAt: E2E_NOW,
-    connectedAt: editedAt,
-    firstReplyAt: editedAt,
+    connectedAt: updatedAt,
+    firstReplyAt: updatedAt,
     sourceMention: "@antigravity",
-    activity: { runStatus: "running", phase: "turn_running", updatedAt: editedAt, hostName: "build-box" },
+    activity: { runStatus: "running", phase: "turn_running", updatedAt, hostName: "build-box" },
   };
+}
+
+test("edited birthplace message with bound :N keeps summon chip, condition highlights, and invocation details", async ({ page }) => {
+  const editedAt = "2026-09-13T00:00:11.000Z";
+  const boundMessageId = "message-bound-ordinal";
+  const fallbackMessageId = "message-bound-fallback";
+  const plainMentionMessageId = "message-plain-ordinal";
+  const boundLaunch = boundAntigravityLaunch("launch:bound:1", boundMessageId, editedAt);
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [{ ...E2E_CHANNEL, messageCount: 3, lastMessageSequence: 3, historyHeadSequence: 3, updatedAt: editedAt }],
@@ -1169,4 +1173,79 @@ test("edited birthplace message with bound :N keeps summon chip, condition highl
   // 3. Bare `@antigravity:1` outside its birthplace block never becomes an invocation chip.
   const plainMsg = page.locator(`[id="message:${plainMentionMessageId}"]`);
   await expect(plainMsg.locator(".app-mention-invocation")).toHaveCount(0);
+});
+
+test("multi-paragraph split blocks preserve summon highlights and document-absolute comment passage offsets", async ({ page }) => {
+  const editedAt = "2026-09-13T00:00:11.000Z";
+  const multiParagraphId = "message-multi-paragraph-summon";
+  const repeatedParagraphId = "message-repeated-paragraphs";
+  const multiBody = "有没有什么做小红书 AI 搜索的站\n\n@antigravity:1 machine:build-box model:gemini-4-neon";
+  const repeatedBody = "Repeated paragraph\n\nMiddle @antigravity:1 machine:build-box\n\nRepeated paragraph";
+  const boundLaunch = boundAntigravityLaunch("launch:multi:1", multiParagraphId, editedAt);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 2, lastMessageSequence: 2, historyHeadSequence: 2, updatedAt: editedAt }],
+  });
+  await fixtureJson(page, "multi-paragraph-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: multiParagraphId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: multiBody,
+        sentAt: E2E_NOW,
+        editedAt,
+        entityVersion: 2,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: repeatedParagraphId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: repeatedBody,
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+    ],
+    hasMore: false,
+  });
+  await fixtureJson(page, "multi-paragraph-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [boundLaunch],
+    rejections: [],
+    continuations: [],
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+
+  const multiMsg = page.locator(`[id="message:${multiParagraphId}"]`);
+  const multiChip = multiMsg.locator(".app-mention-invocation");
+  await expect(multiChip).toHaveCount(1);
+  await expect(multiChip.locator(".app-mention-chip-label")).toHaveText(
+    "@antigravity:1 machine:build-box model:gemini-4-neon",
+  );
+  await expect(multiChip.locator(".app-summon-condition")).toHaveText([
+    "machine:build-box",
+    "model:gemini-4-neon",
+  ]);
+  const multiPassages = await multiMsg.locator("p[data-comment-passage]").evaluateAll(
+    (nodes) => nodes.map((node) => node.getAttribute("data-comment-passage")),
+  );
+  const summonStart = multiBody.indexOf("@antigravity:1");
+  expect(multiPassages).toEqual([
+    `0:${multiBody.indexOf("\n\n")}`,
+    `${summonStart}:${multiBody.length}`,
+  ]);
+
+  const repeatedMsg = page.locator(`[id="message:${repeatedParagraphId}"]`);
+  await expect(repeatedMsg.locator(".app-mention-invocation .app-summon-condition")).toHaveText(["machine:build-box"]);
+  const repeatedPassages = await repeatedMsg.locator("p[data-comment-passage]").evaluateAll(
+    (nodes) => nodes.map((node) => node.getAttribute("data-comment-passage")),
+  );
+  const middleStart = repeatedBody.indexOf("Middle @antigravity:1");
+  const middleEnd = middleStart + "Middle @antigravity:1 machine:build-box".length;
+  const thirdStart = repeatedBody.lastIndexOf("Repeated paragraph");
+  expect(repeatedPassages).toEqual([
+    `0:${"Repeated paragraph".length}`,
+    `${middleStart}:${middleEnd}`,
+    `${thirdStart}:${repeatedBody.length}`,
+  ]);
 });
