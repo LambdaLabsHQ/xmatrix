@@ -2,7 +2,25 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { observeMicrophoneLevel } = require("./microphone-level.ts");
+const { createMicrophoneLevelStore, observeMicrophoneLevel } = require("./microphone-level.ts");
+
+test("microphone level store deduplicates repeated ticks and notifies only on level changes", () => {
+  const store = createMicrophoneLevelStore();
+  assert.equal(store.getSnapshot(), null);
+  let calls = 0;
+  const unsub = store.subscribe(() => { calls += 1; });
+  store.setLevel(null);
+  assert.equal(calls, 0);
+  store.setLevel(3);
+  assert.equal(store.getSnapshot(), 3);
+  assert.equal(calls, 1);
+  store.setLevel(3);
+  assert.equal(calls, 1);
+  unsub();
+  store.setLevel(0);
+  assert.equal(calls, 1);
+  assert.equal(store.getSnapshot(), 0);
+});
 
 test("reports microphone activity, clears it on mute, and releases the analyser on hangup", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });

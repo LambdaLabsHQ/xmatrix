@@ -1016,6 +1016,11 @@ export interface SerializedMachineDaemon {
    * only; absent from Hubs that predate it.
    */
   unansweredSince?: string;
+  /**
+   * Set while this online daemon recently failed a `codex_voice` `start` within
+   * the breaker window with no newer `ready` start since. Presence only.
+   */
+  codexVoiceFailedAt?: string;
   /** Latest operating-system computer name; an observation, never identity. */
   hostname?: string;
   hostId?: string;

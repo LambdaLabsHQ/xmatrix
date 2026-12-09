@@ -73,6 +73,12 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "
   { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
   // Direct collaborative block edits skip the Web Worker proxy hop for instant diff wake-up.
   { method: "PATCH", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u },
+  // Direct Codex Voice preference, status, and signaling actions (skip Web Worker proxy hop).
+  { method: "GET", path: /^\/api\/me\/codex-voice$/u },
+  { method: "PUT", path: /^\/api\/me\/codex-voice$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/status$/u },
+  { method: "POST", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/actions$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u },
   // Direct upload control & byte paths (skip Web Worker proxy hop on intents, multipart, parts, complete, and ref commits).
   { method: "POST", path: /^\/api\/relay-v2\/private-r2\/upload-intents$/u },
   { method: "POST", path: /^\/api\/relay-v2\/private-r2\/blob-refs$/u },
