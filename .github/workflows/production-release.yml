@@ -740,7 +740,7 @@ jobs:
                 ...(receipt.webUrl ? [["Web", receipt.webUrl]] : []),
                 ...receipt.components.filter((component) => !["hub", "web"].includes(component))
                   .map((component) => [component, component === "ios"
-                    ? (receipt.channel === "stable" ? "TestFlight build, submitted to App Review when Apple allows" : "TestFlight build")
+                    ? (receipt.channel === "stable" ? "App Store Connect build (VALID; awaiting xMatrix review and connector submission)" : "TestFlight build")
                     : `published to the ${receipt.channel === "stable" ? "stable" : "dev"} channel`]),
                 ["SHA", receipt.deploySha],
               ])
