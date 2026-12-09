@@ -415,3 +415,120 @@ test("live agent thinking cursor renders below an open Norn card on mobile witho
   expect(Math.abs(duringThinking.optionBox.y - beforeThinking.optionBox.y)).toBeLessThanOrEqual(0.5);
   await page.screenshot({ path: test.info().outputPath("norn-request-thinking-mobile.png") });
 });
+
+test("jump-highlighted AskCard stays cohesive with an adjacent card without an outer grey slab or black left bar", async ({ page }) => {
+  const settledMessage = card(
+    request({
+      ref: "rjumpcard01",
+      verb: "choose",
+      by: null,
+      asker: "antigravity:3",
+      header: "雷达扫描店的「推荐人」改为什么",
+      text: "AI 雷达扫描出的咖啡馆，在未验证横幅/卡片以及验证后的单店署名里，推荐人归属选哪一种？",
+      options: ["归为「咖啡雷达 AI」（不挂个人推荐人）", "新建官方 AI 账号作为推荐人"],
+      richOptions: [
+        {
+          value: "归为「咖啡雷达 AI」（不挂个人推荐人）",
+          label: "归为「咖啡雷达 AI」（不挂个人推荐人）",
+          description: "未验证显示「咖啡雷达 AI 发现」，验证后只署名实际验证者",
+        },
+        {
+          value: "新建官方 AI 账号作为推荐人",
+          label: "新建官方 AI 账号作为推荐人",
+          description: "验证前后都以 AI 账号头像出镜",
+        },
+      ],
+      resolution: {
+        outcome: "answered",
+        text: "归为「咖啡雷达 AI」（不挂个人推荐人）",
+        selectedValues: ["归为「咖啡雷达 AI」（不挂个人推荐人）"],
+        actor: "@Daniel",
+        actorKind: "person",
+        at: E2E_NOW,
+      },
+    }),
+    {
+      messageId: "norn:rjumpcard01:0",
+      sequence: 1,
+      commandResult: {
+        notes: [{ id: "note-1", text: "@Daniel answered: 归为「咖啡雷达 AI」（不挂个人推荐人）", at: E2E_NOW }],
+      },
+    },
+  );
+  const openMessage = card(
+    request({
+      ref: "rjumpcard02",
+      verb: "confirm",
+      by: null,
+      asker: "antigravity:3",
+      header: "是否同步迁移修复存量扫描店",
+      text: "历史上已由雷达扫描入库的店铺和悬赏（仅限纯雷达来源）是否一并迁移？",
+    }),
+    {
+      messageId: "norn:rjumpcard02:0",
+      sequence: 2,
+    },
+  );
+  const channelWithTwoCards = { ...CHANNEL, messageCount: 2, lastMessageSequence: 2 };
+
+  for (const viewport of [
+    { name: "desktop", width: 1440, height: 900 },
+    { name: "mobile", width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channelWithTwoCards] });
+    await fixtureJson(page, `history-${viewport.name}`, `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
+      messages: [settledMessage, openMessage],
+      hasMore: false,
+    });
+    await page.goto(`/app/personal-sspaceperso/channels/general-cchannelgen#message:${openMessage.messageId}`);
+
+    const settledRow = page.locator(`[id="message:${settledMessage.messageId}"]`);
+    const openRow = page.locator(`[id="message:${openMessage.messageId}"]`);
+    const settledCard = settledRow.locator('[data-ask-card="settled"]');
+    const openCardEl = openRow.locator('[data-ask-card="open"]');
+
+    await expect(settledCard).toBeVisible({ timeout: 20_000 });
+    await expect(openCardEl).toBeVisible();
+    await expect(openRow).toHaveClass(/message-jump-highlight/);
+
+    // Outer row wrapper stays transparent with zero box-shadow (no square grey slab or 3px black left bar).
+    await expect(openRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(openRow).toHaveCSS("box-shadow", "none");
+
+    // Highlighted card keeps exact rounded paper geometry and pixel-for-pixel column alignment with its sibling card.
+    const [settledBox, openBox] = await Promise.all([settledCard.boundingBox(), openCardEl.boundingBox()]);
+    expect(settledBox).not.toBeNull();
+    expect(openBox).not.toBeNull();
+    expect(Math.abs(openBox!.x - settledBox!.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(openBox!.width - settledBox!.width)).toBeLessThanOrEqual(0.5);
+
+    // Uniform 1.5px inset hairline following the card's 10px radius, never a left-only rail.
+    // Poll until the card's 200ms box-shadow transition reaches its full 1.5px inset width.
+    await expect.poll(() => openCardEl.evaluate((el) => getComputedStyle(el).boxShadow), { timeout: 3_000 }).toContain("0px 0px 0px 1.5px inset");
+    const openCardStyles = await openCardEl.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        borderRadius: style.borderRadius,
+        boxShadow: style.boxShadow,
+        backgroundColor: style.backgroundColor,
+      };
+    });
+    expect(openCardStyles.borderRadius).toBe("10px");
+    expect(openCardStyles.boxShadow).toContain("0px 0px 0px 1.5px inset");
+    expect(openCardStyles.boxShadow).not.toMatch(/inset\s+[1-9]\d*px\s+0px\s+0px/u);
+
+    // Toggling message-jump-highlight causes 0px height shift.
+    const heightDelta = await openRow.evaluate((row) => {
+      const item = row.closest<HTMLElement>("[data-index]") ?? row.parentElement!;
+      const withHighlight = item.getBoundingClientRect().height;
+      row.classList.remove("message-jump-highlight");
+      const withoutHighlight = item.getBoundingClientRect().height;
+      row.classList.add("message-jump-highlight");
+      return Math.abs(withHighlight - withoutHighlight);
+    });
+    expect(heightDelta).toBeLessThan(1);
+
+    await page.screenshot({ path: test.info().outputPath(`norn-request-jump-highlight-${viewport.name}.png`) });
+  }
+});

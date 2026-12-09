@@ -8,7 +8,12 @@ import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, BlockAuthorGutter } from 
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { Face } from "./face";
-import { DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CONTINUATION_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME } from "./row-frames";
+import {
+  DOCUMENT_COLUMN_CLASS_NAME,
+  MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
+  MESSAGE_ROW_CONTINUATION_CLASS_NAME,
+  MESSAGE_ROW_HEADED_CLASS_NAME,
+} from "./row-frames";
 import { messageAnchorId } from "./timeline-view-model";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -54,7 +59,7 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
         !compactLayout && !inPageMargin && !insideFold && DOCUMENT_COLUMN_CLASS_NAME,
         "group/row relative",
         message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
-        !expanded && isJumpHighlighted && "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]",
+        !expanded && isJumpHighlighted && MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
       )}
     >
       {/* Keep every folded command and receipt addressable by #message:<id> while collapsed. */}

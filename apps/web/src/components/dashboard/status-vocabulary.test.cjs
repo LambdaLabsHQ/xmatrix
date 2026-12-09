@@ -263,3 +263,32 @@ test("completion dropdown stays a flat PaperPopover with xmatrix-app portal scop
       offenders.join("\n")
   );
 });
+
+test("message jump highlight uses warm paper style without a square black left rail or outer slab around paper cards", () => {
+  /* Product owner ruling (2026-12-09): jumping to a message or AskCard must
+     share xMatrix's rounded warm-paper visual language — never wrapping cards
+     in a sharp-cornered cold-grey slab (`rounded-none` + `--primary`) with a
+     3px solid black left rail (`inset_3px_0_0_var(--primary)`). Standalone
+     paper cards carry the highlight directly on their own rounded contour. */
+  const rowFramesFile = tree.files(/row-frames\.ts$/);
+  assert.equal(rowFramesFile.length, 1, "expected row-frames.ts");
+  const rowFramesSrc = strippedOfComments(tree.read(rowFramesFile[0]));
+  assert.match(rowFramesSrc, /MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME/u);
+  assert.match(rowFramesSrc, /MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME/u);
+  assert.match(rowFramesSrc, /has-\[>\[data-has-card-body\]_\.app-paper-card\]:bg-transparent!/u);
+
+  const jumpLines = findTsLineOffenders((line) => (
+    /\bmessage-jump-highlight\b/.test(line)
+    && (
+      /\brounded-none\b/.test(line)
+      || /shadow-\[inset_[1-9]\d*(?:\.\d+)?px_0_0/.test(line)
+      || /var\(--primary\)/.test(line)
+    )
+  ));
+  assert.deepEqual(
+    jumpLines,
+    [],
+    "message-jump-highlight must stay rounded warm-paper without a square grey slab or black left bar:\n" +
+      jumpLines.join("\n")
+  );
+});

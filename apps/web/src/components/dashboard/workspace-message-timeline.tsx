@@ -293,6 +293,8 @@ import {
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_HEAD_CLASS_NAME,
   MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
+  MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,
+  MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
   MESSAGE_META_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
   MESSAGE_ROW_CONTINUATION_CLASS_NAME,
@@ -2212,11 +2214,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-          isJumpHighlighted && (
-            hasInsetLine || hasWorkingCursor
-              ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
-              : "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]"
-          ),
+          isJumpHighlighted && MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
           (Boolean(message.connectorResults?.length) || hasInsetLine || hasWorkingCursor) && "relative",
           hasWorkingCursor && "group/cursor",
         )}
@@ -4697,11 +4695,13 @@ const MessageRow = memo(function MessageRow({
     <div ref={actionsRef} onClick={handleRowClick} onContextMenu={handleRowContextMenu}
       data-actions-open={contextMenu ? true : undefined}
       data-continuation={message.continuation ? "true" : undefined}
+      data-has-card-body={hasCardBody ? "true" : undefined}
       className={cn(
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
           : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
+        isJumpHighlighted && hasCardBody && MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,
         !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
         !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",
       )}>
