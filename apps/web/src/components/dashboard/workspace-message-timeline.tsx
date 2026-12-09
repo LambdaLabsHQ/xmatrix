@@ -2,6 +2,7 @@
 
 import {
   channelDocClampCharSpan,
+  channelEditMediaSurfaceState,
   channelEditRowSlotVisible,
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
@@ -173,6 +174,10 @@ import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
 import { LaunchRejectionNotice } from "./launch-rejection-notice";
 import { MachineOfflineNotice } from "./machine-offline-notice";
+import {
+  buildLiveBlockExistingAttachments,
+  resolveMessageAttachmentPresentation,
+} from "./message-attachment-presentation";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
 import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
@@ -3844,21 +3849,17 @@ const MessageRow = memo(function MessageRow({
   }, [canRebornSender, rebornControlVisible, reborningSender, positionRebornToolbar]);
 
   const renderAttachment = (attachment: ChannelAttachment) => {
-    const mediaId = relayV2AttachmentMediaIdentity(attachment);
-    const base = mediaId ? resolvedMessageAttachmentMedia(mediaStore, mediaId) ?? attachment : attachment;
-    const display: ChannelAttachment = { ...base, kind: presentationAttachmentKind(base) };
-    const source = attachmentSource(display);
-    const mediaLoadFailed = mediaId ? mediaStore.failures.has(mediaId) : !source;
-    const mediaProgress = mediaId ? mediaStore.progress.get(mediaId) : undefined;
+    const { display, source, mediaLoadFailed, mediaProgress, width, height } = resolveMessageAttachmentPresentation(attachment, mediaStore);
     const attachmentCopied = copiedAttachmentId === attachment.id;
     const attachmentCopyFailed = failedAttachmentCopyId === attachment.id;
     const upload = message.uploads?.find((i) => i.id === attachment.id);
     const copyTitle = attachmentCopyLabel(attachment.name, attachmentCopyFailed, attachmentCopied);
+    const imageSurfaceState = channelEditMediaSurfaceState(false, true, false, Boolean(source), mediaLoadFailed);
     return (
       <div key={attachment.id} className={cn("group/attachment relative min-w-0",
         (display.kind === "video" || display.kind === "markdown" || display.kind === "file") && "col-span-2 sm:col-span-3")}>
         {playableMediaKind(display.mimeType, display.name) === "audio" ? (
-          <div className="app-paper-tile p-3">
+          <div data-inline-edit-bypass="true" className="app-paper-tile p-3">
             <div className="mb-2 truncate text-sm font-medium">{display.name}</div>
             {source ? <MediaPlayer kind="audio" src={source} name={display.name} onRecoverSource={() => recoverAttachmentMedia(display)} />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
@@ -3869,7 +3870,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         ) : display.kind === "video" ? (
           <MessageVideoAttachment name={display.name} source={source} poster={display.thumbnailUrl}
-            width={display.width} height={display.height} mediaLoadFailed={mediaLoadFailed} mediaProgress={mediaProgress}
+            width={width} height={height} mediaLoadFailed={mediaLoadFailed} mediaProgress={mediaProgress}
             mediaStore={mediaStore} onOpen={() => void openMessageAttachment(display)}
             onDownload={() => void downloadMessageAttachment(display)}
             onRecoverSource={() => recoverAttachmentMedia(display)}
@@ -3895,8 +3896,8 @@ const MessageRow = memo(function MessageRow({
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
             className={MESSAGE_IMAGE_ATTACHMENT_CLASS}>
             {upload && <SentUploadProgress upload={upload} media />}
-            {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
-              : mediaLoadFailed ? <AttachmentMediaUnavailable />
+            {imageSurfaceState === "media" ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
+              : imageSurfaceState === "unavailable" ? <AttachmentMediaUnavailable />
               : <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />}
           </button>
         )}
@@ -4524,6 +4525,13 @@ const MessageRow = memo(function MessageRow({
     const attachment = message.attachments?.[place - 1];
     return attachment ? renderAttachment(attachment) : null;
   };
+  const renderInlineAttachment = (refId: string): ReactNode => {
+    if (/^[1-9][0-9]*$/u.test(refId)) {
+      return drawPicture(Number(refId));
+    }
+    const byId = message.attachments?.find((item) => item.id === refId);
+    return byId ? renderAttachment(byId) : null;
+  };
   const readGitHubFile = useMemo(
     () => (channel?.id && token && message.messageId
       ? (href: string, signal: AbortSignal) => pageApi.channelGithubFile(channel.id, message.messageId!, token, href, signal)
@@ -4749,15 +4757,8 @@ const MessageRow = memo(function MessageRow({
               onCaptureTableScrollOffsets={(offsets) => {
                 tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
               }}
-              existingAttachments={(message.attachments ?? []).map((attachment) => {
-                const mediaId = relayV2AttachmentMediaIdentity(attachment);
-                const resolved = mediaId ? mediaStore.resolved.get(mediaId) ?? attachment : attachment;
-                return {
-                  id: attachment.id,
-                  name: attachment.name,
-                  url: attachmentSource(resolved) ?? undefined,
-                };
-              })}
+              existingAttachments={buildLiveBlockExistingAttachments(message.attachments, mediaStore)}
+              renderExistingAttachment={renderInlineAttachment}
               completion={composeContext?.completion}
               crdtSession={liveEditCrdtConfig
                 ? {
