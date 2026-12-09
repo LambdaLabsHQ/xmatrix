@@ -50,6 +50,8 @@ export interface MessageAttachmentMediaStore {
   images: HTMLImageElement[];
   /** Decoded video dimensions, kept across virtualized row remounts. */
   videoDimensions: Map<string, { width: number; height: number }>;
+  /** Expiration timestamps (epoch ms) for resolved signed stream URLs, by attachment identity. */
+  streamExpiresAt: Map<string, number>;
   /** Bytes of the media this store holds, for the recent-store budget. */
   bytes: number;
   /** Mounted views using this store; only an unused store can be evicted. */
@@ -149,6 +151,7 @@ export function createMessageAttachmentMediaStore(
     progressListeners: new Set(),
     images: [],
     videoDimensions: new Map(),
+    streamExpiresAt: new Map(),
     bytes: 0,
     users: 0,
   };
@@ -188,6 +191,7 @@ export function releaseMessageAttachmentMediaStore(
   store.progressListeners.clear();
   store.images = [];
   store.videoDimensions.clear();
+  store.streamExpiresAt.clear();
   store.bytes = 0;
 }
 
@@ -200,6 +204,53 @@ export function noteMessageAttachmentVideoDimensions(
   if (!store.active || store.released) return;
   if (dimensions.width <= 0 || dimensions.height <= 0) return;
   store.videoDimensions.set(source, dimensions);
+}
+
+/** Minimum remaining lifetime before a cached stream ticket is proactively refreshed. */
+const STREAM_TICKET_REFRESH_MARGIN_MS = 60_000;
+
+/**
+ * Returns the cached resolved attachment when still valid; drops a signed
+ * stream URL once it is within its refresh margin so playback/download mints
+ * a fresh ticket instead of handing the browser an expired URL.
+ */
+export function resolvedMessageAttachmentMedia(
+  store: MessageAttachmentMediaStore,
+  identity: string,
+  nowMs = Date.now(),
+): ChannelAttachment | undefined {
+  const resolved = store.resolved.get(identity);
+  if (!resolved) return undefined;
+  const expiresAt = store.streamExpiresAt.get(identity);
+  if (expiresAt !== undefined && expiresAt <= nowMs + STREAM_TICKET_REFRESH_MARGIN_MS) {
+    store.resolved.delete(identity);
+    store.streamExpiresAt.delete(identity);
+    return undefined;
+  }
+  return resolved;
+}
+
+/** Commit a short-lived signed stream URL (non-blob, zero local RAM budget). */
+export function commitMessageAttachmentStreamUrl(
+  store: MessageAttachmentMediaStore,
+  identity: string,
+  attachment: ChannelAttachment,
+  expiresAtMs: number,
+): boolean {
+  if (!store.active || store.released) return false;
+  store.resolved.set(identity, attachment);
+  store.streamExpiresAt.set(identity, expiresAtMs);
+  return true;
+}
+
+/** Drop a cached stream URL (for example after playback hits an expired ticket). */
+export function invalidateMessageAttachmentStreamUrl(
+  store: MessageAttachmentMediaStore,
+  identity: string,
+): void {
+  if (!store.streamExpiresAt.has(identity)) return;
+  store.streamExpiresAt.delete(identity);
+  store.resolved.delete(identity);
 }
 
 /** Commit a late read only while its authorization-scoped owner is active. */
@@ -215,6 +266,7 @@ export function commitMessageAttachmentMedia(
     return false;
   }
   store.objectUrls.add(objectUrl);
+  store.streamExpiresAt.delete(identity);
   store.resolved.set(identity, attachment);
   store.bytes += bytes;
   if (attachment.kind === "image" && typeof Image === "function") {

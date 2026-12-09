@@ -145,3 +145,34 @@ test("block revision history and undo proxy routes forward safely with query all
   assert.equal(calls[1].method, "POST");
   assert.equal(calls[1].route, protocol.HUB_ROUTES.channel_message_undo("ch-1", "m-1"));
 });
+
+test("product-media stream ticket and stream proxy routes forward Range/query allowlist and skip cookie auth on signed streams", async () => {
+  const calls = [];
+  const route = loadRoute((input) => {
+    calls.push(input);
+    return new Response(null, { status: 200 });
+  });
+  await call(route, "POST", "/api/xmatrix/relay-v2/message-attachments/product-media/stream-ticket", {
+    headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+    body: JSON.stringify({ channelId: "ch-1", messageId: "m-1", attachmentId: "a-1" }),
+  });
+  await call(route, "GET", "/api/xmatrix/relay-v2/message-attachments/product-media/stream?ticket=tok-1&download=1&extra=drop", {
+    headers: { range: "bytes=0-1023" },
+  });
+  await call(route, "HEAD", "/api/xmatrix/relay-v2/message-attachments/product-media/stream?ticket=tok-1", {
+    headers: { range: "bytes=0-0" },
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].route, attachmentProto.RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH);
+  assert.equal(calls[0].skipAuthorization, undefined);
+  const streamUrl = new URL(calls[1].route, "https://hub.test");
+  assert.equal(streamUrl.pathname, attachmentProto.RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH);
+  assert.equal(streamUrl.searchParams.get("ticket"), "tok-1");
+  assert.equal(streamUrl.searchParams.get("download"), "1");
+  assert.equal(streamUrl.searchParams.get("extra"), null);
+  assert.equal(calls[1].streamResponse, true);
+  assert.equal(calls[1].skipAuthorization, true);
+  assert.deepEqual({ ...calls[1].headers }, { range: "bytes=0-1023" });
+  assert.equal(calls[2].method, "HEAD");
+  assert.equal(calls[2].skipAuthorization, true);
+});

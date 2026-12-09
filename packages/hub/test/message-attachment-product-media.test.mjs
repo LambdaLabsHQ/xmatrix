@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   RelayR2PrivateApiError,
   handleRelayV2MessageAttachmentProductMedia,
+  handleRelayV2MessageAttachmentProductMediaStream,
+  handleRelayV2MessageAttachmentProductMediaStreamTicket,
 } from "../src/relay-r2-private-api.ts";
 
 function request(channelId = "channel-1") {
@@ -130,6 +132,16 @@ test("Agent product-media read uses owner ACL authority and streams immutable by
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
 });
 
+function videoAuthorityResponse({ id = "attachment-1", name = "clip.mp4", contentHash, size }) {
+  return Response.json({
+    channelId: "channel-1",
+    messageId: "message-1",
+    visibilityScopeId: "space:space-1",
+    attachment: { id, mimeType: "video/mp4", name, size, version: 1 },
+    object: { checksum: contentHash, contentHash, encodedBytes: size, objectKey: `objects/${contentHash}` },
+  });
+}
+
 test("a Range read of a multipart-published attachment answers just that part", async () => {
   const contentHash = "c".repeat(64);
   const size = 10_000;
@@ -138,13 +150,7 @@ test("a Range read of a multipart-published attachment answers just that part", 
   const response = await handleRelayV2MessageAttachmentProductMedia({
     request: withRange,
     userId: "owner-1",
-    async attachmentAuthority() {
-      return Response.json({
-        channelId: "channel-1", messageId: "message-1", visibilityScopeId: "space:space-1",
-        attachment: { id: "attachment-1", mimeType: "video/mp4", name: "clip.mp4", size, version: 1 },
-        object: { checksum: contentHash, contentHash, encodedBytes: size, objectKey: `objects/${contentHash}` },
-      });
-    },
+    attachmentAuthority: async () => videoAuthorityResponse({ contentHash, size }),
     bucket: {
       async get(objectKey, options) {
         assert.equal(objectKey, `objects/${contentHash}`);
@@ -159,4 +165,170 @@ test("a Range read of a multipart-published attachment answers just that part", 
   assert.equal(response.headers.get("content-range"), `bytes 100-199/${size}`);
   assert.equal(response.headers.get("content-length"), "100");
   assert.equal(response.headers.get("x-xmatrix-attachment-size"), String(size));
+});
+
+const TEST_SIGNING_SECRET = "0123456789abcdef0123456789abcdef";
+
+test("stream-ticket mints a short-lived signed URL that answers GET Range, HEAD, and download=1", async () => {
+  const contentHash = "d".repeat(64);
+  const size = 40_000;
+  const nowMs = Date.UTC(2026, 11, 9, 13, 0, 0);
+  const bucket = {
+    async head(objectKey) {
+      assert.equal(objectKey, `objects/${contentHash}`);
+      return { size, checksums: {}, customMetadata: { sha256: contentHash }, etag: "etag-stream" };
+    },
+    async get(objectKey, options) {
+      assert.equal(objectKey, `objects/${contentHash}`);
+      const rangeHeader = options?.range?.get("range");
+      if (rangeHeader === "bytes=0-1023") {
+        return {
+          body: new Uint8Array(1024),
+          size,
+          range: { offset: 0, length: 1024 },
+          checksums: {},
+          customMetadata: { sha256: contentHash },
+          etag: "etag-stream",
+        };
+      }
+      return {
+        body: new Uint8Array(size),
+        size,
+        checksums: {},
+        customMetadata: { sha256: contentHash },
+        etag: "etag-stream",
+      };
+    },
+  };
+  const ticketRes = await handleRelayV2MessageAttachmentProductMediaStreamTicket({
+    request: new Request("https://hub.example/api/relay-v2/message-attachments/product-media/stream-ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ channelId: "channel-1", messageId: "message-1", attachmentId: "video-1" }),
+    }),
+    userId: "owner-1",
+    signingSecret: TEST_SIGNING_SECRET,
+    nowMs,
+    attachmentAuthority: async () => videoAuthorityResponse({ id: "video-1", name: "demo 演示.mp4", contentHash, size }),
+    bucket,
+  });
+  assert.equal(ticketRes.status, 200);
+  const minted = await ticketRes.json();
+  assert.equal(minted.attachment.id, "video-1");
+  assert.ok(minted.ticket);
+
+  const rangedRes = await handleRelayV2MessageAttachmentProductMediaStream({
+    request: new Request(
+      `https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(minted.ticket)}`,
+      { method: "GET", headers: { range: "bytes=0-1023" } },
+    ),
+    bucket,
+    signingSecret: TEST_SIGNING_SECRET,
+    isAccountRevoked: async () => false,
+    nowMs: nowMs + 60_000,
+  });
+  assert.equal(rangedRes.status, 206);
+  assert.equal(rangedRes.headers.get("accept-ranges"), "bytes");
+  assert.equal(rangedRes.headers.get("content-range"), `bytes 0-1023/${size}`);
+  assert.equal(rangedRes.headers.get("content-length"), "1024");
+  assert.equal(rangedRes.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(rangedRes.headers.get("content-disposition"), null);
+
+  const headRes = await handleRelayV2MessageAttachmentProductMediaStream({
+    request: new Request(
+      `https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(minted.ticket)}&download=1`,
+      { method: "HEAD" },
+    ),
+    bucket,
+    signingSecret: TEST_SIGNING_SECRET,
+    nowMs: nowMs + 60_000,
+  });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.body, null);
+  assert.equal(headRes.headers.get("content-length"), String(size));
+  assert.match(headRes.headers.get("content-disposition") ?? "", /^attachment; filename="demo __\.mp4"; filename\*=UTF-8''demo%20/u);
+});
+
+test("stream endpoint fails closed on missing secret, expired/tampered ticket, revoked account, and R2 mismatch", async () => {
+  const contentHash = "e".repeat(64);
+  const size = 2048;
+  const nowMs = Date.UTC(2026, 11, 9, 13, 0, 0);
+  const validBucket = {
+    async head() {
+      return { size, checksums: {}, customMetadata: { sha256: contentHash }, etag: "etag-1" };
+    },
+    async get() {
+      return { body: new Uint8Array(size), size, checksums: {}, customMetadata: { sha256: contentHash }, etag: "etag-1" };
+    },
+  };
+
+  await assert.rejects(
+    handleRelayV2MessageAttachmentProductMediaStreamTicket({
+      request: request(),
+      userId: "owner-1",
+      signingSecret: "too-short",
+      attachmentAuthority: async () => { throw new Error("authority must not run without signing secret"); },
+      bucket: validBucket,
+    }),
+    (error) => error instanceof RelayR2PrivateApiError && error.code === "capability_security_unavailable" && error.status === 503,
+  );
+
+  const ticketRes = await handleRelayV2MessageAttachmentProductMediaStreamTicket({
+    request: request(),
+    userId: "owner-1",
+    signingSecret: TEST_SIGNING_SECRET,
+    nowMs,
+    attachmentAuthority: async () => videoAuthorityResponse({ contentHash, size }),
+    bucket: validBucket,
+  });
+  const { ticket } = await ticketRes.json();
+
+  // Expired after 15 minutes
+  await assert.rejects(
+    handleRelayV2MessageAttachmentProductMediaStream({
+      request: new Request(`https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(ticket)}`),
+      bucket: validBucket,
+      signingSecret: TEST_SIGNING_SECRET,
+      nowMs: nowMs + 16 * 60_000,
+    }),
+    (error) => error instanceof RelayR2PrivateApiError && error.code === "not_authenticated" && error.status === 401,
+  );
+
+  // Tampered ticket
+  await assert.rejects(
+    handleRelayV2MessageAttachmentProductMediaStream({
+      request: new Request(`https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(`${ticket}x`)}`),
+      bucket: validBucket,
+      signingSecret: TEST_SIGNING_SECRET,
+      nowMs: nowMs + 1_000,
+    }),
+    (error) => error instanceof RelayR2PrivateApiError && error.code === "not_authenticated" && error.status === 401,
+  );
+
+  // Revoked account
+  await assert.rejects(
+    handleRelayV2MessageAttachmentProductMediaStream({
+      request: new Request(`https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(ticket)}`),
+      bucket: validBucket,
+      signingSecret: TEST_SIGNING_SECRET,
+      isAccountRevoked: async (userId) => userId === "owner-1",
+      nowMs: nowMs + 1_000,
+    }),
+    (error) => error instanceof RelayR2PrivateApiError && error.code === "not_authenticated" && error.status === 401,
+  );
+
+  // R2 object hash mismatch
+  await assert.rejects(
+    handleRelayV2MessageAttachmentProductMediaStream({
+      request: new Request(`https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(ticket)}`),
+      bucket: {
+        async get() {
+          return { body: new Uint8Array(size), size, checksums: {}, customMetadata: { sha256: "f".repeat(64) }, etag: "etag-bad" };
+        },
+      },
+      signingSecret: TEST_SIGNING_SECRET,
+      nowMs: nowMs + 1_000,
+    }),
+    (error) => error instanceof RelayR2PrivateApiError && error.code === "private_storage_unavailable" && error.status === 503,
+  );
 });
