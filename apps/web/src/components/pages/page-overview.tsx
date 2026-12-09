@@ -749,34 +749,34 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
             </div>
             {systemStatus.machines.length > 0 && (
               <ul className="mt-2 min-w-0 divide-y divide-foreground/10">
-                {systemStatus.machines.slice(0, 4).map((machine) => (
-                  <li key={machine.id} className="min-w-0">
-                    {systemStatus.onOpenMachine ? (
-                      <button type="button" onClick={() => systemStatus.onOpenMachine?.(machine.id)}
-                        className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-left text-[13.5px] hover:bg-foreground/[0.045]">
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <span className={cn("size-1.5 shrink-0 rounded-full",
-                            machine.online ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")} aria-hidden="true" />
-                          <span className={cn("truncate font-medium", !machine.online && "text-muted-foreground")}>{machine.name}</span>
-                        </span>
-                        <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
-                          {machine.working > 0 ? `${machine.working} working` : machine.online ? "online" : "offline"}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="flex min-w-0 items-center justify-between gap-2 py-1.5 text-[13.5px]">
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <span className={cn("size-1.5 shrink-0 rounded-full",
-                            machine.online ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")} aria-hidden="true" />
-                          <span className={cn("truncate font-medium", !machine.online && "text-muted-foreground")}>{machine.name}</span>
-                        </span>
-                        <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
-                          {machine.working > 0 ? `${machine.working} working` : machine.online ? "online" : "offline"}
-                        </span>
-                      </div>
-                    )}
-                  </li>
-                ))}
+                {systemStatus.machines.slice(0, 4).map((machine) => {
+                  const rowContent = (
+                    <>
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span className={cn("size-1.5 shrink-0 rounded-full",
+                          machine.online ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")} aria-hidden="true" />
+                        <span className={cn("truncate font-medium", !machine.online && "text-muted-foreground")}>{machine.name}</span>
+                      </span>
+                      <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
+                        {machine.working > 0 ? `${machine.working} working` : machine.online ? "online" : "offline"}
+                      </span>
+                    </>
+                  );
+                  return (
+                    <li key={machine.id} className="min-w-0">
+                      {systemStatus.onOpenMachine ? (
+                        <button type="button" onClick={() => systemStatus.onOpenMachine?.(machine.id)}
+                          className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-left text-[13.5px] hover:bg-foreground/[0.045]">
+                          {rowContent}
+                        </button>
+                      ) : (
+                        <div className="flex min-w-0 items-center justify-between gap-2 py-1.5 text-[13.5px]">
+                          {rowContent}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
             {systemStatus.machines.length > 4 && systemStatus.onOpenFleet && (

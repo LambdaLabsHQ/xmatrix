@@ -1,18 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type { PageBriefing, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageSummary } from "@xmatrix/protocol";
 import { ChevronRight, FileText } from "lucide-react";
 
 import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
-import { computeSelectionPopoverPlacement, type SelectionPopoverPlacement } from "@/components/dashboard/reduction-request";
+import { FloatingSelectionActionPopover } from "@/components/dashboard/floating-selection-action-popover";
 import { dateTimeFormat } from "@/components/dashboard/time-display";
-import { SelectionToolbarPopover } from "@/components/ui/selection-toolbar-popover";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
-import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
@@ -50,9 +47,6 @@ const STRETCH_HEADER_HEIGHT = 44;
 /** While one is being written the reader waits for it; one that is behind is written again within the hour. */
 const WRITING_ASK_MS = 4_000;
 const BEHIND_ASK_MS = 60_000;
-
-const POPOVER_PRESS_HOLD_MS = 350;
-const POINTER_FRESH_MS = 600;
 
 /** How a thing weighs, as the bar beside it says it. */
 export const BRIEFING_TONE: Record<PageBriefingTone, { ink: string; word: string }> = {
@@ -128,11 +122,6 @@ export interface BriefingSelection {
   readonly pageIds: readonly string[];
 }
 
-interface FloatingBriefingSelection {
-  readonly selection: BriefingSelection;
-  readonly placement: SelectionPopoverPlacement;
-}
-
 function elementOf(node: Node | null): Element | null {
   if (!node) return null;
   return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
@@ -157,107 +146,6 @@ function parseDataPages(raw: string | undefined): string[] {
   return raw.split(",").map((id) => id.trim()).filter(Boolean);
 }
 
-function measureRangeRect(range: Range): DOMRect | null {
-  const bounding = range.getBoundingClientRect();
-  if (bounding.width > 0 || bounding.height > 0) return bounding;
-  const rects = range.getClientRects();
-  for (let i = 0; i < rects.length; i += 1) {
-    const candidate = rects.item(i);
-    if (candidate && (candidate.width > 0 || candidate.height > 0)) return candidate;
-  }
-  return null;
-}
-
-function measureSelectionFocusRect(selection: Selection): {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-} | null {
-  if (!selection.focusNode || typeof document === "undefined") return null;
-  try {
-    const caret = document.createRange();
-    caret.setStart(selection.focusNode, selection.focusOffset);
-    caret.collapse(true);
-    const rect = measureRangeRect(caret);
-    if (!rect) return null;
-    return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
-  } catch {
-    return null;
-  }
-}
-
-function isCoarsePointerDevice(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches;
-}
-
-function readFloatingBriefingSelection(
-  container: HTMLElement | null,
-  lastPointer: { readonly x: number; readonly y: number; readonly at: number } | null,
-): FloatingBriefingSelection | null {
-  if (!container || typeof window === "undefined") return null;
-  const selection = window.getSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
-  const quote = selection.toString().replace(/\s+/gu, " ").trim();
-  if (!quote) return null;
-  const range = selection.getRangeAt(0);
-  if (isExcludedBriefingNode(range.startContainer) || isExcludedBriefingNode(range.endContainer)) return null;
-  const startHost = briefingSelectableHost(range.startContainer, container);
-  const endHost = briefingSelectableHost(range.endContainer, container);
-  if (!startHost && !endHost) return null;
-  const startWindow = elementOf(startHost ?? range.startContainer)?.closest<HTMLElement>("[data-briefing-window-label]");
-  const endWindow = elementOf(endHost ?? range.endContainer)?.closest<HTMLElement>("[data-briefing-window-label]");
-  const windowEl = startWindow && container.contains(startWindow) ? startWindow
-    : endWindow && container.contains(endWindow) ? endWindow : null;
-  if (!windowEl) return null;
-  const rect = measureRangeRect(range);
-  if (!rect) return null;
-
-  let partLabel: string | null = null;
-  let pageIds: string[] = [];
-  if (startHost && startHost === endHost) {
-    partLabel = startHost.dataset.briefingLabel?.trim() || null;
-    pageIds = parseDataPages(startHost.dataset.briefingPages);
-  } else {
-    const touched = new Set<string>();
-    const parts = windowEl.querySelectorAll<HTMLElement>("[data-briefing-selectable='true']");
-    for (const part of parts) {
-      try {
-        if (!range.intersectsNode(part)) continue;
-      } catch {
-        continue;
-      }
-      for (const id of parseDataPages(part.dataset.briefingPages)) touched.add(id);
-    }
-    pageIds = [...touched];
-  }
-
-  const freshPointer = lastPointer && Date.now() - lastPointer.at <= POINTER_FRESH_MS
-    ? { x: lastPointer.x, y: lastPointer.y }
-    : undefined;
-  const focusRect = freshPointer ? undefined : (measureSelectionFocusRect(selection) ?? undefined);
-  const vv = window.visualViewport;
-  const placement = computeSelectionPopoverPlacement({
-    rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width },
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight,
-    coarsePointer: isCoarsePointerDevice(),
-    ...(freshPointer ? { pointer: freshPointer } : {}),
-    ...(focusRect ? { focusRect } : {}),
-    ...(vv ? { visualViewportHeight: vv.height, visualViewportOffsetTop: vv.offsetTop } : {}),
-  });
-  return {
-    selection: {
-      quote,
-      windowLabel: windowEl.dataset.briefingWindowLabel?.trim() || "Briefing",
-      partLabel,
-      pageIds,
-    },
-    placement,
-  };
-}
-
 /**
  * Floating "Discuss" selection toolbar for Overview briefings and Suggested actions, matching PageEditor's
  * PaperPopover (desktop floating beside pointer/selection, mobile thumb-reachable bottom dock).
@@ -269,180 +157,51 @@ export function BriefingSelectionPopover({
   readonly containerRef: RefObject<HTMLElement | null>;
   readonly onDiscuss: (selection: BriefingSelection) => void;
 }) {
-  const [floating, setFloating] = useState<FloatingBriefingSelection | null>(null);
-  const pressingPopoverRef = useRef(false);
-  const releasePressTimerRef = useRef<number | null>(null);
-  const lastPointerRef = useRef<{ readonly x: number; readonly y: number; readonly at: number } | null>(null);
+  return (
+    <FloatingSelectionActionPopover<BriefingSelection>
+      containerRef={containerRef}
+      toolbarTestId="overview-briefing-selection-menu"
+      action={{ label: "Discuss", dataAction: "discuss-overview-briefing" }}
+      quoteOf={(selection) => selection.quote}
+      readSelection={({ container, range, quote }) => {
+        if (!quote) return null;
+        if (isExcludedBriefingNode(range.startContainer) || isExcludedBriefingNode(range.endContainer)) return null;
+        const startHost = briefingSelectableHost(range.startContainer, container);
+        const endHost = briefingSelectableHost(range.endContainer, container);
+        if (!startHost && !endHost) return null;
+        const startWindow = elementOf(startHost ?? range.startContainer)?.closest<HTMLElement>("[data-briefing-window-label]");
+        const endWindow = elementOf(endHost ?? range.endContainer)?.closest<HTMLElement>("[data-briefing-window-label]");
+        const windowEl = startWindow && container.contains(startWindow) ? startWindow
+          : endWindow && container.contains(endWindow) ? endWindow : null;
+        if (!windowEl) return null;
 
-  const clearPressReleaseTimer = useCallback(() => {
-    if (releasePressTimerRef.current !== null && typeof window !== "undefined") {
-      window.clearTimeout(releasePressTimerRef.current);
-      releasePressTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    let frameId = 0;
-    const sync = () => {
-      frameId = 0;
-      const next = readFloatingBriefingSelection(containerRef.current, lastPointerRef.current);
-      if (!next && pressingPopoverRef.current) return;
-      setFloating(next);
-    };
-    const schedule = () => {
-      if (frameId) window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(sync);
-    };
-    const handleMouseUp = (event: MouseEvent) => {
-      lastPointerRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
-      schedule();
-    };
-    const handlePointerUp = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") {
-        lastPointerRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
-      }
-      schedule();
-    };
-    const handleKeyUp = () => {
-      lastPointerRef.current = null;
-      schedule();
-    };
-    const releasePressLater = () => {
-      if (!pressingPopoverRef.current) return;
-      clearPressReleaseTimer();
-      releasePressTimerRef.current = window.setTimeout(() => {
-        releasePressTimerRef.current = null;
-        pressingPopoverRef.current = false;
-        schedule();
-      }, POPOVER_PRESS_HOLD_MS);
-    };
-
-    const vv = window.visualViewport;
-    document.addEventListener("selectionchange", schedule);
-    document.addEventListener("mouseup", handleMouseUp);
-    document.addEventListener("keyup", handleKeyUp);
-    document.addEventListener("touchend", schedule);
-    document.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointerup", releasePressLater);
-    window.addEventListener("pointercancel", releasePressLater);
-    window.addEventListener("touchend", releasePressLater);
-    window.addEventListener("scroll", schedule, true);
-    window.addEventListener("resize", schedule);
-    vv?.addEventListener("resize", schedule);
-    vv?.addEventListener("scroll", schedule);
-    return () => {
-      if (frameId) window.cancelAnimationFrame(frameId);
-      clearPressReleaseTimer();
-      pressingPopoverRef.current = false;
-      document.removeEventListener("selectionchange", schedule);
-      document.removeEventListener("mouseup", handleMouseUp);
-      document.removeEventListener("keyup", handleKeyUp);
-      document.removeEventListener("touchend", schedule);
-      document.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointerup", releasePressLater);
-      window.removeEventListener("pointercancel", releasePressLater);
-      window.removeEventListener("touchend", releasePressLater);
-      window.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      vv?.removeEventListener("resize", schedule);
-      vv?.removeEventListener("scroll", schedule);
-    };
-  }, [clearPressReleaseTimer, containerRef]);
-
-  if (!floating || typeof document === "undefined") return null;
-
-  const beginPopoverPress = () => {
-    clearPressReleaseTimer();
-    pressingPopoverRef.current = true;
-  };
-
-  const activateDiscuss = () => {
-    clearPressReleaseTimer();
-    pressingPopoverRef.current = false;
-    const { selection } = floating;
-    if (containerRef.current) clearSelectionWithin(containerRef.current);
-    setFloating(null);
-    onDiscuss(selection);
-  };
-
-  const dismissSelection = () => {
-    clearPressReleaseTimer();
-    pressingPopoverRef.current = false;
-    if (containerRef.current) clearSelectionWithin(containerRef.current);
-    setFloating(null);
-  };
-
-  const handleGuardMouseDown = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    beginPopoverPress();
-  };
-
-  const handleDiscussClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    activateDiscuss();
-  };
-
-  const primaryAction = {
-    label: "Discuss",
-    ariaLabel: "Discuss",
-    title: "Discuss",
-    dataAction: "discuss-overview-briefing",
-    onMouseDown: handleGuardMouseDown,
-    onClick: handleDiscussClick,
-  };
-
-  if (floating.placement.mode === "mobile-dock") {
-    const bottomPx = floating.placement.bottomOffsetPx ?? 16;
-    return createPortal(
-      <div
-        data-popover-mode="mobile-dock"
-        onTouchStart={(event) => {
-          event.stopPropagation();
-          beginPopoverPress();
-        }}
-        onPointerDown={(event) => {
-          event.stopPropagation();
-          beginPopoverPress();
-        }}
-        style={{
-          position: "fixed",
-          left: "50%",
-          bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomPx}px)`,
-          transform: "translateX(-50%)",
-        }}
-        className="z-50"
-      >
-        <SelectionToolbarPopover
-          testId="overview-briefing-selection-menu"
-          primaryAction={primaryAction}
-          mobileQuote={floating.selection.quote}
-          onDismissMobile={dismissSelection}
-          onGuardDismissMouseDown={handleGuardMouseDown}
-        />
-      </div>,
-      document.body,
-    );
-  }
-
-  return createPortal(
-    <div
-      data-popover-mode="floating"
-      style={{
-        position: "fixed",
-        left: `${floating.placement.left ?? 0}px`,
-        top: `${floating.placement.top ?? 0}px`,
-        transform: floating.placement.placeBelow ? "translate(-50%, 0)" : "translate(-50%, -100%)",
+        let partLabel: string | null = null;
+        let pageIds: string[] = [];
+        if (startHost && startHost === endHost) {
+          partLabel = startHost.dataset.briefingLabel?.trim() || null;
+          pageIds = parseDataPages(startHost.dataset.briefingPages);
+        } else {
+          const touched = new Set<string>();
+          const parts = windowEl.querySelectorAll<HTMLElement>("[data-briefing-selectable='true']");
+          for (const part of parts) {
+            try {
+              if (!range.intersectsNode(part)) continue;
+            } catch {
+              continue;
+            }
+            for (const id of parseDataPages(part.dataset.briefingPages)) touched.add(id);
+          }
+          pageIds = [...touched];
+        }
+        return {
+          quote,
+          windowLabel: windowEl.dataset.briefingWindowLabel?.trim() || "Briefing",
+          partLabel,
+          pageIds,
+        };
       }}
-      className="z-40 flex items-center"
-    >
-      <SelectionToolbarPopover
-        testId="overview-briefing-selection-menu"
-        primaryAction={primaryAction}
-      />
-    </div>,
-    document.body,
+      onActivate={onDiscuss}
+    />
   );
 }
 

@@ -275,10 +275,7 @@ test.describe("on a desktop", () => {
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
 
-    const view = browser.getByTestId("pages-overview");
-    const firstParagraph = view.getByTestId("overview-briefing-item").first().locator("p").first();
-    await expect(firstParagraph).toBeVisible();
-    await firstParagraph.evaluate((el) => {
+    const selectText = (locator: ReturnType<Page["locator"]>) => locator.evaluate((el) => {
       const range = document.createRange();
       range.selectNodeContents(el);
       const selection = window.getSelection();
@@ -286,6 +283,11 @@ test.describe("on a desktop", () => {
       selection?.addRange(range);
       document.dispatchEvent(new Event("selectionchange"));
     });
+
+    const view = browser.getByTestId("pages-overview");
+    const firstParagraph = view.getByTestId("overview-briefing-item").first().locator("p").first();
+    await expect(firstParagraph).toBeVisible();
+    await selectText(firstParagraph);
     const menu = browser.getByTestId("overview-briefing-selection-menu");
     await expect(menu).toBeVisible();
     await menu.getByRole("button", { name: "Discuss" }).click();
@@ -303,15 +305,7 @@ test.describe("on a desktop", () => {
     await expect(beside).toHaveCount(0);
 
     // Selecting text inside right-hand Suggested actions also opens Discuss and links its cited page.
-    const suggestionText = view.getByTestId("overview-briefing-calls").locator("p").first();
-    await suggestionText.evaluate((el) => {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      document.dispatchEvent(new Event("selectionchange"));
-    });
+    await selectText(view.getByTestId("overview-briefing-calls").locator("p").first());
     await expect(menu).toBeVisible();
     await menu.getByRole("button", { name: "Discuss" }).click();
     await expect(beside).toBeVisible();
