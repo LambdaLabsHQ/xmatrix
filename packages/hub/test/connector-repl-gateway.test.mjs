@@ -37,6 +37,14 @@ test("select= projection extracts nested arrays, aliases, braced objects, and re
     applySelectProjection(payload, parseSelectProjection("{meta.cursor}")),
     { cursor: "next_1" },
   );
+  assert.deepEqual(
+    applySelectProjection(payload.results, parseSelectProjection("[].{id,state:properties.status.name}")),
+    [{ id: "p1", state: "Open" }, { id: "p2", state: "Done" }],
+  );
+  assert.deepEqual(
+    applySelectProjection(payload.results, parseSelectProjection("[].id")),
+    ["p1", "p2"],
+  );
 
   for (const bad of ["", "__proto__", "results[].{__proto__}", "results[].{constructor}", "a,a", "results[].{id"]) {
     assert.throws(() => parseSelectProjection(bad), /Invalid select projection/u, bad);
@@ -214,13 +222,23 @@ test("REST REPL gateways enforce route/tenant/PII policies and snapshot digest c
   assert.equal(typeof PAGERDUTY_ACTIONS.api_read.parse({ target: "/users", text: "" }), "string", "pagerduty user PII blocked");
 
   const gl = await fetched(
-    [{ body: [{ id: 7, status: "failed" }] }],
+    [{ body: [{ id: 7, status: "failed", ref: "main" }] }],
     () => GITLAB_ACTIONS.api_read.execute(
       { credentials: { oauthToken: "gl" } },
-      GITLAB_ACTIONS.api_read.parse({ target: "/api/v4/projects/acme%2Fweb/pipelines?per_page=1", text: "" }),
+      GITLAB_ACTIONS.api_read.parse({ target: "/api/v4/projects/acme%2Fweb/pipelines?per_page=1", text: "select=[].{id,status}" }),
     ),
   );
   assert.equal(gl.calls[0].url, "https://gitlab.com/api/v4/projects/acme%2Fweb/pipelines?per_page=1");
+  assert.deepEqual(gl.result.data, { body: [{ id: 7, status: "failed" }] });
+
+  const netlifySites = await fetched(
+    [{ body: [{ id: "s1", name: "demo-site", ssl: true }] }],
+    () => NETLIFY_ACTIONS.api_read.execute(
+      { credentials: { oauthToken: "nf" } },
+      NETLIFY_ACTIONS.api_read.parse({ target: "/api/v1/sites", text: "select={name,ssl}" }),
+    ),
+  );
+  assert.deepEqual(netlifySites.result.data, { body: [{ name: "demo-site", ssl: true }] });
 
   const bb = await fetched(
     [{ body: { values: [{ id: 1, content: { raw: "cc [~557058:123]" }, account_id: "557058:123" }] } }],

@@ -22,11 +22,12 @@ export interface SelectField {
 export interface SelectProjection {
   readonly fields: readonly SelectField[];
   readonly singleValue: boolean;
+  readonly rootArray?: boolean;
 }
 
-const fail = (reason: string): never => {
+function fail(reason: string): never {
   throw new ProviderRequestError(400, `Invalid select projection: ${reason}`);
-};
+}
 
 export function parseSelectProjection(expression: string): SelectProjection {
   const source = expression.trim();
@@ -97,11 +98,20 @@ export function parseSelectProjection(expression: string): SelectProjection {
     return fields;
   };
 
+  skip();
+  let rootArray = false;
+  if (source.startsWith("[]", index)) {
+    rootArray = true;
+    index += 2;
+    skip();
+    if (index >= source.length) return { fields: [], singleValue: true, rootArray: true };
+    if (!consume(".") && source[index] !== "{") fail('expected "." or "{" after leading "[]"');
+  }
   const braced = consume("{");
   const fields = parseFieldList(0, braced);
   skip();
   if (index < source.length) fail(`unexpected trailing text "${source.slice(index, index + 24)}"`);
-  return { fields, singleValue: !braced && fields.length === 1 && !fields[0]!.hasAlias };
+  return { fields, singleValue: !braced && fields.length === 1 && !fields[0]!.hasAlias, ...(rootArray ? { rootArray: true } : {}) };
 }
 
 function evaluateSteps(
@@ -142,6 +152,14 @@ function projectObject(value: unknown, fields: readonly SelectField[]): unknown 
 }
 
 export function applySelectProjection(value: unknown, projection: SelectProjection): unknown {
+  if (projection.rootArray) {
+    if (!Array.isArray(value)) return value === undefined || value === null ? value : [];
+    const sliced = value.slice(0, MAX_ARRAY_ITEMS);
+    if (!projection.fields.length) return sliced;
+    return projection.singleValue
+      ? sliced.map(item => evaluateSteps(item, projection.fields[0]!.steps, 0, projection.fields[0]!.children))
+      : sliced.map(item => projectObject(item, projection.fields));
+  }
   if (projection.singleValue) {
     const field = projection.fields[0]!;
     return evaluateSteps(value, field.steps, 0, field.children);
