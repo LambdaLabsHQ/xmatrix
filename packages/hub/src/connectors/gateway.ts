@@ -172,13 +172,21 @@ async function performGatewaySend(spec: DeclarativeProviderGatewaySpec, call: De
   const url = spec.resolveUrl(call.context.credentials, call.path.replace(/^\//u, ""), call.account);
   for (const [k, v] of call.query) url.searchParams.append(k, v);
   const headers = await spec.headers(call.context.credentials, call.method === "GET" ? "read" : "write");
-  return providerJson(url, {
+  const raw = await providerJson(url, {
     method: call.method,
     headers,
     maxBytes: MAX_RESPONSE_BYTES,
+    rawText: true,
     ...(spec.describeError ? { describeError: spec.describeError } : {}),
     ...(call.body !== undefined ? { json: call.body } : {}),
   });
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
 }
 
 function resolveSnapshotPath(spec: DeclarativeProviderGatewaySpec, matched: MatchedRoute): string | undefined {
