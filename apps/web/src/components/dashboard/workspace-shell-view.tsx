@@ -780,11 +780,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       else backToChannelList();
     },
   });
-  // Switching dock tabs moves the whole page, its bar and sign with it.
+  // Switching dock tabs slides the page track while keeping the top wood plank fixed in place.
   const dockTabTapped = useRef(false);
   const dockTabSlide = useDockTabSlide({
     tabTapped: dockTabTapped,
     slot: mobileDockSlot,
+    view,
     tabRootShowing: isMobileViewport && mobileDockPager && !mobileDockCoveredBeforePages && !(view === "pages" && selectedPageId) &&
       !agentConfigDialog && !searchSurfaceActive && DOCK_TAB_VIEWS.includes(view),
     rootRef: shellRootRef,
@@ -3237,7 +3238,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             />
           )}
           {!searchInMessageColumn && workspaceSearchDrawer}
-          {!companion && <DockTabSlideLayer store={dockTabSlide} rootRef={shellRootRef} view={view} bar={tabRootBar} />}
+          {!companion && <DockTabSlideLayer store={dockTabSlide} rootRef={shellRootRef} bar={tabRootBar} />}
           {!companion && <MobileListTransitionLayer
             store={listTransition}
             targetView={mobileDockView}

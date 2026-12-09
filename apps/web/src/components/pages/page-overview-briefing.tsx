@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type { PageBriefing, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageSummary } from "@xmatrix/protocol";
 import { ChevronRight, FileText } from "lucide-react";
 
-import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
+import { SkeletonBar } from "@/components/dashboard/content-skeleton";
 import { FloatingSelectionActionPopover } from "@/components/dashboard/floating-selection-action-popover";
 import { dateTimeFormat } from "@/components/dashboard/time-display";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
@@ -222,6 +222,72 @@ function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pag
   );
 }
 
+/** Shared Overview card surface reused across Suggested actions, System status, and aligned skeletons. */
+export const OVERVIEW_CARD_CLASS = "w-full rounded-2xl bg-foreground/[0.035] px-4 py-3";
+export const BRIEFING_STACK_CLASS = "flex min-w-0 flex-col gap-3";
+export const BRIEFING_LEAD_CLASS = "rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[15.5px] leading-relaxed font-medium [overflow-wrap:anywhere]";
+const BRIEFING_ITEM_ROW_CLASS = "flex min-w-0 gap-3";
+const BRIEFING_ACCENT_BAR_CLASS = "w-[3px] shrink-0 self-stretch rounded-full bg-current";
+const BRIEFING_ITEM_HEAD_CLASS = "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
+const BRIEFING_ITEM_TOPIC_CLASS = "min-w-0 text-[15px] font-extrabold tracking-tight [overflow-wrap:anywhere]";
+const BRIEFING_ITEM_BODY_CLASS = "mt-1 text-[14.5px] leading-relaxed [overflow-wrap:anywhere]";
+const BRIEFING_SKELETON_ITEMS = [
+  { topic: "9.5rem", figure: "3.5rem", line1: "94%", line2: "72%", chip: "5.5rem" },
+  { topic: "7.5rem", figure: "4rem", line1: "88%", line2: "60%", chip: "6.5rem" },
+  { topic: "8.5rem", figure: "3rem", line1: "90%", line2: "66%", chip: "5rem" },
+] as const;
+
+/** Shared left-accented briefing article frame used by both real Briefing items and BriefingSkeleton. */
+function BriefingItemFrame({
+  barClassName,
+  barLabel,
+  children,
+  ...rest
+}: {
+  barClassName: string;
+  barLabel?: string;
+  children: ReactNode;
+} & HTMLAttributes<HTMLElement>) {
+  return (
+    <article {...rest} className={cn(BRIEFING_ITEM_ROW_CLASS, rest.className)}>
+      <span
+        className={cn(BRIEFING_ACCENT_BAR_CLASS, barClassName)}
+        role={barLabel ? "img" : undefined}
+        aria-label={barLabel}
+        aria-hidden={barLabel ? undefined : true}
+      />
+      <div className="min-w-0 flex-1">{children}</div>
+    </article>
+  );
+}
+
+/** Briefing placeholder built from the exact lead box + left-accented item shells of Briefing. */
+export function BriefingSkeleton({ label, items = 2 }: { label: string; items?: number }) {
+  return (
+    <div className={cn(BRIEFING_STACK_CLASS, "app-skeleton-inert")} role="status" aria-label={label}>
+      <div className={cn(BRIEFING_LEAD_CLASS, "flex flex-col gap-1.5")} aria-hidden="true">
+        <SkeletonBar width="92%" />
+        <SkeletonBar width="66%" />
+      </div>
+      {BRIEFING_SKELETON_ITEMS.slice(0, items).map((row, index) => (
+        <BriefingItemFrame key={index} barClassName="text-foreground/15" aria-hidden="true">
+          <div className={BRIEFING_ITEM_HEAD_CLASS}>
+            <span className={BRIEFING_ITEM_TOPIC_CLASS}><SkeletonBar width={row.topic} /></span>
+            <span className="text-[12px]"><SkeletonBar width={row.figure} className="rounded-full!" /></span>
+          </div>
+          <p className={cn(BRIEFING_ITEM_BODY_CLASS, "flex flex-col gap-1.5")}>
+            <SkeletonBar width={row.line1} />
+            <SkeletonBar width={row.line2} />
+          </p>
+          <div className="mt-1.5 flex gap-1.5 text-[12.5px]">
+            <SkeletonBar width={row.chip} className="rounded-full!" />
+          </div>
+        </BriefingItemFrame>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Right-hand rail card for the briefing's suggested actions, lifted once from the freshest written stretch so
  * they are never repeated across 24h, 7d, 30d, and year stretches. Selecting text inside any item pops up Discuss.
@@ -233,7 +299,7 @@ export function OverviewSuggestedActionsCard({ suggestedActions, title, onOpen }
 }) {
   return (
     <div
-      className="w-full rounded-2xl bg-foreground/[0.035] px-4 py-3"
+      className={OVERVIEW_CARD_CLASS}
       data-testid="overview-briefing-calls"
       data-briefing-window-label={suggestedActions.windowLabel}
     >
@@ -266,31 +332,35 @@ function Briefing({ briefing, windowLabel, title, onOpen }: { briefing: PageBrie
   title: (pageId: string) => string | null; onOpen: (pageId: string) => void }) {
   const chips = (ids: readonly string[]) => <PageChips ids={ids} title={title} onOpen={onOpen} />;
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid="overview-briefing-body" data-briefing-window-label={windowLabel}>
+    <div className={BRIEFING_STACK_CLASS} data-testid="overview-briefing-body" data-briefing-window-label={windowLabel}>
       {briefing.lead && (
-        <p className="rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[15.5px] leading-relaxed font-medium [overflow-wrap:anywhere]"
+        <p className={BRIEFING_LEAD_CLASS}
           data-testid="overview-briefing-lead" data-briefing-selectable="true" data-briefing-part="lead">{briefing.lead}</p>
       )}
       {briefing.items.map((item, index) => (
-        <article key={index} className="flex min-w-0 gap-3" data-testid="overview-briefing-item" data-tone={item.tone}
-          data-briefing-selectable="true" data-briefing-part="item" data-briefing-label={item.topic}
-          data-briefing-pages={item.pages.join(",")}>
-          <span className={cn("w-[3px] shrink-0 self-stretch rounded-full bg-current", BRIEFING_TONE[item.tone].ink)} role="img"
-            aria-label={BRIEFING_TONE[item.tone].word} />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <h3 className="min-w-0 text-[15px] font-extrabold tracking-tight [overflow-wrap:anywhere]">{item.topic}</h3>
-              {item.figures.map((figure) => (
-                <span key={figure} className="rounded-full bg-foreground/[0.07] px-2 py-0.5 text-[12px] font-bold whitespace-nowrap tabular-nums"
-                  data-testid="overview-briefing-figure">{figure}</span>
-              ))}
-            </div>
-            {item.body.split(/\n{2,}/u).map((paragraph, at) => (
-              <p key={at} className="mt-1 text-[14.5px] leading-relaxed [overflow-wrap:anywhere]">{paragraph}</p>
+        <BriefingItemFrame
+          key={index}
+          barClassName={BRIEFING_TONE[item.tone].ink}
+          barLabel={BRIEFING_TONE[item.tone].word}
+          data-testid="overview-briefing-item"
+          data-tone={item.tone}
+          data-briefing-selectable="true"
+          data-briefing-part="item"
+          data-briefing-label={item.topic}
+          data-briefing-pages={item.pages.join(",")}
+        >
+          <div className={BRIEFING_ITEM_HEAD_CLASS}>
+            <h3 className={BRIEFING_ITEM_TOPIC_CLASS}>{item.topic}</h3>
+            {item.figures.map((figure) => (
+              <span key={figure} className="rounded-full bg-foreground/[0.07] px-2 py-0.5 text-[12px] font-bold whitespace-nowrap tabular-nums"
+                data-testid="overview-briefing-figure">{figure}</span>
             ))}
-            <div className="mt-1.5">{chips(item.pages)}</div>
           </div>
-        </article>
+          {item.body.split(/\n{2,}/u).map((paragraph, at) => (
+            <p key={at} className={BRIEFING_ITEM_BODY_CLASS}>{paragraph}</p>
+          ))}
+          <div className="mt-1.5">{chips(item.pages)}</div>
+        </BriefingItemFrame>
       ))}
       {briefing.notes.length > 0 && (
         <ul className="min-w-0 divide-y divide-foreground/10" data-testid="overview-briefing-notes">
@@ -352,10 +422,10 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
   const behind = data?.state === "written" ? data.behind : undefined;
   let waiting: ReactNode = null;
   const name = BRIEFING_WINDOW_NAME[stretch.key];
-  if (!data) waiting = <ContentSkeleton label={`Loading the briefing of the ${name.toLowerCase()}`} lines={5} />;
+  if (!data) waiting = <BriefingSkeleton label={`Loading the briefing of the ${name.toLowerCase()}`} items={2} />;
   else if (data.state === "none") {
     waiting = <p className="text-sm text-muted-foreground">Nothing changed in the {name.toLowerCase()}.</p>;
-  } else if (data.state === "writing") waiting = <ContentSkeleton label={`Writing the briefing of the ${name.toLowerCase()}`} lines={6} />;
+  } else if (data.state === "writing") waiting = <BriefingSkeleton label={`Writing the briefing of the ${name.toLowerCase()}`} items={3} />;
   else if (data.state === "unwritten") {
     waiting = (
       <p className="text-sm text-muted-foreground">

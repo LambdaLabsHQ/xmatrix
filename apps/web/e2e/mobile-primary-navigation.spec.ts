@@ -511,32 +511,34 @@ test("the page leaves an edge swipe to the app while a layer is open over the co
   await expect(details).toBeVisible();
 });
 
-test("a tab not shown yet renders first, then the page and its bar slide to it", async ({ page }) => {
+test("a tab not shown yet renders first, then the page slides while the top wood plank stays fixed", async ({ page }) => {
   await openGeneralChannelList(page);
   await expect(generalChannelRow(page)).toBeVisible();
   const moving = await page.evaluate(async () => {
     const track = document.querySelector<HTMLElement>(".app-mobile-dock-track");
+    const plank = document.querySelector<HTMLElement>(".app-topbar.app-mobile-tab-root-bar :is(.app-mobile-space-trigger, .app-mobile-title)");
+    const leftBefore = plank?.getBoundingClientRect().left ?? -1;
     const slot = () => track?.style.getPropertyValue("--app-mobile-dock-slot");
     const channels = slot();
     document.querySelector<HTMLButtonElement>('nav[aria-label="Primary"] button[aria-label="Agents"]')?.click();
-    // The bar starts with the track, on the frame that moves it to the Status screen.
     for (let frame = 0; frame < 60 && slot() === channels; frame++) await new Promise(requestAnimationFrame);
     const bar = document.querySelector(".app-mobile-tab-root-bar:not(.app-dock-tab-slide-outgoing)");
-    const leaving = document.querySelector(".app-dock-tab-slide-outgoing");
+    const plankNow = document.querySelector<HTMLElement>(".app-topbar.app-mobile-tab-root-bar :is(.app-mobile-space-trigger, .app-mobile-title)");
     return {
       track: track?.getAnimations().length ?? 0,
       bar: bar?.getAnimations().length ?? 0,
-      leaving: leaving?.getAnimations().length ?? 0,
+      leaving: document.querySelectorAll(".app-dock-tab-slide-outgoing").length,
+      leftDelta: Math.abs((plankNow?.getBoundingClientRect().left ?? -999) - leftBefore),
     };
   });
-  // The track slides by an animation started once the new screen is painted, not a CSS transition.
+  // The track slides by an animation started once the new screen is painted; the wood plank stays fixed.
   expect(moving.track).toBeGreaterThan(0);
-  expect(moving.bar).toBeGreaterThan(0);
-  expect(moving.leaving).toBeGreaterThan(0);
-  await expect(page.locator(".app-dock-tab-slide-outgoing")).toHaveCount(0);
+  expect(moving.bar).toBe(0);
+  expect(moving.leaving).toBe(0);
+  expect(moving.leftDelta).toBeLessThanOrEqual(1);
 });
 
-test("a tab already shown slides there at once and renders once it lands", async ({ page }) => {
+test("a tab already shown slides there at once while keeping the top wood plank fixed", async ({ page }) => {
   await openGeneralChannelList(page);
   await expect(generalChannelRow(page)).toBeVisible();
   const dock = page.getByRole("navigation", { name: "Primary" });
@@ -551,21 +553,25 @@ test("a tab already shown slides there at once and renders once it lands", async
 
   const atTap = await page.evaluate(() => {
     const track = document.querySelector<HTMLElement>(".app-mobile-dock-track")!;
+    const plank = document.querySelector<HTMLElement>(".app-topbar.app-mobile-tab-root-bar :is(.app-mobile-space-trigger, .app-mobile-title)");
+    const leftBefore = plank?.getBoundingClientRect().left ?? -1;
     const slot = track.style.getPropertyValue("--app-mobile-dock-slot");
     document.querySelector<HTMLButtonElement>('nav[aria-label="Primary"] button[aria-label="Agents"]')?.click();
     return {
-      // Moving in the same task as the tap, before anything renders.
+      // Moving in the same task as the tap, before anything renders; top wood plank stays fixed and uncloned.
       track: track.getAnimations().length,
       slotBefore: slot,
       slotNow: track.style.getPropertyValue("--app-mobile-dock-slot"),
       copies: document.querySelectorAll(".app-dock-tab-slide-incoming").length,
       bars: document.querySelector(".app-mobile-tab-root-bar:not(.app-dock-tab-slide-incoming)")?.getAnimations().length ?? 0,
+      leftDelta: Math.abs((plank?.getBoundingClientRect().left ?? -999) - leftBefore),
     };
   });
   expect(atTap.track).toBeGreaterThan(0);
   expect(atTap.slotNow).toBe(atTap.slotBefore);
-  expect(atTap.copies).toBe(1);
-  expect(atTap.bars).toBeGreaterThan(0);
+  expect(atTap.copies).toBe(0);
+  expect(atTap.bars).toBe(0);
+  expect(atTap.leftDelta).toBeLessThanOrEqual(1);
   // The dock marks where the page is going from the start.
   await expect(dock.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
 
@@ -579,6 +585,36 @@ test("a tab already shown slides there at once and renders once it lands", async
       copies: document.querySelectorAll(".app-dock-tab-slide-incoming").length,
     };
   })).toEqual({ slot: "2", track: 0, copies: 0 });
+});
+
+test("switching tabs from a More child screen keeps the wood plank fixed while morphing its length and text", async ({ page }) => {
+  await openMoreChildWorkspace(page);
+  await expect(page.locator(".app-topbar .app-mobile-bar-title")).toHaveText("Activity");
+  const morph = await page.evaluate(async () => {
+    const beforeBoard = document.querySelector<HTMLElement>(".app-topbar .app-mobile-back-sign");
+    const leftBefore = beforeBoard?.getBoundingClientRect().left ?? -1;
+    document.querySelector<HTMLButtonElement>('nav[aria-label="Primary"] button[aria-label="Flow"]')?.click();
+    let sawMorph = false;
+    let barMoved = false;
+    let maxLeftDelta = 0;
+    for (let frame = 0; frame < 40; frame++) {
+      await new Promise(requestAnimationFrame);
+      const liveBar = document.querySelector<HTMLElement>(".app-topbar:not(.app-dock-tab-slide-outgoing)");
+      const liveBoard = liveBar?.querySelector<HTMLElement>(":is(.app-mobile-back-sign, .app-mobile-space-trigger, .app-mobile-title)");
+      if (liveBar && liveBar.getAnimations().length > 0) barMoved = true;
+      if (liveBoard) {
+        maxLeftDelta = Math.max(maxLeftDelta, Math.abs(liveBoard.getBoundingClientRect().left - leftBefore));
+        if (liveBoard.getAnimations().length > 0) sawMorph = true;
+      }
+      if (sawMorph && !document.querySelector(".app-dock-tab-slide-outgoing")) break;
+    }
+    return { sawMorph, barMoved, maxLeftDelta };
+  });
+  expect(morph.barMoved).toBe(false);
+  expect(morph.maxLeftDelta).toBeLessThanOrEqual(2);
+  expect(morph.sawMorph).toBe(true);
+  await expect(page.locator(".app-dock-tab-slide-outgoing")).toHaveCount(0);
+  await expect(page.locator(".app-topbar .app-mobile-bar-title")).toHaveText("Personal");
 });
 
 test("a second tap while the page slides takes it on from where it is to the newer tab", async ({ page }) => {

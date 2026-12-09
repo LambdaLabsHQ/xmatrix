@@ -7,7 +7,7 @@ import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageO
 import { ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, Clock, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
   TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 
-import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
+import { SkeletonBar, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
@@ -24,7 +24,7 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
-import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, BriefingSelectionPopover, OVERVIEW_SUGGESTED_ACTIONS_TITLE,
+import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, BriefingSelectionPopover, OVERVIEW_CARD_CLASS, OVERVIEW_SUGGESTED_ACTIONS_TITLE,
   OverviewBriefings, OverviewSuggestedActionsCard, formatBriefingAsOf, useBriefingStretch,
   useOverviewBriefingStretches, type BriefingSelection } from "./page-overview-briefing";
 import { OverviewDreamSection } from "./page-overview-dream";
@@ -171,13 +171,23 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
     briefing ? `${formatBriefingAsOf(briefing.writtenAt)}${active?.behind === "writing" ? " · updating…" : ""}` : null,
     !briefing && writing && "Writing briefing…",
   ].filter(Boolean).join(" · ");
-  const renderFooter = (text: string, spacing: "mt-1" | "mt-2" = "mt-2", size = "text-[12.5px]") => (
+  const renderFooter = (text: ReactNode, spacing: "mt-1" | "mt-2" = "mt-2", size = "text-[12.5px]") => (
     <div className={cn(spacing, "flex min-w-0 items-center justify-between gap-2 text-[var(--app-panel-ink-muted,var(--muted-foreground))]", size)}
       data-testid="phone-overview-meta">
       <span className="min-w-0 truncate tabular-nums">{text}</span>
       <ChevronRight className="size-4 shrink-0 text-[var(--app-panel-ink-faint,var(--muted-foreground))]" aria-hidden="true" />
     </div>
   );
+  const phoneLeadClass = cn(
+    compactInFlow ? "line-clamp-2" : "line-clamp-3",
+    "text-[14.5px] leading-[1.48] font-medium [overflow-wrap:anywhere]",
+  );
+  const phoneItemListClass = "flex min-w-0 flex-col gap-1.5";
+  const phoneItemRowClass = "flex min-w-0 items-center gap-2";
+  const phoneAccentBarClass = "h-3.5 w-[3px] shrink-0 rounded-full bg-current";
+  const phoneSkeletonRows = compactInFlow
+    ? [{ topic: "6.5rem", figure: "3rem" }, { topic: "8rem", figure: "2.75rem" }]
+    : [{ topic: "6.5rem", figure: "3rem" }, { topic: "8rem", figure: "2.75rem" }, { topic: "5.5rem", figure: "3.5rem" }];
 
   return (
     <section data-testid="page-overview-entry">
@@ -194,19 +204,16 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
             {briefing ? (
               <>
                 {briefing.lead && (
-                  <p className={cn(
-                    compactInFlow ? "line-clamp-2" : "line-clamp-3",
-                    "text-[14.5px] leading-[1.48] font-medium [overflow-wrap:anywhere]",
-                  )}
+                  <p className={phoneLeadClass}
                     data-testid="phone-overview-lead">
                     {briefing.lead}
                   </p>
                 )}
                 {briefing.items.length > 0 ? (
-                  <ul className={cn("flex min-w-0 flex-col gap-1.5", briefing.lead && "mt-2")} data-testid="phone-overview-items">
+                  <ul className={cn(phoneItemListClass, briefing.lead && "mt-2")} data-testid="phone-overview-items">
                     {briefing.items.slice(0, compactInFlow ? 2 : 3).map((item, index) => (
-                      <li key={index} className="flex min-w-0 items-center gap-2">
-                        <span className={cn("h-3.5 w-[3px] shrink-0 rounded-full bg-current", BRIEFING_TONE[item.tone].ink)}
+                      <li key={index} className={phoneItemRowClass}>
+                        <span className={cn(phoneAccentBarClass, BRIEFING_TONE[item.tone].ink)}
                           role="img" aria-label={BRIEFING_TONE[item.tone].word} />
                         <span className={cn("text-[13.5px] font-semibold", item.figures.length === 0 && item.body
                           ? "max-w-[45%] shrink-0 truncate" : "min-w-0 truncate")}>{item.topic}</span>
@@ -242,16 +249,28 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
                 {renderFooter(metaParts)}
               </>
             ) : (!left || briefingLoading) ? (
-              <div className="flex flex-col gap-2" aria-busy="true">
-                <span className="app-skeleton-bar block h-4 w-4/5" />
-                <span className="app-skeleton-bar block h-3.5 w-3/5" />
+              <div className="app-skeleton-inert" aria-busy="true" data-testid="phone-overview-skeleton">
+                <p className={cn(phoneLeadClass, "flex flex-col gap-1")} aria-hidden="true">
+                  <SkeletonBar width="92%" />
+                  <SkeletonBar width="68%" />
+                </p>
+                <ul className={cn(phoneItemListClass, "mt-2")} aria-hidden="true">
+                  {phoneSkeletonRows.map((row, index) => (
+                    <li key={index} className={phoneItemRowClass}>
+                      <span className={cn(phoneAccentBarClass, "text-foreground/15")} />
+                      <span className="text-[13.5px]"><SkeletonBar width={row.topic} /></span>
+                      <span className="text-[11.5px]"><SkeletonBar width={row.figure} className="rounded-full!" /></span>
+                    </li>
+                  ))}
+                </ul>
+                {renderFooter(<SkeletonBar width="7.5rem" />)}
               </div>
             ) : signals.length > 0 ? (
               <>
-                <ul className="flex min-w-0 flex-col gap-1.5" data-testid="phone-overview-signals">
+                <ul className={phoneItemListClass} data-testid="phone-overview-signals">
                   {signals.map((signal) => (
-                    <li key={signal.key} className="flex min-w-0 items-center gap-2 text-[14px] leading-snug">
-                      <span className={cn("h-3.5 w-[3px] shrink-0 rounded-full bg-current",
+                    <li key={signal.key} className={cn(phoneItemRowClass, "text-[14px] leading-snug")}>
+                      <span className={cn(phoneAccentBarClass,
                         signal.kind === "problem" ? "text-destructive"
                           : signal.kind === "need" ? statusInkClass("attention")
                           : "text-[var(--app-panel-ink-faint,var(--muted-foreground))]")}
@@ -299,16 +318,45 @@ function AgentFace({ address }: { address: string }) {
     showKindBadge={false} className="shrink-0" />;
 }
 
+const OVERVIEW_HEADING_ROW_CLASS = "mt-6 mb-2 flex min-w-0 items-baseline justify-between gap-3 first:mt-3";
+const TODO_SKELETON_ROWS = [
+  { title: "8.5rem", body: "88%" },
+  { title: "7rem", body: "74%" },
+  { title: "9.5rem", body: "82%" },
+] as const;
+
 function Heading({ title, count, tone, note, children }: { title: string; count: number; tone?: "attention" | "alert";
   note?: string; children?: ReactNode }) {
   return (
-    <div className="mt-6 mb-2 flex min-w-0 items-baseline justify-between gap-3 first:mt-3">
+    <div className={OVERVIEW_HEADING_ROW_CLASS}>
       <h2 className={cn("text-[15px] font-extrabold tracking-tight", tone === "attention" && statusInkClass("attention"),
         tone === "alert" && "text-destructive")}>
         {title}<span className="ml-1.5 font-medium text-muted-foreground tabular-nums">{count}</span>
       </h2>
       {children ?? (note ? <span className="truncate text-[13px] text-muted-foreground">{note}</span> : null)}
     </div>
+  );
+}
+
+/** Right-rail / phone-todo placeholder aligned to Heading + OVERVIEW_CARD_CLASS divided rows. */
+function OverviewTodoSkeleton() {
+  return (
+    <section className="app-skeleton-inert" role="status" aria-label="Loading overview">
+      <div className={OVERVIEW_HEADING_ROW_CLASS} aria-hidden="true">
+        <span className="text-[15px]"><SkeletonBar width="7.5rem" /></span>
+        <span className="text-[13px]"><SkeletonBar width="4.5rem" /></span>
+      </div>
+      <div className={OVERVIEW_CARD_CLASS} aria-hidden="true">
+        <ul className="min-w-0 divide-y divide-foreground/10">
+          {TODO_SKELETON_ROWS.map((row, index) => (
+            <li key={index} className="min-w-0 py-2.5 first:pt-0.5 last:pb-0.5">
+              <div className="text-[15px]"><SkeletonBar width={row.title} /></div>
+              <div className="mt-1 text-[14px]"><SkeletonBar width={row.body} /></div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
   );
 }
 
@@ -704,7 +752,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   const hasSystemStatus = Boolean(systemStatus && (systemStatus.totalMachines > 0 || systemStatus.workingAgents > 0));
   const todo = (
     <div className="min-w-0" data-testid="overview-todo">
-      {skeleton && <ContentSkeleton label="Loading overview" lines={5} className="mt-4" />}
+      {skeleton && <OverviewTodoSkeleton />}
       {briefingState.suggestedActions && (
         <section>
           <Heading title={OVERVIEW_SUGGESTED_ACTIONS_TITLE} count={briefingState.suggestedActions.calls.length}
@@ -731,7 +779,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
               </span>
             )}
           </Heading>
-          <div className="w-full rounded-2xl bg-foreground/[0.035] px-4 py-3">
+          <div className={OVERVIEW_CARD_CLASS}>
             <div className="flex min-w-0 items-center justify-between gap-2 text-[14px]">
               <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
                 <span className={cn("size-2 shrink-0 rounded-full",

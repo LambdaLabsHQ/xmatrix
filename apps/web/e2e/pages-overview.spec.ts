@@ -609,4 +609,16 @@ test.describe("on a phone", () => {
     await expect(row.getByTestId("phone-overview-meta")).toContainText("2 changed · 2 need you · 1 problem");
     await browser.screenshot({ path: test.info().outputPath("overview-phone-fallback.png") });
   });
+
+  test("Overview briefing skeleton reuses the lead box and left-accented article layout aligned with the rendered briefing", async ({ page: browser }) => {
+    await stubOverview(browser, { briefing: { state: "writing", pages: [{ pageId: "p-relay", title: "Relay" }] } });
+    await browser.goto("/app/personal-sspaceperso/pages?page=overview", { waitUntil: "domcontentloaded" });
+    const panel = browser.locator('[data-testid="overview-briefing-panel"][data-window="day"]');
+    const status = panel.getByRole("status", { name: "Writing the briefing of the last 24 hours" });
+    await expect(status).toBeVisible();
+    await expect(status.locator("article")).toHaveCount(3);
+    const [panelBox, statusBox] = await Promise.all([panel.boundingBox(), status.boundingBox()]);
+    expect(Math.abs(panelBox!.x - statusBox!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panelBox!.width - statusBox!.width)).toBeLessThanOrEqual(1);
+  });
 });
