@@ -220,16 +220,17 @@ test("liveBlockImageView preserves Read-mode download progress, unavailable, and
   });
 });
 
-test("liveBlockImageView delegates existing committed attachments to the shared Read-mode React portal host", () => {
+test("liveBlockImageView delegates existing committed attachments and external markdown images to the shared Read-mode React portal host", () => {
   withMockDocument(() => {
     const mounted = new Map();
     const portals = {
-      mount: (el, refId) => mounted.set(el, refId),
+      mount: (el, target) => mounted.set(el, target),
       unmount: (el) => mounted.delete(el),
     };
     const createView = liveBlockImageView(
       () => ({
         canRenderViaPortal: (refId) => refId === "1" || refId === "2",
+        canRenderMarkdownImageViaPortal: (src) => src.startsWith("https://"),
         resolve: () => null,
       }),
       undefined,
@@ -240,12 +241,24 @@ test("liveBlockImageView delegates existing committed attachments to the shared 
 
     assert.equal(view.dom.dataset.testid, "live-block-portal-attachment");
     assert.ok(view.dom.className.includes("message-picture block max-w-full"));
-    assert.equal(mounted.get(view.dom), "1");
+    assert.deepEqual(mounted.get(view.dom), { kind: "attachment", refId: "1" });
     assert.equal(view.dom.children.length, 0, "portal host must not synthesize duplicate imperative DOM");
 
     // Updating the node to another committed attachment re-targets the portal cleanly
     assert.equal(view.update({ type: node1.type, attrs: { src: "attachment:2", alt: "other.mp4" } }), true);
-    assert.equal(mounted.get(view.dom), "2");
+    assert.deepEqual(mounted.get(view.dom), { kind: "attachment", refId: "2" });
+
+    // Updating to an external markdown image delegates to MessageMarkdownImage via portal
+    assert.equal(
+      view.update({ type: node1.type, attrs: { src: "https://example.com/chart.png", alt: "Chart" } }),
+      true,
+    );
+    assert.equal(view.dom.dataset.testid, "live-block-portal-markdown-image");
+    assert.deepEqual(mounted.get(view.dom), {
+      kind: "markdown_image",
+      src: "https://example.com/chart.png",
+      alt: "Chart",
+    });
 
     // Destroying the NodeView unmounts the portal entry
     view.destroy();

@@ -10,3 +10,18 @@ export function directMediaLink(href: string): "video" | "audio" | null {
     return null;
   }
 }
+
+export function isSafeRichTextHref(href: string): boolean {
+  try {
+    const url = new URL(href);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeMessageImageSrc(src: string): boolean {
+  if (src.startsWith("/") && !src.startsWith("//")) return true;
+  if (src.startsWith("blob:") || src.startsWith("data:image/")) return true;
+  return isSafeRichTextHref(src);
+}
