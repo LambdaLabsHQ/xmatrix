@@ -3030,6 +3030,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
+                  style={bottomDockReserveStyle ? { bottom: bottomDockReserveStyle.paddingBottom } : undefined}
                   className={cn(
                     "pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)] [&>*]:pointer-events-auto",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
