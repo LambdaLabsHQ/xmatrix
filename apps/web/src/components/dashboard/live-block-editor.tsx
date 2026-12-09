@@ -342,7 +342,12 @@ export interface LiveBlockEditorProps {
    */
   readonly onReleaseBoundBlock?: (blockId: string) => void;
   /** Called when an existing edited block is emptied and committed (blur/shortcut/navigate) so the block is tombstoned instead of reverting to stale PG text. */
-  readonly onDeleteEmptyBlock?: (meta: { readonly crdtFlushed: boolean; readonly settled?: Promise<void> }) => void | Promise<void>;
+  readonly onDeleteEmptyBlock?: (meta: {
+    readonly crdtFlushed: boolean;
+    readonly settled?: Promise<void>;
+    readonly commandId?: string;
+    readonly expectedEntityVersion?: number;
+  }) => void | Promise<void>;
   /** Called when an in-place bound insert block is emptied and committed. */
   readonly onDeleteBoundBlock?: (blockId: string) => void | Promise<void>;
   readonly onCancel: () => void;
@@ -1700,8 +1705,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (decision.kind === "delete_empty") {
         const flushReason = reason === "keepup" ? "pause" : reason;
         if (isCrdtActive() && propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock) {
-          const settled = crdtSession!.flushDelete(flushReason);
-          if (settled) {
+          const deleteFlush = crdtSession!.flushDelete(flushReason);
+          if (deleteFlush) {
             flushedBeforeDestroy = true;
             skipParkOnUnmount = true;
             dismissed = true;
@@ -1709,7 +1714,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             clearTimers();
             emitDraft(false, true);
             releaseBoundOwnership();
-            void propsRef.current.onDeleteEmptyBlock({ crdtFlushed: true, settled });
+            void propsRef.current.onDeleteEmptyBlock({
+              crdtFlushed: true,
+              settled: deleteFlush.settled,
+              commandId: deleteFlush.commandId,
+              ...(deleteFlush.expectedEntityVersion !== undefined
+                ? { expectedEntityVersion: deleteFlush.expectedEntityVersion }
+                : {}),
+            });
             return true;
           }
         }

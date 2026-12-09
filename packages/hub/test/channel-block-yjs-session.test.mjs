@@ -1460,12 +1460,19 @@ test("ChannelBlockSession emptying a block stays quiet on pause/idle and tombsto
     assert.equal(h.commits.length, 0);
     assert.equal(daniel.notices.filter((n) => n.type === "error").length, 0);
 
-    // 3. Explicit blur flushes empty Y.Doc -> single-writer DO tombstones in PG, broadcasts `closed`, clears DO storage.
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+    // 3. Explicit blur flushes empty Y.Doc with shared commandId + expectedEntityVersion -> single-writer DO tombstones in PG, broadcasts `closed`, clears DO storage.
+    await h.session.receive(daniel.id, encodeFlushFrame({
+      notifyAgents: false,
+      reason: "blur",
+      commandId: "op-cursor-del-1",
+      expectedEntityVersion: 1,
+    }));
     assert.equal(h.commits.length, 0, "empty block must tombstone rather than commit blank body");
     assert.equal(h.tombstones.length, 1);
     assert.equal(h.tombstones[0].principal.id, "u-daniel");
     assert.equal(h.tombstones[0].reason, "recalled");
+    assert.equal(h.tombstones[0].commandId, "op-cursor-del-1");
+    assert.equal(h.tombstones[0].expectedEntityVersion, 1);
     assert.equal(daniel.notices.at(-1)?.type, "closed");
     assert.equal(daniel.notices.at(-1)?.reason, "recalled");
     assert.equal(daniel.closed?.code, 1000);
@@ -1474,6 +1481,50 @@ test("ChannelBlockSession emptying a block stays quiet on pause/idle and tombsto
     assert.equal(h.persisted, null);
   } finally {
     daniel.destroy();
+  }
+});
+
+test("ChannelBlockSession rejects stale expectedEntityVersion empty-block delete when a concurrent edit already advanced version", async () => {
+  const h = createHarness({
+    initialBody: "Cursor reply v1",
+    initialVersion: 1,
+    onTombstone: async () => {},
+  });
+  const alice = makeYjsPeer("c-alice-stale", { id: "u-alice", label: "Alice" });
+  await h.join(alice);
+
+  try {
+    // Collaborator B commits v2 before Alice's stale v1 empty-delete flush arrives.
+    const ext = await h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: "Cursor reply edited by B",
+      authorLabel: "Bob",
+    });
+    assert.equal(ext.applied, true);
+    assert.equal(h.session.currentEntityVersion, 2);
+
+    const clearUpdate = alice.mutate((_doc, frag) => {
+      frag.delete(0, frag.length);
+      frag.insert(0, [new Y.XmlElement("paragraph")]);
+    });
+    await h.session.receive(alice.id, clearUpdate);
+    await h.session.receive(alice.id, encodeFlushFrame({
+      notifyAgents: false,
+      reason: "blur",
+      commandId: "op-stale-v1",
+      expectedEntityVersion: 1,
+    }));
+
+    assert.equal(h.tombstones.length, 0, "stale v1 delete must not tombstone v2 block");
+    assert.equal(alice.notices.at(-1)?.type, "error");
+    assert.equal(alice.notices.at(-1)?.code, "message_version_conflict");
+    assert.equal(h.session.currentMarkdown(), "Cursor reply edited by B");
+    assert.equal(readClientMarkdown(alice.doc), "Cursor reply edited by B");
+    assert.equal(h.session.hasPendingEdits, false);
+  } finally {
+    await h.session.disconnect(alice.id);
+    h.peers.delete(alice.id);
+    alice.destroy();
   }
 });
 

@@ -389,6 +389,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   type RecallMessageOptions = {
     readonly crdtFlushed?: boolean;
     readonly settled?: Promise<void>;
+    readonly commandId?: string;
+    readonly expectedEntityVersion?: number;
   };
 
   const handleTimelineRecall = useStableCallback((message: TimelineItem, options?: RecallMessageOptions) => {
@@ -3605,12 +3607,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
                   } as unknown as ChannelMessage);
             } catch (err) {
               if (err instanceof Error && err.message === "tombstone_unconfirmed") {
-                return await recallChannelMessage(accessToken, channelId, messageId);
+                return await recallChannelMessage(accessToken, channelId, messageId, {
+                  ...(options.commandId ? { commandId: options.commandId } : {}),
+                  ...(options.expectedEntityVersion !== undefined
+                    ? { expectedEntityVersion: options.expectedEntityVersion }
+                    : {}),
+                });
               }
               throw err;
             }
           }
-          return await recallChannelMessage(accessToken, channelId, messageId);
+          return await recallChannelMessage(accessToken, channelId, messageId, {
+            ...(options?.commandId ? { commandId: options.commandId } : {}),
+            ...(options?.expectedEntityVersion !== undefined
+              ? { expectedEntityVersion: options.expectedEntityVersion }
+              : {}),
+          });
         } catch (err) {
           if (previousHeld) {
             const currentHeld = s.historyBook.get(channelId)?.messages;

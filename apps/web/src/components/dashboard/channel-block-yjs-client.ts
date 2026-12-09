@@ -76,6 +76,10 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
       ...(payload.invocationSelections !== undefined
         ? { invocationSelections: payload.invocationSelections }
         : {}),
+      ...(payload.commandId ? { commandId: payload.commandId } : {}),
+      ...(payload.expectedEntityVersion !== undefined
+        ? { expectedEntityVersion: payload.expectedEntityVersion }
+        : {}),
     }),
   );
   return encoding.toUint8Array(encoder);
@@ -356,11 +360,34 @@ export class ChannelBlockYjsSession {
    * `closed`, rejects on server `error`, or rejects with `tombstone_unconfirmed`
    * if the socket closes before confirmation.
    */
-  flushDelete(reason: ChannelBlockYjsFlushPayload["reason"] = "blur"): Promise<void> | null {
-    if (!this.flush({ notifyAgents: false, reason })) return null;
-    return new Promise<void>((resolve, reject) => {
+  flushDelete(reason: ChannelBlockYjsFlushPayload["reason"] = "blur"): {
+    readonly settled: Promise<void>;
+    readonly commandId: string;
+    readonly expectedEntityVersion?: number;
+  } | null {
+    const commandId = crypto.randomUUID();
+    const expectedEntityVersion =
+      Number.isSafeInteger(this.entityVersion) && this.entityVersion >= 1
+        ? this.entityVersion
+        : undefined;
+    if (
+      !this.flush({
+        notifyAgents: false,
+        reason,
+        commandId,
+        ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+      })
+    ) {
+      return null;
+    }
+    const settled = new Promise<void>((resolve, reject) => {
       this.pendingTombstoneResolvers.push({ resolve, reject });
     });
+    return {
+      settled,
+      commandId,
+      ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+    };
   }
 
   private settlePendingTombstones(outcome: { readonly ok: true } | { readonly ok: false; readonly error: Error }): void {

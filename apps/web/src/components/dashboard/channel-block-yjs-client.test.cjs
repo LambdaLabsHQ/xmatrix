@@ -703,16 +703,25 @@ test("ChannelBlockYjsPool prewarms silently without phantom awareness, reuses sy
   }
 });
 
-test("ChannelBlockYjsSession.flushDelete settles on closed notice while draining and rejects on error or unconfirmed close", async () => {
+test("ChannelBlockYjsSession.flushDelete settles on closed notice while draining and carries shared commandId + expectedEntityVersion", async () => {
   // 1. Resolves cleanly when Hub confirms `closed` while session is draining after unmount.
   {
     const { serverDoc, socket, session } = await openSyncedBlockSession("blk-del-ok", "Cursor block");
     try {
-      const settled = session.flushDelete("blur");
-      assert.ok(settled);
+      const result = session.flushDelete("blur");
+      assert.ok(result);
+      assert.equal(typeof result.commandId, "string");
+      assert.ok(result.commandId.length > 0);
+      assert.equal(result.expectedEntityVersion, 1);
+      const dec = decoding.createDecoder(socket.sent.at(-1));
+      assert.equal(decoding.readVarUint(dec), CHANNEL_BLOCK_YJS_MSG_FLUSH);
+      const wire = JSON.parse(decoding.readVarString(dec));
+      assert.equal(wire.commandId, result.commandId);
+      assert.equal(wire.expectedEntityVersion, 1);
+
       session.destroy({ drainFlush: true });
       socket.receiveBinary(encodeNotice({ type: "closed", reason: "recalled" }));
-      await settled;
+      await result.settled;
       assert.equal(socket.readyState, 3);
     } finally {
       session.destroy({ drainFlush: false });
@@ -724,25 +733,25 @@ test("ChannelBlockYjsSession.flushDelete settles on closed notice while draining
   {
     const { serverDoc, socket, session } = await openSyncedBlockSession("blk-del-err", "Protected block");
     try {
-      const settled = session.flushDelete("blur");
-      assert.ok(settled);
+      const result = session.flushDelete("blur");
+      assert.ok(result);
       session.destroy({ drainFlush: true });
       socket.receiveBinary(encodeNotice({ type: "error", code: "forbidden", message: "Not allowed" }));
-      await assert.rejects(settled, /Not allowed/);
+      await assert.rejects(result.settled, /Not allowed/);
     } finally {
       session.destroy({ drainFlush: false });
       serverDoc.destroy();
     }
   }
 
-  // 3. Rejects with `tombstone_unconfirmed` if torn down before confirmation so caller falls back idempotently.
+  // 3. Rejects with `tombstone_unconfirmed` if torn down before confirmation so caller falls back with same commandId + expectedEntityVersion.
   {
     const { serverDoc, session } = await openSyncedBlockSession("blk-del-drop", "Dropped block");
     try {
-      const settled = session.flushDelete("blur");
-      assert.ok(settled);
+      const result = session.flushDelete("blur");
+      assert.ok(result);
       session.destroy({ drainFlush: false });
-      await assert.rejects(settled, /tombstone_unconfirmed/);
+      await assert.rejects(result.settled, /tombstone_unconfirmed/);
     } finally {
       serverDoc.destroy();
     }

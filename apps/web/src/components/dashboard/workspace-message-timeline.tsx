@@ -1,39 +1,42 @@
 "use client";
 
+import { liveInsertScopeEditAction } from "@xmatrix/core-mbt";
 import {
-liveInsertScopeEditAction
-} from "@xmatrix/core-mbt";
-import {
-memo,
-startTransition,
-useCallback,
-useContext,
-useEffect,
-useLayoutEffect,
-useMemo,
-useRef,
-useState,
-type CSSProperties,
-type KeyboardEvent as ReactKeyboardEvent,
-type MouseEvent as ReactMouseEvent,
-type PointerEvent as ReactPointerEvent,
-type ReactNode,
+  memo,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
-import { createPortal,flushSync } from "react-dom";
-import { Virtuoso,type Components as VirtuosoComponents,type ListItem,type VirtuosoHandle } from "react-virtuoso";
+import { createPortal, flushSync } from "react-dom";
+import { Virtuoso, type Components as VirtuosoComponents, type ListItem, type VirtuosoHandle } from "react-virtuoso";
 import {
-channelPresenceInstances,faceKey,isLiveAgentStatus,resolveVisualInsertAnchorId,staticFace,WEB_PROXY_ROUTES,
-type AgentInvocationQueryPage,type ChannelSnapshot,type FaceOf,
-type LiveBlockDraftRecord,type SerializedAgentContinuation,
-type SerializedAgentInvocationRejection,
-type SerializedAgentLaunch,
-type SerializedAgentStop,
-type SerializedSpace
+  channelPresenceInstances,
+  faceKey,
+  isLiveAgentStatus,
+  resolveVisualInsertAnchorId,
+  staticFace,
+  WEB_PROXY_ROUTES,
+  type AgentInvocationQueryPage,
+  type ChannelSnapshot,
+  type FaceOf,
+  type LiveBlockDraftRecord,
+  type SerializedAgentContinuation,
+  type SerializedAgentInvocationRejection,
+  type SerializedAgentLaunch,
+  type SerializedAgentStop,
+  type SerializedSpace,
 } from "@xmatrix/protocol";
-import {
-ChevronUp,ImagePlus,
-Loader2
-} from "lucide-react";
+import { ChevronUp, ImagePlus, Loader2 } from "lucide-react";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openBrowserFileInput,openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { errorFromResponse,xmatrixRawResponse } from "@/lib/query/api-client";

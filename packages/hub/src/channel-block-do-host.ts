@@ -158,12 +158,16 @@ export class ChannelBlockDoHost {
             : {}),
         };
       },
-      tombstoneBlock: async ({ principal, reason }) => {
+      tombstoneBlock: async ({ principal, reason, commandId: callerCommandId, expectedEntityVersion }) => {
         const commandKind = reason === "deleted" ? "delete-message" : "recall-message";
+        const commandId = callerCommandId?.trim()
+          ? `product:${commandKind}:${callerCommandId.trim().slice(0, 120)}`.slice(0, 200)
+          : `yjs-tombstone:${blockId}:${crypto.randomUUID()}`;
         const receipt = await channelMessageCommand(this.env, channelId, commandKind, {
-          commandId: `yjs-tombstone:${blockId}:${crypto.randomUUID()}`,
+          commandId,
           messageId: blockId,
           channelId,
+          ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
           skipYjsSync: true,
           principal: { kind: "user", id: principal.id },
         });

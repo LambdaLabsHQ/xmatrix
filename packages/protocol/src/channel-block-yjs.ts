@@ -38,6 +38,8 @@ export interface ChannelBlockYjsFlushPayload {
   readonly notifyAgents: boolean;
   readonly reason?: ChannelBlockYjsFlushReason;
   readonly invocationSelections?: unknown;
+  readonly commandId?: string;
+  readonly expectedEntityVersion?: number;
 }
 
 export interface ChannelBlockYjsTicketResponse {
@@ -107,9 +109,29 @@ export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYj
   ) {
     return undefined;
   }
+  let commandId: string | undefined;
+  if (raw.commandId !== undefined) {
+    if (typeof raw.commandId !== "string") return undefined;
+    const trimmed = raw.commandId.trim();
+    if (!trimmed || trimmed.length > 120) return undefined;
+    commandId = trimmed;
+  }
+  let expectedEntityVersion: number | undefined;
+  if (raw.expectedEntityVersion !== undefined) {
+    if (
+      typeof raw.expectedEntityVersion !== "number"
+      || !Number.isSafeInteger(raw.expectedEntityVersion)
+      || raw.expectedEntityVersion < 1
+    ) {
+      return undefined;
+    }
+    expectedEntityVersion = raw.expectedEntityVersion;
+  }
   return {
     notifyAgents: raw.notifyAgents === true,
     ...(reason ? { reason } : {}),
     ...(raw.invocationSelections !== undefined ? { invocationSelections: raw.invocationSelections } : {}),
+    ...(commandId !== undefined ? { commandId } : {}),
+    ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
   };
 }

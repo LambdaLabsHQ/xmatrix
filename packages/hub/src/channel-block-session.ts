@@ -174,6 +174,8 @@ export interface ChannelBlockSessionPorts {
   tombstoneBlock?(input: {
     principal: ChannelBlockSessionPrincipal;
     reason: "recalled" | "deleted";
+    commandId?: string;
+    expectedEntityVersion?: number;
   }): Promise<void>;
   persist?(state: ChannelBlockPersistedState): Promise<void>;
   clearPersisted?(): Promise<void>;
@@ -860,6 +862,10 @@ export class ChannelBlockSession {
         ...(payload.invocationSelections !== undefined
           ? { invocationSelections: payload.invocationSelections }
           : {}),
+        ...(payload.commandId !== undefined ? { commandId: payload.commandId } : {}),
+        ...(payload.expectedEntityVersion !== undefined
+          ? { expectedEntityVersion: payload.expectedEntityVersion }
+          : {}),
       }).then(() => undefined);
     }
   }
@@ -942,6 +948,8 @@ export class ChannelBlockSession {
     notifyAgents?: boolean;
     reason?: BlockFlushReason;
     invocationSelections?: unknown;
+    commandId?: string;
+    expectedEntityVersion?: number;
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
       await this.flushing;
@@ -965,6 +973,8 @@ export class ChannelBlockSession {
     notifyAgents?: boolean;
     reason?: BlockFlushReason;
     invocationSelections?: unknown;
+    commandId?: string;
+    expectedEntityVersion?: number;
   }): Promise<ChannelBlockCommitResult | null> {
     if (!this.doc || !this.fragment) return null;
     const editor = options.principal ?? this.lastEditor;
@@ -1011,10 +1021,23 @@ export class ChannelBlockSession {
     if (action === "skip_keep_dirty") return null;
     if (action === "tombstone_empty") {
       if (!editor || !this.ports.tombstoneBlock) return null;
+      const expectedEntityVersion = options.expectedEntityVersion ?? (this.entityVersion >= 1 ? this.entityVersion : undefined);
       try {
+        if (
+          options.expectedEntityVersion !== undefined
+          && this.entityVersion >= 1
+          && options.expectedEntityVersion !== this.entityVersion
+        ) {
+          throw Object.assign(new Error("Message version changed"), {
+            code: "message_version_conflict",
+            status: 409,
+          });
+        }
         await this.ports.tombstoneBlock({
           principal: editor,
           reason: "recalled",
+          ...(options.commandId !== undefined ? { commandId: options.commandId } : {}),
+          ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
         });
         await this.applyExternalTombstone("recalled");
         return null;
