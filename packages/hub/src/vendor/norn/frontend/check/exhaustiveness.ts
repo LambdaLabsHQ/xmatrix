@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@882fd4d3418fb51c0e514c51524fa35dc5e50e0a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Exhaustiveness and unreachable cases (docs/types.md §6), by Maranget's
  * usefulness algorithm ("Warnings for pattern matching", 2007).
