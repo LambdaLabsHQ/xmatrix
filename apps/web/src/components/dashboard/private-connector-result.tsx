@@ -12,8 +12,9 @@ import {
 } from "@/lib/private-connector-result";
 import { parseGmailMessage } from "@/lib/gmail-message";
 import { GmailMessageCard } from "./gmail-message-card";
-import { splitConnectorResult } from "@/lib/connector-result";
+import { parseConnectorReceiptValue } from "@/lib/evaluated-value";
 import { ConnectorResultLinkAction } from "./connector-result-link";
+import { ValueInspector } from "./value-inspector";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 
 /** Private values never enter the shared message model, quote/selection actions or Markdown media. */
@@ -44,7 +45,7 @@ export function PrivateConnectorResult({ channelId, messageId, ownerUserId, owne
   const detail = owns && query.data?.status === "ok" ? query.data.detail : undefined;
   const unavailable = owns && (query.isError || query.data?.status === "unavailable");
   const email = detail === undefined ? undefined : parseGmailMessage(detail);
-  const result = detail === undefined || email ? undefined : splitConnectorResult(detail);
+  const parsed = detail === undefined || email ? undefined : parseConnectorReceiptValue(detail);
   if (compact) return <>
     {detail !== undefined ? <span className="block whitespace-pre-wrap" data-testid="private-connector-result">
       {email ? `${email.subject || "(no subject)"} — ${email.fromName || email.fromAddress}` : detail}</span>
@@ -59,11 +60,15 @@ export function PrivateConnectorResult({ channelId, messageId, ownerUserId, owne
       {owns ? unavailable ? "Private result is unavailable" : "Loading private result…"
         : `Private result · visible to ${ownerName ?? "its owner"} and the Agent that ran it`}
     </p>}
-    {result && <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]">
+    {parsed && <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]">
       <div data-testid="private-connector-result" className="max-h-80 overflow-auto [overflow-wrap:anywhere]">
-        <RichMessageContent body={result.body} allowExternalMedia={false} />
+        {parsed.evaluated ? (
+          <ValueInspector evaluated={parsed.evaluated} />
+        ) : (
+          <RichMessageContent body={parsed.strippedText} allowExternalMedia={false} />
+        )}
       </div>
-      {result.link && <ConnectorResultLinkAction link={result.link} />}
+      {parsed.link && <ConnectorResultLinkAction link={parsed.link} />}
     </div>}
   </div>;
 }

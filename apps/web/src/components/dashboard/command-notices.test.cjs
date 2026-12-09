@@ -136,6 +136,16 @@ test("settled Norn completion receipts, settings-ready wakes, switch continuatio
   ]);
 });
 
+test("all terminal norn-end notices fold into their loaded norn run source message regardless of return shape", () => {
+  const source = human("prog-1", "```norn 1 run gsc\n{ total: 20 }\n```");
+  const { folded } = foldCommandNotices([
+    source,
+    { messageId: "norn-end:prog-1", channelId: "c", body: "@antigravity:1 The program finished: {total: 20}", sentAt, from: { kind: "user", label: "xMatrix" } },
+    { messageId: "norn-end:prog-1#norn:1", channelId: "c", body: "@antigravity:1 The program stopped: timeout", sentAt, from: { kind: "user", label: "xMatrix" } },
+  ]);
+  assert.deepEqual([...folded].sort(), ["norn-end:prog-1", "norn-end:prog-1#norn:1"]);
+});
+
 test("a switch written to a resting Instance waits for its wake", () => {
   const [switching] = parseAgentControlInvocations("@claude:3 /model fable");
   const view = controlView(switching, { kind: "model", target: "claude:3", status: "switched", selected: "claude-fable-5-2", onWake: true },

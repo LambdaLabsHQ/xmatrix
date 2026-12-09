@@ -88,3 +88,38 @@ test("summarizeProgramBranches projects generic per-branch status counts and lat
   assert.equal(summary.items[0].note, "working");
   assert.equal(summary.items[2].note, "All green");
 });
+
+test("programStep and programFooter render structured app REPL effects and evaluated values", () => {
+  const step = programStep(request({
+    holder: "@Google Search Console",
+    text: "Read api_read",
+    outcome: "answered",
+    reply: null,
+    durationMs: 180,
+    effect: {
+      appId: "googlesearchconsole",
+      appName: "Google Search Console",
+      action: "api_read",
+      verb: "read",
+      binding: "res",
+      method: "GET",
+      target: "/webmasters/v3/sites",
+      select: "siteEntry[].{siteUrl}",
+      shape: "list<20>",
+      private: true,
+    },
+  }), NOW);
+  assert.equal(step.text, "res ← GET /webmasters/v3/sites (siteEntry[].{siteUrl})");
+  assert.equal(step.note, "list<20> · 180ms");
+
+  const footer = programFooter({
+    name: "gsc",
+    state: "completed",
+    result: "{total: 20, siteOwner: 19}",
+    evaluated: { kind: "record", typeLabel: "record(2)", value: { total: 20, siteOwner: 19 } },
+    durationMs: 2590,
+    requests: [],
+    next: [],
+  });
+  assert.deepEqual(footer, { state: "finished", text: "⇒ total: 20 · siteOwner: 19 · 2.6s" });
+});

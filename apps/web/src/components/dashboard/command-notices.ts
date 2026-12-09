@@ -1,12 +1,15 @@
 import {
   parseHandoffInstanceMentions,
   parseMessageInteraction,
+  parseNornMessageProgramId,
   parseRebornInstanceMentions,
   type AgentControlOutcomeRecord,
   type ChannelMessage,
   type CommandResultTurnInterruptOutcome,
   type NornRequestResolution,
 } from "@xmatrix/protocol";
+
+const NORN_RUN_BLOCK_FENCE = /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t][^\n]*)?$/mu;
 
 /**
  * What the Hub said about a command a message wrote, drawn on that command
@@ -114,6 +117,15 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
     if (isSettledSystemTransitionLog(message)) {
       folded.add(message.messageId);
       continue;
+    }
+    if (message.messageId.startsWith("norn-end:") && !message.recalledAt) {
+      const programId = message.messageId.slice("norn-end:".length);
+      const sourceMessageId = parseNornMessageProgramId(programId).messageId;
+      const nornSource = byId.get(sourceMessageId);
+      if (nornSource && !nornSource.recalledAt && NORN_RUN_BLOCK_FENCE.test(nornSource.body)) {
+        folded.add(message.messageId);
+        continue;
+      }
     }
     const sourceId = noticeSource(message);
     const source = sourceId ? byId.get(sourceId) : undefined;

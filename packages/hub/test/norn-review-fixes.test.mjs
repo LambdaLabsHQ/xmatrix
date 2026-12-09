@@ -166,6 +166,7 @@ test("P1 #2: pageProgramPreview redacts raw ledger data and runs real forward-ad
 
   const load = await compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url));
   const hostMod = await import("../src/norn-host.ts");
+  const evalMod = await import("../src/norn-evaluated-value.ts");
   const valueMod = await import("../src/vendor/norn/runtime/value.ts");
   const { pageProgramPreview } = load(name => ({
     "@xmatrix/db": {
@@ -183,9 +184,11 @@ test("P1 #2: pageProgramPreview redacts raw ledger data and runs real forward-ad
       }],
     },
     "./agent-launch-coordinator-wake": { wakeAgentLaunchCoordinator: async () => {} },
+    "./app-connectors": { getAppConnectorProvider: () => undefined },
     "./page-restriction": { effectivelyRestricted: async () => false },
     "./deterministic-id": { deterministicConversationId: async () => "id" },
     "./norn-branches": { ensureAndWakeNornBranches: async () => {} },
+    "./norn-evaluated-value": evalMod,
     "./norn-facts": { seedPageFactsForProgram: async () => {}, revalidatePageFactHolds: async () => [] },
     "./norn-host": hostMod,
     "./norn-plan": { nornFlow: () => [] },
