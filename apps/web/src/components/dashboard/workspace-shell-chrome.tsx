@@ -106,7 +106,7 @@ import {
 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
-import { openNativeAttachmentPanel } from "./composer-attachment-picker";
+import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 
 import {
   CenteredDialogShell,
@@ -673,7 +673,7 @@ export function TopWorkspaceBar({
       });
       return;
     }
-    draftAttachInputRef.current?.click();
+    openBrowserFileInput(draftAttachInputRef.current);
   };
   const draftModeLabel = draftMode === "closed"
     ? "Closed: only people you add can see it"
@@ -923,6 +923,7 @@ export function TopWorkspaceBar({
               title="Attach photo, video, or file"
               aria-label="Attach photo or video"
               data-testid="mobile-new-conversation-attach"
+              data-live-block-attach-trigger="true"
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.preventDefault();

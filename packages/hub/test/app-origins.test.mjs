@@ -68,10 +68,22 @@ test("the Web uploads a file's bytes straight, with its checksum, and only into 
   assert.equal(upload.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
   assert.equal(upload.headers.get("access-control-allow-methods"), "PUT");
   assert.match(upload.headers.get("access-control-allow-headers"), /x-xmatrix-content-sha256/u);
-  for (const path of ["/api/relay-v2/private-r2/uploads/intent-1", "/api/relay-v2/private-r2/uploads/intent-1/staging/scope/s"]) {
+  const multipartPart = await preflight("/api/relay-v2/private-r2/uploads/intent-1/multipart/parts/1/scope/space%3Aspace-1");
+  assert.equal(multipartPart.status, 204);
+  assert.equal(multipartPart.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
+  assert.equal(multipartPart.headers.get("access-control-allow-methods"), "PUT");
+  assert.match(multipartPart.headers.get("access-control-allow-headers"), /x-xmatrix-content-sha256/u);
+  for (const path of [
+    "/api/relay-v2/private-r2/uploads/intent-1",
+    "/api/relay-v2/private-r2/uploads/intent-1/staging/scope/s",
+    "/api/relay-v2/private-r2/uploads/intent-1/multipart/parts/0/scope/s",
+    "/api/relay-v2/private-r2/uploads/intent-1/multipart/parts/abc/scope/s",
+  ]) {
     assert.equal((await preflight(path)).headers.get("access-control-allow-origin"), null, path);
   }
   assert.equal((await preflight("/api/relay-v2/private-r2/uploads/intent-1/scope/s", "POST"))
+    .headers.get("access-control-allow-origin"), null);
+  assert.equal((await preflight("/api/relay-v2/private-r2/uploads/intent-1/multipart/parts/1/scope/s", "POST"))
     .headers.get("access-control-allow-origin"), null);
 });
 

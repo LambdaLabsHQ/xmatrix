@@ -1,3 +1,4 @@
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { fitImageDimensions } from "./image-attachment-compression";
 import type { Conversion, Output } from "mediabunny";
 
@@ -48,9 +49,12 @@ export function shouldCompressVideoAttachment(input: VideoCompressionEligibility
 
 /** @testonly */
 export function isMobileVideoCompressionClient(): boolean {
+  if (getDesktopBridge()?.nativeAttachmentOpenPanel) return true;
   if (typeof navigator !== "undefined") {
     const ua = navigator.userAgent || "";
     if (/iPhone|iPad|iPod|Android|Mobile/iu.test(ua)) return true;
+    // iPadOS requesting desktop site reports Macintosh UA with multi-touch support.
+    if (/Macintosh/iu.test(ua) && (navigator.maxTouchPoints ?? 0) > 1) return true;
   }
   if (typeof window !== "undefined") {
     try {

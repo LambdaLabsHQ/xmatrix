@@ -6,7 +6,9 @@ const {
   attachmentPanelKey,
   clearPendingAttachmentSource,
   getActiveNativeAttachmentPanel,
+  isAttachmentPickerActive,
   isDraftPickCurrent,
+  openBrowserFileInput,
   openNativeAttachmentPanel,
   subscribeNativeAttachmentPanel,
 } = require("./composer-attachment-picker.ts");
@@ -56,8 +58,10 @@ test("draft pick ownership rejects A->B, A->B->A (new ownerId), same-channel sen
 test("page-wide native attachment panel serializes across composers and settles even after the opener unmounts", () => {
   const listeners = new Map();
   const events = [];
+  let activeDuringBlur = false;
   const fakeActiveElement = {
     blur() {
+      activeDuringBlur = isAttachmentPickerActive();
       events.push("blur");
       globalThis.document.activeElement = null;
     },
@@ -112,6 +116,7 @@ test("page-wide native attachment panel serializes across composers and settles 
   );
   assert.equal(clickCount, 1);
   assert.deepEqual(events, ["blur", "click"]);
+  assert.equal(activeDuringBlur, true, "attachment picker must be marked active before synchronous blur runs");
   assert.equal(globalThis.document.activeElement, null);
   assert.deepEqual(getActiveNativeAttachmentPanel(), firstOrigin);
   assert.equal(globalThis.window.__xmatrixPendingAttachmentSource.source, "photos");
@@ -157,6 +162,50 @@ test("page-wide native attachment panel serializes across composers and settles 
   assert.equal(globalThis.window.__xmatrixPendingAttachmentSource, null);
   listeners.get("cancel")();
   assert.equal(getActiveNativeAttachmentPanel(), null);
+  assert.equal(isAttachmentPickerActive(), false);
   assert.ok(notifications >= 4);
   unsubscribe();
+});
+
+test("openBrowserFileInput keeps isAttachmentPickerActive true until change or cancel settles", async () => {
+  const inputListeners = new Map();
+  const windowListeners = new Map();
+  let clickCount = 0;
+  const fakeInput = {
+    addEventListener(name, fn) {
+      inputListeners.set(name, fn);
+    },
+    removeEventListener(name, fn) {
+      if (inputListeners.get(name) === fn) inputListeners.delete(name);
+    },
+    click() {
+      clickCount += 1;
+    },
+  };
+  globalThis.window = {
+    addEventListener(name, fn) {
+      windowListeners.set(name, fn);
+    },
+    removeEventListener(name, fn) {
+      if (windowListeners.get(name) === fn) windowListeners.delete(name);
+    },
+  };
+
+  assert.equal(isAttachmentPickerActive(), false);
+  assert.equal(openBrowserFileInput(fakeInput), true);
+  assert.equal(clickCount, 1);
+  assert.equal(isAttachmentPickerActive(), true);
+
+  // `change` clears in a microtask so React's delegated onChange starts uploading first.
+  inputListeners.get("change")();
+  assert.equal(isAttachmentPickerActive(), true);
+  await Promise.resolve();
+  assert.equal(isAttachmentPickerActive(), false);
+
+  // `cancel` clears synchronously and detaches window focus listener.
+  assert.equal(openBrowserFileInput(fakeInput), true);
+  assert.equal(isAttachmentPickerActive(), true);
+  inputListeners.get("cancel")();
+  assert.equal(isAttachmentPickerActive(), false);
+  assert.equal(windowListeners.size, 0);
 });
