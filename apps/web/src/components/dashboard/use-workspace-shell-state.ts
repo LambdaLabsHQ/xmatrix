@@ -1128,17 +1128,27 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const hasChannelRoute = Boolean(routeInfo.channelKey || routeInfo.legacyChannelId);
   const startupHistoryChannelId = exactRouteHistoryId || routeChannelId;
   const isMessagesChannelRoute = routeInfo.view === "messages" && hasChannelRoute;
-  const startupBackgroundReady = useStartupBackgroundReady(
-    token && authenticatedUserId && view === "messages"
+  const startupGateKey = token && authenticatedUserId
+    ? view === "messages"
       ? isMessagesChannelRoute
         ? JSON.stringify([authenticatedUserId, routeInfo.channelKey, routeInfo.legacyChannelId])
         : startupCatalogKey
-      : null,
-    isMessagesChannelRoute
-      ? Boolean(historyError || (selectedChannelId === startupHistoryChannelId && !loadingHistory))
-      : Boolean(mobileListFixture || spacesError ||
-        (spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId) && spaces.length === 0) ||
-        (resolvedSpaceId && startupCatalogKey && settledStartupCatalogKey === startupCatalogKey)),
+      : view === "pages"
+        ? JSON.stringify(["pages", authenticatedUserId, resolvedSpaceId ?? ""])
+        : null
+    : null;
+  const startupBackgroundReady = useStartupBackgroundReady(
+    startupGateKey,
+    view === "pages"
+      ? Boolean(
+          mobileListFixture || spacesError ||
+          (spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId) && (spaces.length === 0 || Boolean(resolvedSpaceId))),
+        )
+      : isMessagesChannelRoute
+        ? Boolean(historyError || (selectedChannelId === startupHistoryChannelId && !loadingHistory))
+        : Boolean(mobileListFixture || spacesError ||
+          (spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId) && spaces.length === 0) ||
+          (resolvedSpaceId && startupCatalogKey && settledStartupCatalogKey === startupCatalogKey)),
   );
 
   const markNativeMessageNotified = useCallback((messageId: string | null | undefined) => {
@@ -1499,7 +1509,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [channelLive, selectedChannelCreating, selectedChannelId, view]);
 
   const workspaceQueriesEnabled = Boolean(token && authenticatedUserId && !mobileListFixture);
-  useQuery(spaceLaunchTargetsQuery(authenticatedUserId, token, resolvedSpaceId, workspaceQueriesEnabled));
+  useQuery(spaceLaunchTargetsQuery(authenticatedUserId, token, resolvedSpaceId, workspaceQueriesEnabled && startupBackgroundReady));
   const workspaceRefetchInterval = () => document.hidden ||
       (relayPushConnectedRef.current && workspaceErrorRef.current === null)
     ? false

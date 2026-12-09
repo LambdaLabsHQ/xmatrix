@@ -1,8 +1,8 @@
-import { WarmSessionLruPool } from "@/lib/document/warm-session-lru-pool";
-import {
+import { LazyFactorySlot, WarmSessionLruPool } from "@/lib/document/warm-session-lru-pool";
+import type {
   ChannelBlockYjsSession,
-  type ChannelBlockYjsSessionInput,
-  type ChannelBlockYjsUser,
+  ChannelBlockYjsSessionInput,
+  ChannelBlockYjsUser,
 } from "./channel-block-yjs-client";
 
 const DEFAULT_MAX_PARKED_SESSIONS = 6;
@@ -15,10 +15,12 @@ export interface ChannelBlockYjsPoolAcquireInput {
   readonly user: ChannelBlockYjsUser;
 }
 
+export type ChannelBlockYjsSessionFactory = (input: ChannelBlockYjsSessionInput) => ChannelBlockYjsSession;
+
 export interface ChannelBlockYjsPoolOptions {
   readonly maxParked?: number;
   readonly idleTtlMs?: number;
-  readonly createSession?: (input: ChannelBlockYjsSessionInput) => ChannelBlockYjsSession;
+  readonly createSession?: ChannelBlockYjsSessionFactory;
 }
 
 /**
@@ -28,15 +30,22 @@ export interface ChannelBlockYjsPoolOptions {
  * and speculatively prewarmed block CRDT sessions warm over Cloudflare DO
  * hibernatable WebSockets (zero DO active billing while idle) so re-entering or
  * clicking a prewarmed block attaches `ySyncPlugin` on Frame 0 with 0 RTTs.
+ *
+ * Keeps `ChannelBlockYjsSession` (`y-prosemirror`, `yjs`, `prosemirror-*`) out
+ * of the initial timeline chunk: the factory is injected by lazy `LiveBlockEditor`
+ * or loaded dynamically on prewarm.
  */
 export class ChannelBlockYjsPool {
-  private readonly createSession: (input: ChannelBlockYjsSessionInput) => ChannelBlockYjsSession;
+  private readonly sessionFactory: LazyFactorySlot<ChannelBlockYjsSessionFactory>;
   private scope: { readonly channelId: string; readonly token: string } | null = null;
   private readonly store: WarmSessionLruPool<ChannelBlockYjsSession, { readonly token: string }>;
   private pendingDrainFlush = false;
 
   constructor(options: ChannelBlockYjsPoolOptions = {}) {
-    this.createSession = options.createSession ?? ((input) => new ChannelBlockYjsSession(input));
+    this.sessionFactory = new LazyFactorySlot(
+      options.createSession,
+      () => import("./channel-block-yjs-client").then(({ ChannelBlockYjsSession }) => (input) => new ChannelBlockYjsSession(input)),
+    );
     this.store = new WarmSessionLruPool<ChannelBlockYjsSession, { readonly token: string }>({
       maxParked: options.maxParked ?? DEFAULT_MAX_PARKED_SESSIONS,
       idleTtlMs: options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS,
@@ -70,35 +79,44 @@ export class ChannelBlockYjsPool {
 
   prewarm(input: ChannelBlockYjsPoolAcquireInput): void {
     this.setScope(input.channelId, input.token);
-    const key = `${input.channelId}:${input.blockId}`;
-    this.store.prewarmIfIdle(key, {
-      canReuse: (session, meta) => meta.token === input.token && session.canPark(),
-      onEvictStale: () => this.evictParked(key, false),
-      createParked: () => {
-        const session = this.createSession({
-          channelId: input.channelId,
-          blockId: input.blockId,
-          token: input.token,
-          user: input.user,
-          startParked: true,
+    this.sessionFactory.withFactory(
+      (createSession) => {
+        const key = `${input.channelId}:${input.blockId}`;
+        this.store.prewarmIfIdle(key, {
+          canReuse: (session, meta) => meta.token === input.token && session.canPark(),
+          onEvictStale: () => this.evictParked(key, false),
+          createParked: () => {
+            const session = createSession({
+              channelId: input.channelId,
+              blockId: input.blockId,
+              token: input.token,
+              user: input.user,
+              startParked: true,
+            });
+            session.start();
+            return { session, meta: { token: input.token } };
+          },
         });
-        session.start();
-        return { session, meta: { token: input.token } };
       },
-    });
+      () => this.scope?.channelId === input.channelId && this.scope.token === input.token,
+    );
   }
 
-  acquire(input: ChannelBlockYjsPoolAcquireInput): {
+  acquire(
+    input: ChannelBlockYjsPoolAcquireInput,
+    createSession?: ChannelBlockYjsSessionFactory,
+  ): {
     readonly session: ChannelBlockYjsSession;
     readonly reused: boolean;
   } {
+    const factory = this.sessionFactory.resolve(createSession, "ChannelBlockYjsPool.acquire requires a session factory");
     this.setScope(input.channelId, input.token);
     return this.store.acquireOrCreate(`${input.channelId}:${input.blockId}`, {
       canReuse: (session, meta) => meta.token === input.token && session.canPark(),
       onReuse: (session) => session.resume(input.user),
       onDiscardStale: (session) => session.destroy({ drainFlush: false }),
       createFresh: () => {
-        const session = this.createSession({
+        const session = factory({
           channelId: input.channelId,
           blockId: input.blockId,
           token: input.token,

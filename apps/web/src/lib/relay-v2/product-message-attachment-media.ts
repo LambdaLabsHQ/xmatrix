@@ -39,6 +39,13 @@ const PRODUCT_MEDIA_CACHE_NAME = "xmatrix-product-media-v1";
  * and writing it doubles the read, so it is read again from the Hub instead.
  */
 export const PRODUCT_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const MOBILE_PRODUCT_MEDIA_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const PRODUCT_MEDIA_CACHE_MAX_ENTRIES = 160;
+const MOBILE_PRODUCT_MEDIA_CACHE_MAX_ENTRIES = 60;
+
+function isCoarseMobileCacheClient(): boolean {
+  return typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
+}
 
 /** Bytes of one attachment received so far; `total` is null when the response does not say. */
 export type ProductMessageAttachmentProgress = (received: number, total: number | null) => void;
@@ -46,7 +53,8 @@ export type ProductMessageAttachmentProgress = (received: number, total: number 
 export interface ProductMessageAttachmentCache {
   match(request: string): Promise<Response | undefined>;
   put(request: string, response: Response): Promise<void>;
-  delete?(request: string): Promise<void>;
+  delete?(request: string | Request): Promise<void | boolean>;
+  keys?(): Promise<readonly Request[]>;
 }
 
 /**
@@ -275,7 +283,9 @@ async function retainProductMediaBlob(
   body: Blob,
   sourceHeaders: Headers,
 ): Promise<boolean> {
-  if (!cache || attachment.size > PRODUCT_MEDIA_CACHE_MAX_BYTES) return false;
+  const mobile = isCoarseMobileCacheClient();
+  const maxBytes = mobile ? MOBILE_PRODUCT_MEDIA_CACHE_MAX_BYTES : PRODUCT_MEDIA_CACHE_MAX_BYTES;
+  if (!cache || attachment.size > maxBytes) return false;
   const headers = new Headers({
     "content-type": attachment.mimeType,
     "content-length": String(body.size),
@@ -288,6 +298,17 @@ async function retainProductMediaBlob(
   if (contentHash) headers.set("x-xmatrix-content-hash", contentHash);
   try {
     await cache.put(cacheKey, new Response(body, { status: 200, headers }));
+    if (cache.keys && cache.delete) {
+      const maxEntries = mobile ? MOBILE_PRODUCT_MEDIA_CACHE_MAX_ENTRIES : PRODUCT_MEDIA_CACHE_MAX_ENTRIES;
+      const keys = await cache.keys();
+      if (keys.length > maxEntries) {
+        const excess = keys.length - maxEntries;
+        for (let index = 0; index < excess; index += 1) {
+          const oldest = keys[index];
+          if (oldest) await cache.delete(oldest);
+        }
+      }
+    }
     return true;
   } catch {
     return false;
