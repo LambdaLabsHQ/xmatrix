@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@b47d4af28d6913557444e0cdb959fe6b6bd773d6; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // Whether a reported value has the form its request asked for (docs/types.md §5a).
 import type { Form, ReportForm } from "../frontend/check/forms.js";
 import { show, type Value } from "./value.js";

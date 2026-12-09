@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@b47d4af28d6913557444e0cdb959fe6b6bd773d6; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { ReportForm } from "../frontend/check/forms.js";
 import { compileAstJson, type Code } from "./code.js";
 import { advance, captureValue, collectEnvironments, resume, resumeThrough, runPure, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
@@ -8,6 +8,17 @@ import type {
   Candidate, DetailedTarget, Ledger, LedgerRequest, LoopState, Pass, PassOptions, Reply, Source, Step, Target,
 } from "./ledger.js";
 import type { FormPathError } from "./form.js";
+import {
+  None as FiberNone,
+  Some as FiberSome,
+  canUpgradeCode,
+  clampDeadline,
+  effectiveLoopCursor,
+  minRetentionCursor,
+  shouldCancelFiber,
+  shouldCancelRequest,
+  shouldCancelSpawnRequest,
+} from "./generated/fiber_core.js";
 
 /** Carried-over loop cursor across an idle version-boundary code upgrade. */
 export interface CarryoverLoop {
@@ -155,13 +166,21 @@ function makeRootFiber(code: Code, now: number): FiberState {
 }
 
 function isAtSafeUpgradeBoundary(ledger: Ledger, cont: ContinuationState): boolean {
+  let hasOpenNonSpawn = false;
   for (const req of Object.values(ledger.requests)) {
-    if (req.reply === null && req.verb !== "spawn") return false;
+    if (req.reply === null && req.verb !== "spawn") {
+      hasOpenNonSpawn = true;
+      break;
+    }
   }
+  let hasActiveLoopRound = false;
   for (const fiber of Object.values(cont.fibers)) {
-    if (fiber.loops.length > 0) return false;
+    if (fiber.loops.length > 0) {
+      hasActiveLoopRound = true;
+      break;
+    }
   }
-  return true;
+  return canUpgradeCode(true, false, hasOpenNonSpawn, hasActiveLoopRound);
 }
 
 function captureCarryoverLoops(cont: ContinuationState): CarryoverLoop[] {
@@ -264,8 +283,11 @@ export function* slicesContinuation(
   const nextFiberId = (): string => `f${++cont.nextSeq}`;
   const clampBy = (fiber: FiberState, rawBy: number | null): number | null => {
     const cap = fiber.deadlines.at(-1);
-    if (cap === undefined) return rawBy;
-    return rawBy === null ? cap : Math.min(rawBy, cap);
+    const clamped = clampDeadline(
+      rawBy === null ? FiberNone : FiberSome(rawBy),
+      cap === undefined ? FiberNone : FiberSome(cap),
+    );
+    return clamped.tag === "Some" ? clamped.value : null;
   };
   const recordHeldKind = (kindKey: string): void => {
     if (!cont.heldKinds.includes(kindKey)) cont.heldKinds.push(kindKey);
@@ -275,14 +297,12 @@ export function* slicesContinuation(
   const cancelScopeAndChildren = (scopePrefix: string): void => {
     // Cancel fibers whose scope is within `scopePrefix`.
     for (const f of Object.values(cont.fibers)) {
-      if (f.id === cont.rootFiberId) continue;
-      if (f.scope === scopePrefix || f.scope.startsWith(`${scopePrefix}/`)) {
+      if (shouldCancelFiber(f.id === cont.rootFiberId, f.scope, scopePrefix)) {
         cancelFiberById(f.id);
       }
     }
     for (const req of Object.values(ledger.requests)) {
-      const at = req.scope ?? "";
-      if (req.reply === null && (at === scopePrefix || at.startsWith(`${scopePrefix}/`))) {
+      if (shouldCancelRequest(req.reply === null, req.scope ?? "", scopePrefix)) {
         close(req, { tag: "Cancelled" }, now);
         if (req.verb === "spawn") cancelSpawn(req.id);
       }
@@ -300,8 +320,7 @@ export function* slicesContinuation(
     // Cancel any open requests created inside this fiber's scope.
     if (f.scope !== "root") {
       for (const req of Object.values(ledger.requests)) {
-        const at = req.scope ?? "";
-        if (req.reply === null && (at === f.scope || at.startsWith(`${f.scope}/`))) {
+        if (shouldCancelRequest(req.reply === null, req.scope ?? "", f.scope)) {
           close(req, { tag: "Cancelled" }, now);
           if (req.verb === "spawn") cancelSpawn(req.id);
         }
@@ -318,7 +337,7 @@ export function* slicesContinuation(
       }
     }
     for (const req of Object.values(ledger.requests)) {
-      if (req.reply === null && req.spawnOwner === spawnId) {
+      if (shouldCancelSpawnRequest(req.reply === null, req.spawnOwner ? FiberSome(req.spawnOwner) : FiberNone, spawnId)) {
         close(req, { tag: "Cancelled" }, now);
         if (req.verb === "spawn") cancelSpawn(req.id);
       }
@@ -1280,9 +1299,10 @@ export function* slicesContinuation(
     // Before resuming an inner wait, check if an enclosing `~each=Restart` loop should unwind this fiber.
     if (checkRestartUnwind(fiber)) progressed = true;
 
-    let budget = Math.ceil((options.steps ?? 5_000_000) / 10_000);
+    const sliceSteps = Math.max(1, options.sliceSteps ?? 10_000);
+    let budget = Math.ceil((options.steps ?? 5_000_000) / sliceSteps);
     for (;;) {
-      advance(activeCode, fiber.machine, 10_000);
+      advance(activeCode, fiber.machine, sliceSteps);
       const control = fiber.machine.control;
       if (control.kind === "done") return { kind: "done", value: control.value };
       if (control.kind === "error") return { kind: "failed", outcome: null, error: control.message };
@@ -1421,16 +1441,16 @@ export function* slicesContinuation(
     const minStreamCursors = new Map<string, number>();
     const recordMinCursor = (streamKey: string, cursor: number): void => {
       const prev = minStreamCursors.get(streamKey);
-      if (prev === undefined || cursor < prev) minStreamCursors.set(streamKey, cursor);
+      minStreamCursors.set(streamKey, minRetentionCursor(prev === undefined ? FiberNone : FiberSome(prev), cursor));
     };
     const recordLoopStateCursors = (loopState: LoopState, streamExpr: Value): void => {
       for (const source of h.hostStreams(streamExpr)) {
         const streamKey = eventKey(source as unknown as Value);
         const baseCursor = loopState.streams[streamKey] ?? loopState.from;
-        const cursor = loopState.active?.streamTaken?.stream === streamKey
-          ? Math.max(baseCursor, loopState.active.streamTaken.next)
-          : baseCursor;
-        recordMinCursor(streamKey, cursor);
+        const takenNext = loopState.active?.streamTaken?.stream === streamKey
+          ? FiberSome(loopState.active.streamTaken.next)
+          : FiberNone;
+        recordMinCursor(streamKey, effectiveLoopCursor(baseCursor, takenNext));
       }
     };
     for (const fiber of Object.values(cont.fibers)) {
