@@ -55,6 +55,12 @@ export function pageAuthorColor(author: { kind: "user" | "agent"; id: string }):
   return PAGE_AUTHOR_COLORS[hash % PAGE_AUTHOR_COLORS.length]!;
 }
 
+/** One-sentence outcome produced by Hub's page-summary for a specific revision. */
+export interface PageRevisionResult {
+  kind: PageResultKind;
+  text: string;
+}
+
 export interface PageRevision {
   revision: number;
   kind: "edit" | "suggestion" | "accepted" | "restore" | "purge";
@@ -62,6 +68,8 @@ export interface PageRevision {
   conversationIds: string[];
   basedOnRevision: number | null;
   createdAt: string;
+  /** One-sentence change outcome written by Hub's page-summary for this revision, when recorded. */
+  result?: PageRevisionResult | null;
 }
 
 /** A schedule line or a `norn run` block that does not run as written, and why. */
@@ -361,6 +369,8 @@ export interface PageMessageEdit {
   pageId: string;
   title: string;
   revisions: Array<{ revision: number; basedOnRevision: number | null }>;
+  /** Latest Hub-recorded one-sentence outcome among the revisions in this edit span, when available. */
+  result?: PageRevisionResult | null;
 }
 
 export interface PageDocument extends PageSummary {

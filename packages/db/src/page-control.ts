@@ -336,6 +336,7 @@ type RevisionRow = QueryResultRow & {
   revision: string | number; kind: PageRevision["kind"]; body?: string;
   authors_json: PageAuthor[]; conversation_ids: string[]; based_on_revision: string | number | null;
   created_at: Date | string;
+  result_kind?: PageResultKind | null; result_text?: string | null;
 };
 
 type LinkRow = QueryResultRow & {
@@ -377,12 +378,16 @@ function linkAnchor(value: PageLinkAnchor): PageLinkAnchor {
 }
 
 function revisionOf(row: RevisionRow): PageRevision {
+  const result = row.result_kind && row.result_text
+    ? { kind: row.result_kind, text: row.result_text }
+    : null;
   return {
     revision: Number(row.revision), kind: row.kind,
     authors: Array.isArray(row.authors_json) ? row.authors_json : [],
     conversationIds: row.conversation_ids ?? [],
     basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision),
     createdAt: iso(row.created_at),
+    ...(result ? { result } : {}),
   };
 }
 
@@ -727,8 +732,8 @@ export class PostgresPageRepository {
         .filter((row) => edited.has(row.page_id)).map((row) => [row.page_id, row]));
       if (tree.size === 0) return { spaceId, edits: [] };
       const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
-        based_on_revision: string | null }>({
-        name: "page_message_edits_v1",
+        based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null }>({
+        name: "page_message_edits_v2",
         text: `WITH sent AS (
             SELECT message_id, author_id, sent_at FROM data.messages
             WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
@@ -741,11 +746,14 @@ export class PostgresPageRepository {
                 ORDER BY before.sent_at DESC LIMIT 1) AS since
             FROM sent
           )
-          SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text
+          SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
+            pr.kind AS result_kind, pr.text AS result_text
           FROM spans JOIN data.page_revisions r ON r.space_id=$1 AND r.page_id = ANY($4::text[])
             AND $2 = ANY(r.conversation_ids) AND r.kind IN ('edit', 'accepted', 'restore')
             AND r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
             AND r.created_at <= spans.sent_at AND (spans.since IS NULL OR r.created_at > spans.since)
+            LEFT JOIN data.page_results pr
+              ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
           ORDER BY spans.message_id, r.page_id, r.revision
           LIMIT ${MAX_PAGE_EDIT_REVISIONS}`,
         values: [spaceId, input.conversationId, messageIds, [...tree.keys()]],
@@ -762,6 +770,9 @@ export class PostgresPageRepository {
         }
         edit.revisions.push({ revision: Number(row.revision),
           basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
+        if (row.result_kind && row.result_text) {
+          edit.result = { kind: row.result_kind, text: row.result_text };
+        }
       }
       return { spaceId, edits: [...edits.values()] };
     });
@@ -1076,9 +1087,13 @@ export class PostgresPageRepository {
         throw new PageControlError("invalid_request", 400, "revision is invalid");
       }
       const rev = (await tx.query<RevisionRow>({
-        name: "page_revision_read_v1",
-        text: `SELECT revision,kind,body,authors_json,conversation_ids,based_on_revision,created_at
-          FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+        name: "page_revision_read_v2",
+        text: `SELECT r.revision,r.kind,r.body,r.authors_json,r.conversation_ids,r.based_on_revision,r.created_at,
+            pr.kind AS result_kind,pr.text AS result_text
+          FROM data.page_revisions r
+            LEFT JOIN data.page_results pr
+              ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
+          WHERE r.space_id=$1 AND r.page_id=$2 AND r.revision=$3`,
         values: [spaceId, pageId, revision], maxRows: 1,
       }))[0];
       if (!rev) throw new PageControlError("page_revision_not_found", 404);

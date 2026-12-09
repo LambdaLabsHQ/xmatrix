@@ -305,6 +305,55 @@ test("unchanged text and syntax-only changes show nothing", async () => {
   assert.deepEqual(pageEditGlimpses("keep\n\ngone line\n", "keep\n").map((glimpse) => glimpse.kind), ["removed"]);
 });
 
+test("pageEditGlimpses pairs reordered paragraphs, coalesces tiny islands, and marks heavy rewrites with replacedText", async () => {
+  const { pageEditGlimpses } = await import("../dist/index.js");
+
+  // 1. Reordered paragraphs inside a section: pure move is suppressed, edited move pairs as changed.
+  const reorderBefore = [
+    "## 状态",
+    "",
+    "- 界面与壳层：左侧上 Flow 下 Memory，详情抽屉已统一。",
+    "- 中间不变段落。",
+    "- 会话底座：共用 WarmSessionLruPool 缓存与热切机制。",
+    "",
+  ].join("\n");
+  const reorderAfter = [
+    "## 状态",
+    "",
+    "- 会话底座：共用 WarmSessionLruPool 缓存与热切机制。",
+    "- 中间不变段落。",
+    "- 界面与壳层：左侧上 Flow 下 Memory，详情抽屉与顶栏已统一。",
+    "",
+  ].join("\n");
+  const reordered = pageEditGlimpses(reorderBefore, reorderAfter);
+  assert.equal(reordered.length, 1);
+  assert.equal(reordered[0].kind, "changed");
+  assert.equal(reordered[0].replacedText, undefined);
+  assert.ok(reordered[0].segments.some((seg) => seg.change === "added" && seg.text.includes("与顶栏")));
+
+  // 2. Semantic island coalescing avoids fractured single-character islands (`前端正[式][在推]进[入]`).
+  const island = pageEditGlimpses("## 进度\n\n前端正式进入单一文档合一。\n", "## 进度\n\n前端正在推进单一文档合一。\n");
+  assert.equal(island.length, 1);
+  assert.deepEqual(island[0].segments, [
+    { text: "前端正" },
+    { text: "式进入", change: "removed" },
+    { text: "在推进", change: "added" },
+    { text: "单一文档合一。" },
+  ]);
+
+  // 3. Heavy rewrite / reordered clauses pair into one `changed` glimpse carrying `replacedText`.
+  const rewriteBefore = "## 演进\n\n- **前端合一 M2（待推进）**：将 Memory 与 Flow 正文合并，直接承接异质活块（PR/CI 事实卡、Norn 审批卡）与协作者控制，并在两边统一具备跨段连续编辑、共写建议与活程序块。\n";
+  const rewriteAfter = "## 演进\n\n- **前端合一 M2 余项**：继续收敛剩余单侧能力——包括跨段连续编辑、活程序块与共写建议模式，以及在 Memory 承接协作者控制与异质活块（PR/CI 事实卡、Norn 审批卡）。\n";
+  const rewritten = pageEditGlimpses(rewriteBefore, rewriteAfter);
+  assert.equal(rewritten.length, 1);
+  assert.equal(rewritten[0].kind, "changed");
+  assert.ok(rewritten[0].replacedText?.startsWith("前端合一 M2（待推进）"));
+  assert.deepEqual(rewritten[0].segments, [{
+    text: "前端合一 M2 余项：继续收敛剩余单侧能力——包括跨段连续编辑、活程序块与共写建议模式，以及在 Memory 承接协作者控制与异质活块（PR/CI 事实卡、Norn 审批卡）。",
+    change: "added",
+  }]);
+});
+
 test("a section is its heading and everything under it, up to the next heading of its depth", () => {
   const text = "lead\n\n# Plan\n\n## Now\n\nship\n\n### Risks\n\nnone\n\n## Next\n\nrest\n";
   const slice = (id) => { const section = pageSection(text, id); return text.slice(section.start, section.end); };
