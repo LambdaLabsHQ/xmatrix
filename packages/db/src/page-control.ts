@@ -30,7 +30,17 @@ import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
   PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
   PageGuest, PageReaderAudience, PageSharing,
+  SpaceDreamMetrics, SpaceDreamProposalResolution, SpaceDreamRecord, SpaceDreamReport,
 } from "@xmatrix/protocol";
+import {
+  MAX_SPACE_DREAM_PAGES,
+  readLatestSpaceDreamInTx,
+  readSpaceDreamByIdInTx,
+  recordSpaceDreamInTx,
+  setSpaceDreamProposalStateInTx,
+  startSpaceDreamInTx,
+  type SpaceDreamSnapshotPage,
+} from "./space-dream-control.js";
 import {
   insertPageCursorTrailInTx,
   listConversationCursorTrailInTx,
@@ -2323,6 +2333,129 @@ export class PostgresPageRepository {
       text: `UPDATE data.page_briefing_readers SET due_at=LEAST(COALESCE(due_at, $3::timestamptz), $3::timestamptz)
         WHERE space_id=$1 AND user_id=$2`,
       values: [spaceId, userId, input.at], maxRows: 0 }));
+  }
+
+  /**
+   * Reads a bounded snapshot of open Memory pages in the Space for Space-level Dream
+   * consolidation. Strictly excludes restricted pages and descendants of restricted pages.
+   */
+  async dreamSnapshot(input: { requestId: string; spaceId: string; principal: PagePrincipal }):
+    Promise<{ pages: SpaceDreamSnapshotPage[] }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.dream.snapshot", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const tree = await this.accessibleTree(tx, spaceId, actor);
+      const openRows = tree.filter((row) => openToEveryMember(tree, row.page_id));
+      if (openRows.length === 0) return { pages: [] };
+      const parentSet = new Set(openRows.map((row) => row.parent_page_id).filter((id): id is string => Boolean(id)));
+      const selected = [...openRows]
+        .sort((a, b) => Date.parse(iso(b.updated_at)) - Date.parse(iso(a.updated_at)))
+        .slice(0, MAX_SPACE_DREAM_PAGES);
+      const selectedIds = selected.map((row) => row.page_id);
+      const bodyRows = await tx.query<QueryResultRow & { page_id: string; char_len: number; preview: string }>({
+        name: "page_dream_snapshot_bodies_v1",
+        text: `SELECT p.page_id, char_length(r.body)::int AS char_len, left(r.body, 400) AS preview
+          FROM data.pages p
+          JOIN data.page_revisions r
+            ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
+          WHERE p.space_id=$1 AND p.page_id = ANY($2::text[])`,
+        values: [spaceId, selectedIds],
+        maxRows: MAX_SPACE_DREAM_PAGES,
+      });
+      const bodyByPage = new Map(bodyRows.map((row) => [row.page_id, {
+        charLength: Number(row.char_len) || 0,
+        bodyPreview: typeof row.preview === "string" ? row.preview : "",
+      }]));
+      const unmirroredBlockIds = selected
+        .filter((row) => row.storage_mode === "blocks" && !bodyByPage.has(row.page_id))
+        .map((row) => row.page_id);
+      if (unmirroredBlockIds.length > 0) {
+        const assembled = await assemblePageHeadBodies(tx, spaceId, unmirroredBlockIds);
+        for (const [pageId, body] of assembled.entries()) {
+          bodyByPage.set(pageId, { charLength: body.length, bodyPreview: body.slice(0, 400) });
+        }
+      }
+      return {
+        pages: selected.map((row) => {
+          const measured = bodyByPage.get(row.page_id);
+          return {
+            pageId: row.page_id,
+            parentPageId: row.parent_page_id,
+            title: row.title ?? UNNAMED_PAGE,
+            accessMode: "open" as const,
+            headRevision: Number(row.head_revision),
+            updatedAt: iso(row.updated_at),
+            summary: row.summary && row.summary_revision ? row.summary : null,
+            summaryRevision: row.summary_revision ? Number(row.summary_revision) : null,
+            charLength: measured?.charLength ?? 0,
+            bodyPreview: measured?.bodyPreview ?? "",
+            hasChildren: parentSet.has(row.page_id),
+            governance: row.governance,
+            agentSuggestOnly: row.agent_suggest_only,
+            canEdit: row.canEdit,
+          };
+        }),
+      };
+    });
+  }
+
+  /** Reads the latest Space Dream run, the most recent completed run, and recent failure count. */
+  async latestDream(input: { requestId: string; spaceId: string; scope: string; retryWindowMs: number }):
+    Promise<{ latest: SpaceDreamRecord | null; earlierDone: SpaceDreamRecord | null; recentFailures: number }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const scope = bounded(input.scope, "scope", 320);
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.dream.latest", spaceId, (tx) =>
+      readLatestSpaceDreamInTx(tx, { spaceId, scope, retryWindowMs: input.retryWindowMs }));
+  }
+
+  /** Reads a specific Space Dream record by id. */
+  async readDreamById(input: { requestId: string; spaceId: string; dreamId: string }):
+    Promise<SpaceDreamRecord | null> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const dreamId = bounded(input.dreamId, "dreamId", 120);
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.dream.read", spaceId, (tx) =>
+      readSpaceDreamByIdInTx(tx, { spaceId, dreamId }));
+  }
+
+  /** Begins a new Space Dream run if none is currently active in the scope. */
+  async startDream(input: {
+    requestId: string; spaceId: string; dreamId: string; scope: string;
+    triggerKind: "scheduled" | "manual"; requestedByUserId: string; treeHash: string;
+    pageCount: number; metrics: SpaceDreamMetrics; staleAfterMs: number;
+  }): Promise<{ started: boolean; dream: SpaceDreamRecord | null }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.dream.start", spaceId, (tx) =>
+      startSpaceDreamInTx(tx, {
+        ...input,
+        spaceId,
+        dreamId: bounded(input.dreamId, "dreamId", 120),
+        scope: bounded(input.scope, "scope", 320),
+        requestedByUserId: bounded(input.requestedByUserId, "requestedByUserId"),
+        treeHash: briefingHash(input.treeHash),
+      }));
+  }
+
+  /** Records the finished report or failure state of a running Space Dream. */
+  async recordDream(input: {
+    requestId: string; spaceId: string; dreamId: string;
+    report: SpaceDreamReport | null; errorText?: string | null;
+  }): Promise<{ recorded: boolean }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const dreamId = bounded(input.dreamId, "dreamId", 120);
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.dream.record", spaceId, (tx) =>
+      recordSpaceDreamInTx(tx, { spaceId, dreamId, report: input.report, errorText: input.errorText ?? null }));
+  }
+
+  /** Persists the resolution state of one proposal inside a completed Space Dream. */
+  async setDreamProposalState(input: {
+    requestId: string; spaceId: string; dreamId: string; proposalId: string;
+    resolution: SpaceDreamProposalResolution;
+  }): Promise<SpaceDreamRecord | null> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const dreamId = bounded(input.dreamId, "dreamId", 120);
+    const proposalId = bounded(input.proposalId, "proposalId", 120);
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.dream.proposal_state", spaceId, (tx) =>
+      setSpaceDreamProposalStateInTx(tx, { spaceId, dreamId, proposalId, resolution: input.resolution }));
   }
 
   /**

@@ -32,6 +32,7 @@ import { tellPageCoWriter } from "./page-co-write-instruction";
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { briefingTimeZone, pageBriefing } from "./page-briefing";
+import { applySpaceDreamProposal, markSpaceDreamProposal, readSpaceDream, triggerSpaceDream } from "./space-dream";
 import type { Env } from "./types";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
@@ -448,6 +449,42 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       principal: await principal(c), pageId: typeof body.pageId === "string" ? body.pageId : "",
       revision: integer(body.revision),
       ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}) });
+  }));
+  // Space-level Memory Dream: holistic Memory -> Memory consolidation report, manual trigger,
+  // direct Z3-guarded proposal apply, and proposal delegation/dismissal.
+  app.get(`${base}/overview/dream`, async (c) => run(c, async () => {
+    const who = await principal(c);
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    return readSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: who.id });
+  }));
+  app.post(`${base}/overview/dream/run`, async (c) => run(c, async () => {
+    const who = await principal(c);
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    return (await triggerSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: who.id, triggerKind: "manual" })).read;
+  }));
+  app.post(`${base}/overview/dream/:dreamId/proposals/:proposalId/apply`, async (c) => run(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    return applySpaceDreamProposal(c.env, {
+      spaceId: c.req.param("spaceId"),
+      dreamId: c.req.param("dreamId"),
+      proposalId: c.req.param("proposalId"),
+      authUser,
+    });
+  }));
+  app.put(`${base}/overview/dream/:dreamId/proposals/:proposalId/state`, async (c) => run(c, async () => {
+    const [body, who] = [await json(c), await principal(c)];
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const status = body.status === "delegated" || body.status === "dismissed" ? body.status : null;
+    if (!status) throw new PageControlError("invalid_request", 400, "status must be delegated or dismissed");
+    return markSpaceDreamProposal(c.env, {
+      spaceId: c.req.param("spaceId"),
+      dreamId: c.req.param("dreamId"),
+      proposalId: c.req.param("proposalId"),
+      userId: who.id,
+      status,
+      ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}),
+      ...(typeof body.note === "string" ? { note: body.note } : {}),
+    });
   }));
 
   // A page is made with a name and markdown, or, when a person starts writing a new page, from the

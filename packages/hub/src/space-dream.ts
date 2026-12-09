@@ -1,0 +1,668 @@
+import {
+  dueSpaceDreamCandidates,
+  PageControlError,
+  PostgresPageRepository,
+  renamedPageBody,
+  SPACE_DREAM_OPEN_SCOPE,
+  type PagePrincipal,
+  type SpaceDreamSnapshotPage,
+} from "@xmatrix/db";
+import {
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+  type SpaceDreamProposal,
+  type SpaceDreamProposalResolution,
+  type SpaceDreamRead,
+  type SpaceDreamRecord,
+  type SpaceDreamReport,
+  type TextTaskResult,
+} from "@xmatrix/protocol";
+import type { AuthUser } from "./auth";
+import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./index-routes-pages";
+import { nornBlocks } from "./norn-host";
+import { pageRepositoryOptions } from "./page-blocks-flag";
+import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
+import { runPrincipalOf } from "./run-principal";
+import {
+  analyzeSpaceDreamEntropy,
+  buildSpaceDreamRequestId,
+  evaluateSpaceDreamProposalGuard,
+  evaluateSpaceDreamSchedule,
+  isTrulyEmptyPageBody,
+  mergeDeterministicDreamProposals,
+  parseSpaceDreamAnswer,
+  SPACE_DREAM_MIN_INTERVAL_MS,
+  SPACE_DREAM_RETRY_BACKOFF_MS,
+  SPACE_DREAM_STALE_RUNNING_MS,
+  spaceDreamRequest,
+  spaceDreamTreeHash,
+  type SpaceDreamEntropyAnalysis,
+} from "./space-dream-policy";
+import { spaceLanguage, type SpaceLanguage } from "./space-language";
+import { getSpace } from "./spaces";
+import { issueTextTask, textTaskMachines } from "./text-task-machines";
+import type { Env } from "./types";
+
+const DREAM_INPUT_MAX_BYTES = 180 * 1024;
+const DUE_DREAM_SPACES_PER_PASS = 5;
+
+function dreamPages(env: Env): PostgresPageRepository {
+  return new PostgresPageRepository(
+    createPostgresAuthorityDatabase(env, pageDatabaseOptions),
+    pageRepositoryOptions(env),
+  );
+}
+
+function dreamInstruction(language: SpaceLanguage): string {
+  return [
+    "You are the Space's Memory Dream consolidator. Unlike a per-conversation summarizer, your job is Memory -> Memory holistic consolidation across the entire open Memory tree.",
+    "",
+    "What to look for across the tree:",
+    "1. Cross-page contradictions (`contradiction`): conflicting numbers, statuses, versions, or decisions across two or more pages (for example, page A reports an updated metric or shipped milestone while page B still states the old number or pending status).",
+    "2. Stale in-progress / overdue items (`stale`): pages claiming work is still in progress or pending a date that already passed or was superseded elsewhere.",
+    "3. Duplicate or unmerged temporary pages (`duplicate`): parallel drafts, temporary research notes after a canonical page was finalized, or sibling pages covering the same topic.",
+    "4. Bloated pages (`bloat`): large pages (>=25K chars) likely mixing obsolete proposals or historical logs with current truth that should be distilled.",
+    "5. Empty or untitled orphan pages (`orphan`): blank pages, bare `#` headings, or `Untitled` notes that need deletion, naming, or reparenting.",
+    "6. Tree organization (`structure`): misplaced pages or missing cross-links between strongly related topics.",
+    "",
+    "Rules:",
+    "- NEVER invent facts, metrics, dates, or page IDs. Every `pageId` in `pages`, `targetPageId`, `sourcePageIds`, and `suggestedParentPageId` MUST appear verbatim in `<memory-tree>`.",
+    "- Be concrete and high-signal: name the exact conflicting numbers/dates/statuses and explain why each proposal matters. Do NOT pad with generic advice.",
+    "- For `delete_empty`: ONLY propose on pages explicitly flagged in `<entropy-signals>` as empty leaf pages.",
+    "- For `rename_page`: provide a crisp `suggestedTitle` (only for untitled/poorly named pages).",
+    "- For `reparent_page`: provide `suggestedParentPageId` from `<memory-tree>` (or `null` for root).",
+    "- For rich content actions (`resolve_contradiction`, `prune_page`, `merge_pages`, `update_stale`, `organize_structure`): provide a concise, actionable `agentBrief` telling an Agent exactly which pages to read and how to reconcile/distill them in place.",
+    language === "zh"
+      ? "- Write all human-readable text (`lead`, `title`, `detail`, `rationale`, `suggestedTitle`, `agentBrief`) in Simplified Chinese."
+      : "- Write all human-readable text (`lead`, `title`, `detail`, `rationale`, `suggestedTitle`, `agentBrief`) in English.",
+    "",
+    "Return ONLY one valid JSON object, no commentary before or after:",
+    "{",
+    '  "lead": "1-2 concise sentences summarizing the Memory tree health and highest-leverage cleanups",',
+    '  "findings": [',
+    '    { "id": "f1", "kind": "contradiction|stale|duplicate|bloat|orphan|structure", "severity": "high|medium|low", "title": "...", "detail": "...", "pages": ["<pageId>"] }',
+    "  ],",
+    '  "proposals": [',
+    '    { "id": "p1", "kind": "delete_empty|rename_page|reparent_page|merge_pages|prune_page|resolve_contradiction|update_stale|organize_structure", "title": "...", "rationale": "...", "targetPageId": "<pageId>", "sourcePageIds": [], "suggestedTitle": "...", "suggestedParentPageId": "<pageId>", "agentBrief": "..." }',
+    "  ]",
+    "}",
+  ].join("\n");
+}
+
+function buildDreamPathMap(pages: readonly SpaceDreamSnapshotPage[]): Map<string, string> {
+  const byId = new Map(pages.map((p) => [p.pageId, p]));
+  const paths = new Map<string, string>();
+  for (const page of pages) {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let cur: SpaceDreamSnapshotPage | undefined = page;
+    while (cur && !seen.has(cur.pageId) && chain.length < 8) {
+      seen.add(cur.pageId);
+      chain.unshift(cur.title || "Untitled");
+      cur = cur.parentPageId ? byId.get(cur.parentPageId) : undefined;
+    }
+    paths.set(page.pageId, chain.join(" › "));
+  }
+  return paths;
+}
+
+export function buildSpaceDreamInput(
+  pages: readonly SpaceDreamSnapshotPage[],
+  entropy: SpaceDreamEntropyAnalysis,
+  nowIso: string,
+): string {
+  const paths = buildDreamPathMap(pages);
+  const byId = new Map(pages.map((p) => [p.pageId, p]));
+  const labelOf = (id: string) => {
+    const p = byId.get(id);
+    return p ? `${id} (${paths.get(id) ?? p.title})` : id;
+  };
+
+  const signals: string[] = [];
+  if (entropy.emptyOrphanPageIds.length > 0) {
+    signals.push(`- Empty leaf pages (eligible for delete_empty): ${entropy.emptyOrphanPageIds.map(labelOf).join("; ")}`);
+  }
+  if (entropy.untitledPageIds.length > 0) {
+    signals.push(`- Untitled or image-titled pages: ${entropy.untitledPageIds.map(labelOf).join("; ")}`);
+  }
+  if (entropy.bloatedPageIds.length > 0) {
+    signals.push(`- Bloated pages (>=25K chars): ${entropy.bloatedPageIds.map((id) => `${labelOf(id)} [${byId.get(id)?.charLength ?? 0} chars]`).join("; ")}`);
+  }
+  if (entropy.duplicateClusters.length > 0) {
+    signals.push(`- Duplicate title clusters: ${entropy.duplicateClusters.map((g) => `[${g.map(labelOf).join(" | ")}]`).join("; ")}`);
+  }
+  if (entropy.stalePageIds.length > 0) {
+    signals.push(`- Stale (>14d) pages with pending markers: ${entropy.stalePageIds.map(labelOf).join("; ")}`);
+  }
+
+  const header = [
+    `<dream-context now="${nowIso}" pageCount="${entropy.metrics.pageCount}" totalChars="${entropy.metrics.totalChars}" />`,
+    "",
+    "<entropy-signals>",
+    ...(signals.length > 0 ? signals : ["- None detected deterministically."]),
+    "</entropy-signals>",
+    "",
+    "<memory-tree>",
+  ].join("\n");
+
+  const lines: string[] = [];
+  let usedBytes = utf8ByteLength(header) + 32;
+  for (const page of pages) {
+    const updatedDay = page.updatedAt.slice(0, 10);
+    const flags: string[] = [];
+    if (page.governance) flags.push("governance");
+    if (page.agentSuggestOnly) flags.push("suggest-only");
+    if (page.hasChildren) flags.push("has-children");
+    const flagText = flags.length > 0 ? ` [${flags.join(",")}]` : "";
+    const detail = page.summary
+      ? page.summary
+      : page.bodyPreview.replace(/\s+/gu, " ").trim().slice(0, 220) || "(empty)";
+    const entry = `- ${page.pageId} | parent:${page.parentPageId ?? "root"} | ${paths.get(page.pageId) ?? page.title} | r${page.headRevision} | ${page.charLength} chars | ${updatedDay}${flagText}\n  ${detail}`;
+    const size = utf8ByteLength(entry) + 1;
+    if (usedBytes + size > DREAM_INPUT_MAX_BYTES) break;
+    lines.push(entry);
+    usedBytes += size;
+  }
+
+  return `${header}\n${lines.join("\n")}\n</memory-tree>`;
+}
+
+function filterDreamForReader(dream: SpaceDreamRecord, readablePageIds: ReadonlySet<string>): SpaceDreamRecord {
+  if (!dream.report) return dream;
+  const findings = dream.report.findings
+    .map((finding) => ({ ...finding, pages: finding.pages.filter((id) => readablePageIds.has(id)) }))
+    .filter((finding) => finding.pages.length > 0);
+  const proposals = dream.report.proposals
+    .filter((proposal) => readablePageIds.has(proposal.targetPageId))
+    .map((proposal) => ({
+      ...proposal,
+      sourcePageIds: proposal.sourcePageIds.filter((id) => readablePageIds.has(id)),
+      ...(proposal.suggestedParentPageId && !readablePageIds.has(proposal.suggestedParentPageId)
+        ? { suggestedParentPageId: undefined }
+        : {}),
+    }));
+  return {
+    ...dream,
+    report: {
+      lead: dream.report.lead,
+      findings,
+      proposals,
+    },
+  };
+}
+
+async function loadDreamContext(repo: PostgresPageRepository, spaceId: string, userId: string, nowMs: number) {
+  const principal: PagePrincipal = { kind: "user", id: userId };
+  const [{ pages }, stored] = await Promise.all([
+    repo.dreamSnapshot({ requestId: crypto.randomUUID(), spaceId, principal }),
+    repo.latestDream({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      scope: SPACE_DREAM_OPEN_SCOPE,
+      retryWindowMs: SPACE_DREAM_RETRY_BACKOFF_MS,
+    }),
+  ]);
+  const readableIds = new Set(pages.map((p) => p.pageId));
+  const currentHash = await spaceDreamTreeHash(pages);
+  const entropy = analyzeSpaceDreamEntropy(pages, nowMs);
+  return { pages, stored, readableIds, currentHash, entropy };
+}
+
+/** Reads the Space's current Memory Dream status and latest report, scoped to open readable pages. */
+export async function readSpaceDream(
+  env: Env,
+  input: { readonly spaceId: string; readonly userId: string },
+): Promise<SpaceDreamRead> {
+  const repo = dreamPages(env);
+  const nowMs = Date.now();
+  const { stored, readableIds, currentHash, entropy } = await loadDreamContext(repo, input.spaceId, input.userId, nowMs);
+
+  if (!stored.latest) {
+    return { state: "none", metrics: entropy.metrics };
+  }
+  const latest = filterDreamForReader(stored.latest, readableIds);
+  const earlier = stored.earlierDone ? filterDreamForReader(stored.earlierDone, readableIds) : null;
+
+  if (latest.state === "running") {
+    const stale = Date.parse(latest.startedAt) + SPACE_DREAM_STALE_RUNNING_MS < nowMs;
+    if (!stale) {
+      return { state: "running", dream: latest, earlier };
+    }
+    if (earlier) {
+      return { state: "done", dream: earlier, behind: earlier.treeHash !== currentHash };
+    }
+    return { state: "none", metrics: entropy.metrics };
+  }
+  if (latest.state === "done") {
+    return { state: "done", dream: latest, behind: latest.treeHash !== currentHash };
+  }
+  return { state: "failed", dream: latest, earlier };
+}
+
+/**
+ * Triggers a Space-wide Memory Dream consolidation pass (either manual or scheduled),
+ * gated by the Z3-proved `memory_dream_schedule_decision` state machine.
+ */
+export async function triggerSpaceDream(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly userId: string;
+    readonly triggerKind: "scheduled" | "manual";
+    readonly nowMs?: number;
+  },
+): Promise<{ readonly started: boolean; readonly read: SpaceDreamRead }> {
+  const repo = dreamPages(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const { pages, stored, readableIds, currentHash } = await loadDreamContext(repo, input.spaceId, input.userId, nowMs);
+
+  const lastCompleted = stored.latest?.state === "done" ? stored.latest : stored.earlierDone;
+  const hasInFlight = Boolean(
+    stored.latest?.state === "running"
+    && Date.parse(stored.latest.startedAt) + SPACE_DREAM_STALE_RUNNING_MS >= nowMs,
+  );
+  const treeChanged = !lastCompleted || lastCompleted.treeHash !== currentHash;
+  const elapsedSinceLastMs = lastCompleted
+    ? Math.max(0, nowMs - Date.parse(lastCompleted.startedAt))
+    : SPACE_DREAM_MIN_INTERVAL_MS;
+  const retryBackoffElapsed = !stored.latest || stored.latest.state !== "failed"
+    || nowMs - Date.parse(stored.latest.updatedAt) >= SPACE_DREAM_RETRY_BACKOFF_MS;
+
+  const schedule = evaluateSpaceDreamSchedule({
+    pageCount: pages.length,
+    treeChanged,
+    elapsedSinceLastMs,
+    hasInFlight,
+    manualTrigger: input.triggerKind === "manual",
+    failedAttempts: stored.recentFailures,
+    retryBackoffElapsed,
+  });
+
+  if (schedule !== "run_dream") {
+    return {
+      started: false,
+      read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+    };
+  }
+
+  let selectedMachine: Awaited<ReturnType<typeof textTaskMachines extends (...args: never[]) => AsyncGenerator<infer T> ? () => Promise<T> : never>> | null = null;
+  let machineSnapshot: SpaceDreamSnapshotPage[] | null = null;
+  for await (const candidate of textTaskMachines(env, input.spaceId, "space-dream")) {
+    const snap = await repo.dreamSnapshot({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      principal: { kind: "user", id: candidate.ownerUserId },
+    }).catch(() => null);
+    if (!snap || snap.pages.length === 0) continue;
+    selectedMachine = candidate;
+    machineSnapshot = snap.pages;
+    break;
+  }
+
+  if (!selectedMachine || !machineSnapshot) {
+    if (input.triggerKind === "manual") {
+      throw new PageControlError(
+        "dream_no_machine_available",
+        503,
+        "No online Agent Machine is available in this Space to run Memory Dream.",
+      );
+    }
+    return {
+      started: false,
+      read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+    };
+  }
+
+  const machineEntropy = analyzeSpaceDreamEntropy(machineSnapshot, nowMs);
+  const machineHash = await spaceDreamTreeHash(machineSnapshot);
+  const dreamId = crypto.randomUUID();
+  const started = await repo.startDream({
+    requestId: crypto.randomUUID(),
+    spaceId: input.spaceId,
+    dreamId,
+    scope: SPACE_DREAM_OPEN_SCOPE,
+    triggerKind: input.triggerKind,
+    requestedByUserId: input.userId,
+    treeHash: machineHash,
+    pageCount: machineSnapshot.length,
+    metrics: machineEntropy.metrics,
+    staleAfterMs: SPACE_DREAM_STALE_RUNNING_MS,
+  });
+
+  if (!started.started || !started.dream) {
+    const earlier = stored.earlierDone ? filterDreamForReader(stored.earlierDone, readableIds) : null;
+    if (started.dream) {
+      return {
+        started: false,
+        read: { state: "running", dream: filterDreamForReader(started.dream, readableIds), earlier },
+      };
+    }
+    return {
+      started: false,
+      read: await readSpaceDream(env, { spaceId: input.spaceId, userId: input.userId }),
+    };
+  }
+
+  const space = await getSpace(env, {
+    spaceId: input.spaceId,
+    principal: { kind: "user", id: selectedMachine.ownerUserId },
+  }) as { metadata?: unknown } | undefined;
+  const language = spaceLanguage(space?.metadata);
+  const promptInput = buildSpaceDreamInput(machineSnapshot, machineEntropy, new Date(nowMs).toISOString());
+
+  try {
+    await issueTextTask(env, selectedMachine, {
+      requestId: buildSpaceDreamRequestId({ spaceId: input.spaceId, dreamId }),
+      instruction: dreamInstruction(language),
+      input: promptInput,
+    });
+  } catch (error) {
+    await repo.recordDream({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      dreamId,
+      report: null,
+      errorText: error instanceof Error ? sliceCodeUnitsSafe(error.message, 400) : "dream_dispatch_failed",
+    }).catch(() => undefined);
+    throw error;
+  }
+
+  const earlier = stored.earlierDone ? filterDreamForReader(stored.earlierDone, readableIds) : null;
+  return {
+    started: true,
+    read: {
+      state: "running",
+      dream: filterDreamForReader(started.dream, readableIds),
+      earlier,
+    },
+  };
+}
+
+/** Handles the completed text-task answer from a Space Machine running Memory Dream. */
+export async function spaceDreamAnswered(
+  env: Env,
+  task: { readonly requestId: string; readonly result: TextTaskResult; readonly ownerUserId: string },
+): Promise<void> {
+  const parsedRequest = spaceDreamRequest(task.requestId);
+  if (!parsedRequest) return;
+
+  const repo = dreamPages(env);
+  if (task.result.status !== "completed" || !task.result.text) {
+    await repo.recordDream({
+      requestId: crypto.randomUUID(),
+      spaceId: parsedRequest.spaceId,
+      dreamId: parsedRequest.dreamId,
+      report: null,
+      errorText: `text_task_${task.result.status}`,
+    });
+    return;
+  }
+
+  const owner: PagePrincipal = { kind: "user", id: task.ownerUserId };
+  const [{ pages }, space] = await Promise.all([
+    repo.dreamSnapshot({
+      requestId: crypto.randomUUID(),
+      spaceId: parsedRequest.spaceId,
+      principal: owner,
+    }),
+    getSpace(env, { spaceId: parsedRequest.spaceId, principal: owner })
+      .catch(() => undefined) as Promise<{ metadata?: unknown } | undefined>,
+  ]);
+
+  const validPageIds = new Set(pages.map((p) => p.pageId));
+  const parsedReport = parseSpaceDreamAnswer(task.result.text, validPageIds);
+  if (!parsedReport) {
+    await repo.recordDream({
+      requestId: crypto.randomUUID(),
+      spaceId: parsedRequest.spaceId,
+      dreamId: parsedRequest.dreamId,
+      report: null,
+      errorText: "dream_answer_unparseable",
+    });
+    return;
+  }
+
+  const entropy = analyzeSpaceDreamEntropy(pages, Date.now());
+  const language: "zh" | "en" = spaceLanguage(space?.metadata) === "zh" ? "zh" : "en";
+  const report: SpaceDreamReport = mergeDeterministicDreamProposals(parsedReport, pages, entropy, language);
+
+  await repo.recordDream({
+    requestId: crypto.randomUUID(),
+    spaceId: parsedRequest.spaceId,
+    dreamId: parsedRequest.dreamId,
+    report,
+  });
+}
+
+async function loadDoneDreamProposal(
+  repo: PostgresPageRepository,
+  spaceId: string,
+  dreamId: string,
+  proposalId: string,
+): Promise<{ readonly dream: SpaceDreamRecord; readonly proposal: SpaceDreamProposal }> {
+  const dream = await repo.readDreamById({ requestId: crypto.randomUUID(), spaceId, dreamId });
+  if (!dream || dream.state !== "done" || !dream.report) {
+    throw new PageControlError("dream_not_found", 404);
+  }
+  const proposal = dream.report.proposals.find((item) => item.id === proposalId);
+  if (!proposal) throw new PageControlError("dream_proposal_not_found", 404);
+  return { dream, proposal };
+}
+
+async function saveDreamProposalResolution(
+  repo: PostgresPageRepository,
+  spaceId: string,
+  dreamId: string,
+  proposalId: string,
+  resolution: SpaceDreamProposalResolution,
+): Promise<{ readonly dream: SpaceDreamRecord }> {
+  const updated = await repo.setDreamProposalState({
+    requestId: crypto.randomUUID(),
+    spaceId,
+    dreamId,
+    proposalId,
+    resolution,
+  });
+  if (!updated) throw new PageControlError("dream_not_found", 404);
+  return { dream: updated };
+}
+
+/**
+ * Applies a direct Space Dream proposal (`delete_empty`, `rename_page`, or `reparent_page`)
+ * under live re-verification and the Z3-proved `memory_dream_proposal_guard`.
+ */
+export async function applySpaceDreamProposal(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly dreamId: string;
+    readonly proposalId: string;
+    readonly authUser: AuthUser;
+  },
+): Promise<{ readonly dream: SpaceDreamRecord }> {
+  const caller = runPrincipalOf(input.authUser);
+  if (caller.kind !== "user") {
+    throw new PageControlError("page_overview_human_only", 403);
+  }
+  const repo = dreamPages(env);
+  const { dream, proposal } = await loadDoneDreamProposal(repo, input.spaceId, input.dreamId, input.proposalId);
+
+  const [{ page: target }, { pages: treePages }] = await Promise.all([
+    repo.read({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      pageId: proposal.targetPageId,
+      principal: caller,
+    }),
+    repo.tree({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      principal: caller,
+    }),
+  ]);
+
+  const targetHasChildren = treePages.some((p) => p.parentPageId === target.pageId);
+  const targetHasRunningPrograms = nornBlocks(target.body).length > 0;
+  const targetIsTrulyEmpty = isTrulyEmptyPageBody(target.body, target.body.length);
+  const targetIsRestricted = target.accessMode === "restricted";
+
+  let parentAccessWidens = false;
+  if (proposal.kind === "reparent_page") {
+    const nextParentId = proposal.suggestedParentPageId ?? null;
+    if (nextParentId) {
+      const nextParent = treePages.find((p) => p.pageId === nextParentId);
+      if (!nextParent) {
+        throw new PageControlError("page_not_found", 404, "Suggested parent page no longer exists.");
+      }
+      parentAccessWidens = targetIsRestricted && nextParent.accessMode === "open";
+    } else {
+      parentAccessWidens = targetIsRestricted;
+    }
+  }
+
+  const guard = evaluateSpaceDreamProposalGuard({
+    kind: proposal.kind,
+    targetCanEdit: target.canEdit,
+    targetIsGovernance: Boolean(target.governance),
+    targetAgentSuggestOnly: target.agentSuggestOnly,
+    targetIsRestricted,
+    dreamScopeIsOpen: dream.scope === SPACE_DREAM_OPEN_SCOPE,
+    targetHasChildren,
+    targetHasRunningPrograms,
+    targetIsTrulyEmpty,
+    parentAccessWidens,
+  });
+
+  if (guard === "block_unauthorized") {
+    throw new PageControlError("dream_proposal_unauthorized", 403, "You do not have edit access to this page.");
+  }
+  if (guard === "block_privacy_boundary") {
+    throw new PageControlError("dream_proposal_privacy_blocked", 403, "Blocked by Memory privacy boundary.");
+  }
+  if (guard === "block_destructive_precondition") {
+    throw new PageControlError(
+      "dream_proposal_precondition_failed",
+      409,
+      "Page is no longer empty, has child pages, or contains a Norn program.",
+    );
+  }
+  if (guard === "require_agent_consolidation") {
+    throw new PageControlError(
+      "dream_proposal_requires_agent",
+      409,
+      "This proposal requires Agent consolidation rather than direct overwrite.",
+    );
+  }
+
+  const sessPrincipal = sessionPrincipal(input.authUser);
+  let note: string | undefined;
+
+  if (proposal.kind === "delete_empty") {
+    const resp = await sessionCall(env, input.spaceId, target.pageId, "/internal/remove", {
+      principal: sessPrincipal,
+    });
+    if (!resp.ok) {
+      throw new PageControlError("dream_apply_failed", resp.status, "Could not delete the empty page.");
+    }
+    note = "Deleted empty page";
+  } else if (proposal.kind === "rename_page") {
+    const nextTitle = proposal.suggestedTitle?.trim();
+    if (!nextTitle) throw new PageControlError("invalid_request", 400, "Missing suggestedTitle");
+    const nextBody = renamedPageBody(target.body, nextTitle);
+    const resp = await sessionCall(env, input.spaceId, target.pageId, "/internal/edit", {
+      principal: sessPrincipal,
+      baseRevision: target.headRevision,
+      body: nextBody,
+    });
+    if (!resp.ok) {
+      throw new PageControlError("dream_apply_failed", resp.status, "Could not rename the page.");
+    }
+    note = `Renamed to ${nextTitle}`;
+  } else if (proposal.kind === "reparent_page") {
+    await repo.update({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      pageId: target.pageId,
+      principal: caller,
+      parentPageId: proposal.suggestedParentPageId ?? null,
+    });
+    note = "Moved page in tree";
+  }
+
+  return saveDreamProposalResolution(repo, input.spaceId, input.dreamId, input.proposalId, {
+    status: "applied",
+    at: new Date().toISOString(),
+    byUserId: caller.id,
+    ...(note ? { note } : {}),
+  });
+}
+
+/** Records a proposal as delegated to a consolidation Flow or dismissed by a Space member. */
+export async function markSpaceDreamProposal(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly dreamId: string;
+    readonly proposalId: string;
+    readonly userId: string;
+    readonly status: "delegated" | "dismissed";
+    readonly conversationId?: string;
+    readonly note?: string;
+  },
+): Promise<{ readonly dream: SpaceDreamRecord }> {
+  const repo = dreamPages(env);
+  // Verify the caller is a member of this Space with read access to its tree.
+  await repo.tree({
+    requestId: crypto.randomUUID(),
+    spaceId: input.spaceId,
+    principal: { kind: "user", id: input.userId },
+  });
+  await loadDoneDreamProposal(repo, input.spaceId, input.dreamId, input.proposalId);
+  return saveDreamProposalResolution(repo, input.spaceId, input.dreamId, input.proposalId, {
+    status: input.status,
+    at: new Date().toISOString(),
+    byUserId: input.userId,
+    ...(input.conversationId ? { conversationId: input.conversationId.slice(0, 120) } : {}),
+    ...(input.note ? { note: input.note.slice(0, 240) } : {}),
+  });
+}
+
+/**
+ * Hourly background pass (scheduled-minute.ts): dispatches Space Dream consolidation
+ * for active Spaces whose open Memory tree changed and cleared the 24h interval.
+ */
+export async function runDueSpaceDreams(env: Env): Promise<void> {
+  const errors: unknown[] = [];
+  for (const shard of createPostgresAuthorityFleet(env, {
+    applicationName: "xmatrix-space-dream",
+    statementTimeoutMs: 5_000,
+    transactionTimeoutMs: 10_000,
+    lockTimeoutMs: 2_000,
+  }).physicalShards) {
+    try {
+      const due = await dueSpaceDreamCandidates(shard.database, {
+        requestId: crypto.randomUUID(),
+        shardId: shard.shardId,
+        limit: DUE_DREAM_SPACES_PER_PASS,
+        minIntervalMs: SPACE_DREAM_MIN_INTERVAL_MS,
+      });
+      for (const candidate of due) {
+        try {
+          await triggerSpaceDream(env, {
+            spaceId: candidate.spaceId,
+            userId: candidate.readerUserId,
+            triggerKind: "scheduled",
+          });
+        } catch (error) {
+          if (error instanceof PageControlError) continue;
+          errors.push(error);
+        }
+      }
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Due Space Dreams did not all dispatch");
+  }
+}

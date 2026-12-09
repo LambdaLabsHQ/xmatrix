@@ -883,6 +883,27 @@ export function marked_channel_body_admitted(event_kind: MoonBit.Int,
                                              is_control: MoonBit.Bool,
                                              bare_char_count: MoonBit.Int): MoonBit.Bool;
 
+export function memory_dream_proposal_guard(proposal_kind: MoonBit.Int,
+                                            target_can_edit: MoonBit.Bool,
+                                            target_is_governance: MoonBit.Bool,
+                                            target_agent_suggest_only: MoonBit.Bool,
+                                            target_is_restricted: MoonBit.Bool,
+                                            dream_scope_is_open: MoonBit.Bool,
+                                            target_has_children: MoonBit.Bool,
+                                            target_has_running_programs: MoonBit.Bool,
+                                            target_is_truly_empty: MoonBit.Bool,
+                                            parent_access_widens: MoonBit.Bool): MoonBit.Int;
+
+export function memory_dream_schedule_decision(has_pages: MoonBit.Bool,
+                                               tree_changed: MoonBit.Bool,
+                                               elapsed_since_last_ms: MoonBit.Int64,
+                                               min_interval_ms: MoonBit.Int64,
+                                               has_in_flight: MoonBit.Bool,
+                                               manual_trigger: MoonBit.Bool,
+                                               failed_attempts: MoonBit.Int,
+                                               max_attempts: MoonBit.Int,
+                                               retry_backoff_elapsed: MoonBit.Bool): MoonBit.Int;
+
 export function memory_organizer_action_gate(action_kind: MoonBit.Int,
                                              has_target_page: MoonBit.Bool,
                                              has_section_id: MoonBit.Bool,
