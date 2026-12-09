@@ -16,7 +16,11 @@ import type { PlacedMemoryCursor } from "./channel-attention-projection";
 import { assignFlowLinkedMemoryEntries } from "./flow-linked-memory-model";
 import { InlineRowPreview } from "./inline-row-preview";
 import { MemoryActivityBadge } from "./memory-activity-badge";
-import { memoryActivityFromLinkSource, resolveMemoryWindowActivity } from "./memory-activity-model";
+import {
+  formatMemoryReaderSummary,
+  memoryActivityFromLinkSource,
+  resolveMemoryWindowActivity,
+} from "./memory-activity-model";
 import {
   projectMemoryCursorTrail,
   type MemoryTrailContextChip,
@@ -34,6 +38,7 @@ export interface TimelineMemoryMessageLike {
   readonly body: string;
   readonly recalledAt?: string | null;
   readonly senderKind?: string;
+  readonly senderInstanceId?: string | null;
 }
 
 export interface FlowMessageMemoryBundle {
@@ -115,6 +120,7 @@ export function useTimelineMemoryEmbeds({
           body: item.body,
           recalled: Boolean(item.recalledAt),
           isAgent: item.senderKind === "agent",
+          senderInstanceId: item.senderInstanceId ?? null,
           editedPageIds: edits?.map((edit) => edit.pageId),
           embeddedKeys: embeds?.map((embed) => embed.key),
         };
@@ -291,6 +297,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
         token={scope.token}
         canWriteHost={canWriteFlow}
         activity={item.activity}
+        readers={item.readers}
         activeCursors={item.activeCursors}
         collapsible
         hideWhenUnavailable
@@ -319,7 +326,11 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
         onClick={() => scope.onOpenPage(item.pageId, null, opening)}
         className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-1.5 text-left focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        <MemoryActivityBadge activity={item.activity} testId="flow-linked-memory-badge" />
+        <MemoryActivityBadge
+          activity={item.activity}
+          readers={item.activity === "read" ? item.readers : undefined}
+          testId="flow-linked-memory-badge"
+        />
         <span className="truncate text-[13.5px] font-[650] text-foreground group-hover/ref:underline group-hover/ref:underline-offset-2">
           {item.pageTitle || "Memory"}
         </span>
@@ -520,12 +531,15 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
           {contextChips.map((chip) => {
             const Icon = chip.scope === "outline" ? FileText : BookOpen;
             const prefix = chip.scope === "outline" ? "Outline" : "Context";
+            const readerSummary = formatMemoryReaderSummary(chip.readers);
             return (
               <button
                 key={chip.key}
                 type="button"
                 data-testid="flow-memory-context-chip"
                 data-memory-scope={chip.scope}
+                data-memory-readers={readerSummary ? readerSummary.labels.join(",") : undefined}
+                title={readerSummary ? `${prefix}: ${chip.pageTitle} (${readerSummary.title})` : `${prefix}: ${chip.pageTitle}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   scope.onOpenPage(chip.pageId, null, opening);
@@ -534,6 +548,11 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
               >
                 <Icon className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                 <span className="shrink-0 font-medium">{prefix}</span>
+                {readerSummary && (
+                  <span data-testid="flow-memory-context-chip-readers" className="shrink-0 opacity-75">
+                    · {readerSummary.text}
+                  </span>
+                )}
                 <span className="truncate">{chip.pageTitle}</span>
               </button>
             );
