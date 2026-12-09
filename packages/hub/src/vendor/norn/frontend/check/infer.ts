@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@882fd4d3418fb51c0e514c51524fa35dc5e50e0a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Type inference for Norn programs (docs/types.md §1–§6a).
  *
@@ -1064,9 +1064,16 @@ export class Checker {
         this.error("missing-deadline", `${name} requires an explicit ~by deadline in edition 1 (for example ~by=8h)`, node.span);
       }
     }
-    if (name !== null && callee.binding?.origin === "builtin" && ["map", "filter", "filterMap", "scan", "accepting", "mapRequest"].includes(name)) {
+    const builtin = callee.binding?.origin === "builtin" ? callee.binding : undefined;
+    const pureCallback = builtin && (
+      (!builtin.library && ["map", "filter", "filterMap", "scan", "accepting", "mapRequest"].includes(builtin.name)) ||
+      (builtin.library === "List" && ["map", "filter", "filterMap", "some", "every", "find", "fold"].includes(builtin.name)) ||
+      (builtin.library === "Option" && ["map", "flatMap"].includes(builtin.name)) ||
+      (builtin.library === "Result" && ["map", "flatMap", "mapError"].includes(builtin.name))
+    );
+    if (name !== null && pureCallback) {
       const positionalArgs = [...(first ? [first.expression] : []), ...args.filter((a): a is A.Expression => a.kind !== "LabelledArg")];
-      const cb = name === "scan" ? positionalArgs[2] : positionalArgs[1];
+      const cb = builtin.name === "scan" || builtin.name === "fold" ? positionalArgs[2] : positionalArgs[1];
       if (cb) this.pureCallbacks.push({ name, fn: cb, span: cb.span });
     }
     if (isBuiltin(callee, "run")) {
