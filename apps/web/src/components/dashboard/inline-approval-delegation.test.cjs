@@ -513,14 +513,15 @@ test("NornRequestCard shows immediate interactive feedback on rich option rows w
     delegatedBy: null,
   };
 
-  // Idle open state exposes tactile pointer + hover ring classes.
+  // Idle open state exposes tactile pointer + flat paper wash hover (no hover border ring).
   const idleLoader = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
   const { NornRequestCard: IdleCard } = idleLoader.load("norn-request-card.tsx");
   const idleHtml = renderToStaticMarkup(React.createElement(IdleCard, {
     request: richRequest, channelId: "ch-1", token: "tok", userId: "u1",
   }));
   assert.match(idleHtml, /cursor-pointer/u);
-  assert.match(idleHtml, /hover:ring-1/u);
+  assert.match(idleHtml, /hover:bg-\[color-mix\(in_oklch,var\(--foreground\)_4\.5%,transparent\)\]/u);
+  assert.doesNotMatch(idleHtml, /hover:ring-/u);
   assert.doesNotMatch(idleHtml, /data-redex-option-pending="true"/u);
 
   // In-flight single-select submission highlights the clicked row with spinner + 保存中…, dims siblings, and shows Saving… on the card.
