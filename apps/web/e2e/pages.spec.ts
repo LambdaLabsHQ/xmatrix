@@ -2093,20 +2093,19 @@ test("on a long page, what an Agent writes is highlighted as its own and its uni
   await expect(browser.getByTestId("page-pens")).toHaveCount(0);
   await expect(browser.getByTestId("page-scroll-marks")).toHaveCount(0);
 
-  // The Agent's new words are tinted in its colour, and the whole paragraph is highlighted as its own.
+  // The Agent's new words are briefly tinted in its colour without leaving any legacy 5-minute full-paragraph wash.
   const tinted = editor.locator(`.page-remote-change[data-client="${AGENT_CLIENT}"]`);
   await expect(tinted.first()).toBeAttached();
   await expect(tinted).toContainText(["shipping Friday"]);
-  const inked = editor.locator(`.page-agent-ink[data-client="${AGENT_CLIENT}"]`);
-  await expect.poll(async () => (await inked.allTextContents()).join("")).toBe("none yet, shipping Friday");
+  await expect(editor.locator(".page-agent-ink")).toHaveCount(0);
 
   // Jumping from PageDetailsDrawer Collaborators scrolls smoothly to the Agent's section.
   await browser.getByTestId("page-details-drawer").getByRole("button", { name: /claude:2/u }).click();
   await expect(editor.getByText("none yet, shipping Friday")).toBeInViewport();
 
-  // The words' tint fades once they are a few seconds old; the paragraph stays highlighted for longer.
+  // The brief tint fades cleanly back to paper once a few seconds have elapsed (no lingering highlight).
   await expect(tinted).toHaveCount(0, { timeout: 10_000 });
-  await expect.poll(async () => (await inked.allTextContents()).join("")).toBe("none yet, shipping Friday");
+  await expect(editor.locator(".page-agent-ink")).toHaveCount(0);
 
   // Its unified caret shows its solid avatar pill right in the document (no hidden-until-hover).
   const caret = editor.locator(`.ProseMirror-yjs-cursor[data-client="${AGENT_CLIENT}"]`);

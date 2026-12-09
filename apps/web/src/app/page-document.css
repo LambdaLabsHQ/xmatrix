@@ -748,50 +748,19 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .page-github-file-unfold:hover { color: var(--foreground); }
 .page-github-file-body .page-github-file-unfold { border-top: 0; padding: 4px 0; width: auto; }
 
-/* What someone else just wrote (§3.1): tinted in their caret's colour, fading over REMOTE_CHANGE_MS. Each
-   mark's age is its own custom property, so where marks overlap and their styles are merged into one span,
-   neither clobbers the other's timing. */
+/* What someone else (human or Agent) just wrote: briefly tinted in their caret's colour on the
+   exact incoming words for REMOTE_CHANGE_MS (4s), then returning to clean paper across both Memory and Flow. */
 @keyframes page-remote-change {
   0%, 40% { background-color: color-mix(in oklab, var(--page-change-color) 24%, transparent); }
   100% { background-color: transparent; }
 }
-.page-document .page-remote-change:not(.ProseMirror-yjs-selection) {
+:is(.page-document, .app-live-block-editor) .page-remote-change:not(.ProseMirror-yjs-selection) {
   border-radius: 2px;
   animation: page-remote-change 4s ease-out forwards;
   animation-delay: var(--page-words-delay, 0ms);
 }
-/* An Agent's words are shown as they are, the moment they are in the document: no fade or other entrance
-   that would show them other than they are (pages-live-document.md §2). Their colour is the ink over
-   their paragraph. */
-.page-document .page-remote-change[data-agent] { animation: none; }
-/* The paragraph an Agent is writing, or just wrote, marked whole in its colour as a highlighter marks
-   lines (as its suggestions are): steady while it writes there, held for PAGE_AGENT_INK_MS (5 minutes) after
-   its last word, then fading; marked from the words that arrived (is-brief), AGENT_CHANGE_MS. */
-@keyframes page-agent-ink {
-  0%, 80% { background-color: color-mix(in oklab, var(--page-change-color) 28%, transparent); }
-  100% { background-color: transparent; }
-}
-.page-document .page-agent-ink {
-  /* Square ends: where the newest words split the paragraph into pieces, they meet without a seam. */
-  border-radius: 0;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-  animation: page-agent-ink 300s linear forwards;
-  animation-delay: var(--page-ink-delay, 0ms);
-}
-.page-document .page-agent-ink.is-brief { animation-duration: 20s; }
-.page-document .page-agent-ink.page-remote-change[data-agent] {
-  animation: page-agent-ink 300s linear forwards;
-  animation-delay: var(--page-ink-delay, 0ms);
-}
-.page-document .page-agent-ink.is-brief.page-remote-change[data-agent] { animation-duration: 20s; }
-.page-document .page-agent-ink.is-writing {
-  animation: none;
-  background-color: color-mix(in oklab, var(--page-change-color) 28%, transparent);
-}
-.page-document .page-agent-ink.is-writing.page-remote-change[data-agent] { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .page-document :is(.page-remote-change, .page-agent-ink) { animation-timing-function: steps(1, end); }
+  :is(.page-document, .app-live-block-editor) .page-remote-change { animation-timing-function: steps(1, end); }
 }
 
 /*

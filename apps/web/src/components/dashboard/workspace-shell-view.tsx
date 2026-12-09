@@ -179,6 +179,7 @@ import { useConversationPages } from "@/components/pages/conversation-page-cards
 import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, ToolDetailSkeleton } from "./view-skeletons";
+import { DocumentSurface } from "@/components/document/document-surface";
 import { LazyPagesSurface } from "@/components/document/lazy-pages-surface";
 import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 
@@ -2443,25 +2444,72 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ? "Closed: only people you add can see it"
       : "Open: everyone in the Space can see it";
     return (
-  <div
+  <DocumentSurface
     className={cn(
-      "flex min-h-0 min-w-0 overflow-hidden",
+      "overflow-hidden",
       placement === "main" ? "flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
       !companion && placement === "main" && (selectedChannel || isDraftSurface) && desktopDetailsOpen && "app-has-details-rail",
       !selectedChannel && !isDraftSurface && "hidden md:flex"
     )}
-    data-testid={placement === "main" ? undefined : "page-conversation"}
+    testId={placement === "main" ? undefined : "page-conversation"}
+    mainAs="section"
+    mainClassName={cn("app-message-surface relative overflow-hidden",
+      mobileChannelDetailsOpen && "max-md:invisible max-md:[content-visibility:hidden]")}
+    mainTestId={isDraftSurface ? "new-conversation" : undefined}
+    mainInert={mobileChannelDetailsOpen}
+    detailsDrawer={
+      <>
+        {!companion && isDraftSurface && desktopDetailsOpen && (
+          <aside
+            aria-hidden="true"
+            data-details-drawer="new-conversation-placeholder"
+            className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+          />
+        )}
+        {!companion && !isDraftSurface && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
+          channel={deferredDetailsChannel}
+          space={currentSpace}
+          workspaces={projects}
+          token={token}
+          connectorRevision={latestChannelConnectorStateMessageId(deferredDetailsRenderableHistory)}
+          currentUserMemberId={humanMemberId}
+          currentUserId={user.id}
+          timeline={deferredDetailsTimeline}
+          timelineScrollRef={timelineScrollRef}
+          events={events}
+          stoppingAgentInstanceIds={stoppingAgentInstanceIds}
+          reborningAgentInstanceIds={reborningAgentInstanceIds}
+          onStopAgentInstance={stopDockInstance}
+          onInterruptAgentInstance={interruptDockInstance}
+          onRebornAgentInstance={rebornDockInstance}
+          onHandoffAgentInstance={handoffDockInstance}
+          onOpenAgentTrace={openAgentTraceStable}
+          onJumpToMessage={handleTimelineJumpToMessage}
+          onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
+          onPrefillCommand={canUseSelectedChannel ? handleDocumentPrefillCommand : undefined}
+          onManageApps={manageSelectedApps}
+          onRenameChannel={currentSpace && deferredDetailsChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
+          renamingChannel={renamingChannelId === deferredDetailsChannel.id}
+          onVisibilityChange={currentSpace && deferredDetailsChannel && (deferredDetailsChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
+          updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
+          onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
+          onOpenSearch={openWorkspaceSearch}
+          mobileOverlayOpen={mobileChannelDetailsOpen}
+          mobileOverlayMode={mobileDetailsOverlayMode}
+          onCloseMobileOverlay={closeDetailsOverlay}
+          canEditCollaborators={canUseSelectedChannel}
+          collaboratorMachines={machines}
+          webPages={ownWebPages}
+          channelCreating={deferredDetailsChannel.id === selectedChannel?.id ? selectedChannelCreating : false}
+          hasOlderMessages={!isDraftSurface && historyRenderAuthorized && deferredDetailsChannel.id === selectedChannel?.id && hasOlderMessages}
+        />}
+      </>
+    }
   >
     {/* The phone's Channel details sheet covers the whole screen. Underneath, the conversation keeps
         its rows and scroll position but stops painting and animating: its glass, work dock and
         timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager). */}
-    <section
-      className={cn("app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden",
-        mobileChannelDetailsOpen && "max-md:invisible max-md:[content-visibility:hidden]")}
-      data-testid={isDraftSurface ? "new-conversation" : undefined}
-      inert={mobileChannelDetailsOpen}
-    >
       <AnimationActivityScope active={!mobileChannelDetailsOpen}>
       {placement === "main" && searchInMessageColumn && workspaceSearchDrawer}
       {companion && (
@@ -2660,53 +2708,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       );
       })()}
       </AnimationActivityScope>
-    </section>
-
-    {!companion && isDraftSurface && desktopDetailsOpen && (
-      <aside
-        aria-hidden="true"
-        data-details-drawer="new-conversation-placeholder"
-        className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
-      />
-    )}
-    {!companion && !isDraftSurface && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && deferredDetailsChannel && <ChannelDetails
-      channel={deferredDetailsChannel}
-      space={currentSpace}
-      workspaces={projects}
-      token={token}
-      connectorRevision={latestChannelConnectorStateMessageId(deferredDetailsRenderableHistory)}
-      currentUserMemberId={humanMemberId}
-      currentUserId={user.id}
-      timeline={deferredDetailsTimeline}
-      timelineScrollRef={timelineScrollRef}
-      events={events}
-      stoppingAgentInstanceIds={stoppingAgentInstanceIds}
-      reborningAgentInstanceIds={reborningAgentInstanceIds}
-      onStopAgentInstance={stopDockInstance}
-      onInterruptAgentInstance={interruptDockInstance}
-      onRebornAgentInstance={rebornDockInstance}
-      onHandoffAgentInstance={handoffDockInstance}
-      onOpenAgentTrace={openAgentTraceStable}
-      onJumpToMessage={handleTimelineJumpToMessage}
-      onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
-      onPrefillCommand={canUseSelectedChannel ? handleDocumentPrefillCommand : undefined}
-      onManageApps={manageSelectedApps}
-      onRenameChannel={currentSpace && deferredDetailsChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
-      renamingChannel={renamingChannelId === deferredDetailsChannel.id}
-      onVisibilityChange={currentSpace && deferredDetailsChannel && (deferredDetailsChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
-      updatingVisibility={updatingChannelVisibilityId === deferredDetailsChannel.id}
-      onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
-      onOpenSearch={openWorkspaceSearch}
-      mobileOverlayOpen={mobileChannelDetailsOpen}
-      mobileOverlayMode={mobileDetailsOverlayMode}
-      onCloseMobileOverlay={closeDetailsOverlay}
-      canEditCollaborators={canUseSelectedChannel}
-      collaboratorMachines={machines}
-      webPages={ownWebPages}
-      channelCreating={deferredDetailsChannel.id === selectedChannel?.id ? selectedChannelCreating : false}
-      hasOlderMessages={!isDraftSurface && historyRenderAuthorized && deferredDetailsChannel.id === selectedChannel?.id && hasOlderMessages}
-    />}
-  </div>
+  </DocumentSurface>
     );
   };
   const channelConversationSurface = renderConversationSurface("main");
