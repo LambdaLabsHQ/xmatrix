@@ -1,10 +1,37 @@
 "use client";
 
-import { commentInlineAnchorAlignment, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
+import {
+  commentInlineAnchorAlignment,
+  commentVisualLineCompare,
+  commentVisualLineSlotPos,
+} from "@xmatrix/core-mbt";
 
 export const INLINE_COMMENT_CARD_MAX_WIDTH_PX = 448;
 export const INLINE_COMMENT_POINTER_INSET_PX = 18;
 const INLINE_COMMENT_LINE_WRAP_TOLERANCE_PX = 2;
+
+/**
+ * Shared slot wrapper class resetting inherited block typography (e.g. inside
+ * headings, blockquotes, lists, or bold/italic runs) so embedded comment cards
+ * always render with clean body typography.
+ */
+export const INLINE_COMMENT_SLOT_CLASS_NAME =
+  "block w-full font-sans text-[13px] font-normal not-italic leading-normal tracking-normal text-left whitespace-normal";
+
+const SKIP_MEASURE_SELECTOR =
+  "[data-inline-comment-slot='true'], [data-page-cursor='true'], ul, ol";
+
+export interface VisualBox {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+export interface ElementContentBox {
+  readonly left: number;
+  readonly width: number;
+}
 
 export interface InlineCommentAnchorAlignment {
   readonly cardLeft: number;
@@ -28,10 +55,32 @@ export const EMPTY_READ_COMMENT_LAYOUT: MeasuredReadCommentLayout = {
   alignments: new Map(),
 };
 
-interface TextNodeRun {
-  readonly node: Text;
-  readonly start: number;
-  readonly end: number;
+type MeasuredBlockRun =
+  | { readonly kind: "text"; readonly node: Text; readonly start: number; readonly end: number }
+  | { readonly kind: "atomic"; readonly el: Element; readonly start: number; readonly end: number };
+
+interface SlotBlockOwner {
+  readonly blockEl: HTMLElement;
+  readonly canSplit: boolean;
+  /** True when `<xmatrix-comment-slot>` mounts inside `blockEl` (tight `<li>` / task-list body) rather than as its sibling. */
+  readonly slotParentIsSelf: boolean;
+}
+
+export function escapeAttributeValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/gu, "\\$&");
+}
+
+export function compareVisualLineBoxes(ref: VisualBox, cand: VisualBox): -1 | 0 | 1 {
+  return commentVisualLineCompare({
+    refTop: ref.top,
+    refBottom: ref.bottom,
+    candTop: cand.top,
+    candBottom: cand.bottom,
+    edgeTolerance: INLINE_COMMENT_LINE_WRAP_TOLERANCE_PX,
+  });
 }
 
 export function computeInlineCommentAlignment(input: {
@@ -56,28 +105,128 @@ export function computeInlineCommentAlignment(input: {
   });
 }
 
-export function lastNonEmptyClientRect(element: Element): DOMRect | null {
-  const rects = element.getClientRects();
-  for (let i = rects.length - 1; i >= 0; i -= 1) {
-    const rect = rects[i];
-    if (rect && (rect.width > 0 || rect.height > 0)) return rect;
-  }
-  const bounding = element.getBoundingClientRect();
-  return bounding.width > 0 || bounding.height > 0 ? bounding : null;
+function toVisualBox(rect: DOMRect | VisualBox): VisualBox {
+  return {
+    left: rect.left,
+    right: rect.right,
+    top: rect.top,
+    bottom: rect.bottom,
+  };
 }
 
-function collectBlockTextRuns(
+function collectElementNonEmptyRects(element: Element): VisualBox[] {
+  const out: VisualBox[] = [];
+  const rects = element.getClientRects();
+  for (let i = 0; i < rects.length; i += 1) {
+    const rect = rects[i];
+    if (rect && (rect.width > 0 || rect.height > 0)) out.push(toVisualBox(rect));
+  }
+  if (out.length === 0) {
+    const bounding = element.getBoundingClientRect();
+    if (bounding.width > 0 || bounding.height > 0) out.push(toVisualBox(bounding));
+  }
+  return out;
+}
+
+function firstNonEmptyVisualBox(element: Element): VisualBox | null {
+  const rects = collectElementNonEmptyRects(element);
+  return rects[0] ?? null;
+}
+
+function lastNonEmptyVisualBox(element: Element): VisualBox | null {
+  const rects = collectElementNonEmptyRects(element);
+  return rects.length > 0 ? rects[rects.length - 1]! : null;
+}
+
+/**
+ * Computes the exact union box of ALL highlighted fragments lying on the
+ * highlight's final visual line (pure geometry; also directly unit-testable).
+ *
+ * Ensures highlights spanning inline marks (e.g. plain prose + `` `code` `` +
+ * `**bold**` on the same visual line) align the card & upward pointer to the
+ * full highlighted phrase on that line rather than only the final `<span>`.
+ */
+export function unionLastVisualLineBoxes(boxes: readonly VisualBox[]): VisualBox | null {
+  if (boxes.length === 0) return null;
+  let seed = boxes[0]!;
+  for (let i = 1; i < boxes.length; i += 1) {
+    const box = boxes[i]!;
+    const cmp = compareVisualLineBoxes(seed, box);
+    if (cmp > 0) {
+      seed = box;
+    } else if (cmp === 0 && (box.bottom - box.top) > (seed.bottom - seed.top)) {
+      seed = box;
+    }
+  }
+  let left = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const box of boxes) {
+    if (compareVisualLineBoxes(seed, box) !== 0) continue;
+    left = Math.min(left, box.left);
+    right = Math.max(right, box.right);
+    top = Math.min(top, box.top);
+    bottom = Math.max(bottom, box.bottom);
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return seed;
+  return { left, right, top, bottom };
+}
+
+/**
+ * Measures the full last-visual-line bounding box across every rendered
+ * `[data-comment-id="..."]` span belonging to one comment anchor.
+ */
+export function measureAnchorLastVisualLine(spans: Iterable<Element>): VisualBox | null {
+  const boxes: VisualBox[] = [];
+  for (const span of spans) {
+    boxes.push(...collectElementNonEmptyRects(span));
+  }
+  return unionLastVisualLineBoxes(boxes);
+}
+
+function parseCssPx(value: string | undefined): number {
+  if (!value) return 0;
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/**
+ * Measures the CSS content-box horizontal geometry of `element`, subtracting
+ * borders and horizontal padding so `cardLeft` and `maxWidth` match the exact
+ * coordinate frame of `marginLeft` / `100%` inside `<div data-inline-comment-slot>`.
+ */
+export function measureElementContentBox(element: Element): ElementContentBox {
+  const rect = element.getBoundingClientRect();
+  const win = element.ownerDocument?.defaultView;
+  const style = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(element) : null;
+  const insetLeft = parseCssPx(style?.borderLeftWidth) + parseCssPx(style?.paddingLeft);
+  const insetRight = parseCssPx(style?.borderRightWidth) + parseCssPx(style?.paddingRight);
+  return {
+    left: rect.left + insetLeft,
+    width: Math.max(0, rect.width - insetLeft - insetRight),
+  };
+}
+
+function readAtomicHastLen(el: Element): number | null {
+  const raw = el.getAttribute("data-hast-len");
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function collectBlockRuns(
   blockEl: Element,
-  skipSelector = "[data-inline-comment-slot='true'], ul, ol",
-): { readonly runs: readonly TextNodeRun[]; readonly totalLength: number } {
-  const runs: TextNodeRun[] = [];
+  skipSelector = SKIP_MEASURE_SELECTOR,
+): { readonly runs: readonly MeasuredBlockRun[]; readonly totalLength: number } {
+  const runs: MeasuredBlockRun[] = [];
   let offset = 0;
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const text = node as Text;
       const len = text.data.length;
       if (len > 0) {
-        runs.push({ node: text, start: offset, end: offset + len });
+        runs.push({ kind: "text", node: text, start: offset, end: offset + len });
         offset += len;
       }
       return;
@@ -85,6 +234,12 @@ function collectBlockTextRuns(
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as Element;
     if (el !== blockEl && el.matches(skipSelector)) return;
+    const atomicLen = el !== blockEl ? readAtomicHastLen(el) : null;
+    if (atomicLen !== null) {
+      runs.push({ kind: "atomic", el, start: offset, end: offset + atomicLen });
+      offset += atomicLen;
+      return;
+    }
     for (let child = el.firstChild; child; child = child.nextSibling) {
       walk(child);
     }
@@ -93,10 +248,10 @@ function collectBlockTextRuns(
   return { runs, totalLength: offset };
 }
 
-function locateCharInRuns(
-  runs: readonly TextNodeRun[],
+function locateOffsetInRuns(
+  runs: readonly MeasuredBlockRun[],
   charOffset: number,
-): { readonly node: Text; readonly localOffset: number; readonly ch: string } | null {
+): { readonly run: MeasuredBlockRun; readonly localOffset: number } | null {
   let lo = 0;
   let hi = runs.length - 1;
   while (lo <= hi) {
@@ -107,51 +262,68 @@ function locateCharInRuns(
     } else if (charOffset >= run.end) {
       lo = mid + 1;
     } else {
-      const localOffset = charOffset - run.start;
-      return { node: run.node, localOffset, ch: run.node.data[localOffset] ?? "" };
+      return { run, localOffset: charOffset - run.start };
     }
   }
   return null;
 }
 
-function measureDirectCharRect(
+function measureDirectOffsetBox(
   range: Range,
-  runs: readonly TextNodeRun[],
+  runs: readonly MeasuredBlockRun[],
   charOffset: number,
-): DOMRect | null {
-  const loc = locateCharInRuns(runs, charOffset);
+  edge: "start" | "end" = "start",
+): VisualBox | null {
+  const loc = locateOffsetInRuns(runs, charOffset);
   if (!loc) return null;
-  range.setStart(loc.node, loc.localOffset);
-  range.setEnd(loc.node, loc.localOffset + 1);
+  if (loc.run.kind === "atomic") {
+    return edge === "end" ? lastNonEmptyVisualBox(loc.run.el) : firstNonEmptyVisualBox(loc.run.el);
+  }
+  range.setStart(loc.run.node, loc.localOffset);
+  range.setEnd(loc.run.node, loc.localOffset + 1);
   const rects = range.getClientRects();
   for (let i = 0; i < rects.length; i += 1) {
     const rect = rects[i];
-    if (rect && rect.height > 0 && rect.width > 0) return rect;
+    if (rect && rect.height > 0 && rect.width > 0) return toVisualBox(rect);
   }
   const rect = range.getBoundingClientRect();
-  return rect.height > 0 && rect.width > 0 ? rect : null;
+  return rect.height > 0 && rect.width > 0 ? toVisualBox(rect) : null;
 }
 
-function measureVisibleCharTopAtOrAfter(
+function measureVisibleBoxAtOrAfter(
   range: Range,
-  runs: readonly TextNodeRun[],
+  runs: readonly MeasuredBlockRun[],
   startOffset: number,
   totalLength: number,
-): number | null {
-  for (let idx = startOffset; idx < totalLength; idx += 1) {
-    const rect = measureDirectCharRect(range, runs, idx);
-    if (rect) return rect.top;
+): VisualBox | null {
+  let idx = startOffset;
+  while (idx < totalLength) {
+    const loc = locateOffsetInRuns(runs, idx);
+    if (!loc) return null;
+    if (loc.run.kind === "atomic") {
+      const box = firstNonEmptyVisualBox(loc.run.el);
+      if (box) return box;
+      idx = loc.run.end;
+      continue;
+    }
+    const box = measureDirectOffsetBox(range, runs, idx, "start");
+    if (box) return box;
+    idx += 1;
   }
   return null;
 }
 
 function findAnchorEndOffsetInRuns(
-  runs: readonly TextNodeRun[],
-  anchorSpan: Element,
+  runs: readonly MeasuredBlockRun[],
+  anchorSpans: readonly Element[],
 ): number | undefined {
   let endOffset: number | undefined;
   for (const run of runs) {
-    if (anchorSpan.contains(run.node)) {
+    const targetNode: Node = run.kind === "text" ? run.node : run.el;
+    const matched = anchorSpans.some(
+      (span) => span === targetNode || span.contains(targetNode) || (run.kind === "atomic" && run.el.contains(span)),
+    );
+    if (matched) {
       endOffset = run.end;
     }
   }
@@ -159,60 +331,82 @@ function findAnchorEndOffsetInRuns(
 }
 
 /**
- * Finds the exact rendered character offset inside `blockEl` where the visual
- * line containing `anchorSpan` ends (pushing only subsequent visual lines below
- * the comment card without breaking the highlighted line).
+ * Finds the exact HAST-aligned character offset inside `blockEl` where the
+ * visual line containing `anchorSpans` ends (pushing only subsequent visual
+ * lines below the comment card without breaking the highlighted line or
+ * splitting inside an atomic reference/mention chip).
  */
 export function findVisualLineEndOffsetInElement(
   blockEl: Element,
-  anchorSpan: Element,
-  anchorBottom: number,
+  anchorSpans: readonly Element[],
+  anchorLineBox: VisualBox,
 ): { readonly anchorEndOffset: number; readonly lineEndOffset: number; readonly totalLength: number } | null {
   const doc = blockEl.ownerDocument;
-  const { runs, totalLength } = collectBlockTextRuns(blockEl);
+  const { runs, totalLength } = collectBlockRuns(blockEl);
   if (totalLength === 0) return null;
-  const anchorEndOffset = findAnchorEndOffsetInRuns(runs, anchorSpan);
+  const anchorEndOffset = findAnchorEndOffsetInRuns(runs, anchorSpans);
   if (anchorEndOffset === undefined) return null;
   if (anchorEndOffset >= totalLength) {
     return { anchorEndOffset, lineEndOffset: totalLength, totalLength };
   }
 
   const range = doc.createRange();
-  const nextLineThreshold = anchorBottom - INLINE_COMMENT_LINE_WRAP_TOLERANCE_PX;
 
-  // Fast path: check if the trailing text of this block stays on the same visual line.
-  let lastVisibleTop: number | null = null;
+  // Fast path: check if the trailing visible character/chip stays on the same visual line.
+  let lastVisibleBox: VisualBox | null = null;
   for (let idx = totalLength - 1; idx >= anchorEndOffset; idx -= 1) {
-    const rect = measureDirectCharRect(range, runs, idx);
-    if (rect) {
-      lastVisibleTop = rect.top;
+    const loc = locateOffsetInRuns(runs, idx);
+    if (!loc) continue;
+    if (loc.run.kind === "atomic") {
+      const box = lastNonEmptyVisualBox(loc.run.el);
+      if (box) {
+        lastVisibleBox = box;
+        break;
+      }
+      idx = loc.run.start;
+      continue;
+    }
+    const box = measureDirectOffsetBox(range, runs, idx, "end");
+    if (box) {
+      lastVisibleBox = box;
       break;
     }
   }
-  if (lastVisibleTop === null || lastVisibleTop < nextLineThreshold) {
+  if (!lastVisibleBox || compareVisualLineBoxes(anchorLineBox, lastVisibleBox) <= 0) {
     return { anchorEndOffset, lineEndOffset: totalLength, totalLength };
   }
 
-  // Binary search for the first offset whose visible character starts on the next visual line.
+  // Binary search for the first offset whose visible character/chip starts on a subsequent visual line.
   let lo = anchorEndOffset;
   let hi = totalLength - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    const top = measureVisibleCharTopAtOrAfter(range, runs, mid, totalLength);
-    if (top !== null && top >= nextLineThreshold) {
+    const box = measureVisibleBoxAtOrAfter(range, runs, mid, totalLength);
+    if (box && compareVisualLineBoxes(anchorLineBox, box) > 0) {
       hi = mid;
     } else {
       lo = mid + 1;
     }
   }
 
-  // Keep any wrapping space/tab/newline attached to the end of the upper visual line
-  // so the continuation line never starts with a stray leading space or blank line.
+  // Never split inside an atomic chip (`page:<id>`, `@mention`, etc.).
+  const landed = locateOffsetInRuns(runs, lo);
+  if (landed?.run.kind === "atomic" && lo > landed.run.start && lo < landed.run.end) {
+    const chipStartBox = firstNonEmptyVisualBox(landed.run.el);
+    lo = chipStartBox && compareVisualLineBoxes(anchorLineBox, chipStartBox) > 0
+      ? landed.run.start
+      : landed.run.end;
+  }
+
+  // Keep wrapping space/tab/newline attached to the upper visual line so the
+  // continuation line never starts with a stray leading space or blank line.
   while (lo < totalLength) {
-    const loc = locateCharInRuns(runs, lo);
-    if (!loc || !/[ \t\r\n]/u.test(loc.ch)) break;
-    const direct = measureDirectCharRect(range, runs, lo);
-    if (!direct || direct.top < nextLineThreshold) {
+    const loc = locateOffsetInRuns(runs, lo);
+    if (!loc || loc.run.kind !== "text") break;
+    const ch = loc.run.node.data[loc.localOffset] ?? "";
+    if (!/[ \t\r\n]/u.test(ch)) break;
+    const direct = measureDirectOffsetBox(range, runs, lo, "start");
+    if (!direct || compareVisualLineBoxes(anchorLineBox, direct) <= 0) {
       lo += 1;
       continue;
     }
@@ -222,21 +416,15 @@ export function findVisualLineEndOffsetInElement(
   return { anchorEndOffset, lineEndOffset: lo, totalLength };
 }
 
-function escapeAttributeValue(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-    return CSS.escape(value);
-  }
-  return value.replace(/["\\]/gu, "\\$&");
-}
-
-function findOwningLeafBlock(anchorEl: Element, rootEl: HTMLElement): HTMLElement | null {
+function findOwningSlotBlock(anchorEl: Element, rootEl: HTMLElement): SlotBlockOwner | null {
   let cursor: Element | null = anchorEl.parentElement;
   while (cursor && cursor !== rootEl) {
     const tag = cursor.tagName.toLowerCase();
+    if (tag === "p") {
+      return { blockEl: cursor as HTMLElement, canSplit: true, slotParentIsSelf: false };
+    }
     if (
-      tag === "p"
-      || tag === "li"
-      || tag === "h1"
+      tag === "h1"
       || tag === "h2"
       || tag === "h3"
       || tag === "h4"
@@ -245,44 +433,119 @@ function findOwningLeafBlock(anchorEl: Element, rootEl: HTMLElement): HTMLElemen
       || tag === "pre"
       || tag === "table"
     ) {
-      return cursor as HTMLElement;
+      return { blockEl: cursor as HTMLElement, canSplit: false, slotParentIsSelf: false };
+    }
+    if (
+      tag === "div"
+      && cursor.parentElement?.tagName.toLowerCase() === "li"
+      && cursor.parentElement.classList.contains("task-list-item")
+    ) {
+      return { blockEl: cursor as HTMLElement, canSplit: true, slotParentIsSelf: true };
+    }
+    if (tag === "li") {
+      return { blockEl: cursor as HTMLElement, canSplit: true, slotParentIsSelf: true };
     }
     cursor = cursor.parentElement;
   }
   return null;
 }
 
+function hasDirectOwnedNonProseWidget(blockEl: HTMLElement): boolean {
+  const walk = (node: Element): boolean => {
+    for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+      const tag = child.tagName.toLowerCase();
+      if (tag === "ul" || tag === "ol") continue;
+      if (
+        child.getAttribute("data-inline-comment-slot") === "true"
+        || child.getAttribute("data-page-cursor") === "true"
+      ) {
+        return true;
+      }
+      if (walk(child)) return true;
+    }
+    return false;
+  };
+  return walk(blockEl);
+}
+
+function stripNonProseDescendants(root: Element): void {
+  const toRemove: Element[] = [];
+  const walk = (node: Element): void => {
+    for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+      const tag = child.tagName.toLowerCase();
+      if (
+        tag === "ul"
+        || tag === "ol"
+        || child.getAttribute("data-inline-comment-slot") === "true"
+        || child.getAttribute("data-page-cursor") === "true"
+      ) {
+        toRemove.push(child);
+        continue;
+      }
+      walk(child);
+    }
+  };
+  walk(root);
+  for (const el of toRemove) el.remove();
+}
+
+function copyComputedTypography(source: HTMLElement, target: HTMLElement): void {
+  const win = source.ownerDocument?.defaultView;
+  if (!win || typeof win.getComputedStyle !== "function") return;
+  const computed = win.getComputedStyle(source);
+  target.style.fontFamily = computed.fontFamily;
+  target.style.fontSize = computed.fontSize;
+  target.style.fontWeight = computed.fontWeight;
+  target.style.fontStyle = computed.fontStyle;
+  target.style.lineHeight = computed.lineHeight;
+  target.style.letterSpacing = computed.letterSpacing;
+  target.style.wordSpacing = computed.wordSpacing;
+  target.style.whiteSpace = computed.whiteSpace;
+  target.style.overflowWrap = computed.overflowWrap;
+  target.style.wordBreak = computed.wordBreak;
+  target.style.textIndent = computed.textIndent;
+}
+
 function withUnsplitMeasurementBlock<T>(
-  blockEl: HTMLElement,
+  owner: SlotBlockOwner,
   rootEl: HTMLElement,
-  measure: (measureEl: HTMLElement, containerWidth: number, containerLeft: number) => T,
+  measure: (
+    measureEl: HTMLElement,
+    slotWidth: number,
+    anchorOriginLeft: number,
+  ) => T,
 ): T {
+  const { blockEl, slotParentIsSelf } = owner;
   const splitGroup = blockEl.dataset.commentSplitGroup;
   const tag = blockEl.tagName.toLowerCase();
-  const blockRect = blockEl.getBoundingClientRect();
-  const containerWidth = blockRect.width > 0 ? blockRect.width : rootEl.getBoundingClientRect().width;
-  const containerLeft = blockRect.width > 0 ? blockRect.left : rootEl.getBoundingClientRect().left;
+  const blockBox = measureElementContentBox(blockEl);
+  const slotContainer = slotParentIsSelf ? blockEl : (blockEl.parentElement ?? rootEl);
+  const rawSlotBox = measureElementContentBox(slotContainer);
+  const rootBox = measureElementContentBox(rootEl);
+  const slotBox = rawSlotBox.width > 0 ? rawSlotBox : rootBox;
+  const measureWidth = blockBox.width > 0 ? blockBox.width : slotBox.width;
 
   const isSplitParagraph = tag === "p" && Boolean(splitGroup);
-  const isTightSplitListItem =
-    tag === "li"
-    && Array.from(blockEl.children).some((child) => child.getAttribute("data-inline-comment-slot") === "true");
+  const needsStrippedClone = isSplitParagraph || (owner.canSplit && hasDirectOwnedNonProseWidget(blockEl));
 
-  if (!isSplitParagraph && !isTightSplitListItem) {
-    return measure(blockEl, containerWidth, containerLeft);
+  if (!needsStrippedClone) {
+    return measure(blockEl, slotBox.width, slotBox.left);
   }
 
   const doc = rootEl.ownerDocument;
   const clone = doc.createElement(tag === "p" ? "p" : "div");
   clone.className = blockEl.className;
+  copyComputedTypography(blockEl, clone);
   clone.style.position = "absolute";
   clone.style.visibility = "hidden";
   clone.style.pointerEvents = "none";
   clone.style.left = "0";
   clone.style.top = "0";
   clone.style.margin = "0";
-  clone.style.width = `${containerWidth}px`;
-  clone.style.boxSizing = "border-box";
+  clone.style.padding = "0";
+  clone.style.border = "0";
+  clone.style.width = `${measureWidth}px`;
+  clone.style.boxSizing = "content-box";
 
   if (isSplitParagraph && splitGroup) {
     const parent = blockEl.parentElement ?? rootEl;
@@ -296,22 +559,19 @@ function withUnsplitMeasurementBlock<T>(
     }
   } else {
     for (let child = blockEl.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === Node.ELEMENT_NODE) {
-        const el = child as Element;
-        const childTag = el.tagName.toLowerCase();
-        if (el.getAttribute("data-inline-comment-slot") === "true" || childTag === "ul" || childTag === "ol") {
-          continue;
-        }
-      }
       clone.appendChild(child.cloneNode(true));
     }
   }
+  stripNonProseDescendants(clone);
 
   const host = blockEl.parentElement ?? rootEl;
   host.appendChild(clone);
   try {
     const cloneRect = clone.getBoundingClientRect();
-    return measure(clone, cloneRect.width || containerWidth, cloneRect.left);
+    // Map clone-local X coordinates directly into the real slot container's content frame:
+    // `(anchorX - cloneRect.left) + (blockBox.left - slotBox.left) == anchorX - (cloneRect.left - (blockBox.left - slotBox.left))`.
+    const anchorOriginLeft = cloneRect.left - (blockBox.left - slotBox.left);
+    return measure(clone, slotBox.width || cloneRect.width, anchorOriginLeft);
   } finally {
     clone.remove();
   }
@@ -329,62 +589,63 @@ export function measureReadMessageCommentLayout(
   const alignments = new Map<string, InlineCommentAnchorAlignment>();
   if (commentIds.length === 0) return { lineBreaks, alignments };
 
-  const rootRect = rootEl.getBoundingClientRect();
-  if (rootRect.width <= 0) return { lineBreaks, alignments };
+  const rootBox = measureElementContentBox(rootEl);
+  if (rootBox.width <= 0) return { lineBreaks, alignments };
 
-  // Group anchors by their owning block (or split-group representative) so each
-  // block is measured at most once per pass.
-  const blockAnchors = new Map<HTMLElement, string[]>();
+  const blockAnchors = new Map<HTMLElement, { readonly owner: SlotBlockOwner; readonly ids: string[] }>();
   const unanchoredIds: string[] = [];
 
   for (const id of commentIds) {
-    const spans = rootEl.querySelectorAll(`[data-comment-id="${escapeAttributeValue(id)}"]`);
+    const spans = Array.from(rootEl.querySelectorAll(`[data-comment-id="${escapeAttributeValue(id)}"]`));
     const lastSpan = spans.length > 0 ? spans[spans.length - 1]! : null;
     if (!lastSpan) {
       unanchoredIds.push(id);
       continue;
     }
-    const owningBlock = findOwningLeafBlock(lastSpan, rootEl);
-    if (!owningBlock) {
-      const rect = lastNonEmptyClientRect(lastSpan);
+    const owner = findOwningSlotBlock(lastSpan, rootEl);
+    if (!owner) {
+      const anchorLine = measureAnchorLastVisualLine(spans);
       alignments.set(
         id,
-        rect
+        anchorLine
           ? computeInlineCommentAlignment({
               hasAnchor: true,
-              anchorLeft: rect.left - rootRect.left,
-              anchorRight: rect.right - rootRect.left,
-              containerWidth: rootRect.width,
+              anchorLeft: anchorLine.left - rootBox.left,
+              anchorRight: anchorLine.right - rootBox.left,
+              containerWidth: rootBox.width,
             })
           : DEFAULT_INLINE_COMMENT_ALIGNMENT,
       );
       continue;
     }
-    const splitGroup = owningBlock.dataset.commentSplitGroup;
+    const splitGroup = owner.blockEl.dataset.commentSplitGroup;
     const representative =
-      splitGroup && owningBlock.parentElement
-        ? (owningBlock.parentElement.querySelector(
+      splitGroup && owner.blockEl.parentElement
+        ? (owner.blockEl.parentElement.querySelector(
             `:scope > p[data-comment-split-group="${escapeAttributeValue(splitGroup)}"]`,
-          ) as HTMLElement | null) ?? owningBlock
-        : owningBlock;
-    const list = blockAnchors.get(representative);
-    if (list) list.push(id);
-    else blockAnchors.set(representative, [id]);
+          ) as HTMLElement | null) ?? owner.blockEl
+        : owner.blockEl;
+    const existing = blockAnchors.get(representative);
+    if (existing) {
+      existing.ids.push(id);
+    } else {
+      blockAnchors.set(representative, {
+        owner: representative === owner.blockEl ? owner : { ...owner, blockEl: representative },
+        ids: [id],
+      });
+    }
   }
 
   for (const id of unanchoredIds) {
     alignments.set(id, DEFAULT_INLINE_COMMENT_ALIGNMENT);
   }
 
-  for (const [blockEl, ids] of blockAnchors) {
-    const tag = blockEl.tagName.toLowerCase();
-    const canSplitBlock = tag === "p" || tag === "li";
-    withUnsplitMeasurementBlock(blockEl, rootEl, (measureEl, containerWidth, containerLeft) => {
+  for (const { owner, ids } of blockAnchors.values()) {
+    withUnsplitMeasurementBlock(owner, rootEl, (measureEl, slotWidth, anchorOriginLeft) => {
       for (const id of ids) {
-        const spans = measureEl.querySelectorAll(`[data-comment-id="${escapeAttributeValue(id)}"]`);
-        const lastSpan = spans.length > 0 ? spans[spans.length - 1]! : null;
-        const anchorRect = lastSpan ? lastNonEmptyClientRect(lastSpan) : null;
-        if (!lastSpan || !anchorRect) {
+        const spans = Array.from(measureEl.querySelectorAll(`[data-comment-id="${escapeAttributeValue(id)}"]`));
+        const anchorLine = measureAnchorLastVisualLine(spans);
+        if (spans.length === 0 || !anchorLine) {
           alignments.set(id, DEFAULT_INLINE_COMMENT_ALIGNMENT);
           continue;
         }
@@ -392,13 +653,13 @@ export function measureReadMessageCommentLayout(
           id,
           computeInlineCommentAlignment({
             hasAnchor: true,
-            anchorLeft: anchorRect.left - containerLeft,
-            anchorRight: anchorRect.right - containerLeft,
-            containerWidth,
+            anchorLeft: anchorLine.left - anchorOriginLeft,
+            anchorRight: anchorLine.right - anchorOriginLeft,
+            containerWidth: slotWidth,
           }),
         );
-        if (canSplitBlock) {
-          const visual = findVisualLineEndOffsetInElement(measureEl, lastSpan, anchorRect.bottom);
+        if (owner.canSplit) {
+          const visual = findVisualLineEndOffsetInElement(measureEl, spans, anchorLine);
           if (visual) {
             const decision = commentVisualLineSlotPos({
               canSplitBlock: true,
@@ -419,18 +680,13 @@ export function measureReadMessageCommentLayout(
   return { lineBreaks, alignments };
 }
 
-export function areReadCommentLayoutsEqual(
-  a: MeasuredReadCommentLayout,
-  b: MeasuredReadCommentLayout,
+export function mapsEqualAlignments(
+  a: ReadonlyMap<string, InlineCommentAnchorAlignment>,
+  b: ReadonlyMap<string, InlineCommentAnchorAlignment>,
 ): boolean {
-  if (a.lineBreaks.size !== b.lineBreaks.size || a.alignments.size !== b.alignments.size) {
-    return false;
-  }
-  for (const [key, val] of a.lineBreaks) {
-    if (b.lineBreaks.get(key) !== val) return false;
-  }
-  for (const [key, val] of a.alignments) {
-    const other = b.alignments.get(key);
+  if (a.size !== b.size) return false;
+  for (const [key, val] of a) {
+    const other = b.get(key);
     if (
       !other
       || other.cardLeft !== val.cardLeft
@@ -441,4 +697,22 @@ export function areReadCommentLayoutsEqual(
     }
   }
   return true;
+}
+
+export function mapsEqualNumbers(
+  a: ReadonlyMap<string, number>,
+  b: ReadonlyMap<string, number>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, val] of a) {
+    if (b.get(key) !== val) return false;
+  }
+  return true;
+}
+
+export function areReadCommentLayoutsEqual(
+  a: MeasuredReadCommentLayout,
+  b: MeasuredReadCommentLayout,
+): boolean {
+  return mapsEqualNumbers(a.lineBreaks, b.lineBreaks) && mapsEqualAlignments(a.alignments, b.alignments);
 }

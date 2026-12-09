@@ -76,3 +76,47 @@ test("liveBlockCommentDecorationList mounts mid-paragraph widgets at the exact v
   assert.equal(splitWidget.from, lineEndPmPos);
   assert.ok(splitWidget.from < doc.content.size - 1);
 });
+
+test("multi-paragraph and heading comment anchors mount beneath the final textblock without splitting headings", () => {
+  const { canSplitProseMirrorTextblock, resolveEndTextblockForRange } = require("./prosemirror-inline-comment-layout.ts");
+
+  const multiDoc = markdownToPageDoc("First paragraph alpha.\n\nSecond paragraph beta.");
+  const multiBody = editableMarkdownOf(multiDoc);
+  const start = multiBody.indexOf("alpha");
+  const end = multiBody.indexOf("beta") + "beta".length;
+  const multiMounts = [{
+    anchor: { commentMessageId: "c-multi", quote: multiBody.slice(start, end), range: { start, end } },
+    element: { nodeType: 1 },
+  }];
+  const multiDecs = DecorationSet.create(
+    multiDoc,
+    liveBlockCommentDecorationList(multiDoc, multiMounts, { current: null }),
+  ).find();
+  const multiWidget = multiDecs.find((d) => d.from === d.to);
+  assert.ok(multiWidget);
+  assert.equal(multiWidget.from, multiDoc.content.size, "multi-paragraph comment must mount after the second paragraph, not between paragraphs");
+
+  const endResolved = resolveEndTextblockForRange(multiDoc, 1, multiDoc.content.size - 1);
+  assert.ok(endResolved && endResolved.parent.textContent.includes("Second paragraph"));
+
+  assert.equal(canSplitProseMirrorTextblock("paragraph"), true);
+  assert.equal(canSplitProseMirrorTextblock("heading"), false);
+  assert.equal(canSplitProseMirrorTextblock("code_block"), false);
+
+  const headingDoc = markdownToPageDoc("# Long heading with comment target");
+  const headingBody = editableMarkdownOf(headingDoc);
+  const hStart = headingBody.indexOf("Long");
+  const hEnd = hStart + "Long".length;
+  const headingDecs = DecorationSet.create(
+    headingDoc,
+    liveBlockCommentDecorationList(
+      headingDoc,
+      [{ anchor: { commentMessageId: "c-h1", quote: "Long", range: { start: hStart, end: hEnd } }, element: { nodeType: 1 } }],
+      { current: null },
+      new Map([["c-h1", 10]]),
+    ),
+  ).find();
+  const headingWidget = headingDecs.find((d) => d.from === d.to);
+  assert.ok(headingWidget);
+  assert.equal(headingWidget.from, headingDoc.content.size, "heading comments stay intact beneath the heading");
+});

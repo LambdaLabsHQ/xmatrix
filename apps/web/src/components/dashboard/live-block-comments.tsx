@@ -7,12 +7,19 @@ import { Decoration, type EditorView } from "prosemirror-view";
 import { commentSlotPlacementDecision, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "./collaborative-selection";
 import {
-  computeInlineCommentAlignment,
-  DEFAULT_INLINE_COMMENT_ALIGNMENT,
-  lastNonEmptyClientRect,
+  INLINE_COMMENT_SLOT_CLASS_NAME,
+  mapsEqualAlignments,
+  mapsEqualNumbers,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
 import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
+import {
+  canSplitProseMirrorTextblock,
+  measureProseMirrorInlineCommentLayout,
+  observeProseMirrorCommentLayout,
+  resolveEndTextblockForRange,
+  type ProseMirrorCommentMeasurementTarget,
+} from "./prosemirror-inline-comment-layout";
 import { findAnchorQuoteRange, type ReductionAnchorReference } from "./reduction-request";
 
 interface CommentMount {
@@ -23,38 +30,6 @@ interface CommentMount {
 interface CommentDecorationCache {
   doc: DocNode;
   decorations: Decoration[];
-}
-
-export function escapeAttrValue(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-    return CSS.escape(value);
-  }
-  return value.replace(/["\\]/gu, "\\$&");
-}
-
-export function findProseMirrorVisualLineEndPos(
-  view: EditorView,
-  anchorEndPos: number,
-  textblockEndPos: number,
-  anchorBottom: number,
-): number {
-  if (anchorEndPos >= textblockEndPos) return textblockEndPos;
-  const threshold = anchorBottom - 2;
-  const endCoords = view.coordsAtPos(textblockEndPos);
-  if (endCoords.top < threshold) return textblockEndPos;
-
-  let lo = anchorEndPos;
-  let hi = textblockEndPos;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    const coords = view.coordsAtPos(mid);
-    if (coords.top >= threshold) {
-      hi = mid;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  return lo;
 }
 
 /**
@@ -80,16 +55,7 @@ export function liveBlockCommentDecorationList(
     const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
     const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
     const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
-    let resolved = range && from < to ? doc.resolve(Math.min(from + 1, to)) : null;
-    if (range && from < to && (!resolved || !resolved.parent.isTextblock)) {
-      for (let pos = from; pos <= to; pos += 1) {
-        const candidate = doc.resolve(pos);
-        if (candidate.parent.isTextblock) {
-          resolved = candidate;
-          break;
-        }
-      }
-    }
+    const resolved = range && from < to ? resolveEndTextblockForRange(doc, from, to) : null;
     const inTextblock = Boolean(resolved?.parent.isTextblock);
     const placement = commentSlotPlacementDecision({
       hasInlineRange: Boolean(range),
@@ -104,14 +70,15 @@ export function liveBlockCommentDecorationList(
       const canSplitBlock = Boolean(
         inTextblock
         && resolved
-        && resolved.parent.type.name !== "code_block"
+        && canSplitProseMirrorTextblock(resolved.parent.type.name)
         && visualLinePosById?.has(anchor.commentMessageId),
       );
       const textblockEnd = inTextblock && resolved ? resolved.end() : placement.widgetPos;
+      const anchorEndInBlock = Math.min(placement.highlightTo, textblockEnd);
       const measuredLineEnd = visualLinePosById?.get(anchor.commentMessageId) ?? textblockEnd;
       const visualSlot = commentVisualLineSlotPos({
         canSplitBlock,
-        anchorEndPos: placement.highlightTo,
+        anchorEndPos: anchorEndInBlock,
         lineEndPos: measuredLineEnd,
         blockEndPos: textblockEnd,
         blockAfterPos: placement.widgetPos,
@@ -145,33 +112,6 @@ export function liveBlockCommentDecorationList(
   return decorations.slice();
 }
 
-export function mapsEqualAlignments(
-  a: ReadonlyMap<string, InlineCommentAnchorAlignment>,
-  b: ReadonlyMap<string, InlineCommentAnchorAlignment>,
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, val] of a) {
-    const other = b.get(key);
-    if (
-      !other
-      || other.cardLeft !== val.cardLeft
-      || other.pointerLeft !== val.pointerLeft
-      || other.showPointer !== val.showPointer
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function mapsEqualNumbers(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, val] of a) {
-    if (b.get(key) !== val) return false;
-  }
-  return true;
-}
-
 export function useLiveBlockComments(
   view: EditorView | null,
   anchors: readonly ReductionAnchorReference[] | undefined,
@@ -186,110 +126,62 @@ export function useLiveBlockComments(
   const mountsRef = useRef<readonly CommentMount[]>([]);
   const visualLinePosRef = useRef<ReadonlyMap<string, number>>(new Map());
   const cache = useRef<CommentDecorationCache | null>(null);
+  const pendingMeasureAfterImeRef = useRef(false);
+  const scheduledFrameRef = useRef(0);
 
   const measureEditCommentAnchors = useCallback((activeView: EditorView) => {
     const currentMounts = mountsRef.current;
     if (currentMounts.length === 0 || activeView.isDestroyed) return;
+    if (activeView.composing) {
+      pendingMeasureAfterImeRef.current = true;
+      return;
+    }
+    pendingMeasureAfterImeRef.current = false;
 
     const doc = activeView.state.doc;
-    const ownerDoc = activeView.dom.ownerDocument;
-    const activeEl = ownerDoc.activeElement instanceof HTMLElement ? ownerDoc.activeElement : null;
-    const restoreFocus = Boolean(activeEl && currentMounts.some((m) => m.element.contains(activeEl)));
-    const selection =
-      restoreFocus && (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement)
-        ? {
-            start: activeEl.selectionStart,
-            end: activeEl.selectionEnd,
-            direction: activeEl.selectionDirection ?? undefined,
-          }
-        : null;
-
-    // Temporarily collapse mounted slots synchronously (pre-paint) to measure true
-    // natural visual line wraps and horizontal anchor coordinates without drift.
-    for (const mount of currentMounts) mount.element.style.display = "none";
-
-    const nextLinePos = new Map<string, number>();
-    const nextAlignments = new Map<string, InlineCommentAnchorAlignment>();
     const body = editableMarkdownOf(doc);
-    const editorRect = activeView.dom.getBoundingClientRect();
-
-    try {
-      for (const { anchor } of currentMounts) {
-        const id = anchor.commentMessageId;
-        const spans = activeView.dom.querySelectorAll(`[data-comment-id="${escapeAttrValue(id)}"]`);
-        const lastSpan = spans.length > 0 ? spans[spans.length - 1]! : null;
-        const anchorRect = lastSpan ? lastNonEmptyClientRect(lastSpan) : null;
-        if (!lastSpan || !anchorRect) {
-          nextAlignments.set(id, DEFAULT_INLINE_COMMENT_ALIGNMENT);
-          continue;
-        }
-        const blockEl = lastSpan.closest("p, li, h1, h2, h3, h4, h5, h6, pre, blockquote");
-        const containerRect =
-          blockEl && blockEl.getBoundingClientRect().width > 0
-            ? blockEl.getBoundingClientRect()
-            : editorRect;
-        nextAlignments.set(
-          id,
-          computeInlineCommentAlignment({
-            hasAnchor: true,
-            anchorLeft: anchorRect.left - containerRect.left,
-            anchorRight: anchorRect.right - containerRect.left,
-            containerWidth: containerRect.width,
-          }),
-        );
-
+    const targets: ProseMirrorCommentMeasurementTarget[] = currentMounts.map(({ anchor, element }) => ({
+      id: anchor.commentMessageId,
+      element,
+      resolveRange: () => {
         const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
-        if (!range) continue;
+        if (!range) return null;
         const from = proseMirrorPosOfMarkdownOffset(doc, range.start, body);
         const to = proseMirrorPosOfMarkdownOffset(doc, range.end, body);
-        if (from >= to || to > doc.content.size) continue;
-        let resolved = doc.resolve(Math.min(from + 1, to));
-        if (!resolved.parent.isTextblock) {
-          for (let pos = from; pos <= to; pos += 1) {
-            const candidate = doc.resolve(pos);
-            if (candidate.parent.isTextblock) {
-              resolved = candidate;
-              break;
-            }
-          }
-        }
-        if (resolved.parent.isTextblock && resolved.parent.type.name !== "code_block") {
-          const textblockEnd = resolved.end();
-          const lineEndPos = findProseMirrorVisualLineEndPos(
-            activeView,
-            to,
-            textblockEnd,
-            anchorRect.bottom,
-          );
-          const visualSlot = commentVisualLineSlotPos({
-            canSplitBlock: true,
-            anchorEndPos: to,
-            lineEndPos,
-            blockEndPos: textblockEnd,
-            blockAfterPos: resolved.after(),
-          });
-          if (visualSlot.splitInline) {
-            nextLinePos.set(id, visualSlot.slotPos);
-          }
-        }
-      }
-    } finally {
-      for (const mount of currentMounts) mount.element.style.display = "";
-      if (restoreFocus && activeEl && ownerDoc.activeElement !== activeEl) {
-        activeEl.focus({ preventScroll: true });
-        if (selection && (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement)) {
-          activeEl.setSelectionRange(selection.start, selection.end, selection.direction);
-        }
-      }
-    }
+        return from < to && to <= doc.content.size ? { from, to } : null;
+      },
+    }));
 
-    if (!mapsEqualNumbers(visualLinePosRef.current, nextLinePos)) {
-      visualLinePosRef.current = nextLinePos;
+    const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
+    if (!measured) return;
+
+    if (!mapsEqualNumbers(visualLinePosRef.current, measured.linePos)) {
+      visualLinePosRef.current = measured.linePos;
       cache.current = null;
       activeView.setProps({});
     }
-    setAlignments((prev) => (mapsEqualAlignments(prev, nextAlignments) ? prev : nextAlignments));
+    setAlignments((prev) => (mapsEqualAlignments(prev, measured.alignments) ? prev : measured.alignments));
   }, []);
+
+  const notifyDocChanged = useCallback(
+    (activeView: EditorView) => {
+      if (mountsRef.current.length === 0 || activeView.isDestroyed) return;
+      if (activeView.composing) {
+        pendingMeasureAfterImeRef.current = true;
+        return;
+      }
+      if (typeof window === "undefined") {
+        measureEditCommentAnchors(activeView);
+        return;
+      }
+      if (scheduledFrameRef.current) window.cancelAnimationFrame(scheduledFrameRef.current);
+      scheduledFrameRef.current = window.requestAnimationFrame(() => {
+        scheduledFrameRef.current = 0;
+        measureEditCommentAnchors(activeView);
+      });
+    },
+    [measureEditCommentAnchors],
+  );
 
   useLayoutEffect(() => {
     if (!view || view.isDestroyed) return;
@@ -300,7 +192,7 @@ export function useLiveBlockComments(
       const mountKey = anchor.stableKey ?? anchor.commentMessageId;
       const element = oldMounts.get(mountKey) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
-      element.className = "block w-full";
+      element.className = INLINE_COMMENT_SLOT_CLASS_NAME;
       return { anchor, element };
     });
     if (next.length === 0 && mountsRef.current.length === 0) return;
@@ -315,17 +207,18 @@ export function useLiveBlockComments(
       return;
     }
     measureEditCommentAnchors(view);
-
-    if (typeof ResizeObserver === "undefined") return;
-    let lastWidth = Math.round(view.dom.getBoundingClientRect().width);
-    const observer = new ResizeObserver((entries) => {
-      const width = Math.round(entries[0]?.contentRect.width ?? view.dom.getBoundingClientRect().width);
-      if (Math.abs(width - lastWidth) <= 1) return;
-      lastWidth = width;
-      measureEditCommentAnchors(view);
-    });
-    observer.observe(view.dom);
-    return () => observer.disconnect();
+    const stopObserving = observeProseMirrorCommentLayout(
+      view,
+      () => measureEditCommentAnchors(view),
+      pendingMeasureAfterImeRef,
+    );
+    return () => {
+      if (scheduledFrameRef.current && typeof window !== "undefined") {
+        window.cancelAnimationFrame(scheduledFrameRef.current);
+        scheduledFrameRef.current = 0;
+      }
+      stopObserving();
+    };
   }, [view, anchors, measureEditCommentAnchors]);
 
   const decorationsFor = useCallback(
@@ -336,6 +229,7 @@ export function useLiveBlockComments(
 
   return {
     decorationsFor,
+    notifyDocChanged,
     portals: renderSlot && mounts.map(({ anchor, element }) =>
       createPortal(
         renderSlot([anchor.commentMessageId], alignments),

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import {
   areReadCommentLayoutsEqual,
   EMPTY_READ_COMMENT_LAYOUT,
+  INLINE_COMMENT_SLOT_CLASS_NAME,
   measureReadMessageCommentLayout,
   type MeasuredReadCommentLayout,
 } from "./inline-comment-anchor-layout";
@@ -59,7 +60,7 @@ export function useReadInlineCommentLayout(options: {
       let host = store.get(mountKey);
       if (!host) {
         host = document.createElement("div");
-        host.className = "block w-full";
+        host.className = INLINE_COMMENT_SLOT_CLASS_NAME;
         store.set(mountKey, host);
       }
       map.set(anchor.commentMessageId, host);

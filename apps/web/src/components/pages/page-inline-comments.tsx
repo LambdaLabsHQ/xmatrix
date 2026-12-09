@@ -12,17 +12,18 @@ import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { PageComment } from "@/lib/pages/page-client";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "@/components/dashboard/collaborative-selection";
 import {
-  computeInlineCommentAlignment,
-  DEFAULT_INLINE_COMMENT_ALIGNMENT,
-  lastNonEmptyClientRect,
+  INLINE_COMMENT_SLOT_CLASS_NAME,
+  mapsEqualAlignments,
+  mapsEqualNumbers,
   type InlineCommentAnchorAlignment,
 } from "@/components/dashboard/inline-comment-anchor-layout";
 import {
-  escapeAttrValue,
-  findProseMirrorVisualLineEndPos,
-  mapsEqualAlignments,
-  mapsEqualNumbers,
-} from "@/components/dashboard/live-block-comments";
+  canSplitProseMirrorTextblock,
+  measureProseMirrorInlineCommentLayout,
+  observeProseMirrorCommentLayout,
+  resolveEndTextblockForRange,
+  type ProseMirrorCommentMeasurementTarget,
+} from "@/components/dashboard/prosemirror-inline-comment-layout";
 import type { CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import {
   collectPageCommentAwarenessCursors,
@@ -84,16 +85,6 @@ export function pageInlineCommentsPlugin(
       decorations: (state) => getDecorations()?.(state) ?? null,
     },
   });
-}
-
-function resolveTextblockForRange(doc: DocNode, from: number, to: number) {
-  const resolved = doc.resolve(Math.min(from + 1, to));
-  if (resolved.parent.isTextblock) return resolved;
-  for (let pos = from; pos <= to; pos += 1) {
-    const candidate = doc.resolve(pos);
-    if (candidate.parent.isTextblock) return candidate;
-  }
-  return null;
 }
 
 function fallbackPosForSection(doc: DocNode, blockId: string, defaultPos: number): number {
@@ -184,7 +175,7 @@ export function buildPageInlineCommentDecorations(
     const hasInlineRange = resolvedRange !== null;
     const from = resolvedRange?.from ?? 0;
     const to = resolvedRange?.to ?? 0;
-    const resolved = hasInlineRange ? resolveTextblockForRange(doc, from, to) : null;
+    const resolved = hasInlineRange ? resolveEndTextblockForRange(doc, from, to) : null;
     const inTextblock = Boolean(resolved?.parent.isTextblock);
     const placement = commentSlotPlacementDecision({
       hasInlineRange,
@@ -199,14 +190,15 @@ export function buildPageInlineCommentDecorations(
       const canSplitBlock = Boolean(
         inTextblock
         && resolved
-        && resolved.parent.type.name !== "code_block"
+        && canSplitProseMirrorTextblock(resolved.parent.type.name)
         && visualLinePosById.has(entry.id),
       );
       const textblockEnd = inTextblock && resolved ? resolved.end() : placement.widgetPos;
+      const anchorEndInBlock = Math.min(placement.highlightTo, textblockEnd);
       const measuredLineEnd = visualLinePosById.get(entry.id) ?? textblockEnd;
       const visualSlot = commentVisualLineSlotPos({
         canSplitBlock,
-        anchorEndPos: placement.highlightTo,
+        anchorEndPos: anchorEndInBlock,
         lineEndPos: measuredLineEnd,
         blockEndPos: textblockEnd,
         blockAfterPos: placement.widgetPos,
@@ -375,6 +367,7 @@ export function usePageInlineComments(input: {
   const visualLinePosRef = useRef<ReadonlyMap<string, number>>(new Map());
   const focusedRef = useRef<string | null>(focusedCommentId);
   focusedRef.current = focusedCommentId;
+  const pendingMeasureAfterImeRef = useRef(false);
 
   const triggerRefresh = useCallback((activeView: EditorView) => {
     if (activeView.isDestroyed) return;
@@ -382,83 +375,25 @@ export function usePageInlineComments(input: {
   }, []);
 
   const measureInlineSlots = useCallback((activeView: EditorView) => {
-    const currentMounts = mountsRef.current;
-    if (currentMounts.length === 0 || activeView.isDestroyed) return;
-
-    const ownerDoc = activeView.dom.ownerDocument;
-    const activeEl = ownerDoc.activeElement instanceof HTMLElement ? ownerDoc.activeElement : null;
-    const preserveFocus = Boolean(activeEl && currentMounts.some((mount) => mount.element.contains(activeEl)));
-    const textSelection =
-      preserveFocus && (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement)
-        ? {
-            start: activeEl.selectionStart,
-            end: activeEl.selectionEnd,
-            direction: activeEl.selectionDirection ?? undefined,
-          }
-        : null;
-
-    for (const mount of currentMounts) mount.element.style.display = "none";
-
-    const nextLinePos = new Map<string, number>();
-    const nextAlignments = new Map<string, InlineCommentAnchorAlignment>();
-    const editorRect = activeView.dom.getBoundingClientRect();
-
-    try {
-      for (const { entry } of currentMounts) {
-        const spans = activeView.dom.querySelectorAll(`[data-comment-id="${escapeAttrValue(entry.id)}"]`);
-        const lastSpan = spans.length > 0 ? spans[spans.length - 1]! : null;
-        const anchorRect = lastSpan ? lastNonEmptyClientRect(lastSpan) : null;
-        if (!lastSpan || !anchorRect) {
-          nextAlignments.set(entry.id, DEFAULT_INLINE_COMMENT_ALIGNMENT);
-          continue;
-        }
-        const blockEl = lastSpan.closest("p, li, h1, h2, h3, h4, h5, h6, pre, blockquote");
-        const containerRect =
-          blockEl && blockEl.getBoundingClientRect().width > 0
-            ? blockEl.getBoundingClientRect()
-            : editorRect;
-        nextAlignments.set(
-          entry.id,
-          computeInlineCommentAlignment({
-            hasAnchor: true,
-            anchorLeft: anchorRect.left - containerRect.left,
-            anchorRight: anchorRect.right - containerRect.left,
-            containerWidth: containerRect.width,
-          }),
-        );
-
-        const range = resolveInlineEntryRange(activeView.state, fragment, entry);
-        if (!range) continue;
-        const { from, to } = range;
-        const resolved = resolveTextblockForRange(activeView.state.doc, from, to);
-        if (resolved?.parent.isTextblock && resolved.parent.type.name !== "code_block") {
-          const textblockEnd = resolved.end();
-          const lineEndPos = findProseMirrorVisualLineEndPos(activeView, to, textblockEnd, anchorRect.bottom);
-          const visualSlot = commentVisualLineSlotPos({
-            canSplitBlock: true,
-            anchorEndPos: to,
-            lineEndPos,
-            blockEndPos: textblockEnd,
-            blockAfterPos: resolved.after(),
-          });
-          if (visualSlot.splitInline) nextLinePos.set(entry.id, visualSlot.slotPos);
-        }
-      }
-    } finally {
-      for (const mount of currentMounts) mount.element.style.display = "";
-      if (preserveFocus && activeEl && ownerDoc.activeElement !== activeEl) {
-        activeEl.focus({ preventScroll: true });
-        if (textSelection && (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement)) {
-          activeEl.setSelectionRange(textSelection.start, textSelection.end, textSelection.direction);
-        }
-      }
+    const targets: ProseMirrorCommentMeasurementTarget[] = mountsRef.current.map(({ entry, element }) => ({
+      id: entry.id,
+      element,
+      resolveRange: (targetView) => resolveInlineEntryRange(targetView.state, fragment, entry),
+    }));
+    if (targets.length === 0 || activeView.isDestroyed) return;
+    if (activeView.composing) {
+      pendingMeasureAfterImeRef.current = true;
+      return;
     }
+    pendingMeasureAfterImeRef.current = false;
+    const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
+    if (!measured) return;
 
-    if (!mapsEqualNumbers(visualLinePosRef.current, nextLinePos)) {
-      visualLinePosRef.current = nextLinePos;
+    if (!mapsEqualNumbers(visualLinePosRef.current, measured.linePos)) {
+      visualLinePosRef.current = measured.linePos;
       triggerRefresh(activeView);
     }
-    setAlignments((prev) => (mapsEqualAlignments(prev, nextAlignments) ? prev : nextAlignments));
+    setAlignments((prev) => (mapsEqualAlignments(prev, measured.alignments) ? prev : measured.alignments));
   }, [fragment, triggerRefresh]);
 
   useLayoutEffect(() => {
@@ -468,7 +403,7 @@ export function usePageInlineComments(input: {
       const element = prevElements.get(entry.key) ?? view.dom.ownerDocument.createElement("div");
       element.dataset.inlineCommentSlot = "true";
       element.contentEditable = "false";
-      element.className = "block w-full select-text";
+      element.className = `${INLINE_COMMENT_SLOT_CLASS_NAME} select-text`;
       return { entry, element };
     });
     if (nextMounts.length === 0 && mountsRef.current.length === 0) return;
@@ -482,17 +417,11 @@ export function usePageInlineComments(input: {
       return;
     }
     measureInlineSlots(view);
-
-    if (typeof ResizeObserver === "undefined") return;
-    let lastWidth = Math.round(view.dom.getBoundingClientRect().width);
-    const observer = new ResizeObserver((observed) => {
-      const width = Math.round(observed[0]?.contentRect.width ?? view.dom.getBoundingClientRect().width);
-      if (Math.abs(width - lastWidth) <= 1) return;
-      lastWidth = width;
-      measureInlineSlots(view);
-    });
-    observer.observe(view.dom);
-    return () => observer.disconnect();
+    return observeProseMirrorCommentLayout(
+      view,
+      () => measureInlineSlots(view),
+      pendingMeasureAfterImeRef,
+    );
   }, [entries, measureInlineSlots, triggerRefresh, view]);
 
   useLayoutEffect(() => {
