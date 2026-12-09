@@ -218,7 +218,17 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
       );
     }
   }
-  assert.match(webJob, /key: turbo-\$\{\{ runner\.os \}\}-\$\{\{ matrix\.scope \}\}-(?:.+?-)?\$\{\{ github\.sha \}\}/u);
+  assert.match(webJob, /uses: \.\/\.github\/actions\/scoped-turbo-cache-restore/u);
+  assert.match(webJob, /uses: \.\/\.github\/actions\/scoped-turbo-cache-save/u);
+  assert.match(webJob, /scope: \$\{\{ matrix\.scope \}\}/u);
+  const restoreAction = fs.readFileSync(
+    path.join(repositoryRoot, ".github/actions/scoped-turbo-cache-restore/action.yml"),
+    "utf8",
+  );
+  assert.match(
+    restoreAction,
+    /key: turbo-\$\{\{ runner\.os \}\}-\$\{\{ inputs\.scope \}\}-(?:.+?-)?\$\{\{ github\.sha \}\}/u,
+  );
   assert.match(webJob, /runner\.environment == 'github-hosted' && matrix\.next/u);
   assert.doesNotMatch(webJob, /matrix\.primary && 'web'/u);
 });

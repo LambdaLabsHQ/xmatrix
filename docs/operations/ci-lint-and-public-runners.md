@@ -186,8 +186,9 @@ Because pull requests can read `refs/heads/main` caches but not sibling PR
 caches — and `ci.yml` does not run on `push: main` while release trains skip
 ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
-`chrome-extension-build-app`, `test-pass-cache-Linux-node`), `web-build`
-(`next-cache-<lockfile>-*`, `turbo-Linux-product`), and `rust-clippy`
+`chrome-extension-build-app`, `test-pass-cache-Linux-node`), Web fast-tier
+jobs (`next-cache-<lockfile>-*` plus Turbo scopes `turbo-Linux-product`,
+`turbo-Linux-web-check`, and `turbo-Linux-web-unit`), and `rust-clippy`
 (`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
 permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
