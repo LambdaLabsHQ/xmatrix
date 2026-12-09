@@ -51,6 +51,8 @@ Never edit these files by hand. The script applies every change:
 
 - every file: a provenance header, and `.ts` import suffixes rewritten to `.js`
 - `frontend/parser.ts`: unused `noAnnotation` helper removed for Hub noUnusedLocals
+- `runtime/continuation.ts`: redundant carryover spread fallback removed for Hub lint
+- `runtime/continuation.ts`: redundant wait stream spread fallback removed for Hub lint
 - `runtime/machine.ts`: unused parameter `env` renamed `_env`
 - `runtime/std.ts`: local `module` renamed `linkedModule`
 - `runtime/std.ts`: its one use renamed with it

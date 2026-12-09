@@ -29,6 +29,10 @@ const patches = {
   "frontend/parser.ts": [
     ['  private noAnnotation(): void {\n    if (this.at(":")) this.fail("type annotations are not part of Norn v0: types are inferred (spec §4)");\n  }\n\n', "", "unused `noAnnotation` helper removed for Hub noUnusedLocals"],
   ],
+  "runtime/continuation.ts": [
+    ["...(carryover?.streams ?? {}),", "...carryover?.streams,", "redundant carryover spread fallback removed for Hub lint"],
+    ["{ ...(w.streams ?? {}) };", "{ ...w.streams };", "redundant wait stream spread fallback removed for Hub lint"],
+  ],
   "runtime/machine.ts": [
     ["values: Value[], env: string): void {", "values: Value[], _env: string): void {", "unused parameter `env` renamed `_env`"],
   ],
