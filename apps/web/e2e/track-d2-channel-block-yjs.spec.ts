@@ -370,9 +370,7 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     const fallbackEditor = fallbackRow.locator('[data-live-block-editor="edit"]');
     await expect(fallbackEditor).toBeVisible();
     await expect(fallbackEditor).toHaveAttribute("data-live-block-crdt", "fallback");
-    for (let i = 0; i < 40; i += 1) {
-      await page.keyboard.press("ArrowRight");
-    }
+    await page.keyboard.press("End");
     await page.keyboard.type("（已回退）");
     await page.keyboard.press("ControlOrMeta+Enter");
 

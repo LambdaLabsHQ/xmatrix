@@ -62,6 +62,7 @@ export type LiveBlockMediaPortalTarget =
 
 export interface LiveBlockImageResolver {
   readonly resolve: (src: string) => LiveBlockResolvedImage | null;
+  readonly onOpen?: (src: string) => void;
   readonly onRemove?: (src: string) => void;
   /** Called once decoded metadata arrives on a mounted preview `<video>` so no second decoder is needed. */
   readonly onVideoMetadata?: (src: string, dimensions: { width: number; height: number }) => void;
@@ -143,6 +144,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private portals?: LiveBlockMediaPortalHost;
   private portalKey: string | null = null;
   private mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
+  private openBtn: HTMLButtonElement | null = null;
   private lastUrl: string | undefined = undefined;
   private lastFallbackText: string | undefined = undefined;
   private lastSurfaceState: ChannelEditMediaSurfaceState | null = null;
@@ -194,6 +196,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     }
     this.dom.replaceChildren();
     this.mediaEl = null;
+    this.openBtn = null;
     this.downloadProgressRefs = null;
     this.overlayEl = null;
     this.overlayRefs = null;
@@ -335,12 +338,36 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
           img.className = layoutMode === "natural"
             ? "block max-h-[28rem] max-w-full object-contain"
             : "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
-          this.dom.append(img);
+          if (layoutMode === "image_tile" && refId && resolver.onOpen) {
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "block h-full w-full cursor-zoom-in";
+            openBtn.setAttribute("aria-label", `Open ${label}`);
+            openBtn.dataset.lightboxOrigin = refId;
+            openBtn.addEventListener("mousedown", (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            });
+            openBtn.addEventListener("click", (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              this.getResolver().onOpen?.(String(this.node.attrs.src ?? ""));
+            });
+            openBtn.append(img);
+            this.dom.append(openBtn);
+            this.openBtn = openBtn;
+          } else {
+            this.dom.append(img);
+            this.openBtn = null;
+          }
           this.mediaEl = img;
         }
         this.lastUrl = effectiveUrl;
       } else if (this.mediaEl instanceof HTMLImageElement && this.mediaEl.alt !== label) {
         this.mediaEl.alt = label;
+        if (this.openBtn) {
+          this.openBtn.setAttribute("aria-label", `Open ${label}`);
+        }
       } else if (this.mediaEl instanceof HTMLVideoElement) {
         this.mediaEl.controls = !progress;
         this.mediaEl.muted = Boolean(progress);
@@ -506,7 +533,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     if (removable && (!this.removeBtn || !this.lastRemovable)) {
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = `${MESSAGE_MEDIA_REMOVE_BUTTON_CLASS} opacity-0 group-hover/img:opacity-100 group-focus-within/img:opacity-100`;
+      remove.className = `${MESSAGE_MEDIA_REMOVE_BUTTON_CLASS} opacity-100 sm:opacity-0 sm:group-hover/img:opacity-100 sm:group-focus-within/img:opacity-100`;
       remove.setAttribute("aria-label", `Remove ${label}`);
       remove.innerHTML =
         '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
@@ -548,6 +575,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       releaseMediaElement(this.mediaEl);
       this.mediaEl = null;
     }
+    this.openBtn = null;
     this.overlayEl = null;
     this.overlayRefs = null;
     if (this.portalKey !== null) {

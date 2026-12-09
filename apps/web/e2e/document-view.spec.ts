@@ -152,13 +152,6 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
     messages: history,
   });
   await fixtureJson(page, "doc-norn-program", "**/api/xmatrix/spaces/*/norn-programs/m-norn-2", { program: null });
-  await fixtureJson(
-    page,
-    "doc-inline-send",
-    new RegExp(`/api/xmatrix/channels/${channel.id}/messages$`, "u"),
-    { message: { messageId: "m-sent-inline" } },
-    { method: "POST" },
-  );
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
   await conversationOpened(page);
 
@@ -170,17 +163,24 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   await expect(tailTrigger).toBeVisible();
 
   // Direct typing while document-focused opens the pure-paper WYSIWYG tail block (zero box, zero Send button) and keeps the first keystroke.
-  await page.keyboard.type("draft on demand");
+  // Use an unlanded `@` prefix so 5.0's 450ms calm-pause auto-commit does not race with the clear-and-Escape check under CI load.
+  await page.keyboard.press("@");
   await expect(tailSlot).toBeVisible();
-  await expect(tailSlot.locator(".app-composer-box")).toHaveCount(0);
-  await expect(tailSlot.getByRole("button", { name: "Send" })).toHaveCount(0);
   const tailLiveEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
   await expect(tailLiveEditor).toBeFocused();
-  await expectDraft(tailLiveEditor, "draft on demand");
+  await page.keyboard.insertText("draft");
+  const tailChrome = await tailSlot.evaluate((el) => {
+    const editor = el.querySelector<HTMLElement & { composerField?: { value: string } }>('[data-live-block-editor="insert"]');
+    return {
+      draft: editor?.composerField?.value ?? null,
+      hasBox: el.querySelectorAll(".app-composer-box").length,
+      hasSend: Array.from(el.querySelectorAll("button")).filter((b) => b.textContent?.trim() === "Send").length,
+    };
+  });
+  expect(tailChrome).toEqual({ draft: "@draft", hasBox: 0, hasSend: 0 });
 
   // Clearing and pressing Escape immediately dismisses the empty tail draft; clicking the quiet tail trigger reopens it,
   // and blurring while empty dismisses it again.
-  await tailLiveEditor.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");
   await expectDraft(tailLiveEditor, "");
@@ -252,6 +252,13 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
 
   // 4. Right-click `Write here` opens pure-paper WYSIWYG inline block (`underMessageId` payload, zero box/Send button)
   //    and suppresses any tail editor so two editors never coexist on screen.
+  await fixtureJson(
+    page,
+    "doc-inline-send",
+    new RegExp(`/api/xmatrix/channels/${channel.id}/messages$`, "u"),
+    { message: { messageId: "m-sent-inline" } },
+    { method: "POST" },
+  );
   await resultRow.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
   await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
   const inlineSlot = resultRow.locator('[data-live-insert-slot="m-result-4"]');
@@ -262,12 +269,9 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   const inlineEditor = inlineSlot.locator('[data-live-block-editor="insert"]').first();
   await expect(inlineEditor).toBeFocused();
   await page.keyboard.type("@claude 精简第二节措辞");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("保持无阴影纯纸面");
   expect(await fixtureRequestBodies(page, "doc-inline-send")).toHaveLength(0);
-
-  await page.screenshot({ path: "/tmp/shot-repl-explicit-eval.png" });
-  await page.screenshot({ path: testInfo.outputPath("repl-explicit-eval.png") });
 
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).map((b) => ({
@@ -275,11 +279,14 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
     underMessageId: b.underMessageId,
     replyToMessageId: b.replyToMessageId,
   }))).toEqual([{
-    body: "@claude 精简第二节措辞\n\n保持无阴影纯纸面",
+    body: "@claude 精简第二节措辞\\\n保持无阴影纯纸面",
     underMessageId: "m-result-4",
     replyToMessageId: undefined,
   }]);
   await expect(inlineSlot).toHaveCount(0);
+
+  await page.screenshot({ path: "/tmp/shot-repl-explicit-eval.png" });
+  await page.screenshot({ path: testInfo.outputPath("repl-explicit-eval.png") });
 
   // 5. Fork-and-Eval re-run on `/goal` command block pre-fills `After block` borderless editor and posts `afterMessageId`.
   await goalRow.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
@@ -298,11 +305,23 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   });
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
 
-  // 6. Opening the on-demand Channel details popover and clicking Handoff populates the borderless tail editor.
+  // 6. Opening the on-demand Channel details popover and clicking Handoff reconciles declaratively without legacy :handoff:@ text.
+  await fixtureJson(
+    page,
+    "doc-handoff-reconcile",
+    new RegExp(`/api/xmatrix/channels/${channel.id}/collaborators/reconcile$`, "u"),
+    { ok: true, applied: [{ status: "applied" }] },
+    { method: "POST" },
+  );
   const reopenedRail = await openChannelDetails(page);
   await reopenedRail.locator('[data-rail-agent="instance-agy-6"] [data-rail-agent-details-trigger="instance-agy-6"]').click();
   await reopenedRail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
-  await expectDraft(tailSlot.locator('[data-live-block-editor="insert"]').first(), "@antigravity:6:handoff:@");
+  await expect.poll(() => fixtureRequestBodies(page, "doc-handoff-reconcile")).toEqual([
+    expect.objectContaining({
+      action: expect.objectContaining({ kind: "handoff", instanceId: "instance-agy-6" }),
+    }),
+  ]);
+  await expect(tailSlot).toHaveCount(0);
 });
 
 function buildNumberedDocumentFixture(
@@ -472,6 +491,7 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect(tailSlot).toBeVisible();
   await tailEditor.fill("keep tail draft");
+  await page.keyboard.press("ControlOrMeta+Enter");
   await expect(page.locator('[id="message:m-tail-81"]')).toBeVisible({ timeout: 5_000 });
   await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 1200; });
   await expect(jumpToTail).toBeVisible();

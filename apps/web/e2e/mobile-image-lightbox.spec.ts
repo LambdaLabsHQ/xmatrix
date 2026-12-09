@@ -91,7 +91,13 @@ test("unsent images open and navigate without removing attachments", async ({ pa
   await fixtureRule(page, { id: "gallery-upload", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST", responder: { kind: "relayV2UploadIntent" } });
   await fixtureJson(page, "gallery-refs", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
   await fixtureJson(page, "gallery-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
-  await page.locator('input[type="file"]').setInputFiles(["draft-one.png", "draft-two.png"].map((name) => ({
+  await fixtureRule(page, {
+    id: "gallery-hold-send",
+    pattern: `**/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: { kind: "deferred", status: 200, body: {} },
+  });
+  await page.locator('input[type="file"]').first().setInputFiles(["draft-one.png", "draft-two.png"].map((name) => ({
     name, mimeType: "image/png", buffer: Buffer.from(imageData, "base64"),
   })));
   await page.getByRole("button", { name: "Open draft-two.png" }).click();
@@ -102,7 +108,7 @@ test("unsent images open and navigate without removing attachments", async ({ pa
   await page.keyboard.press("ArrowLeft");
   await expect(dialog.getByRole("img", { name: "draft-two.png" })).toBeVisible();
   await dialog.getByRole("button", { name: "Close attachment" }).click();
-  await expect(page.locator(".composer-image-attachment")).toHaveCount(2);
+  await expect(page.getByTestId("live-block-inline-image")).toHaveCount(2);
   await page.getByRole("button", { name: "Remove draft-two.png" }).click();
   await expect(page.locator(".app-attachment-lightbox")).toHaveCount(0);
   await page.getByRole("button", { name: "Open draft-one.png" }).click();

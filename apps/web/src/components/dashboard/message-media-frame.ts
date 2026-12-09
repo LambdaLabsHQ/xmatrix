@@ -22,14 +22,14 @@ import type { CSSProperties } from "react";
 export const MESSAGE_IMAGE_SIZE_CLASS = "w-[12rem] max-w-full";
 
 export const MESSAGE_IMAGE_ATTACHMENT_CLASS =
-  `message-image-attachment relative block ${MESSAGE_IMAGE_SIZE_CLASS} overflow-hidden rounded-[0.75rem] border border-border bg-transparent! text-left shadow-none! backdrop-filter-none! [-webkit-backdrop-filter:none]! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none`;
+  `message-image-attachment relative block ${MESSAGE_IMAGE_SIZE_CLASS} overflow-hidden rounded-[0.75rem] border border-border bg-transparent! text-left [box-shadow:none]! backdrop-filter-none! [-webkit-backdrop-filter:none]! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none`;
 
 /** Edit-mode image tile: identical box to read; selection outline only. */
 export const MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS =
   `group/img ${MESSAGE_IMAGE_ATTACHMENT_CLASS} [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary`;
 
 export const MESSAGE_VIDEO_ATTACHMENT_CLASS =
-  "message-video-attachment relative block overflow-hidden border border-border [--message-video-aspect:1.777778] [--message-video-max-height:28rem] [aspect-ratio:var(--message-video-aspect)] w-[max(10rem,calc(var(--message-video-max-height)*var(--message-video-aspect)))] max-w-full max-h-[var(--message-video-max-height)] min-w-0 min-h-24 rounded-[0.75rem]! bg-black! shadow-none! backdrop-filter-none! before:content-none after:content-none [&_video]:block [&_video]:opacity-100 [&_video]:filter-none [&_.app-attachment-placeholder]:bg-white/[0.08] [&_.app-attachment-placeholder]:text-white/70 [&>.app-media-skeleton]:absolute! [&>.app-media-skeleton]:inset-0! [&>.app-media-skeleton]:size-full! [&>.app-media-skeleton]:min-h-0!";
+  "message-video-attachment relative block overflow-hidden border border-border [--message-video-aspect:1.777778] [--message-video-max-height:28rem] [aspect-ratio:var(--message-video-aspect)] w-[max(10rem,calc(var(--message-video-max-height)*var(--message-video-aspect)))] max-w-full max-h-[var(--message-video-max-height)] min-w-0 min-h-24 rounded-[0.75rem]! bg-black! [box-shadow:none]! backdrop-filter-none! before:content-none after:content-none [&_video]:block [&_video]:opacity-100 [&_video]:filter-none [&_.app-attachment-placeholder]:bg-white/[0.08] [&_.app-attachment-placeholder]:text-white/70 [&>.app-media-skeleton]:absolute! [&>.app-media-skeleton]:inset-0! [&>.app-media-skeleton]:size-full! [&>.app-media-skeleton]:min-h-0!";
 
 /** Edit-mode video frame: identical box to read, plus selection outline only. */
 export const MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS =
