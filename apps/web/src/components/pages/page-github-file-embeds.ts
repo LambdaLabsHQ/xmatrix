@@ -76,7 +76,13 @@ function markdownBody(text: string, base: string): HTMLElement {
   return doc;
 }
 
-function drawFile(card: HTMLElement, body: HTMLElement, reference: GitHubFileReference, file: PageGitHubFile): void {
+function drawFile(
+  card: HTMLElement,
+  body: HTMLElement,
+  reference: GitHubFileReference,
+  file: PageGitHubFile,
+  options?: { readonly startUnfolded?: boolean; readonly onUnfold?: () => void },
+): void {
   const at = card.querySelector<HTMLElement>(".page-github-file-at");
   if (at) at.textContent = `${file.ref ?? "default branch"}${file.sha ? ` · ${file.sha.slice(0, 7)}` : ""}`;
   const open = card.querySelector<HTMLAnchorElement>(".page-github-file-open");
@@ -94,14 +100,21 @@ function drawFile(card: HTMLElement, body: HTMLElement, reference: GitHubFileRef
   // the editor was still hidden (`clientHeight === 0`), wait until layout gives it height.
   const maybeFold = (): boolean => {
     if (!card.isConnected) return true;
+    if (options?.startUnfolded || card.dataset.folded === "false" || card.querySelector(".page-github-file-unfold")) {
+      card.dataset.folded = "false";
+      return true;
+    }
     if (body.clientHeight === 0) return false;
     if (body.scrollHeight <= body.clientHeight + 1) return true;
     card.dataset.folded = "true";
     const unfold = element("button", "page-github-file-unfold", "Show all");
     unfold.type = "button";
-    unfold.addEventListener("click", () => {
+    unfold.addEventListener("mousedown", (event) => event.preventDefault());
+    unfold.addEventListener("click", (event) => {
+      event.preventDefault();
       card.dataset.folded = "false";
       unfold.remove();
+      options?.onUnfold?.();
     });
     body.after(unfold);
     return true;
@@ -152,6 +165,7 @@ function loadGitHubFileIntoCard(
   reference: GitHubFileReference,
   signal: AbortSignal,
   attempt: number,
+  options?: { readonly startUnfolded?: boolean; readonly onUnfold?: () => void },
 ): void {
   const reader = read();
   if (!reader) {
@@ -159,14 +173,14 @@ function loadGitHubFileIntoCard(
     return;
   }
   readCachedGitHubFile(recent, reader, href, signal).then((file) => {
-    if (!signal.aborted) drawFile(card, body, reference, file);
+    if (!signal.aborted) drawFile(card, body, reference, file, options);
   }, (error: unknown) => {
     if (signal.aborted) return;
     const code = errorCode(error);
     body.replaceChildren(note(githubFileRefusal(code, reference)));
     if (code === "page_github_file_not_referenced" && attempt < UNSAVED_RETRIES) {
       const timer = window.setTimeout(
-        () => loadGitHubFileIntoCard(recent, read, card, body, href, reference, signal, attempt + 1),
+        () => loadGitHubFileIntoCard(recent, read, card, body, href, reference, signal, attempt + 1, options),
         UNSAVED_RETRY_MS,
       );
       signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
@@ -175,9 +189,11 @@ function loadGitHubFileIntoCard(
     if (!code || code === "github_read_failed" || code === "request_failed" || code === "network_error") {
       const again = element("button", "page-github-file-unfold", "Try again");
       again.type = "button";
-      again.addEventListener("click", () => {
+      again.addEventListener("mousedown", (event) => event.preventDefault());
+      again.addEventListener("click", (event) => {
+        event.preventDefault();
         body.replaceChildren(note("Reading the file…"));
-        loadGitHubFileIntoCard(recent, read, card, body, href, reference, signal, attempt);
+        loadGitHubFileIntoCard(recent, read, card, body, href, reference, signal, attempt, options);
       });
       body.append(again);
     }
@@ -194,6 +210,7 @@ export function createGitHubFileEmbedCard(
   reference: GitHubFileReference,
   read: () => ReadGitHubFile | undefined,
   recent: RecentGitHubFileMap = new Map(),
+  options?: { readonly startUnfolded?: boolean; readonly onUnfold?: () => void },
 ): { readonly card: HTMLElement; readonly abort: () => void } {
   const card = element("div", "page-github-file");
   card.contentEditable = "false";
@@ -203,16 +220,20 @@ export function createGitHubFileEmbedCard(
   body.append(note("Reading the file…"));
   card.append(body, header(reference));
   const controller = new AbortController();
-  loadGitHubFileIntoCard(recent, read, card, body, href, reference, controller.signal, 0);
+  loadGitHubFileIntoCard(recent, read, card, body, href, reference, controller.signal, 0, options);
   return { card, abort: () => controller.abort() };
 }
 
 export function githubFileEmbeds(read: () => ReadGitHubFile | undefined): Plugin<DecorationSet> {
   const recent: RecentGitHubFileMap = new Map();
   const aborts = new WeakMap<Node, () => void>();
+  const unfoldedKeys = new Set<string>();
 
-  const widget = (href: string, reference: GitHubFileReference) => () => {
-    const { card, abort } = createGitHubFileEmbedCard(href, reference, read, recent);
+  const widget = (key: string, href: string, reference: GitHubFileReference) => () => {
+    const { card, abort } = createGitHubFileEmbedCard(href, reference, read, recent, {
+      startUnfolded: unfoldedKeys.has(key),
+      onUnfold: () => { unfoldedKeys.add(key); },
+    });
     aborts.set(card, abort);
     return card;
   };
@@ -236,8 +257,9 @@ export function githubFileEmbeds(read: () => ReadGitHubFile | undefined): Plugin
       for (const [href, reference] of files) {
         const occurrence = seen.get(href) ?? 0;
         seen.set(href, occurrence + 1);
-        found.push(Decoration.widget(pos + node.nodeSize, widget(href, reference), {
-          key: `github-file:${occurrence}:${href}`, side: -1, ignoreSelection: true, stopEvent: () => true,
+        const key = `github-file:${occurrence}:${href}`;
+        found.push(Decoration.widget(pos + node.nodeSize, widget(key, href, reference), {
+          key, side: -1, ignoreSelection: true, stopEvent: () => true,
           destroy: (dom) => aborts.get(dom)?.(),
         }));
       }

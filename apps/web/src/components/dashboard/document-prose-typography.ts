@@ -30,7 +30,7 @@ export const DOCUMENT_PROSE_ELEMENT_CLASS = {
 
 export const DOCUMENT_PROSE_CONTAINER_CLASS = [
   "app-document-prose",
-  "[&_p]:mt-2 [&_p]:mb-0 [&_p]:whitespace-pre-wrap",
+  "[&_p]:mt-2 [&_p]:mb-0 [&_p]:whitespace-pre-wrap [&_.message-picture-row+*]:mt-2.5",
   "[&_li>div>*:first-child]:mt-0 [&_li>div>.ProseMirror-widget:first-child+*]:mt-0",
   "[&_blockquote>*:first-child]:mt-0 [&_blockquote>.ProseMirror-widget:first-child+*]:mt-0",
   "[&_th>p]:mt-0 [&_td>p]:mt-0",

@@ -600,7 +600,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   const latestTimelineItemId = timeline[timeline.length - 1]?.id || "";
 
-  const settleTimelineBottom = useCallback((channelId: string, hash: string) => {
+  const settleTimelineBottom = useCallback((channelId: string, hash: string, options?: { deferFirstFrame?: boolean }) => {
     const stillHoldingBottom = () =>
       s.selectedChannelIdRef.current === channelId &&
       !hash &&
@@ -615,7 +615,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     };
 
     window.requestAnimationFrame(() => {
-      scrollIfStillSticky();
+      if (!options?.deferFirstFrame) scrollIfStillSticky();
       window.requestAnimationFrame(scrollIfStillSticky);
     });
     window.setTimeout(scrollIfStillSticky, 120);
@@ -900,7 +900,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       (tailChanged || timelineRehydrated || channelOpenStillOwnsScroll) &&
       s.timelinePinnedToBottomRef.current
     ) {
-      scrollTimelineToBottom(s.timelineScrollRef.current, s.messagesEndRef.current);
+      // On a live tail append while already pinned, avoid scrolling synchronously into
+      // Virtuoso's unmeasured defaultItemHeight paddingBottom (which overshoots scrollTop
+      // and clamps back once ResizeObserver measures the new row, remounting top rows).
+      // `settleTimelineBottom` immediately follows via ResizeObserver + rAF once measured.
+      if (timelineRehydrated || channelOpenStillOwnsScroll) {
+        scrollTimelineToBottom(s.timelineScrollRef.current, s.messagesEndRef.current);
+      }
       s.timelinePinnedToBottomRef.current = true;
       if (channelOpenStillOwnsScroll) {
         // Renew rather than count frames: the open intent should outlive a slow
@@ -911,7 +917,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // and the in-flow tail draft stay anchored at the bottom after Virtuoso measures them.
         s.timelineBottomStickUntilRef.current = Math.max(s.timelineBottomStickUntilRef.current, Date.now() + 250);
       }
-      settleTimelineBottom(s.selectedChannelId, liveHash);
+      settleTimelineBottom(s.selectedChannelId, liveHash, {
+        deferFirstFrame: !timelineRehydrated && !channelOpenStillOwnsScroll,
+      });
     } else if (timelineRehydrated) {
       restoreTimelineScrollTop(s.timelineScrollRef.current, s.timelineScrollTopRef.current);
     }

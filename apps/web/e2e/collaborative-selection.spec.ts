@@ -62,7 +62,8 @@ test("Channel highlights remote collaborator selectionStart < selectionEnd in ~2
     const sel = row.querySelector<HTMLElement>('[data-collaborative-selection="true"]')!;
     const caret = row.querySelector<HTMLElement>('[data-working-cursor-caret="true"]')!;
     const selStyle = getComputedStyle(sel);
-    const selRect = sel.getBoundingClientRect();
+    const selRects = sel.getClientRects();
+    const selRect = selRects[selRects.length - 1] ?? sel.getBoundingClientRect();
     const caretRect = caret.getBoundingClientRect();
     return {
       bg: selStyle.backgroundColor,

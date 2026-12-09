@@ -222,6 +222,11 @@ export function buildInlineBlockCommitInput(
   };
 }
 
+export type DocumentComposeActionsContextValue = Readonly<{
+  commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
+  uploadInlineImage?: (file: File, options?: DocumentAttachmentUploadOptions) => Promise<ChannelAttachment | null>;
+}>;
+
 export type DocumentComposeContextValue = Readonly<{
   completion?: LiveBlockCompletionContext;
   commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
@@ -229,6 +234,7 @@ export type DocumentComposeContextValue = Readonly<{
   mentionCandidates?: readonly InlineMentionCandidate[];
 }>;
 
+export const DocumentComposeActionsContext = createContext<DocumentComposeActionsContextValue | null>(null);
 export const DocumentComposeContext = createContext<DocumentComposeContextValue | null>(null);
 
 /** Allocates a caller-known `clientMessageId` so live-insert suppression tracks the same row across WS/HTTP arrival. */
