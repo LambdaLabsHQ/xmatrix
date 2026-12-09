@@ -125,12 +125,13 @@ const attachment = {
   name: "image.png",
 };
 
-function admittedUploadResponse(_url, init) {
+function admittedUploadResponse(_url, init, extra = {}) {
   const { intentId, visibilityScopeId } = JSON.parse(init.body);
   return Response.json({
     upload: {
       finalPath: `/api/relay-v2/private-r2/uploads/${encodeURIComponent(intentId)}` +
         `/scope/${encodeURIComponent(visibilityScopeId)}`,
+      ...extra,
     },
   });
 }
@@ -504,13 +505,7 @@ test("sha256Blob stops immediately when its AbortSignal is aborted", async () =>
 test("prepareMessageAttachmentUpload aborts multipart retry backoff immediately when caller signal aborts", async () => {
   fetchImpl = async (url, init) => {
     if (url.endsWith("/upload-intents")) {
-      const { intentId, visibilityScopeId } = JSON.parse(init.body);
-      return Response.json({
-        upload: {
-          finalPath: `/api/relay-v2/private-r2/uploads/${encodeURIComponent(intentId)}/scope/${encodeURIComponent(visibilityScopeId)}`,
-          partBytes: 4,
-        },
-      });
+      return admittedUploadResponse(url, init, { partBytes: 4 });
     }
     if (/\/multipart\/scope\//u.test(url)) {
       return Response.json({ partBytes: 4, partCount: 2, uploadedParts: 0, complete: false });
@@ -536,4 +531,91 @@ test("prepareMessageAttachmentUpload aborts multipart retry backoff immediately 
     "aborting during retry backoff must reject immediately instead of retrying in the background",
   );
   assert.equal(requests.length, 1, "no further part request may be sent after abort");
+});
+
+test("prepareMessageAttachmentUpload skips body transfer when upload-intents reports alreadyUploaded", async () => {
+  const controlUrls = [];
+  direct = { origin: "https://hub.example", headers: { "x-xmatrix-client-component": "web" } };
+  fetchImpl = async (url, init) => {
+    controlUrls.push(String(url));
+    return admittedUploadResponse(url, init, { partBytes: 8 * 1024 * 1024, alreadyUploaded: true });
+  };
+  requests = [];
+  const progress = [];
+  try {
+    const prepared = await prepareMessageAttachmentUpload(uploadInput({
+      onProgress: (value) => progress.push(value),
+    }));
+    assert.equal(requests.length, 0, "no PUT should be sent when bytes already exist in R2");
+    assert.equal(progress.at(-1), 100);
+    assert.equal(prepared.encodedBytes, 3);
+    assert.equal(controlUrls[0], "https://hub.example/api/relay-v2/private-r2/upload-intents");
+  } finally {
+    direct = null;
+  }
+});
+
+test("prepareMessageAttachmentUpload uploads parallel multipart parts concurrently with SHA-256 chain headers", async () => {
+  const { ResumableSha256, SHA256_INITIAL_STATE } = require("@xmatrix/protocol");
+  const { RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER } = require("@xmatrix/protocol/relay-v2/message-attachment");
+  const partBytes = 64;
+  const bytes = new Uint8Array(partBytes * 3 + 12);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = (i * 17) & 0xff;
+  const digest = new ResumableSha256();
+  const partStates = [];
+  for (let offset = 0; offset + partBytes < bytes.length; offset += partBytes) {
+    digest.update(bytes.subarray(offset, offset + partBytes));
+    partStates.push(digest.save());
+  }
+  digest.update(bytes.subarray(partBytes * 3));
+  const contentHash = digest.digest();
+
+  fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/upload-intents")) {
+      return admittedUploadResponse(url, init, { partBytes, parallelParts: true });
+    }
+    if (/\/multipart\/scope\//u.test(String(url))) {
+      // Simulate part 2 already recorded on resume (sparse uploadedPartNumbers).
+      return Response.json({
+        partBytes,
+        partCount: 4,
+        uploadedParts: 0,
+        uploadedPartNumbers: [2],
+        parallelParts: true,
+        complete: false,
+      });
+    }
+    return Response.json({ disposition: "created" });
+  };
+  requests = [];
+  const pending = prepareMessageAttachmentUpload(uploadInput({
+    file: new Blob([bytes]),
+    precomputedHash: { contentHash, partBytes, partStates },
+    retryDelayMs: () => 0,
+  }));
+
+  // Parts 1, 3, and 4 should all be dispatched concurrently (part 2 skipped).
+  await sentRequest(2);
+  assert.equal(requests.length, 3);
+  const byPart = new Map();
+  for (const req of requests) {
+    const match = /\/multipart\/parts\/(\d+)\//u.exec(req.url);
+    assert.ok(match);
+    byPart.set(Number(match[1]), req);
+  }
+  assert.deepEqual([...byPart.keys()].sort((a, b) => a - b), [1, 3, 4]);
+  assert.equal(byPart.get(1).headers[RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER], SHA256_INITIAL_STATE);
+  assert.equal(byPart.get(3).headers[RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER], partStates[1]);
+  assert.equal(byPart.get(4).headers[RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER], partStates[2]);
+
+  // Complete out of order (4, 1, 3).
+  for (const num of [4, 1, 3]) {
+    const req = byPart.get(num);
+    req.status = 200;
+    req.responseText = "{}";
+    req.onload();
+  }
+  const result = await pending;
+  assert.equal(result.contentHash, contentHash);
+  assert.equal(result.encodedBytes, bytes.length);
 });

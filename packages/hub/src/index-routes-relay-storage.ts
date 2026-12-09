@@ -155,6 +155,7 @@ export function registerRelayStorageRoutes(app: Hono<{ Bindings: Env }>): void {
       request: c.req.raw,
       ...await uploadAuthorization(c, visibilityScopeId),
       content: scopedContent(c.env, visibilityScopeId),
+      bucket: payloadBucket(c.env),
     });
   }));
   for (const mode of ["direct", "staging"] as const) {

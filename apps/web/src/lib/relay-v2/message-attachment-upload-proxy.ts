@@ -1,5 +1,6 @@
 import {
   RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
+  RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
   RELAY_V2_BLOB_UPLOAD_PREFIX,
   relayV2BlobUploadPaths,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
@@ -50,6 +51,12 @@ export async function proxyMessageAttachmentUpload(input: {
           ? {
               [RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER]:
                 input.request.headers.get(RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER) || "",
+            }
+          : {}),
+        ...(input.request.headers.get(RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER)
+          ? {
+              [RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER]:
+                input.request.headers.get(RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER) || "",
             }
           : {}),
       },

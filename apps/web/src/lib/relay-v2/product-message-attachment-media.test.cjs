@@ -234,3 +234,45 @@ test("ProductMessageAttachmentMediaClient prefers direct Hub for stream tickets 
     "/api/xmatrix/relay-v2/message-attachments/product-media/stream-ticket",
   ]);
 });
+
+test("ProductMessageAttachmentMediaClient downloads stream URLs across concurrent Range requests with transient retry", async () => {
+  const { ProductMessageAttachmentMediaClient } = require("./product-message-attachment-media.ts");
+  const payload = new Uint8Array(100);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 13) & 0xff;
+  const seenRanges = [];
+  let failedOnce = false;
+  const client = new ProductMessageAttachmentMediaClient(async (_url, init) => {
+    const range = init?.headers?.range;
+    seenRanges.push(range);
+    if (range === "bytes=32-63" && !failedOnce) {
+      failedOnce = true;
+      return new Response(JSON.stringify({ error: "transient" }), { status: 503 });
+    }
+    const match = /^bytes=(\d+)-(\d+)$/u.exec(range);
+    assert.ok(match);
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    return new Response(payload.subarray(start, end + 1), {
+      status: 206,
+      headers: {
+        "content-type": "video/mp4",
+        "content-range": `bytes ${start}-${end}/${payload.length}`,
+      },
+    });
+  }, null);
+
+  const progress = [];
+  const blob = await client.downloadStreamUrlInParallel({
+    url: "https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=t-1",
+    expectedSize: payload.length,
+    mimeType: "video/mp4",
+    chunkBytes: 32,
+    concurrency: 3,
+    onProgress: (received, total) => progress.push([received, total]),
+  });
+
+  assert.equal(blob.type, "video/mp4");
+  assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), payload);
+  assert.equal(seenRanges.length, 5, "4 ranges plus 1 retry for the transient 503 chunk");
+  assert.deepEqual(progress.at(-1), [100, 100]);
+});

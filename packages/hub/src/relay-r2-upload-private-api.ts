@@ -10,7 +10,7 @@ import {
   postgresAuthorityShardId,
   type PostgresAuthorityBindingEnv,
 } from "./postgres-authority-http";
-import { RELAY_V2_BLOB_PART_BYTES, relayV2BlobUploadPaths } from "@xmatrix/protocol/relay-v2/message-attachment";
+import { relayV2BlobPartBytes, relayV2BlobUploadPaths } from "@xmatrix/protocol/relay-v2/message-attachment";
 import {
   RELAY_R2_UPLOAD_CHECKSUM_HEADER,
   completeRelayR2Multipart,
@@ -146,11 +146,29 @@ function multipartState(value: unknown): RelayR2MultipartState {
       (state.sha256State !== null && (typeof state.sha256State !== "string" || !SHA256.test(state.sha256State)))) {
     throw new Error("Content authority returned an invalid multipart upload");
   }
+  let parts: Record<string, { etag: string; inState: string; outState: string }> | undefined;
+  if (state.parts !== undefined) {
+    const rawParts = record(state.parts);
+    parts = {};
+    for (const [key, entry] of Object.entries(rawParts)) {
+      if (!/^[1-9][0-9]{0,4}$/u.test(key)) throw new Error("Content authority returned an invalid multipart part key");
+      const item = record(entry);
+      if (
+        typeof item.etag !== "string" || item.etag.length === 0 ||
+        typeof item.inState !== "string" || !SHA256.test(item.inState) ||
+        typeof item.outState !== "string" || !SHA256.test(item.outState)
+      ) {
+        throw new Error("Content authority returned an invalid multipart part entry");
+      }
+      parts[key] = { etag: item.etag, inState: item.inState, outState: item.outState };
+    }
+  }
   return {
     uploadId: bounded(state.uploadId, "uploadId", 1024),
     partBytes: integer(state.partBytes, "partBytes"),
     etags: state.etags as string[],
     sha256State: state.sha256State as string | null,
+    ...(parts ? { parts } : {}),
   };
 }
 
@@ -286,6 +304,7 @@ export async function handleRelayR2UploadIntentCreate(input: {
   principal: RelayR2UploadPrincipal;
   expectedScopeId?: string;
   content: RelayR2ContentAuthority;
+  bucket?: R2Bucket;
 }): Promise<Response> {
   const value = await json(input.request);
   exactFields(value, ["requestId", "intentId", "visibilityScopeId", "contentHash", "encodedSize", "expiresAt"]);
@@ -305,6 +324,23 @@ export async function handleRelayR2UploadIntentCreate(input: {
     principal: principal(input.principal),
   }));
   const intent = intentContext(result);
+  let alreadyUploaded = false;
+  if (input.bucket) {
+    try {
+      const existing = await cloudflareRelayPrivateR2UploadPort(input.bucket).head(intent.finalKey);
+      if (
+        existing &&
+        existing.size === intent.encodedSize &&
+        existing.checksumSha256 === intent.contentHash &&
+        existing.customMetadata["xmatrix-content-hash"] === intent.contentHash &&
+        existing.customMetadata["xmatrix-encoded-size"] === String(intent.encodedSize)
+      ) {
+        alreadyUploaded = true;
+      }
+    } catch {
+      // Fall back to regular upload when the preflight HEAD fails transiently.
+    }
+  }
   return Response.json({
     intentId: intent.intentId,
     visibilityScopeId: intent.visibilityScopeId,
@@ -314,8 +350,10 @@ export async function handleRelayR2UploadIntentCreate(input: {
     upload: {
       finalPath: relayV2BlobUploadPaths(intent.intentId, intent.visibilityScopeId).single,
       multipartPath: relayV2BlobUploadPaths(intent.intentId, intent.visibilityScopeId).multipart,
-      // A body larger than this goes in parts of exactly this size (RELAY_V2_BLOB_PART_BYTES).
-      partBytes: RELAY_V2_BLOB_PART_BYTES,
+      // A body larger than this goes in parts of exactly this size (8 MiB up to 80 GiB, scaling to 64 MiB).
+      partBytes: relayV2BlobPartBytes(intent.encodedSize),
+      parallelParts: true,
+      alreadyUploaded,
       stagingPath: `${RELAY_R2_UPLOAD_PREFIX}/${encodeURIComponent(intent.intentId)}/staging/scope/${encodeURIComponent(intent.visibilityScopeId)}`,
       verifyPath: `${RELAY_R2_UPLOAD_PREFIX}/${encodeURIComponent(intent.intentId)}/verify/scope/${encodeURIComponent(intent.visibilityScopeId)}`,
       checksumHeader: RELAY_R2_UPLOAD_CHECKSUM_HEADER,
@@ -363,9 +401,10 @@ function multipartProgress(input: IntentObjectInput): RelayR2MultipartProgress {
       if (!state) throw new Error("Content authority did not record the multipart upload");
       return state;
     },
-    async record(uploadId, partNumber, etag, sha256State) {
+    async record(uploadId, partNumber, etag, sha256State, inState) {
       const state = await step(() => input.content.recordMultipartPart({
         ...command(), uploadId, partNumber, etag, sha256State,
+        ...(inState !== undefined ? { inState } : {}),
       }));
       if (!state) throw new Error("Content authority did not record the multipart part");
       return state;

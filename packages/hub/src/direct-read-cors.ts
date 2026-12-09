@@ -1,6 +1,9 @@
 import type { Hono } from "hono";
 import { CHANNEL_CREATE_KEY_HEADER, CLIENT_COMPATIBILITY_HEADERS } from "@xmatrix/protocol";
-import { RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER } from "@xmatrix/protocol/relay-v2/message-attachment";
+import {
+  RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
+  RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+} from "@xmatrix/protocol/relay-v2/message-attachment";
 import { appOrigins } from "./deployment-origins";
 import { appendVary } from "./index-shared";
 import type { Env } from "./types";
@@ -70,19 +73,24 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "
   { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
   // Direct collaborative block edits skip the Web Worker proxy hop for instant diff wake-up.
   { method: "PATCH", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u },
-  // The bytes of an upload its intent admitted, into that intent's own scope (single PUT or multipart part PUT).
+  // Direct upload control & byte paths (skip Web Worker proxy hop on intents, multipart, parts, complete, and ref commits).
+  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/upload-intents$/u },
+  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/blob-refs$/u },
   { method: "PUT", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/scope\/[^/]+$/u },
+  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/multipart\/scope\/[^/]+$/u },
   { method: "PUT", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/multipart\/parts\/[1-9][0-9]*\/scope\/[^/]+$/u },
+  { method: "POST", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/multipart\/complete\/scope\/[^/]+$/u },
 ];
 
 /** A browser may keep the answer to a preflight this long; Chrome keeps it two hours at most. */
 const PREFLIGHT_MAX_AGE_SECONDS = 7200;
 
-const ALLOWED_HEADERS = ["authorization", "content-type", "range", "x-request-id", CHANNEL_CREATE_KEY_HEADER,
-  RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER, ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", ");
+const ALLOWED_HEADERS = ["authorization", "content-type", "if-none-match", "range", "x-request-id", CHANNEL_CREATE_KEY_HEADER,
+  RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER, RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+  ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", ");
 
 const EXPOSED_HEADERS = [
-  "content-length", "content-range", "accept-ranges", "content-disposition",
+  "content-length", "content-range", "accept-ranges", "content-disposition", "etag",
   "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ].join(", ");

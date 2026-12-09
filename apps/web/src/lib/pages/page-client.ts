@@ -19,7 +19,11 @@ export type {
 };
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
-import { commitBlobRef, prepareMessageAttachmentUpload } from "@/lib/relay-v2/message-attachment-upload-client";
+import {
+  commitBlobRef,
+  prepareMessageAttachmentUpload,
+  type PreparedBlobHash,
+} from "@/lib/relay-v2/message-attachment-upload-client";
 
 /** A request that waits on the reader, as the Hub lists it: `card` is what its card in `channelId` carries. */
 export interface WaitingRequest {
@@ -176,9 +180,23 @@ export const pageApi = {
   mediaUrl: (spaceId: string, pageId: string, file: string) =>
     `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/media/${encodeURIComponent(file)}`,
   /** Uploads a pasted file into the Space's private storage and keeps it as the page's media. */
-  uploadMedia: async (spaceId: string, pageId: string, token: string, file: File, onProgress: (percent: number) => void) => {
+  uploadMedia: async (
+    spaceId: string,
+    pageId: string,
+    token: string,
+    file: File,
+    onProgress: (percent: number) => void,
+    precomputedHash?: PreparedBlobHash,
+  ) => {
     const visibilityScopeId = spaceVisibilityScope(spaceId);
-    const uploaded = await prepareMessageAttachmentUpload({ file, token, visibilityScopeId, mimeType: file.type, onProgress });
+    const uploaded = await prepareMessageAttachmentUpload({
+      file,
+      token,
+      visibilityScopeId,
+      mimeType: file.type,
+      precomputedHash,
+      onProgress,
+    });
     await commitBlobRef({ token, intentId: uploaded.intentId, refId: pageMediaRefId(pageId, uploaded.contentHash),
       ownerKind: PAGE_MEDIA_OWNER_KIND, ownerId: pageId, visibilityScopeId });
   },

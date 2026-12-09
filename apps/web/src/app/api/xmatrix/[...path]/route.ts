@@ -70,7 +70,7 @@ const spaceSubpath = (
   `${build(params.spaceId, rest.map(encodeURIComponent).join("/"))}${search ? url.search : ""}`;
 
 const PRODUCT_MEDIA_HEADERS = [
-  "content-type", "content-length", "accept-ranges", "content-range", "cache-control",
+  "content-type", "content-length", "accept-ranges", "content-range", "cache-control", "etag",
   "x-content-type-options", "referrer-policy", "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ] as const;
@@ -265,8 +265,8 @@ const ROUTES: readonly RouteSpec[] = [
   }, RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH],
   ["relay-v2/message-attachments/product-media/stream-ticket", P, RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH],
   ["relay-v2/message-attachments/product-media/stream", {
-    GET: { requestHeaders: ["range"], streamResponse: true, skipAuthorization: true, responseHeaders: PRODUCT_MEDIA_STREAM_HEADERS },
-    HEAD: { requestHeaders: ["range"], streamResponse: true, skipAuthorization: true, responseHeaders: PRODUCT_MEDIA_STREAM_HEADERS },
+    GET: { requestHeaders: ["range", "if-none-match"], streamResponse: true, skipAuthorization: true, responseHeaders: PRODUCT_MEDIA_STREAM_HEADERS },
+    HEAD: { requestHeaders: ["range", "if-none-match"], streamResponse: true, skipAuthorization: true, responseHeaders: PRODUCT_MEDIA_STREAM_HEADERS },
   }, picked(RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH, ["ticket", "download"])],
   ["relay-v2/private-r2/blob-refs", P, RELAY_V2_BLOB_REF_PATH],
   ["relay-v2/private-r2/upload-intents", P, RELAY_V2_BLOB_UPLOAD_INTENT_PATH],
@@ -355,7 +355,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["spaces/:spaceId/page-links/*", { GET: true, POST: true, PUT: true, DELETE: true }, spaceSubpath(HUB_ROUTES.space_page_links, true)],
   ["spaces/:spaceId/page-migration/*", { GET: true, PUT: true, POST: true, PATCH: true }, spaceSubpath(HUB_ROUTES.space_page_migration)],
   ["spaces/:spaceId/pages/*", {
-    GET: { streamResponse: true, requestHeaders: ["range"] },
+    GET: { streamResponse: true, requestHeaders: ["range", "if-none-match"] },
     POST: true, PUT: true, PATCH: true, DELETE: true,
   }, spaceSubpath(HUB_ROUTES.space_pages, true)],
   ["spaces/:spaceId/restore", PNoBody, (p) => HUB_ROUTES.space_restore(p.spaceId)],
