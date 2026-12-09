@@ -268,3 +268,165 @@ integration("Phase 3b PostgreSQL page block storage: create, diff edit, unmirror
   assert.equal(afterFallback.storage_mode, "legacy");
   assert.equal((await fallbackRepo.read({ requestId: "leg-r5", spaceId, pageId: legacyPageId, principal })).page.body, tooManyBlocksBody);
 });
+
+integration("mirrored block pages skip redundant batch block assembly while unmirrored block pages still assemble", async (t) => {
+  const suffix = randomUUID().slice(0, 8);
+  const pg = await isolatedPostgres("page_blocks_mirror_skip");
+  t.after(() => pg.close());
+
+  const observed = [];
+  const db = createAuthorityDatabase({
+    shardId: "shard-0",
+    connectionString: pg.url.toString(),
+    observer: (event) => { observed.push({ queryName: event.queryName, rowCount: event.rowCount }); },
+  });
+
+  const spaceId = `space-p3b-skip-${suffix}`;
+  const userId = `user-p3b-skip-${suffix}`;
+  const channelId = `chan-p3b-skip-${suffix}`;
+  const principal = { kind: "user", id: userId, label: "Ada" };
+  await seedPageSpace(pg.client, spaceId, userId);
+  await pg.client.query(
+    `INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+     VALUES ($1,$2,'general','general','open',$1,1,'{}'::jsonb,now(),now())`,
+    [channelId, spaceId],
+  );
+  await pg.client.query(
+    `INSERT INTO control.channel_space_routes (channel_id,space_id,shard_id,placement_epoch,entity_version,state,updated_at)
+     VALUES ($1,$2,'shard-0',1,1,'active',now())`,
+    [channelId, spaceId],
+  );
+
+  const mirroredRepo = new PostgresPageRepository(db, {
+    creditsWaivedSpaceId: spaceId,
+    isBlockStorageEnabled: (sid) => sid === spaceId,
+    mirrorPageRevisions: true,
+  });
+  const unmirroredRepo = new PostgresPageRepository(db, {
+    creditsWaivedSpaceId: spaceId,
+    isBlockStorageEnabled: (sid) => sid === spaceId,
+    mirrorPageRevisions: false,
+  });
+
+  // Create three mirrored block pages:
+  // 1) matches norn+lib and search token
+  // 2) non-matching prose page (previously re-assembled on every libraryPages/search call)
+  // 3) headingless mirrored page (title IS NULL; previously re-assembled on every accessibleTree/readerTree call)
+  const libBody = "# Mirrored Lib\n\nContains NEEDLE_MIRRORED.\n\n```norn 1 lib\npub let one = 1\n```\n";
+  const plainBody = "# Plain Mirrored Doc\n\nRegular notes paragraph one.\n\nRegular notes paragraph two.\n";
+  const headinglessBody = "Mirrored body without a markdown heading.\n\nSecond paragraph.\n";
+
+  const libPage = await mirroredRepo.create({
+    requestId: "ms-create-lib", spaceId, principal, body: libBody, conversationId: channelId,
+  });
+  const plainPage = await mirroredRepo.create({
+    requestId: "ms-create-plain", spaceId, principal, body: plainBody, conversationId: channelId,
+  });
+  await mirroredRepo.link({
+    requestId: "ms-link-lib", spaceId, pageId: libPage.page.pageId, conversationId: channelId, source: "manual", principal,
+  });
+  await mirroredRepo.link({
+    requestId: "ms-link-plain", spaceId, pageId: plainPage.page.pageId, conversationId: channelId, source: "manual", principal,
+  });
+  const headinglessPage = await mirroredRepo.create({
+    requestId: "ms-create-headless", spaceId, principal, body: headinglessBody,
+  });
+  await mirroredRepo.publish({
+    requestId: "ms-pub-headless", spaceId, pageId: headinglessPage.page.pageId, principal, published: true,
+  });
+
+  // Verify every read path executes ZERO batch/head block assembly queries when all block pages are mirrored.
+  observed.length = 0;
+
+  const tree = await mirroredRepo.tree({ requestId: "ms-tree", spaceId, principal });
+  assert.equal(tree.pages.length, 3);
+  assert.equal(tree.pages.find((p) => p.pageId === libPage.page.pageId)?.title, "Mirrored Lib");
+  assert.equal(tree.pages.find((p) => p.pageId === headinglessPage.page.pageId)?.title, "Untitled");
+
+  const libs = await mirroredRepo.libraryPages({ requestId: "ms-libs", spaceId, principal });
+  assert.deepEqual(libs.pages.map((p) => p.pageId), [libPage.page.pageId]);
+
+  const facts = await mirroredRepo.factPages({ requestId: "ms-facts", spaceId, principal });
+  assert.deepEqual(facts.pages, []);
+
+  const search = await mirroredRepo.search({
+    requestId: "ms-search", spaceId, principal, query: "NEEDLE_MIRRORED",
+  });
+  assert.deepEqual(search.results.map((r) => r.pageId), [libPage.page.pageId]);
+
+  const convPages = await mirroredRepo.conversationPages({
+    requestId: "ms-conv-pages", conversationId: channelId, principal,
+  });
+  assert.equal(convPages.pages.length, 2);
+  assert.equal(convPages.pages.find((p) => p.pageId === plainPage.page.pageId)?.body, plainBody);
+
+  const pubRead = await mirroredRepo.publicRead({
+    requestId: "ms-pub-read", spaceId, pageId: headinglessPage.page.pageId,
+  });
+  assert.equal(pubRead.page.body, headinglessBody);
+  assert.equal(pubRead.page.title, "Untitled");
+
+  const dream = await mirroredRepo.dreamSnapshot({ requestId: "ms-dream", spaceId, principal });
+  assert.equal(dream.pages.length, 3);
+  assert.equal(dream.pages.find((p) => p.pageId === plainPage.page.pageId)?.charLength, plainBody.length);
+
+  const batchReadsWhileMirrored = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v2");
+  const singleBlockReadsWhileMirrored = observed.filter((e) => e.queryName === "page_blocks_active_read_v2");
+  assert.equal(
+    batchReadsWhileMirrored.length,
+    0,
+    `mirrored block pages must not trigger page_blocks_active_batch_read_v2 (saw ${batchReadsWhileMirrored.length})`,
+  );
+  assert.equal(
+    singleBlockReadsWhileMirrored.length,
+    0,
+    `mirrored publicRead must not trigger page_blocks_active_read_v2 (saw ${singleBlockReadsWhileMirrored.length})`,
+  );
+
+  // Now add one genuinely unmirrored block page (2 blocks) and prove only that page is assembled.
+  const unmirroredBody = "# Unmirrored Lib\n\nContains NEEDLE_UNMIRRORED.\n\n```norn 1 lib\npub let two = 2\n```\n";
+  const unmirroredPage = await unmirroredRepo.create({
+    requestId: "ms-create-unmirrored", spaceId, principal, body: unmirroredBody, conversationId: channelId,
+  });
+  await unmirroredRepo.link({
+    requestId: "ms-link-unmirrored", spaceId, pageId: unmirroredPage.page.pageId, conversationId: channelId, source: "manual", principal,
+  });
+  await unmirroredRepo.publish({
+    requestId: "ms-pub-unmirrored", spaceId, pageId: unmirroredPage.page.pageId, principal, published: true,
+  });
+
+  observed.length = 0;
+  const mixedLibs = await mirroredRepo.libraryPages({ requestId: "ms-mixed-libs", spaceId, principal });
+  assert.deepEqual(
+    mixedLibs.pages.map((p) => p.pageId).sort(),
+    [libPage.page.pageId, unmirroredPage.page.pageId].sort(),
+  );
+  // Only the single unmirrored page (3 blocks) should be assembled, never the mirrored pages.
+  const batchReadsMixed = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v2");
+  assert.ok(batchReadsMixed.length >= 1, "unmirrored page must still assemble from blocks");
+  for (const call of batchReadsMixed) {
+    assert.equal(call.rowCount, 3, "batch read must fetch only the unmirrored page's 3 blocks, not mirrored pages");
+  }
+
+  const mixedSearch = await mirroredRepo.search({
+    requestId: "ms-mixed-search", spaceId, principal, query: "NEEDLE_UNMIRRORED",
+  });
+  assert.deepEqual(mixedSearch.results.map((r) => r.pageId), [unmirroredPage.page.pageId]);
+
+  const mixedConv = await mirroredRepo.conversationPages({
+    requestId: "ms-mixed-conv", conversationId: channelId, principal,
+  });
+  assert.equal(mixedConv.pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.body, unmirroredBody);
+
+  const mixedPub = await mirroredRepo.publicRead({
+    requestId: "ms-mixed-pub", spaceId, pageId: unmirroredPage.page.pageId,
+  });
+  assert.equal(mixedPub.page.body, unmirroredBody);
+  assert.equal(mixedPub.page.title, "Unmirrored Lib");
+
+  const mixedDream = await mirroredRepo.dreamSnapshot({ requestId: "ms-mixed-dream", spaceId, principal });
+  assert.equal(
+    mixedDream.pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.charLength,
+    unmirroredBody.length,
+  );
+});
