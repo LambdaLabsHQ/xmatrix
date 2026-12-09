@@ -37,6 +37,19 @@ function computePopoverAnchor(rect: DOMRect): PopoverAnchor {
   };
 }
 
+/**
+ * Canonical horizontal placement for `BlockAuthorGutter` inside a Flow content
+ * wrapper whose left edge aligns with the prose column (`left: 0` = prose left).
+ * - Hidden on phones (`< md`) and ultra-narrow panes (`< 540px`).
+ * - Below `1000px` container width: centered inside the `--app-doc-inset` left
+ *   margin slot with symmetric 4px clearance from both the panel edge and prose,
+ *   keeping the circular avatar and stacked timestamp horizontally centered.
+ * - At `>= 1000px` container width: single-row inline cluster positioned 16px
+ *   left of the prose edge with generous breathing room to the panel boundary.
+ */
+export const BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME =
+  "hidden md:@[540px]/doc-surface:inline-flex absolute right-[calc(100%+0.25rem)] w-[calc(var(--app-doc-inset,3rem)-0.5rem)] @[1000px]/doc-surface:right-[calc(100%+1rem)] @[1000px]/doc-surface:w-auto";
+
 export interface BlockAuthorGutterProps {
   /** Ordered unique authors of this block (1 for single author, 2+ for co-authored / crystallized blocks). */
   readonly authors: readonly BlockAuthorEntry[];
@@ -55,7 +68,7 @@ export interface BlockAuthorGutterProps {
   readonly showTime?: boolean;
   /**
    * Controls how time and avatars arrange inside the left margin:
-   * - `"responsive"` (Channels): stacked on 850–959px panels (1280px laptops) and inline single-row on >=960px panels (1440px+).
+   * - `"responsive"` (Channels): centered stacked cluster below 1000px container width and right-aligned inline single-row at >=1000px.
    * - `"inline"` / `"stacked"` (Pages): chosen from measured available left margin pixels.
    */
   readonly layout?: "responsive" | "inline" | "stacked";
@@ -73,8 +86,10 @@ export interface BlockAuthorGutterProps {
 
 /**
  * Unified left-margin author & time attribution shared by Channels and Pages:
- * - Zero vertical lines or chat headers — quiet blank paper on same-author continuations.
- * - Overlapping 20px circular avatars + compact tabular timestamp right-aligned in the left margin.
+ * - Zero vertical lines or chat headers — quiet blank paper at rest.
+ * - Flat paper 20px circular avatar(s) (no liquid-glass shadow or off-tone ring)
+ *   + crisp tabular timestamp: symmetrically centered in stacked mode and cleanly
+ *   right-aligned 16px left of prose in inline mode.
  * - Hovering or focusing the gutter cluster opens a portaled provenance card strictly inside the
  *   left margin so no prose character is ever obscured.
  */
@@ -95,7 +110,8 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const [popoverAnchor, setPopoverAnchor] = useState<PopoverAnchor | null>(null);
 
-  const { visible: shownAuthors, overflowCount } = sliceGutterAuthors(authors);
+  const { visible: shownAuthors, overflowCount } = sliceGutterAuthors(authors, layout === "stacked" ? 2 : 3);
+  const hasAvatarStack = shownAuthors.length > 1 || overflowCount > 0;
   const timeText = compactTimeLabel !== undefined ? compactTimeLabel : formatGutterTime(timestamp);
   const fullTimeText = timestamp ? formatMessageDateTime(timestamp) : null;
   const allNames = authors.map((author) => author.name).join(" · ");
@@ -112,12 +128,25 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
 
   if (shownAuthors.length === 0) return null;
 
-  const layoutClass =
+  const outerAlignClass =
+    layout === "inline"
+      ? "flex-col items-end justify-start gap-1"
+      : layout === "stacked"
+        ? "flex-col items-center justify-start gap-1"
+        : "flex-col items-center justify-start gap-1 @[1000px]/doc-surface:items-end";
+
+  const clusterLayoutClass =
     layout === "inline"
       ? "flex-row items-center justify-end gap-1.5"
       : layout === "stacked"
-        ? "flex-col-reverse items-end justify-start gap-0.5"
-        : "flex-col-reverse items-end justify-start gap-0.5 @[960px]/doc-surface:flex-row @[960px]/doc-surface:items-center @[960px]/doc-surface:justify-end @[960px]/doc-surface:gap-1.5";
+        ? "flex-col-reverse items-center justify-start gap-1"
+        : "flex-col-reverse items-center justify-start gap-1 @[1000px]/doc-surface:flex-row @[1000px]/doc-surface:items-center @[1000px]/doc-surface:justify-end @[1000px]/doc-surface:gap-1.5";
+
+  const avatarStackSpacingClass = hasAvatarStack ? "-space-x-1.5" : "";
+
+  const avatarRingClass = hasAvatarStack
+    ? "rounded-full ring-[1.5px] ring-[var(--app-panel-paper,var(--background))]"
+    : "rounded-full";
 
   return (
     <div
@@ -135,31 +164,37 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
       aria-label={fullTimeText ? `${allNames}, ${fullTimeText}` : allNames}
       className={cn(
         "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
-        proofSummary ? "flex-col items-end justify-start gap-0.5" : layoutClass,
+        outerAlignClass,
         revealed || proofOpen
           ? "pointer-events-auto opacity-100"
           : "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
         className,
       )}
     >
-      <div className={cn("inline-flex", layoutClass)}>
+      <div className={cn("inline-flex", clusterLayoutClass)}>
         {showTime && timeText && (
           <time
             dateTime={timestamp ?? undefined}
             data-testid="block-author-time"
             className={cn(
-              "app-block-author-time shrink-0 whitespace-nowrap text-right leading-none tabular-nums text-muted-foreground/75",
+              "app-block-author-time shrink-0 whitespace-nowrap tabular-nums text-muted-foreground/70",
               layout === "stacked"
-                ? "text-[8.5px] tracking-[-0.03em]"
+                ? "text-center text-[9.5px] leading-[1.15] tracking-[-0.01em]"
                 : layout === "inline"
-                  ? "text-[10.5px]"
-                  : "max-w-[36px] truncate text-[8.5px] tracking-[-0.03em] @[850px]/doc-surface:max-w-none @[850px]/doc-surface:text-[9.5px] @[850px]/doc-surface:tracking-normal @[960px]/doc-surface:text-[10.5px]",
+                  ? "text-right text-[10.5px] leading-none tracking-normal"
+                  : "text-center text-[9.5px] leading-[1.15] tracking-[-0.01em] @[1000px]/doc-surface:text-right @[1000px]/doc-surface:text-[10.5px] @[1000px]/doc-surface:leading-none @[1000px]/doc-surface:tracking-normal",
             )}
           >
             {timeText}
           </time>
         )}
-        <span className="inline-flex shrink-0 items-center justify-end -space-x-1.5">
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center justify-center",
+            layout === "inline" ? "justify-end" : layout === "responsive" ? "@[1000px]/doc-surface:justify-end" : undefined,
+            avatarStackSpacingClass,
+          )}
+        >
           {shownAuthors.map((author) => (
             <Face
               key={author.key}
@@ -167,13 +202,13 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
               size="xs"
               shape="circle"
               glass={false}
-              className="rounded-full ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
+              className={avatarRingClass}
             />
           ))}
           {overflowCount > 0 && (
             <span
               data-testid="block-author-overflow"
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9.5px] font-bold leading-none text-muted-foreground ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9.5px] font-bold leading-none text-muted-foreground ring-[1.5px] ring-[var(--app-panel-paper,var(--background))]"
             >
               +{overflowCount}
             </span>

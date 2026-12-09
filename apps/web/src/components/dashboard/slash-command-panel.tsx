@@ -6,6 +6,8 @@ import {
   stopTouchPropagation,
 } from "@/components/dashboard/completion-option-button";
 import { Face } from "@/components/dashboard/face";
+import { ListSectionLabel } from "@/components/dashboard/list-section-heading";
+import { SLASH_STAGE_MARKS } from "@/components/dashboard/mention-category-label";
 import type {
   SlashCommandCandidate,
   SlashCommandTarget,
@@ -13,11 +15,11 @@ import type {
 } from "@/components/dashboard/slash-complete";
 
 function commandIcon(action: SlashCommandCandidate["action"]) {
-  if (action?.startsWith("agent-goal-")) return <Pin className="size-4" />;
+  if (action?.startsWith("agent-goal-")) return <Pin className="size-3.5" />;
   if (action === "agent-model-switch" || action === "agent-effort-switch") {
-    return <Wrench className="size-4" />;
+    return <Wrench className="size-3.5" />;
   }
-  return <SlashSquare className="size-4" />;
+  return <SlashSquare className="size-3.5" />;
 }
 
 function targetCountLabel(count: number): string {
@@ -26,8 +28,8 @@ function targetCountLabel(count: number): string {
 
 /**
  * The slash-first palette: commands the channel's live instances accept, then
- * which instance runs the one that was picked. Both stages render the same row
- * shape as the mention panel so the two feel like one surface.
+ * which instance runs the one that was picked. Both stages render the same
+ * full-bleed paper rows and section labels as the mention panel.
  */
 export function SlashCommandPanel({
   stage,
@@ -52,6 +54,7 @@ export function SlashCommandPanel({
   onSelectCommand: (command: SlashCommandCandidate) => void;
   onSelectTarget: (target: SlashCommandTarget) => void;
 }) {
+  const count = stage === "command" ? commands.length : targets.length;
   return (
     <div
       ref={listRef}
@@ -59,16 +62,18 @@ export function SlashCommandPanel({
       aria-label={stageLabel}
       className={`app-mention-suggestions relative! inset-auto! m-0! w-full! ${
         panelPlacement === "popover"
-          ? "max-h-[min(var(--app-composer-panel-max-height,19rem),19rem,45dvh)]! p-1.5"
-          : `max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! py-1 ${panelPlacement === "below" ? "border-t" : "border-b"} border-border/60`
+          ? "max-h-[min(var(--app-composer-panel-max-height,22.5rem),22.5rem,52dvh)]! py-1.5"
+          : `max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! py-1.5 ${panelPlacement === "below" ? "border-t" : "border-b"} border-foreground/[0.08]`
       } overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y`}
       onTouchStart={stopTouchPropagation}
       onTouchMove={stopTouchPropagation}
     >
-      <div className={panelPlacement === "popover"
-        ? "px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground"
-        : "border-b border-border/60 px-2 py-1.5 text-xs font-bold text-foreground/75"}>
-        {stageLabel}
+      <div className="app-mention-category app-mention-category-heading flex items-center px-3 pt-0.5 pb-1.5 [&_.app-list-section-label]:px-[7px] [&_.app-list-section-label]:py-[2px] [&_.app-list-section-label]:text-[11.5px] [&_.app-list-section-label]:font-semibold [&_.app-list-section-label]:leading-[1.35]">
+        <ListSectionLabel
+          label={stageLabel}
+          count={count > 0 ? count : undefined}
+          mark={SLASH_STAGE_MARKS[stage]}
+        />
       </div>
       {stage === "command"
         ? commands.map((command, index) => (
@@ -77,27 +82,27 @@ export function SlashCommandPanel({
               optionRef={optionRef(index)}
               selected={index === activeIndex}
               onSelect={() => onSelectCommand(command)}
-              className="min-h-10 border-b border-border/30 last:border-b-0"
+              className="min-h-10"
             >
-              <span className="flex size-7 shrink-0 items-center justify-center text-foreground/45 [&_svg]:size-[18px] [&_svg]:stroke-[1.75]">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.065] text-foreground/65 [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
                 {commandIcon(command.action)}
               </span>
               <span className="min-w-0 flex-1 truncate">
-                <span className="block truncate font-semibold">
+                <span className="block truncate font-medium tracking-[-0.005em] text-foreground">
                   {command.token}
                   <span className="ml-1.5 font-normal text-foreground/55">{command.label}</span>
                 </span>
-                <span className="block truncate text-xs text-foreground/55">
+                <span className="block truncate text-[12px] text-foreground/55">
                   {command.description || `Run ${command.token} on a live instance`}
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-1">
                 {command.targets.some((target) => target.local) && (
-                  <span className="rounded bg-primary/10 px-1.5 py-0 text-[10px] font-bold text-primary">
+                  <span className="rounded-[5px] bg-[color-mix(in_oklch,oklch(45%_0.11_255)_12%,transparent)] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-[oklch(45%_0.11_255)]">
                     this machine
                   </span>
                 )}
-                <span className="rounded bg-muted/70 px-1.5 py-0 text-[10px] text-muted-foreground">
+                <span className="rounded-[5px] bg-foreground/[0.07] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-foreground/65 tabular-nums">
                   {targetCountLabel(command.targets.length)}
                 </span>
               </span>
@@ -109,20 +114,20 @@ export function SlashCommandPanel({
               optionRef={optionRef(index)}
               selected={index === activeIndex}
               onSelect={() => onSelectTarget(target)}
-              className="min-h-10 border-b border-border/30 last:border-b-0"
+              className="min-h-9"
             >
-              <Face of={target.face} size="sm" shape="circle" />
+              <Face of={target.face} size="xs" shape="circle" glass={false} className="app-usage-face" />
               <span className="min-w-0 flex-1 truncate">
-                <span className="font-semibold">{target.label}</span>
-                <span className="ml-1.5 text-foreground/50">@{target.mention}</span>
+                <span className="font-medium tracking-[-0.005em] text-foreground">{target.label}</span>
+                <span className="ml-1.5 text-[12px] text-foreground/55">@{target.mention}</span>
               </span>
               <span className="flex shrink-0 items-center gap-1">
                 {target.local && (
-                  <span className="rounded bg-primary/10 px-1.5 py-0 text-[10px] font-bold text-primary">
+                  <span className="rounded-[5px] bg-[color-mix(in_oklch,oklch(45%_0.11_255)_12%,transparent)] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-[oklch(45%_0.11_255)]">
                     this machine
                   </span>
                 )}
-                <span className="rounded bg-muted/70 px-1.5 py-0 text-[10px] text-muted-foreground">
+                <span className="rounded-[5px] bg-foreground/[0.07] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-foreground/65">
                   {target.status}
                 </span>
               </span>

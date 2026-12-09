@@ -786,3 +786,40 @@ export interface PageProgramOpenCard {
   messageId: string;
   card: NornRequestCardMetadata;
 }
+
+/** Authoritative Memory cursor trail verb: reading vs editing. */
+export const PAGE_CURSOR_TRAIL_VERBS = ["reading", "editing"] as const;
+export type PageCursorTrailVerb = (typeof PAGE_CURSOR_TRAIL_VERBS)[number];
+
+/** Exact scope of a Memory cursor visit so Flow windows distinguish section reads, outlines, diffs, searches, and edits. */
+export const PAGE_CURSOR_TRAIL_SCOPES = [
+  "section",
+  "full",
+  "outline",
+  "changes",
+  "search",
+  "block",
+  "injected",
+] as const;
+export type PageCursorTrailScope = (typeof PAGE_CURSOR_TRAIL_SCOPES)[number];
+
+/** One durable Memory cursor visit recorded at a Hub read/write authority boundary. */
+export interface PageCursorTrailEntry {
+  eventId: string;
+  conversationId: string;
+  pageId: string;
+  pageTitle: string;
+  headRevision: number;
+  blockId: string;
+  actorKind: "agent" | "user";
+  actorId: string;
+  actorName: string;
+  verb: PageCursorTrailVerb;
+  scope: PageCursorTrailScope;
+  revision: number | null;
+  baseRevision: number | null;
+  charOffset: number | null;
+  charEnd: number | null;
+  focusText: string | null;
+  createdAt: string;
+}

@@ -28,9 +28,14 @@ import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory } from "
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
-  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
+  PageAuthor, PageBlame, PageBlockAwareness, PageComment, PageCommentStatus, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
   PageGuest, PageReaderAudience, PageSharing,
 } from "@xmatrix/protocol";
+import {
+  insertPageCursorTrailInTx,
+  listConversationCursorTrailInTx,
+  type InsertPageCursorTrailInput,
+} from "./page-cursor-trail.js";
 import {
   createPageCommentInTx,
   listPageCommentsInTx,
@@ -762,6 +767,88 @@ export class PostgresPageRepository {
     });
   }
 
+  /**
+   * Lists authorized Memory cursor trail events recorded for a conversation: every page/section
+   * read, search hit, diff check, block read, launch injection, and edit visited by an Agent
+   * (or inline editor) from this Flow. Only pages the caller can read are returned, and
+   * explicitly unlinked pages are excluded.
+   */
+  async conversationCursorTrail(input: {
+    requestId: string;
+    conversationId: string;
+    principal: PagePrincipal;
+    spaceId?: string;
+    limit?: number;
+  }): Promise<{ spaceId: string; entries: PageCursorTrailEntry[] }> {
+    return this.readInConversation(input, "page.conversation.cursor_trail", async (tx, spaceId, actor) => {
+      const tree = await this.accessibleTree(tx, spaceId, actor);
+      const accessiblePages = new Map(
+        tree.map((row) => [
+          row.page_id,
+          { title: this.summary(row).title, headRevision: Number(row.head_revision) },
+        ]),
+      );
+      const entries = await listConversationCursorTrailInTx(tx, {
+        spaceId,
+        conversationId: bounded(input.conversationId, "conversationId"),
+        accessiblePages,
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      });
+      return { spaceId, entries };
+    });
+  }
+
+  /**
+   * Records one or more Memory cursor trail visits for an authorized actor/conversation pair
+   * (used by read paths outside `read()`/`commitEdit()`, such as `search`, `changes`, `block read`,
+   * and launch-injected context).
+   */
+  async recordCursorTrail(input: {
+    requestId: string;
+    spaceId: string;
+    conversationId: string;
+    principal: PagePrincipal;
+    entries: ReadonlyArray<{
+      pageId: string;
+      blockId?: string;
+      verb: PageCursorTrailVerb;
+      scope: PageCursorTrailScope;
+      revision?: number | null;
+      baseRevision?: number | null;
+      charOffset?: number | null;
+      charEnd?: number | null;
+      focusText?: string | null;
+    }>;
+  }): Promise<{ recorded: number }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const conversationId = bounded(input.conversationId, "conversationId");
+    if (input.entries.length === 0) return { recorded: 0 };
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.cursor_trail.record", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      await this.requireConversationReaders(tx, spaceId, conversationId, actor, input.principal);
+      const recorded = await insertPageCursorTrailInTx(
+        tx,
+        input.entries.map((entry) => ({
+          spaceId,
+          conversationId,
+          pageId: entry.pageId,
+          blockId: entry.blockId ?? "",
+          actorKind: input.principal.kind,
+          actorId: input.principal.id,
+          actorName: actor.author.label,
+          verb: entry.verb,
+          scope: entry.scope,
+          revision: entry.revision ?? null,
+          baseRevision: entry.baseRevision ?? null,
+          charOffset: entry.charOffset ?? null,
+          charEnd: entry.charEnd ?? null,
+          focusText: entry.focusText ?? null,
+        })),
+      );
+      return { recorded };
+    });
+  }
+
   /** Runs a lock-free read `callback` in the conversation's Space, as a reader who may read the conversation. */
   private async readInConversation<T>(
     input: { requestId: string; conversationId: string; principal: PagePrincipal; spaceId?: string },
@@ -968,7 +1055,8 @@ export class PostgresPageRepository {
   }
 
   async read(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
-    revision?: number; conversationId?: string; blockId?: string }): Promise<{
+    revision?: number; conversationId?: string; blockId?: string;
+    skipImplicitLink?: boolean; cursorScope?: PageCursorTrailScope }): Promise<{
     page: PageDocument;
     storageMode: "legacy" | "blocks";
     blocks?: readonly StoredPageBlock[];
@@ -1007,9 +1095,28 @@ export class PostgresPageRepository {
         }
       }
       if (input.conversationId) {
-        await this.implicitLink(tx, spaceId, actor, input.principal, {
-          conversationId: input.conversationId, pageId, blockId: blockId(input.blockId), source: "read",
-        });
+        const normalizedBlockId = blockId(input.blockId);
+        const normalizedConversationId = bounded(input.conversationId, "conversationId");
+        if (!input.skipImplicitLink) {
+          await this.implicitLink(tx, spaceId, actor, input.principal, {
+            conversationId: normalizedConversationId, pageId, blockId: normalizedBlockId, source: "read",
+          });
+        } else {
+          await this.requireConversationReaders(tx, spaceId, normalizedConversationId, actor, input.principal);
+        }
+        const scope: PageCursorTrailScope = input.cursorScope ?? (normalizedBlockId ? "section" : "full");
+        await insertPageCursorTrailInTx(tx, [{
+          spaceId,
+          conversationId: normalizedConversationId,
+          pageId,
+          blockId: normalizedBlockId,
+          actorKind: input.principal.kind,
+          actorId: input.principal.id,
+          actorName: actor.author.label,
+          verb: "reading",
+          scope,
+          revision,
+        }]);
       }
       return {
         page: { ...this.summary(row), body, revisionInfo: revisionOf(rev) },
@@ -1289,11 +1396,30 @@ export class PostgresPageRepository {
         values: [spaceId, pageId, revision, now, targetStorageMode], maxRows: 0,
       });
     }
+    const trailEntries: InsertPageCursorTrailInput[] = [];
     for (const conversationId of conversationIds) {
-      for (const block of blocks.length ? blocks : [""]) {
+      const targetBlocks = blocks.length ? blocks : [""];
+      for (const block of targetBlocks) {
         await this.implicitLink(tx, spaceId, actor, principal,
           { conversationId, pageId, blockId: block, source: "edit" });
+        trailEntries.push({
+          spaceId,
+          conversationId,
+          pageId,
+          blockId: block,
+          actorKind: principal.kind,
+          actorId: principal.id,
+          actorName: actor.author.label,
+          verb: "editing",
+          scope: block ? "section" : "full",
+          revision,
+          baseRevision: input.baseRevision,
+          createdAt: now,
+        });
       }
+    }
+    if (trailEntries.length > 0) {
+      await insertPageCursorTrailInTx(tx, trailEntries);
     }
     const updated = await this.page(tx, spaceId, actor, pageId, "read");
     return {
@@ -2488,7 +2614,7 @@ export class PostgresPageRepository {
         text: "SELECT 1 FROM data.pages WHERE space_id=$1 AND parent_page_id=$2 LIMIT 1",
         values: [spaceId, pageId], maxRows: 1 });
       if (child.length) throw new PageControlError("page_has_children", 409, "Move or remove its child pages first");
-      for (const table of ["data.page_links", "data.page_unlinks", "data.page_comments", "data.page_access", "data.page_guests", "data.page_reads",
+      for (const table of ["data.page_links", "data.page_unlinks", "data.page_cursor_trail", "data.page_comments", "data.page_access", "data.page_guests", "data.page_reads",
         "data.page_co_writing", "data.page_result_marks", "data.page_results", "data.page_revisions"]) {
         await tx.query({ name: `page_remove_${table.slice(5)}_v1`,
           text: `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, values: [spaceId, pageId], maxRows: 0 });
@@ -2559,20 +2685,34 @@ export class PostgresPageRepository {
     return true;
   }
 
+  private async requireConversationReaders(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    conversationId: string,
+    actor: Actor,
+    principal: PagePrincipal,
+  ): Promise<void> {
+    const readers = principal.kind === "agent"
+      ? [{ kind: "agent" as const, id: principal.id }, { kind: "user" as const, id: actor.userId }]
+      : [{ kind: "user" as const, id: actor.userId }];
+    for (const reader of readers) {
+      await requireChannelCapability(tx, {
+        capability: "message_content_read",
+        channelId: conversationId,
+        spaceId,
+        principal: reader,
+        error: (failure) => new PageControlError(failure.code, failure.status),
+      });
+    }
+  }
+
   /** Links require that the actor (and, for an Agent, its owner) may read both sides. */
   private async recordLink(tx: DatabaseTransaction, spaceId: string, actor: Actor, principal: PagePrincipal,
     input: { conversationId: string; pageId: string; blockId: string; source: PageLink["source"];
       anchor?: PageLinkAnchor | null }): Promise<PageLink> {
     const conversationId = bounded(input.conversationId, "conversationId");
     const anchor = input.anchor ? linkAnchor(input.anchor) : null;
-    const readers = principal.kind === "agent"
-      ? [{ kind: "agent" as const, id: principal.id }, { kind: "user" as const, id: actor.userId }]
-      : [{ kind: "user" as const, id: actor.userId }];
-    for (const reader of readers) {
-      await requireChannelCapability(tx, { capability: "message_content_read", channelId: conversationId,
-        spaceId, principal: reader,
-        error: (failure) => new PageControlError(failure.code, failure.status) });
-    }
+    await this.requireConversationReaders(tx, spaceId, conversationId, actor, principal);
     const now = new Date().toISOString();
     const row = (await tx.query<LinkRow>({
       name: "page_link_upsert_v3",

@@ -27,10 +27,29 @@ export interface FlowLinkedMemoryAssignment<T extends FlowLinkedMemoryCandidate>
 const TIMESTAMP_MATCH_SLACK_MS = 5_000;
 const DISCUSSION_HEAD_SLACK_MS = 60_000;
 
-function parseIsoMs(iso: string | null | undefined): number | null {
+export function parseFlowMemoryIsoMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function resolveFlowMemoryOwnerMessageId(
+  timestampMs: number | null,
+  timedMessages: readonly { readonly message: FlowLinkedMemoryMessage; readonly sentAtMs: number | null }[],
+  lastMessageId: string | null,
+): string | null {
+  if (!lastMessageId) return null;
+  if (timestampMs !== null) {
+    const agentOwner = timedMessages.find(
+      (item) => item.message.isAgent && item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
+    );
+    if (agentOwner) return agentOwner.message.id;
+    const anyOwner = timedMessages.find(
+      (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
+    );
+    if (anyOwner) return anyOwner.message.id;
+  }
+  return lastMessageId;
 }
 
 /**
@@ -81,7 +100,7 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
 
   const timedMessages = activeMessages.map((message) => ({
     message,
-    sentAtMs: parseIsoMs(message.sentAt),
+    sentAtMs: parseFlowMemoryIsoMs(message.sentAt),
   }));
   const firstMessageTime = timedMessages.find((item) => item.sentAtMs !== null)?.sentAtMs ?? null;
   const lastMessage = activeMessages.at(-1) ?? null;
@@ -105,7 +124,7 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
       continue;
     }
 
-    const linkTime = parseIsoMs(entry.createdAt) ?? parseIsoMs(entry.lastSeenAt);
+    const linkTime = parseFlowMemoryIsoMs(entry.createdAt) ?? parseFlowMemoryIsoMs(entry.lastSeenAt);
 
     // A Page discussion anchored to a passage introduces the Flow at the top of the document stream.
     if (entry.quote && linkTime !== null && firstMessageTime !== null && linkTime <= firstMessageTime + DISCUSSION_HEAD_SLACK_MS) {
@@ -113,26 +132,7 @@ export function assignFlowLinkedMemoryEntries<T extends FlowLinkedMemoryCandidat
       continue;
     }
 
-    let ownerId: string | null = null;
-    if (linkTime !== null) {
-      // Prefer the first Agent message produced at or right after the read/link timestamp
-      // (e.g. an Agent runs `xmatrix page read` during its turn, then writes its reply block).
-      const agentOwner = timedMessages.find(
-        (item) => item.message.isAgent && item.sentAtMs !== null && item.sentAtMs >= linkTime - TIMESTAMP_MATCH_SLACK_MS,
-      );
-      if (agentOwner) {
-        ownerId = agentOwner.message.id;
-      } else {
-        const anyOwner = timedMessages.find(
-          (item) => item.sentAtMs !== null && item.sentAtMs >= linkTime - TIMESTAMP_MATCH_SLACK_MS,
-        );
-        if (anyOwner) {
-          ownerId = anyOwner.message.id;
-        }
-      }
-    }
-
-    const targetId = ownerId ?? lastMessage.id;
+    const targetId = resolveFlowMemoryOwnerMessageId(linkTime, timedMessages, lastMessage.id) ?? lastMessage.id;
     const bucket = byMessageId.get(targetId);
     if (bucket) {
       bucket.push(entry);
