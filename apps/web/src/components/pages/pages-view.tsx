@@ -407,10 +407,14 @@ function PagesView({
   blameRevision.current = headRevision;
   const readGitHubFile = useCallback((href: string, signal: AbortSignal) => pageApi.githubFile(spaceId!, pageId!, token, href, signal), [spaceId, pageId, token]);
   const mediaUrl = useCallback((file: string) => (spaceId && pageId ? pageApi.mediaUrl(spaceId, pageId, file) : undefined), [spaceId, pageId]);
-  const uploadMedia = useCallback(async (file: File, onProgress: (percent: number) => void) => {
+  const uploadMedia = useCallback(async (
+    file: File,
+    onProgress: (percent: number) => void,
+    precomputedHash?: import("@/lib/relay-v2/message-attachment-upload-client").PreparedBlobHash,
+  ) => {
     const writing = pageId ?? await session?.make();
     if (!spaceId || !writing) throw new Error("The page is not ready for media uploads");
-    await pageApi.uploadMedia(spaceId, writing, token, file, onProgress);
+    await pageApi.uploadMedia(spaceId, writing, token, file, onProgress, precomputedHash);
   }, [spaceId, pageId, session, token]);
 
   const toFocusTarget = useCallback((target: QueuedPageSectionTarget | null, fallbackSeq: number): PageFocusTarget | null => {

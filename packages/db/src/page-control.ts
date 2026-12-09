@@ -338,6 +338,7 @@ type PageRow = QueryResultRow & {
   page_id: string; parent_page_id: string | null; title: string | null; position: string;
   access_mode: "open" | "restricted"; head_revision: string | number; agent_suggest_only: boolean;
   storage_mode?: "legacy" | "blocks" | null;
+  has_mirrored_body?: boolean | null;
   updated_at: Date | string; version: string | number; published_at: Date | string | null;
   summary?: string | null; summary_revision?: string | number | null; summary_at?: Date | string | null;
 };
@@ -531,7 +532,7 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
   const detailed = (expression: string) =>
     `CASE WHEN $3::text[] IS NULL OR p.page_id=ANY($3::text[]) THEN ${expression} END`;
   const rows = await tx.query<PageRow & { actor_access: "read" | "edit" | null; is_governance: boolean }>({
-    name: chainIds ? "page_chain_access_v3" : "page_tree_access_v4",
+    name: chainIds ? "page_chain_access_v4" : "page_tree_access_v5",
     text: `${chainIds ? `WITH RECURSIVE chain AS (
         SELECT page.page_id,page.parent_page_id FROM data.pages page
         WHERE page.space_id=$1 AND page.page_id=ANY($4::text[])
@@ -539,8 +540,8 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
         SELECT parent.page_id,parent.parent_page_id FROM chain
         JOIN data.pages parent ON parent.space_id=$1 AND parent.page_id=chain.parent_page_id
       ) ` : ""}SELECT p.page_id,p.parent_page_id,p.access_mode,p.head_revision,p.agent_suggest_only,p.storage_mode,
-        ${detailed(`(SELECT data.page_title(r.body) FROM data.page_revisions r
-          WHERE r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision)`)} AS title,
+        ${detailed("data.page_title(r.body)")} AS title,
+        ${detailed("COALESCE(r.body <> '', false)")} AS has_mirrored_body,
         ${detailed("p.position")} AS position,${detailed("p.updated_at")} AS updated_at,
         ${detailed("p.version")} AS version,${detailed("p.published_at")} AS published_at,
         ${detailed("p.summary")} AS summary,${detailed("p.summary_revision")} AS summary_revision,
@@ -550,6 +551,9 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
         COALESCE(p.page_id=(SELECT s.metadata_json->>'governancePageId' FROM data.spaces s WHERE s.space_id=$1),
           false) AS is_governance
       FROM data.pages p
+      LEFT JOIN data.page_revisions r
+        ON ($3::text[] IS NULL OR p.page_id=ANY($3::text[]))
+        AND r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
       WHERE p.space_id=$1${chainIds ? " AND p.page_id IN (SELECT chain.page_id FROM chain)" : ""}
       ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
       LIMIT ${MAX_PAGES + 1}`,
@@ -580,10 +584,14 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
     return { ...row, ...view, governance, canEdit: view.canEdit && (admin || !governance) };
   }).filter((row) => row.canRead);
   // Pages stored in `storage_mode = 'blocks'` with revision mirroring disabled
-  // have no `page_revisions.body`; derive their titles from active blocks.
+  // have an empty `page_revisions.body`; derive their titles from active blocks
+  // only when the head revision is unmirrored (`!row.has_mirrored_body`).
   const detailSet = detail === "all" ? null : new Set(detail);
   const needsBlockTitle = readable
-    .filter((row) => row.storage_mode === "blocks" && !row.title && (!detailSet || detailSet.has(row.page_id)))
+    .filter((row) =>
+      row.storage_mode === "blocks" && !row.title && !row.has_mirrored_body
+      && (!detailSet || detailSet.has(row.page_id)),
+    )
     .map((row) => row.page_id);
   if (needsBlockTitle.length > 0) {
     const blockBodies = await assemblePageHeadBodies(tx, spaceId, needsBlockTitle);
@@ -708,7 +716,9 @@ export class PostgresPageRepository {
         values: [spaceId, pageIds, pageIds.map((pageId) => String(tree.get(pageId)!.head_revision))],
         maxRows: pageIds.length,
       })).map((row) => [row.page_id, row]));
-      const blockPageIds = pageIds.filter((pageId) => tree.get(pageId)?.storage_mode === "blocks");
+      const blockPageIds = pageIds.filter(
+        (pageId) => tree.get(pageId)?.storage_mode === "blocks" && !(revisions.get(pageId)?.body),
+      );
       const blockBodies = blockPageIds.length > 0
         ? await assemblePageHeadBodies(tx, spaceId, blockPageIds)
         : new Map<string, string>();
@@ -958,7 +968,9 @@ export class PostgresPageRepository {
         maxRows: PAGE_SEARCH_RESULT_LIMIT,
       });
       const matchedIds = new Set(rows.map((row) => row.page_id));
-      const unmirroredBlockPages = tree.filter((row) => row.storage_mode === "blocks" && !matchedIds.has(row.page_id));
+      const unmirroredBlockPages = tree.filter(
+        (row) => row.storage_mode === "blocks" && !row.has_mirrored_body && !matchedIds.has(row.page_id),
+      );
       if (unmirroredBlockPages.length === 0) {
         return { results: rows.map((row) => pageSearchHit(row.title ?? UNNAMED_PAGE, row.body ?? "", row.page_id, query)) };
       }
@@ -1019,7 +1031,7 @@ export class PostgresPageRepository {
       });
       const matchedIds = new Set(rows.map((row) => row.page_id));
       const extraBlockIds = tree
-        .filter((row) => row.storage_mode === "blocks" && !matchedIds.has(row.page_id))
+        .filter((row) => row.storage_mode === "blocks" && !row.has_mirrored_body && !matchedIds.has(row.page_id))
         .map((row) => row.page_id);
       const merged = [...rows];
       if (extraBlockIds.length > 0) {
@@ -2367,7 +2379,7 @@ export class PostgresPageRepository {
         bodyPreview: typeof row.preview === "string" ? row.preview : "",
       }]));
       const unmirroredBlockIds = selected
-        .filter((row) => row.storage_mode === "blocks" && !bodyByPage.has(row.page_id))
+        .filter((row) => row.storage_mode === "blocks" && !(bodyByPage.get(row.page_id)?.charLength))
         .map((row) => row.page_id);
       if (unmirroredBlockIds.length > 0) {
         const assembled = await assemblePageHeadBodies(tx, spaceId, unmirroredBlockIds);
@@ -3296,20 +3308,23 @@ export function guestEmail(value: unknown): string | null {
   return email.length >= 3 && email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : null;
 }
 
-type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_mode" | "head_revision" | "storage_mode" | "updated_at" |
+type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_mode" | "head_revision" | "storage_mode" | "has_mirrored_body" | "updated_at" |
   "published_at">;
 
 /** Every page of a Space as its reader address needs them: where each stands, and whether it is public. */
 export async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<readonly ReaderRow[]> {
   const rows = await tx.query<QueryResultRow & ReaderRow>({
-    name: "page_reader_tree_v2",
-    text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,p.access_mode,
-        p.head_revision,p.storage_mode,p.updated_at,p.published_at
+    name: "page_reader_tree_v3",
+    text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,
+        COALESCE(r.body <> '', false) AS has_mirrored_body,
+        p.access_mode,p.head_revision,p.storage_mode,p.updated_at,p.published_at
       FROM data.pages p ${HEAD_REVISION}
       WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
     values: [spaceId], maxRows: MAX_PAGES + 1,
   });
-  const missingTitles = rows.filter((row) => row.storage_mode === "blocks" && !row.title).map((row) => row.page_id);
+  const missingTitles = rows
+    .filter((row) => row.storage_mode === "blocks" && !row.title && !row.has_mirrored_body)
+    .map((row) => row.page_id);
   if (missingTitles.length > 0) {
     const bodies = await assemblePageHeadBodies(tx, spaceId, missingTitles);
     for (const row of rows) {
@@ -3360,7 +3375,7 @@ async function readerPage(tx: DatabaseTransaction, spaceId: string, pageId: stri
   });
   const revision = head[0];
   if (!revision) throw new PageControlError("page_not_found", 404);
-  const body = row.storage_mode === "blocks"
+  const body = row.storage_mode === "blocks" && !revision.body
     ? await assemblePageHeadBody(tx, spaceId, pageId)
     : (revision.body ?? "");
   const title = row.title ?? pageTitleLine(body)?.title ?? UNNAMED_PAGE;

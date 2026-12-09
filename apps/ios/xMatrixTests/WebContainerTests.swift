@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 import PhotosUI
 import WebKit
@@ -960,5 +961,64 @@ final class WebContainerTests: XCTestCase {
         XCTAssertNil(taps.takePending())
         let target = pending.flatMap { NativeBridge.notificationDestination(from: $0) }
         XCTAssertTrue(target?.absoluteString.contains("chan-42") == true)
+    }
+
+    func testVideoCompressionPolicyTargetsLarge4KAndRemuxesMovWhileSkippingSmallMP4() {
+        XCTAssertTrue(VideoCompressionPolicy.isVideo(typeIdentifier: "com.apple.quicktime-movie", fileExtension: "mov"))
+        XCTAssertTrue(VideoCompressionPolicy.isVideo(typeIdentifier: "public.data", fileExtension: "MP4"))
+        XCTAssertFalse(VideoCompressionPolicy.isVideo(typeIdentifier: "public.jpeg", fileExtension: "jpg"))
+
+        // Small MP4 (<= 8 MiB) skips hardware export so it uploads immediately in one PUT.
+        let smallMP4 = VideoCompressionPolicy.decide(
+            fileSizeBytes: 5 * 1024 * 1024,
+            fileExtension: "mp4",
+            width: 1280,
+            height: 720,
+            estimatedBitrateBps: 2_500_000
+        )
+        XCTAssertFalse(smallMP4.shouldExport)
+        XCTAssertNil(smallMP4.presetName)
+
+        // Large 4K .mov compresses via 720p VideoToolbox preset.
+        let large4K = VideoCompressionPolicy.decide(
+            fileSizeBytes: 180 * 1024 * 1024,
+            fileExtension: "mov",
+            width: 3840,
+            height: 2160,
+            estimatedBitrateBps: 50_000_000
+        )
+        XCTAssertTrue(large4K.shouldExport)
+        XCTAssertEqual(large4K.presetName, AVAssetExportPreset1280x720)
+
+        // Small low-bitrate .mov (> 2 MiB) remuxes with passthrough for faststart MP4 playback.
+        let smallMov = VideoCompressionPolicy.decide(
+            fileSizeBytes: 4 * 1024 * 1024,
+            fileExtension: "mov",
+            width: 1280,
+            height: 720,
+            estimatedBitrateBps: 2_000_000
+        )
+        XCTAssertTrue(smallMov.shouldExport)
+        XCTAssertEqual(smallMov.presetName, AVAssetExportPresetPassthrough)
+
+        // Only keep re-encoded output when smaller, or passthrough remux without bloating.
+        XCTAssertTrue(VideoCompressionPolicy.shouldKeepExportedFile(
+            originalBytes: 100_000_000,
+            exportedBytes: 12_000_000,
+            originalExtension: "mov",
+            presetName: AVAssetExportPreset1280x720
+        ))
+        XCTAssertFalse(VideoCompressionPolicy.shouldKeepExportedFile(
+            originalBytes: 10_000_000,
+            exportedBytes: 12_000_000,
+            originalExtension: "mov",
+            presetName: AVAssetExportPreset1280x720
+        ))
+        XCTAssertTrue(VideoCompressionPolicy.shouldKeepExportedFile(
+            originalBytes: 4_000_000,
+            exportedBytes: 4_010_000,
+            originalExtension: "mov",
+            presetName: AVAssetExportPresetPassthrough
+        ))
     }
 }

@@ -295,21 +295,22 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
   const locked = Boolean(answer) || readOnly;
   return (
     <fieldset className="min-w-0" disabled={locked}>
-      <legend className={lone ? "sr-only" : "text-[15px] font-bold leading-snug"}>
-        {header ? <span className="mr-1.5 text-xs font-black uppercase tracking-wide text-muted-foreground">{header}</span> : null}
+      <legend className={lone ? "sr-only" : "text-[14px] font-semibold leading-snug"}>
+        {header ? <span className="mr-1.5 rounded-[4px] bg-foreground/[0.06] px-1.5 py-[1px] text-[11px] font-semibold text-muted-foreground">{header}</span> : null}
         {question.label}
       </legend>
-      <ul className="app-tool-lines mt-1">
+      <ul className="app-tool-lines mt-2 border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)]">
         {question.options.map((option) => {
           const chosen = answer ? answer.includes(option.label) : picked.includes(option.id);
           const Mark = chosen ? On : Off;
           return (
-            <li key={option.id}>
+            <li key={option.id} className="py-[2px]">
               <label
                 className={cn(
-                  "flex w-full min-w-0 items-center gap-3 py-2.5 text-left",
-                  locked ? "cursor-default" : "cursor-pointer",
-                  answer && !chosen && "opacity-45"
+                  "-mx-2 flex min-w-0 items-start gap-2.5 rounded-[6px] px-2 py-2.5 text-left transition-colors duration-150",
+                  locked ? "cursor-default" : "cursor-pointer hover:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
+                  chosen && "bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
+                  answer && !chosen && "opacity-50"
                 )}
               >
                 {!readOnly && (
@@ -321,40 +322,40 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
                     className="sr-only"
                   />
                 )}
-                <span className="app-tool-state-icon" data-state={chosen ? "running" : "offline"} aria-hidden="true">
-                  <Mark className="size-4" />
+                <span className="app-tool-state-icon mt-[2px]" data-state={chosen ? "running" : "offline"} aria-hidden="true">
+                  <Mark className="size-[15px]" strokeWidth={1.75} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate", chosen ? "font-black" : "font-semibold")}>{option.label}</span>
+                  <span className={cn("block truncate text-[14px] leading-[1.4]", chosen ? "font-semibold" : "font-medium")}>{option.label}</span>
                   {option.description ? (
-                    <span className="block truncate text-xs text-muted-foreground">{option.description}</span>
+                    <span className="mt-0.5 block truncate text-[12.5px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{option.description}</span>
                   ) : null}
                   {option.preview ? (
-                    <pre className="mt-1.5 overflow-x-auto rounded-md bg-foreground/[0.04] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90 ring-1 ring-inset ring-foreground/10">
+                    <pre className="mt-1.5 overflow-x-auto rounded-[6px] bg-foreground/[0.035] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90">
                       {option.preview}
                     </pre>
                   ) : null}
                 </span>
-                {chosen ? <Check className="size-3.5 shrink-0" strokeWidth={2.5} aria-hidden="true" /> : null}
+                {chosen ? <Check className="mt-[3px] size-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" /> : null}
               </label>
             </li>
           );
         })}
         {answer ? (
           typedAnswer ? (
-            <li>
-              <span className="flex w-full min-w-0 items-center gap-3 py-2.5">
-                <span className="app-tool-state-icon" data-state="running" aria-hidden="true"><Pencil className="size-4" /></span>
-                <span className="min-w-0 flex-1 truncate font-black">{typedAnswer}</span>
-                <Check className="size-3.5 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+            <li className="py-[2px]">
+              <span className="-mx-2 flex min-w-0 items-center gap-2.5 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-2 py-2">
+                <span className="app-tool-state-icon" data-state="running" aria-hidden="true"><Pencil className="size-[15px]" strokeWidth={1.75} /></span>
+                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{typedAnswer}</span>
+                <Check className="size-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
               </span>
             </li>
           ) : null
         ) : !readOnly && question.allowOther ? (
-          <li>
-            <label className="flex w-full min-w-0 items-center gap-3 py-2.5">
+          <li className="py-[2px]">
+            <label className="-mx-2 flex min-w-0 items-center gap-2.5 rounded-[6px] px-2 py-2 transition-colors focus-within:bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)]">
               <span className="app-tool-state-icon" data-state={typed.trim() ? "running" : "offline"} aria-hidden="true">
-                <Pencil className="size-4" />
+                <Pencil className="size-[15px]" strokeWidth={1.75} />
               </span>
               <input
                 type="text"
@@ -362,7 +363,7 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
                 onChange={(event) => onType(event.target.value)}
                 placeholder={question.options.length > 0 ? "Other…" : "Your answer"}
                 aria-label={`${question.label}: ${question.options.length > 0 ? "other answer" : "answer"}`}
-                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+                className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-muted-foreground"
               />
             </label>
           </li>

@@ -80,6 +80,63 @@ test("video attachments respect their original portrait and landscape aspect rat
   expect(portraitBox!.width).toBeLessThan(landscapeBox!.width);
 });
 
+test("inlined portrait and landscape videos inside message-picture-row keep full sizing without collapsing or overlapping controls", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const portrait = videoFixture({ width: 1080, height: 1920 });
+  const landscape = videoFixture({ width: 1920, height: 1080 });
+  await page.route("**/e2e-media/inline-portrait.webm", (route) => route.fulfill({ contentType: "video/webm", body: portrait }));
+  await page.route("**/e2e-media/inline-landscape.webm", (route) => route.fulfill({ contentType: "video/webm", body: landscape }));
+  await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1 }, [{
+    messageId: "inline-video-sizing", channelId: E2E_CHANNEL.id, sequence: 1,
+    body: "![inline-portrait.webm](attachment:1)\n\n![inline-landscape.webm](attachment:2)",
+    sentAt: E2E_NOW, from: E2E_USER_SENDER,
+    attachments: [
+      { id: "inline-portrait", kind: "video", name: "inline-portrait.webm", mimeType: "video/webm", size: portrait.length, url: "/e2e-media/inline-portrait.webm", width: 1080, height: 1920 },
+      { id: "inline-landscape", kind: "video", name: "inline-landscape.webm", mimeType: "video/webm", size: landscape.length, url: "/e2e-media/inline-landscape.webm", width: 1920, height: 1080 },
+    ],
+  }]);
+
+  const rows = page.locator("[data-message-body='inline-video-sizing'] .message-picture-row");
+  await expect(rows).toHaveCount(2);
+
+  const portraitFrame = rows.nth(0).locator(".message-video-attachment");
+  const landscapeFrame = rows.nth(1).locator(".message-video-attachment");
+  await expect(portraitFrame).toBeVisible();
+  await expect(landscapeFrame).toBeVisible();
+
+  const portraitBox = await portraitFrame.boundingBox();
+  const landscapeBox = await landscapeFrame.boundingBox();
+  const landscapeRowBox = await rows.nth(1).boundingBox();
+  expect(portraitBox).not.toBeNull();
+  expect(landscapeBox).not.toBeNull();
+  expect(landscapeRowBox).not.toBeNull();
+
+  // 9:16 portrait inside a flex picture-row must size to ~252x448 (28rem max-height),
+  // not collapse to min-h-24 (~54x96) where the top overlay buttons collide.
+  expect(portraitBox!.height).toBeGreaterThanOrEqual(400);
+  expect(portraitBox!.width).toBeGreaterThanOrEqual(220);
+  expect(portraitBox!.width / portraitBox!.height).toBeCloseTo(1080 / 1920, 1);
+
+  const openBtnBox = await portraitFrame.getByRole("button", { name: "Open inline-portrait.webm" }).boundingBox();
+  const downloadBtnBox = await portraitFrame.getByRole("button", { name: "Download inline-portrait.webm" }).boundingBox();
+  expect(openBtnBox).not.toBeNull();
+  expect(downloadBtnBox).not.toBeNull();
+  expect(openBtnBox!.x + openBtnBox!.width).toBeLessThan(downloadBtnBox!.x);
+
+  // 16:9 landscape inside a flex picture-row must fill available width instead of collapsing to ~171x96.
+  expect(landscapeBox!.width).toBeGreaterThanOrEqual(450);
+  expect(landscapeBox!.width).toBeLessThanOrEqual(landscapeRowBox!.width + 1);
+  expect(landscapeBox!.width / landscapeBox!.height).toBeCloseTo(1920 / 1080, 1);
+
+  // Narrow mobile viewport: wide landscape video must clamp cleanly to the row width with no overflow.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(async () => {
+    const box = await landscapeFrame.boundingBox();
+    const rowBox = await rows.nth(1).boundingBox();
+    return box && rowBox ? box.width <= rowBox.width + 1 && box.width >= 240 : false;
+  }).toBe(true);
+});
+
 test("Internet media loads only after Preview and playback failures retain the original link", async ({ page }) => {
   let reads = 0;
   await page.route("https://media.example/clip.webm*", (route) => {

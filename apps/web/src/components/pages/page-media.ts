@@ -4,7 +4,7 @@ import { pageSchema } from "@xmatrix/protocol/page-document";
 import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
-import { sha256Blob } from "@/lib/relay-v2/message-attachment-upload-client";
+import { sha256BlobWithPartStates, type PreparedBlobHash } from "@/lib/relay-v2/message-attachment-upload-client";
 import { releaseMediaElement } from "../dashboard/live-block-node-views";
 import {
   dropOwnedMedia, pageMediaOwnKey, pageMediaOwnSpec, releasePageMedia, rememberOwnedImages, retainPageMedia,
@@ -24,7 +24,11 @@ export type { LocalMedia };
 export type PageMediaUrl = (file: string) => string | undefined;
 
 /** Uploads a file into the page and keeps it there; rejects with what went wrong. */
-export type UploadPageMedia = (file: File, onProgress: (percent: number) => void) => Promise<void>;
+export type UploadPageMedia = (
+  file: File,
+  onProgress: (percent: number) => void,
+  precomputedHash?: PreparedBlobHash,
+) => Promise<void>;
 
 /** One reading a page's media is drawn from, local files first. */
 export interface PageMediaSource {
@@ -229,13 +233,13 @@ export async function insertPageMediaFiles(
     return false;
   });
   const placed = await Promise.all(accepted.map(async (file) => {
-    const contentHash = await sha256Blob(file);
-    const src = pageMediaReference(contentHash, file.type)!;
+    const precomputedHash = await sha256BlobWithPartStates(file);
+    const src = pageMediaReference(precomputedHash.contentHash, file.type)!;
     const name = parsePageMedia(src)!.file;
     // One preview per file. A second paste of a file already on the page shares it,
     // and a failure of that paste must not revoke the preview the first one still shows.
     const local = retainPageMedia(input.local, name, () => URL.createObjectURL(file));
-    return { id: crypto.randomUUID(), file, src, local, name };
+    return { id: crypto.randomUUID(), file, src, local, name, precomputedHash };
   }));
   const releasePlaced = () => {
     for (const item of placed) releasePageMedia(input.local, item.name, item.local, URL.revokeObjectURL);
@@ -262,12 +266,12 @@ export async function insertPageMediaFiles(
   }
   rememberOwnedImages(tr, range, placed);
   view.dispatch(tr.scrollIntoView());
-  for (const { id, file, local, name } of placed) {
+  for (const { id, file, local, name, precomputedHash } of placed) {
     const report = (progress: number | null) => {
       local.progress = progress;
       for (const listener of local.listeners) listener();
     };
-    upload(file, report).then(() => {
+    upload(file, report, precomputedHash).then(() => {
       // The preview stays: the node is still drawn from this copy. Its holder is released with the editor.
       report(null);
       local.listeners.clear();

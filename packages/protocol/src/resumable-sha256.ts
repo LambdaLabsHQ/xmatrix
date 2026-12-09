@@ -8,7 +8,7 @@
  * the byte count follows from the part number.
  */
 
-const K = new Uint32Array([
+const K = new Int32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -21,6 +21,47 @@ const K = new Uint32Array([
 const INITIAL = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
 const HEX = /^[0-9a-f]{64}$/u;
 
+/** Standard FIPS 180-4 SHA-256 initial chaining state (H0) in lowercase hex. */
+export const SHA256_INITIAL_STATE =
+  "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19";
+
+export interface MultipartSha256PartRecord {
+  readonly etag: string;
+  readonly inState: string;
+  readonly outState: string;
+}
+
+/**
+ * Proves by induction that `partCount` independently hashed parts concatenate
+ * to `expectedDigest`:
+ *   1. Part 1 started from `SHA256_INITIAL_STATE`.
+ *   2. Every subsequent part `k` started from `part[k - 1].outState`.
+ *   3. The final part produced `expectedDigest`.
+ * Returns the ordered part ETags if and only if the entire chain holds;
+ * returns `null` if any part is missing or any link is broken.
+ */
+export function verifyMultipartSha256Chain(input: {
+  partCount: number;
+  expectedDigest: string;
+  parts: ReadonlyMap<number, MultipartSha256PartRecord>;
+}): readonly string[] | null {
+  if (!Number.isSafeInteger(input.partCount) || input.partCount < 1 || !HEX.test(input.expectedDigest)) {
+    return null;
+  }
+  const etags: string[] = [];
+  let expectedIn = SHA256_INITIAL_STATE;
+  for (let partNumber = 1; partNumber <= input.partCount; partNumber += 1) {
+    const record = input.parts.get(partNumber);
+    if (!record || !record.etag || !HEX.test(record.inState) || !HEX.test(record.outState)) {
+      return null;
+    }
+    if (record.inState !== expectedIn) return null;
+    etags.push(record.etag);
+    expectedIn = record.outState;
+  }
+  return expectedIn === input.expectedDigest ? etags : null;
+}
+
 function hex(words: Uint32Array): string {
   let out = "";
   for (const word of words) out += word.toString(16).padStart(8, "0");
@@ -30,7 +71,7 @@ function hex(words: Uint32Array): string {
 export class ResumableSha256 {
   private readonly state = new Uint32Array(INITIAL);
   private readonly block = new Uint8Array(64);
-  private readonly schedule = new Uint32Array(64);
+  private readonly schedule = new Int32Array(64);
   private pending = 0;
   private processed: number;
 
@@ -57,19 +98,26 @@ export class ResumableSha256 {
 
   update(data: Uint8Array): void {
     let offset = 0;
+    const len = data.byteLength;
     if (this.pending > 0) {
-      const take = Math.min(64 - this.pending, data.byteLength);
+      const take = Math.min(64 - this.pending, len);
       this.block.set(data.subarray(0, take), this.pending);
       this.pending += take;
       offset = take;
       if (this.pending < 64) return;
-      this.compress(this.block, 0);
+      this.compressBlocks(this.state, this.block, 0, 64);
+      this.processed += 64;
       this.pending = 0;
     }
-    for (; offset + 64 <= data.byteLength; offset += 64) this.compress(data, offset);
-    if (offset < data.byteLength) {
+    const end = offset + (((len - offset) >>> 6) << 6);
+    if (end > offset) {
+      this.compressBlocks(this.state, data, offset, end);
+      this.processed += end - offset;
+      offset = end;
+    }
+    if (offset < len) {
       this.block.set(data.subarray(offset), 0);
-      this.pending = data.byteLength - offset;
+      this.pending = len - offset;
     }
   }
 
@@ -102,40 +150,39 @@ export class ResumableSha256 {
     view.setUint32(tail.byteLength - 8, Math.floor(total / 0x20000000));
     view.setUint32(tail.byteLength - 4, (total * 8) >>> 0);
     const words = new Uint32Array(this.state);
-    for (let offset = 0; offset < tail.byteLength; offset += 64) this.compressInto(words, tail, offset);
+    this.compressBlocks(words, tail, 0, tail.byteLength);
     return words;
   }
 
-  private compress(data: Uint8Array, offset: number): void {
-    this.compressInto(this.state, data, offset);
-    this.processed += 64;
-  }
-
-  private compressInto(state: Uint32Array, data: Uint8Array, offset: number): void {
+  private compressBlocks(state: Uint32Array, data: Uint8Array, start: number, end: number): void {
     const w = this.schedule;
-    for (let index = 0; index < 16; index += 1) {
-      const at = offset + index * 4;
-      w[index] = (data[at]! << 24) | (data[at + 1]! << 16) | (data[at + 2]! << 8) | data[at + 3]!;
+    const k = K;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    let h0 = state[0]! | 0, h1 = state[1]! | 0, h2 = state[2]! | 0, h3 = state[3]! | 0;
+    let h4 = state[4]! | 0, h5 = state[5]! | 0, h6 = state[6]! | 0, h7 = state[7]! | 0;
+    for (let offset = start; offset < end; offset += 64) {
+      for (let i = 0; i < 16; i += 1) {
+        w[i] = view.getInt32(offset + (i << 2), false);
+      }
+      for (let i = 16; i < 64; i += 1) {
+        const a = w[i - 15]!, b = w[i - 2]!;
+        const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+        const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+        w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) | 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i += 1) {
+        const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const t1 = (h + s1 + (g ^ (e & (f ^ g))) + k[i]! + w[i]!) | 0;
+        const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const t2 = (s0 + ((a & b) | (c & (a | b)))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
     }
-    for (let index = 16; index < 64; index += 1) {
-      const a = w[index - 15]!, b = w[index - 2]!;
-      const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
-      const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
-      w[index] = (w[index - 16]! + s0 + w[index - 7]! + s1) | 0;
-    }
-    let a = state[0]!, b = state[1]!, c = state[2]!, d = state[3]!;
-    let e = state[4]!, f = state[5]!, g = state[6]!, h = state[7]!;
-    for (let index = 0; index < 64; index += 1) {
-      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const t1 = (h + s1 + ((e & f) ^ (~e & g)) + K[index]! + w[index]!) | 0;
-      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
-      h = g; g = f; f = e; e = (d + t1) | 0;
-      d = c; c = b; b = a; a = (t1 + t2) | 0;
-    }
-    state[0] = (state[0]! + a) | 0; state[1] = (state[1]! + b) | 0;
-    state[2] = (state[2]! + c) | 0; state[3] = (state[3]! + d) | 0;
-    state[4] = (state[4]! + e) | 0; state[5] = (state[5]! + f) | 0;
-    state[6] = (state[6]! + g) | 0; state[7] = (state[7]! + h) | 0;
+    state[0] = h0 >>> 0; state[1] = h1 >>> 0; state[2] = h2 >>> 0; state[3] = h3 >>> 0;
+    state[4] = h4 >>> 0; state[5] = h5 >>> 0; state[6] = h6 >>> 0; state[7] = h7 >>> 0;
   }
 }

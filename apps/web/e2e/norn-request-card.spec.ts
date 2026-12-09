@@ -416,6 +416,26 @@ test("live agent thinking cursor renders below an open Norn card on mobile witho
   await page.screenshot({ path: test.info().outputPath("norn-request-thinking-mobile.png") });
 });
 
+const CARD_VIEWPORTS = [
+  { name: "desktop", width: 1440, height: 900 },
+  { name: "mobile", width: 390, height: 844 },
+] as const;
+
+async function openCardAtViewport(
+  page: Parameters<typeof openWorkspaceWithStubs>[0],
+  viewport: (typeof CARD_VIEWPORTS)[number],
+  channel: typeof CHANNEL,
+  messages: unknown[],
+  tag: string,
+) {
+  await page.setViewportSize({ width: viewport.width, height: viewport.height });
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(page, `history-${tag}-${viewport.name}`, `**/api/xmatrix/channels/${channel.id}/history**`, {
+    messages,
+    hasMore: false,
+  });
+}
+
 test("jump-highlighted AskCard stays cohesive with an adjacent card without an outer grey slab or black left bar", async ({ page }) => {
   const settledMessage = card(
     request({
@@ -471,16 +491,8 @@ test("jump-highlighted AskCard stays cohesive with an adjacent card without an o
   );
   const channelWithTwoCards = { ...CHANNEL, messageCount: 2, lastMessageSequence: 2 };
 
-  for (const viewport of [
-    { name: "desktop", width: 1440, height: 900 },
-    { name: "mobile", width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize({ width: viewport.width, height: viewport.height });
-    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channelWithTwoCards] });
-    await fixtureJson(page, `history-${viewport.name}`, `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
-      messages: [settledMessage, openMessage],
-      hasMore: false,
-    });
+  for (const viewport of CARD_VIEWPORTS) {
+    await openCardAtViewport(page, viewport, channelWithTwoCards, [settledMessage, openMessage], "jump");
     await page.goto(`/app/personal-sspaceperso/channels/general-cchannelgen#message:${openMessage.messageId}`);
 
     const settledRow = page.locator(`[id="message:${settledMessage.messageId}"]`);
@@ -530,5 +542,91 @@ test("jump-highlighted AskCard stays cohesive with an adjacent card without an o
     expect(heightDelta).toBeLessThan(1);
 
     await page.screenshot({ path: test.info().outputPath(`norn-request-jump-highlight-${viewport.name}.png`) });
+  }
+});
+
+test("a rich choice NornRequestCard renders as a calm warm paper slip with hairline-separated transparent option rows", async ({ page }) => {
+  const richChoice = card(
+    request({
+      ref: "rpaperchoice1",
+      verb: "choose",
+      holder: "@E2E Tester",
+      holderKind: "person",
+      holderUserId: "e2e-user",
+      asker: "cursor:18",
+      about: null,
+      text: "12-09 的 3 个 X 创意做哪一条？推荐 Speak。",
+      by: "2026-12-11T09:00:00.000Z",
+      options: ["Speak", "Trail", "Clean", "Neither"],
+      richOptions: [
+        { value: "Speak", label: "Speak", description: "① 嘴上改现状，项目页真的动了（推荐；等 beta）", recommended: true },
+        { value: "Trail", label: "Trail", description: "② Agent 读哪一节，Memory 窗跟着走" },
+        { value: "Clean", label: "Clean", description: "③ 同改一段，Concurrent edit 灰条没冒出来" },
+        { value: "Neither", label: "Neither", description: "都不做" },
+      ],
+    }),
+    { messageId: "norn:rpaperchoice1:0" },
+  );
+
+  for (const viewport of CARD_VIEWPORTS) {
+    await openCardAtViewport(page, viewport, CHANNEL, [richChoice], "paper-choice");
+    await fixtureJson(page, `answer-${viewport.name}`, `**/api/xmatrix/channels/${CHANNEL.id}/norn-requests/rpaperchoice1/answer`,
+      { status: "running" }, { method: "POST" });
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+
+    const askCard = page.locator('[data-ask-card="open"]');
+    const heading = askCard.getByRole("heading");
+    const firstOption = askCard.getByRole("radio", { name: /Speak/u });
+    await expect(askCard).toBeVisible({ timeout: 20_000 });
+    await expect(firstOption).toBeVisible();
+
+    // Card is a flat rounded paper slip with zero shadow or horizontal overflow.
+    const cardMetrics = await askCard.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        boxShadow: style.boxShadow,
+        borderRadius: style.borderRadius,
+        borderTopWidth: style.borderTopWidth,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    });
+    expect(cardMetrics.boxShadow).toBe("none");
+    expect(cardMetrics.borderRadius).toBe("10px");
+    expect(cardMetrics.borderTopWidth).toBe("0px");
+    expect(cardMetrics.scrollWidth).toBeLessThanOrEqual(cardMetrics.clientWidth + 1);
+
+    // Option rows sit directly on the paper slip (transparent at rest, zero shadow/border ring — no nested cards).
+    const optionStyles = await firstOption.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        backgroundColor: style.backgroundColor,
+        boxShadow: style.boxShadow,
+        borderTopWidth: style.borderTopWidth,
+      };
+    });
+    expect(optionStyles.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(optionStyles.boxShadow).toBe("none");
+    expect(optionStyles.borderTopWidth).toBe("0px");
+
+    // Option indicator shares the exact left typographic axis with the heading.
+    const [headingBox, indicatorBox] = await Promise.all([
+      heading.boundingBox(),
+      firstOption.locator("span[aria-hidden='true']").first().boundingBox(),
+    ]);
+    expect(headingBox).not.toBeNull();
+    expect(indicatorBox).not.toBeNull();
+    expect(Math.abs(indicatorBox!.x - headingBox!.x)).toBeLessThanOrEqual(1.5);
+
+    await page.screenshot({ path: test.info().outputPath(`norn-paper-choice-open-${viewport.name}.png`) });
+
+    if (viewport.name === "desktop") {
+      await firstOption.click();
+      await expect(askCard).toHaveCount(0);
+      const settled = page.locator('[data-ask-card="settled"]');
+      await expect(settled).toBeVisible();
+      await expect(settled).toContainText("You answered: Speak");
+      await page.screenshot({ path: test.info().outputPath("norn-paper-choice-settled-desktop.png") });
+    }
   }
 });
