@@ -49,7 +49,7 @@ struct WebContainerView: UIViewRepresentable {
         private var bridge: NativeBridge?
         private var pageCoordinator: PageCoordinator?
         /// The dock tab the page last reported showing.
-        private(set) var activeTab: MobileTabView = .pages
+        private(set) var activeTab: MobileTabView = .messages
         var lastHandledDeepLink: URL?
         private weak var containerView: UIView?
         private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
@@ -327,7 +327,7 @@ struct WebContainerView: UIViewRepresentable {
 
         private func retryLoad() {
             guard loadFailureView != nil else { return }
-            webView?.load(URLRequest(url: lastRequestedURL ?? AppConfiguration.mobileTabURL(.pages)))
+            webView?.load(URLRequest(url: lastRequestedURL ?? AppConfiguration.mobileTabURL(.messages)))
         }
 
         /// A tab tap switches the page's own dock pane; nothing loads.

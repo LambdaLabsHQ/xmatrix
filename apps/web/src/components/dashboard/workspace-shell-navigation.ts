@@ -195,7 +195,7 @@ export type AppView =
 /** Destinations that show their own list beside the chosen item, in the conversation list's place. */
 export const SPLIT_TOOL_VIEWS: readonly AppView[] = ["status", "settings", "admin", "machines", "local", "apps", "agents", "team"];
 
-export const DOCK_TAB_VIEWS: readonly AppView[] = ["pages", "messages", "status", "more"];
+export const DOCK_TAB_VIEWS: readonly AppView[] = ["messages", "pages", "status", "more"];
 
 /** The addresses of the one Agents destination: its overview, an agent, a machine, this machine. */
 export const FLEET_VIEWS: readonly AppView[] = ["status", "agents", "machines", "local"];

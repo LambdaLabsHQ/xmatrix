@@ -434,14 +434,17 @@ test.describe("what waits, opened", () => {
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("the phone Pages list leads directly with the briefing digest and opens the full Overview on tap", async ({ page: browser }) => {
+  test("the phone Flow list leads with the briefing digest, keeps Memory pure, and returns to Flow from Overview", async ({ page: browser }) => {
     await stubOverview(browser);
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
-    const list = browser.getByTestId("page-list");
-    const entry = list.getByTestId("page-overview-entry");
-    const row = list.getByTestId("page-overview-row");
-    // Directly surfaces the 24h briefing's substance instead of a hollow "Overview" title row.
+    const dock = browser.getByRole("navigation", { name: "Primary" });
+    const tabLabels = await dock.getByRole("button").evaluateAll((els) => els.map((el) => el.textContent?.trim()));
+    expect(tabLabels).toEqual(["Flow", "Memory", "Agents", "More"]);
+
+    const flowList = browser.getByTestId("mobile-flow-list");
+    const entry = flowList.getByTestId("page-overview-entry");
+    const row = flowList.getByTestId("page-overview-row");
+    // Directly surfaces the compact 24h briefing digest at the top of Flow.
     await expect(entry.getByRole("heading", { level: 2 })).toHaveText("Last 24 hours");
     await expect(entry.getByRole("button", { name: "Overview", exact: true })).toBeVisible();
     await expect(row.getByTestId("phone-overview-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
@@ -452,12 +455,25 @@ test.describe("on a phone", () => {
     await expect(row.getByTestId("phone-overview-call")).toContainText("Pick the launch date");
     await expect(row.getByTestId("phone-overview-meta")).toContainText("2 need you · 1 problem");
     await expect(row.getByTestId("phone-overview-meta")).toContainText("as of ");
-    const [rowBox, firstPage] = await Promise.all([row.boundingBox(), list.locator(".app-page-row").first().boundingBox()]);
-    expect(rowBox!.y, "above the pages").toBeLessThan(firstPage!.y);
+    const [rowBox, firstFlow] = await Promise.all([
+      row.boundingBox(),
+      flowList.locator(".app-channel-chat-row").first().boundingBox(),
+    ]);
+    expect(rowBox!.y, "above the flow rows").toBeLessThan(firstFlow!.y);
     expect(rowBox!.x + rowBox!.width, "stays inside the phone viewport").toBeLessThanOrEqual(browser.viewportSize()!.width + 1);
     await expect(browser.getByTestId("pages-overview"), "a phone starts from the list").toHaveCount(0);
-    await browser.screenshot({ path: test.info().outputPath("overview-phone-list.png") });
+    await browser.screenshot({ path: test.info().outputPath("overview-phone-flow-list.png") });
 
+    // Memory tab stays a pure knowledge tree without the Overview digest above it.
+    await dock.getByRole("button", { name: "Memory" }).tap();
+    const memoryList = browser.getByTestId("page-list");
+    await expect(memoryList.locator(".app-page-row").first()).toBeVisible();
+    await expect(memoryList.getByTestId("page-overview-entry")).toHaveCount(0);
+    await browser.screenshot({ path: test.info().outputPath("overview-phone-memory-list.png") });
+
+    // Return to Flow and open full Overview from its digest row.
+    await dock.getByRole("button", { name: "Flow" }).tap();
+    await expect(row).toBeVisible();
     await row.tap();
     const view = browser.getByTestId("pages-overview");
     await expect(view).toBeVisible();
@@ -488,18 +504,18 @@ test.describe("on a phone", () => {
     await expect(view).toBeVisible();
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Overview");
 
-    await browser.getByRole("button", { name: "Back to pages" }).tap();
+    await browser.getByRole("button", { name: "Back to flow" }).tap();
     await expect(view).toHaveCount(0);
     await expect(row).toBeVisible();
   });
 
-  test("without a written briefing, the phone Pages list surfaces concrete problems and waiting requests directly", async ({ page: browser }) => {
+  test("without a written briefing, the phone Flow list surfaces concrete problems and waiting requests without duplicating channel waits", async ({ page: browser }) => {
     await stubOverview(browser, { briefing: { state: "none" } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
-    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
-    const row = browser.getByTestId("page-list").getByTestId("page-overview-row");
+    const row = browser.getByTestId("mobile-flow-list").getByTestId("page-overview-row");
     await expect(row.getByTestId("phone-overview-signals")).toContainText("Import fails on files over 10 MB");
-    await expect(row.getByTestId("phone-overview-signals")).toContainText("Which headline ships?");
+    await expect(row.getByTestId("phone-overview-signals")).toContainText("Publish the changelog today?");
+    await expect(row.getByTestId("phone-overview-signals")).not.toContainText("Which headline ships?");
     await expect(row.getByTestId("phone-overview-meta")).toContainText("2 changed · 2 need you · 1 problem");
     await browser.screenshot({ path: test.info().outputPath("overview-phone-fallback.png") });
   });

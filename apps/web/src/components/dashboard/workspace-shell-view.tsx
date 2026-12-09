@@ -167,7 +167,7 @@ import { startConversation } from "./start-conversation";
 import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
-import { pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
+import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
 import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "@/components/pages/page-overview-model";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
@@ -883,8 +883,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (pageFromOverview && selectedPageId !== pageFromOverview) setPageFromOverview(null);
   }, [pageFromOverview, selectedPageId]);
   const leavePage = useStableCallback(() => {
-    if (selectedPageId && selectedPageId === pageFromOverview) openPage(OVERVIEW_PAGE_ID, { replace: true });
-    else closePage();
+    if (selectedPageId && selectedPageId === pageFromOverview) {
+      openPage(OVERVIEW_PAGE_ID, { replace: true });
+      return;
+    }
+    if (isMobileViewport && selectedPageId === OVERVIEW_PAGE_ID) {
+      closePage({ toFlow: true });
+      return;
+    }
+    closePage();
   });
   // `#` completion and `channel:<id>` chips read the channels this reader can see.
   const navigateToChannelRef = useRef(navigateToChannel);
@@ -934,7 +941,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const openedPage = phonePageOpen
     ? selectedPageId === NEW_PAGE_ID ? { title: NEW_PAGE_TITLE }
       // Back from a conversation over the Overview, and from a page it opened, is the Overview.
-      : selectedPageId === OVERVIEW_PAGE_ID ? { title: OVERVIEW_TITLE, ...(phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
+      // On a phone the Overview lives at the top of Flow, so Back from Overview returns to Flow.
+      : selectedPageId === OVERVIEW_PAGE_ID
+        ? { title: OVERVIEW_TITLE, back: phonePageConversation ? `Back to ${OVERVIEW_TITLE}` : "Back to flow" }
       : { id: selectedPageId ?? undefined,
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
@@ -2339,7 +2348,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
        material class, so each also carries a class that says which one it
        is — otherwise "the channel list" and "Follow-ups" are the same
        selector now that both stay mounted. */
-    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
+    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden" data-testid="mobile-flow-list">
       {showMobileAgentSetup ? renderSpaceAgentSetup() : <MobileChannelChatList
             currentSpaceId={currentSpaceId}
             catalogPaging={currentSpaceCatalog}
@@ -2351,6 +2360,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             readCountsBaselineReady={channelReadCountsBaselineReady}
             events={events}
             canCreateChannel={canCreateChannel}
+            overviewSection={
+              isMobileViewport ? (
+                <MobileFlowOverviewEntry
+                  spaceId={currentSpaceId}
+                  token={token ?? ""}
+                  channels={spaceChannels}
+                  enabled={startupBackgroundReady}
+                  onOpen={() => openPage(OVERVIEW_PAGE_ID)}
+                />
+              ) : null
+            }
             onTogglePinned={(channelId) => toggleChannelPinned(channelId)}
             onMarkDone={(channelId) => void markChannelResponded(channelId)}
             onCopyChannelLink={(channel) => copyChannelLink(channel)}
@@ -3120,14 +3140,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     className="app-mobile-dock-track flex min-h-0 flex-1 w-[400%] [transform:translateX(calc(var(--app-mobile-dock-slot,0)*-25%))]"
                     style={{ "--app-mobile-dock-slot": mobileDockSlot } as CSSProperties}
                   >
-                    {/* One pane per dock tab, in DOCK_TAB_VIEWS order: Pages,
-                        Channels, Status, More. Each is independent; nothing is
+                    {/* One pane per dock tab, in DOCK_TAB_VIEWS order: Flow,
+                        Memory, Agents, More. Each is independent; nothing is
                         swapped in place, so a tab's screen never rebuilds. */}
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0}>
-                      <AnimationActivityScope active={mobileDockSlot === 0}>{pagesDockPane}</AnimationActivityScope>
+                      <AnimationActivityScope active={mobileDockSlot === 0}>{mobileChannelListPane}</AnimationActivityScope>
                     </div>
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1}>
-                      <AnimationActivityScope active={mobileDockSlot === 1}>{mobileChannelListPane}</AnimationActivityScope>
+                      <AnimationActivityScope active={mobileDockSlot === 1}>{pagesDockPane}</AnimationActivityScope>
                     </div>
                     <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2}>
                       <AnimationActivityScope active={mobileDockSlot === 2}>{statusSurface}</AnimationActivityScope>

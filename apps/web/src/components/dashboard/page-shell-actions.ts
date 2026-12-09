@@ -58,10 +58,17 @@ export function pageShellActions(input: {
     input.setBrowserPath(nextPath);
   }
 
-  /** Back to the page list, a phone's Pages screen. */
-  function closePage() {
+  /** Back to the page list, or back to Flow when closing the phone's Flow-hosted Overview. */
+  function closePage(options: { toFlow?: boolean } = {}) {
     input.setSelectedPageId(null);
     input.setSelectedChannelId(null);
+    if (options.toFlow) {
+      input.setView("messages");
+      const nextPath = appViewPath(null, "messages", input.currentSpaceId, input.spaces);
+      replaceBrowserPath(nextPath);
+      input.setBrowserPath(nextPath);
+      return;
+    }
     const nextPath = pagesPath(null, null);
     replaceBrowserPath(nextPath);
     input.setBrowserPath(nextPath);

@@ -1129,7 +1129,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const startupHistoryChannelId = exactRouteHistoryId || routeChannelId;
   const isMessagesChannelRoute = routeInfo.view === "messages" && hasChannelRoute;
   const startupBackgroundReady = useStartupBackgroundReady(
-    token && authenticatedUserId
+    token && authenticatedUserId && view === "messages"
       ? isMessagesChannelRoute
         ? JSON.stringify([authenticatedUserId, routeInfo.channelKey, routeInfo.legacyChannelId])
         : startupCatalogKey

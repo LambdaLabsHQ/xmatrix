@@ -392,17 +392,22 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(received.statusLive)
         bridge.updateMobileTabState(from: [:])
         XCTAssertFalse(received.visible)
-        XCTAssertEqual(received.activeView, "pages")
+        XCTAssertEqual(received.activeView, "messages")
         XCTAssertFalse(received.statusLive)
     }
 
     func testStatusTabNamesTheCanonicalWebView() {
-        XCTAssertEqual(MobileTabView.pages.label, "Memory")
+        XCTAssertEqual(MobileTabView.allCases, [.messages, .pages, .status, .more])
         XCTAssertEqual(MobileTabView.messages.label, "Flow")
+        XCTAssertEqual(MobileTabView.messages.icon, "water.waves")
+        XCTAssertEqual(MobileTabView.pages.label, "Memory")
+        XCTAssertEqual(MobileTabView.pages.icon, "square.3.layers.3d.top.filled")
         XCTAssertEqual(MobileTabView.status.rawValue, "status")
         XCTAssertEqual(MobileTabView.status.label, "Agents")
         XCTAssertEqual(AppConfiguration.mobileTabURL(.status).query?.contains("view=status"), true)
-        XCTAssertNotNil(UIImage(systemName: MobileTabView.status.icon))
+        for tab in MobileTabView.allCases {
+            XCTAssertNotNil(UIImage(systemName: tab.icon), "Missing SF Symbol for \(tab.label): \(tab.icon)")
+        }
     }
 
     func testDockMarginIsConcentricWithTheDeviceCorner() {
