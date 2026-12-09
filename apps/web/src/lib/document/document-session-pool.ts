@@ -1,6 +1,6 @@
 import type { Node as DocNode } from "prosemirror-model";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
-import { WarmSessionLruPool } from "./warm-session-lru-pool";
+import { LazyFactorySlot, WarmSessionLruPool } from "./warm-session-lru-pool";
 
 const DEFAULT_MAX_PARKED_DOCUMENTS = 6;
 const DEFAULT_IDLE_TTL_MS = 120_000;
@@ -49,15 +49,21 @@ export interface DocumentSessionPoolOptions {
  * dynamically on prewarm.
  */
 export class DocumentSessionPool {
-  private createSession?: DocumentSessionFactory;
-  private parseDoc?: (markdown: string) => DocNode;
+  private readonly sessionFactory: LazyFactorySlot<DocumentSessionFactory>;
+  private readonly docParser: LazyFactorySlot<(markdown: string) => DocNode>;
   private scope: { readonly spaceId: string; readonly userId: string; token: string } | null = null;
   private readonly store: WarmSessionLruPool<PageLiveSession, undefined>;
   private readonly parsedDocs = new Map<string, DocNode>();
 
   constructor(options: DocumentSessionPoolOptions = {}) {
-    this.createSession = options.createSession;
-    this.parseDoc = options.parseMarkdownDoc;
+    this.sessionFactory = new LazyFactorySlot(
+      options.createSession,
+      () => import("@/lib/pages/page-live-session").then(({ PageLiveSession }) => (input) => new PageLiveSession(input)),
+    );
+    this.docParser = new LazyFactorySlot(
+      options.parseMarkdownDoc,
+      () => import("@xmatrix/protocol/page-document").then(({ markdownToPageDoc }) => markdownToPageDoc),
+    );
     this.store = new WarmSessionLruPool<PageLiveSession, undefined>({
       maxParked: options.maxParked ?? DEFAULT_MAX_PARKED_DOCUMENTS,
       idleTtlMs: options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS,
@@ -110,14 +116,15 @@ export class DocumentSessionPool {
 
   /** Returns a scoped, bounded-LRU ProseMirror `DocNode` for `markdown` so static preview paints in microseconds. */
   getOrParseDoc(markdown: string, parseMarkdownDoc?: (source: string) => DocNode): DocNode | null {
-    if (parseMarkdownDoc && !this.parseDoc) this.parseDoc = parseMarkdownDoc;
+    const parser = parseMarkdownDoc
+      ? this.docParser.resolve(parseMarkdownDoc, "DocumentSessionPool parser required")
+      : this.docParser.peek();
     const hit = this.parsedDocs.get(markdown);
     if (hit) {
       this.parsedDocs.delete(markdown);
       this.parsedDocs.set(markdown, hit);
       return hit;
     }
-    const parser = parseMarkdownDoc ?? this.parseDoc;
     if (!parser) return null;
     const doc = parser(markdown);
     if (this.parsedDocs.size >= MAX_PARSED_PREVIEW_DOCS) {
@@ -131,58 +138,43 @@ export class DocumentSessionPool {
   /** Pre-parses `markdown` into the Space/user-scoped LRU cache ahead of click. */
   warmParsedDoc(markdown: string | null | undefined): void {
     if (!markdown || this.parsedDocs.has(markdown)) return;
-    if (this.parseDoc) {
-      this.getOrParseDoc(markdown);
-      return;
-    }
     const scopeSnapshot = this.scope;
-    void import("@xmatrix/protocol/page-document").then(({ markdownToPageDoc }) => {
-      if (!this.parseDoc) this.parseDoc = markdownToPageDoc;
-      if (this.scope === scopeSnapshot && !this.parsedDocs.has(markdown)) {
-        this.getOrParseDoc(markdown);
-      }
-    }).catch(() => undefined);
+    this.docParser.withFactory(
+      (parser) => { this.getOrParseDoc(markdown, parser); },
+      () => this.scope === scopeSnapshot && !this.parsedDocs.has(markdown),
+    );
   }
 
   prewarm(input: DocumentSessionAcquireInput): void {
     this.setScope(input.spaceId, input.userId, input.token);
-    if (!this.createSession) {
-      void import("@/lib/pages/page-live-session").then(({ PageLiveSession }) => {
-        if (!this.createSession) this.createSession = (sessionInput) => new PageLiveSession(sessionInput);
-        if (this.scope?.spaceId === input.spaceId && this.scope.userId === input.userId) {
-          this.prewarm(input);
-        }
-      }).catch(() => undefined);
-      return;
-    }
-    const createSession = this.createSession;
-    const key = `${input.spaceId}:${input.pageId}`;
-    this.store.prewarmIfIdle(key, {
-      canReuse: (session) => session.canPark(),
-      onTouch: (session) => session.setToken(input.token),
-      onEvictStale: () => { this.store.evict(key); },
-      createParked: () => ({
-        session: createSession({
-          spaceId: input.spaceId,
-          pageId: input.pageId,
-          token: input.token,
-          user: input.user,
-          startParked: true,
-        }),
-        meta: undefined,
-      }),
-    });
+    this.sessionFactory.withFactory(
+      (createSession) => {
+        const key = `${input.spaceId}:${input.pageId}`;
+        this.store.prewarmIfIdle(key, {
+          canReuse: (session) => session.canPark(),
+          onTouch: (session) => session.setToken(input.token),
+          onEvictStale: () => { this.store.evict(key); },
+          createParked: () => ({
+            session: createSession({
+              spaceId: input.spaceId,
+              pageId: input.pageId,
+              token: input.token,
+              user: input.user,
+              startParked: true,
+            }),
+            meta: undefined,
+          }),
+        });
+      },
+      () => this.scope?.spaceId === input.spaceId && this.scope.userId === input.userId,
+    );
   }
 
   acquire(input: DocumentSessionAcquireInput, createSession?: DocumentSessionFactory): {
     readonly session: PageLiveSession;
     readonly reused: boolean;
   } {
-    if (createSession && !this.createSession) this.createSession = createSession;
-    const factory = createSession ?? this.createSession;
-    if (!factory) {
-      throw new Error("DocumentSessionPool.acquire requires a session factory");
-    }
+    const factory = this.sessionFactory.resolve(createSession, "DocumentSessionPool.acquire requires a session factory");
     this.setScope(input.spaceId, input.userId, input.token);
     return this.store.acquireOrCreate(`${input.spaceId}:${input.pageId}`, {
       canReuse: (session) => session.canPark(),

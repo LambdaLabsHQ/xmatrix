@@ -1,4 +1,4 @@
-import { WarmSessionLruPool } from "@/lib/document/warm-session-lru-pool";
+import { LazyFactorySlot, WarmSessionLruPool } from "@/lib/document/warm-session-lru-pool";
 import type {
   ChannelBlockYjsSession,
   ChannelBlockYjsSessionInput,
@@ -36,13 +36,16 @@ export interface ChannelBlockYjsPoolOptions {
  * or loaded dynamically on prewarm.
  */
 export class ChannelBlockYjsPool {
-  private createSession?: ChannelBlockYjsSessionFactory;
+  private readonly sessionFactory: LazyFactorySlot<ChannelBlockYjsSessionFactory>;
   private scope: { readonly channelId: string; readonly token: string } | null = null;
   private readonly store: WarmSessionLruPool<ChannelBlockYjsSession, { readonly token: string }>;
   private pendingDrainFlush = false;
 
   constructor(options: ChannelBlockYjsPoolOptions = {}) {
-    this.createSession = options.createSession;
+    this.sessionFactory = new LazyFactorySlot(
+      options.createSession,
+      () => import("./channel-block-yjs-client").then(({ ChannelBlockYjsSession }) => (input) => new ChannelBlockYjsSession(input)),
+    );
     this.store = new WarmSessionLruPool<ChannelBlockYjsSession, { readonly token: string }>({
       maxParked: options.maxParked ?? DEFAULT_MAX_PARKED_SESSIONS,
       idleTtlMs: options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS,
@@ -76,32 +79,27 @@ export class ChannelBlockYjsPool {
 
   prewarm(input: ChannelBlockYjsPoolAcquireInput): void {
     this.setScope(input.channelId, input.token);
-    if (!this.createSession) {
-      void import("./channel-block-yjs-client").then(({ ChannelBlockYjsSession }) => {
-        if (!this.createSession) this.createSession = (sessionInput) => new ChannelBlockYjsSession(sessionInput);
-        if (this.scope?.channelId === input.channelId && this.scope.token === input.token) {
-          this.prewarm(input);
-        }
-      }).catch(() => undefined);
-      return;
-    }
-    const createSession = this.createSession;
-    const key = `${input.channelId}:${input.blockId}`;
-    this.store.prewarmIfIdle(key, {
-      canReuse: (session, meta) => meta.token === input.token && session.canPark(),
-      onEvictStale: () => this.evictParked(key, false),
-      createParked: () => {
-        const session = createSession({
-          channelId: input.channelId,
-          blockId: input.blockId,
-          token: input.token,
-          user: input.user,
-          startParked: true,
+    this.sessionFactory.withFactory(
+      (createSession) => {
+        const key = `${input.channelId}:${input.blockId}`;
+        this.store.prewarmIfIdle(key, {
+          canReuse: (session, meta) => meta.token === input.token && session.canPark(),
+          onEvictStale: () => this.evictParked(key, false),
+          createParked: () => {
+            const session = createSession({
+              channelId: input.channelId,
+              blockId: input.blockId,
+              token: input.token,
+              user: input.user,
+              startParked: true,
+            });
+            session.start();
+            return { session, meta: { token: input.token } };
+          },
         });
-        session.start();
-        return { session, meta: { token: input.token } };
       },
-    });
+      () => this.scope?.channelId === input.channelId && this.scope.token === input.token,
+    );
   }
 
   acquire(
@@ -111,11 +109,7 @@ export class ChannelBlockYjsPool {
     readonly session: ChannelBlockYjsSession;
     readonly reused: boolean;
   } {
-    if (createSession && !this.createSession) this.createSession = createSession;
-    const factory = createSession ?? this.createSession;
-    if (!factory) {
-      throw new Error("ChannelBlockYjsPool.acquire requires a session factory");
-    }
+    const factory = this.sessionFactory.resolve(createSession, "ChannelBlockYjsPool.acquire requires a session factory");
     this.setScope(input.channelId, input.token);
     return this.store.acquireOrCreate(`${input.channelId}:${input.blockId}`, {
       canReuse: (session, meta) => meta.token === input.token && session.canPark(),
