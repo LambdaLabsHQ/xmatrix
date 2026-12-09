@@ -41,7 +41,7 @@ export function directHubRequest(token: string): { origin: string; headers: Reco
  * refuses (the Web carries the admitted one). Either way the Hub authorizes the same bearer on the same route.
  */
 export async function hubReadResponse(input: { hubPath: string; webUrl: string; token: string;
-  signal?: AbortSignal; method?: "GET" | "POST" | "PATCH"; body?: unknown; headers?: Record<string, string> }): Promise<Response> {
+  signal?: AbortSignal; method?: "GET" | "POST" | "PUT" | "PATCH"; body?: unknown; headers?: Record<string, string> }): Promise<Response> {
   const json: Record<string, string> = input.body === undefined ? {} : { "content-type": "application/json" };
   const extra = input.headers ?? {};
   const init = { method: input.method ?? "GET", signal: input.signal,
@@ -70,6 +70,6 @@ export async function hubReadResponse(input: { hubPath: string; webUrl: string; 
 
 /** A request's JSON, from the Hub straight when it answers this page (`hubReadResponse`). */
 export async function xmatrixHubRead<T>(input: { hubPath: string; webUrl: string; token: string;
-  signal?: AbortSignal; method?: "GET" | "POST"; body?: unknown }): Promise<T> {
+  signal?: AbortSignal; method?: "GET" | "POST" | "PUT" | "PATCH"; body?: unknown }): Promise<T> {
   return requireJson<T>(await hubReadResponse(input), input.signal);
 }

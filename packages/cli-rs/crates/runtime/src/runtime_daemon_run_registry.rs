@@ -1726,13 +1726,21 @@ impl DaemonRunProgressReporter {
     }
 
     /// A sample is news when it left the last reported bucket and the last
-    /// report is old enough, or when this connection has none yet.
+    /// report is old enough, when this connection has none yet, or when the
+    /// daemon's first network probe finishes so Hub routing does not wait 120s.
     fn resource_report_due(&self, signature: &[u64], now: Instant) -> bool {
         match self.resources_reported_at {
             None => true,
             Some(at) => {
-                self.resources.as_deref() != Some(signature)
-                    && now.duration_since(at) >= DAEMON_RESOURCE_CHANGE_SPACING
+                let gained_network = self
+                    .resources
+                    .as_deref()
+                    .and_then(|previous| previous.get(RESOURCE_SIGNATURE_NETWORK_INDEX).copied())
+                    == Some(0)
+                    && signature.get(RESOURCE_SIGNATURE_NETWORK_INDEX).copied() == Some(1);
+                gained_network
+                    || (self.resources.as_deref() != Some(signature)
+                        && now.duration_since(at) >= DAEMON_RESOURCE_CHANGE_SPACING)
             }
         }
     }
@@ -1744,6 +1752,9 @@ fn daemon_run_progress_key(item: &MachineRunSnapshotItem) -> String {
         .or_else(|| item.execution_key.clone())
         .unwrap_or_else(|| format!("pid:{}", item.pid.unwrap_or_default()))
 }
+
+/// Index of the `network` presence bit inside [`machine_resource_signature`].
+const RESOURCE_SIGNATURE_NETWORK_INDEX: usize = 7;
 
 /// Coarse buckets of a resource sample. Routing weighs these, so a change
 /// within a bucket is not news worth a report.
@@ -3386,6 +3397,20 @@ mod machine_resource_tests {
         let spacing = super::DAEMON_RESOURCE_CHANGE_SPACING;
         assert!(!reporter.resource_report_due(&[8, 5], start + spacing - std::time::Duration::from_secs(1)));
         assert!(reporter.resource_report_due(&[8, 5], start + spacing));
+    }
+
+    #[test]
+    fn gaining_initial_network_sample_reports_without_waiting_change_spacing() {
+        let start = std::time::Instant::now();
+        let mut reporter = super::DaemonRunProgressReporter::default();
+        let without_network = vec![8, 4, 10, 10, 40, 2, 1, 0];
+        let with_network = vec![8, 4, 10, 10, 40, 2, 1, 1];
+        reporter.resources = Some(without_network);
+        reporter.resources_reported_at = Some(start);
+        assert!(reporter.resource_report_due(&with_network, start + std::time::Duration::from_secs(1)));
+        reporter.resources = Some(with_network.clone());
+        reporter.resources_reported_at = Some(start + std::time::Duration::from_secs(1));
+        assert!(!reporter.resource_report_due(&with_network, start + std::time::Duration::from_secs(30)));
     }
 
     #[test]

@@ -105,6 +105,7 @@ interface CodexVoiceHealthScore {
 
 function daemonCodexVoiceHealth(daemon: DaemonWithVoiceFields, now: number): CodexVoiceHealthScore {
   const unanswered = typeof daemon.unansweredSince === "string" && daemon.unansweredSince.trim().length > 0;
+  const recentVoiceFailure = typeof daemon.codexVoiceFailedAt === "string" && daemon.codexVoiceFailedAt.trim().length > 0;
   const metadata = daemon.metadata && typeof daemon.metadata === "object"
     ? daemon.metadata as Record<string, unknown>
     : undefined;
@@ -114,7 +115,7 @@ function daemonCodexVoiceHealth(daemon: DaemonWithVoiceFields, now: number): Cod
   const network = machineNetworkObservation(resources?.network, now);
   const codexNet = network?.harnesses?.codex;
 
-  if (unanswered) {
+  if (unanswered || recentVoiceFailure) {
     return { tier: 2, reliability: 0, latencyMs: Number.POSITIVE_INFINITY };
   }
   if (!codexNet) {
@@ -328,6 +329,7 @@ export function registerCodexVoiceRoutes(
       requestId,
       commandType: "codex_voice",
       payload: { type: "machine_codex_voice", ...parsed },
+      daemons,
     });
     if (refused) return refused;
 
