@@ -10,7 +10,6 @@ import {
   liveInsertUnmountFlushAction,
   liveMediaCanRevokeLocalUrl,
   liveMediaShouldClearEditorBuffer,
-  selectionBarVerticalPlacement,
   selectionToolbarCapabilities,
   trailingAsciiSpaces,
 } from "@xmatrix/core-mbt";
@@ -30,58 +29,60 @@ import {
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
-import { ImagePlus, Link2, Paperclip, X } from "lucide-react";
-import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
-import { dropCursor } from "prosemirror-dropcursor";
-import { gapCursor } from "prosemirror-gapcursor";
+import { ImagePlus, Paperclip, X } from "lucide-react";
+import { chainCommands, splitBlock, toggleMark } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { Fragment, type Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
-import { goToNextCell, tableEditing } from "prosemirror-tables";
+import { goToNextCell } from "prosemirror-tables";
 import { DecorationSet, EditorView } from "prosemirror-view";
 import {
   redo as yRedo,
   undo as yUndo,
-  yCursorPlugin,
   yCursorPluginKey,
-  ySyncPlugin,
   ySyncPluginKey,
   yUndoPlugin,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
+import {
+  buildSharedFormattingBindings,
+  buildSharedMarkdownPlugins,
+  buildSharedYjsCursorPlugins,
+  createSharedDocumentNodeViews,
+  documentRemoteChanges,
+  isInTable,
+  linkAt,
+  setLink,
+} from "@/components/document/document-editor-plugins";
+import { createDocumentImeGuard, dispatchDeferredImeMetas } from "@/components/document/document-ime-guard";
+import {
+  DocumentLinkPopover,
+  DocumentSelectionToolbar,
+  type DocumentSelectionAnchor,
+} from "@/components/document/document-selection-toolbar";
+import {
+  DocumentTableToolbar,
+  measureTableToolbarPosition,
+  type TableToolbarCoords,
+} from "@/components/document/document-table-toolbar";
 import { PaperPopover } from "@/components/ui/material-surfaces";
-import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
+import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
-import { codeHighlight } from "../pages/page-code-highlight";
-import {
-  buildUnifiedPageCursorElement,
-  buildUnifiedPageSelectionAttrs,
-  isPrimaryAgentAwarenessClient,
-  type PageCursorAwarenessUser,
-  type PageCursorRenderOptions,
-} from "../pages/page-cursor-dom";
+import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
-import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
 import {
-  linkAt,
-  ListItemView,
-  pasteLink,
   readEditorSelectionContext,
   readEditorSelectionViewportCoords,
-  setBlockKind,
-  setLink,
-  taskShortcut,
 } from "../pages/page-editor-setup";
 import { useLiveBlockComments } from "./live-block-comments";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import { findAnchorQuoteRange, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
-import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
-import { tableCells } from "../pages/page-table-cells-plugin";
+import { referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
@@ -122,16 +123,12 @@ import {
   detectActiveMentionQuery,
   editableMarkdownOf,
   filterMentionCandidates,
-  isDeferrableImeDecorationTransaction,
   isLiveBlockCodeSelection,
-  isLiveBlockImeInputEvent,
-  isLiveBlockImeKeyEvent,
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
   LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
-  LIVE_BLOCK_IME_SETTLE_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
   markdownCursorOffsetsOf,
   minimalDocDiffTransaction,
@@ -142,7 +139,6 @@ import {
   remapMarkdownOffsetAcrossDiff,
   liveBlockPauseLanding,
   shouldBufferLiveBlockAutoCommit,
-  shouldDeferLiveBlockCommit,
   shouldKeepLiveBlockOpenOnBlur,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
@@ -169,9 +165,7 @@ import {
   liveBlockCodeBlockView,
   liveBlockImageView,
   liveBlockPictureRowDecorations,
-  liveBlockTableView,
   restoreTableScrollOffsets,
-  tableHorizontalScrollPlugin,
   type LiveBlockImageResolver,
   type LiveBlockImageViewHandle,
 } from "./live-block-node-views";
@@ -592,15 +586,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const commentDecorationsRef = useRef(commentDecorations);
   commentDecorationsRef.current = commentDecorations;
   const [selectionBar, setSelectionBar] = useState<{
-    readonly left: number;
-    readonly top: number;
-    readonly placeBelow: boolean;
+    readonly anchor: DocumentSelectionAnchor;
     readonly showFormatting: boolean;
     readonly showComment: boolean;
     readonly hideLocalCursorFlag: boolean;
     readonly marks: Record<SelectionFormatMark, boolean>;
     readonly link: string | null;
+    readonly selectedText: string;
   } | null>(null);
+  const [tableToolbarPos, setTableToolbarPos] = useState<TableToolbarCoords | null>(null);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const linkDraftRef = useRef<string | null>(null);
   linkDraftRef.current = linkDraft;
@@ -608,9 +602,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   syncSelectionBarRef.current = (current: EditorView) => {
     if (current.isDestroyed || !editorHostWrapRef.current) {
       setSelectionBar((prev) => (prev === null ? prev : null));
+      setTableToolbarPos((prev) => (prev === null ? prev : null));
       return;
     }
     const { state } = current;
+    const focused = current.hasFocus();
+    const composingNow = composingRef.current || current.composing;
+    if (focused && current.editable && !composingNow && isInTable(state)) {
+      const nextTablePos = measureTableToolbarPosition(current, editorHostWrapRef.current, state.selection.$from);
+      setTableToolbarPos((prev) =>
+        prev && nextTablePos && prev.left === nextTablePos.left && prev.top === nextTablePos.top
+          ? prev
+          : nextTablePos,
+      );
+    } else {
+      setTableToolbarPos((prev) => (prev === null ? prev : null));
+    }
     const { from, to, empty } = state.selection;
     if (empty && linkDraftRef.current === null) {
       setSelectionBar((prev) => (prev === null ? prev : null));
@@ -619,8 +626,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const selCtx = readEditorSelectionContext(state);
     const caps = selectionToolbarCapabilities({
       hasNonEmptySelection: !empty,
-      hasFocus: current.hasFocus(),
-      isComposing: composingRef.current || current.composing,
+      hasFocus: focused,
+      isComposing: composingNow,
       hasActiveDraft: linkDraftRef.current !== null,
       whollyInCodeBlock: selCtx.whollyInCodeBlock,
       hasInlineCodeMark: selCtx.hasInlineCodeMark,
@@ -639,23 +646,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       setSelectionBar(null);
       return;
     }
-    const vertical = selectionBarVerticalPlacement({
-      selectionTopViewport: coords.top,
-      selectionTopLocal: coords.top - box.top,
-      selectionBottomLocal: coords.bottom - box.top,
-      clearancePx: 56,
-      gapPx: 6,
-    });
     const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+    const selectedText = state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
     setSelectionBar({
-      left: Math.max(0, coords.left - box.left - 8),
-      top: vertical.topPx,
-      placeBelow: vertical.placeBelow,
+      anchor: {
+        left: coords.left - box.left,
+        top: coords.top - box.top,
+        bottom: coords.bottom - box.top,
+        viewportTop: coords.top,
+      },
       showFormatting: caps.showFormatting,
       showComment: caps.showComment,
       hideLocalCursorFlag: caps.hideLocalCursorFlag,
       marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
       link: linkAt(state),
+      selectedText,
     });
   };
   const localCursorSyncRef = useRef<(() => void) | null>(null);
@@ -1089,10 +1094,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let hasLocalHttpCommit = false;
     let hasReceivedPostCommitSync = false;
     let hasUserDocChange = Boolean(propsRef.current.initialDirty);
-    let composing = false;
-    let compositionSettling = false;
-    let compositionSettleTimer: number | null = null;
-    let imeKeyGraceTimer: number | null = null;
     let deferredCommitAfterIme: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let dismissed = false;
     let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
@@ -1124,7 +1125,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let crdtUnsubscribe: (() => void) | null = null;
     let crdtAttached = false;
     let pendingCrdtAttach = false;
-    let pendingAwarenessRefresh = false;
     let crdtFallback = false;
     let flushedBeforeDestroy = false;
 
@@ -1163,14 +1163,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         window.clearTimeout(blurCommitTimer);
         blurCommitTimer = null;
       }
-      if (compositionSettleTimer !== null) {
-        window.clearTimeout(compositionSettleTimer);
-        compositionSettleTimer = null;
-      }
-      if (imeKeyGraceTimer !== null) {
-        window.clearTimeout(imeKeyGraceTimer);
-        imeKeyGraceTimer = null;
-      }
+      imeGuard.destroy();
     };
 
     const isInsideEditorSurface = (node: Node | null): boolean => Boolean(
@@ -1237,12 +1230,52 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     window.addEventListener("focus", onWindowFocus);
 
     const currentMarkdown = (targetView: EditorView = view) => editableMarkdownOf(targetView.state.doc);
-    const isImeBusy = (targetView: EditorView = view): boolean =>
-      shouldDeferLiveBlockCommit({
-        composing,
-        viewComposing: !targetView.isDestroyed && targetView.composing,
-        settling: compositionSettling,
-      }) || imeKeyGraceTimer !== null;
+    const imeGuard = createDocumentImeGuard({
+      getView: () => viewRef.current,
+      busyRef: composingRef,
+      onEnterComposition: () => {
+        crdtSession?.setComposing(true);
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissLaunchContinuation();
+        }
+        clearEditTimers();
+      },
+      onBareImeKey: () => {
+        writeLoop.cancelTimers();
+        if (crdtAttachTimer !== null) {
+          window.clearTimeout(crdtAttachTimer);
+          crdtAttachTimer = null;
+        }
+      },
+      onBareImeKeySettled: () => {
+        if (!dismissed) scheduleAutoCommit();
+      },
+      onSettled: (activeView, deferredMetas) => {
+        if (dismissed) return;
+        crdtSession?.setComposing(false);
+        if (deferredCommitAfterIme) {
+          const deferred = deferredCommitAfterIme;
+          deferredCommitAfterIme = null;
+          const committed = commitIfDirty(deferred.reason, deferred.closeAfter);
+          if (committed && deferred.closeAfter) return;
+        }
+        if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+          scheduleCrdtAttach();
+        }
+        if (crdtAttached && deferredMetas.size > 0) {
+          dispatchDeferredImeMetas(activeView, deferredMetas);
+        }
+        if (propsRef.current.completion?.enabled) {
+          decorationInputsRef.current = latestDecorationInputsRef.current;
+          activeView.setProps({});
+        }
+        updateMentionMenu(activeView);
+        syncSelectionBarRef.current(activeView);
+        emitDraft(true);
+        scheduleAutoCommit();
+      },
+    });
+    const isImeBusy = (targetView: EditorView = view): boolean => imeGuard.isBusy(targetView);
     const isAnyCompletionOpen = () => Boolean(
       (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
       || mentionOpenRef.current,
@@ -1812,7 +1845,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         dismissed
         || writeLoop.isInFlight()
         || isImeBusy(targetView)
-        || imeKeyGraceTimer !== null
         || isAnyCompletionOpen()
         || uploadingCountRef.current > 0
       ) {
@@ -2104,66 +2136,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       uploadHandle.current = uploadFiles;
     }
 
-    const enterImeComposition = () => {
-      composing = true;
-      compositionSettling = false;
-      composingRef.current = true;
-      crdtSession?.setComposing(true);
-      if (compositionSettleTimer !== null) {
-        window.clearTimeout(compositionSettleTimer);
-        compositionSettleTimer = null;
-      }
-      if (imeKeyGraceTimer !== null) {
-        window.clearTimeout(imeKeyGraceTimer);
-        imeKeyGraceTimer = null;
-      }
-      if (propsRef.current.completion?.enabled) {
-        completionRef.current.dismissLaunchContinuation();
-      }
-      clearEditTimers();
-    };
-
-    const scheduleCompositionSettle = (attempt = 0) => {
-      composing = false;
-      compositionSettling = true;
-      composingRef.current = true;
-      if (compositionSettleTimer !== null) {
-        window.clearTimeout(compositionSettleTimer);
-      }
-      compositionSettleTimer = window.setTimeout(() => {
-        compositionSettleTimer = null;
-        if (dismissed || view.isDestroyed || composing) return;
-        if (view.composing && attempt < 5) {
-          scheduleCompositionSettle(attempt + 1);
-          return;
-        }
-        compositionSettling = false;
-        composingRef.current = false;
-        crdtSession?.setComposing(false);
-        if (deferredCommitAfterIme) {
-          const deferred = deferredCommitAfterIme;
-          deferredCommitAfterIme = null;
-          const committed = commitIfDirty(deferred.reason, deferred.closeAfter);
-          if (committed && deferred.closeAfter) return;
-        }
-        if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-          scheduleCrdtAttach();
-        }
-        if (pendingAwarenessRefresh && crdtAttached) {
-          pendingAwarenessRefresh = false;
-          view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
-        }
-        if (propsRef.current.completion?.enabled) {
-          decorationInputsRef.current = latestDecorationInputsRef.current;
-          view.setProps({});
-        }
-        updateMentionMenu();
-        syncSelectionBarRef.current(view);
-        emitDraft(true);
-        scheduleAutoCommit();
-      }, LIVE_BLOCK_IME_SETTLE_MS);
-    };
-
     const updateMentionMenu = (targetView: EditorView = view) => {
       const { selection, doc } = targetView.state;
       if (propsRef.current.completion?.enabled) {
@@ -2403,22 +2375,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const buildBasePlugins = (): Plugin[] => [
-      keymap({
+      keymap(buildSharedFormattingBindings({
         "Mod-z": runUndo,
         "Mod-Shift-z": runRedo,
         "Mod-y": runRedo,
-        "Mod-b": toggleMark(pageSchema.marks.strong),
-        "Mod-i": toggleMark(pageSchema.marks.em),
-        "Mod-e": toggleMark(pageSchema.marks.code),
-        "Mod-Shift-s": toggleMark(pageSchema.marks.strike),
-        "Shift-Mod-x": toggleMark(pageSchema.marks.strike),
-        "Mod-Alt-0": setBlockKind("paragraph"),
-        "Mod-Alt-1": setBlockKind("h1"),
-        "Mod-Alt-2": setBlockKind("h2"),
-        "Mod-Alt-3": setBlockKind("h3"),
-        "Shift-Mod-7": setBlockKind("ordered"),
-        "Shift-Mod-8": setBlockKind("bullet"),
-        "Shift-Mod-9": setBlockKind("task"),
         "Mod-Enter": () => {
           if (isImeBusy()) return false;
           commitIfDirty("shortcut", true);
@@ -2464,61 +2424,36 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return chainCommands(goToNextCell(1), sinkListItem(pageSchema.nodes.list_item))(view.state, view.dispatch);
         },
         "Shift-Tab": chainCommands(goToNextCell(-1), liftListItem(pageSchema.nodes.list_item)),
-        "Shift-Enter": chainCommands(exitCode, (state, dispatch) => {
-          dispatch?.(state.tr.replaceSelectionWith(pageSchema.nodes.hard_break.create()).scrollIntoView());
-          return true;
-        }),
         Enter: handleMentionEnter,
         ArrowUp: () => handleVerticalNav("up"),
         ArrowDown: () => handleVerticalNav("down"),
         ArrowLeft: () => handleHorizontalNav("left"),
         ArrowRight: () => handleHorizontalNav("right"),
+      })),
+      ...buildSharedMarkdownPlugins({
+        references: () => referenceTargetsRef.current,
+        preMarkdownPlugins: [
+          keymap({
+            Enter: handleSplitEnter,
+            Backspace: handleBackspace,
+          }),
+        ],
+        postMarkdownPlugins: [liveBlockPictureRowDecorations()],
       }),
-      typoraKeymap(),
-      keymap({
-        Enter: handleSplitEnter,
-        Backspace: handleBackspace,
-      }),
-      markdownShortcuts(),
-      taskShortcut,
-      pasteLink,
-      codeHighlight(),
-      tableEditing(),
-      tableCells(),
-      tableHorizontalScrollPlugin(),
-      referenceChips(() => referenceTargetsRef.current),
-      liveBlockPictureRowDecorations(),
-      keymap(baseKeymap),
-      dropCursor(),
-      gapCursor(),
     ];
 
     const buildCrdtPlugins = (session: ChannelBlockYjsSession): Plugin[] => {
       const undoManager = createChannelBlockLocalUndoManager(session.fragment);
       return [
-        ySyncPlugin(session.fragment),
-        yCursorPlugin(session.awareness, {
-          awarenessStateFilter: (own: number, clientId: number) =>
-            isPrimaryAgentAwarenessClient(session.awareness.getStates(), clientId, {
-              ownClientId: own,
-              meta: session.awareness.meta,
-            }),
-          cursorBuilder: (peerUser, clientId) => {
-            const peerState = session.awareness.getStates().get(clientId);
-            const appearance = propsRef.current.crdtSession?.resolveCursorFace?.(
-              peerUser as PageCursorAwarenessUser,
-            );
-            const activity = typeof peerState?.activity === "string" ? peerState.activity : "editing";
-            return buildUnifiedPageCursorElement(
-              peerUser as PageCursorAwarenessUser,
-              clientId,
-              Boolean(peerState?.idle),
-              { ...appearance, activity },
-            );
+        ...buildSharedYjsCursorPlugins(session.fragment, session.awareness, {
+          defaultActivity: "editing",
+          cursorAppearance: () => (state) => {
+            const peerUser = (state as { user?: PageCursorAwarenessUser }).user;
+            return peerUser ? propsRef.current.crdtSession?.resolveCursorFace?.(peerUser) : undefined;
           },
-          selectionBuilder: (peerUser) => buildUnifiedPageSelectionAttrs(peerUser),
         }),
         yUndoPlugin({ undoManager }),
+        documentRemoteChanges(session.fragment, session.awareness),
       ];
     };
 
@@ -2755,41 +2690,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ...(propsRef.current.afterBlockId ? { "data-live-after-block-id": propsRef.current.afterBlockId } : {}),
         ...(propsRef.current.underBlockId ? { "data-live-under-block-id": propsRef.current.underBlockId } : {}),
       },
-      nodeViews: {
-        list_item: (node, editorView, getPos) => new ListItemView(node, editorView, getPos),
+      nodeViews: createSharedDocumentNodeViews({
         image: liveBlockImageView(() => imageResolverRef.current, imageViewsRef.current),
         code_block: liveBlockCodeBlockView(),
-        table: liveBlockTableView(),
-      },
+      }),
       decorations(state) {
         const mentions = mentionDecorations(state);
         const comments = commentDecorationsRef.current(state.doc);
         return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
       },
       handleKeyDown: (_view, event) => {
-        if (isLiveBlockImeKeyEvent(event)) {
-          if (event.isComposing) {
-            enterImeComposition();
-          } else {
-            // Bare `Process` / keyCode 229 before `compositionstart` (or Windows IME toggle):
-            // pause pending auto-commit & promotion briefly without permanently latching `composing`.
-            writeLoop.cancelTimers();
-            if (crdtAttachTimer !== null) {
-              window.clearTimeout(crdtAttachTimer);
-              crdtAttachTimer = null;
-            }
-            if (imeKeyGraceTimer !== null) {
-              window.clearTimeout(imeKeyGraceTimer);
-            }
-            imeKeyGraceTimer = window.setTimeout(() => {
-              imeKeyGraceTimer = null;
-              if (!dismissed && !view.isDestroyed && !isImeBusy()) {
-                scheduleAutoCommit();
-              }
-            }, LIVE_BLOCK_IME_SETTLE_MS);
-          }
-          return false;
-        }
+        if (imeGuard.handleKeyDown(event)) return false;
         if (isImeBusy()) return false;
         if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
         return completionRef.current.handleCompletionKeyDown(keyEvent(event));
@@ -2822,33 +2733,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         return true;
       },
       handleDOMEvents: {
-        beforeinput: (_view, event) => {
-          if (isLiveBlockImeInputEvent(event as InputEvent)) {
-            enterImeComposition();
-          }
-          return false;
-        },
-        input: (inputView, event) => {
-          const input = event as InputEvent;
-          if (isLiveBlockImeInputEvent(input)) {
-            enterImeComposition();
-          } else if (composing && !inputView.composing) {
-            scheduleCompositionSettle();
-          }
-          return false;
-        },
-        compositionstart: () => {
-          enterImeComposition();
-          return false;
-        },
-        compositionupdate: () => {
-          enterImeComposition();
-          return false;
-        },
-        compositionend: () => {
-          scheduleCompositionSettle();
-          return false;
-        },
+        ...imeGuard.domEvents,
         focus: (focusedView) => {
           syncSelectionBarRef.current(focusedView);
           const cmds = commandStateOf(focusedView.state);
@@ -2902,6 +2787,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           setMentionQuery(null);
           setSelectionBar(null);
+          setTableToolbarPos(null);
           pendingBlurCommit = true;
           // While a pointer press is in flight outside this editor, defer
           // closing/shrinking until after pointerup + click so clicking another
@@ -2915,12 +2801,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
       // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
       dispatchTransaction(this: EditorView, transaction: Transaction) {
-        const imeBusy = isImeBusy(this);
-        if (
-          isDeferrableImeDecorationTransaction(transaction, imeBusy)
-          && (transaction.getMeta(yCursorPluginKey) || transaction.getMeta(referencesKey))
-        ) {
-          if (transaction.getMeta(yCursorPluginKey)) pendingAwarenessRefresh = true;
+        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey])) {
           return;
         }
         const applied = applyLiveBlockTransaction(this, transaction);
@@ -3263,7 +3144,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         (currentMdOnUnmount.trim().length > 0 && currentMdOnUnmount.trim() !== baselineMarkdown.trim())
         || unsentOnUnmount.length > 0
         || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0));
-      const activeImeComposing = composing || (!view.isDestroyed && view.composing);
+      const activeImeComposing = imeGuard.isComposing() || (!view.isDestroyed && view.composing);
       const unmountAction = liveInsertUnmountFlushAction({
         dismissed,
         activeImeComposing,
@@ -3275,11 +3156,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
       if (unmountAction === "commit_now") {
         pendingBlurCommit = false;
-        compositionSettling = false;
-        if (imeKeyGraceTimer !== null) {
-          window.clearTimeout(imeKeyGraceTimer);
-          imeKeyGraceTimer = null;
-        }
+        imeGuard.destroy();
         crdtSession?.setComposing(false);
         const flushed = commitIfDirty("blur", propsRef.current.mode === "insert" && boundBlockId === null);
         if (flushed && isCrdtActive()) {
@@ -3431,101 +3308,85 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         )}
         <div ref={hostRef} className="min-w-0 max-w-full" />
         {commentPortals}
+        {tableToolbarPos && (
+          <DocumentTableToolbar
+            position={tableToolbarPos}
+            testId="live-block-table-tools"
+            onRun={(command) => {
+              const current = viewRef.current;
+              if (!current || current.isDestroyed) return;
+              command(current.state, current.dispatch, current);
+              current.focus();
+              syncSelectionBarRef.current(current);
+            }}
+          />
+        )}
         {linkDraft !== null && (
-          <div
-            className="absolute z-30 -translate-y-full"
-            style={selectionBar ? { left: selectionBar.left, top: selectionBar.top } : { left: 0, top: 0 }}
-          >
-            <PaperPopover
-              as="form"
-              className="flex items-center gap-2 p-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const current = viewRef.current;
-                if (current && !current.isDestroyed) {
-                  setLink(linkDraft)(current.state, current.dispatch, current);
-                  current.focus();
-                }
-                setLinkDraft(null);
-              }}
-            >
-              <Link2 className="size-4 shrink-0 text-muted-foreground" />
-              <input
-                autoFocus
-                value={linkDraft}
-                onChange={(event) => setLinkDraft(event.target.value)}
-                placeholder="Paste a link"
-                aria-label="Link address"
-                className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setLinkDraft(null);
-                    viewRef.current?.focus();
-                  }
-                }}
-              />
-              <button type="submit" className="text-sm font-semibold">Apply</button>
-              {selectionBar?.link && (
-                <button
-                  type="button"
-                  className="text-sm text-muted-foreground"
-                  onClick={() => {
-                    const current = viewRef.current;
-                    if (current && !current.isDestroyed) {
-                      setLink("")(current.state, current.dispatch, current);
-                      current.focus();
-                    }
-                    setLinkDraft(null);
-                  }}
-                >
-                  Remove
-                </button>
-              )}
-            </PaperPopover>
-          </div>
+          <DocumentLinkPopover
+            value={linkDraft}
+            hasExistingLink={Boolean(selectionBar?.link)}
+            anchor={selectionBar ? { left: selectionBar.anchor.left, top: selectionBar.anchor.top } : { left: 8, top: 6 }}
+            onChange={setLinkDraft}
+            onApply={() => {
+              const current = viewRef.current;
+              if (current && !current.isDestroyed) {
+                setLink(linkDraft)(current.state, current.dispatch, current);
+                current.focus();
+              }
+              setLinkDraft(null);
+            }}
+            onRemove={() => {
+              const current = viewRef.current;
+              if (current && !current.isDestroyed) {
+                setLink("")(current.state, current.dispatch, current);
+                current.focus();
+              }
+              setLinkDraft(null);
+            }}
+            onCancel={() => {
+              setLinkDraft(null);
+              viewRef.current?.focus();
+            }}
+          />
         )}
         {selectionBar && linkDraft === null && (
-          <div
-            className={selectionBar.placeBelow ? "absolute z-20" : "absolute z-20 -translate-y-full"}
-            style={{ left: selectionBar.left, top: selectionBar.top }}
-          >
-            <SelectionToolbarPopover
-              testId="live-block-selection-menu"
-              formatting={selectionBar.showFormatting ? {
-                marks: selectionBar.marks,
-                link: selectionBar.link,
-                onToggleMark: (mark) => {
-                  const current = viewRef.current;
-                  if (!current || current.isDestroyed) return;
-                  toggleMark(pageSchema.marks[mark])(current.state, current.dispatch, current);
-                  current.focus();
-                  syncSelectionBarRef.current(current);
-                },
-                onOpenLink: () => setLinkDraft(selectionBar.link ?? ""),
-              } : null}
-              primaryAction={selectionBar.showComment && props.onStartComment ? {
-                label: "Comment",
-                ariaLabel: "评论",
-                title: "评论",
-                dataAction: "start-reduction-request",
-                onClick: () => {
-                  const current = viewRef.current;
-                  if (!current || current.isDestroyed) return;
-                  const { from, to, head } = current.state.selection;
-                  const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
-                  if (quote.length < 2) return;
-                  const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
-                  const range = offsets.selectionEnd > offsets.selectionStart
-                    ? { start: offsets.selectionStart, end: offsets.selectionEnd }
-                    : findAnchorQuoteRange(offsets.markdown, quote);
-                  if (!range) return;
-                  setSelectionBar(null);
-                  props.onStartComment?.({ quote, range });
-                },
-              } : null}
-            />
-          </div>
+          <DocumentSelectionToolbar
+            anchor={selectionBar.anchor}
+            testId="live-block-selection-menu"
+            mobileQuote={selectionBar.selectedText}
+            formatting={selectionBar.showFormatting ? {
+              marks: selectionBar.marks,
+              link: selectionBar.link,
+              onToggleMark: (mark) => {
+                const current = viewRef.current;
+                if (!current || current.isDestroyed) return;
+                toggleMark(pageSchema.marks[mark])(current.state, current.dispatch, current);
+                current.focus();
+                syncSelectionBarRef.current(current);
+              },
+              onOpenLink: () => setLinkDraft(selectionBar.link ?? ""),
+            } : null}
+            primaryAction={selectionBar.showComment && props.onStartComment ? {
+              label: "Comment",
+              ariaLabel: "评论",
+              title: "评论",
+              dataAction: "start-reduction-request",
+              onClick: () => {
+                const current = viewRef.current;
+                if (!current || current.isDestroyed) return;
+                const { from, to, head } = current.state.selection;
+                const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
+                if (quote.length < 2) return;
+                const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
+                const range = offsets.selectionEnd > offsets.selectionStart
+                  ? { start: offsets.selectionStart, end: offsets.selectionEnd }
+                  : findAnchorQuoteRange(offsets.markdown, quote);
+                if (!range) return;
+                setSelectionBar(null);
+                props.onStartComment?.({ quote, range });
+              },
+            } : null}
+          />
         )}
         <LocalHumanEditorCursor
           view={editorView}

@@ -228,5 +228,12 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     expect(row2Caret.rowIdx).toBe(2);
     expect(row2Caret.colIdx).toBe(1);
     expect(row2Caret.hasTailSlot).toBe(false);
+
+    // 5. Unified floating table toolbar (shared with Memory) appears and can add a row in place.
+    const tableTools = tableRow.getByTestId("live-block-table-tools");
+    await expect(tableTools).toBeVisible();
+    const initialRowCount = await editEditor.locator("tr").count();
+    await tableTools.getByRole("button", { name: "Add a row below" }).click();
+    await expect(editEditor.locator("tr")).toHaveCount(initialRowCount + 1);
   });
 });
