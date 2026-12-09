@@ -24,7 +24,12 @@ export interface ChannelReferenceResolver {
 }
 
 export interface CreateChannelReferenceResolverInput {
-  resolveBatch: (spaceId: string, channelIds: string[]) => Promise<unknown>;
+  /**
+   * Perform the batched catalog resolve for `spaceId`. Return `false` if the
+   * Space catalog was not ready (e.g. inert during cold boot) so the ids stay
+   * eligible to resolve once the catalog activates instead of settling empty.
+   */
+  resolveBatch: (spaceId: string, channelIds: string[]) => Promise<boolean | void>;
   onSettled: () => void;
   scheduleFlush?: (flush: () => void) => void;
   batchLimit?: number;
@@ -61,12 +66,12 @@ export function createChannelReferenceResolver(
         const keys = chunk.map((channelId) => compositeKey(spaceId, channelId));
         for (const key of keys) inFlight.add(key);
         void input.resolveBatch(spaceId, chunk).then(
-          () => {
+          (completed) => {
             for (const key of keys) {
               inFlight.delete(key);
-              settled.add(key);
+              if (completed !== false) settled.add(key);
             }
-            if (!disposed) input.onSettled();
+            if (!disposed && completed !== false) input.onSettled();
           },
           () => {
             for (const key of keys) {
