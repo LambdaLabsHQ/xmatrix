@@ -6,7 +6,6 @@
  */
 import {
   createContext,
-  Fragment,
   memo,
   useContext,
   useLayoutEffect,
@@ -23,7 +22,7 @@ import {
   collapsedMessagePreview,
   createMessageMarkdownComponents,
 } from "./workspace-shell-formatters";
-import { ConnectorCommandChip, MentionRichText } from "./mention-read-chip";
+import { ConnectorCommandChip, MarkdownSourceBaseOffsetProvider, MentionRichText } from "./mention-read-chip";
 import { RICH_MESSAGE_CLASS_NAME, RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { cn } from "@/lib/utils";
 import { messageUrlTransform, picturingComponents, recordMessagePictures } from "./inline-pictures";
@@ -671,7 +670,12 @@ export function prepareRichMessageContent({
         );
         for (const place of cached.picturedPlaces) picturedPlaces.add(place);
         nornRunBlocks.count += cached.nornRunBlockCount;
-        stableNodes.push(<Fragment key={`sb:${i}`}>{cached.node}</Fragment>);
+        const blockStart = split.stableBlockStarts[i] ?? 0;
+        stableNodes.push(
+          <MarkdownSourceBaseOffsetProvider key={`sb:${i}`} offset={blockStart}>
+            {cached.node}
+          </MarkdownSourceBaseOffsetProvider>,
+        );
       }
       let tailNode: ReactNode = null;
       if (split.activeTail.trim()) {
@@ -684,9 +688,17 @@ export function prepareRichMessageContent({
           );
           for (const place of cachedTail.picturedPlaces) picturedPlaces.add(place);
           nornRunBlocks.count += cachedTail.nornRunBlockCount;
-          tailNode = cachedTail.node;
+          tailNode = (
+            <MarkdownSourceBaseOffsetProvider offset={split.stableOffset}>
+              {cachedTail.node}
+            </MarkdownSourceBaseOffsetProvider>
+          );
         } else {
-          tailNode = renderActiveChunk(split.activeTail);
+          tailNode = (
+            <MarkdownSourceBaseOffsetProvider offset={split.stableOffset}>
+              {renderActiveChunk(split.activeTail)}
+            </MarkdownSourceBaseOffsetProvider>
+          );
         }
       } else if (collaborativeCursor) {
         tailNode = (

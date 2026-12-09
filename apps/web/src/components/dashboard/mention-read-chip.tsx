@@ -47,11 +47,13 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
 import { mentionOnly, summonStartingUntil } from "./summon-start";
 import { handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
-import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, literalMentionSourceOffsets, nonOperationalMentionRanges, parsePresentedRoutingDecision, type NonOperationalMentionRange } from "@xmatrix/protocol";
+import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision, type NonOperationalMentionRange } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { PageReferenceRichText } from "./page-reference-chip";
 import { NornInstanceInvocationChip, type NornInstanceDelivery } from "./norn-instance-invocation-chip";
+import { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
+export { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
 
 export type MentionReadChannelScope = {
   index: MentionReadIndex | null;
@@ -201,6 +203,32 @@ type MarkdownSourceNode = { children?: readonly { type: string; value?: unknown;
 
 const INTERACTIVE_TEXT_TRIGGER = /[@＠/:]/u;
 
+/**
+ * When `prepareRichMessageContent` parses a top-level Markdown chunk alone
+ * (streaming / post-commit block split), AST `position.offset` values are
+ * relative to that chunk. Add this base so mention mapping still lands in the
+ * full message `sourceBody`.
+ */
+const MarkdownSourceBaseOffsetContext = createContext(0);
+
+export function MarkdownSourceBaseOffsetProvider({
+  offset,
+  children,
+}: {
+  offset: number;
+  children: ReactNode;
+}) {
+  return (
+    <MarkdownSourceBaseOffsetContext.Provider value={offset}>
+      {children}
+    </MarkdownSourceBaseOffsetContext.Provider>
+  );
+}
+
+export function useMarkdownSourceBaseOffset(): number {
+  return useContext(MarkdownSourceBaseOffsetContext);
+}
+
 export function renderMentionChildren(children: ReactNode, node?: MarkdownSourceNode): ReactNode {
   let cursor = 0;
   const render = (text: string, key?: number) => {
@@ -225,6 +253,7 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
 }) {
   const operational = useContext(OperationalMentionContext);
   const scope = useContext(MessageScopeContext);
+  const chunkBaseOffset = useContext(MarkdownSourceBaseOffsetContext);
   const { allowed, sourceOffset } = useMemo(() => {
     if (rawMarkdown) {
       const ranges = /[@＠]/u.test(text) ? nonOperationalMentionRanges(text) : [];
@@ -236,12 +265,9 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
     if (sourcePosition === undefined) return { allowed: () => true, sourceOffset: undefined };
     if (!sourcePosition || !scope?.sourceBody) return { allowed: () => false, sourceOffset: undefined };
     const source = scope.sourceBody;
-    const positions = literalMentionSourceOffsets(source.slice(sourcePosition.start, sourcePosition.end), text);
+    const positions = mentionSourceAbsoluteOffsets(source, sourcePosition, text, chunkBaseOffset);
     const ranges = scope.nonOperationalRanges ?? nonOperationalMentionRanges(source);
-    const toSourceOffset = (start: number) => {
-      const original = positions?.get(start);
-      return original === undefined ? undefined : original + sourcePosition.start;
-    };
+    const toSourceOffset = (start: number) => positions?.get(start);
     return {
       allowed: (start: number) => {
         const absolute = toSourceOffset(start);
@@ -249,7 +275,7 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
       },
       sourceOffset: toSourceOffset,
     };
-  }, [rawMarkdown, text, sourcePosition, scope?.sourceBody, scope?.nonOperationalRanges]);
+  }, [rawMarkdown, text, sourcePosition, chunkBaseOffset, scope?.sourceBody, scope?.nonOperationalRanges]);
   const base = useContext(MentionIndexContext);
   const hasAt = /[@＠]/u.test(text);
   const starting = useSummonStarting(hasAt && !scope?.launchStatusUnavailable ? scope?.sentAt : undefined);
