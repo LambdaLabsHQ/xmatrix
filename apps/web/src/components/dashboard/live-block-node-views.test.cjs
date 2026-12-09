@@ -91,7 +91,26 @@ function withMockDocument(run) {
     addEventListener() {}
   }
   class MockVideoElement extends MockElement {
-    constructor() { super("video"); }
+    constructor() {
+      super("video");
+      this.pausedCount = 0;
+      this.loadCount = 0;
+      this.listeners = new Map();
+    }
+    pause() { this.pausedCount += 1; }
+    load() { this.loadCount += 1; }
+    removeAttribute(name) {
+      super.removeAttribute(name);
+      if (name === "src") delete this.src;
+    }
+    addEventListener(type, listener) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(listener);
+      this.listeners.set(type, list);
+    }
+    dispatchEvent(type) {
+      for (const listener of this.listeners.get(type) ?? []) listener();
+    }
   }
   class MockImageElement extends MockElement {
     constructor() { super("img"); }
@@ -288,4 +307,57 @@ test("isInlineEditBypassTarget excludes video/audio/download-progress surfaces w
   } finally {
     globalThis.Element = prevElement;
   }
+});
+
+test("liveBlockImageView releases video decoders on teardown, mutates progress overlay in place, and reports loadedmetadata", () => {
+  withMockDocument(() => {
+    let resolved = {
+      name: "clip.mov",
+      kind: "video",
+      url: "blob:pending-video-1",
+      removable: true,
+      progress: { label: "Uploading 10%", pct: 10, measured: true },
+    };
+    const reportedMetadata = [];
+    const createView = liveBlockImageView(() => ({
+      resolve: () => resolved,
+      onVideoMetadata: (src, dims) => reportedMetadata.push({ src, dims }),
+    }));
+    const node = { type: { name: "image" }, attrs: { src: "attachment:pending-1", alt: "clip.mov" } };
+    const view = createView(node, { isDestroyed: false }, () => 0);
+
+    const video = view.dom.children[0];
+    const overlay = view.dom.children[1];
+    assert.equal(video.tagName, "VIDEO");
+    assert.equal(overlay.dataset.testid, "live-block-uploading");
+
+    // 1. Metadata callback reads dimensions from the already-mounted preview video
+    video.videoWidth = 1080;
+    video.videoHeight = 1920;
+    video.dispatchEvent("loadedmetadata");
+    assert.deepEqual(reportedMetadata, [{ src: "attachment:pending-1", dims: { width: 1080, height: 1920 } }]);
+
+    // 2. Progress updates reuse the exact same overlay element and child nodes in place
+    const pill = overlay.children[0];
+    const bar = overlay.children[1].children[0];
+    assert.equal(pill.textContent, "Uploading 10%");
+    assert.equal(bar.style.width, "10%");
+
+    resolved = {
+      ...resolved,
+      progress: { label: "Uploading 75%", pct: 75, measured: true },
+    };
+    view.refresh();
+    assert.equal(view.dom.children[0], video, "video element must stay mounted across progress ticks");
+    assert.equal(view.dom.children[1], overlay, "overlay element must stay mounted across progress ticks");
+    assert.equal(overlay.children[0], pill, "progress label node must update in place");
+    assert.equal(pill.textContent, "Uploading 75%");
+    assert.equal(bar.style.width, "75%");
+
+    // 3. Destroying the NodeView (e.g. after upload failure) releases the video hardware decoder
+    view.destroy();
+    assert.equal(video.pausedCount, 1);
+    assert.equal(video.loadCount, 1);
+    assert.equal(video.src, undefined);
+  });
 });

@@ -1,10 +1,11 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { channelEditMediaSurfaceState } from "@xmatrix/core-mbt";
 import { Download, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { directMediaLink } from "./attachment-media-type";
+import { releaseMediaElement } from "./live-block-node-views";
 import {
   noteMessageAttachmentVideoDimensions,
   type MessageAttachmentMediaProgress,
@@ -37,6 +38,11 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const recoverySrcRef = useRef<string | null>(null);
   const resumeTimeRef = useRef<number>(0);
+  const mediaElRef = useRef<HTMLMediaElement | null>(null);
+  useEffect(() => () => {
+    releaseMediaElement(mediaElRef.current);
+    mediaElRef.current = null;
+  }, [src, kind]);
   if (failedSource === src) {
     return <span role="status" className="flex h-full min-h-16 items-center justify-center bg-muted p-3 text-sm text-muted-foreground">
       This media could not be played. Download it or open the original link.
@@ -78,6 +84,7 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
   return kind === "video"
     ? <video
         key={src}
+        ref={(node) => { mediaElRef.current = node; }}
         {...props}
         poster={poster}
         playsInline
@@ -94,6 +101,7 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
       />
     : <audio
         key={src}
+        ref={(node) => { mediaElRef.current = node; }}
         {...props}
         className="w-full"
         onLoadedMetadata={(event) => restoreResumeTime(event.currentTarget)}

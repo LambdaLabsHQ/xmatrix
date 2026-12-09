@@ -194,7 +194,6 @@ import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useReportHumanWorkingCursor, useSendLiveBlockDraft } from "./use-working-cursor";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 import {
-  readVideoAttachmentMetadata,
   type DocumentAttachmentUploadOptions,
   type DocumentAttachmentUploadStatus,
 } from "./workspace-shell-recovered";
@@ -847,10 +846,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     uploadingCountRef.current = pendingUploadsRef.current.size;
     entry.controller.abort();
     entry.request?.abort();
+    // Tear down the `<video>` NodeView before revoking its blob URL so WebKit
+    // releases AVFoundation hardware decoders cleanly instead of decoding a revoked URL.
+    removeInlineImageBySrcRef.current(`attachment:${id}`);
     if (entry.previewUrl) {
       URL.revokeObjectURL(entry.previewUrl);
     }
-    removeInlineImageBySrcRef.current(`attachment:${id}`);
     setPendingUploads((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -1023,6 +1024,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         return;
       }
       setAttachedFiles((prev) => prev.filter((item) => item.id !== refId));
+    },
+    onVideoMetadata: (src: string, dimensions: { width: number; height: number }) => {
+      const refId = attachmentIdFromImageSrc(src);
+      if (!refId) return;
+      const pending = pendingUploadsRef.current.get(refId);
+      if (!pending || (pending.width === dimensions.width && pending.height === dimensions.height)) return;
+      pendingUploadsRef.current.set(refId, {
+        ...pending,
+        width: dimensions.width,
+        height: dimensions.height,
+      });
+      refreshImageViews();
     },
   };
   const applyExternalDraftRef = useRef<(next: string, nextCursor?: number) => string | null>(() => null);
@@ -2154,7 +2167,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (!live || live.controller.signal.aborted || dismissed) return;
           const next: PendingLiveUpload = { ...live, ...patch };
           pendingUploadsRef.current.set(pending.id, next);
-          setPendingUploads((prev) => prev.map((item) => (item.id === pending.id ? next : item)));
+          // Media tiles render inside ProseMirror NodeViews rather than React file chips;
+          // updating them directly avoids re-rendering the entire editor on every 1% tick.
+          if (next.kind === "file") {
+            setPendingUploads((prev) => prev.map((item) => (item.id === pending.id ? next : item)));
+          } else {
+            refreshImageViews();
+          }
         };
         const finishPending = (keepPreviewUrl = false) => {
           const existing = pendingUploadsRef.current.get(pending.id);
@@ -2167,14 +2186,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           setPendingUploads((prev) => prev.filter((item) => item.id !== pending.id));
           return true;
         };
-
-        if (pending.kind === "video") {
-          void readVideoAttachmentMetadata(file).then((meta) => {
-            if (meta.width && meta.height) {
-              updatePending({ width: meta.width, height: meta.height });
-            }
-          }).catch(() => undefined);
-        }
 
         void uploader(file, {
           signal: pending.controller.signal,
@@ -2193,14 +2204,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             && !pending.controller.signal.aborted
             && !dismissed,
           );
+          const shouldRemoveInline = !pendingLive || !uploaded || pending.controller.signal.aborted || dismissed;
+          if (shouldRemoveInline) {
+            removeInlineImageBySrc(`attachment:${pending.id}`);
+          }
           const wasActive = finishPending(reusePreviewUrl);
           if (!wasActive || pending.controller.signal.aborted || dismissed) {
             if (uploaded?.url) URL.revokeObjectURL(uploaded.url);
-            removeInlineImageBySrc(`attachment:${pending.id}`);
             return;
           }
           if (!uploaded) {
-            removeInlineImageBySrc(`attachment:${pending.id}`);
             setCommitError(`Couldn't upload ${file.name || "file"}`);
             return;
           }
@@ -2247,8 +2260,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           hasUserDocChange = true;
           scheduleAutoCommit();
         }, (error: unknown) => {
-          const wasActive = finishPending(false);
+          // Tear down `<video>` before revoking the blob URL so hardware decoders release cleanly.
           removeInlineImageBySrc(`attachment:${pending.id}`);
+          const wasActive = finishPending(false);
           if (!wasActive || pending.controller.signal.aborted || dismissed) return;
           if (error instanceof DOMException && error.name === "AbortError") return;
           setCommitError(userErrorMessage(error, "That didn't work") ?? "Couldn't upload file");
@@ -3392,10 +3406,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (propsRef.current.mode === "edit" && propsRef.current.blockId && !propsRef.current.suppressChannelPresence) {
         reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
       }
+      const pendingPreviewUrlsToRevoke: string[] = [];
       for (const item of activePendingUploads.values()) {
         item.controller.abort();
         item.request?.abort();
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        if (item.previewUrl) pendingPreviewUrlsToRevoke.push(item.previewUrl);
       }
       activePendingUploads.clear();
       activeCommittedAttachmentsByPlace.clear();
@@ -3407,8 +3422,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       fieldRef.current = null;
       viewRef.current = null;
       setEditorView(null);
-      // Destroy ProseMirror view BEFORE parking so ySyncPlugin detaches its fragment observer cleanly.
+      // Destroy ProseMirror view BEFORE parking and before revoking preview URLs so
+      // ySyncPlugin detaches cleanly and `<video>` NodeViews release hardware decoders first.
       view.destroy();
+      for (const url of pendingPreviewUrlsToRevoke) {
+        URL.revokeObjectURL(url);
+      }
       if (crdtSession) {
         if (crdtPoolRef && crdtChannelId && crdtBlockId && crdtToken && !crdtFallback && crdtSession.canPark()) {
           crdtPoolRef.release(crdtChannelId, crdtBlockId, crdtToken, crdtSession, {

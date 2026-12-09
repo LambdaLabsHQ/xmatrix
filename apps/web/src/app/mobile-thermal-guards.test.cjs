@@ -82,3 +82,18 @@ test("inline page/request/program chips gate 30s HTTP polling on pane activity a
   const workIntent = read("components/dashboard/agent-work-intent.tsx");
   assert.match(workIntent, /sharedClocksByWindow/u, "useNow must coalesce active timers into one shared clock per intervalMs");
 });
+
+test("video uploads skip main-thread mobile transcoding, release video decoders on teardown, and avoid mobile backdrop-blur leaks", () => {
+  const compression = read("components/dashboard/video-attachment-compression.ts");
+  assert.match(compression, /shouldCompressVideoAttachment/u, "video compression must gate mobile/oversized clients");
+  assert.match(compression, /await output\?\.cancel\(\)/u, "video compression must await output.cancel() to close WebCodecs encoders");
+
+  const mediaPlayer = read("components/dashboard/media-player.tsx");
+  assert.match(mediaPlayer, /releaseMediaElement\(/u, "MediaPlayer must release native media decoders on unmount/src swap");
+
+  const nodeViews = read("components/dashboard/live-block-node-views.ts");
+  assert.match(nodeViews, /releaseMediaElement\(this\.mediaEl\)/u, "LiveBlockImageNodeView must release video decoders on reset/destroy");
+
+  const rowFrames = read("components/dashboard/row-frames.ts");
+  assert.match(rowFrames, /max-md:backdrop-blur-none/u, "message meta pills must disable backdrop-blur on mobile");
+});
