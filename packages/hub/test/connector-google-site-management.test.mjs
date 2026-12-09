@@ -20,6 +20,13 @@ test("property and sitemap management use exact typed addresses and distinguish 
   assert.match(added.result.summary, /verification is a separate step/u);
   const read = await fetched([{ body: { siteUrl: property, permissionLevel: "siteUnverifiedUser" } }], () => actions.get_site.execute({ credentials }, parse("get_site")));
   assert.match(read.result.summary, /siteUnverifiedUser/u);
+  const platformId = "sc-creator-profile:tiktok.com/user/xyz";
+  const platformRead = await fetched([{ body: { siteUrl: platformId, permissionLevel: "siteOwner", platformProperty: { platform: "tiktok", handle: "@xyz" } } }],
+    () => actions.get_site.execute({ credentials }, parse("get_site", platformId)));
+  assert.equal(platformRead.calls[0].url, "https://www.googleapis.com/webmasters/v3/sites/sc-creator-profile%3Atiktok.com%2Fuser%2Fxyz");
+  assert.match(platformRead.result.summary, /siteOwner\ttiktok @xyz/u);
+  assert.equal(typeof parse("add_site", platformId), "string");
+  assert.equal(typeof parse("delete_site", platformId), "string");
   const deleted = await fetched([{ status: 204, raw: null }], () => actions.delete_site.execute({ credentials }, parse("delete_site")));
   assert.equal(deleted.calls[0].method, "DELETE");
   const page = "https://example.com/sitemap.xml";
@@ -116,7 +123,7 @@ test("new mutations retain the existing Channel deny gate", () => {
   }
 });
 
-test("advanced analytics forwards supported bounded options and uses Pacific dates", async () => {
+test("advanced analytics passes through Google fields within Hub bounds and omits missing position", async () => {
   const options = { startDate: "2026-10-01", endDate: "2026-10-05", dimensions: ["query", "page", "country", "device"], rowLimit: 50,
     startRow: 250, type: "web", aggregationType: "auto", dataState: "all",
     dimensionFilterGroups: [{ groupType: "and", filters: [{ dimension: "query", operator: "contains", expression: "pixel art" }] }] };
@@ -126,16 +133,27 @@ test("advanced analytics forwards supported bounded options and uses Pacific dat
   assert.match(result.result.summary, /Next startRow: 250/u);
   assert.match(result.result.summary, /first_incomplete_date/u);
   assert.match(result.result.summary, /dataState=all/u);
+
+  const aiQuery = { startDate: "2026-11-01", endDate: "2026-11-30", type: "webMultimodal", scope: "generativeAi", dimensions: ["page"],
+    dimensionFilterGroups: [{ filterLists: [{ dimension: "country", expressions: ["usa"] }] }], futureGoogleField: { mode: "test" } };
+  const platformId = "sc-creator-profile:youtube.com/channel/UC123";
+  const aiResult = await fetched([{ body: { rows: [{ keys: ["https://youtube.com/watch?v=1"], clicks: 12, impressions: 400, ctr: 0.03 }], responseAggregationType: "byPage" } }],
+    () => actions.query.execute({ credentials }, parse("query", platformId, JSON.stringify(aiQuery))));
+  assert.equal(aiResult.calls[0].url, "https://www.googleapis.com/webmasters/v3/sites/sc-creator-profile%3Ayoutube.com%2Fchannel%2FUC123/searchAnalytics/query");
+  assert.deepEqual(aiResult.calls[0].body, { ...aiQuery, rowLimit: 25 });
+  assert.match(aiResult.result.summary, /webMultimodal, scope=generativeAi/u);
+  assert.match(aiResult.result.summary, /https:\/\/youtube\.com\/watch\?v=1\t12\t400\t3\.00%\t-/u);
+
   const large = await fetched([{ body: { rows: Array.from({ length: 50 }, () => ({ keys: Array(4).fill("x".repeat(300)), clicks: 1 })) } }],
     () => actions.query.execute({ credentials }, parse("query", property, JSON.stringify(options))));
   assert.ok(large.result.summary.length < 17_000);
   assert.match(large.result.summary, /Output truncated at 16000 characters/u);
   assert.equal(searchAnalyticsOptions("days=1", Date.UTC(2026, 9, 7, 1)).endDate, "2026-10-06");
   for (const changes of [{ startDate: "2026-02-30" }, { endDate: "2026-09-30" }, { startRow: -1 }, { rowLimit: 251 },
-    { dimensions: ["query", "query"] }, { unexpected: true }, { dimensionFilterGroups: [{ groupType: "or", filters: [] }] },
-    { dimensionFilterGroups: [{ filters: [{ dimension: "date", expression: "today" }] }] }]) {
+    { dimensions: ["query", "query"] }, { type: 123 }, { scope: "" }]) {
     assert.equal(typeof searchAnalyticsOptions(JSON.stringify({ ...options, ...changes })), "string");
   }
+  assert.equal(typeof searchAnalyticsOptions('{"startDate":"2026-10-01","endDate":"2026-10-05","__proto__":{}}'), "string");
 });
 
 
