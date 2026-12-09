@@ -6,6 +6,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     weak var webView: WKWebView?
     private let subscriptions = AppleSubscriptions()
     @MainActor private var signInFlow: AppSignIn?
+    private var lastBadgeCount: Int?
     var onMobileTabStateChanged: ((MobileTabState) -> Void)?
     var onOpenURL: ((URL) -> Void)?
     private static let notificationURLKey = "xmatrix.url"
@@ -89,7 +90,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         appleFinish: (transactionId) => invoke("appleFinish", { transactionId }),
         appleManage: () => invoke("appleManage"),
         setBadge: (state) => invoke("setBadge", { count: typeof state === "number" ? state : (state?.mentionCount ?? 0) }),
-        setTitle: (title) => invoke("setTitle", { title }),
+        setTitle: () => Promise.resolve(),
         getNotificationSettings: () => invoke("getNotificationSettings"),
         requestNotifications: () => invoke("requestNotifications"),
         pushDevice: () => invoke("pushDevice"),
@@ -256,7 +257,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             return try await appSignIn().signInWithApple(nonce: payload?["nonce"] as? String ?? "")
 
         case "getClipboardImages":
-            return clipboardImages()
+            return await clipboardImages()
 
         case "checkCliInstalled":
             return ["installed": false]
@@ -298,6 +299,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
     @MainActor
     private func setBadge(_ count: Int) async throws {
+        if lastBadgeCount == count {
+            return
+        }
         if count > 0 {
             let granted = try await ensureNotificationAuthorization(options: [.badge])
             guard granted else {
@@ -308,6 +312,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         if #available(iOS 16.0, *) {
             do {
                 try await UNUserNotificationCenter.current().setBadgeCount(count)
+                lastBadgeCount = count
             } catch {
                 if count > 0 {
                     throw error
@@ -315,6 +320,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             }
         } else {
             UIApplication.shared.applicationIconBadgeNumber = count
+            lastBadgeCount = count
         }
     }
 
@@ -374,7 +380,35 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         return await notificationSettings()
     }
 
-    private func clipboardImages() -> [[String: Any]] {
+    private struct ClipboardImageEntry: Sendable {
+        let name: String
+        let mimeType: String
+        let size: Int
+        let dataUrl: String
+
+        func dictionary() -> [String: Any] {
+            [
+                "name": name,
+                "mimeType": mimeType,
+                "size": size,
+                "dataUrl": dataUrl,
+            ]
+        }
+    }
+
+    @MainActor
+    private func clipboardImages() async -> [[String: Any]] {
+        // Fast-path plain-text pastes without querying pasteboard.items over IPC.
+        guard UIPasteboard.general.hasImages else {
+            return []
+        }
+        let entries = await Task.detached(priority: .userInitiated) {
+            Self.readClipboardImagesSync()
+        }.value
+        return entries.map { $0.dictionary() }
+    }
+
+    private static func readClipboardImagesSync() -> [ClipboardImageEntry] {
         let pasteboard = UIPasteboard.general
         let preferredTypes: [(type: String, mimeType: String, fileExtension: String)] = [
             ("public.png", "image/png", "png"),
@@ -382,32 +416,36 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             ("com.compuserve.gif", "image/gif", "gif"),
             ("org.webmproject.webp", "image/webp", "webp")
         ]
-        var images: [[String: Any]] = []
+        var images: [ClipboardImageEntry] = []
 
         for item in pasteboard.items.prefix(4) {
             for preferred in preferredTypes {
                 guard let data = item[preferred.type] as? Data else {
                     continue
                 }
-                images.append(clipboardImagePayload(data: data, mimeType: preferred.mimeType, fileExtension: preferred.fileExtension))
+                images.append(clipboardImageEntry(data: data, mimeType: preferred.mimeType, fileExtension: preferred.fileExtension))
                 break
             }
         }
 
-        if images.isEmpty, let image = pasteboard.image, let data = image.pngData() {
-            images.append(clipboardImagePayload(data: data, mimeType: "image/png", fileExtension: "png"))
+        if images.isEmpty, let image = pasteboard.image {
+            if let data = image.jpegData(compressionQuality: 0.88) {
+                images.append(clipboardImageEntry(data: data, mimeType: "image/jpeg", fileExtension: "jpg"))
+            } else if let data = image.pngData() {
+                images.append(clipboardImageEntry(data: data, mimeType: "image/png", fileExtension: "png"))
+            }
         }
 
         return images
     }
 
-    private func clipboardImagePayload(data: Data, mimeType: String, fileExtension: String) -> [String: Any] {
-        return [
-            "name": "pasted-image.\(fileExtension)",
-            "mimeType": mimeType,
-            "size": data.count,
-            "dataUrl": "data:\(mimeType);base64,\(data.base64EncodedString())"
-        ]
+    private static func clipboardImageEntry(data: Data, mimeType: String, fileExtension: String) -> ClipboardImageEntry {
+        ClipboardImageEntry(
+            name: "pasted-image.\(fileExtension)",
+            mimeType: mimeType,
+            size: data.count,
+            dataUrl: "data:\(mimeType);base64,\(data.base64EncodedString())"
+        )
     }
 
     private func ensureNotificationAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
@@ -442,7 +480,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func normalizedNotificationURL(_ value: String?, channelId: String?) -> URL? {
+    private static func normalizedNotificationURL(_ value: String?, channelId: String?) -> URL? {
         if let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
             if let absoluteURL = URL(string: value), absoluteURL.scheme != nil {
                 if absoluteURL.scheme == AppConfiguration.appScheme || AppConfiguration.isTrustedNavigation(absoluteURL) {
@@ -464,6 +502,29 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             return components.url
         }
 
+        return nil
+    }
+
+    private func normalizedNotificationURL(_ value: String?, channelId: String?) -> URL? {
+        Self.normalizedNotificationURL(value, channelId: channelId)
+    }
+
+    /// Resolves a push/local notification payload to an in-app URL when it targets
+    /// xMatrix directly, or nil if it should be opened externally or has no route.
+    static func notificationDestination(from userInfo: [AnyHashable: Any]) -> URL? {
+        guard
+            let url = (userInfo[Self.notificationURLKey] as? String).flatMap({ URL(string: $0) })
+                ?? Self.normalizedNotificationURL(nil, channelId: userInfo[Self.pushedChannelIDKey] as? String)
+        else {
+            return nil
+        }
+
+        if url.scheme == AppConfiguration.appScheme {
+            return AppConfiguration.mapDeepLink(url)
+        }
+        if AppConfiguration.isTrustedNavigation(url) {
+            return url
+        }
         return nil
     }
 

@@ -21,6 +21,8 @@ public final class BridgeScriptTest {
     assertTrue(source.contains("requestStoreReview: () => invoke('requestStoreReview')"));
     assertTrue(source.contains("window.top !== window"));
     assertTrue(source.contains("currentVersion: '0.15.68-test'"));
+    assertTrue(source.contains("setBadge: () => Promise.resolve()"));
+    assertTrue(source.contains("setTitle: () => Promise.resolve()"));
     assertFalse(source.contains("window.xmatrixNative.invoke"));
   }
 

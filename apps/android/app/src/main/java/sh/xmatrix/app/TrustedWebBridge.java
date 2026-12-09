@@ -7,6 +7,7 @@ import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.util.function.Consumer;
+import org.json.JSONObject;
 
 final class TrustedWebBridge {
   private static final String JAVASCRIPT_OBJECT_NAME = "xmatrixNative";
@@ -60,6 +61,11 @@ final class TrustedWebBridge {
         bridge.authorizeInBrowser(request.payload, response -> replyProxy.postMessage(BridgeProtocol.reply(id, response)));
         return;
       }
+      if ("requestStoreReview".equals(request.method)) {
+        String id = request.id;
+        bridge.requestStoreReview(response -> view.post(() -> replyProxy.postMessage(BridgeProtocol.reply(id, response))));
+        return;
+      }
       if (request.method.startsWith("googlePlay") && !"googlePlayManage".equals(request.method)) {
         // Google Play answers on its own thread; the reply goes back on the page's.
         String id = request.id;
@@ -71,7 +77,7 @@ final class TrustedWebBridge {
           default: break;
         }
       }
-      String response = bridge.invoke(request.method, request.payload.toString());
+      JSONObject response = bridge.invoke(request.method, request.payload);
       replyProxy.postMessage(BridgeProtocol.reply(request.id, response));
     } catch (Exception error) {
       replyProxy.postMessage(BridgeProtocol.failureReply(requestId, error.getMessage()));

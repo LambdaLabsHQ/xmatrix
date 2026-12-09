@@ -23,6 +23,11 @@ struct WebContainerView: UIViewRepresentable {
         if let url = router.pendingDeepLink {
             context.coordinator.lastHandledDeepLink = url
             context.coordinator.openDeepLink(AppConfiguration.mapDeepLink(url))
+        } else if let pendingTap = NotificationTaps.shared.takePending(),
+                  let target = NativeBridge.notificationDestination(from: pendingTap) {
+            // Cold-launching from a push notification opens directly at its
+            // target URL instead of loading `.pages` and immediately redirecting.
+            context.coordinator.openDeepLink(target)
         } else {
             // With nothing to open, the app starts on how the Space stands.
             context.coordinator.load(AppConfiguration.mobileTabURL(.pages))
@@ -54,6 +59,7 @@ struct WebContainerView: UIViewRepresentable {
         private weak var containerView: UIView?
         private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
         private let runScript: (WKWebView, String) -> Void
+        private let runScriptAsync: (WKWebView, String, @escaping () -> Void) -> Void
         /// Runs a script that answers true or false.
         private let askScript: (WKWebView, String, @escaping (Bool) -> Void) -> Void
         /// Who draws the left-edge swipe under way, nil when none is.
@@ -62,6 +68,10 @@ struct WebContainerView: UIViewRepresentable {
         private var edgeSwipeRelease: (back: Bool, speed: CGFloat)?
         /// How far the finger has come, for a snapshot that starts late.
         private var edgeSwipeDistance: CGFloat = 0
+        /// Single-in-flight coalescing for 120–240 Hz edge-swipe IPC updates.
+        private var edgeSwipeMoveInFlight = false
+        private var pendingEdgeSwipeDistance: CGFloat?
+        private var lastPostedSwipeProgress: CGFloat = -1
         /// Whether letting go now would go Back; crossing it ticks once.
         private var edgeSwipeArmed = false
         private let edgeSwipeHaptic = UIImpactFeedbackGenerator(style: .soft)
@@ -69,6 +79,11 @@ struct WebContainerView: UIViewRepresentable {
         /// the paper it uncovers until the page has gone Back under it.
         private var swipeCover: UIView?
         private var swipeBackdrop: UIView?
+        /// Deferred WebContent crash recovery when iOS jetsams the process in background.
+        private var pendingReloadOnForeground = false
+        private var processTerminationDates: [Date] = []
+        private let now: () -> Date
+        private let isBackgrounded: () -> Bool
 
         func attach(to containerView: UIView) {
             self.containerView = containerView
@@ -78,16 +93,34 @@ struct WebContainerView: UIViewRepresentable {
             webViewFactory: @escaping (WKWebViewConfiguration) -> WKWebView = {
                 WKWebView(frame: .zero, configuration: $0)
             },
-            runScript: @escaping (WKWebView, String) -> Void = { webView, script in
-                webView.evaluateJavaScript(script)
-            },
+            runScript: ((WKWebView, String) -> Void)? = nil,
+            runScriptAsync: ((WKWebView, String, @escaping () -> Void) -> Void)? = nil,
             askScript: @escaping (WKWebView, String, @escaping (Bool) -> Void) -> Void = { webView, script, answer in
                 webView.evaluateJavaScript(script) { result, _ in answer((result as? Bool) == true) }
-            }
+            },
+            now: @escaping () -> Date = Date.init,
+            isBackgrounded: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
         ) {
             self.webViewFactory = webViewFactory
-            self.runScript = runScript
+            let resolvedRunScript: (WKWebView, String) -> Void = runScript ?? { webView, script in
+                webView.evaluateJavaScript(script)
+            }
+            self.runScript = resolvedRunScript
+            if let runScriptAsync {
+                self.runScriptAsync = runScriptAsync
+            } else if let customRunScript = runScript {
+                self.runScriptAsync = { webView, script, done in
+                    customRunScript(webView, script)
+                    done()
+                }
+            } else {
+                self.runScriptAsync = { webView, script, done in
+                    webView.evaluateJavaScript(script) { _, _ in done() }
+                }
+            }
             self.askScript = askScript
+            self.now = now
+            self.isBackgrounded = isBackgrounded
             super.init()
             NotificationCenter.default.addObserver(
                 self,
@@ -134,7 +167,43 @@ struct WebContainerView: UIViewRepresentable {
         /// page it resumed so it replaces them at once.
         @objc func handleWillEnterForeground() {
             guard let webView else { return }
+            if pendingReloadOnForeground {
+                pendingReloadOnForeground = false
+                reloadAfterProcessTermination(webView)
+                return
+            }
             runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-resume'));")
+        }
+
+        /// Handles iOS reclaiming WKWebView's WebContent process without wasting
+        /// battery reloading in the background or looping on persistent crashes.
+        fileprivate func handleWebContentProcessTerminated(_ webView: WKWebView) {
+            webView.isOpaque = false
+            if isBackgrounded() {
+                pendingReloadOnForeground = true
+                return
+            }
+            let currentTime = now()
+            processTerminationDates = processTerminationDates.filter { currentTime.timeIntervalSince($0) < 10 }
+            processTerminationDates.append(currentTime)
+            if processTerminationDates.count > 2 {
+                showLoadFailure(
+                    NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotLoadFromNetwork),
+                    failingURL: lastRequestedURL ?? webView.url
+                )
+                return
+            }
+            reloadAfterProcessTermination(webView)
+        }
+
+        private func reloadAfterProcessTermination(_ webView: WKWebView) {
+            if webView.url != nil {
+                webView.reload()
+            } else {
+                let fallback = lastRequestedURL ?? AppConfiguration.mobileTabURL(.pages)
+                lastRequestedURL = fallback
+                webView.load(URLRequest(url: fallback))
+            }
         }
 
         @objc private func handleTabBarHeightChanged() {
@@ -179,15 +248,18 @@ struct WebContainerView: UIViewRepresentable {
                     forMainFrameOnly: true
                 )
             )
-            // Apply known native dock and display corner metrics before first paint
-            // so the mobile layout never jumps after didFinish.
+            // Apply known or cached native dock and display corner metrics before
+            // first paint so the mobile layout never jumps on cold launch or after didFinish.
+            let screen = containerView?.window?.windowScene?.screen
+            let initialDock = DockBand.initialMetrics(for: screen)
+            let initialCorner = DisplayCorner.initialRadius(for: screen)
             var initialMetrics: [String] = []
-            if DockBand.height > 0 {
-                initialMetrics.append("document.documentElement.style.setProperty('--app-native-tab-bar-height', '\(DockBand.height)px');")
-                initialMetrics.append("document.documentElement.style.setProperty('--app-native-dock-inset', '\(DockBand.inset)px');")
+            if initialDock.height > 0 {
+                initialMetrics.append("document.documentElement.style.setProperty('--app-native-tab-bar-height', '\(initialDock.height)px');")
+                initialMetrics.append("document.documentElement.style.setProperty('--app-native-dock-inset', '\(initialDock.inset)px');")
             }
-            if DisplayCorner.radius > 0 {
-                initialMetrics.append("document.documentElement.style.setProperty('--app-native-display-radius', '\(DisplayCorner.radius)px');")
+            if initialCorner > 0 {
+                initialMetrics.append("document.documentElement.style.setProperty('--app-native-display-radius', '\(initialCorner)px');")
             }
             if !initialMetrics.isEmpty {
                 userContentController.addUserScript(
@@ -418,6 +490,9 @@ struct WebContainerView: UIViewRepresentable {
             edgeSwipeDrawer = .asking
             edgeSwipeRelease = nil
             edgeSwipeDistance = 0
+            edgeSwipeMoveInFlight = false
+            pendingEdgeSwipeDistance = nil
+            lastPostedSwipeProgress = -1
             edgeSwipeArmed = false
             edgeSwipeHaptic.prepare()
             askScript(webView, "window.__xmatrixBackGesture?.begin() === true") { [weak self] pageDraws in
@@ -437,10 +512,41 @@ struct WebContainerView: UIViewRepresentable {
             edgeSwipeArmed = armed
             switch drawer {
             case .asking, .page:
-                runScript(webView, "window.__xmatrixBackGesture?.move(\(Double(distance)))")
-                if drawer == .page { postBackSwipe(["progress": distance / max(webView.bounds.width, 1)]) }
+                enqueueEdgeSwipeMove(distance: distance, in: webView)
+                if drawer == .page {
+                    let progress = distance / max(webView.bounds.width, 1)
+                    if abs(progress - lastPostedSwipeProgress) > 0.002 || progress == 0 || progress >= 1 {
+                        lastPostedSwipeProgress = progress
+                        postBackSwipe(["progress": progress])
+                    }
+                }
             case .snapshot:
                 swipeCover?.transform = CGAffineTransform(translationX: distance, y: 0)
+            }
+        }
+
+        private func enqueueEdgeSwipeMove(distance: CGFloat, in webView: WKWebView) {
+            if edgeSwipeMoveInFlight {
+                pendingEdgeSwipeDistance = distance
+                return
+            }
+            edgeSwipeMoveInFlight = true
+            runScriptAsync(webView, "window.__xmatrixBackGesture?.move(\(Double(distance)))") { [weak self] in
+                self?.flushPendingEdgeSwipeMove()
+            }
+        }
+
+        private func flushPendingEdgeSwipeMove() {
+            guard let drawer = edgeSwipeDrawer, drawer == .asking || drawer == .page,
+                  let nextDistance = pendingEdgeSwipeDistance,
+                  let webView else {
+                edgeSwipeMoveInFlight = false
+                pendingEdgeSwipeDistance = nil
+                return
+            }
+            pendingEdgeSwipeDistance = nil
+            runScriptAsync(webView, "window.__xmatrixBackGesture?.move(\(Double(nextDistance)))") { [weak self] in
+                self?.flushPendingEdgeSwipeMove()
             }
         }
 
@@ -489,6 +595,9 @@ struct WebContainerView: UIViewRepresentable {
         /// itself once they land; the tab bar comes in, or leaves, alongside.
         private func releasePageSwipe(back: Bool, speed: CGFloat) {
             edgeSwipeDrawer = nil
+            edgeSwipeMoveInFlight = false
+            pendingEdgeSwipeDistance = nil
+            lastPostedSwipeProgress = -1
             guard let webView else { return }
             runScript(webView, "window.__xmatrixBackGesture?.end(\(back), \(Double(speed)))")
             postBackSwipe(["settle": back])
@@ -513,6 +622,9 @@ struct WebContainerView: UIViewRepresentable {
 
         private func releaseSnapshotSwipe(back: Bool) {
             edgeSwipeDrawer = nil
+            edgeSwipeMoveInFlight = false
+            pendingEdgeSwipeDistance = nil
+            lastPostedSwipeProgress = -1
             guard back, let webView else {
                 settleSnapshot(wentBack: false)
                 return
@@ -544,6 +656,8 @@ struct WebContainerView: UIViewRepresentable {
             // own opaque paper, then switch to opaque so CoreAnimation skips
             // full-screen alpha blending on every frame.
             webView?.isOpaque = true
+            pendingReloadOnForeground = false
+            processTerminationDates.removeAll()
             publishTabBarHeight()
             publishDisplayRadius()
         }
@@ -575,10 +689,10 @@ struct WebContainerView: UIViewRepresentable {
             reportLoadFailure(error)
         }
 
-        /// iOS reclaimed the page's process: open it again rather than leave blank paper.
+        /// iOS reclaimed the page's process: recover safely when foregrounded,
+        /// falling back to the last requested URL and guarding against crash loops.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            webView.isOpaque = false
-            webView.reload()
+            owner?.handleWebContentProcessTerminated(webView)
         }
 
         private func reportLoadFailure(_ error: Error) {
