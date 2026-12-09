@@ -386,7 +386,7 @@ test.describe("In-place Codex Voice UI — desktop", () => {
         daemonId: "daemon-workstation",
         candidates: [
           { machineId: "machine-workstation", machineName: "Workstation", daemonId: "daemon-workstation" },
-          { machineId: "machine-srv", machineName: "srv2006562", daemonId: "daemon-srv" },
+          { machineId: "machine-studio-b", machineName: "Studio Server", daemonId: "daemon-studio-b" },
         ],
       },
     );
@@ -447,10 +447,10 @@ test.describe("In-place Codex Voice UI — desktop", () => {
 
     const strip = header.getByTestId("codex-voice-control");
     await expect(strip).toHaveAttribute("data-voice-state", "live");
-    expect(attemptedMachines).toEqual(["machine-workstation", "machine-srv"]);
+    expect(attemptedMachines).toEqual(["machine-workstation", "machine-studio-b"]);
 
     await strip.getByTestId("codex-voice-button").click();
-    await expect(page.getByTestId("codex-voice-popover")).toContainText("Live · srv2006562 · Cove");
+    await expect(page.getByTestId("codex-voice-popover")).toContainText("Live · Studio Server · Cove");
   });
 });
 

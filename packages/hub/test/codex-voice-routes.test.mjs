@@ -140,10 +140,10 @@ test("availability prefers reachable low-latency Codex machines over unreachable
     },
   });
   const healthyServer = codexDaemon({
-    id: "daemon:srv",
-    name: "srv2006562",
-    machineName: "srv2006562",
-    machineId: "machine:srv",
+    id: "daemon:studio-server",
+    name: "Studio Server",
+    machineName: "Studio Server",
+    machineId: "machine:studio-server",
     lastSeenAt: "2026-12-09T20:59:00.000Z",
     metadata: {
       ...codexDaemon().metadata,
@@ -193,10 +193,10 @@ test("availability prefers reachable low-latency Codex machines over unreachable
     now,
   );
   assert.equal(result.available, true);
-  assert.equal(result.machineId, "machine:srv");
+  assert.equal(result.machineId, "machine:studio-server");
   assert.deepEqual(
     result.candidates?.map((c) => c.machineId),
-    ["machine:srv", "machine:laptop", "machine:box", "machine:workstation", "machine:silent"],
+    ["machine:studio-server", "machine:laptop", "machine:box", "machine:workstation", "machine:silent"],
   );
 });
 
