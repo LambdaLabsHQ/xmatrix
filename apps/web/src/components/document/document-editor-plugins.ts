@@ -31,6 +31,7 @@ import {
 import { markdownShortcuts, typoraKeymap } from "@/components/pages/page-editor-syntax";
 import { referenceChips, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
 import { tableCells } from "@/components/pages/page-table-cells-plugin";
+import { observeAnimationVisibility } from "@/components/ui/animation-visibility";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
 
@@ -471,8 +472,30 @@ function cursorGlide(awareness: Awareness): Plugin {
       }>();
       const activeAnims = new Map<number, Animation>();
       const typingTimers = new Map<number, number>();
+      const visibilityCleanups = new Map<HTMLElement, () => void>();
       let scrollTarget: EventTarget | null = null;
       let scrollElRef: HTMLElement | null = null;
+      let awarenessDirty = true;
+
+      const onAwarenessChange = () => {
+        awarenessDirty = true;
+      };
+      awareness.on("change", onAwarenessChange);
+
+      const syncCursorVisibility = (activeNodes: ReadonlySet<HTMLElement>) => {
+        for (const [node, unobserve] of visibilityCleanups) {
+          if (!activeNodes.has(node) || !node.isConnected) {
+            unobserve();
+            visibilityCleanups.delete(node);
+          }
+        }
+        for (const node of activeNodes) {
+          if (!visibilityCleanups.has(node)) {
+            const unobserve = observeAnimationVisibility(node);
+            if (unobserve) visibilityCleanups.set(node, unobserve);
+          }
+        }
+      };
 
       const clearTyping = (clientId: number) => {
         const timer = typingTimers.get(clientId);
@@ -538,16 +561,37 @@ function cursorGlide(awareness: Awareness): Plugin {
         && typeof window.matchMedia === "function"
         && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-      const sync = () => {
+      const sync = (view: EditorView, prevState: EditorState) => {
+        const docChanged = !prevState.doc.eq(view.state.doc);
+        if (liveCursors.length === 0) {
+          awarenessDirty = false;
+          if (visibilityCleanups.size > 0) syncCursorVisibility(new Set());
+          if (anchors.size === 0) return;
+          const awarenessStates = awareness.getStates();
+          const now = Date.now();
+          for (const [clientId, anchor] of anchors) {
+            if (!awarenessStates.has(clientId) || now - anchor.at > CURSOR_GLIDE_MAX_AGE_MS) {
+              anchors.delete(clientId);
+              activeAnims.get(clientId)?.cancel();
+              activeAnims.delete(clientId);
+              clearTyping(clientId);
+            }
+          }
+          return;
+        }
+        if (!docChanged && !awarenessDirty) return;
+        awarenessDirty = false;
         const now = Date.now();
         const editorRect = initialView.dom.getBoundingClientRect();
         const scrollEl = scrollElRef?.isConnected ? scrollElRef : findVerticalScrollParent(initialView.dom);
         if (liveCursors.length > 0) attachScroll(scrollEl);
         const seenClients = new Set<number>();
+        const seenNodes = new Set<HTMLElement>();
 
         for (let i = 0; i < liveCursors.length; i += 1) {
           const cursor = liveCursors[i];
           if (!(cursor instanceof HTMLElement) || cursor.dataset.client === undefined) continue;
+          seenNodes.add(cursor);
           const clientId = Number(cursor.dataset.client);
           seenClients.add(clientId);
 
@@ -615,6 +659,7 @@ function cursorGlide(awareness: Awareness): Plugin {
           }
         }
 
+        syncCursorVisibility(seenNodes);
         const awarenessStates = awareness.getStates();
         for (const [clientId, anchor] of anchors) {
           if (seenClients.has(clientId)) continue;
@@ -630,6 +675,9 @@ function cursorGlide(awareness: Awareness): Plugin {
       return {
         update: sync,
         destroy: () => {
+          awareness.off("change", onAwarenessChange);
+          for (const unobserve of visibilityCleanups.values()) unobserve();
+          visibilityCleanups.clear();
           cancelAllAnims();
           for (const timer of typingTimers.values()) window.clearTimeout(timer);
           typingTimers.clear();

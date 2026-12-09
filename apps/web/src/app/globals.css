@@ -762,7 +762,7 @@
    It also made each chip a compositor layer of its own, and with a full list
    those were two thirds of every layer pass of the page. Glass on wood, the
    rail's own face among it, keeps its filter. */
-html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane) .app-channel-row.app-channel-chat-row {
+html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane) :is(.app-channel-row.app-channel-chat-row, .app-page-row) {
   --app-liquid-backdrop-filter: none;
 }
 
@@ -969,7 +969,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
    a white gloss, which the design owner rejected on wood, and it made the agent
    discs in a channel header read as a foreign material next to the chips beside
    them. Values now come from the same tokens liquid-glass.css uses. */
-.xmatrix-app :is(.identity-avatar-face, .identity-avatar-face.bg-muted, .identity-avatar-face.bg-primary, .identity-avatar-badge) {
+.xmatrix-app :is(.identity-avatar-face.app-liquid-glass-surface, .identity-avatar-face.app-liquid-glass-surface.bg-muted, .identity-avatar-face.app-liquid-glass-surface.bg-primary, .identity-avatar-badge) {
   background: var(--app-liquid-surface-bg) !important;
   border: 0 !important;
   -webkit-mask-image: none !important;
@@ -4429,11 +4429,12 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
 
 }
 
-/* The band of light that crosses the words saying what an Agent is doing, in
-   its live row (`LiveWorkMark`, which holds the rest as utility classes). */
+/* Soft breathing pulse for the words saying what an Agent is doing (`LiveWorkMark`).
+   Opacity-only so WebKit/ProMotion keeps it on the GPU compositor instead of
+   re-rasterizing a moving mask-position every frame. */
 @keyframes app-live-doing-sweep {
-  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  to { -webkit-mask-position: -66% 0; mask-position: -66% 0; }
+  0%, 100% { opacity: 0.58; }
+  50% { opacity: 1; }
 }
 
 /* Off-viewport activity edge avatars (`WorkingCursorEdgeCounter` / `PageOffscreenCard`,

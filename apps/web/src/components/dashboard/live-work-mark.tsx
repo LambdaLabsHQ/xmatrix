@@ -16,19 +16,14 @@ export type LiveWorkControls = Readonly<{
 export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(null);
 
 /**
- * The words saying what an Agent is doing: a band of light crosses them, as
- * over "Thinking" in ChatGPT and Claude Desktop. The words are in the text
- * colour and a mask dims them outside the band, so they are legible at every
- * point of the sweep. A mask, not a clipped background: the app's surfaces
- * flatten `background-image` on what they hold, and the words went invisible.
- * Still and undimmed for anyone who asked for less motion.
+ * The words saying what an Agent is doing: a gentle composited opacity pulse
+ * keeps live work visibly breathing without per-frame mask re-rasterization
+ * (120Hz ProMotion thermal burn on iOS WebKit). Still for reduced motion.
  */
 export const LIVE_DOING = [
-  "app-live-doing text-foreground [mask-size:250%_100%] [-webkit-mask-size:250%_100%]",
-  "[mask-image:linear-gradient(100deg,rgb(0_0_0/0.62)_0%,rgb(0_0_0/0.62)_38%,#000_50%,rgb(0_0_0/0.62)_62%,rgb(0_0_0/0.62)_100%)]",
-  "[-webkit-mask-image:linear-gradient(100deg,rgb(0_0_0/0.62)_0%,rgb(0_0_0/0.62)_38%,#000_50%,rgb(0_0_0/0.62)_62%,rgb(0_0_0/0.62)_100%)]",
-  "animate-[app-live-doing-sweep_2.2s_linear_infinite]",
-  "motion-reduce:animate-none motion-reduce:[mask-image:none] motion-reduce:[-webkit-mask-image:none]",
+  "app-live-doing text-foreground",
+  "animate-[app-live-doing-sweep_2.2s_ease-in-out_infinite]",
+  "motion-reduce:animate-none",
 ].join(" ");
 
 /** `12s`, `3m 05s`, `1h 02m`: how long a stretch of work has run. */

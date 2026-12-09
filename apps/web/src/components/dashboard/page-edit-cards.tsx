@@ -273,11 +273,13 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
             <button
               type="button"
               className={`app-page-edit-open inline-flex items-center gap-[3px] p-0 font-semibold text-foreground hover:underline hover:underline-offset-[0.2em] ${btnFocus}`}
-              onPointerEnter={() => warmPageForOpen(false)}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") warmPageForOpen(false);
+              }}
               onPointerLeave={() => documentSessionPool?.cancelPrewarm(edit.pageId)}
               onFocus={() => warmPageForOpen(false)}
               onPointerDown={(event) => {
-                if (event.button === 0) warmPageForOpen(true);
+                if (event.pointerType !== "touch" && event.button === 0) warmPageForOpen(true);
               }}
               onClick={() => openPageWithInstantSeed(primaryBlockId, primaryFocusTexts)}
             >

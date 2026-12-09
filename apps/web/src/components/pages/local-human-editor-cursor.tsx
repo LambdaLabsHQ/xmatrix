@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { tableCanScrollHorizontally } from "@xmatrix/core-mbt";
 import type { FaceOf } from "@xmatrix/protocol";
 import type { EditorView } from "prosemirror-view";
 import { cn } from "@/lib/utils";
+import { useAnimationVisibility } from "@/components/ui/animation-visibility";
 import { collaborativeSelectionBackground } from "../dashboard/collaborative-selection";
 import { Face } from "../dashboard/face";
 import {
@@ -139,6 +140,14 @@ export function useLocalHumanCursorController(params: {
   const [showBar, setShowBar] = useState(false);
   const [typing, setTyping] = useState(false);
   const [placement, setPlacement] = useState<LocalHumanCursorPillPlacement>(initialPlacement);
+  const barVisibilityRef = useAnimationVisibility(visible && showBar && !typing);
+  const setBarRef = useCallback(
+    (node: HTMLSpanElement | null) => {
+      barRef.current = node;
+      return barVisibilityRef(node);
+    },
+    [barVisibilityRef],
+  );
 
   const configRef = useRef({ color, hasPlaceholder, editable });
 
@@ -419,10 +428,10 @@ export function useLocalHumanCursorController(params: {
       className="app-local-human-cursor pointer-events-none absolute inset-0 z-20 overflow-visible select-none"
     >
       <span
-        ref={barRef}
+        ref={setBarRef}
         data-local-human-cursor-bar="true"
         className={cn(
-          "absolute left-0 top-0 block w-[2.5px] rounded-full will-change-transform",
+          "absolute left-0 top-0 block w-[2.5px] rounded-full",
           (!visible || !showBar) && "hidden",
           typing
             ? "animate-none!"
@@ -434,7 +443,7 @@ export function useLocalHumanCursorController(params: {
         ref={pillRef}
         data-local-human-cursor-flag="true"
         className={cn(
-          "absolute left-0 top-0 inline-flex h-[24px] max-w-[18rem] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white will-change-transform",
+          "absolute left-0 top-0 inline-flex h-[24px] max-w-[18rem] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
           (!visible || hideFlag || !label) && "hidden",
         )}
         style={{ backgroundColor: color, color: "#ffffff" }}

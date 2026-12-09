@@ -543,7 +543,7 @@ export function MentionInstanceCallChip({ name, harness, conversation, busy, sen
   execution?: SerializedAgentMessageExecution; failure: string | null; onOpenConversation?: () => void;
 }) {
   const working = execution?.state === "accepted" || execution?.state === "running";
-  const now = useNow(working ? 1_000 : 60_000);
+  const now = useNow(1_000, working);
   const view = instanceCallView({ name, busy, sent, execution, failure, now });
   const open = onOpenConversation && conversation !== null
     ? <button type="button" className="app-invocation-open mt-3 block border-0 bg-none p-0 font-semibold text-primary cursor-pointer hover:underline" onClick={onOpenConversation}>

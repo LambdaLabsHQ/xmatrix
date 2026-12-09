@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-struct MobileTabState {
+struct MobileTabState: Equatable {
     var visible: Bool = false
     var activeView: String = "pages"
     /// An Agent in the Space is working now: the Status pulse runs, as the
@@ -147,6 +147,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
 
     private let mobileTabViews = MobileTabView.allCases
     private var mobileTabState = MobileTabState()
+    private var hasAppliedMobileTabState = false
     private var reportedTabBarHeight: CGFloat = 0
     private var reportedInset: CGFloat = -1
     private var placementPasses = 0
@@ -388,8 +389,11 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     }
 
     func apply(_ state: MobileTabState) {
+        let unchanged = hasAppliedMobileTabState && state == mobileTabState
         mobileTabState = state
         guard isViewLoaded else { return }
+        if unchanged { return }
+        hasAppliedMobileTabState = true
 
         if state.visible {
             followingBackSwipe = false

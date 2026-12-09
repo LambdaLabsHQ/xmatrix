@@ -1,5 +1,6 @@
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
+import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
 import { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { preloadLiveBlockEditor } from "./lazy-live-block-editor";
@@ -24,7 +25,7 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   readonly pool: ChannelBlockYjsPool;
   readonly prewarmBlock: (blockId: string) => void;
 } {
-  const [pool] = useState(() => new ChannelBlockYjsPool());
+  const [pool] = useState(() => new ChannelBlockYjsPool(warmSessionPoolBudget()));
   const latestRef = useRef(input);
   latestRef.current = input;
 
@@ -82,7 +83,15 @@ export function useBlockEditPrewarmHandlers(
 
   return {
     onPointerDown: (event) => {
-      if (!enabled || !blockId || event.button !== 0 || isInlineEditBypassTarget(event.target)) return;
+      if (
+        !enabled
+        || !blockId
+        || event.pointerType === "touch"
+        || event.button !== 0
+        || isInlineEditBypassTarget(event.target)
+      ) {
+        return;
+      }
       clearTimer();
       onPrewarm?.(blockId);
     },

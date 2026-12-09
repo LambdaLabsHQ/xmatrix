@@ -1,13 +1,16 @@
 "use client";
 
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { PageProgramStatus } from "@xmatrix/protocol";
 
 import { drawProgramFlow, type DrawnProgramFlow } from "@/components/pages/program-flow";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { useNow } from "./agent-work-intent";
+import { refetchUnlessHumanPush } from "./workspace-resource-push";
 
 interface MessageProgramContextValue {
   programs: PageProgramStatus[];
@@ -45,18 +48,13 @@ function ProgramFlowView({ program, render }: {
   // The time a step has left is told to the minute, so only a running/draining program with an open deadline needs minute ticks.
   const hasOpenDeadline = (program.state === "running" || program.state === "draining")
     && program.requests.some((request) => request.outcome === null && Boolean(request.by));
-  const [minute, setMinute] = useState(0);
-  useEffect(() => {
-    if (!hasOpenDeadline) return;
-    const tick = window.setInterval(() => setMinute((count) => count + 1), 60_000);
-    return () => window.clearInterval(tick);
-  }, [hasOpenDeadline]);
+  const minuteNow = useNow(60_000, hasOpenDeadline);
   useLayoutEffect(() => {
     if (!host.current) return;
     const drawn = drawProgramFlow(program, { richText: true });
     host.current.replaceChildren(drawn.root);
     setTexts(drawn.texts);
-  }, [program, minute]);
+  }, [program, minuteNow]);
   return (
     <div ref={host} className="message-program-flow mt-4 block rounded-t-[10px] border-b border-[color-mix(in_oklch,var(--foreground)_7%,transparent)] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-[1em] pt-[0.55em] pb-[0.6em] text-[0.9em] empty:hidden" data-testid="message-program-flow">
       {texts.map((place, index) => createPortal(render(place.text), place.at, String(index)))}
@@ -76,11 +74,14 @@ export function MessageProgramFlowProvider({ spaceId, programId, token, userId, 
   render: (text: string) => ReactNode;
   children: ReactNode;
 }) {
+  const paneActive = useAnimationActivity();
   const query = useQuery<PageProgramStatus[]>({
     queryKey: xmatrixQueryKeys.domain({ userId }, "norn-program", [spaceId, programId]), retry: false, staleTime: 15_000,
     // A program that runs or drains is read again, as an open request's chip is, so its flow moves on as it does; one that
     // has ended does not change.
-    refetchInterval: (current) => (current.state.data?.some((program) => program.state === "running" || program.state === "draining") ? 30_000 : false),
+    refetchInterval: paneActive
+      ? (current) => (current.state.data?.some((program) => program.state === "running" || program.state === "draining") ? refetchUnlessHumanPush(30_000) : false)
+      : false,
     queryFn: ({ signal }) => pageApi.messagePrograms(spaceId, programId, token, signal),
   });
   const value = useMemo<MessageProgramContextValue>(
