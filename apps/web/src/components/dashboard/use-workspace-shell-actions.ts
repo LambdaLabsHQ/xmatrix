@@ -386,8 +386,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     options?: EditMessageOptions,
   ) => editMessage(message, body, options));
 
-  const handleTimelineRecall = useStableCallback((message: TimelineItem) => {
-    void recallMessage(message);
+  type RecallMessageOptions = {
+    readonly crdtFlushed?: boolean;
+    readonly settled?: Promise<void>;
+  };
+
+  const handleTimelineRecall = useStableCallback((message: TimelineItem, options?: RecallMessageOptions) => {
+    void recallMessage(message, options);
   });
 
   const handleTimelineUnsentAction = useStableCallback((message: TimelineItem, action: UnsentMessageAction) => {
@@ -3569,8 +3574,57 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     );
   }
 
-  async function recallMessage(message: TimelineItem) {
-    await changeMessageInSelectedChannel(message, recallChannelMessage);
+  async function recallMessage(message: TimelineItem, options?: RecallMessageOptions) {
+    await changeMessageInSelectedChannel(
+      message,
+      async (accessToken, channelId, messageId) => {
+        const heldMessages = s.historyBook.get(channelId)?.messages;
+        const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
+        const optimisticRecalledAt = new Date().toISOString();
+        if (previousHeld && !previousHeld.recalledAt) {
+          mergeAndRememberChannelHistory(
+            channelId,
+            [{ ...previousHeld, body: "", recalledAt: optimisticRecalledAt }],
+            undefined,
+            false,
+          );
+        }
+        try {
+          if (options?.crdtFlushed) {
+            try {
+              await options.settled;
+              return previousHeld
+                ? { ...previousHeld, body: "", recalledAt: optimisticRecalledAt }
+                : ({
+                    messageId,
+                    channelId,
+                    body: "",
+                    sentAt: message.sentAt,
+                    recalledAt: optimisticRecalledAt,
+                    from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
+                  } as unknown as ChannelMessage);
+            } catch (err) {
+              if (err instanceof Error && err.message === "tombstone_unconfirmed") {
+                return await recallChannelMessage(accessToken, channelId, messageId);
+              }
+              throw err;
+            }
+          }
+          return await recallChannelMessage(accessToken, channelId, messageId);
+        } catch (err) {
+          if (previousHeld) {
+            const currentHeld = s.historyBook.get(channelId)?.messages;
+            if (currentHeld) {
+              const restored = currentHeld.map((entry) => (
+                entry.messageId === messageId && entry.recalledAt === optimisticRecalledAt ? previousHeld : entry
+              ));
+              s.historyBook.set(channelId, restored, s.historyBook.get(channelId)?.hasOlderMessages);
+            }
+          }
+          throw err;
+        }
+      },
+    );
   }
 
   const desktopPlatform = s.desktopContext?.platform || s.desktopBridge?.platform;

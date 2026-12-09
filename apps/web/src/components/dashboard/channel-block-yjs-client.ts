@@ -32,7 +32,7 @@ import { xmatrixHubRead } from "@/lib/query/hub-read";
 const TICKET_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
-const FLUSH_DRAIN_MS = 1_200;
+const FLUSH_DRAIN_MS = 5_000;
 
 export interface ChannelBlockYjsUser {
   readonly id?: string;
@@ -171,6 +171,7 @@ export class ChannelBlockYjsSession {
   private draining = false;
   private parked = false;
   private pendingFlushCount = 0;
+  private pendingTombstoneResolvers: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = [];
   private composing = false;
   private pendingLocalUpdates: Uint8Array[] = [];
   private deferredSyncReplyOnSettle = false;
@@ -350,6 +351,29 @@ export class ChannelBlockYjsSession {
   }
 
   /**
+   * Flushes an emptied `Y.Doc` to Hub DO so the single-writer session tombstones
+   * the block in PostgreSQL and broadcasts `closed`. Resolves when Hub confirms
+   * `closed`, rejects on server `error`, or rejects with `tombstone_unconfirmed`
+   * if the socket closes before confirmation.
+   */
+  flushDelete(reason: ChannelBlockYjsFlushPayload["reason"] = "blur"): Promise<void> | null {
+    if (!this.flush({ notifyAgents: false, reason })) return null;
+    return new Promise<void>((resolve, reject) => {
+      this.pendingTombstoneResolvers.push({ resolve, reject });
+    });
+  }
+
+  private settlePendingTombstones(outcome: { readonly ok: true } | { readonly ok: false; readonly error: Error }): void {
+    if (this.pendingTombstoneResolvers.length === 0) return;
+    const waiters = this.pendingTombstoneResolvers;
+    this.pendingTombstoneResolvers = [];
+    for (const waiter of waiters) {
+      if (outcome.ok) waiter.resolve();
+      else waiter.reject(outcome.error);
+    }
+  }
+
+  /**
    * Releases this session. When `drainFlush` is true (e.g. closing immediately after a
    * blur/`Mod-Enter` flush), keeps the socket open briefly until Hub confirms `committed`
    * (or `FLUSH_DRAIN_MS` elapses) while detaching editor listeners and clearing awareness.
@@ -517,7 +541,13 @@ export class ChannelBlockYjsSession {
       const notice = decodeChannelBlockNotice(bytes);
       if (!notice) return;
       if (this.draining) {
-        if (notice.type === "committed" || notice.type === "error" || notice.type === "closed") {
+        if (notice.type === "closed") {
+          this.settlePendingTombstones({ ok: true });
+          this.closeNow();
+        } else if (notice.type === "error") {
+          this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
+          this.closeNow();
+        } else if (notice.type === "committed") {
           this.closeNow();
         }
         return;
@@ -556,8 +586,10 @@ export class ChannelBlockYjsSession {
         }
       } else if (notice.type === "error") {
         this.pendingFlushCount = 0;
+        this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
       } else if (notice.type === "closed") {
         this.pendingFlushCount = 0;
+        this.settlePendingTombstones({ ok: true });
         this.connection.stop();
         this.notifyEvicted();
       }
@@ -574,6 +606,7 @@ export class ChannelBlockYjsSession {
     this.draining = false;
     this.parked = false;
     this.pendingFlushCount = 0;
+    this.settlePendingTombstones({ ok: false, error: new Error("tombstone_unconfirmed") });
     this.composing = false;
     this.pendingLocalUpdates = [];
     this.deferredSyncReplyOnSettle = false;

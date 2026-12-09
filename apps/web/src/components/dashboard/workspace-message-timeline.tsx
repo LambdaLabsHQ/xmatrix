@@ -2270,24 +2270,47 @@ export const MessageTimeline = memo(function MessageTimeline({
           onPrewarmLiveEdit={prewarmBlockCrdt}
           onCancelLiveEdit={closeLiveEditBlock}
           onMergeBlockWithPrevious={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
-            if (!message.own || message.recalledAt) return false;
+            if (!message.own && !isCoEditableFlowRow(message)) return false;
+            if (message.recalledAt) return false;
             const prev = findAdjacentCoEditableRow(rows, message.messageId!, "up");
-            if (!prev?.messageId) return false;
+            if (!prev?.messageId) {
+              if (currentBody.trim().length > 0) return false;
+              if (channel?.id) crdtSessionPool.evict(channel.id, message.messageId!);
+              closeLiveEditBlock(message.messageId);
+              stableOnRecall(message);
+              return true;
+            }
+            const hasCurrentText = currentBody.trim().length > 0;
             const { merged, joinOffset } = computeMergedBlockBody(prev.body, currentBody);
-            if (channel?.id) crdtSessionPool.evict(channel.id, prev.messageId);
-            if (currentBody.trim()) void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
+            if (channel?.id) {
+              if (hasCurrentText) crdtSessionPool.evict(channel.id, prev.messageId);
+              crdtSessionPool.evict(channel.id, message.messageId!);
+            }
+            if (hasCurrentText) void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
             stableOnRecall(message);
-            openLiveEditBlock(prev.messageId, { kind: "offset", offset: joinOffset }, merged, merged);
+            if (hasCurrentText) {
+              openLiveEditBlock(prev.messageId, { kind: "offset", offset: joinOffset }, merged, prev.body);
+            } else {
+              openLiveEditBlock(prev.messageId, { kind: "end" });
+            }
             return true;
           } : undefined}
           onMergeBlockWithNext={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             const next = findAdjacentCoEditableRow(rows, message.messageId!, "down");
-            if (!next?.messageId || !next.own || next.recalledAt) return false;
+            if (!next?.messageId || next.recalledAt || (!next.own && !isCoEditableFlowRow(next))) return false;
+            const hasNextText = next.body.trim().length > 0;
             const { merged, joinOffset } = computeMergedBlockBody(currentBody, next.body);
-            if (channel?.id) crdtSessionPool.evict(channel.id, message.messageId!);
-            if (next.body.trim()) void stableOnEdit(message, merged, { notifyAgents: true, baseBody: message.body });
+            if (channel?.id) {
+              if (hasNextText) crdtSessionPool.evict(channel.id, message.messageId!);
+              crdtSessionPool.evict(channel.id, next.messageId);
+            }
+            if (hasNextText) void stableOnEdit(message, merged, { notifyAgents: true, baseBody: message.body });
             stableOnRecall(next);
-            openLiveEditBlock(message.messageId!, { kind: "offset", offset: joinOffset }, merged, merged);
+            if (hasNextText) {
+              openLiveEditBlock(message.messageId!, { kind: "offset", offset: joinOffset }, merged, message.body);
+            } else {
+              openLiveEditBlock(message.messageId!, { kind: "end" });
+            }
             return true;
           } : undefined}
           onSelectAllFlowDocument={isLiveEditingRow && !inPageMargin ? selectAllFlow : undefined}
@@ -2374,6 +2397,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                   body,
                   buildBoundEditOptions(meta),
                 )}
+                onDeleteBoundBlock={(blockId) => {
+                  inlineInsertOwner.release(blockId);
+                  closeLiveInsert();
+                  stableOnRecall(
+                    resolveBoundTimelineItem(timeline, blockId, activeLiveInsert.anchorChannelId, currentUserIdentityId),
+                  );
+                }}
                 onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId)}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
@@ -2384,7 +2414,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     const { merged, joinOffset } = computeMergedBlockBody(target.body, currentBody);
                     if (channel?.id) crdtSessionPool.evict(channel.id, target.messageId);
                     void stableOnEdit(target, merged, { notifyAgents: true, baseBody: target.body });
-                    openLiveEditBlock(target.messageId, { kind: "offset", offset: joinOffset }, merged, merged);
+                    openLiveEditBlock(target.messageId, { kind: "offset", offset: joinOffset }, merged, target.body);
                   } else {
                     openLiveEditBlock(target.messageId, { kind: "end" });
                   }
@@ -2734,7 +2764,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         const { merged, joinOffset } = computeMergedBlockBody(last.body, tailBody);
         if (channel?.id) crdtSessionPool.evict(channel.id, last.messageId);
         void stableOnEdit(last, merged, { notifyAgents: true, baseBody: last.body });
-        openLiveEditBlock(last.messageId, { kind: "offset", offset: joinOffset }, merged, merged);
+        openLiveEditBlock(last.messageId, { kind: "offset", offset: joinOffset }, merged, last.body);
         return true;
       },
     };
@@ -3573,7 +3603,6 @@ const MessageRow = memo(function MessageRow({
   const recalled = Boolean(message.recalledAt);
   const isOutboundPending = contextOnly || writing || message.sendStatus === "pending" || message.sendStatus === "unconfirmed" || message.sendStatus === "failed";
   const unsentStatus = message.sendStatus === "unconfirmed" || message.sendStatus === "failed" ? message.sendStatus : undefined;
-  const canRecallMessage = Boolean(message.own && !recalled && !isOutboundPending && message.messageId);
   const sourceApplication = messageExternalAppSource(message.metadata);
 
   const refreshAttachmentMedia = useCallback(() => {
@@ -4124,6 +4153,12 @@ const MessageRow = memo(function MessageRow({
   }, [editRequested, editorChunkReady]);
   const editing = channelEditSurfaceMode(editRequested, editorChunkReady) === "edit";
   const canEditMessage = canCoEditBlock;
+  const canRecallMessage = Boolean(
+    !recalled
+    && !isOutboundPending
+    && message.messageId
+    && (message.own || canCoEditBlock),
+  );
 
   const viewBodyRef = useRef<HTMLDivElement | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
@@ -4837,6 +4872,10 @@ const MessageRow = memo(function MessageRow({
                 }
                 return pending;
               }}
+              onDeleteEmptyBlock={canRecallMessage ? (meta) => {
+                onCancelLiveEdit?.(message.messageId);
+                onRecall(message, meta);
+              } : undefined}
               onCancel={cancelEdit}
               onMergeWithPrevious={onMergeBlockWithPrevious}
               onMergeWithNext={onMergeBlockWithNext}

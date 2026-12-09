@@ -702,3 +702,49 @@ test("ChannelBlockYjsPool prewarms silently without phantom awareness, reuses sy
     for (const doc of serverDocsByBlock.values()) doc.destroy();
   }
 });
+
+test("ChannelBlockYjsSession.flushDelete settles on closed notice while draining and rejects on error or unconfirmed close", async () => {
+  // 1. Resolves cleanly when Hub confirms `closed` while session is draining after unmount.
+  {
+    const { serverDoc, socket, session } = await openSyncedBlockSession("blk-del-ok", "Cursor block");
+    try {
+      const settled = session.flushDelete("blur");
+      assert.ok(settled);
+      session.destroy({ drainFlush: true });
+      socket.receiveBinary(encodeNotice({ type: "closed", reason: "recalled" }));
+      await settled;
+      assert.equal(socket.readyState, 3);
+    } finally {
+      session.destroy({ drainFlush: false });
+      serverDoc.destroy();
+    }
+  }
+
+  // 2. Rejects with server error message when Hub refuses tombstone.
+  {
+    const { serverDoc, socket, session } = await openSyncedBlockSession("blk-del-err", "Protected block");
+    try {
+      const settled = session.flushDelete("blur");
+      assert.ok(settled);
+      session.destroy({ drainFlush: true });
+      socket.receiveBinary(encodeNotice({ type: "error", code: "forbidden", message: "Not allowed" }));
+      await assert.rejects(settled, /Not allowed/);
+    } finally {
+      session.destroy({ drainFlush: false });
+      serverDoc.destroy();
+    }
+  }
+
+  // 3. Rejects with `tombstone_unconfirmed` if torn down before confirmation so caller falls back idempotently.
+  {
+    const { serverDoc, session } = await openSyncedBlockSession("blk-del-drop", "Dropped block");
+    try {
+      const settled = session.flushDelete("blur");
+      assert.ok(settled);
+      session.destroy({ drainFlush: false });
+      await assert.rejects(settled, /tombstone_unconfirmed/);
+    } finally {
+      serverDoc.destroy();
+    }
+  }
+});
