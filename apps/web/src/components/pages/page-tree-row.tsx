@@ -73,8 +73,8 @@ export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onL
 }) {
   const press = useLongPress(onLongPress);
   return (
-    <div className={`app-page-row app-list-row group flex min-h-8 items-center gap-1${compact
-      ? " app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-start:18px] [--page-depth-step:16px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]" : ""}${depth === 0 ? " app-page-row-root" : ""}${selected
+    <div className={`app-page-row app-list-row group flex min-h-8 items-center gap-1 [contain:layout_style] [content-visibility:auto]${compact
+      ? " [contain-intrinsic-size:auto_34px] app-unified-memory-row [--app-row-min-h:34px] [--app-row-py:0px] [--page-row-start:18px] [--page-depth-step:16px] [--page-row-align:center] [--page-row-ctrl-margin:0px] [--page-row-ctrl-pad:0px] [--page-row-chev-ml:0px] [--page-row-create-mt:0px] gap-[5.5px]" : " [contain-intrinsic-size:auto_56px]"}${depth === 0 ? " app-page-row-root" : ""}${selected
       ? " app-page-row-selected font-semibold" : ""}`}
       style={{ "--page-depth": depth } as CSSProperties} {...press}
       data-page-id={pageId} data-page-drop={drop || undefined} data-page-dragging={dragging ? "" : undefined}

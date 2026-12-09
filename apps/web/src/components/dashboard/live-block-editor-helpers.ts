@@ -1119,48 +1119,79 @@ export function remapMarkdownOffsetAcrossDiff(
  * offsets obeying `0 <= caretOffset <= markdown.length` and
  * `0 <= selectionStart <= selectionEnd <= markdown.length`.
  */
+const cursorOffsetsCacheByDoc = new WeakMap<DocNode, {
+  readonly from: number;
+  readonly to: number;
+  readonly head: number;
+  readonly result: MarkdownCursorOffsets;
+}>();
+
 export function markdownCursorOffsetsOf(
   doc: DocNode,
   from: number,
   to: number,
   head: number,
 ): MarkdownCursorOffsets {
-  const markdown = editableMarkdownOf(doc);
   const safeFrom = Math.max(0, Math.min(from, doc.content.size));
   const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));
   const safeHead = Math.max(0, Math.min(head, doc.content.size));
+  const cached = cursorOffsetsCacheByDoc.get(doc);
+  if (
+    cached &&
+    cached.from === safeFrom &&
+    cached.to === safeTo &&
+    cached.head === safeHead
+  ) {
+    return cached.result;
+  }
+
+  const markdown = editableMarkdownOf(doc);
+  let result: MarkdownCursorOffsets;
 
   const docTables = findDocTableSpans(doc);
   if (docTables.length > 0) {
     const mdTables = findMarkdownTableSpans(markdown);
     if (mdTables.length === docTables.length) {
       const mappedStart = mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeFrom);
-      const mappedEnd = Math.max(mappedStart, mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeTo));
-      const mappedHead = mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeHead);
-      return {
+      const mappedEnd = safeTo === safeFrom
+        ? mappedStart
+        : Math.max(mappedStart, mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeTo));
+      const mappedHead = safeHead === safeFrom
+        ? mappedStart
+        : safeHead === safeTo
+          ? mappedEnd
+          : mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeHead);
+      result = {
         markdown,
         caretOffset: Math.max(0, Math.min(mappedHead, markdown.length)),
         selectionStart: Math.max(0, Math.min(mappedStart, markdown.length)),
         selectionEnd: Math.max(Math.min(mappedStart, markdown.length), Math.min(mappedEnd, markdown.length)),
       };
+      cursorOffsetsCacheByDoc.set(doc, { from: safeFrom, to: safeTo, head: safeHead, result });
+      return result;
     }
   }
 
   const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   const plainStart = doc.textBetween(0, safeFrom, "\n\n", "\n").length;
-  const plainEnd = doc.textBetween(0, safeTo, "\n\n", "\n").length;
-  const plainHead = doc.textBetween(0, safeHead, "\n\n", "\n").length;
-
   const mappedStart = mapPlainOffsetToMarkdown(markdown, fullPlain, plainStart);
-  const mappedEnd = Math.max(mappedStart, mapPlainOffsetToMarkdown(markdown, fullPlain, plainEnd));
-  const mappedHead = mapPlainOffsetToMarkdown(markdown, fullPlain, plainHead);
+  const mappedEnd = safeTo === safeFrom
+    ? mappedStart
+    : Math.max(mappedStart, mapPlainOffsetToMarkdown(markdown, fullPlain, doc.textBetween(0, safeTo, "\n\n", "\n").length));
+  const mappedHead = safeHead === safeFrom
+    ? mappedStart
+    : safeHead === safeTo
+      ? mappedEnd
+      : mapPlainOffsetToMarkdown(markdown, fullPlain, doc.textBetween(0, safeHead, "\n\n", "\n").length);
 
-  return {
+  result = {
     markdown,
     caretOffset: Math.max(0, Math.min(mappedHead, markdown.length)),
     selectionStart: Math.max(0, Math.min(mappedStart, markdown.length)),
     selectionEnd: Math.max(Math.min(mappedStart, markdown.length), Math.min(mappedEnd, markdown.length)),
   };
+  cursorOffsetsCacheByDoc.set(doc, { from: safeFrom, to: safeTo, head: safeHead, result });
+  return result;
 }
 
 /**

@@ -5,17 +5,6 @@
    Wood values live in tokens.css; this file only defines shared structure.
    ============================================================ */
 
-/* Mobile: panels SLIDE (drawer) and pages scroll as a whole — every material
-   layer must travel with its panel, so no viewport-anchored backgrounds.
-   (background-attachment: fixed also misrenders on iOS Safari.) */
-@media (max-width: 767px) {
-  /* tripled class outguns every per-theme `attachment: fixed !important` */
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app * {
-    background-attachment: scroll !important;
-  }
-}
-
 /* When a label wraps an icon and an input, the label is the field shell: it is
    what `focus-within:` is written on and what the user reads as the box. The
    input inside it draws nothing, or one field wears two rings (the Team invite

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { pageApi, type PageSummary } from "@/lib/pages/page-client";
 
@@ -54,5 +54,5 @@ export function usePageCreation(spaceId: string | null, token: string, openPage:
     void queryClient.invalidateQueries({ queryKey: ["xmatrix"], predicate: (query) => query.queryKey.includes("page-tree") });
     return { pageId: page.pageId, seeded: seeded === true };
   }, [parentPageId, queryClient, spaceId, token]);
-  return { create, make, parentPageId };
+  return useMemo(() => ({ create, make, parentPageId }), [create, make, parentPageId]);
 }

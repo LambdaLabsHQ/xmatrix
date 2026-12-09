@@ -454,10 +454,41 @@ interface CachedStableBlock {
 
 type InternalLinkHandler = (href: string) => boolean;
 const DEFAULT_LINK_HANDLER_KEY = {};
+const isCoarseMobileClient = () =>
+  typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
 const STABLE_BLOCK_CACHE_LIMIT = 1024;
+const MOBILE_STABLE_BLOCK_CACHE_LIMIT = 256;
 const stableBlockCacheByHandler = new WeakMap<object, Map<string, CachedStableBlock>>();
 const STATIC_MESSAGE_CACHE_LIMIT = 1024;
+const MOBILE_STATIC_MESSAGE_CACHE_LIMIT = 256;
 const staticMessageCacheByHandler = new WeakMap<object, Map<string, CachedStableBlock>>();
+const PARSED_PAGE_JSON_CACHE_LIMIT = 256;
+const parsedPageJsonCacheByHandler = new WeakMap<object, Map<string, ReturnType<typeof markdownToPageJson>>>();
+
+function parsePageJsonCached(
+  source: string,
+  handler: InternalLinkHandler | undefined,
+): ReturnType<typeof markdownToPageJson> {
+  const bucketKey: object = handler ?? DEFAULT_LINK_HANDLER_KEY;
+  let cache = parsedPageJsonCacheByHandler.get(bucketKey);
+  if (!cache) {
+    cache = new Map();
+    parsedPageJsonCacheByHandler.set(bucketKey, cache);
+  }
+  const hit = cache.get(source);
+  if (hit) {
+    cache.delete(source);
+    cache.set(source, hit);
+    return hit;
+  }
+  const doc = markdownToPageJson(source, { includeSourceSpans: true });
+  if (cache.size >= PARSED_PAGE_JSON_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(source, doc);
+  return doc;
+}
 
 function getHandlerMarkdownCache(
   byHandler: WeakMap<object, Map<string, CachedStableBlock>>,
@@ -494,7 +525,7 @@ function renderCachedMarkdownEntry(params: {
 
   const blockPictures = new Set<number>();
   const blockNorn = { count: nornStartIndex };
-  const doc = markdownToPageJson(source, { includeSourceSpans: true });
+  const doc = parsePageJsonCached(source, renderOptions.onOpenInternalAppLink);
   const tree = pageJsonToHast(doc, blockPictures, blockNorn);
   const node = renderPageHastToReact(tree, renderOptions);
 
@@ -518,7 +549,7 @@ function renderCachedStaticMessage(
   const mediaFlag = renderOptions.allowExternalMedia === false ? "0" : "1";
   return renderCachedMarkdownEntry({
     byHandler: staticMessageCacheByHandler,
-    limit: STATIC_MESSAGE_CACHE_LIMIT,
+    limit: isCoarseMobileClient() ? MOBILE_STATIC_MESSAGE_CACHE_LIMIT : STATIC_MESSAGE_CACHE_LIMIT,
     key: `${mediaFlag}\0${markdownBody}`,
     source: markdownBody,
     renderOptions,
@@ -535,7 +566,7 @@ function renderCachedStableBlock(
   const mediaFlag = renderOptions.allowExternalMedia === false ? "0" : "1";
   return renderCachedMarkdownEntry({
     byHandler: stableBlockCacheByHandler,
-    limit: STABLE_BLOCK_CACHE_LIMIT,
+    limit: isCoarseMobileClient() ? MOBILE_STABLE_BLOCK_CACHE_LIMIT : STABLE_BLOCK_CACHE_LIMIT,
     key: `${mediaFlag}\0${nornStartIndex}\0${blockBody}`,
     source: blockBody,
     renderOptions,
@@ -622,7 +653,7 @@ export function prepareRichMessageContent({
     );
   } else {
     const renderActiveChunk = (chunk: string, rawSource?: string) => {
-      const doc = markdownToPageJson(chunk, { includeSourceSpans: true });
+      const doc = parsePageJsonCached(chunk, onOpenInternalAppLink);
       const tree = pageJsonToHast(doc, picturedPlaces, nornRunBlocks);
       if (collaborativeCursor || activeSelections.length > 0) {
         rehypeCollaborativeCursor(collaborativeCursor, {

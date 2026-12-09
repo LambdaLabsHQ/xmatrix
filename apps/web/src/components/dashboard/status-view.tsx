@@ -4,7 +4,6 @@ import { ChevronRight } from "lucide-react";
 import { useCallback, useMemo, type ReactNode } from "react";
 import {
   type AgentCapabilitySummary,
-  type AgentRegistrationSummary,
   type LiveChannel,
   type ObservabilityEvent,
   type ChannelSnapshot,
@@ -51,20 +50,24 @@ export function useFleetStatus({ catalog, machines, channels, events, active = t
     return ids;
   }, [listedIds, events]);
   const working = useLiveChannelsSelection(selectWorking, sameIdSet, active);
-  const workingOf = (registration: AgentRegistrationSummary) =>
-    registration.live?.running.filter((instance) => working.has(instance.instanceId)).length ?? 0;
 
   // What works on a Machine is the work in hand of the registrations on it.
-  const registrations = (catalog?.capabilities ?? []).flatMap((group) => group.locations.filter(registrationListed));
-  const workingOn = (machine: MachineSummary): number | undefined => {
+  const registrations = useMemo(
+    () => (catalog?.capabilities ?? []).flatMap((group) => group.locations.filter(registrationListed)),
+    [catalog],
+  );
+  const workingOn = useCallback((machine: MachineSummary): number | undefined => {
     // Active Runs count idle processes too; without the catalog nothing says who works.
     if (!catalog) return undefined;
-    return registrations.filter((registration) => machine.machineId ? registration.key.machineId === machine.machineId
-      : registration.machineName === machine.name).reduce((sum, registration) => sum + workingOf(registration), 0);
-  };
+    return registrations
+      .filter((registration) => machine.machineId ? registration.key.machineId === machine.machineId
+        : registration.machineName === machine.name)
+      .reduce((sum, registration) => sum + (registration.live?.running.filter((instance) => working.has(instance.instanceId)).length ?? 0), 0);
+  }, [catalog, registrations, working]);
   const up = machines.filter((machine) => machine.status === "online");
   const busy = up.filter((machine) => (workingOn(machine) ?? machine.activeRuns ?? 0) > 0).length;
-  const workingCount = catalog ? registrations.reduce((sum, registration) => sum + workingOf(registration), 0)
+  const workingCount = catalog
+    ? registrations.reduce((sum, registration) => sum + (registration.live?.running.filter((instance) => working.has(instance.instanceId)).length ?? 0), 0)
     : up.reduce((sum, machine) => sum + (machine.activeRuns ?? 0), 0);
   return { online: up.length, machineCount: machines.length, busy, workingCount, workingInstanceIds: working, workingOn };
 }

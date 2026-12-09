@@ -143,7 +143,7 @@ export function WorkingCursorRow({
         title={canJump ? `${displayName} · ${formatWorkingCursorAction(record, currentUserId)}（点击定位到对应块）` : `${displayName} · ${formatWorkingCursorAction(record, currentUserId)}`}
       >
         {!leading && (face ? (
-          <Face of={face} size="xs" shape="circle" className="shrink-0 rounded-full" />
+          <Face of={face} size="xs" shape="circle" glass={false} className="shrink-0 rounded-full" />
         ) : (
           <span
             aria-hidden="true"

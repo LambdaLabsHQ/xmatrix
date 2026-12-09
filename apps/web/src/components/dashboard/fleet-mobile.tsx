@@ -303,7 +303,7 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
       <button {...edits} data-testid={cell.kind === "agent" ? "agent-row" : "fleet-cell"} data-state="busy"
         aria-label={`${harness} on ${machine}: ${cell.busy}`} className={buttonClass}>
         <span className="relative flex size-8 items-center justify-center">
-          <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} className="opacity-40" />
+          <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} glass={false} className="opacity-40" />
           <AnimatedIcon icon={Loader2} className="absolute size-4 animate-spin text-foreground" />
         </span>
         <span className="h-1" aria-hidden="true" />
@@ -318,7 +318,7 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
         <span className="flex size-8 items-center justify-center">
           {ghostHint ? (
             <span className="flex size-8 items-center justify-center rounded-full border border-dashed border-foreground/25">
-              <Face of={{ kind: "agent", name: harness, harness }} size="xs" shape="circle" showKindBadge={false} className="opacity-30 grayscale" />
+              <Face of={{ kind: "agent", name: harness, harness }} size="xs" shape="circle" showKindBadge={false} glass={false} className="opacity-30 grayscale" />
             </span>
           ) : (
             <span className="size-1.5 rounded-full bg-foreground/20" aria-hidden="true" />
@@ -334,7 +334,7 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
       <button {...edits} data-testid="fleet-cell" data-state="off"
         aria-label={`${harness} on ${machine}: off in this Space`} className={buttonClass}>
         <span className="flex size-8 items-center justify-center">
-          <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} className="opacity-35 grayscale" />
+          <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} glass={false} className="opacity-35 grayscale" />
         </span>
         <span className="h-1" aria-hidden="true" />
       </button>
@@ -361,7 +361,7 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
           <span ref={ringVisibilityRef} aria-hidden="true"
             className="pointer-events-none absolute -inset-1 rounded-full border-2 border-[var(--m-ink-running,var(--foreground))]/40 animate-pulse" />
         )}
-        <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false}
+        <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} glass={false}
           className={cn(offline && "grayscale-[45%]")} />
         {attentionBadge}
       </span>
@@ -434,7 +434,7 @@ export function MobileAddColumnSheet({ open, options, onAdd, onClose }: {
               <button type="button" role="menuitem" data-testid="fleet-add-column-option"
                 onClick={() => { onClose(); onAdd(option.harness); }}
                 className={MOBILE_SPACE_OPTION_CLASS}>
-                <Face of={{ kind: "agent", name: option.harness, harness: option.harness }} size="sm" showKindBadge={false} className="shrink-0" />
+                <Face of={{ kind: "agent", name: option.harness, harness: option.harness }} size="sm" showKindBadge={false} glass={false} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate font-semibold">{option.name}</span>
                 <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>

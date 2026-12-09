@@ -896,7 +896,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const caretPopoverPos = useMemo(
     () => (
       caretRect && typeof window !== "undefined"
-        ? computeCaretPopoverPosition(caretRect, { width: window.innerWidth, height: window.innerHeight })
+        ? computeCaretPopoverPosition(caretRect, {
+            width: window.visualViewport?.width ?? window.innerWidth,
+            height: window.visualViewport?.height ?? window.innerHeight,
+          })
         : null
     ),
     [caretRect],
@@ -906,7 +909,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       caretRect && typeof window !== "undefined"
         ? computeCaretPopoverPosition(
             caretRect,
-            { width: window.innerWidth, height: window.innerHeight },
+            {
+              width: window.visualViewport?.width ?? window.innerWidth,
+              height: window.visualViewport?.height ?? window.innerHeight,
+            },
             { preferredWidth: 256, maxHeight: 224 },
           )
         : null
@@ -1167,6 +1173,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     (completionEnabled && completion.isCompletionOpen) ||
     (!completionEnabled && mentionQuery && filteredMentions.length > 0),
   );
+  const anyCompletionPopoverOpenRef = useRef(anyCompletionPopoverOpen);
+  anyCompletionPopoverOpenRef.current = anyCompletionPopoverOpen;
 
   useLayoutEffect(() => {
     if (!anyCompletionPopoverOpen) return;
@@ -2001,9 +2009,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       );
     };
 
-    const scheduleAutoCommit = (targetView: EditorView = view) => {
+    const scheduleAutoCommit = (_targetView: EditorView = view) => {
       writeLoop.cancelTimers();
-      if (!canAutoCommitNow(false, targetView)) return;
+      if (propsRef.current.autoCommitMs === 0) return;
       const unsentCount = boundBlockId !== null
         ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id)).length
         : attachedFilesRef.current.length;
@@ -2286,7 +2294,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return;
         }
         if (fieldRef.current) completionRef.current.syncCursor(fieldRef.current);
-        syncCaretRectRef.current();
+        if (anyCompletionPopoverOpenRef.current) syncCaretRectRef.current();
         return;
       }
       if (!selection.empty || isImeBusy(targetView)) {
