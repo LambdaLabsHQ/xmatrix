@@ -84,6 +84,7 @@ import {
   readEditorSelectionContext,
   readEditorSelectionViewportCoords,
 } from "../pages/page-editor-setup";
+import { ImageGalleryLightbox, type GalleryImage } from "./attachment-lightbox";
 import { useLiveBlockComments } from "./live-block-comments";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import { findAnchorQuoteRange, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
@@ -777,6 +778,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [inlineImageIds, setInlineImageIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingUploads, setPendingUploads] = useState<PendingLiveUpload[]>([]);
   const pendingUploadsRef = useRef<Map<string, PendingLiveUpload>>(new Map());
+  const [openDraftImageId, setOpenDraftImageId] = useState<string | null>(null);
+  const openDraftImageIdRef = useRef<string | null>(null);
+  openDraftImageIdRef.current = openDraftImageId;
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
@@ -1031,9 +1035,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       return null;
     },
+    onOpen: (src: string) => {
+      const refId = attachmentIdFromImageSrc(src);
+      if (!refId) return;
+      setOpenDraftImageId(refId);
+    },
     onRemove: (src: string) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return;
+      if (openDraftImageIdRef.current === refId) {
+        setOpenDraftImageId(null);
+      }
       if (pendingUploadsRef.current.has(refId)) {
         cancelPendingUpload(refId);
         return;
@@ -1060,6 +1072,30 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const liveChannel = useChannelForComposer(props.completion?.channel ?? null);
   const liveChannelRef = useRef(liveChannel);
   liveChannelRef.current = liveChannel;
+
+  const draftGalleryImages = useMemo<GalleryImage[]>(() => {
+    const seen = new Set<string>();
+    const items: GalleryImage[] = [];
+    for (const item of attachedFiles) {
+      if (detectLiveMediaKind(item) !== "image" || typeof item.url !== "string" || !item.url || seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push({ id: item.id, name: item.name || "image", src: item.url });
+    }
+    for (const item of pendingUploads) {
+      if (item.kind !== "image" || !item.previewUrl || seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push({ id: item.id, name: item.name || "image", src: item.previewUrl });
+    }
+    return items;
+  }, [attachedFiles, pendingUploads]);
+  const openDraftImage = openDraftImageId
+    ? (draftGalleryImages.find((image) => image.id === openDraftImageId) ?? null)
+    : null;
+  useEffect(() => {
+    if (openDraftImageId && !draftGalleryImages.some((image) => image.id === openDraftImageId)) {
+      setOpenDraftImageId(null);
+    }
+  }, [draftGalleryImages, openDraftImageId]);
 
   useEffect(() => {
     refreshImageViews();
@@ -1314,6 +1350,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         || menuRef.current?.contains(node)
         || isInsideCompletionSurface(node)
         || isAttachTriggerNode(node)
+        || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox"))
       ),
     );
 
@@ -1325,6 +1362,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         blurCommitTimer = null;
         pendingBlurCommit = false;
         if (dismissed || view.isDestroyed) return;
+        if (openDraftImageIdRef.current !== null) return;
         if (isInsideEditorSurface(document.activeElement)) return;
         const attachmentPickerOpen = isAttachmentPickerActive();
         if (
@@ -3837,6 +3875,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         >
           {completion.renderOverlays()}
         </DocumentCompletionPortal>
+      )}
+      {openDraftImage && (
+        <ImageGalleryLightbox
+          images={draftGalleryImages}
+          activeId={openDraftImage.id}
+          onActiveChange={setOpenDraftImageId}
+          onClose={() => setOpenDraftImageId(null)}
+          originFor={(id) => wrapRef.current?.querySelector<HTMLElement>(`[data-lightbox-origin="${CSS.escape(id)}"]`) ?? null}
+        />
       )}
       {attachmentPortalEntries.map((entry) =>
         createPortal(

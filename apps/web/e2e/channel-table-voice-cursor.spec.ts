@@ -166,7 +166,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
 
     // 1. Click empty cell in row 1, col 2 (| 表格编辑 | 待填 | <empty> |).
     // Caret must land inside that exact empty cell and stay there after CRDT attaches.
-    const emptyCellRow1 = tableRow.locator("tbody tr").first().locator("td").nth(2);
+    const emptyCellRow1 = tableRow.locator("tbody tr:has(td)").first().locator("td").nth(2);
     await emptyCellRow1.click();
     const editEditor = tableRow.locator('[data-live-block-editor="edit"]');
     await expect(editEditor).toBeVisible();
@@ -220,7 +220,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     // 4. Close editor cleanly via Escape, then click into empty row 2 col 1 (| 语音输入 | <empty> | 待定 |).
     await page.keyboard.press("Escape");
     await expect(editEditor).toHaveCount(0);
-    const emptyCellRow2 = tableRow.locator("tbody tr").nth(1).locator("td").nth(1);
+    const emptyCellRow2 = tableRow.locator("tbody tr:has(td)").nth(1).locator("td").nth(1);
     await emptyCellRow2.click();
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
