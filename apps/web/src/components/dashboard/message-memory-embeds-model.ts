@@ -95,11 +95,21 @@ export function selectLatestMessageMemoryEmbeds(
       excludePageIds,
       maxPerMessage,
     });
-    if (targets.length === 0) continue;
+    if (targets.length > 0) {
+      candidatesByMessage.set(message.id, targets);
+      for (const target of targets) {
+        lastOwnerByKey.set(target.key, message.id);
+      }
+    }
 
-    candidatesByMessage.set(message.id, targets);
-    for (const target of targets) {
-      lastOwnerByKey.set(target.key, message.id);
+    if (message.editedPageIds?.length) {
+      const editedSet = new Set(message.editedPageIds);
+      for (const span of messageReferenceSpans(message.body)) {
+        if (span.kind !== "page" || !editedSet.has(span.pageId) || span.pageId === excludePageId) continue;
+        const blockId = span.blockId?.trim();
+        if (!blockId) continue;
+        lastOwnerByKey.set(memoryEmbedTargetKey(span.pageId, blockId), message.id);
+      }
     }
   }
 

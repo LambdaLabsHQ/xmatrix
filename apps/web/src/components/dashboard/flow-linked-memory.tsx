@@ -39,6 +39,7 @@ export interface TimelineMemoryMessageLike {
   readonly id: string;
   readonly messageId?: string;
   readonly sentAt: string;
+  readonly editedAt?: string | null;
   readonly body: string;
   readonly recalledAt?: string | null;
   readonly senderKind?: string;
@@ -121,6 +122,7 @@ export function useTimelineMemoryEmbeds({
         return {
           id: key,
           sentAt: item.sentAt,
+          ...(item.editedAt ? { editedAt: item.editedAt } : {}),
           body: item.body,
           recalled: Boolean(item.recalledAt),
           isAgent: item.senderKind === "agent",

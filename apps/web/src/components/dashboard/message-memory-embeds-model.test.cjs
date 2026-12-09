@@ -78,3 +78,25 @@ test("selectLatestMessageMemoryEmbeds honors excludePageId when beside an open M
     [`${P_OTHER}#notes`],
   );
 });
+
+test("selectLatestMessageMemoryEmbeds does not bounce an inline embed back up to an earlier message once a later citing message gets PageEditCard ownership", () => {
+  // Before useMessagePageEdits resolves for m2, m2 owns P_EDITED#summary inline (m1 does not).
+  const beforePageEdits = selectLatestMessageMemoryEmbeds([
+    { id: "m1", body: `Earlier discussion of page:${P_EDITED}#summary` },
+    { id: "m2", body: `Updated page:${P_EDITED}#summary` },
+  ]);
+  assert.equal(beforePageEdits.has("m1"), false);
+  assert.deepEqual(
+    (beforePageEdits.get("m2") ?? []).map((target) => target.key),
+    [`${P_EDITED}#summary`],
+  );
+
+  // Once useMessagePageEdits resolves for m2, m2 renders via PageEditCard and must still supersede m1
+  // instead of bouncing the inline embed back up onto m1.
+  const afterPageEdits = selectLatestMessageMemoryEmbeds([
+    { id: "m1", body: `Earlier discussion of page:${P_EDITED}#summary` },
+    { id: "m2", body: `Updated page:${P_EDITED}#summary`, editedPageIds: [P_EDITED] },
+  ]);
+  assert.equal(afterPageEdits.has("m1"), false);
+  assert.equal(afterPageEdits.has("m2"), false);
+});
