@@ -17,7 +17,7 @@ import {
   chunkVoiceContextUtf8,
   parseVoiceServerEvent,
 } from "./codex-voice-protocol";
-import { observeMicrophoneLevel } from "./microphone-level";
+import { observePeerMicrophoneLevel } from "./microphone-level";
 import {
   normalizeChannelMessagesForVoice,
   type VoiceChannelMessageEntry,
@@ -27,6 +27,17 @@ const POLL_INTERVAL_MS = 250;
 const POLL_TIMEOUT_MS = 25_000;
 const ICE_GATHER_TIMEOUT_MS = 3_000;
 const TRANSPORT_READY_TIMEOUT_MS = 12_000;
+
+/**
+ * Mono speech-optimized capture constraints so MacBook multi-capsule arrays do
+ * not introduce stereo phase drift into WebRTC AEC3 / Opus voice coding.
+ */
+const VOICE_CAPTURE_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  channelCount: { ideal: 1 },
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
 
 const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
   {
@@ -322,8 +333,6 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   private stopMicrophoneMeter?: () => void;
   private playbackUnlockCleanup: (() => void) | null = null;
   private playbackBlockedNotified = false;
-  private pendingUserText = "";
-  private pendingAssistantText = "";
   private sawDataChannelServerEvent = false;
   private sidebandNextSeq = 0;
   private readonly seenDelegationIds = new Set<string>();
@@ -372,17 +381,26 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         throw new Error("Microphone access is not available in this browser");
       }
 
-      // Create and attach the hidden audio element synchronously during the user gesture.
+      // Create and attach a visually hidden (non-display:none) active audio element
+      // synchronously during the user gesture so Chromium's audio-service AEC always
+      // registers remote playback as its echo-cancellation reference.
       const audioEl = document.createElement("audio");
       audioEl.autoplay = true;
+      audioEl.muted = false;
+      audioEl.volume = 1;
       audioEl.setAttribute("playsinline", "true");
+      audioEl.setAttribute("aria-hidden", "true");
       audioEl.dataset.codexVoiceSession = this.sessionId;
-      audioEl.style.display = "none";
+      audioEl.style.position = "fixed";
+      audioEl.style.width = "0";
+      audioEl.style.height = "0";
+      audioEl.style.opacity = "0";
+      audioEl.style.pointerEvents = "none";
       document.body.appendChild(audioEl);
       this.remoteAudio = audioEl;
 
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: VOICE_CAPTURE_AUDIO_CONSTRAINTS,
       });
       if (this.closed) {
         stream.getTracks().forEach((t) => t.stop());
@@ -390,13 +408,25 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         return;
       }
       this.localStream = stream;
-      this.stopMicrophoneMeter = observeMicrophoneLevel(stream, this.callbacks.onMicrophoneLevel);
 
       const pc = new RTCPeerConnection({ iceServers: WEBRTC_ICE_SERVERS });
       this.pc = pc;
-      for (const track of stream.getAudioTracks()) {
+      const audioTracks = stream.getAudioTracks();
+      for (const track of audioTracks) {
+        if ("contentHint" in track) {
+          try {
+            track.contentHint = "speech";
+          } catch {
+            // Some browsers expose contentHint as read-only.
+          }
+        }
         pc.addTrack(track, stream);
       }
+      this.stopMicrophoneMeter = observePeerMicrophoneLevel(
+        pc,
+        audioTracks[0],
+        this.callbacks.onMicrophoneLevel,
+      );
 
       pc.ontrack = (event) => {
         if (this.closed) return;
@@ -432,11 +462,11 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       this.dc = dc;
       wireDataChannel(dc);
       pc.ondatachannel = (event) => {
-        if (this.closed) return;
+        if (this.closed || event.channel === this.dc) return;
         if (!this.dc || this.dc.readyState !== "open") {
           this.dc = event.channel;
+          wireDataChannel(event.channel);
         }
-        wireDataChannel(event.channel);
       };
 
       const offer = await pc.createOffer();
@@ -600,66 +630,29 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     this.playbackUnlockCleanup = null;
   }
 
+  /**
+   * `codex app-server`'s sideband (`runSidebandEventLoop`) is the single
+   * authoritative owner of completed transcripts (`user_done` / `assistant_done`)
+   * and delegations. The `oai-events` DataChannel only marks direct outbound
+   * capability (`sawDataChannelServerEvent`) and surfaces transport errors so
+   * turns are never emitted twice across DataChannel + sideband.
+   */
   private handleServerEvent(raw: unknown): void {
     const event = parseVoiceServerEvent(raw);
     if (event.kind !== "ignore") {
       this.sawDataChannelServerEvent = true;
     }
-    switch (event.kind) {
-      case "user_delta":
-        this.pendingUserText += event.text;
-        return;
-      case "assistant_delta":
-        this.pendingAssistantText += event.text;
-        return;
-      case "user_done":
-        this.pendingUserText = "";
+    if (event.kind === "error") {
+      if (this.pc && isPeerConnected(this.pc, this.dc)) {
         this.callbacks.onTranscript({
           id: crypto.randomUUID(),
-          role: "user",
-          text: event.text,
+          role: "system",
+          text: event.message,
           at: Date.now(),
         });
-        return;
-      case "assistant_done":
-        this.pendingAssistantText = "";
-        this.callbacks.onAssistantText(event.text);
-        return;
-      case "response_done": {
-        const pendingUser = this.pendingUserText.trim();
-        if (pendingUser) {
-          this.pendingUserText = "";
-          this.callbacks.onTranscript({
-            id: crypto.randomUUID(),
-            role: "user",
-            text: pendingUser,
-            at: Date.now(),
-          });
-        }
-        const pendingAssistant = this.pendingAssistantText.trim();
-        if (pendingAssistant) {
-          this.pendingAssistantText = "";
-          this.callbacks.onAssistantText(pendingAssistant);
-        }
-        return;
+      } else {
+        this.callbacks.onStateChange("error", event.message);
       }
-      case "delegation":
-        this.dispatchDelegation(event.itemId, event.text);
-        return;
-      case "error":
-        if (this.pc && isPeerConnected(this.pc, this.dc)) {
-          this.callbacks.onTranscript({
-            id: crypto.randomUUID(),
-            role: "system",
-            text: event.message,
-            at: Date.now(),
-          });
-        } else {
-          this.callbacks.onStateChange("error", event.message);
-        }
-        return;
-      case "ignore":
-        return;
     }
   }
 
@@ -898,8 +891,6 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     this.stopMicrophoneMeter = undefined;
     this.callbacks.onMicrophoneLevel(null);
     this.clearPlaybackUnlock();
-    this.pendingUserText = "";
-    this.pendingAssistantText = "";
     if (this.dc) {
       try { this.dc.close(); } catch {}
       this.dc = null;
