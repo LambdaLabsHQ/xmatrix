@@ -72,7 +72,6 @@ import { channelKey, editText, patchDraft } from "./composer-draft-algebra";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
   preloadLiveBlockEditor,
-  type LiveBlockCaretTarget,
   type LiveBlockCompletionContext,
 } from "./lazy-live-block-editor";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
@@ -180,6 +179,7 @@ import { FlowPlacedMemoryWindows } from "./memory-live-block-window";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, ToolDetailSkeleton } from "./view-skeletons";
 import { DocumentSurface } from "@/components/document/document-surface";
+import type { TimelineEditBridge } from "@/components/document/document-flow-continuity";
 import { LazyPagesSurface } from "@/components/document/lazy-pages-surface";
 import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 
@@ -1414,16 +1414,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   composingConversationRef.current = composingConversation;
   const viewRef = useRef(view);
   viewRef.current = view;
-  const timelineEditBridgeRef = useRef<{
-    focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
-    openBlockEdit: (
-      blockId: string,
-      caret: LiveBlockCaretTarget,
-      initialBodyOverride?: string,
-      initialBaselineBody?: string,
-    ) => void;
-    closeInlineDrafts: () => void;
-  } | null>(null);
+  const timelineEditBridgeRef = useRef<TimelineEditBridge | null>(null);
   const [inlineDraftState, setInlineDraftState] = useState<{ readonly editOpen: boolean; readonly insertOpen: boolean }>({
     editOpen: false,
     insertOpen: false,
@@ -2245,8 +2236,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 dismissTailDraft(targetId);
               }}
               onMergeWithPrevious={(currentBody) => {
-                if (composingConversationRef.current || currentBody.trim().length > 0) return false;
-                const moved = timelineEditBridgeRef.current?.focusLastCoEditable({ kind: "end" }) ?? false;
+                if (composingConversationRef.current) return false;
+                const moved = timelineEditBridgeRef.current?.mergeTailWithLastCoEditable(currentBody) ?? false;
                 if (moved && selectedChannelIdRef.current) dismissTailDraft(selectedChannelIdRef.current);
                 return moved;
               }}
@@ -2747,6 +2738,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // phone's Pages list, shown while the Space is being moved to pages, or a new
   // page not made until it is first written on.
   const pagesViewSurface = (
+    <LiveWorkControlsContext.Provider value={liveWorkControls}>
     <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
       overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
         onLand: () => {
@@ -2760,6 +2752,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation}
       onRegisterSectionTarget={registerPageSectionTarget} peekSectionTarget={peekPageSectionTarget}
       onReturnToMessage={(from) => navigateToChannel(from.channelId, from.messageId)}
+      onOpenAgentTrace={openAgentTraceStable}
+      onInterruptAgentInstance={interruptDockInstance}
+      onHandoffAgentInstance={handoffCursorInstance}
       activeConversationId={selectedPageId ? selectedChannelId : null}
       {...(selectedChannel && selectedPageId ? { renderConversation: () =>
         renderConversationSurface("beside-page") } : {})}
@@ -2774,6 +2769,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ...(firstSelections ? { firstSelections } : {}) })}
       canMigrate={canMovePages}
       layout={isMobileViewport ? "phone" : "desktop"} />
+    </LiveWorkControlsContext.Provider>
   );
 
   // One tool surface per dock tab that needs one: Status has its own, and the

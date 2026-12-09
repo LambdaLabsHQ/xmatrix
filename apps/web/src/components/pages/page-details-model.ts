@@ -20,6 +20,9 @@ export interface PageCollaboratorRow {
   readonly kind?: "agent" | "user";
   readonly isSelf?: boolean;
   readonly canJump?: boolean;
+  readonly instanceId?: string;
+  readonly conversationId?: string;
+  readonly color?: string;
   readonly face: FaceOf;
 }
 
@@ -168,6 +171,7 @@ export function buildPageCollaborators({
   members,
   currentUser,
   currentUserActivity,
+  liveOnPage = [],
 }: {
   readonly present: readonly { readonly state: PagePresenceState }[];
   readonly presentFace: (state: PagePresenceState) => FaceOf;
@@ -175,6 +179,7 @@ export function buildPageCollaborators({
   readonly members: readonly SpaceMember[];
   readonly currentUser?: { readonly id?: string; readonly name?: string } | null;
   readonly currentUserActivity?: PagePresenceState["activity"];
+  readonly liveOnPage?: readonly PageTreeAgent[];
 }): PageCollaboratorRow[] {
   const activeHumans: PageCollaboratorRow[] = [];
   const liveAgents: PageCollaboratorRow[] = [];
@@ -246,6 +251,8 @@ export function buildPageCollaborators({
       || (selfName && normalizeCollaboratorName(u.name) === normalizeCollaboratorName(selfName)),
     );
     markSeen(kind, key, u.name, kind === "agent");
+    const matchedRun = kind === "agent" ? matchLiveRun(state, liveOnPage) : undefined;
+    const conversationId = matchedRun?.conversationId ?? (typeof u.conversationId === "string" && u.conversationId ? u.conversationId : undefined);
     const row: PageCollaboratorRow = {
       key,
       name: u.name,
@@ -256,6 +263,9 @@ export function buildPageCollaborators({
       kind,
       isSelf,
       canJump: true,
+      ...(matchedRun?.instanceId ? { instanceId: matchedRun.instanceId } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      ...(u.color ? { color: u.color } : {}),
       face: presentFace(state),
     };
     if (kind === "agent") {
