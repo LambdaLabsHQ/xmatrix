@@ -536,18 +536,49 @@ export function observeTimelineContentResize(
      this starts and again for each conversation, so they are looked for on
      each report. */
   const observed = new Set<Element>();
+  const observedChildren = new Set<Element>();
+  let lastViewportHeight = scrollContainer.clientHeight;
   const observe = (element: Element) => {
     if (observed.has(element)) return;
     observed.add(element);
     observer.observe(element);
   };
-  const observeContent = () => {
-    observe(scrollContainer);
-    for (const child of Array.from(scrollContainer.children)) observe(child);
-    for (const probe of scrollContainer.querySelectorAll(`[${TIMELINE_HEIGHT_PROBE_ATTRIBUTE}]`)) observe(probe);
+  const unobserve = (element: Element) => {
+    if (!observed.has(element)) return;
+    observed.delete(element);
+    observer.unobserve(element);
   };
-  const observer = new ResizeObserver(() => {
-    observeContent();
+  const observeContent = (): boolean => {
+    observe(scrollContainer);
+    const leafProbes = Array.from(scrollContainer.querySelectorAll(`[${TIMELINE_HEIGHT_PROBE_ATTRIBUTE}]`))
+      .filter((probe) => probe.children.length === 0);
+    if (leafProbes.length > 0) {
+      // Once Virtuoso's deep height probes are mounted, unobserve shallow direct children
+      // so ResizeObserver notifies us ONLY after Virtuoso's own item-level ResizeObserver
+      // has replaced its defaultItemHeight estimate with the real measured row height.
+      for (const child of observedChildren) unobserve(child);
+      observedChildren.clear();
+      for (const probe of leafProbes) observe(probe);
+      return true;
+    }
+    for (const child of Array.from(scrollContainer.children)) {
+      observedChildren.add(child);
+      observe(child);
+    }
+    return false;
+  };
+  const observer = new ResizeObserver((entries) => {
+    const hasLeafProbes = observeContent();
+    const viewportHeight = scrollContainer.clientHeight;
+    const viewportChanged = Math.abs(viewportHeight - lastViewportHeight) >= 0.5;
+    lastViewportHeight = viewportHeight;
+    if (
+      hasLeafProbes &&
+      !viewportChanged &&
+      !entries.some((entry) => entry.target.hasAttribute(TIMELINE_HEIGHT_PROBE_ATTRIBUTE))
+    ) {
+      return;
+    }
     onResize();
   });
   observeContent();

@@ -68,11 +68,13 @@ import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark
 import {
   buildBoundEditOptions,
   buildInlineBlockCommitInput,
+  DocumentComposeActionsContext,
   DocumentComposeContext,
   DraftChannelHeaderBar,
   prepareNewConversationSendSnapshot,
   resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
+  type DocumentComposeActionsContextValue,
   type DocumentComposeContextValue,
   type InlineBlockCommitInput,
 } from "./document-block-controls";
@@ -1842,7 +1844,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         : `${existing}\n${commandPrefix}`;
     openTailDraft({ initialBody: nextBody, initialDirty: existing.trim().length > 0 });
   });
-  const commitInlineDocumentBlock = useCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
+  const commitInlineDocumentBlock = useStableCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
     const targetChannel =
       (input.channelId
         ? channelsRef.current.find((candidate) => candidate.id === input.channelId)
@@ -1871,8 +1873,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
       ...(input.silentPending ? { silentPending: true } : {}),
     })) ?? null;
-  }, [channelsRef, selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
-  const uploadInlineDocumentImage = useCallback(async (
+  });
+  const uploadInlineDocumentImage = useStableCallback(async (
     file: File,
     options?: DocumentAttachmentUploadOptions,
   ): Promise<ChannelAttachment | null> => {
@@ -1888,9 +1890,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       spaceId: selectedChannel.spaceId,
     });
     return await uploadDocumentAttachment(scope, token, file, options);
-  }, [isMainDraftChannel, currentSpace, selectedChannel, token, canUseSelectedChannel]);
+  });
+  const selectedChannelIdForMentions = selectedChannel?.id ?? null;
+  const selectedChannelPresence = selectedChannelIdForMentions
+    ? model.realtimeChannels.get(selectedChannelIdForMentions)?.presence
+    : undefined;
   const inlineMentionCandidates = useMemo(() => {
-    if (!selectedChannel) return [];
+    if (!selectedChannelIdForMentions) return [];
     const seen = new Set<string>();
     const list: Array<{
       readonly kind: "agent" | "user";
@@ -1900,8 +1906,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       readonly detail?: string;
       readonly face: FaceOf;
     }> = [];
-    const livePresence = model.realtimeChannels.get(selectedChannel.id)?.presence;
-    for (const inst of channelPresenceInstances(livePresence)) {
+    for (const inst of channelPresenceInstances(selectedChannelPresence)) {
       const base = (inst.agentName || inst.label || inst.registration?.harness || "").trim().replace(/^@+/, "");
       const ordinal = inst.channelInstanceId?.trim();
       const name = base ? (!ordinal || base.endsWith(`:${ordinal}`) ? base : `${base}:${ordinal}`) : "";
@@ -1930,7 +1935,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       });
     }
     return list;
-  }, [selectedChannel, model.realtimeChannels, currentSpace?.members]);
+  }, [selectedChannelIdForMentions, selectedChannelPresence, currentSpace?.members]);
   const liveBlockCompletionContext = useMemo<LiveBlockCompletionContext>(
     () => ({
       channel: isMainDraftChannel ? null : selectedChannel,
@@ -1944,6 +1949,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onEditHarnessProfile: openHarnessProfile,
     }),
     [isMainDraftChannel, selectedChannel, currentSpace, token, projects, localMentionContext, canUseSelectedChannel, openComposerApps, openHarnessProfile],
+  );
+  const documentComposeActionsContext = useMemo<DocumentComposeActionsContextValue>(
+    () => ({
+      commitInlineBlock: commitInlineDocumentBlock,
+      uploadInlineImage: uploadInlineDocumentImage,
+    }),
+    [commitInlineDocumentBlock, uploadInlineDocumentImage],
   );
   const documentComposeContext = useMemo<DocumentComposeContextValue>(
     () => ({
@@ -2771,6 +2783,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       return (
       <>
       {(isDraftSurface || (!showSpaceAgentSetup && !showSpaceFirstTask)) && (
+      <DocumentComposeActionsContext.Provider value={documentComposeActionsContext}>
       <DocumentComposeContext.Provider value={documentComposeContext}>
       <LiveWorkControlsContext.Provider value={liveWorkControls}>
       <MessageTimeline
@@ -2846,6 +2859,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       />
       </LiveWorkControlsContext.Provider>
       </DocumentComposeContext.Provider>
+      </DocumentComposeActionsContext.Provider>
       )}
       <ChannelBottomDock
         approvals={(!isDraftSurface && channelHasPendingApprovals) || spaceAllowance.notice ? (<>
