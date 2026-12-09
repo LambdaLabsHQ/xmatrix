@@ -29,7 +29,10 @@ import {
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
+import { findAppConnection } from "./apps";
+import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
+import { postgresReadChannelBlockText } from "./postgres-message-authority";
 import { dispatchProductMessageTombstonePostCommit, scheduleBestEffortPostCommit } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
@@ -576,5 +579,35 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       payload: nextPayload,
       status: 200,
     });
+  }));
+
+  // A GitHub file a Flow message embeds (`xmatrix:github-file/…`), read through
+  // as the caller through this Space's GitHub connection, matching Memory Pages.
+  app.get("/api/channels/:channelId/github-file", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const messageId = (c.req.query("messageId") ?? "").trim();
+    if (!messageId) {
+      return c.json({ error: "messageId is required", code: "invalid_request" }, 400);
+    }
+    const blockResult = await channelMessageResult(() =>
+      postgresReadChannelBlockText(c.env, {
+        channelId,
+        blockId: messageId,
+        principal: documentReadPrincipal(authUser),
+      }),
+    );
+    if (!blockResult.ok) return blockResult.response;
+    const outcome = await readEmbeddedGitHubFile(c.env, {
+      spaceId: String(blockResult.payload.spaceId),
+      actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id,
+      documentBody: String(blockResult.payload.body),
+      rawHref: c.req.query("href") ?? "",
+      containerLabel: "message",
+    }, { findAppConnection });
+    if (!outcome.ok) {
+      return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
+    }
+    return c.json(outcome.file as unknown as Record<string, unknown>, 200, NO_STORE);
   }));
 }

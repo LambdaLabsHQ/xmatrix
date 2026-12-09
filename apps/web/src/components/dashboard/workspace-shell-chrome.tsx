@@ -27,6 +27,7 @@ import {
   MOBILE_SPACE_SHEET_GRABBER_CLASS,
   MOBILE_SPACE_SHEET_HEADER_CLASS,
 } from "./workspace-shell-constants";
+import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
 
 
@@ -92,7 +93,6 @@ import {
   MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
-  Pencil,
   FileText,
   PlugZap,
   Plus,
@@ -130,7 +130,6 @@ import {
   type DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 
-import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
 
 import {
@@ -1497,8 +1496,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   actions?: React.ReactNode;
 }) {
   const channel = catalogChannel;
-  const [editingName, setEditingName] = useState(false);
-  const [draftName, setDraftName] = useState("");
   const [optimisticName, setOptimisticName] = useState<string | null>(null);
   const channelSpace = channel
     ? spaces.find((space) => space.id === channel.spaceId) || null
@@ -1506,7 +1503,6 @@ export const ChannelHeader = memo(function ChannelHeader({
   const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
-  const editableName = channel ? channelHeading : null;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
   const canRenameChannel = Boolean(channel && currentUserRole !== "viewer");
   const canManageVisibility = Boolean(
@@ -1515,171 +1511,123 @@ export const ChannelHeader = memo(function ChannelHeader({
   );
 
   useEffect(() => {
-    if (!editingName && editableName !== null) {
-      setDraftName(editableName);
-    }
-  }, [editableName, editingName]);
-
-  useEffect(() => {
     if (!renaming) setOptimisticName(null);
   }, [renaming, channel?.id]);
 
-  function startRename() {
-    if (!channel || !canRenameChannel || renaming) return;
-    setDraftName(channelTitle(channel));
-    setEditingName(true);
-  }
-
-  function submitRename() {
-    if (!channel || renaming) return;
-    const nextName = draftName.trim();
-    if (!nextName || nextName === channelTitle(channel)) {
-      setEditingName(false);
-      setDraftName(channelTitle(channel));
-      return;
-    }
-    setOptimisticName(nextName);
-    onRename(nextName);
-    setEditingName(false);
-  }
-
   return (
-    <div
+    <DocumentHeaderFrame
+      as="div"
       className={CHANNEL_HEADER_BAR_CLASS_NAME}
       style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
-    >
-      <div className="min-w-0 flex-1">
-        {editingName && channel ? (
-          <form
-            className="flex max-w-full items-center gap-1"
-            onSubmit={(event) => {
-              event.preventDefault();
-              submitRename();
+      actionsClassName="app-channel-header-actions"
+      left={
+        <div className="min-w-0 flex-1">
+          <DocumentInlineTitle
+            resetKey={channel?.id ?? ""}
+            value={channelHeading}
+            displayValue={displayedHeading}
+            canRename={canRenameChannel}
+            renaming={renaming}
+            onRename={(nextName) => {
+              setOptimisticName(nextName);
+              onRename(nextName);
             }}
-          >
-            {channel.mode === "closed"
-              ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />}
-            <input
-              autoFocus
-              aria-label="Channel name"
-              value={draftName}
-              disabled={renaming}
-              onChange={(event) => setDraftName(event.target.value)}
-              onBlur={submitRename}
-              onKeyDown={(event) => {
-                if (isImeKeyDown(event.nativeEvent)) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setEditingName(false);
-                  setDraftName(channelTitle(channel));
-                }
-              }}
-              className="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
-            />
-            <button
-              type="submit"
-              title="Save channel name"
-              aria-label="Save channel name"
-              disabled={renaming || draftName.trim().length === 0}
-              className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            >
-              {renaming ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Check className="size-4" />}
-            </button>
-          </form>
-        ) : (
-          <div className="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]">
-            {channel ? (
-              <ChannelVisibilityGlyph
-                channel={channel}
-                canManageVisibility={canManageVisibility}
-                updatingVisibility={updatingVisibility}
-                onVisibilityChange={onVisibilityChange}
-              />
-            ) : (
-              <Hash className="size-5 shrink-0 text-muted-foreground" />
-            )}
-            <span
-              onClick={canRenameChannel ? startRename : undefined}
-              className={cn("truncate", canRenameChannel && "cursor-text rounded-sm px-0.5 hover:bg-muted/60")}
-            >
-              {displayedHeading}
-            </span>
-            {channel && (
-              <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
-                <ChannelTitleActions
+            inputAriaLabel="Channel name"
+            saveLabel="Save channel name"
+            renameTitle={channel ? `Rename #${channelHeading}` : "Rename channel"}
+            renameAriaLabel={channel ? `Rename #${channelHeading}` : "Rename channel"}
+            formClassName="flex max-w-full items-center gap-1"
+            inputClassName="h-8 min-w-0 max-w-full flex-1 rounded border border-border bg-background px-2 text-[18px] font-black leading-none outline-none focus:border-primary"
+            saveButtonClassName="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            groupClassName="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]"
+            titleClassName="truncate"
+            titleEditableClassName="cursor-text rounded-sm px-0.5 hover:bg-muted/60"
+            renameButtonClassName="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
+            renameIconClassName="size-4"
+            editingLeading={
+              channel?.mode === "closed"
+                ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            }
+            leading={
+              channel ? (
+                <ChannelVisibilityGlyph
                   channel={channel}
-                  shareUrl={absoluteChannelUrl(channel, spaces)}
-                  onDelete={onDelete}
+                  canManageVisibility={canManageVisibility}
+                  updatingVisibility={updatingVisibility}
+                  onVisibilityChange={onVisibilityChange}
                 />
-              </div>
-            )}
-            {channel && canRenameChannel && (
-              <button
-                type="button"
-                title={`Rename #${channelTitle(channel)}`}
-                aria-label={`Rename #${channelTitle(channel)}`}
-                onClick={startRename}
-                disabled={renaming}
-                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
-              >
-                {renaming ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Pencil className="size-4" />}
-              </button>
-            )}
-          </div>
-        )}
-        {channel?.topic && (
-          // One line, always: the header has no fixed height, so a topic that
-          // wrapped would bounce the timeline below it. Overflow truncates.
-          <p className="mt-1 truncate text-[13px] text-muted-foreground">{channel.topic}</p>
-        )}
-      </div>
-      <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
-        {channel && showVoice && (
-          <CodexVoiceControl
-            spaceId={channel.spaceId}
-            containerKind="channel"
-            containerId={channel.id}
-            containerTitle={channelHeading}
+              ) : (
+                <Hash className="size-5 shrink-0 text-muted-foreground" />
+              )
+            }
+            afterTitle={
+              channel ? (
+                <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
+                  <ChannelTitleActions
+                    channel={channel}
+                    shareUrl={absoluteChannelUrl(channel, spaces)}
+                    onDelete={onDelete}
+                  />
+                </div>
+              ) : null
+            }
           />
-        )}
-        <button
-          type="button"
-          title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
-          aria-label="Channel details"
-          aria-expanded={detailsOpen}
-          data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
-          onClick={onToggleMembers}
-          className={cn(
-            "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-            detailsOpen && "text-foreground"
+          {channel?.topic && (
+            // One line, always: the header has no fixed height, so a topic that
+            // wrapped would bounce the timeline below it. Overflow truncates.
+            <p className="mt-1 truncate text-[13px] text-muted-foreground">{channel.topic}</p>
           )}
-        >
-          {detailsOpen
-            ? <PanelRightClose className="size-4" aria-hidden="true" />
-            : <PanelRightOpen className="size-4" aria-hidden="true" />}
-          {agentAttentionCount > 0 && (
-            <span
-              aria-hidden="true"
-              className={statusInkClass("attention", "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-current")}
+        </div>
+      }
+      actions={
+        <>
+          {channel && showVoice && (
+            <CodexVoiceControl
+              spaceId={channel.spaceId}
+              containerKind="channel"
+              containerId={channel.id}
+              containerTitle={channelHeading}
             />
           )}
-        </button>
-        {actions}
-        {channel && (
           <button
             type="button"
-            title="Search (⌘F / Ctrl+F)"
-            aria-label="Search"
-            onClick={onOpenSearch}
-            data-search-anchor=""
-            className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
+            title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
+            aria-label="Channel details"
+            aria-expanded={detailsOpen}
+            data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
+            onClick={onToggleMembers}
+            className={cn(
+              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+              detailsOpen && "text-foreground"
+            )}
           >
-            <SearchGlyph className="size-4" />
+            {detailsOpen
+              ? <PanelRightClose className="size-4" aria-hidden="true" />
+              : <PanelRightOpen className="size-4" aria-hidden="true" />}
+            {agentAttentionCount > 0 && (
+              <span
+                aria-hidden="true"
+                className={statusInkClass("attention", "absolute top-1.5 right-1.5 size-1.5 rounded-full bg-current")}
+              />
+            )}
           </button>
-        )}
-      </div>
-    </div>
+          {actions}
+          {channel && (
+            <button
+              type="button"
+              title="Search (⌘F / Ctrl+F)"
+              aria-label="Search"
+              onClick={onOpenSearch}
+              data-search-anchor=""
+              className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
+            >
+              <SearchGlyph className="size-4" />
+            </button>
+          )}
+        </>
+      }
+    />
   );
 });
 

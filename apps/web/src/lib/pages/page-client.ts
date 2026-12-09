@@ -145,6 +145,13 @@ export const pageApi = {
   githubFile: (spaceId: string, pageId: string, token: string, href: string, signal?: AbortSignal) =>
     xmatrixApiRequest<PageGitHubFile>({
       url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/github-file?href=${encodeURIComponent(href)}`, token, signal }),
+  /** A GitHub file a Flow message embeds (`xmatrix:github-file/…`), read through from GitHub by the Hub. */
+  channelGithubFile: (channelId: string, messageId: string, token: string, href: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<PageGitHubFile>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/github-file?messageId=${encodeURIComponent(messageId)}&href=${encodeURIComponent(href)}`,
+      token,
+      signal,
+    }),
   /**
    * When and where each section last changed. The page reads its discussions and who is on it on their own,
    * live, so this asks the Hub for the sections alone.

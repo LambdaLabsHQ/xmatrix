@@ -436,7 +436,7 @@ const AGENT_RUN_EXACT_ROUTES: readonly AgentRunRouteRule[] = [
 ];
 
 const AGENT_RUN_PATTERN_ROUTES: readonly AgentRunRouteRule[] = [
-  [["GET"], /^\/api\/channels\/[^/]+\/(?:metadata-history|memory|page-space|pages|history|launch-context|document(?:\/comments)?)$/u],
+  [["GET"], /^\/api\/channels\/[^/]+\/(?:metadata-history|memory|page-space|pages|history|launch-context|github-file|document(?:\/comments)?)$/u],
   [["GET"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/(?:decision-evidence|moves)$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/pages(?:\/[^/]+(?:\/history|\/awareness|\/changes|\/programs|\/comments|\/github-file|\/media\/[^/]+)?)?$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/containers\/[^/]+\/(?:blocks(?:\/(?:search|[^/]+))?|block-events)$/u],

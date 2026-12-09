@@ -1,6 +1,6 @@
 import { describePageConversations, MAX_PAGE_CONVERSATIONS, PageControlError, PostgresPageRepository, pageTitle,
   renamedPageBody, type DatabaseTransaction, type PagePrincipal } from "@xmatrix/db";
-import { pageGitHubFileReadGate, pageSectionEditGate } from "@xmatrix/core-mbt";
+import { pageSectionEditGate } from "@xmatrix/core-mbt";
 import { ServiceUnavailable } from "./error-contract";
 import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
@@ -10,8 +10,8 @@ import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import { appOrigin, appOrigins } from "./deployment-origins";
 import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
-import { gitHubFileReferenceHref, gitHubFileReferences, immutableContentObjectKey, pageLineDiff, pageMediaFile,
-  pageMediaReferences, pageOutline, pageSection, parseGitHubFileReference, replacePageSection, SettledCache, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
+import { immutableContentObjectKey, pageLineDiff, pageMediaFile,
+  pageMediaReferences, pageOutline, pageSection, replacePageSection, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
   type PageBlame, type PageChanges, type PageCommentStatus, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
   type PublicPage } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
@@ -29,8 +29,8 @@ import { nornBlocks, nornFactBlocks } from "./norn-host";
 import { syncPageFacts } from "./norn-facts";
 import { syncPagePrograms } from "./norn-page-programs";
 import { tellPageCoWriter } from "./page-co-write-instruction";
-import { readGitHubFile, type GitHubFileContent } from "./app-connectors";
 import { findAppConnection } from "./apps";
+import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { briefingTimeZone, pageBriefing } from "./page-briefing";
 import type { Env } from "./types";
 import { pageRepositoryOptions } from "./page-blocks-flag";
@@ -131,8 +131,6 @@ const NO_STORE = { "cache-control": "no-store" } as const;
  * Files read for page embeds in the last minute, per Space connection, so a
  * busy page does not spend GitHub's rate limit. A failed read is not kept.
  */
-const GITHUB_FILE_CACHE_MS = 60_000;
-const githubFiles = new SettledCache<string, GitHubFileContent>(200);
 
 /** The page named by the route, read as the caller, which is also its access check. */
 /** The caller's access to the page and its head, without its text. */
@@ -981,38 +979,17 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get(`${base}/:pageId/github-file`, async (c) => {
     try {
       const { spaceId, authUser, page } = await readAsCaller(c);
-      const reference = parseGitHubFileReference(c.req.query("href") ?? "");
-      const href = reference ? gitHubFileReferenceHref(reference) : "";
-      const isReferenced = reference ? gitHubFileReferences(page.body).includes(href) : false;
-      const preGate = pageGitHubFileReadGate({
-        hasValidRef: reference !== null,
-        isReferenced,
-        hasConfiguredConnection: true,
-      });
-      if (preGate === "deny_invalid_ref") {
-        return c.json({ error: "href is not a GitHub file embed", code: "invalid_request" }, 400);
+      const outcome = await readEmbeddedGitHubFile(c.env, {
+        spaceId,
+        actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id,
+        documentBody: page.body,
+        rawHref: c.req.query("href") ?? "",
+        containerLabel: "page",
+      }, { findAppConnection });
+      if (!outcome.ok) {
+        return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
       }
-      if (preGate === "deny_not_referenced") {
-        return c.json({ error: "The page does not embed this file", code: "page_github_file_not_referenced" }, 404);
-      }
-      const connection = await findAppConnection(c.env, { spaceId, providerId: "github",
-        actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id });
-      const finalGate = pageGitHubFileReadGate({
-        hasValidRef: true,
-        isReferenced: true,
-        hasConfiguredConnection: Boolean(connection && connection.status === "configured"),
-      });
-      if (finalGate === "deny_connection_required") {
-        return c.json({ error: "Connect GitHub for this Space to show embedded files",
-          code: "github_connection_required" }, 409);
-      }
-      const [owner, repo] = reference!.repository.split("/") as [string, string];
-      const read = () => readGitHubFile(c.env, connection!, { owner, repo, path: reference!.path, ref: reference!.ref });
-      // A changed installation/grant must not reuse the old connection's content.
-      const file = Number.isSafeInteger(connection!.version) && connection!.version! > 0
-        ? await githubFiles.read(`${connection!.id}\u0000${connection!.version}\u0000${href}`, GITHUB_FILE_CACHE_MS, read)
-        : await read();
-      return c.json(file as unknown as Record<string, unknown>, 200, NO_STORE);
+      return c.json(outcome.file as unknown as Record<string, unknown>, 200, NO_STORE);
     } catch (error) {
       return failure(c, error);
     }

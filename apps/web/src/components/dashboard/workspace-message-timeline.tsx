@@ -200,7 +200,8 @@ import {
 } from "./message-attachment-media-store";
 import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
 import { collectOpenRedexes, resolveDocumentOpeningAnchor } from "./live-redex-index";
-import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
+import { FlowGitHubFileContext } from "./flow-github-file-embed";
+import { carriesNornBlock, MessageProgramFlowProvider, useChannelMessagePrograms } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
   BlockEditedTimestamp,
@@ -222,6 +223,7 @@ import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { MessageMemoryEmbeds } from "./message-memory-embeds";
 import type { InlineMemoryEmbedTarget } from "./message-memory-embeds-model";
 import { FlowActiveMemoryCursorWindows, FlowLinkedMemoryStrip, FlowTimelineMemoryHeader, useTimelineMemoryEmbeds, type FlowMessageMemoryBundle } from "./flow-linked-memory";
+import { pageApi } from "@/lib/pages/page-client";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
@@ -4538,12 +4540,23 @@ const MessageRow = memo(function MessageRow({
     const attachment = message.attachments?.[place - 1];
     return attachment ? renderAttachment(attachment) : null;
   };
+  const readGitHubFile = useMemo(
+    () => (channel?.id && token && message.messageId
+      ? (href: string, signal: AbortSignal) => pageApi.channelGithubFile(channel.id, message.messageId!, token, href, signal)
+      : undefined),
+    [channel?.id, message.messageId, token],
+  );
+  const editPrograms = useChannelMessagePrograms({
+    spaceId: programSpaceId ?? undefined, programId: message.messageId, token, userId: viewerUserId,
+    enabled: Boolean(editing && programSpaceId && message.messageId),
+  });
   const renderedProseContent = (
     <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
       <div
         ref={readCommentBodyRef}
         {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}
       >
+        <FlowGitHubFileContext.Provider value={readGitHubFile}>
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
             {programSpaceId && token && message.messageId ? (
@@ -4560,6 +4573,7 @@ const MessageRow = memo(function MessageRow({
             ) : richMessage.content}
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
+        </FlowGitHubFileContext.Provider>
         {readInlineComments.portals}
       </div>
     </MentionReadMessageScopeProvider>
@@ -4778,6 +4792,9 @@ const MessageRow = memo(function MessageRow({
                   }
                 : undefined}
               mentionCandidates={composeContext?.mentionCandidates}
+              readGitHubFile={readGitHubFile}
+              programs={editPrograms}
+              onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
               onUploadFile={composeContext?.uploadInlineImage}
               onUploadImage={composeContext?.uploadInlineImage}
               onCommit={(body, meta) => {
