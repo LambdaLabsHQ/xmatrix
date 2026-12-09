@@ -20,7 +20,7 @@ test("recent searches ignore ownerless device history and keep the current reade
     localStorage.setItem(`xmatrix:recent-searches:${spaceId}`, JSON.stringify(["q=previous-account-private-search"]));
   }, { spaceId: E2E_SPACE.id });
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const open = () => page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
+  const open = () => page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
   await open();
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog.getByText(/previous-account-private-search/u)).toHaveCount(0);
@@ -75,6 +75,13 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   await expect(field.locator(".app-search-chip")).toHaveCount(0);
   await expect(channelTab).toHaveAttribute("aria-checked", "true");
   await expect(allTab).toHaveAttribute("aria-checked", "false");
+  // Wait for the drawer's expand transition to finish before measuring geometry.
+  await expect.poll(async () => {
+    const first = (await dialog.boundingBox())?.height ?? 0;
+    await page.waitForTimeout(60);
+    const second = (await dialog.boundingBox())?.height ?? 0;
+    return first > 60 && Math.abs(first - second) < 0.5;
+  }).toBe(true);
   const [panelBox, fieldBox, inputBox, tabBox] = await Promise.all([
     dialog.boundingBox(),
     field.boundingBox(),
@@ -136,7 +143,7 @@ test("every result lists in the panel, and Enter opens the one chosen", async ({
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
   await stubMessageSearch(page);
   await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
+  await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
   await page.keyboard.type("deploy");
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   // There is no search page: every result is a row of the panel.
@@ -154,7 +161,7 @@ test("every result lists in the panel, and Enter opens the one chosen", async ({
 
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/channels/${RELEASE.name}--${RELEASE.id}#message:m-2$`, "u"));
+  await expect(page).toHaveURL(new RegExp(`/channels/${RELEASE.name}--${RELEASE.id}#doc:m-2$`, "u"));
 });
 
 test("a conversation found by name opens and is revealed in the list", async ({ page }) => {
@@ -171,7 +178,7 @@ test("a conversation found by name opens and is revealed in the list", async ({ 
   await expect(row).toBeAttached();
   await expect(row).not.toBeInViewport();
 
-  await page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
+  await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
   await page.keyboard.type(target.name);
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await dialog.getByRole("button", { name: new RegExp(`#${target.name}`, "u") }).click();

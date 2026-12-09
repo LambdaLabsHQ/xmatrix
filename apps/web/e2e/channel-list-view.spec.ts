@@ -97,8 +97,10 @@ function rowGlass(row: Locator) {
 }
 
 test("nothing in a conversation row filters the paper behind it, on a phone as on the desktop", async ({ page }, testInfo) => {
-  // Five working Agents and two unread messages: the row carries three faces, a +2, their status dots and a count.
+  // Five working Agents and two attention items: the row carries three faces, a +2, their status dots and a count.
   const crowded = { ...E2E_CHANNEL, id: "channel-crowded", name: "crowded", messageCount: 5, historyHeadSequence: 5, readSequence: 3,
+    attention: { channelId: "channel-crowded", unreadAttentionCount: 2, lastMessageId: "crowded-mention", lastMessageSequence: 5,
+      primaryTriggerKind: "mention", triggerKinds: ["mention"], updatedAt: E2E_CHANNEL.updatedAt },
     memberPresence: { "agent:codex": { registration: FIXTURE_AGENT_REGISTRATION, kind: "agent", label: "Codex", status: "busy", instances: [1, 2, 3, 4, 5].map((ordinal) => ({
       id: `instance-codex-${ordinal}`, channelInstanceId: String(ordinal), label: `Codex:${ordinal}`, channelId: "channel-crowded",
       status: "busy", connectedAt: E2E_CHANNEL.updatedAt, lastSeenAt: E2E_CHANNEL.updatedAt, activity: "Working",
@@ -112,12 +114,11 @@ test("nothing in a conversation row filters the paper behind it, on a phone as o
     await expect(row.locator(".identity-avatar-face")).toHaveCount(3);
     await expect(row.locator(".app-channel-presence-overflow")).toHaveText("+2");
     await expect(row.locator(".app-count-pill-value")).toHaveText("2");
-    // Glass chips on paper keep their fill and edge. A filter of what is
-    // behind them would cost each a compositor layer for next to nothing.
+    // Faces on paper rows keep an opaque fill with zero backdrop filters; desktop rows keep a 1px inset ring.
     const atRest = await rowGlass(row);
     expect(atRest.filtering).toEqual([]);
     expect(atRest.fill).not.toBe("rgba(0, 0, 0, 0)");
-    expect(atRest.edge).not.toBe("none");
+    expect(atRest.edge === "none").toBe(layout === "phone");
     await testInfo.attach(`${layout}-crowded-row`, { body: await row.screenshot(), contentType: "image/png" });
 
     // Under the pointer, under the keyboard and once opened, the row is paper still.
@@ -293,32 +294,46 @@ test("a message for a conversation the list has not paged in brings its row with
   // not a reconnect reread. Finish startup's refresh window before arrivals.
   await page.clock.install();
   await page.clock.runFor(1_000);
-  const message = (channelId: string, sequence: number, body: string) => ({ type: "channel_message_received", message: {
-    messageId: `${channelId}-${sequence}`, channelId, sequence, body, sentAt: new Date().toISOString(),
-    reactions: [], annotations: [], attachments: [],
-    from: { kind: "agent", label: "Codex", userId: "e2e-user", email: "codex@xmatrix.test", identityId: "agent:codex",
-      instanceId: "instance-codex-1", channelInstanceId: "1", instanceLabel: "Codex:1" },
-  } });
+  const message = (channelId: string, sequence: number, body: string, unreadAttentionCount?: number) => ({
+    type: "channel_message_received",
+    message: {
+      messageId: `${channelId}-${sequence}`, channelId, sequence, body, sentAt: new Date().toISOString(),
+      reactions: [], annotations: [], attachments: [],
+      from: { kind: "agent", label: "Codex", userId: "e2e-user", email: "codex@xmatrix.test", identityId: "agent:codex",
+        instanceId: "instance-codex-1", channelInstanceId: "1", instanceLabel: "Codex:1" },
+    },
+    ...(unreadAttentionCount !== undefined ? {
+      notification: {
+        reason: "mention",
+        attention: {
+          channelId, unreadAttentionCount, lastMessageId: `${channelId}-${sequence}`, lastMessageSequence: sequence,
+          primaryTriggerKind: "mention", triggerKinds: ["mention"], updatedAt: new Date().toISOString(),
+        },
+      },
+    } : {}),
+  });
 
   // Two messages arrive before the Hub has answered who the Channel is. Its
-  // answer is older than both: the row still ends on the second, two unread.
+  // answer is older than both: the row promotes to the top with the second message.
   send!(message(far.id, 41, "first of two"));
   send!(message(far.id, 42, "second of two"));
   const farRow = page.locator(`[data-channel-row-id="${far.id}"]`);
   await expect(farRow).toContainText("second of two");
-  await expect(farRow.locator(".app-count-pill-value")).toHaveText("2");
+  await expect(farRow.locator(".app-count-pill-value")).toHaveCount(0);
   await expect.poll(visibleChannelRowIds(page)).toEqual([far.id, E2E_CHANNEL.id]);
 
   // A shared presence frame shows the other Channel first, without the
-  // reader's read state. Its message still waits for their own read of it:
-  // one unread of forty-one, not forty-one, and not none.
+  // reader's read state. Its message promotes it above `far` without a
+  // bogus 41-unread badge, and a subsequent mention attention surfaces its pill.
   send!({ type: "channel_updated",
     channel: Object.fromEntries(Object.entries(shown).filter(([field]) => field !== "readSequence")) });
   send!(message(shown.id, 41, "after the shared frame"));
   const shownRow = page.locator(`[data-channel-row-id="${shown.id}"]`);
   await expect(shownRow).toContainText("after the shared frame");
-  await expect(shownRow.locator(".app-count-pill-value")).toHaveText("1");
+  await expect(shownRow.locator(".app-count-pill-value")).toHaveCount(0);
   await expect.poll(visibleChannelRowIds(page)).toEqual([shown.id, far.id, E2E_CHANNEL.id]);
+  send!(message(shown.id, 42, "needs attention", 1));
+  await expect(shownRow.locator(".app-count-pill-value")).toHaveText("1");
 });
 
 test("pinned conversations sit above unpinned conversations in unified Flow", async ({ page }) => {
@@ -377,7 +392,8 @@ test("a conversation waiting on the reader sits above pins with Needs you status
 });
 
 test("clicking inline Done on a waiting message in the conversation clears Needs you", async ({ page }) => {
-  const waiting: E2EChannelFixture = {
+  const waiting = {
+    ...E2E_CHANNEL,
     id: "channel-norn-stopped",
     name: "ops · stability",
     mode: "open",
@@ -387,9 +403,13 @@ test("clicking inline Done on a waiting message in the conversation clears Needs
     historyHeadSequence: 2,
     readSequence: 2,
     attention: {
+      channelId: "channel-norn-stopped",
       unreadAttentionCount: 1,
       lastMessageId: "norn-end:norn-page:run-2",
       lastMessageSequence: 2,
+      primaryTriggerKind: "mention",
+      triggerKinds: ["mention"],
+      updatedAt: "2026-04-01T10:00:00.000Z",
       lastMessage: {
         messageId: "norn-end:norn-page:run-2",
         from: { kind: "system", label: "xMatrix" },
@@ -398,33 +418,33 @@ test("clicking inline Done on a waiting message in the conversation clears Needs
       },
     },
   };
-  await openWorkspaceWithStubs(page, {
+  await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [waiting],
-    initialChannelId: waiting.id,
-    messagesByChannel: {
-      [waiting.id]: [
-        {
-          messageId: "norn-page:run-2",
-          sequence: 1,
-          authorKind: "system",
-          authorId: "xmatrix",
-          senderName: "xMatrix",
-          body: "Run 2.",
-          sentAt: "2026-04-01T09:59:00.000Z",
-        },
-        {
-          messageId: "norn-end:norn-page:run-2",
-          sequence: 2,
-          authorKind: "system",
-          authorId: "xmatrix",
-          senderName: "xMatrix",
-          body: "@Daniel This stopped before it was finished: the program stopped.",
-          sentAt: "2026-04-01T10:00:00.000Z",
-        },
-      ],
-    },
   });
+  await fixtureJson(page, "norn-stopped-history", `**/api/xmatrix/channels/${waiting.id}/history**`, {
+    messages: [
+      {
+        messageId: "norn-page:run-2",
+        channelId: waiting.id,
+        sequence: 1,
+        body: "Run 2.",
+        sentAt: "2026-04-01T09:59:00.000Z",
+        from: { kind: "system", label: "xMatrix", userId: "xmatrix", email: "" },
+      },
+      {
+        messageId: "norn-end:norn-page:run-2",
+        channelId: waiting.id,
+        sequence: 2,
+        body: "@Daniel This stopped before it was finished: the program stopped.",
+        sentAt: "2026-04-01T10:00:00.000Z",
+        from: { kind: "system", label: "xMatrix", userId: "xmatrix", email: "" },
+      },
+    ],
+    hasMore: false,
+  });
+  await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels/${encodeURIComponent(`${waiting.name}--${waiting.id}`)}`,
+    { waitUntil: "domcontentloaded" });
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect(sidebar.getByText("Needs you", { exact: true })).toBeVisible();
   const inlineBar = page.getByTestId("message-needs-you-bar");

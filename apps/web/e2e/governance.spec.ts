@@ -35,6 +35,8 @@ test("an owner opens the project, names its governance page, and sees what parti
   await expect(open).toBeChecked();
 
   // The rules page is one page's edit permission: it sits in that page's Share.
+  await fixtureJson(page, "page-sharing", /\/pages\/p-rules\/sharing$/u,
+    { sharing: { accessMode: "open", restrictedBy: null, people: [], guests: [], published: false } }, { method: "GET" });
   await fixtureJson(page, "governance-set-page", /\/api\/xmatrix\/spaces\/[^/]+\/governance$/u,
     { openParticipation: true, governancePageId: "p-rules" }, { method: "PUT" });
   await page.goto("/app/space-team/pages?page=p-rules", { waitUntil: "domcontentloaded" });

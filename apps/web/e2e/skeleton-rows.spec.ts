@@ -374,14 +374,12 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         docSkeletonBox = await box(docSkeleton);
       }
 
-      // On phones the Overview leads the page list skeleton; on desktop it sits above Flow while
-      // Memory renders compact single-line rows below its section band.
+      // On phones Overview lives in its own dock tab (no inline overview row in Memory);
+      // on desktop Overview sits above Flow while Memory renders compact single-line rows below its section band.
       const pagesSkeleton = page.getByRole("status", { name: "Loading memory" }).locator("visible=true");
       await expect(pagesSkeleton).toBeVisible();
       await waitForSettledAnimations(pagesSkeleton);
-      const overviewSkeletonBox = device === "mobile"
-        ? await box(pagesSkeleton.locator(".app-page-overview-row"))
-        : null;
+      await expect(pagesSkeleton.locator(".app-page-overview-row")).toHaveCount(0);
       await expectListSkeletonLanded({
         page,
         list: pagesSkeleton,
@@ -393,8 +391,8 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         hasHeading: device === "mobile",
         release: () => releaseFixture(page, HELD_PAGE_TREE_RULE),
       });
-      if (overviewSkeletonBox) {
-        expectSameBox(overviewSkeletonBox, await box(page.locator(".app-page-overview-row:visible")));
+      if (device === "mobile") {
+        await expect(page.locator(".app-page-overview-row:visible")).toHaveCount(0);
       }
 
       if (docSkeletonBox) {

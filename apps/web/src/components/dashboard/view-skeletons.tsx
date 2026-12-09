@@ -389,8 +389,8 @@ export function PageListSkeleton({
             <li key={index}>
               <PageTreeRow depth={0} selected={false} open={false} onToggle={NOOP} expandHidden compact={embedded}>
                 {embedded ? (
-                  <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                    <span className="app-page-row-title app-unified-memory-title min-w-0 truncate">
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+                    <span className="app-page-row-title app-unified-memory-title flex h-[19px] min-w-0 flex-1 items-center truncate [font-family:var(--font-heading-family)] text-[13.4px] font-[610] leading-[19px]">
                       <SkeletonBar width={title} />
                     </span>
                   </span>
