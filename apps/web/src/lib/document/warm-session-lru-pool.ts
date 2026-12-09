@@ -221,3 +221,39 @@ export class WarmSessionLruPool<TSession, TMeta = undefined> {
     entry.unsubEvict();
   }
 }
+
+/**
+ * Holds a session/parser factory injected by a lazy chunk (zero static import
+ * in the initial app bundle) and resolves it dynamically on speculative prewarm.
+ */
+export class LazyFactorySlot<T> {
+  private current: T | undefined;
+  private readonly loader: () => Promise<T>;
+
+  constructor(initial: T | undefined, loader: () => Promise<T>) {
+    this.current = initial;
+    this.loader = loader;
+  }
+
+  peek(): T | undefined {
+    return this.current;
+  }
+
+  resolve(provided: T | undefined, errorMessage: string): T {
+    if (provided && !this.current) this.current = provided;
+    const factory = provided ?? this.current;
+    if (!factory) throw new Error(errorMessage);
+    return factory;
+  }
+
+  withFactory(onReady: (factory: T) => void, isStillValid: () => boolean): void {
+    if (this.current) {
+      onReady(this.current);
+      return;
+    }
+    void this.loader().then((loaded) => {
+      if (!this.current) this.current = loaded;
+      if (isStillValid()) onReady(this.current);
+    }).catch(() => undefined);
+  }
+}

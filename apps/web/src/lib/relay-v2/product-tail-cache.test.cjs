@@ -225,3 +225,15 @@ test("build preserves olderPositionCursor when untrimmed and drops it when trimm
   });
   assert.equal(trimmed.olderPositionCursor, undefined, "budget-trimmed tail must not retain pre-trim position cursor");
 });
+
+test("linear-time byte budget trimming keeps the newest fitting window with exact encodedBytes parity", () => {
+  const bigBody = "中".repeat(20_000); // 60KB UTF-8 per message
+  const messages = Array.from({ length: 12 }, (_, i) => ({ ...message(i + 1), body: `${i}:${bigBody}` }));
+  const entry = build({ hasOlderMessages: false, messages });
+  assert.ok(entry);
+  assert.equal(entry.hasOlderMessages, true);
+  assert.ok(entry.messages.length > 0 && entry.messages.length < messages.length);
+  assert.equal(entry.messages[entry.messages.length - 1].sequence, 12);
+  const actualJsonBytes = new TextEncoder().encode(JSON.stringify({ ...entry, encodedBytes: 0 })).length;
+  assert.equal(entry.encodedBytes, actualJsonBytes);
+});

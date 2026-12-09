@@ -603,28 +603,33 @@ test("ChannelBlockYjsPool prewarms silently without phantom awareness, reuses sy
   const serverDocsByBlock = new Map();
   let ticketCalls = 0;
 
+  const createdSessions = [];
   const pool = new ChannelBlockYjsPool({
     maxParked: 2,
     idleTtlMs: 60_000,
-    createSession: (input) => new ChannelBlockYjsSession({
-      ...input,
-      requestTicket: async ({ blockId }) => {
-        ticketCalls += 1;
-        return {
-          protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-${blockId}-${ticketCalls}`,
-          socketPath: `/ws/channels/${input.channelId}/blocks/${blockId}/yjs`,
-          canEdit: true,
-          entityVersion: 3,
-          fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
-          heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-        };
-      },
-      createSocket: () => {
-        const sock = createFakeSocket();
-        socketsByBlock.set(input.blockId, sock);
-        return sock;
-      },
-    }),
+    createSession: (input) => {
+      const s = new ChannelBlockYjsSession({
+        ...input,
+        requestTicket: async ({ blockId }) => {
+          ticketCalls += 1;
+          return {
+            protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-${blockId}-${ticketCalls}`,
+            socketPath: `/ws/channels/${input.channelId}/blocks/${blockId}/yjs`,
+            canEdit: true,
+            entityVersion: 3,
+            fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+            heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+          };
+        },
+        createSocket: () => {
+          const sock = createFakeSocket();
+          socketsByBlock.set(input.blockId, sock);
+          return sock;
+        },
+      });
+      createdSessions.push(s);
+      return s;
+    },
   });
 
   const hydrateBlockOnServer = (blockId, body) => {
@@ -639,13 +644,6 @@ test("ChannelBlockYjsPool prewarms silently without phantom awareness, reuses sy
   };
 
   const user = { id: "u-daniel", name: "Daniel", color: "#2563eb" };
-  const createdSessions = [];
-  const rawCreate = pool.createSession;
-  pool.createSession = (input) => {
-    const s = rawCreate(input);
-    createdSessions.push(s);
-    return s;
-  };
 
   try {
     // 1. Prewarm blk-1 silently (startParked = true): syncs Y.Doc with ZERO awareness frames broadcast.

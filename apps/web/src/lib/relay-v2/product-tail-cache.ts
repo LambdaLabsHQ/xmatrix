@@ -75,8 +75,10 @@ function sanitizeMessageForDisk(message: ProductTailCacheMessage): ProductTailCa
   };
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 function encodedByteLength(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).length;
+  return UTF8_ENCODER.encode(JSON.stringify(value)).length;
 }
 
 export interface BuildProductTailCacheEntryInput {
@@ -113,12 +115,23 @@ export function buildProductTailCacheEntry(
   const deduped = sequenced.filter((message, index) =>
     index === 0 || (message.sequence as number) !== (sequenced[index - 1]!.sequence as number)
   );
-  let window = deduped.slice(-PRODUCT_TAIL_CACHE_CHANNEL_MESSAGE_LIMIT);
-  let trimmedForBudget = window.length < deduped.length;
-  while (window.length > 0 && encodedByteLength(window) > PRODUCT_TAIL_CACHE_CHANNEL_BUDGET_BYTES) {
-    window = window.slice(1);
-    trimmedForBudget = true;
+  const candidates = deduped.slice(-PRODUCT_TAIL_CACHE_CHANNEL_MESSAGE_LIMIT);
+  let trimmedForBudget = candidates.length < deduped.length;
+  // O(N) backward budget accumulation: JSON.stringify([m_k,...,m_n]) has exact
+  // UTF-8 byte length `2 + sum(byteLen(m_i)) + (count - 1)` for `,` separators.
+  let windowStart = candidates.length;
+  let windowBytes = 2; // "[]"
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const itemBytes = encodedByteLength(candidates[index]!);
+    const separatorBytes = windowStart < candidates.length ? 1 : 0;
+    if (windowBytes + separatorBytes + itemBytes > PRODUCT_TAIL_CACHE_CHANNEL_BUDGET_BYTES) {
+      trimmedForBudget = true;
+      break;
+    }
+    windowBytes += separatorBytes + itemBytes;
+    windowStart = index;
   }
+  const window = windowStart === 0 ? candidates : candidates.slice(windowStart);
   if (window.length === 0) return null;
   const tailSequence = window[window.length - 1]!.sequence as number;
   const windowIds = new Set(window.map((message) => message.messageId));
@@ -126,7 +139,7 @@ export function buildProductTailCacheEntry(
   for (const [messageId, sequence] of input.verifiedTail ?? []) {
     if (windowIds.has(messageId)) verifiedTail.push([messageId, sequence]);
   }
-  const entry: ProductTailCacheEntry = {
+  const envelopeShell = {
     schemaVersion: PRODUCT_TAIL_CACHE_SCHEMA_VERSION,
     userId: input.userId,
     channelId: input.channelId,
@@ -134,13 +147,18 @@ export function buildProductTailCacheEntry(
     tailSequence,
     hasOlderMessages: input.hasOlderMessages || trimmedForBudget,
     ...(!trimmedForBudget && input.olderPositionCursor ? { olderPositionCursor: input.olderPositionCursor } : {}),
-    messages: window,
+    messages: [],
     verifiedTail,
     cachedAt: input.cachedAt,
     lastAccessAt: input.cachedAt,
     encodedBytes: 0,
   };
-  entry.encodedBytes = encodedByteLength(entry);
+  const shellBytes = encodedByteLength(envelopeShell);
+  const entry: ProductTailCacheEntry = {
+    ...envelopeShell,
+    messages: window,
+    encodedBytes: shellBytes - 2 + windowBytes,
+  };
   return entry;
 }
 
