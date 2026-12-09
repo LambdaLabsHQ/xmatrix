@@ -191,6 +191,7 @@ export function useCursorGlide(
   const tracker = useContext(CursorMotionContext);
   const activeAnimRef = useRef<Animation | null>(null);
   const scrollCleanupRef = useRef<(() => void) | null>(null);
+  const scrollElRef = useRef<HTMLElement | null>(null);
   const lastAnchorRef = useRef<CursorAnchor | null>(null);
   const blockId = options?.blockId;
   const textOffset = options?.textOffset;
@@ -201,7 +202,9 @@ export function useCursorGlide(
     if (!el || !actorKey || !tracker) return;
 
     const now = Date.now();
-    const scrollEl = findVerticalScrollContainer(el);
+    const scrollEl = scrollElRef.current?.isConnected
+      ? scrollElRef.current
+      : (scrollElRef.current = findVerticalScrollContainer(el));
 
     const detachScrollListener = () => {
       scrollCleanupRef.current?.();
@@ -296,5 +299,5 @@ export function useCursorGlide(
         activeAnimRef.current = null;
       }
     };
-  });
+  }, [actorKey, blockId, ref, streaming, textOffset, tracker]);
 }

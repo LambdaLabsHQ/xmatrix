@@ -2509,8 +2509,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   >
     {/* The phone's Channel details sheet covers the whole screen. Underneath, the conversation keeps
         its rows and scroll position but stops painting and animating: its glass, work dock and
-        timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager). */}
-      <AnimationActivityScope active={!mobileChannelDetailsOpen}>
+        timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager).
+        When no channel is open on mobile, this hidden surface also suspends its animation/timer scope. */}
+      <AnimationActivityScope active={!mobileChannelDetailsOpen && (!isMobileViewport || placement !== "main" || Boolean(selectedChannel) || isDraftSurface)}>
       {placement === "main" && searchInMessageColumn && workspaceSearchDrawer}
       {companion && (
         <div

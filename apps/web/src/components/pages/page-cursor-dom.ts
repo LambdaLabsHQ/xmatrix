@@ -120,7 +120,6 @@ export function buildUnifiedPageCursorElement(
   cursor.style.margin = "0";
   cursor.style.overflow = "visible";
   cursor.style.zIndex = "20";
-  cursor.style.willChange = "transform";
   if (actorKind === "agent") cursor.dataset.agent = "";
 
   const label = document.createElement("div");

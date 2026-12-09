@@ -187,11 +187,13 @@ export function MemoryLiveBlockWindow({
     void queryClient.prefetchQuery(pageLinksQuery(user?.id ?? null, spaceId, pageId, token));
   }, [documentSessionPool, pageId, queryClient, spaceId, token, user?.id]);
   const openFullPrewarmProps = useMemo(() => ({
-    onPointerEnter: () => warmFullPage(false),
+    onPointerEnter: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (event.pointerType !== "touch") warmFullPage(false);
+    },
     onPointerLeave: () => documentSessionPool?.cancelPrewarm(pageId),
     onFocus: () => warmFullPage(false),
     onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (event.button === 0) warmFullPage(true);
+      if (event.pointerType !== "touch" && event.button === 0) warmFullPage(true);
     },
   }), [documentSessionPool, pageId, warmFullPage]);
 

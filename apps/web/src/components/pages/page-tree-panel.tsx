@@ -215,10 +215,12 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
           )}
           {...drag.bind(page.pageId, page.canEdit && page.pageId !== NEW_PAGE_ID)}
           onClick={() => onSelect(page.pageId)}
-          onPointerEnter={() => onPrefetch(page.pageId)}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") onPrefetch(page.pageId);
+          }}
           onPointerLeave={() => onPointerLeavePage?.(page.pageId)}
           onPointerDown={(event) => {
-            if (event.button === 0) onPointerDownPage?.(page.pageId);
+            if (event.pointerType !== "touch" && event.button === 0) onPointerDownPage?.(page.pageId);
           }}
           onFocus={() => onPrefetch(page.pageId)}
         >

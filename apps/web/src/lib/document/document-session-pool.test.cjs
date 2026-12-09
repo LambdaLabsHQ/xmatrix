@@ -172,3 +172,26 @@ test("idle TTL evicts untouched parked sessions automatically", async () => {
   assert.equal(pool.parkedSize, 0);
   assert.equal(created[0].destroyed, true);
 });
+
+test("warmSessionPoolBudget caps mobile/coarse-pointer parked WebSockets tightly", () => {
+  const { warmSessionPoolBudget } = require("./warm-session-lru-pool.ts");
+  const prevWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      matchMedia: (query) => ({ matches: query.includes("max-width: 767px") }),
+    };
+    assert.deepEqual(warmSessionPoolBudget(), { maxParked: 2, idleTtlMs: 30_000 });
+
+    globalThis.window = {
+      matchMedia: (query) => ({ matches: query.includes("pointer: coarse") }),
+    };
+    assert.deepEqual(warmSessionPoolBudget(), { maxParked: 2, idleTtlMs: 30_000 });
+
+    globalThis.window = {
+      matchMedia: () => ({ matches: false }),
+    };
+    assert.deepEqual(warmSessionPoolBudget(), { maxParked: 6, idleTtlMs: 120_000 });
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});

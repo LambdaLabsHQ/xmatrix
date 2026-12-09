@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Layers, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { AgentRuntimeWaiting } from "@xmatrix/protocol";
 
@@ -37,23 +37,91 @@ export function useIntentSince(items: readonly Pick<AgentWorkItem, "key" | "inte
   return since;
 }
 
+interface SharedClockBucket {
+  now: number;
+  timer: number | null;
+  listeners: Set<() => void>;
+  onVisibilityChange: () => void;
+}
+
+const sharedClocksByWindow = new WeakMap<Window, Map<number, SharedClockBucket>>();
+const noopClockUnsubscribe = () => {};
+
+function clocksForWindow(win: Window): Map<number, SharedClockBucket> {
+  let buckets = sharedClocksByWindow.get(win);
+  if (!buckets) {
+    buckets = new Map();
+    sharedClocksByWindow.set(win, buckets);
+  }
+  return buckets;
+}
+
+function subscribeSharedClock(intervalMs: number, listener: () => void): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return noopClockUnsubscribe;
+  const win = window;
+  const buckets = clocksForWindow(win);
+  const period = Math.max(100, Math.round(intervalMs));
+  let bucket = buckets.get(period);
+  if (!bucket) {
+    const tick = () => {
+      if (document.hidden) return;
+      const current = buckets.get(period);
+      if (!current) return;
+      current.now = Date.now();
+      for (const notify of current.listeners) notify();
+    };
+    const nextBucket: SharedClockBucket = {
+      now: Date.now(),
+      timer: win.setInterval(tick, period),
+      listeners: new Set(),
+      onVisibilityChange: tick,
+    };
+    document.addEventListener("visibilitychange", nextBucket.onVisibilityChange);
+    buckets.set(period, nextBucket);
+    bucket = nextBucket;
+  }
+  bucket.listeners.add(listener);
+  return () => {
+    const current = buckets.get(period);
+    if (!current) return;
+    current.listeners.delete(listener);
+    if (current.listeners.size === 0) {
+      if (current.timer !== null) win.clearInterval(current.timer);
+      document.removeEventListener("visibilitychange", current.onVisibilityChange);
+      buckets.delete(period);
+    }
+  };
+}
+
+function readSharedClock(intervalMs: number): number | undefined {
+  if (typeof window === "undefined") return undefined;
+  return sharedClocksByWindow.get(window)?.get(Math.max(100, Math.round(intervalMs)))?.now;
+}
+
+/**
+ * Coalesced shared wall-clock hook: every active consumer using the same
+ * `intervalMs` shares ONE `setInterval` and ONE `visibilitychange` listener,
+ * cutting staggered mobile CPU wakeups and batching React commits.
+ */
 export function useNow(intervalMs = TICK_MS, active = true): number {
   const paneActive = useAnimationActivity();
   const ticking = active && paneActive;
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) return;
-    const sync = () => {
-      if (!document.hidden) setNow(Date.now());
-    };
-    const timer = window.setInterval(sync, intervalMs);
-    document.addEventListener("visibilitychange", sync);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", sync);
-    };
+  const heldRef = useRef<number>(0);
+  if (heldRef.current === 0) heldRef.current = Date.now();
+  const subscribe = useCallback(
+    (notify: () => void) => (ticking ? subscribeSharedClock(intervalMs, notify) : noopClockUnsubscribe),
+    [intervalMs, ticking],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!ticking) return heldRef.current;
+    const shared = readSharedClock(intervalMs);
+    if (shared !== undefined) {
+      heldRef.current = shared;
+      return shared;
+    }
+    return heldRef.current;
   }, [intervalMs, ticking]);
-  return now;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /**

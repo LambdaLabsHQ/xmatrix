@@ -3,6 +3,7 @@
 import { memo, useRef, type MouseEvent as ReactMouseEvent } from "react";
 import type { FaceOf } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
+import { useAnimationVisibility } from "@/components/ui/animation-visibility";
 import { useNow } from "../dashboard/agent-work-intent";
 import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
@@ -170,6 +171,7 @@ export function PageCollaborativeCursor({
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
   const rootRef = useRef<HTMLSpanElement | null>(null);
+  const caretVisibilityRef = useAnimationVisibility(live && !typing);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
@@ -219,6 +221,7 @@ export function PageCollaborativeCursor({
       )}
     >
       <span
+        ref={caretVisibilityRef}
         aria-hidden="true"
         className={cn(
           "ProseMirror-yjs-cursor mx-0! inline-block h-[1.25em] w-[2.5px] shrink-0 rounded-full",

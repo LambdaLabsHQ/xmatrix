@@ -11,6 +11,8 @@ import { createContext, Fragment, memo, useContext, useMemo, type ReactNode } fr
 import { useQuery } from "@tanstack/react-query";
 import { ClipboardList, FileText, Hash, Lock } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { refetchUnlessHumanPush } from "./workspace-resource-push";
 import {
   messageReferenceSpans,
   pageBlocks,
@@ -150,9 +152,9 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
         data-testid={`${testId}-chip`}
         {...data}
         aria-label={ariaLabel}
-        onPointerEnter={onWarm ? () => onWarm(false) : undefined}
+        onPointerEnter={onWarm ? (event) => { if (event.pointerType !== "touch") onWarm(false); } : undefined}
         onFocus={onWarm ? () => onWarm(false) : undefined}
-        onPointerDown={onWarm ? (event) => { if (event.button === 0) onWarm(true); } : undefined}
+        onPointerDown={onWarm ? (event) => { if (event.pointerType !== "touch" && event.button === 0) onWarm(true); } : undefined}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -262,11 +264,15 @@ const REQUEST_STATES = { open: "waiting for", answered: "answered by", refused: 
 export function useNornRequest(requestRef: string) {
   const scope = useContext(PageReferenceContext);
   const { user } = useAuth();
+  const paneActive = useAnimationActivity();
   const request = useQuery<NornRequestView>({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "norn-request", [scope?.spaceId ?? "", requestRef]),
     enabled: Boolean(scope?.spaceId && scope.token && user?.id), retry: false,
     // An open request is read again so it says when it has been answered; an ended one does not change.
-    staleTime: 15_000, refetchInterval: (query) => (query.state.data?.state === "open" ? 30_000 : false),
+    staleTime: 15_000,
+    refetchInterval: paneActive
+      ? (query) => (query.state.data?.state === "open" ? refetchUnlessHumanPush(30_000) : false)
+      : false,
     queryFn: ({ signal }) => pageApi.request(scope!.spaceId, requestRef, scope!.token, signal),
   });
   const found = request.data;
@@ -338,12 +344,16 @@ const RequestReferenceChip = memo(function RequestReferenceChip({ span }: { span
 export const PageReferenceChip = memo(function PageReferenceChip({ span }: { span: PageReferenceSpan }) {
   const scope = useContext(PageReferenceContext);
   const { user } = useAuth();
+  const paneActive = useAnimationActivity();
   const documentSessionPool = useDocumentSessionPool();
   const identity = { userId: user?.id ?? "anonymous" };
   const enabled = Boolean(scope?.spaceId && scope.token && user?.id);
   const page = useQuery({
     queryKey: xmatrixQueryKeys.domain(identity, "page-document", [scope?.spaceId ?? "", span.pageId]),
-    enabled, staleTime: 15_000, refetchInterval: 30_000, retry: false,
+    enabled,
+    staleTime: 15_000,
+    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
+    retry: false,
     queryFn: ({ signal }) =>
       pageApi.read(scope!.spaceId, span.pageId, scope!.token, undefined, signal).then((result) => result.page),
   });
