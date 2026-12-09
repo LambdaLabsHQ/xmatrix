@@ -232,6 +232,7 @@ test("stream-ticket mints a short-lived signed URL that answers GET Range, HEAD,
   assert.equal(rangedRes.headers.get("content-range"), `bytes 0-1023/${size}`);
   assert.equal(rangedRes.headers.get("content-length"), "1024");
   assert.equal(rangedRes.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(rangedRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
   assert.equal(rangedRes.headers.get("content-disposition"), null);
   assert.equal(rangedRes.headers.get("etag"), `"${contentHash}"`);
   assert.equal(rangedRes.headers.get("cache-control"), "private, max-age=300, immutable");
@@ -354,4 +355,93 @@ test("stream endpoint fails closed on missing secret, expired/tampered ticket, r
     }),
     (error) => error instanceof RelayR2PrivateApiError && error.code === "private_storage_unavailable" && error.status === 503,
   );
+});
+
+test("product-media and stream endpoints neutralize active document MIME types with sandbox CSP and attachment disposition", async () => {
+  const nowMs = Date.UTC(2026, 11, 9, 13, 0, 0);
+  const cases = [
+    { mimeType: "text/html", name: "report.html", expectedType: "application/octet-stream", expectAttachment: true },
+    { mimeType: "text/html; charset=utf-8", name: "page.htm", expectedType: "application/octet-stream", expectAttachment: true },
+    { mimeType: "image/svg+xml", name: "vector.svg", expectedType: "application/octet-stream", expectAttachment: true },
+    { mimeType: "application/xhtml+xml", name: "doc.xhtml", expectedType: "application/octet-stream", expectAttachment: true },
+    { mimeType: "text/xml", name: "feed.xml", expectedType: "application/octet-stream", expectAttachment: true },
+    { mimeType: "text/javascript", name: "app.js", expectedType: "application/octet-stream", expectAttachment: true },
+    { mimeType: "text/markdown", name: "notes.md", expectedType: "text/markdown", expectAttachment: true },
+    { mimeType: "application/pdf", name: "spec.pdf", expectedType: "application/pdf", expectAttachment: true },
+    { mimeType: "image/png", name: "photo.png", expectedType: "image/png", expectAttachment: false },
+  ];
+
+  for (let index = 0; index < cases.length; index += 1) {
+    const entry = cases[index];
+    const contentHash = String(index).padStart(2, "0").repeat(32);
+    const bytes = new TextEncoder().encode("placeholder-bytes");
+    const size = bytes.byteLength;
+    const attachmentAuthority = async () => Response.json({
+      channelId: "channel-1",
+      messageId: "message-1",
+      visibilityScopeId: "space:space-1",
+      attachment: { id: `att-${index}`, mimeType: entry.mimeType, name: entry.name, size, version: 1 },
+      object: { checksum: contentHash, contentHash, encodedBytes: size, objectKey: `objects/${contentHash}` },
+    });
+    const bucket = {
+      async head() {
+        return { size, checksums: {}, customMetadata: { sha256: contentHash }, etag: `etag-${index}` };
+      },
+      async get() {
+        return { body: bytes, size, checksums: {}, customMetadata: { sha256: contentHash }, etag: `etag-${index}` };
+      },
+    };
+
+    const postRes = await handleRelayV2MessageAttachmentProductMedia({
+      request: new Request("https://hub.example/api/relay-v2/message-attachments/product-media", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ channelId: "channel-1", messageId: "message-1", attachmentId: `att-${index}` }),
+      }),
+      userId: "owner-1",
+      attachmentAuthority,
+      bucket,
+    });
+    assert.equal(postRes.status, 200);
+    assert.equal(postRes.headers.get("content-type"), entry.expectedType);
+    assert.equal(postRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+    assert.equal(postRes.headers.get("x-content-type-options"), "nosniff");
+    if (entry.expectAttachment) {
+      assert.match(postRes.headers.get("content-disposition") ?? "", /^attachment; filename=/u);
+    } else {
+      assert.equal(postRes.headers.get("content-disposition"), null);
+    }
+
+    const ticketRes = await handleRelayV2MessageAttachmentProductMediaStreamTicket({
+      request: new Request("https://hub.example/api/relay-v2/message-attachments/product-media/stream-ticket", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ channelId: "channel-1", messageId: "message-1", attachmentId: `att-${index}` }),
+      }),
+      userId: "owner-1",
+      signingSecret: TEST_SIGNING_SECRET,
+      nowMs,
+      attachmentAuthority,
+      bucket,
+    });
+    const { ticket } = await ticketRes.json();
+
+    // Direct top-level GET without ?download=1 must still neutralize active types.
+    const streamRes = await handleRelayV2MessageAttachmentProductMediaStream({
+      request: new Request(`https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(ticket)}`),
+      bucket,
+      signingSecret: TEST_SIGNING_SECRET,
+      nowMs: nowMs + 1_000,
+    });
+    assert.equal(streamRes.status, 200);
+    assert.equal(streamRes.headers.get("content-type"), entry.expectedType);
+    assert.equal(streamRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+    assert.equal(streamRes.headers.get("x-content-type-options"), "nosniff");
+    if (entry.expectAttachment) {
+      assert.match(streamRes.headers.get("content-disposition") ?? "", /^attachment; filename=/u);
+      assert.equal(streamRes.headers.get("cache-control"), "private, no-store");
+    } else {
+      assert.equal(streamRes.headers.get("content-disposition"), null);
+    }
+  }
 });
