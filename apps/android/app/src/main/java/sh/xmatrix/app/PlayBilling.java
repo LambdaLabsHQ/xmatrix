@@ -35,6 +35,14 @@ final class PlayBilling {
     this.activity = activity;
   }
 
+  synchronized void destroy() {
+    pendingPurchase = null;
+    if (client != null) {
+      client.endConnection();
+      client = null;
+    }
+  }
+
   private synchronized BillingClient billingClient() {
     if (client == null) {
       client = BillingClient.newBuilder(activity)

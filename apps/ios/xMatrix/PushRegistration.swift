@@ -57,6 +57,14 @@ final class NotificationTaps {
         }
     }
 
+    /// Consumes a queued launch-time notification tap before the initial page loads,
+    /// so cold-launching from a push notification opens directly at its destination.
+    func takePending() -> [AnyHashable: Any]? {
+        guard let waiting = pending else { return nil }
+        pending = nil
+        return waiting
+    }
+
     /// Names where taps go from now on, and hands over one that came first.
     func deliver(to open: @escaping ([AnyHashable: Any]) -> Void) {
         self.open = open
@@ -74,12 +82,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        // Retain hashed web bundles across cold launches instead of evicting
-        // under iOS's tiny default URLCache (512 KB memory / 10 MB disk).
-        URLCache.shared = URLCache(
-            memoryCapacity: 32 * 1024 * 1024,
-            diskCapacity: 128 * 1024 * 1024
-        )
         UNUserNotificationCenter.current().delegate = self
         return true
     }

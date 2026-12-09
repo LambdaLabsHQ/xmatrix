@@ -11,25 +11,58 @@ import android.net.Uri;
 import android.os.Build;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.NotificationCompat;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
 public final class NativeBridge {
   private static final String CHANNEL_ID = "xmatrix-default";
+  private static final ExecutorService BACKGROUND = Executors.newSingleThreadExecutor(runnable -> {
+    Thread thread = new Thread(runnable, "xmatrix-native-bg");
+    thread.setDaemon(true);
+    return thread;
+  });
   private final WebAppActivity activity;
   final PlayBilling playBilling;
+  private volatile boolean notificationChannelEnsured;
   /** The page waiting for an in-place sign-in to return; one at a time. */
   private Consumer<String> pendingSignIn;
 
   NativeBridge(WebAppActivity activity) {
     this.activity = activity;
     this.playBilling = new PlayBilling(activity);
-    ensureNotificationChannel();
+    // Avoid blocking Activity.onCreate with a NotificationManager Binder IPC.
+    BACKGROUND.execute(this::ensureNotificationChannel);
+  }
+
+  void destroy() {
+    pendingSignIn = null;
+    playBilling.destroy();
+  }
+
+  void requestStoreReview(Consumer<JSONObject> reply) {
+    BACKGROUND.execute(() -> {
+      try {
+        reply.accept(successObject(StoreReviewPrompt.requestIfEligible(activity)));
+      } catch (Exception error) {
+        reply.accept(failureObject(error.getMessage()));
+      }
+    });
   }
 
   String invoke(String method, String payloadJson) {
     try {
       JSONObject payload = payloadJson == null || payloadJson.isEmpty() ? new JSONObject() : new JSONObject(payloadJson);
+      return invoke(method, payload).toString();
+    } catch (Exception error) {
+      return failure(error.getMessage());
+    }
+  }
+
+  JSONObject invoke(String method, JSONObject rawPayload) {
+    try {
+      JSONObject payload = rawPayload == null ? new JSONObject() : rawPayload;
       Object value;
       switch (method) {
         case "getContext":
@@ -73,11 +106,11 @@ public final class NativeBridge {
           value = JSONObject.NULL;
           break;
         default:
-          return failure("Unsupported native bridge method: " + method);
+          return failureObject("Unsupported native bridge method: " + method);
       }
-      return success(value);
+      return successObject(value);
     } catch (Exception error) {
-      return failure(error.getMessage());
+      return failureObject(error.getMessage());
     }
   }
 
@@ -218,6 +251,7 @@ public final class NativeBridge {
       builder.setDefaults(NotificationCompat.DEFAULT_SOUND);
     }
 
+    ensureNotificationChannel();
     NotificationManager manager = (NotificationManager) activity.getSystemService(Context.NOTIFICATION_SERVICE);
     manager.notify((int) System.currentTimeMillis(), builder.build());
     return true;
@@ -255,7 +289,7 @@ public final class NativeBridge {
   }
 
   private void ensureNotificationChannel() {
-    if (Build.VERSION.SDK_INT < 26) {
+    if (notificationChannelEnsured || Build.VERSION.SDK_INT < 26) {
       return;
     }
     NotificationChannel channel = new NotificationChannel(
@@ -264,12 +298,15 @@ public final class NativeBridge {
       NotificationManager.IMPORTANCE_DEFAULT
     );
     NotificationManager manager = (NotificationManager) activity.getSystemService(Context.NOTIFICATION_SERVICE);
-    manager.createNotificationChannel(channel);
+    if (manager != null) {
+      manager.createNotificationChannel(channel);
+      notificationChannelEnsured = true;
+    }
   }
 
   static String successJson(Object value) {
     try {
-      return success(value);
+      return successObject(value).toString();
     } catch (Exception error) {
       return failure(error.getMessage());
     }
@@ -279,13 +316,25 @@ public final class NativeBridge {
     return failure(error);
   }
 
+  private static JSONObject successObject(Object value) throws Exception {
+    return new JSONObject().put("ok", true).put("value", value);
+  }
+
+  private static JSONObject failureObject(String error) {
+    try {
+      return new JSONObject().put("ok", false).put("error", error == null ? "Native bridge error" : error);
+    } catch (Exception ignored) {
+      return new JSONObject();
+    }
+  }
+
   private static String success(Object value) throws Exception {
-    return new JSONObject().put("ok", true).put("value", value).toString();
+    return successObject(value).toString();
   }
 
   private static String failure(String error) {
     try {
-      return new JSONObject().put("ok", false).put("error", error == null ? "Native bridge error" : error).toString();
+      return failureObject(error).toString();
     } catch (Exception ignored) {
       return "{\"ok\":false,\"error\":\"Native bridge error\"}";
     }

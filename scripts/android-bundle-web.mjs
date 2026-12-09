@@ -28,7 +28,39 @@ function run(command, args, options = {}) {
   }
 }
 
-function copyDirectory(from, to) {
+const PRUNED_PUBLIC_DIRS = new Set([
+  "skills",
+  "prompts",
+  "brand/stores",
+]);
+
+const PRUNED_PUBLIC_FILES = new Set([
+  "71d38a28828cfa8a824127e9320a4668.txt",
+  "install.ps1",
+  "install.sh",
+  "llms.txt",
+  "llms-full.txt",
+  "push-sw.js",
+  "brand/xmatrix-app-conversations.webp",
+  "brand/xmatrix-icon-source.png",
+  "brand/xmatrix-icon-transparent.png",
+  "brand/xmatrix-share-card.jpg",
+]);
+
+function shouldIncludePublicEntry(relativePosix, isDirectory) {
+  if (isDirectory) {
+    return !PRUNED_PUBLIC_DIRS.has(relativePosix);
+  }
+  if (PRUNED_PUBLIC_FILES.has(relativePosix)) {
+    return false;
+  }
+  if (!relativePosix.includes("/") && relativePosix.endsWith(".md")) {
+    return false;
+  }
+  return true;
+}
+
+function copyDirectory(from, to, filter = null, baseDir = from) {
   if (!fs.existsSync(from)) {
     throw new Error(`Required directory not found: ${path.relative(rootDir, from)}`);
   }
@@ -37,12 +69,29 @@ function copyDirectory(from, to) {
   for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
     const source = path.join(from, entry.name);
     const target = path.join(to, entry.name);
+    const relativePosix = path.relative(baseDir, source).split(path.sep).join("/");
+    if (filter && !filter(relativePosix, entry.isDirectory())) {
+      continue;
+    }
     if (entry.isDirectory()) {
-      copyDirectory(source, target);
+      copyDirectory(source, target, filter, baseDir);
     } else if (entry.isFile()) {
       fs.copyFileSync(source, target);
     }
   }
+}
+
+function collectRelativeFiles(dir, baseDir = dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectRelativeFiles(full, baseDir, out);
+    } else if (entry.isFile()) {
+      out.push(path.relative(baseDir, full).split(path.sep).join("/"));
+    }
+  }
+  return out;
 }
 
 function copyFileIfExists(from, targets) {
@@ -68,17 +117,19 @@ fs.rmSync(androidAssetsDir, { recursive: true, force: true });
 fs.mkdirSync(androidAssetsDir, { recursive: true });
 
 copyDirectory(nextStaticDir, path.join(androidAssetsDir, "next", "static"));
-copyDirectory(path.join(webDir, "public"), androidAssetsDir);
+copyDirectory(path.join(webDir, "public"), androidAssetsDir, shouldIncludePublicEntry);
 
 const htmlRoutes = [
   ["index.html", ["index.html"]],
   // Every /app address is the prerendered /workspace shell, as middleware.ts
   // rewrites it on the Web; there is no /app page of its own (#1403).
-  ["workspace.html", ["app.html", path.join("app", "index.html")]],
-  ["login.html", ["login.html", path.join("login", "index.html")]],
-  ["docs.html", ["docs.html", path.join("docs", "index.html")]],
-  ["download.html", ["download.html", path.join("download", "index.html")]],
-  ["console.html", ["console.html", path.join("console", "index.html")]],
+  // PackagedWebAssets.assetPathFor resolves every route to its root `.html` file,
+  // so duplicate `<route>/index.html` copies are omitted to keep APK size lean.
+  ["workspace.html", ["app.html"]],
+  ["login.html", ["login.html"]],
+  ["docs.html", ["docs.html"]],
+  ["download.html", ["download.html"]],
+  ["console.html", ["console.html"]],
 ];
 
 for (const [sourceName, targetNames] of htmlRoutes) {
@@ -93,11 +144,13 @@ if (!fs.existsSync(path.join(androidAssetsDir, "app.html"))) {
 }
 
 const buildIdPath = path.join(webDir, ".next", "BUILD_ID");
+const immutableStaticAssets = collectRelativeFiles(path.join(androidAssetsDir, "next", "static")).sort();
 const manifest = {
   version: canonicalVersion,
   buildId: fs.existsSync(buildIdPath) ? fs.readFileSync(buildIdPath, "utf8").trim() : null,
   generatedAt: new Date().toISOString(),
   startPath: "/app",
+  immutableStaticAssets,
 };
 
 fs.writeFileSync(

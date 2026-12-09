@@ -196,6 +196,78 @@ final class AttachmentStagingStore: @unchecked Sendable {
     }
 }
 
+private struct PendingPickJob: @unchecked Sendable {
+    let index: Int
+    let provider: NSItemProvider
+    let candidates: [String]
+    let suggestedName: String?
+}
+
+private final class BoundedPickRunner: @unchecked Sendable {
+    private let lock = NSLock()
+    private let jobs: [PendingPickJob]
+    private var nextIndex = 0
+    private var inFlight = 0
+    private let stagingStore: AttachmentStagingStore
+    private let batch: StagedURLBatch
+    private let onComplete: @Sendable () -> Void
+
+    init(
+        jobs: [PendingPickJob],
+        stagingStore: AttachmentStagingStore,
+        batch: StagedURLBatch,
+        onComplete: @escaping @Sendable () -> Void
+    ) {
+        self.jobs = jobs
+        self.stagingStore = stagingStore
+        self.batch = batch
+        self.onComplete = onComplete
+    }
+
+    func start(limit: Int) {
+        for _ in 0..<min(limit, jobs.count) {
+            scheduleNext()
+        }
+    }
+
+    private func scheduleNext() {
+        let job: PendingPickJob? = lock.withLock {
+            guard nextIndex < jobs.count else { return nil }
+            let current = jobs[nextIndex]
+            nextIndex += 1
+            inFlight += 1
+            return current
+        }
+        guard let job else { return }
+        NativeAttachmentPicker.loadProviderAttachment(
+            provider: job.provider,
+            candidates: job.candidates,
+            candidateIndex: 0,
+            inPlaceFallback: false,
+            suggestedName: job.suggestedName,
+            stagingStore: stagingStore
+        ) { outcome in
+            switch outcome {
+            case .staged(let url):
+                self.batch.record(index: job.index, url: url)
+            case .capacityReached:
+                self.batch.markCapacityExceeded()
+            case .failed:
+                self.batch.markFailed()
+            }
+            let completedAll: Bool = self.lock.withLock {
+                self.inFlight -= 1
+                return self.inFlight == 0 && self.nextIndex >= self.jobs.count
+            }
+            if completedAll {
+                self.onComplete()
+            } else {
+                self.scheduleNext()
+            }
+        }
+    }
+}
+
 private final class StagedURLBatch: @unchecked Sendable {
     private let lock = NSLock()
     private var urlsByIndex: [Int: URL] = [:]
@@ -499,7 +571,7 @@ final class NativeAttachmentPicker: NSObject {
         return presenter
     }
 
-    private static func normalizedImageData(_ image: UIImage) -> Data? {
+    nonisolated private static func normalizedImageData(_ image: UIImage) -> Data? {
         if image.imageOrientation == .up {
             return image.jpegData(compressionQuality: 0.92)
         }
@@ -511,7 +583,7 @@ final class NativeAttachmentPicker: NSObject {
         return rendered.jpegData(compressionQuality: 0.92)
     }
 
-    private static func timestampStem() -> String {
+    nonisolated private static func timestampStem() -> String {
         String(Int(Date().timeIntervalSince1970))
     }
 }
@@ -526,40 +598,28 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
                 return
             }
             let stagingStore = self.store
-            let group = DispatchGroup()
+            let selectedItems = Array(results.prefix(AttachmentStagingStore.maxBatchSelection))
+            let totalCount = selectedItems.count
             let batch = StagedURLBatch()
 
-            for (index, item) in results.prefix(AttachmentStagingStore.maxBatchSelection).enumerated() {
+            var jobs: [PendingPickJob] = []
+            jobs.reserveCapacity(totalCount)
+            for (index, item) in selectedItems.enumerated() {
                 let provider = item.itemProvider
                 let candidates = Self.candidateTypeIdentifiers(for: provider.registeredTypeIdentifiers)
                 guard !candidates.isEmpty else {
                     batch.markFailed()
                     continue
                 }
-                let suggestedName = provider.suggestedName
-                group.enter()
-                Self.loadProviderAttachment(
+                jobs.append(PendingPickJob(
+                    index: index,
                     provider: provider,
                     candidates: candidates,
-                    candidateIndex: 0,
-                    inPlaceFallback: false,
-                    suggestedName: suggestedName,
-                    stagingStore: stagingStore
-                ) { outcome in
-                    defer { group.leave() }
-                    switch outcome {
-                    case .staged(let url):
-                        batch.record(index: index, url: url)
-                    case .capacityReached:
-                        batch.markCapacityExceeded()
-                    case .failed:
-                        batch.markFailed()
-                    }
-                }
+                    suggestedName: provider.suggestedName
+                ))
             }
 
-            let totalCount = min(results.count, AttachmentStagingStore.maxBatchSelection)
-            group.notify(queue: .main) {
+            let finishBatch: @Sendable () -> Void = {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let outcome = batch.result(count: totalCount)
@@ -574,16 +634,31 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
                     }
                 }
             }
+
+            guard !jobs.isEmpty else {
+                finishBatch()
+                return
+            }
+
+            // Cap concurrent file staging / HEIC->JPEG conversions to avoid memory spikes
+            // and iOS Jetsam OOM kills on large multi-photo/video selections.
+            let runner = BoundedPickRunner(
+                jobs: jobs,
+                stagingStore: stagingStore,
+                batch: batch,
+                onComplete: finishBatch
+            )
+            runner.start(limit: 3)
         }
     }
 
-    private enum ProviderLoadOutcome {
+    enum ProviderLoadOutcome {
         case staged(URL)
         case capacityReached
         case failed
     }
 
-    nonisolated private static func loadProviderAttachment(
+    nonisolated static func loadProviderAttachment(
         provider: NSItemProvider,
         candidates: [String],
         candidateIndex: Int,
@@ -667,28 +742,30 @@ extension NativeAttachmentPicker: UIImagePickerControllerDelegate, UINavigationC
         didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
     ) {
         picker.dismiss(animated: true)
-        if let mediaURL = info[.mediaURL] as? URL {
-            let ext = mediaURL.pathExtension.isEmpty ? "mov" : mediaURL.pathExtension
-            let staged = try? store.stage(copying: mediaURL, suggestedName: "video-\(Self.timestampStem()).\(ext)")
-            finish(staged.map { [$0.fileURL] })
-            return
+        let stagingStore = store
+        let mediaURL = info[.mediaURL] as? URL
+        let imageURL = info[.imageURL] as? URL
+        let originalImage = info[.originalImage] as? UIImage
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let stagedURL: URL?
+            if let mediaURL {
+                let ext = mediaURL.pathExtension.isEmpty ? "mov" : mediaURL.pathExtension
+                stagedURL = (try? stagingStore.stage(copying: mediaURL, suggestedName: "video-\(Self.timestampStem()).\(ext)"))?.fileURL
+            } else if let imageURL {
+                stagedURL = (try? stagingStore.stage(copying: imageURL))?.fileURL
+            } else if let originalImage, let data = Self.normalizedImageData(originalImage) {
+                stagedURL = (try? stagingStore.stage(
+                    data: data,
+                    name: "photo-\(Self.timestampStem()).jpg",
+                    fallbackExtension: "jpg"
+                ))?.fileURL
+            } else {
+                stagedURL = nil
+            }
+            await MainActor.run {
+                self?.finish(stagedURL.map { [$0] })
+            }
         }
-        if let imageURL = info[.imageURL] as? URL {
-            let staged = try? store.stage(copying: imageURL)
-            finish(staged.map { [$0.fileURL] })
-            return
-        }
-        if let image = info[.originalImage] as? UIImage,
-           let data = Self.normalizedImageData(image) {
-            let staged = try? store.stage(
-                data: data,
-                name: "photo-\(Self.timestampStem()).jpg",
-                fallbackExtension: "jpg"
-            )
-            finish(staged.map { [$0.fileURL] })
-            return
-        }
-        finish(nil)
     }
 }
 

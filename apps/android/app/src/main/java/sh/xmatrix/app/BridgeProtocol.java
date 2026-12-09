@@ -41,10 +41,18 @@ final class BridgeProtocol {
     return new Request(id, method, payload == null ? new JSONObject() : payload);
   }
 
+  static String reply(String id, JSONObject response) {
+    try {
+      return new JSONObject().put("id", id).put("response", response).toString();
+    } catch (Exception error) {
+      return failureReply(id, error.getMessage());
+    }
+  }
+
   static String reply(String id, String responseJson) {
     try {
       JSONObject response = new JSONObject(responseJson);
-      return new JSONObject().put("id", id).put("response", response).toString();
+      return reply(id, response);
     } catch (Exception error) {
       return failureReply(id, error.getMessage());
     }
