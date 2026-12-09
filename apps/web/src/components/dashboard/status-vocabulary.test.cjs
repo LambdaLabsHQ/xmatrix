@@ -175,6 +175,21 @@ test("channel content surfaces do not paint bg-card over the shared paper canvas
   );
 });
 
+function findForbiddenMatches(files, checks) {
+  const offenders = [];
+  for (const file of files) {
+    const source = strippedOfComments(tree.read(file));
+    source.split("\n").forEach((line, index) => {
+      for (const check of checks) {
+        if (check.re.test(line)) {
+          offenders.push(`${tree.basename(file)}:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
+        }
+      }
+    });
+  }
+  return offenders;
+}
+
 test("embedded Memory windows stay flat paper slips without card borders, shadows, or glass", () => {
   /* Product owner ruling (2026-12-08): MemoryLiveBlockWindow inside Flows must
      follow xMatrix's flat paper-slip style — never `border`, `shadow-*`,
@@ -182,21 +197,12 @@ test("embedded Memory windows stay flat paper slips without card borders, shadow
      or `.rounded-{md,lg}` also opts into globals.css's glass card shadow). */
   const targets = tree.files(/memory-live-block-window\.tsx$/);
   assert.equal(targets.length, 1, "expected memory-live-block-window.tsx in web source tree");
-  const source = strippedOfComments(tree.read(targets[0]));
-  const offenders = [];
-  const FORBIDDEN = [
+  const offenders = findForbiddenMatches(targets, [
     { name: "outer border utility (triggers globals.css glass card shadow)", re: /(?:^|[\s"'`])border(?=$|[\s"'`])/u },
     { name: "shadow utility", re: /\bshadow-/u },
     { name: "card/white background", re: /\bbg-(?:card|white)\b|var\(--card\)/u },
     { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
-  ];
-  source.split("\n").forEach((line, index) => {
-    for (const check of FORBIDDEN) {
-      if (check.re.test(line)) {
-        offenders.push(`memory-live-block-window.tsx:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
-      }
-    }
-  });
+  ]);
   assert.deepEqual(
     offenders,
     [],
@@ -213,24 +219,13 @@ test("Codex Voice UI stays in-place on flat paper/PaperPopover without detached 
   const targets = tree.files(/codex-voice-(?:control|popover)\.tsx$/);
   assert.equal(targets.length, 2, "expected codex-voice-control.tsx and codex-voice-popover.tsx");
   assert.equal(tree.files(/codex-voice-dock\.tsx$/).length, 0, "detached codex-voice-dock.tsx must not return");
-  const FORBIDDEN = [
+  const offenders = findForbiddenMatches(targets, [
     { name: "floating card/popover background", re: /\bbg-(?:card|popover)\b/u },
     { name: "card/popover drop shadow", re: /\bshadow-(?:md|lg|xl|2xl)\b/u },
     { name: "outer border utility", re: /(?:^|[\s"'`])border(?:-[a-z0-9[\].]+)?(?=$|[\s"'`])/u },
     { name: "backdrop blur", re: /\bbackdrop-blur\b/u },
     { name: "spinning loader", re: /\b(?:Loader2|animate-spin)\b/u },
-  ];
-  const offenders = [];
-  for (const file of targets) {
-    const source = strippedOfComments(tree.read(file));
-    source.split("\n").forEach((line, index) => {
-      for (const check of FORBIDDEN) {
-        if (check.re.test(line)) {
-          offenders.push(`${tree.basename(file)}:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
-        }
-      }
-    });
-  }
+  ]);
   assert.deepEqual(
     offenders,
     [],
@@ -256,22 +251,11 @@ test("completion dropdown stays a flat PaperPopover with xmatrix-app portal scop
   assert.match(completionSrc, /\bxmatrix-app\b/u, "COMPLETION_PORTAL_CLASS must preserve .xmatrix-app scope");
   assert.doesNotMatch(completionSrc, /\bCOMPLETION_POPOVER_CARD_CLASS\b/u, "legacy shadowed COMPLETION_POPOVER_CARD_CLASS must stay retired");
 
-  const FORBIDDEN = [
+  const offenders = findForbiddenMatches([completionFile[0], optionFile[0], slashFile[0]], [
     { name: "popover/card background", re: /\bbg-(?:card|popover)\b/u },
     { name: "floating drop shadow", re: /\bshadow-(?:\[|sm|md|lg|xl|2xl)\b/u },
     { name: "backdrop blur", re: /\bbackdrop-blur-(?!none\b)/u },
-  ];
-  const offenders = [];
-  for (const file of [completionFile[0], optionFile[0], slashFile[0]]) {
-    const source = strippedOfComments(tree.read(file));
-    source.split("\n").forEach((line, index) => {
-      for (const check of FORBIDDEN) {
-        if (check.re.test(line)) {
-          offenders.push(`${tree.basename(file)}:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
-        }
-      }
-    });
-  }
+  ]);
   assert.deepEqual(
     offenders,
     [],
