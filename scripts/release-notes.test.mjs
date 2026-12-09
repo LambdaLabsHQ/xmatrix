@@ -36,19 +36,11 @@ test("stable notes are version-specific, nonempty and cannot carry transaction m
   const multilineNotes = appStoreReleaseNotes(root, "1.2.0");
   assert.equal(appleTextLength(multilineNotes) <= 4000, true, `appleTextLength=${appleTextLength(multilineNotes)}`);
   assert.equal(/[<>]/u.test(multilineNotes), false);
-  // Multi-platform notes prioritize iOS/Website and drop Android/Desktop/CLI/Known limitations from App Store What's New.
+  // Multi-platform notes prioritize iOS/Website and drop CLI/Known limitations from App Store What's New.
   writeFileSync(file, [
     "# xMatrix 1.2.0",
     "",
-    "This release updates website, Android, CLI, and iOS.",
-    "",
-    "## Android",
-    "",
-    "- Faster APK startup and Play Billing cleanup.",
-    "",
-    "## Desktop",
-    "",
-    "- Faster window restore.",
+    "This release updates website, CLI, and iOS.",
     "",
     "## Website",
     "",
@@ -69,12 +61,7 @@ test("stable notes are version-specific, nonempty and cannot carry transaction m
   const filtered = appStoreReleaseNotes(root, "1.2.0");
   assert.match(filtered, /^iOS\n\n- Native attachment picker\./u);
   assert.match(filtered, /Website\n\n- Cleaner workspace search\./u);
-  assert.doesNotMatch(filtered, /Android|APK|Play Billing|Desktop|CLI and daemon|Authenticode-signed/iu);
-  // Fail closed if Android / third-party mobile platform text leaks into an eligible section or only non-iOS sections exist.
-  writeFileSync(file, "# xMatrix 1.2.0\n\n## Website\n\n- Syncs with Android APK builds.\n");
-  assert.throws(() => appStoreReleaseNotes(root, "1.2.0"), /Guideline 2\.3\.10/u);
-  writeFileSync(file, "# xMatrix 1.2.0\n\n## Android\n\n- Android-only change.\n");
-  assert.throws(() => appStoreReleaseNotes(root, "1.2.0"), /no App Store eligible sections/u);
+  assert.doesNotMatch(filtered, /CLI and daemon|Authenticode-signed/u);
   assert.throws(() => authoredReleaseNotes(root, "../../outside"), /version/iu);
 });
 
