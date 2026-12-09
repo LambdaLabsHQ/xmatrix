@@ -953,10 +953,11 @@ final class WebContainerTests: XCTestCase {
     }
 
     func testColdLaunchNotificationDestinationResolvesWithoutLoadingPagesFirst() {
-        NotificationTaps.shared.tapped(["channelId": "chan-42"])
-        let pending = NotificationTaps.shared.takePending()
+        let taps = NotificationTaps()
+        taps.tapped(["channelId": "chan-42"])
+        let pending = taps.takePending()
         XCTAssertNotNil(pending)
-        XCTAssertNil(NotificationTaps.shared.takePending())
+        XCTAssertNil(taps.takePending())
         let target = pending.flatMap { NativeBridge.notificationDestination(from: $0) }
         XCTAssertTrue(target?.absoluteString.contains("chan-42") == true)
     }
