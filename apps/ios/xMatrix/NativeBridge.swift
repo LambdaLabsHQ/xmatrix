@@ -290,7 +290,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     @MainActor
     func updateMobileTabState(from payload: [String: Any]?) {
         let visible = boolValue(payload?["visible"])
-        let activeView = payload?["activeView"] as? String ?? "pages"
+        let activeView = payload?["activeView"] as? String ?? "messages"
         let statusLive = boolValue(payload?["statusLive"])
         let state = MobileTabState(visible: visible, activeView: activeView, statusLive: statusLive)
         onMobileTabStateChanged?(state)

@@ -3105,7 +3105,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
      first heading's place, so it takes the same room; otherwise every row
      drops by it when the catalog lands. */
   .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list > .app-list-section-heading:first-child,
-  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list > .app-list-skeleton:first-child .app-list-section-heading {
+  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list > section:first-child > .app-list-section-heading:first-child,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-chat-list > .app-list-skeleton:first-child .app-list-section-heading,
+  .xmatrix-app.xmatrix-app-shell .app-mobile-page-list .app-list-section-heading:first-child {
     min-height: calc(36px + var(--app-mobile-head-room) - 9px);
   }
 
