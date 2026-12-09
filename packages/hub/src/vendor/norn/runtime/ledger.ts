@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@882fd4d3418fb51c0e514c51524fa35dc5e50e0a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
@@ -6,7 +6,7 @@ import type { ReportForm } from "../frontend/check/forms.js";
 import type { Code } from "./code.js";
 import { slicesContinuation, type ContinuationHelpers, type ContinuationState } from "./continuation.js";
 import { mismatch, mismatchAll, type FormPathError } from "./form.js";
-import { advance, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
+import { advance, captureValue, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
 import { sha256 } from "./sha256.js";
 import { equal, eventKey, show, text, unit, variant, type Json, type Value } from "./value.js";
 
@@ -948,7 +948,7 @@ function applyOps(
         throw new ProgramError("scan reducer must return (nextState, option<out>)");
       }
       const [nextState, emitted] = pair.values;
-      scanStates?.set(op.stateKey, nextState);
+      if (scanStates) scanStates.set(op.stateKey, captureValue(machine, nextState));
       if (emitted.type !== "variant" || (emitted.name !== "None" && (emitted.name !== "Some" || emitted.args.length !== 1))) {
         throw new ProgramError("scan reducer must return (nextState, Some(value) | None)");
       }
@@ -956,7 +956,7 @@ function applyOps(
       current = emitted.args[0];
     }
   }
-  return current;
+  return captureValue(machine, current);
 }
 
 /**
@@ -1330,7 +1330,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           spawnOwner: childReq.id,
         });
         if (childOutcome.kind === "done") {
-          childReq.reply = { tag: "Answered", value: childOutcome.value };
+          childReq.reply = { tag: "Answered", value: captureValue(childMachine, childOutcome.value) };
           childReq.settledAt = now;
           cancelSpawnChildren(childReq.id);
         } else if (childOutcome.kind === "failed") {

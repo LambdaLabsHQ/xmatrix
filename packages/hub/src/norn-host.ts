@@ -617,8 +617,7 @@ function plainJsonToValue(raw: unknown): Value {
   if (typeof raw === "string") return text(raw);
   if (Array.isArray(raw)) return { type: "list", values: raw.map(plainJsonToValue) };
   if (typeof raw === "object") {
-    const fields: Record<string, Value> = {};
-    for (const [key, item] of Object.entries(raw as Record<string, unknown>)) fields[key] = plainJsonToValue(item);
+    const fields = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, plainJsonToValue(value)]));
     return { type: "record", fields };
   }
   return unit;
@@ -628,12 +627,10 @@ export const nornActionAnswer = (result: { summary: string; url?: string; data?:
   const fields: Record<string, Value> = {
     summary: text(result.summary),
     url: result.url ? { type: "variant", name: "Some", args: [text(result.url)] } : { type: "variant", name: "None", args: [] },
+    ...Object.fromEntries(Object.entries(result.data ?? {})
+      .filter(([key]) => key !== "summary" && key !== "url")
+      .map(([key, value]) => [key, plainJsonToValue(value)])),
   };
-  if (result.data) {
-    for (const [key, value] of Object.entries(result.data)) {
-      if (key !== "summary" && key !== "url") fields[key] = plainJsonToValue(value);
-    }
-  }
   return { tag: "Answered", value: { type: "record", fields } };
 };
 /** Why this host cannot do what a request asks of a connected app; undefined when it can try. */

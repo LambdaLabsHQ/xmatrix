@@ -6,7 +6,7 @@ import { createAuthorityDatabase, enqueueNornEventDeliveries, PostgresNornProgra
 import { fenceChannelRunsForStop } from "../../db/dist/channel-stop-fence.js";
 import { initialMessageSource } from "../../db/dist/runtime-initial-input.js";
 import { integration, isolatedPostgres, seedOwnedTestSpace } from "../../db/test/postgres-database.fixture.mjs";
-import { nornQuestionSource, nornStartLedger, nornStep } from "../src/norn-host.ts";
+import { nornActionAnswer, nornQuestionSource, nornStartLedger, nornStep } from "../src/norn-host.ts";
 
 const placement = { spaceId: "space", shardId: "shard-0", placementEpoch: 1 };
 const source = `switch run(@codex, "Review the design")->wait {
@@ -225,6 +225,44 @@ integration("a program's ledger, its delivery and its holder live in PostgreSQL,
     const [ended] = (await programs.channelWork(scope())).reports;
     assert.deepEqual([ended.programId, ended.ended.error], ["second", "Stopped in the conversation"]);
     assert.deepEqual(await sql("SELECT count(*)::int AS open FROM data.norn_requests WHERE settled_at IS NULL"), [{ open: 0 }]);
+  }));
+
+integration("reverse-order connector replies resume a fold from the stored continuation", () =>
+  conversation("norn_concurrent_reads", async ({ message, programs, scope }) => {
+    await message("program", 1, "user", "owner");
+    const source = `type query = {target: string, text: string}
+type output = {summary: string, url: option<string>, rows: json}
+let read: Actions.action<query, output> = Actions.action("cloudflare", "query_database")
+let first = Actions.read(read, {target: "fixture", text: "SELECT 1"})
+let second = Actions.read(read, {target: "fixture", text: "SELECT 2"})
+let left = first->wait?
+let right = second->wait?
+let combined = [left.summary, right.summary]->List.fold("", (acc, entry) => acc ++ entry)
+let marker = JSON.asList(right.rows)->Option.flatMap(rows => switch rows {
+  | [row] => JSON.get(row, "__proto__")->Option.flatMap(JSON.asString)
+  | _ => None
+})->Option.withDefault("missing")
+combined ++ ":" ++ marker`;
+    const state = await programs.start({ ...scope(), authorKind: "user", authorId: "owner", authorityUserId: "owner",
+      source, ledger: nornStartLedger }, nornStep());
+    assert.equal(state.status, "running");
+    const { deliveries } = await programs.channelWork(scope());
+    assert.equal(deliveries.length, 2);
+    const byQuery = new Map(deliveries.map(delivery => [delivery.request.action.input.fields.text.value, delivery]));
+    const finish = (query, response) => {
+      const delivery = byQuery.get(query);
+      assert.ok(delivery);
+      return programs.advance(scope(), nornStep({
+        requestId: delivery.requestId, epoch: delivery.epoch, reply: nornActionAnswer(response),
+      }));
+    };
+    assert.equal((await finish("SELECT 2", { summary: "right", data: { rows: [JSON.parse('{"__proto__":"kept"}')] } })).status, "running");
+    assert.deepEqual((await programs.channelWork(scope())).deliveries.map(delivery => delivery.requestId),
+      [byQuery.get("SELECT 1").requestId]);
+    assert.equal((await finish("SELECT 1", { summary: "left", data: { rows: [] } })).status, "completed");
+    const { reports } = await programs.channelWork(scope());
+    assert.equal(reports.length, 1);
+    assert.deepEqual(reports[0].ended.result, { type: "string", value: "leftright:kept" });
   }));
 
 integration("work that broke off is handed on once, and in a Page program's conversation the Agent that worked last stays", () =>
