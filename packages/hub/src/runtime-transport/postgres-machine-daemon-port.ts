@@ -26,6 +26,8 @@ import type { Env } from "../types";
 import { channelAboutAnswered, channelAboutRequest } from "../channel-about";
 import { memoryOrganizerAnswered } from "../memory-organizer";
 import { memoryOrganizerRequest } from "../memory-organizer-policy";
+import { spaceDreamAnswered } from "../space-dream";
+import { spaceDreamRequest } from "../space-dream-policy";
 import {
   machineDaemonRouteKey,
   type MachineDaemonAuthorityPrincipal,
@@ -161,9 +163,11 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
         } } : {})
         : memoryOrganizerRequest(task.requestId)
           ? memoryOrganizerAnswered(input.env, task)
-          : pageBriefingRequest(task.requestId)
-            ? pageBriefingAnswered(input.env, task)
-            : pageSummaryAnswered(input.env, task),
+          : spaceDreamRequest(task.requestId)
+            ? spaceDreamAnswered(input.env, task)
+            : pageBriefingRequest(task.requestId)
+              ? pageBriefingAnswered(input.env, task)
+              : pageSummaryAnswered(input.env, task),
       terminateInstance: input.terminateInstance,
       quotaChanged: input.quotaChanged,
       observeAgentLaunchStage: (stage, outcome, durationMs) => recordAgentLaunchStage({
@@ -512,6 +516,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (running) return running;
     const taskKind = channelAboutRequest(message.requestId) ? "channel-about"
       : memoryOrganizerRequest(message.requestId) ? "memory-organizer"
+      : spaceDreamRequest(message.requestId) ? "space-dream"
       : pageBriefingRequest(message.requestId) ? "page-briefing" : "page-summary";
     const timer = setTimeout(() => reportError(
       new Error(`xMatrix text task result application exceeded its budget: ${taskKind} · ${ORDERED_SOCKET_OPERATION_BUDGET_MS} ms`),
