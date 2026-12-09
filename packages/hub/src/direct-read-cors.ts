@@ -70,8 +70,9 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "
   { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
   // Direct collaborative block edits skip the Web Worker proxy hop for instant diff wake-up.
   { method: "PATCH", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u },
-  // The bytes of an upload its intent admitted, into that intent's own scope.
+  // The bytes of an upload its intent admitted, into that intent's own scope (single PUT or multipart part PUT).
   { method: "PUT", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/scope\/[^/]+$/u },
+  { method: "PUT", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/multipart\/parts\/[1-9][0-9]*\/scope\/[^/]+$/u },
 ];
 
 /** A browser may keep the answer to a preflight this long; Chrome keeps it two hours at most. */

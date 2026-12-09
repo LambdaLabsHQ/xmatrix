@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   MAX_CLIENT_VIDEO_COMPRESSION_BYTES,
   MIN_CLIENT_VIDEO_COMPRESSION_BYTES,
+  isMobileVideoCompressionClient,
   prepareVideoAttachmentFile,
   shouldCompressVideoAttachment,
 } = require("./video-attachment-compression.ts");
@@ -27,6 +28,53 @@ test("shouldCompressVideoAttachment skips mobile, low-memory, small, oversized, 
   assert.equal(shouldCompressVideoAttachment({ ...base, fileSize: MAX_CLIENT_VIDEO_COMPRESSION_BYTES }), true);
   assert.equal(shouldCompressVideoAttachment({ ...base, hasVideoEncoder: false }), false);
   assert.equal(shouldCompressVideoAttachment({ ...base, aborted: true }), false);
+});
+
+test("isMobileVideoCompressionClient detects iPadOS desktop mode and native iOS shell alongside mobile UAs", () => {
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.4 Safari/605.1.15",
+        maxTouchPoints: 5,
+      },
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { innerWidth: 1366, matchMedia: () => ({ matches: false }) },
+    });
+    assert.equal(isMobileVideoCompressionClient(), true, "iPadOS desktop-mode UA must be classified as mobile");
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36",
+        maxTouchPoints: 0,
+      },
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        innerWidth: 1440,
+        matchMedia: () => ({ matches: false }),
+        xmatrixDesktop: { nativeAttachmentOpenPanel: true },
+      },
+    });
+    assert.equal(isMobileVideoCompressionClient(), true, "native iOS WKWebView shell must be classified as mobile");
+
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { innerWidth: 1440, matchMedia: () => ({ matches: false }) },
+    });
+    assert.equal(isMobileVideoCompressionClient(), false, "standard desktop browser stays eligible");
+  } finally {
+    if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    else delete globalThis.navigator;
+    if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+    else delete globalThis.window;
+  }
 });
 
 test("prepareVideoAttachmentFile bypasses mediabunny immediately on mobile clients even when VideoEncoder exists", async () => {
