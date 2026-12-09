@@ -583,6 +583,59 @@ export interface PageMigrationApplied {
 /** The Yjs shared type a page's live document lives in, in the page session and every editor. */
 export const PAGE_DOCUMENT_FRAGMENT = "prosemirror";
 
+export type EvaluatedValueKind =
+  | "unit"
+  | "bool"
+  | "int"
+  | "number"
+  | "string"
+  | "list"
+  | "record"
+  | "tuple"
+  | "variant"
+  | "time"
+  | "duration"
+  | "participant"
+  | "ref"
+  | "opaque";
+
+/** Bounded, typed JSON representation of an evaluated Norn or connector REPL value. */
+export interface EvaluatedValue {
+  readonly kind: EvaluatedValueKind;
+  /** Compact type or shape label, e.g. `record`, `list<20>`, `int`, `string`. */
+  readonly typeLabel: string;
+  /** Structured JSON-serializable payload (with `Answered(v)` unwrapped). */
+  readonly value: unknown;
+  /** Variant constructor name when `kind === "variant"`. */
+  readonly variantName?: string;
+  /** Total item count before truncation when `kind === "list"`. */
+  readonly totalItems?: number;
+  /** True when depth, list length, record keys, or string length were bounded. */
+  readonly truncated?: boolean;
+}
+
+/** Privacy-safe REPL metadata for a host app action request (`Actions.read` / `prepare` / `perform`). */
+export interface PageProgramRequestEffect {
+  readonly appId: string;
+  readonly appName: string;
+  readonly action: string;
+  readonly verb: "read" | "prepare" | "perform";
+  /** Optional Norn binding name (`let res = Actions.read(...)`). */
+  readonly binding?: string;
+  /** HTTP method or GraphQL/MCP verb parsed from the statement target. */
+  readonly method?: string;
+  /** Endpoint path, resource target, or MCP tool name (never credentials). */
+  readonly target?: string;
+  /** Server-side `select=...` projection expression if specified. */
+  readonly select?: string;
+  /** Human approval intent summary if specified. */
+  readonly intent?: string;
+  /** Compact zero-data shape of the settled response (e.g. `list<20>`, `record(4)`, `ok`). */
+  readonly shape?: string;
+  /** True when the underlying app read ran in private mode (raw payload omitted from public status). */
+  readonly private?: boolean;
+}
+
 /** One request of a Page's program: who holds it, what was asked, and how it ended. */
 export interface PageProgramRequest {
   holder: string;
@@ -592,9 +645,13 @@ export interface PageProgramRequest {
   by: string | null;
   /** How it ended; null while it is open. */
   outcome: "answered" | "refused" | "broke" | "no_reply" | "cancelled" | "revoked" | null;
-  /** The answer, or the reason it was refused or could not be done. */
+  /** The answer, or the reason it was refused or could not be done. Private app reads omit raw data. */
   reply: string | null;
   settledAt: string | null;
+  /** Wall-clock latency in milliseconds once settled. */
+  durationMs?: number;
+  /** Structured app effect signature when this request targeted a connected app. */
+  effect?: PageProgramRequestEffect;
 }
 
 /**
@@ -796,6 +853,10 @@ export interface PageProgramStatus {
   problem?: string;
   /** How its program ended: the result, or why it stopped. */
   result?: string;
+  /** Typed, structured return value once the program completes cleanly (`Answered(v)` unwrapped). */
+  evaluated?: EvaluatedValue;
+  /** Total wall-clock duration in milliseconds from program start to completion. */
+  durationMs?: number;
   /** Each request the program made, oldest first. */
   requests: PageProgramRequest[];
   /** What it does from here on, beginning with what it waits for now. Empty once it has ended. */

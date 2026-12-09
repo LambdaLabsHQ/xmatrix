@@ -209,7 +209,7 @@ import {
 import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
 import { collectOpenRedexes, resolveDocumentOpeningAnchor } from "./live-redex-index";
 import { FlowGitHubFileContext } from "./flow-github-file-embed";
-import { carriesNornBlock, MessageProgramFlowProvider, useChannelMessagePrograms } from "./message-program-flow";
+import { carriesNornBlock, ExecutableBlockSurface, useChannelMessagePrograms } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
   BlockEditedTimestamp,
@@ -4558,18 +4558,12 @@ const MessageRow = memo(function MessageRow({
         <FlowGitHubFileContext.Provider value={readGitHubFile}>
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
-            {programSpaceId && token && message.messageId ? (
-              <MessageProgramFlowProvider
-                spaceId={programSpaceId}
-                programId={message.messageId}
-                token={token}
-                userId={viewerUserId}
-                hasRunBlocks={richMessage.nornRunBlockCount > 0}
-                render={renderProgramText}
-              >
-                {richMessage.content}
-              </MessageProgramFlowProvider>
-            ) : richMessage.content}
+            <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
+              allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
+              messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
+              renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
+              {richMessage.content}
+            </ExecutableBlockSurface>
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
         </FlowGitHubFileContext.Provider>

@@ -705,11 +705,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .program-flow-step:is([data-kind="end"], [data-kind="again"], [data-kind="more"]) .program-flow-title,
 .program-flow-step[data-kind="ended"]:is([data-state="starting"], [data-state="running"], [data-state="draining"]) .program-flow-title { font-weight: 400; }
 
-/* In a conversation the flow stands over the program's text, the two one tinted surface. */
-.xmatrix-app .rich-message .message-program-flow:not(:empty) + .message-code-block {
+/* In a conversation the evaluation panel sits fused directly below the program's code block. */
+.xmatrix-app .rich-message .message-code-block + .message-program-flow {
   margin-top: 0;
-  border-top-left-radius: 0 !important;
-  border-top-right-radius: 0 !important;
 }
 
 /* A GitHub file the page embeds (§6.5): text on the page's paper, with its

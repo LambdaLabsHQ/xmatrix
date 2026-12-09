@@ -1,9 +1,11 @@
 import { NORN_REMOVED_FROM_PAGE, PostgresNornProgramRepository, PostgresPageRepository, readDeletedConversations, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, type PagePrincipal } from "@xmatrix/db";
 import { NORN_ASK_MESSAGE_PREFIX, type NornRequestView, type PageProgramBranchStatus, type PageProgramRequest, type PageProgramStatus, type PageScheduleProblem } from "@xmatrix/protocol";
+import { getAppConnectorProvider } from "./app-connectors";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { effectivelyRestricted } from "./page-restriction";
 import { deterministicConversationId } from "./deterministic-id";
 import { ensureAndWakeNornBranches, type NornBranchChannel } from "./norn-branches";
+import { extractActionBindings, extractAppRequestEffect, nornValueToEvaluatedValue } from "./norn-evaluated-value";
 import { revalidatePageFactHolds, seedPageFactsForProgram } from "./norn-facts";
 import {
   checkNornProgram, collectSpaceLibraries, diffNornProgramUpgrade, nornAsking, nornBlocks, nornBlockSource, nornRequestCard, nornRequestWords,
@@ -312,16 +314,45 @@ type ProgramLedger = Ledger & {
   requestBranches?: Record<string, string>;
 };
 
-function formatProgramRequest(request: LedgerRequest): PageProgramRequest {
+function formatProgramRequest(request: LedgerRequest, binding?: string): PageProgramRequest {
+  const effect = request.action
+    ? extractAppRequestEffect(request, getAppConnectorProvider(request.action.app)?.name ?? request.action.app, binding)
+    : undefined;
+  const durationMs = request.settledAt !== null && Number.isFinite(request.openedAt)
+    ? Math.max(0, request.settledAt - request.openedAt)
+    : undefined;
+  // `Actions.read` runs in private mode (norn-actions.ts): never expose raw private payloads in public program status.
+  const omitPrivateReadReply = Boolean(request.action && request.verb === "read" && request.reply?.tag === "Answered");
   return {
     ...nornRequestWords(request),
     askedAt: new Date(request.openedAt).toISOString(),
     by: request.by === null ? null : new Date(request.by).toISOString(),
     outcome: request.reply === null ? null : OUTCOMES[request.reply.tag],
-    reply: request.reply === null ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
+    reply: request.reply === null || omitPrivateReadReply ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
       : "reason" in request.reply ? request.reply.reason : null,
     settledAt: request.settledAt === null ? null : new Date(request.settledAt).toISOString(),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(effect ? { effect } : {}),
   };
+}
+
+function formatProgramRequests(requests: readonly LedgerRequest[], source?: string): PageProgramRequest[] {
+  const bindings = source ? extractActionBindings(source) : [];
+  const cursors: Record<"read" | "prepare" | "perform", number> = { read: 0, prepare: 0, perform: 0 };
+  const byVerb: Record<"read" | "prepare" | "perform", string[]> = { read: [], prepare: [], perform: [] };
+  for (const entry of bindings) byVerb[entry.verb].push(entry.binding);
+  return requests.map(request => {
+    let binding: string | undefined;
+    if (request.action && (request.verb === "read" || request.verb === "prepare" || request.verb === "perform")) {
+      const list = byVerb[request.verb];
+      const index = cursors[request.verb];
+      if (index < list.length) {
+        binding = list[index];
+        cursors[request.verb] = index + 1;
+      }
+    }
+    return formatProgramRequest(request, binding);
+  });
 }
 
 function buildBranchStatuses(
@@ -351,7 +382,7 @@ function buildBranchStatuses(
         scope: entry.scope,
         channelId: entry.channelId,
         state,
-        requests: branchReqs.map(formatProgramRequest),
+        requests: formatProgramRequests(branchReqs),
       };
     })
     .sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
@@ -390,14 +421,23 @@ function programStatus(name: string, source: string, problem: string | undefined
     : { refusal: problem };
   const now = Date.now();
   const branches = buildBranchStatuses(ledger, pageTitles);
+  const sortedRequests = Object.values(ledger?.requests ?? {}).filter(request => request.verb !== "spawn")
+    .sort((a, b) => a.openedAt - b.openedAt);
+  const evaluated = ledger?.ended && !ledger.ended.error && ledger.ended.result
+    ? nornValueToEvaluatedValue(ledger.ended.result)
+    : undefined;
+  const durationMs = ledger?.ended && Number.isFinite(ledger.startedAt)
+    ? Math.max(0, ledger.ended.at - ledger.startedAt)
+    : undefined;
   return {
     name,
     ...(program ? { channelId: program.channelId } : {}),
     state: draining ? "draining" : program ? program.state as PageProgramStatus["state"] : "not_started",
     ...("refusal" in checked ? { problem: checked.refusal } : {}),
     ...(ledger?.ended ? { result: ledger.ended.error ?? (ledger.ended.result ? resultText(ledger.ended.result) : "") } : {}),
-    requests: Object.values(ledger?.requests ?? {}).filter(request => request.verb !== "spawn")
-      .sort((a, b) => a.openedAt - b.openedAt).map(formatProgramRequest),
+    ...(evaluated ? { evaluated } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    requests: formatProgramRequests(sortedRequests, source),
     next: draining || "refusal" in checked ? [] : nornFlow(checked.code, ledger ?? nornStartLedger(now), now),
     ...(branches.length ? { branches } : {}),
     ...(openCards?.length ? { openCards } : {}),

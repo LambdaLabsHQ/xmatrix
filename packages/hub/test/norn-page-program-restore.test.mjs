@@ -10,6 +10,7 @@ async function sync(program, body = BODY, { restoreResult = true } = {}) {
   const calls = [];
   const load = await compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url));
   const hostMod = await import("../src/norn-host.ts");
+  const evalMod = await import("../src/norn-evaluated-value.ts");
   const valueMod = await import("../src/vendor/norn/runtime/value.ts");
   const { syncPagePrograms, messageProgramStatuses } = load(name => ({
     "@xmatrix/db": {
@@ -32,8 +33,10 @@ async function sync(program, body = BODY, { restoreResult = true } = {}) {
       readPageNornPrograms: async () => program ? [program] : [],
     },
     // The sync's own collaborators: the ids it derives are its inputs joined, so a new run's id shows its number.
+    "./app-connectors": { getAppConnectorProvider: () => undefined },
     "./deterministic-id": { deterministicConversationId: async (...parts) => parts.join(":") },
     "./norn-branches": { ensureAndWakeNornBranches: async () => {} },
+    "./norn-evaluated-value": evalMod,
     "./norn-facts": { seedPageFactsForProgram: async () => {}, revalidatePageFactHolds: async () => [] },
     "./norn-host": hostMod, "./vendor/norn/runtime/value": valueMod, "./norn-plan": { nornFlow: () => [{ kind: "end", failed: false, result: "" }] },
     "./product-message-append": { dispatchProductMessageAppend: async () => new Response(null, { status: 200 }) },
