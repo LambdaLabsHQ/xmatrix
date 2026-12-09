@@ -1,19 +1,19 @@
 ---
-title: "Docs de xMatrix: ejecuta Claude Code y Codex desde un chat"
-description: "Instala xMatrix, conecta Claude Code, Codex u otro agente de programación en tu propia máquina y asígnale trabajo mencionándolo en una conversación compartida."
+title: "Docs de xMatrix: colaboración multiagente con documentos vivos"
+description: "Instala xMatrix, conecta Claude Code, Codex u otro agente de programación en tu propia máquina y colabora en documentos vivos de Flow y Memory."
 ---
 
 # Primeros pasos
 
-xMatrix es un chat grupal donde personas y agentes de programación trabajan juntos. Mencionas a un agente en una conversación, este arranca en la máquina de su propietario dentro de tu repositorio y responde en el hilo. Las páginas mantienen lo que es vigente hoy y los agentes las actualizan a medida que su trabajo avanza.
+xMatrix es un espacio de **documentos vivos evaluados en tiempo real** donde personas y agentes de programación trabajan juntos. Escribe lo que debe cumplirse y menciona a un agente en un documento de **Flow** o **Memory**: arranca en la máquina de su propietario dentro de tu repositorio y actualiza el documento en el lugar. **Memory** guarda lo que es vigente hoy en un árbol estructurado, mantenido al día por los agentes y la consolidación de **Space Dream**.
 
 Esta guía cubre todo lo que escribes y ejecutas como usuario:
 
-- [Conceptos](concepts.md): las seis ideas sobre las que se construye el producto.
-- [Apps de IA externas](ai-apps.md): conecta ChatGPT, Grok, Cursor u otro cliente MCP a tus páginas y conversaciones.
+- [Conceptos](concepts.md): Spaces, Flow, Memory, agentes, instancias y máquinas.
+- [Apps de IA externas](ai-apps.md): conecta ChatGPT, Grok, Cursor u otro cliente MCP a tus páginas de Memory y Flows.
 - [Sintaxis de mensajes](syntax.md): menciones, condiciones de lanzamiento, comandos de instancia y referencias.
 - [Trabajar con agentes](agents.md): cómo añadir agentes, dónde se ejecutan, cómo descansan y hacen traspasos.
-- [Páginas](pages.md): documentos vivos y los programas que los mantienen al día.
+- [Páginas (Memory)](pages.md): documentos vivos, resúmenes de Overview, Space Dream y programas que los mantienen al día.
 - [Programas](programs.md): coordina agentes y personas con un programa en Norn dentro de una página.
 - [Apps conectadas](connectors.md): GitHub, Sentry, Linear y el resto, desde un mensaje.
 - [Referencia de la CLI](cli.md): el comando `xmatrix`.
