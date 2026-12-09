@@ -167,7 +167,8 @@ import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
-import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "@/components/pages/page-overview-model";
+import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
+import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
 import { searchWorkspacePages } from "./workspace-message-search";
@@ -918,13 +919,36 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // The Machines the Machines view lists for this Space, scoped the same way, so
   // a Machine tag only links where that view has the Machine's page.
   // One value while the Machines are the same: a message changes `channels`, not them.
+  const spaceScopedMachines = useMemo(
+    () => machinesInSpace(machines, spaceChannelIdSet(channels, currentSpaceId), { ownerUserId: user?.id }),
+    [channels, currentSpaceId, machines, user?.id],
+  );
+  const overviewActive = view === "pages" && (selectedPageId === null || selectedPageId === OVERVIEW_PAGE_ID);
+  const overviewFleetStatus = useFleetStatus({
+    catalog: registrationCatalog.data,
+    machines: spaceScopedMachines,
+    channels: spaceChannels,
+    events,
+    active: overviewActive,
+  });
+  const overviewSystem = useMemo(
+    () => overviewSystemStatus({
+      machines: spaceScopedMachines,
+      workingOn: overviewFleetStatus.workingOn,
+      workingAgents: overviewFleetStatus.workingCount,
+      busyMachines: overviewFleetStatus.busy,
+      onOpenFleet: () => changeAppViewRef.current("status"),
+      onOpenMachine: (machineId) => changeAppViewRef.current("machines", machineId),
+    }),
+    [spaceScopedMachines, overviewFleetStatus.workingOn, overviewFleetStatus.workingCount, overviewFleetStatus.busy],
+  );
   const machineTargetsRef = useRef<MachineLinks["machines"]>([]);
   const machineTargets = useMemo(() => {
-    const targets = machinesInSpace(machines, spaceChannelIdSet(channels, currentSpaceId), { ownerUserId: user?.id })
+    const targets = spaceScopedMachines
       .flatMap((machine) => machine.machineId ? [{ machineId: machine.machineId, ownerUserId: machine.daemon?.userId }] : []);
     if (!sameValue(machineTargetsRef.current, targets)) machineTargetsRef.current = targets;
     return machineTargetsRef.current;
-  }, [channels, currentSpaceId, machines, user?.id]);
+  }, [spaceScopedMachines]);
   const machineLinks = useMemo<MachineLinks>(() => ({
     machines: machineTargets,
     onOpenMachine: (machineId) => changeAppViewRef.current("machines", machineId),
@@ -2740,7 +2764,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesViewSurface = (
     <LiveWorkControlsContext.Provider value={liveWorkControls}>
     <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
-      overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
+      overview={{ channels: spaceChannels, systemStatus: overviewSystem, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
         onLand: () => {
           if (selectedPageIdRef.current === null) openPage(OVERVIEW_PAGE_ID, { replace: true });
         },
