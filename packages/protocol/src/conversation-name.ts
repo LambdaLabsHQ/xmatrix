@@ -45,6 +45,7 @@ export function automaticConversationName(body: string): string {
   const said = withoutDiscussionHeads(body) || body;
   const withoutSummons = stripSummonMentions(said);
   const line = postgresJsonText(withoutSummons.split("\n").map((value) => stripMarkdownImages(value)
+    .replace(/\\$/u, "")
     .replace(/[@＠][^\s]+/gu, "")
     .replace(/[`*_#>[\]()]/gu, "")
     .replace(/\s+/gu, " ")

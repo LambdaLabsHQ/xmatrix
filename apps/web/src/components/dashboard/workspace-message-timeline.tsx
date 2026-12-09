@@ -2157,7 +2157,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onNavigateAdjacentBlock={isLiveEditingRow && message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
             const target = findAdjacentCoEditableRow(rows, message.messageId!, direction);
             if (!target?.messageId) {
-              if (direction === "down" && onFocusTailComposer) {
+              if (direction === "down" && effectiveTailSlot && onFocusTailComposer) {
                 closeLiveEditBlock(message.messageId);
                 onFocusTailComposer();
                 return true;

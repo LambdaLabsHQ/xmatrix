@@ -192,11 +192,12 @@ test.describe("what an agent is good at, in Chinese", () => {
   });
 });
 
-test("real-time WYSIWYG auto-commit preserves an explicit machine selection without manual send", async ({ page }) => {
+test("landing a declarative summon preserves an explicit machine selection without a Send button", async ({ page }) => {
   const { draft, locations } = await canonicalComposer(page);
   await selectMacBook(page, draft);
   await draft.fill("@codex task");
   await draft.press("Escape");
+  await draft.press("Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "routing-source")).length, { timeout: 5_000 }).toBe(1);
   const request = (await fixtureRequestBodies(page, "routing-source"))[0];
   expect(request.body).toBe("@codex task");
