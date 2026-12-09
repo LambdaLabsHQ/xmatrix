@@ -245,6 +245,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [pageConversationDocked, setPageConversationDocked] = useState(false);
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
+  const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
+  useEffect(() => {
+    setChannelHistoryOpen(false);
+  }, [model.selectedChannel?.id]);
   const {
     children,
     user,
@@ -2442,11 +2446,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onWarmChannels={warmChannels}
     />
   );
-
-  const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
-  useEffect(() => {
-    setChannelHistoryOpen(false);
-  }, [selectedChannel?.id]);
 
   // One conversation surface, shown as the Conversations view or docked beside
   // the page it is about (on a phone, pushed over the page).
