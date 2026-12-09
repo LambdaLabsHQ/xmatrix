@@ -7,6 +7,7 @@ import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
+import { FlowHistoryView } from "./flow-history-view";
 import {
   spaceRoleFor as transferSpaceRole,
   uploadDocumentAttachment,
@@ -2442,12 +2443,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     />
   );
 
+  const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
+  useEffect(() => {
+    setChannelHistoryOpen(false);
+  }, [selectedChannel?.id]);
+
   // One conversation surface, shown as the Conversations view or docked beside
   // the page it is about (on a phone, pushed over the page).
   const renderConversationSurface = (placement: "main" | "beside-page") => {
     const canDockDesktopDetails = !companion && placement === "main" && isDesktopDetailsRailViewport;
     const channelDetailsOpen = canDockDesktopDetails ? desktopDetailsOpen : mobileChannelDetailsOpen;
     const isDraftSurface = placement === "main" && isMainDraftChannel;
+    const showingChannelHistory = Boolean(!companion && placement === "main" && !isDraftSurface && channelHistoryOpen && selectedChannel && token);
     const draftHeadingLabel = newConversationTitleBody.trim()
       ? automaticConversationName(newConversationTitleBody)
       : "New flow";
@@ -2551,11 +2558,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onOpenSearch={openWorkspaceSearch}
         />
       )}
+      {showingChannelHistory && selectedChannel && token ? (
+        <FlowHistoryView
+          channelId={selectedChannel.id}
+          token={token}
+          revisionKey={timeline.length}
+          phone={isMobileViewport}
+          onClose={() => setChannelHistoryOpen(false)}
+        />
+      ) : (
+      <>
       {!companion && !isDraftSurface && selectedChannel && (
         <ChannelHeader
           channel={selectedChannel}
           spaces={spaces}
           currentUserId={user.id}
+          onOpenHistory={placement === "main" && token ? () => setChannelHistoryOpen(true) : undefined}
           onOpenSearch={openWorkspaceSearch}
           onRename={renameSelectedChannel}
           onVisibilityChange={changeSelectedVisibility}
@@ -2719,6 +2737,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </>
       );
       })()}
+      </>
+      )}
       </AnimationActivityScope>
   </DocumentSurface>
     );
