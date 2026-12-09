@@ -5,7 +5,7 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useChannelForComposer, useRealtimeChannel } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
-import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "./row-frames";
+import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useReportHumanWorkingCursor } from "./use-working-cursor";
 import { useSystemBackHandler } from "./use-system-back";
@@ -122,7 +122,6 @@ import { BranchBadge, UsageMeterFill } from "./status-tag";
 import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
 
 import {
-  ChevronLeft,
   Clock,
   CornerDownRight,
   FileText,
@@ -2708,81 +2707,47 @@ export const ChannelDetails = memo(function ChannelDetails({
       </div>
   );
 
-  if (mobileOverlayOpen && onCloseMobileOverlay) {
-    // Precompute so the mobile sheet can show the channel name without the
-    // desktop rail pattern that layout tests forbid (`#{channelTitle(...)}`).
-    const mobileOverlayChannelLabel = `#${channelTitle(channel)}`;
-    const overlayHeading = mobileOverlayMode === "collaborators"
-      ? "Collaborators"
-      : runsOnlyOverlay
-        ? "Runs"
-        : "Channel details";
-    return createPortal(
-      <div
-        className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex justify-end bg-black/15"
-        role="dialog"
-        aria-modal="true"
-        aria-label={overlayHeading}
-        data-mobile-overlay-mode={mobileOverlayMode}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) onCloseMobileOverlay();
-        }}
-      >
-        <div
-          data-details-drawer="overlay"
-          className="app-details app-mobile-channel-details-surface flex min-h-0 w-full flex-col bg-background md:max-w-[22rem] md:border-l md:border-border md:shadow-xl"
-        >
-          <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 px-4 py-3">
-            <button
-              type="button"
-              title="Back to channel"
-              aria-label="Back to channel"
-              onClick={onCloseMobileOverlay}
-              className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted/30 hover:text-foreground"
-            >
-              <ChevronLeft className="size-5" />
-            </button>
-            <div className="min-w-0 flex-1">
-              <h2 className="truncate text-base font-semibold">{overlayHeading}</h2>
-              <p className="truncate text-sm text-muted-foreground" title={mobileOverlayChannelLabel}>
-                {mobileOverlayChannelLabel}
-              </p>
-            </div>
-            {!runsOnlyOverlay && onOpenSearch && (
-              <button
-                type="button"
-                title="Search workspace"
-                aria-label="Search workspace"
-                onClick={() => {
-                  onCloseMobileOverlay();
-                  onOpenSearch();
-                }}
-                className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground active:opacity-70"
-              >
-                <Search className="size-5" aria-hidden="true" />
-              </button>
-            )}
-          </header>
-          <div className="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col">
-            {detailsBody}
-          </div>
-        </div>
-      </div>,
-      document.body
-    );
-  }
+  // Precompute so the mobile sheet can show the channel name without the
+  // desktop rail pattern that layout tests forbid (`#{channelTitle(...)}`).
+  const mobileOverlayChannelLabel = `#${channelTitle(channel)}`;
+  const overlayHeading = mobileOverlayMode === "collaborators"
+    ? "Collaborators"
+    : runsOnlyOverlay
+      ? "Runs"
+      : "Channel details";
 
   return (
-    <aside
-      aria-label="Channel details"
-      data-details-drawer="docked"
-      className={cn(
-        DESKTOP_DETAILS_DRAWER_CLASS_NAME,
-        wideOnly ? "2xl:flex" : "xl:flex"
-      )}
+    <DocumentDetailsDrawerFrame
+      ariaLabel="Channel details"
+      overlayAriaLabel={overlayHeading}
+      overlayTitle={overlayHeading}
+      overlaySubtitle={mobileOverlayChannelLabel}
+      backLabel="Back to channel"
+      overlayOpen={Boolean(mobileOverlayOpen && onCloseMobileOverlay)}
+      overlayMode={mobileOverlayMode}
+      wideOnly={wideOnly}
+      overlayPanelClassName="md:shadow-xl"
+      overlayBodyClassName="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col"
+      headerAction={
+        !runsOnlyOverlay && onOpenSearch && onCloseMobileOverlay ? (
+          <button
+            type="button"
+            title="Search workspace"
+            aria-label="Search workspace"
+            onClick={() => {
+              onCloseMobileOverlay();
+              onOpenSearch();
+            }}
+            className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground active:opacity-70"
+          >
+            <Search className="size-5" aria-hidden="true" />
+          </button>
+        ) : undefined
+      }
+      onCloseOverlay={onCloseMobileOverlay}
     >
       {detailsBody}
-    </aside>
+    </DocumentDetailsDrawerFrame>
   );
 });
 
