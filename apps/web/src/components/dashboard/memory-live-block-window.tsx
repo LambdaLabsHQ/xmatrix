@@ -27,6 +27,8 @@ import { statusInkClass } from "@/components/ui/status-tone";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { DocumentComposeContext } from "./document-block-controls";
+import type { InlineRowCursorDescriptor } from "./channel-attention-projection";
+import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
 import {
@@ -121,6 +123,8 @@ export interface MemoryLiveBlockWindowProps {
   readonly embeddedInEditCard?: boolean;
   /** Reader-facing Memory interaction kind (e.g. updated, read, referenced, linked). */
   readonly activity?: MemoryWindowActivity | null;
+  /** Live Agent cursors currently focused on this Memory page/section from the host Flow. */
+  readonly activeCursors?: readonly InlineRowCursorDescriptor[];
   readonly className?: string;
 }
 
@@ -161,6 +165,7 @@ export function MemoryLiveBlockWindow({
   hideWhenUnavailable = false,
   embeddedInEditCard = false,
   activity = null,
+  activeCursors,
   className,
 }: MemoryLiveBlockWindowProps) {
   const depth = useMemoryTransclusionDepth();
@@ -644,6 +649,7 @@ export function MemoryLiveBlockWindow({
       data-memory-embed="true"
       data-memory-slice="true"
       data-memory-activity={effectiveActivity}
+      data-memory-live-cursor={activeCursors?.length ? "true" : undefined}
       data-page-id={pageId}
       data-block-id={openTargetBlock ?? undefined}
       data-slice-truncated={isFocusedExcerpt ? "true" : undefined}
@@ -686,6 +692,29 @@ export function MemoryLiveBlockWindow({
             className="size-3.5 shrink-0 text-muted-foreground/75 transition-colors group-hover/crumb:text-foreground"
           />
         </button>
+
+        {activeCursors && activeCursors.length > 0 && (
+          <span
+            data-testid="memory-live-window-cursors"
+            className="inline-flex flex-wrap items-center gap-1"
+          >
+            {activeCursors.map((cursor) => (
+              <PageCollaborativeCursor
+                key={`${cursor.actorKind}:${cursor.actorId}`}
+                actorKey={`${cursor.actorKind}:${cursor.actorId}`}
+                blockId={`memory:${pageId}:${openTargetBlock ?? ""}`}
+                color={cursor.color}
+                actorKind={cursor.actorKind}
+                label={cursor.label}
+                statusText={cursor.verbText}
+                face={cursor.face}
+                liveInstanceId={cursor.liveInstanceId}
+                persistedWorkStartedAt={cursor.persistedWorkStartedAt}
+                live
+              />
+            ))}
+          </span>
+        )}
 
         <div className="-mr-1.5 flex shrink-0 items-center gap-1">
           {saveMutation.isPending && (

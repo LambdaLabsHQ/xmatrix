@@ -13,7 +13,7 @@ import {
 } from "./block-placement-fanout";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
-import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageDatabaseOptions, recordMemoryCursorTrail, sessionCall, sessionPrincipal } from "./index-routes-pages";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
@@ -68,7 +68,7 @@ async function resolvePlacementAuth(c: HubContext) {
         id: resolved.id,
         ...(resolved.label ? { label: resolved.label } : {}),
       };
-  return { principal, agentRun: authUser.agentRun };
+  return { authUser, principal, agentRun: authUser.agentRun };
 }
 
 async function resolvePlacementPrincipal(c: HubContext): Promise<BlockPlacementPrincipal> {
@@ -175,7 +175,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/blocks/:blockId`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
-      const { principal, agentRun } = await resolvePlacementAuth(c);
+      const { authUser, principal, agentRun } = await resolvePlacementAuth(c);
       const result = await repo.readContainerBlock({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -191,6 +191,36 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           verb: "reading",
           source: "explicit_read",
         });
+        if (result.block.containerKind === "page") {
+          const targetSlug = result.block.headingSlug?.trim() || "";
+          const tasks: Promise<unknown>[] = [];
+          if (c.env.RELAY_PAGE_SESSION) {
+            tasks.push(sessionCall(c.env, spaceId, containerId, "/internal/view", {
+              principal: sessionPrincipal(authUser),
+              blockId: targetSlug,
+            }));
+          }
+          if (agentRun.channelId) {
+            tasks.push(recordMemoryCursorTrail(c.env, {
+              requestId: crypto.randomUUID(),
+              spaceId,
+              conversationId: agentRun.channelId,
+              principal: runPrincipalOf(authUser),
+              entries: [{
+                pageId: containerId,
+                blockId: targetSlug || blockId,
+                verb: "reading",
+                scope: "block",
+              }],
+            }));
+          }
+          const combined = Promise.allSettled(tasks).then(() => undefined);
+          try {
+            c.executionCtx.waitUntil(combined);
+          } catch {
+            // Unit tests often invoke Hono routes without an executionCtx.
+          }
+        }
       }
       return result;
     }),
