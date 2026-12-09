@@ -21,7 +21,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { assertSemver, releaseChannel } from "./release-version-order.mjs";
-import { validateAuthoredReleaseNotes } from "./release-notes.mjs";
+import { RELEASE_NOTE_PART_FILES, validateReleaseNotePart } from "./release-notes.mjs";
 import { stampVersionText, versionedPaths } from "./version.mjs";
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
@@ -32,9 +32,10 @@ const FULL_SHA = /^[0-9a-f]{40}$/u;
  * both sides' mode and text (null when the path is absent on that side).
  *
  * A beta release commit may only change `versionedPaths` (exact `stampVersionText`
- * output). A stable release commit may additionally stamp `docs/releases/<version>.md`
- * from `main` (regular file `100644` passing `validateAuthoredReleaseNotes`) so
- * authoring release notes never forces rebuilding already-verified client betas.
+ * output). A stable release commit may additionally stamp files under
+ * `docs/releases/<version>/<part>.md` from `main` (regular file `100644` passing
+ * `validateReleaseNotePart`, total <= 32 KiB) so authoring release notes never
+ * forces rebuilding already-verified client betas.
  */
 export function releaseCommitProblem({ deploySha, sourceSha, parents, version, changes }) {
   if (!FULL_SHA.test(deploySha ?? "") || !FULL_SHA.test(sourceSha ?? "")) {
@@ -51,16 +52,23 @@ export function releaseCommitProblem({ deploySha, sourceSha, parents, version, c
   } catch {
     channel = null;
   }
-  const releaseNotesPath = channel === "stable" ? `docs/releases/${version}.md` : null;
+  const releaseNotesPrefix = channel === "stable" ? `docs/releases/${version}/` : null;
+  let stampedNotesBytes = 0;
   for (const change of changes) {
-    if (releaseNotesPath && change.file === releaseNotesPath) {
+    if (releaseNotesPrefix && change.file.startsWith(releaseNotesPrefix)) {
+      const partName = change.file.slice(releaseNotesPrefix.length);
+      if (partName.includes("/") || !RELEASE_NOTE_PART_FILES.includes(partName)) {
+        return notStamp(`${change.file} is not a valid release notes part`);
+      }
       if (change.deploy === null) return notStamp(`${change.file} was removed`);
       if (change.deployMode !== "100644") return notStamp(`${change.file} has invalid mode ${change.deployMode}`);
       try {
-        validateAuthoredReleaseNotes(version, change.deploy);
+        validateReleaseNotePart(version, partName, change.deploy);
       } catch (error) {
         return notStamp(`${change.file} failed release notes validation (${error instanceof Error ? error.message : error})`);
       }
+      stampedNotesBytes += Buffer.byteLength(change.deploy.replace(/\r\n/gu, "\n"));
+      if (stampedNotesBytes > 32_768) return notStamp(`docs/releases/${version}/ exceeds 32 KiB`);
       continue;
     }
     if (!versionedPaths.includes(change.file)) return notStamp(`${change.file} is not a versioned file`);

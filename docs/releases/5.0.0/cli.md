@@ -1,0 +1,2 @@
+- **Live-document channel contract and block derivation traces.** Supports the explicit `⟦doc …⟧` document contract, continuous document CLI commands (`xmatrix channel doc`, `xmatrix block`), rich multi-select and custom-option question markers, and explicit block-level evaluation trace reporting (`block_evaluation_trace_v1`).
+- **Privacy-first connection handshakes.** Reports normalized client version, release channel, platform family, and explicit capability flags during WebSocket handshakes without exposing raw device fingerprints.

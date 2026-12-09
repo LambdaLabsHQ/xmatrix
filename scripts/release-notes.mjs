@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,33 +12,131 @@ import {
 } from "./release-version-order.mjs";
 
 const NOTES_MARKER = "<!-- xmatrix-release-notes:v1 -->";
+const MAX_AUTHORED_NOTES_BYTES = 32_768;
 
-/** Validate and strip the required heading from authored stable release notes text. */
-export function validateAuthoredReleaseNotes(version, rawText) {
+/**
+ * Canonical per-surface release note parts under `docs/releases/<version>/`.
+ * Surfaces are composed by allowlist rather than section-heading denylists so
+ * each store/distribution channel only ever receives its own relevant notes.
+ */
+export const RELEASE_NOTE_PARTS = Object.freeze([
+  Object.freeze({ file: "summary.md", heading: null }),
+  Object.freeze({ file: "ios.md", heading: "iOS" }),
+  Object.freeze({ file: "android.md", heading: "Android" }),
+  Object.freeze({ file: "web.md", heading: "Website" }),
+  Object.freeze({ file: "desktop.md", heading: "Desktop" }),
+  Object.freeze({ file: "cli.md", heading: "CLI and daemon" }),
+  Object.freeze({ file: "hub.md", heading: "Hub and automation" }),
+  Object.freeze({ file: "notes.md", heading: "Compatibility and notes" }),
+]);
+
+export const RELEASE_NOTE_PART_FILES = Object.freeze(RELEASE_NOTE_PARTS.map((part) => part.file));
+
+export const RELEASE_NOTE_SURFACES = Object.freeze({
+  full: RELEASE_NOTE_PART_FILES,
+  ios: Object.freeze(["ios.md", "web.md"]),
+  android: Object.freeze(["android.md", "web.md"]),
+});
+
+/** Validate one part file inside `docs/releases/<version>/<fileName>`. */
+export function validateReleaseNotePart(version, fileName, rawText) {
   assertSemver(version);
-  const file = `docs/releases/${version}.md`;
+  if (!RELEASE_NOTE_PART_FILES.includes(fileName)) {
+    throw new Error(`Unsupported release notes part 'docs/releases/${version}/${fileName}'. Allowed: ${RELEASE_NOTE_PART_FILES.join(", ")}.`);
+  }
   const text = String(rawText ?? "").replace(/\r\n/gu, "\n");
-  const heading = `# xMatrix ${version}`;
-  const body = text.trim().slice(heading.length).trim();
-  if (!text.trim().startsWith(`${heading}\n`) || !body || Buffer.byteLength(text) > 32_768 || /<!--\s*xmatrix-release-/u.test(text)) {
-    throw new Error(`${file} must start with '${heading}', contain user-facing changes, fit 32 KiB and contain no release control markers`);
+  const body = text.trim();
+  if (!body || Buffer.byteLength(text) > MAX_AUTHORED_NOTES_BYTES || /<!--\s*xmatrix-release-/u.test(text)) {
+    throw new Error(`docs/releases/${version}/${fileName} must contain user-facing changes, fit 32 KiB and contain no release control markers`);
+  }
+  if (/^#\s+/u.test(body)) {
+    throw new Error(`docs/releases/${version}/${fileName} must not start with a top-level '# ' heading`);
   }
   return body;
 }
 
-/** Read and validate authored stable notes from `revision` (or the working tree). */
-export function authoredReleaseNotes(root, version, revision) {
+/** Validate and compose a map of `{ [fileName]: rawText }` for `surface` (`full`, `ios`, `android`). */
+export function composeReleaseNoteParts(version, parts, surface = "full") {
   assertSemver(version);
-  const file = `docs/releases/${version}.md`;
-  let text;
-  try {
-    text = revision
-      ? execFileSync("git", ["show", `${revision}:${file}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-      : readFileSync(path.join(root, file), "utf8");
-  } catch {
-    throw new Error(`Missing release notes: ${file}. Write and merge ${file} on main before requesting stable.`);
+  const surfaceFiles = RELEASE_NOTE_SURFACES[surface];
+  if (!surfaceFiles) {
+    throw new Error(`Unknown release notes surface '${surface}'. Expected ${Object.keys(RELEASE_NOTE_SURFACES).join(", ")}.`);
   }
-  return validateAuthoredReleaseNotes(version, text);
+  const entries = Object.entries(parts ?? {});
+  if (!entries.length) {
+    throw new Error(`Missing release notes: docs/releases/${version}/. Write and merge docs/releases/${version}/<part>.md on main before requesting stable.`);
+  }
+  let totalBytes = 0;
+  const validated = new Map();
+  for (const [fileName, rawText] of entries) {
+    totalBytes += Buffer.byteLength(String(rawText ?? "").replace(/\r\n/gu, "\n"));
+    validated.set(fileName, validateReleaseNotePart(version, fileName, rawText));
+  }
+  if (totalBytes > MAX_AUTHORED_NOTES_BYTES) {
+    throw new Error(`docs/releases/${version}/ total size exceeds 32 KiB`);
+  }
+  const sections = [];
+  for (const part of RELEASE_NOTE_PARTS) {
+    if (!surfaceFiles.includes(part.file)) continue;
+    const body = validated.get(part.file);
+    if (!body) continue;
+    sections.push(part.heading && !/^##\s+/u.test(body) ? `## ${part.heading}\n\n${body}` : body);
+  }
+  if (!sections.length) {
+    throw new Error(`docs/releases/${version}/ has no release note parts for surface '${surface}'`);
+  }
+  return sections.join("\n\n");
+}
+
+/** Read every part file under `docs/releases/<version>/` from `revision` or the working tree. */
+export function readReleaseNoteParts(root, version, revision) {
+  assertSemver(version);
+  const dir = `docs/releases/${version}`;
+  const parts = {};
+  if (revision) {
+    let listing;
+    try {
+      listing = execFileSync("git", ["ls-tree", "-z", "--name-only", `${revision}:${dir}`], {
+        cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {
+      throw new Error(`Missing release notes: ${dir}/. Write and merge ${dir}/<part>.md on main before requesting stable.`);
+    }
+    const files = listing.split("\0").filter(Boolean);
+    if (!files.length) {
+      throw new Error(`Missing release notes: ${dir}/. Write and merge ${dir}/<part>.md on main before requesting stable.`);
+    }
+    for (const fileName of files) {
+      if (!RELEASE_NOTE_PART_FILES.includes(fileName)) {
+        throw new Error(`Unsupported release notes part '${dir}/${fileName}'. Allowed: ${RELEASE_NOTE_PART_FILES.join(", ")}.`);
+      }
+      parts[fileName] = execFileSync("git", ["show", `${revision}:${dir}/${fileName}`], {
+        cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      });
+    }
+    return parts;
+  }
+  let entries;
+  try {
+    entries = readdirSync(path.join(root, dir), { withFileTypes: true });
+  } catch {
+    throw new Error(`Missing release notes: ${dir}/. Write and merge ${dir}/<part>.md on main before requesting stable.`);
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !RELEASE_NOTE_PART_FILES.includes(entry.name)) {
+      throw new Error(`Unsupported release notes entry '${dir}/${entry.name}'. Allowed files: ${RELEASE_NOTE_PART_FILES.join(", ")}.`);
+    }
+    parts[entry.name] = readFileSync(path.join(root, dir, entry.name), "utf8");
+  }
+  if (!Object.keys(parts).length) {
+    throw new Error(`Missing release notes: ${dir}/. Write and merge ${dir}/<part>.md on main before requesting stable.`);
+  }
+  return parts;
+}
+
+/** Read, validate and compose full authored stable notes from `revision` (or the working tree). */
+export function authoredReleaseNotes(root, version, revision) {
+  return composeReleaseNoteParts(version, readReleaseNoteParts(root, version, revision), "full");
 }
 
 const RATE_LIMIT_DELAY_CAP_MS = 60_000;
@@ -135,10 +233,10 @@ export function appleTextLength(text) {
 }
 
 /**
- * App Store "What's New" is plain text: Apple refuses the whole version write
- * with HTTP 409 when it sees anything shaped like markup, such as `<words>` in
- * a command example. Headings, emphasis, code spans and links become their
- * text, and angle brackets become single guillemets.
+ * App Store / Play Store release notes are plain text: Apple refuses the whole
+ * version write with HTTP 409 when it sees anything shaped like markup, such as
+ * `<words>` in a command example. Headings, emphasis, code spans and links
+ * become their text, and angle brackets become single guillemets.
  */
 export function plainStoreText(markdown) {
   return markdown
@@ -150,40 +248,9 @@ export function plainStoreText(markdown) {
     .replace(/>/gu, "›");
 }
 
-const APP_STORE_EXCLUDED_HEADINGS = new Set([
-  "cli and daemon",
-  "hub and automation",
-  "hub and automation (already live)",
-  "compatibility and updating",
-  "known limitations",
-]);
-
-function filterAppStoreSections(markdown) {
-  const lines = markdown.split("\n");
-  const sections = [];
-  let current = { heading: null, lines: [] };
-  for (const line of lines) {
-    const match = /^##\s+(.+?)\s*$/u.exec(line);
-    if (match) {
-      sections.push(current);
-      current = { heading: match[1], lines: [line] };
-    } else {
-      current.lines.push(line);
-    }
-  }
-  sections.push(current);
-  const named = sections.filter((s) => s.heading !== null);
-  if (!named.length) return markdown;
-  const kept = named.filter((s) => !APP_STORE_EXCLUDED_HEADINGS.has(s.heading.toLowerCase()));
-  if (!kept.length) return markdown;
-  // Prefer iOS section first when present so mobile users read iOS changes immediately.
-  kept.sort((a, b) => (a.heading.toLowerCase() === "ios" ? -1 : b.heading.toLowerCase() === "ios" ? 1 : 0));
-  return kept.map((s) => s.lines.join("\n").trim()).filter(Boolean).join("\n\n");
-}
-
-/** Apple's What's New field is plain text, bounded to 4,000 CRLF characters. */
-export function appStoreReleaseNotes(root, version) {
-  const notes = plainStoreText(filterAppStoreSections(authoredReleaseNotes(root, version)));
+/** Apple's What's New field is plain text composed only from `ios.md` + `web.md`, bounded to 4,000 CRLF chars. */
+export function appStoreReleaseNotes(root, version, revision) {
+  const notes = plainStoreText(composeReleaseNoteParts(version, readReleaseNoteParts(root, version, revision), "ios"));
   const link = `\n\nFull release notes: https://xmatrix.sh/releases/${version}`;
   const available = 4_000 - appleTextLength(link);
   if (appleTextLength(notes) <= available) return notes + link;
@@ -196,6 +263,11 @@ export function appStoreReleaseNotes(root, version) {
     used += cost;
   }
   return `${out}…${link}`;
+}
+
+/** Google Play release notes composed only from `android.md` + `web.md` as plain text. */
+export function playStoreReleaseNotes(root, version, revision) {
+  return plainStoreText(composeReleaseNoteParts(version, readReleaseNoteParts(root, version, revision), "android"));
 }
 
 async function publish(root) {
@@ -214,5 +286,20 @@ async function publish(root) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await publish(path.resolve(fileURLToPath(new URL("..", import.meta.url))));
+  const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+  if (process.argv[2] === "render") {
+    const version = process.argv[3];
+    const surface = process.argv[4] ?? "full";
+    if (surface === "ios") {
+      console.log(appStoreReleaseNotes(root, version));
+    } else if (surface === "android") {
+      console.log(playStoreReleaseNotes(root, version));
+    } else if (surface === "full") {
+      console.log(authoredReleaseNotes(root, version));
+    } else {
+      throw new Error(`Unknown render surface '${surface}'. Expected full, ios, or android.`);
+    }
+  } else {
+    await publish(root);
+  }
 }

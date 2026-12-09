@@ -216,6 +216,17 @@ export function getLatestReleaseManifest(release: GitHubRelease, origin: string,
   };
 }
 
+const RELEASE_NOTE_PARTS: ReadonlyArray<{ file: string; heading: string | null }> = [
+  { file: "summary.md", heading: null },
+  { file: "ios.md", heading: "iOS" },
+  { file: "android.md", heading: "Android" },
+  { file: "web.md", heading: "Website" },
+  { file: "desktop.md", heading: "Desktop" },
+  { file: "cli.md", heading: "CLI and daemon" },
+  { file: "hub.md", heading: "Hub and automation" },
+  { file: "notes.md", heading: "Compatibility and notes" },
+];
+
 /** Read only the exact published train; never substitute the newest release. */
 export async function fetchPublishedReleaseNotes(version: string) {
   if (!releaseNotesPath(version)) return undefined;
@@ -226,17 +237,38 @@ export async function fetchPublishedReleaseNotes(version: string) {
   });
   if (response.status === 404 && !version.includes("-")) {
     // Stable feeds can advance before the final receipt. Its authored notes
-    // already exist in the immutable tag; let people read them before updating.
-    const source = await fetch(`https://api.github.com/repos/${getReleaseRepo()}/contents/docs/releases/${version}.md?ref=xmatrix-v${version}`, {
-      headers: getGitHubHeaders({ Accept: "application/vnd.github.raw+json" }),
+    // already exist in the immutable tag under docs/releases/<version>/.
+    const listingResponse = await fetch(`https://api.github.com/repos/${getReleaseRepo()}/contents/docs/releases/${version}?ref=xmatrix-v${version}`, {
+      headers: getGitHubHeaders(),
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     });
-    if (source.status === 404) return undefined;
-    if (!source.ok) throw new Error(`GitHub release notes returned ${source.status}`);
-    const text = (await source.text()).replace(/\r\n/gu, "\n");
-    const heading = `# xMatrix ${version}\n`;
-    return text.startsWith(heading) && text.length <= 32_768 ? text.slice(heading.length).trim() || undefined : undefined;
+    if (listingResponse.status === 404) return undefined;
+    if (!listingResponse.ok) throw new Error(`GitHub release notes returned ${listingResponse.status}`);
+    const entries = await listingResponse.json() as Array<{ name?: string; type?: string }>;
+    if (!Array.isArray(entries)) return undefined;
+    const present = new Set(entries.filter((entry) => entry.type === "file" && typeof entry.name === "string").map((entry) => entry.name!));
+    const ordered = RELEASE_NOTE_PARTS.filter((part) => present.has(part.file));
+    if (!ordered.length) return undefined;
+    const rawParts = await Promise.all(ordered.map(async (part) => {
+      const partResponse = await fetch(`https://api.github.com/repos/${getReleaseRepo()}/contents/docs/releases/${version}/${part.file}?ref=xmatrix-v${version}`, {
+        headers: getGitHubHeaders({ Accept: "application/vnd.github.raw+json" }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!partResponse.ok) throw new Error(`GitHub release notes returned ${partResponse.status}`);
+      return { part, text: (await partResponse.text()).replace(/\r\n/gu, "\n") };
+    }));
+    let totalBytes = 0;
+    const sections: string[] = [];
+    for (const { part, text } of rawParts) {
+      totalBytes += new TextEncoder().encode(text).length;
+      if (totalBytes > 32_768) return undefined;
+      const body = text.trim();
+      if (!body || /^#\s+/u.test(body) || /<!--\s*xmatrix-release-/u.test(text)) return undefined;
+      sections.push(part.heading && !/^##\s+/u.test(body) ? `## ${part.heading}\n\n${body}` : body);
+    }
+    return sections.join("\n\n") || undefined;
   }
   if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(`GitHub release notes returned ${response.status}`);
