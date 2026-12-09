@@ -3378,3 +3378,106 @@ export function memoryOrganizerActionGate(i: {
   );
   return MEMORY_ORGANIZER_ACTION_GATES[code] ?? "reject_invalid";
 }
+
+// --- Space Memory Dream scheduling & proposal apply guardrails ---
+
+export type MemoryDreamScheduleDecision =
+  | "skip_no_pages"
+  | "defer_in_flight"
+  | "skip_up_to_date"
+  | "defer_cooldown"
+  | "defer_retry_backoff"
+  | "run_dream";
+
+const MEMORY_DREAM_SCHEDULE_DECISIONS: readonly MemoryDreamScheduleDecision[] = [
+  "skip_no_pages",
+  "defer_in_flight",
+  "skip_up_to_date",
+  "defer_cooldown",
+  "defer_retry_backoff",
+  "run_dream",
+];
+
+export type MemoryDreamProposalGuardKind =
+  | "delete_empty"
+  | "rename_page"
+  | "reparent_page"
+  | "delegate_agent";
+
+const MEMORY_DREAM_PROPOSAL_KIND_CODES: Record<MemoryDreamProposalGuardKind, number> = {
+  delete_empty: 0,
+  rename_page: 1,
+  reparent_page: 2,
+  delegate_agent: 3,
+};
+
+export type MemoryDreamProposalGuard =
+  | "block_unauthorized"
+  | "block_privacy_boundary"
+  | "block_destructive_precondition"
+  | "require_agent_consolidation"
+  | "allow_direct_apply";
+
+const MEMORY_DREAM_PROPOSAL_GUARDS: readonly MemoryDreamProposalGuard[] = [
+  "block_unauthorized",
+  "block_privacy_boundary",
+  "block_destructive_precondition",
+  "require_agent_consolidation",
+  "allow_direct_apply",
+];
+
+export function memoryDreamScheduleDecision(i: {
+  readonly hasPages: boolean;
+  readonly treeChanged: boolean;
+  readonly elapsedSinceLastMs: number;
+  readonly minIntervalMs: number;
+  readonly hasInFlight: boolean;
+  readonly manualTrigger: boolean;
+  readonly failedAttempts: number;
+  readonly maxAttempts: number;
+  readonly retryBackoffElapsed: boolean;
+}): MemoryDreamScheduleDecision {
+  const elapsed = Math.max(0, Math.min(4_000_000_000_000, Math.trunc(i.elapsedSinceLastMs)));
+  const interval = Math.max(0, Math.min(604_800_000, Math.trunc(i.minIntervalMs)));
+  const failed = Math.max(0, Math.min(1000, Math.trunc(i.failedAttempts)));
+  const maxAttempts = Math.max(1, Math.min(100, Math.trunc(i.maxAttempts)));
+  const code = mbt.memory_dream_schedule_decision(
+    i.hasPages,
+    i.treeChanged,
+    i64(elapsed),
+    i64(interval),
+    i.hasInFlight,
+    i.manualTrigger,
+    int(failed),
+    int(maxAttempts),
+    i.retryBackoffElapsed,
+  );
+  return MEMORY_DREAM_SCHEDULE_DECISIONS[code] ?? "skip_up_to_date";
+}
+
+export function memoryDreamProposalGuard(i: {
+  readonly proposalKind: MemoryDreamProposalGuardKind;
+  readonly targetCanEdit: boolean;
+  readonly targetIsGovernance: boolean;
+  readonly targetAgentSuggestOnly: boolean;
+  readonly targetIsRestricted: boolean;
+  readonly dreamScopeIsOpen: boolean;
+  readonly targetHasChildren: boolean;
+  readonly targetHasRunningPrograms: boolean;
+  readonly targetIsTrulyEmpty: boolean;
+  readonly parentAccessWidens: boolean;
+}): MemoryDreamProposalGuard {
+  const code = mbt.memory_dream_proposal_guard(
+    MEMORY_DREAM_PROPOSAL_KIND_CODES[i.proposalKind],
+    i.targetCanEdit,
+    i.targetIsGovernance,
+    i.targetAgentSuggestOnly,
+    i.targetIsRestricted,
+    i.dreamScopeIsOpen,
+    i.targetHasChildren,
+    i.targetHasRunningPrograms,
+    i.targetIsTrulyEmpty,
+    i.parentAccessWidens,
+  );
+  return MEMORY_DREAM_PROPOSAL_GUARDS[code] ?? "block_unauthorized";
+}

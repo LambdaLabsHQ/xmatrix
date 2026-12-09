@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
 import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, OverviewBriefings, formatBriefingAsOf,
   useBriefingStretch } from "./page-overview-briefing";
+import { OverviewDreamSection } from "./page-overview-dream";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewChanges, overviewDigestSignals, overviewKept,
   overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows,
   resultAgent, resultKey, type OverviewHandled, type OverviewNeed } from "./page-overview-model";
@@ -780,6 +781,14 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
           <div className="min-w-0 @[760px]:col-start-1">
             <OverviewBriefings spaceId={spaceId} token={token} now={now} pages={pages} onOpenSection={onOpenSection}
               scrollerRef={scrollerRef} />
+            <OverviewDreamSection
+              spaceId={spaceId}
+              token={token}
+              pages={pages}
+              onOpenSection={onOpenSection}
+              onOpenConversation={(conversationId) => open(conversationId)}
+              onDiscuss={onDiscuss}
+            />
           </div>
           {!openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>

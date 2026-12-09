@@ -313,6 +313,13 @@ export type {
   PageLink, PagePrincipal, PageRepositoryOptions, PageRevision, PageSummary, PublicPage,
 } from "./page-control.js";
 export {
+  dueSpaceDreamCandidates,
+  MAX_SPACE_DREAM_PAGES,
+  SPACE_DREAM_OPEN_SCOPE,
+  type DueSpaceDreamCandidate,
+  type SpaceDreamSnapshotPage,
+} from "./space-dream-control.js";
+export {
   describePageConversations, MAX_PAGE_CONVERSATIONS,
 } from "./page-conversations.js";
 export type {

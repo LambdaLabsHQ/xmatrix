@@ -58,7 +58,7 @@ export type MemoryOrganizerDecision =
   | { readonly action: "update_section"; readonly pageId: string; readonly sectionId: string; readonly body: string; readonly summary?: string }
   | { readonly action: "create_page"; readonly parentPageId: string | null; readonly title: string; readonly body: string; readonly summary?: string };
 
-function extractJsonObject(raw: string): Record<string, unknown> | null {
+export function extractJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
   let candidate = trimmed;
   if (trimmed.length >= 6 && trimmed.startsWith("```") && trimmed.endsWith("```")) {

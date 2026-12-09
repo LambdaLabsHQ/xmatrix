@@ -5,7 +5,7 @@ import {
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
-  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead,
+  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead, type SpaceDreamRead, type SpaceDreamRecord,
 } from "@xmatrix/protocol";
 
 /** Who is on a page now, as its reader address shows them: names and what they do, never where. */
@@ -65,6 +65,44 @@ export const pageApi = {
   markResultHandled: (spaceId: string, token: string, input: { pageId: string; revision: number; conversationId?: string }) =>
     xmatrixApiRequest<{ handled: true }>({ url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/handled`, token,
       method: "PUT", body: input }),
+  /** Reads the latest Space-level Memory Dream consolidation status and report. */
+  dream: (spaceId: string, token: string, signal?: AbortSignal) =>
+    xmatrixHubRead<SpaceDreamRead>({
+      hubPath: HUB_ROUTES.space_pages(spaceId, "overview/dream"),
+      webUrl: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/dream`,
+      token,
+      signal,
+    }),
+  /** Triggers an on-demand Space-level Memory Dream run. */
+  runDream: (spaceId: string, token: string) =>
+    xmatrixApiRequest<SpaceDreamRead>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/dream/run`,
+      token,
+      method: "POST",
+      body: {},
+    }),
+  /** Applies a direct Z3-guarded Dream proposal (`delete_empty`, `rename_page`, or `reparent_page`). */
+  applyDreamProposal: (spaceId: string, dreamId: string, proposalId: string, token: string) =>
+    xmatrixApiRequest<{ dream: SpaceDreamRecord }>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/dream/${encodeURIComponent(dreamId)}/proposals/${encodeURIComponent(proposalId)}/apply`,
+      token,
+      method: "POST",
+      body: {},
+    }),
+  /** Marks a Dream proposal as delegated to a consolidation Flow or dismissed. */
+  markDreamProposal: (
+    spaceId: string,
+    dreamId: string,
+    proposalId: string,
+    token: string,
+    input: { status: "delegated" | "dismissed"; conversationId?: string; note?: string },
+  ) =>
+    xmatrixApiRequest<{ dream: SpaceDreamRecord }>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/dream/${encodeURIComponent(dreamId)}/proposals/${encodeURIComponent(proposalId)}/state`,
+      token,
+      method: "PUT",
+      body: input,
+    }),
   /** The open requests the reader holds in the Space, each with the conversation that carries its card. */
   waitingRequests: (spaceId: string, token: string, signal?: AbortSignal) =>
     xmatrixHubRead<{ requests: WaitingRequest[] }>({
