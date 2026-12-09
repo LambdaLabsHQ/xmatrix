@@ -5,8 +5,10 @@ import {
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
-  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead,
+  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead, type ChannelSharingState,
 } from "@xmatrix/protocol";
+
+export type { ChannelSharingState };
 
 /** Who is on a page now, as its reader address shows them: names and what they do, never where. */
 export type PublicPagePresentRow = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
@@ -163,6 +165,46 @@ export const pageApi = {
   channelDocumentRevision: (channelId: string, token: string, revision: number, signal?: AbortSignal) =>
     xmatrixApiRequest<{ revision: number; body: string; createdAt: string }>({
       url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/document/revisions/${encodeURIComponent(String(revision))}`,
+      token,
+      signal,
+    }),
+  /** Sharing, public publication, guests, and Agent suggest-only state for a Flow (M3B). */
+  channelSharing: (channelId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/sharing`,
+      token,
+      signal,
+    }),
+  channelPublish: (channelId: string, token: string, published: boolean) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/publication`,
+      token,
+      method: "PUT",
+      body: { published },
+    }),
+  channelSuggestOnly: (channelId: string, token: string, agentSuggestOnly: boolean) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/suggest-only`,
+      token,
+      method: "PUT",
+      body: { agentSuggestOnly },
+    }),
+  channelAddGuests: (channelId: string, token: string, emails: string[]) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState; sent: string[]; failed: Array<{ email: string; reason: string }> }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/guests`,
+      token,
+      method: "POST",
+      body: { emails, origin: typeof window === "undefined" ? undefined : window.location.origin },
+    }),
+  channelRemoveGuest: (channelId: string, token: string, email: string) =>
+    xmatrixApiRequest<{ sharing: ChannelSharingState }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/guests/${encodeURIComponent(email)}`,
+      token,
+      method: "DELETE",
+    }),
+  channelReader: (spaceId: string, channelId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
+      url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/channels/${encodeURIComponent(channelId)}/reader`,
       token,
       signal,
     }),
