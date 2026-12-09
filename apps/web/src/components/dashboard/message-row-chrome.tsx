@@ -15,6 +15,7 @@ import { formatMessageClockTime, formatMessageDateTime, formatMessageTimestamp }
 import { ContentSkeleton } from "./content-skeleton";
 import { messageMachineIdentity, registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin } from "./message-link-origin";
+import { MEDIA_UNAVAILABLE_CLASS, MEDIA_UNAVAILABLE_TEXT } from "./message-media-frame";
 import {
   DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
@@ -154,9 +155,9 @@ export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token, a
 
 export function AttachmentMediaUnavailable({ className }: { className?: string } = {}) {
   return (
-    <span className={cn("app-attachment-placeholder flex h-full min-h-24 w-full flex-col items-center justify-center gap-1.5 bg-[color-mix(in_srgb,var(--muted)_90%,var(--foreground)_10%)] text-xs text-muted-foreground data-[state=loading]:animate-[app-attachment-placeholder-pulse_1.4s_ease-in-out_infinite] motion-reduce:data-[state=loading]:animate-none motion-reduce:data-[state=loading]:opacity-60", className)} data-state="failed" role="status">
+    <span className={cn(MEDIA_UNAVAILABLE_CLASS, className)} data-state="failed" role="status">
       <AlertTriangle className="size-4" aria-hidden="true" />
-      Attachment unavailable
+      {MEDIA_UNAVAILABLE_TEXT}
     </span>
   );
 }

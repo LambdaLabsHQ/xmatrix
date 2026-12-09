@@ -273,6 +273,21 @@ export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
                                                       is_request_ref: MoonBit.Bool,
                                                       caret_inside: MoonBit.Bool): MoonBit.Bool;
 
+export function channel_edit_media_parity_delta(is_attachment_ref: MoonBit.Bool,
+                                                is_video: MoonBit.Bool,
+                                                has_url: MoonBit.Bool,
+                                                load_failed: MoonBit.Bool): MoonBit.Int;
+
+export function channel_edit_media_surface_state(editing: MoonBit.Bool,
+                                                 is_attachment_ref: MoonBit.Bool,
+                                                 is_video: MoonBit.Bool,
+                                                 has_url: MoonBit.Bool,
+                                                 load_failed: MoonBit.Bool): MoonBit.Int;
+
+export function channel_edit_media_frame_mode(editing: MoonBit.Bool,
+                                              is_attachment_ref: MoonBit.Bool,
+                                              is_video: MoonBit.Bool): MoonBit.Int;
+
 export function channel_edit_image_layout_mode(is_attachment_ref: MoonBit.Bool): MoonBit.Int;
 
 export function channel_edit_focus_prevent_scroll(is_edit_mode: MoonBit.Bool,
@@ -362,6 +377,18 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              has_ordinal: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
+
+export function comment_visual_line_compare(ref_top: MoonBit.Int,
+                                            ref_bottom: MoonBit.Int,
+                                            cand_top: MoonBit.Int,
+                                            cand_bottom: MoonBit.Int,
+                                            edge_tolerance: MoonBit.Int): MoonBit.Int;
+
+export function comment_host_ownership_step(best_tier: MoonBit.Int,
+                                            best_index: MoonBit.Int,
+                                            cand_has_highlight: MoonBit.Bool,
+                                            cand_has_raw_overlap: MoonBit.Bool,
+                                            cand_index: MoonBit.Int): any;
 
 export function comment_visual_line_slot_pos(can_split_block: MoonBit.Bool,
                                              anchor_end_pos: MoonBit.Int,

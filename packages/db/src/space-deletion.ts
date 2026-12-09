@@ -265,6 +265,7 @@ export const SPACE_PURGE_STEPS: readonly { table: string; predicate: string }[] 
     "data.app_teams_link_attempts", "data.app_teams_room_bindings",
     "data.app_googlechat_link_attempts", "data.app_googlechat_room_bindings",
     "data.app_connector_executions", "data.app_source_relations", "data.blob_upload_intents",
+    "data.channel_guests",
     "data.channel_metadata_revisions",
     "data.channel_access", "data.channel_content_counters", "data.channel_message_sequences",
     "data.content_gc_candidates", "data.content_objects",

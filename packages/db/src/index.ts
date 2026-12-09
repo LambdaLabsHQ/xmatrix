@@ -84,6 +84,12 @@ export {
   DatabaseCircuitOpenError,
 } from "./connectivity-breaker.js";
 export {
+  PostgresChannelSharingRepository,
+  type ChannelGuestRecord,
+  type ChannelReaderMeta,
+  type ChannelSharingState,
+} from "./channel-sharing-control.js";
+export {
   PostgresEntitySpaceDirectory,
   type EntitySpaceRoute,
   type EntitySpaceRouteKind,

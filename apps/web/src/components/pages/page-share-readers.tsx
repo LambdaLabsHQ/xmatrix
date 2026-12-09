@@ -73,28 +73,29 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
             .then(() => settle())} />
       </ShareRow>
       {state && ownRestriction && <SharePeople sharing={state} members={members} onChange={setAccess} />}
-      <ShareGuests spaceId={spaceId} pageId={pageId} token={token} sharing={state} publicLink={publicLink}
-        onChanged={(next) => settle(next)} />
-      <ShareRow icon={Globe} title="Anyone with the link"
-        detail={!published && restricted ? "A restricted page stays in the Space." : "Read-only, no account needed."}>
-        <ShareSwitch label="Anyone with the link can read this page" checked={published}
-          disabled={!published && restricted} failure="Couldn't change who can read this page"
-          onChange={() => pageApi.publish(spaceId, pageId, token, !published).then(() => settle())} />
-      </ShareRow>
-      {published && (
-        <ShareBody>
-          <div className={cn(FIELD, "page-share-link bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pr-1")}>
-            <a href={publicLink} target="_blank" rel="noreferrer" title="Open the public page"
-              className="min-w-0 flex-1 truncate text-muted-foreground hover:text-foreground hover:underline">
-              {publicLink.replace(/^https?:\/\//u, "")}
-            </a>
-            <CopyButton text={publicLink} label="Copy" className="h-6 min-w-0 px-2.5 text-[12px]" />
-          </div>
-          <p role="note" data-testid="page-share-public-warning" className={cn(NOTE, statusInkClass("attention"))}>
-            Public: anyone with the link sees this page and every change to it.
-          </p>
-        </ShareBody>
-      )}
+      <ShareGuestSection
+        guests={state?.guests ?? []}
+        ready={Boolean(state)}
+        publicLink={publicLink}
+        onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
+          await settle(result.sharing);
+          return result;
+        })}
+        onRemove={(email) => pageApi.removeGuest(spaceId, pageId, token, email).then((result) => settle(result.sharing))}
+        addErrorAction="Couldn't share this page"
+        removeErrorAction="Couldn't stop sharing this page"
+      />
+      <SharePublicSection
+        published={published}
+        restricted={restricted}
+        restrictedDetail="A restricted page stays in the Space."
+        toggleLabel="Anyone with the link can read this page"
+        failureAction="Couldn't change who can read this page"
+        publicLink={publicLink}
+        openTitle="Open the public page"
+        warningText="Public: anyone with the link sees this page and every change to it."
+        onToggle={() => pageApi.publish(spaceId, pageId, token, !published).then(() => settle())}
+      />
     </>
   );
 }
@@ -177,21 +178,33 @@ const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-menisc
   "--app-liquid-control-bg": "color-mix(in oklab, var(--foreground) 6%, transparent)" } as CSSProperties;
 
 /**
- * Addresses outside the Space a page is shared with: whoever signs in with one reads the page, and the pages
- * below it that are not restricted, at its reader address, and nothing else of the Space.
+ * Shared external-guest invitation section used by both Memory `ShareReaders`
+ * and Flow `FlowShareDialog`.
  */
-function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }: {
-  spaceId: string; pageId: string; token: string; sharing: PageSharing | undefined; publicLink: string;
-  onChanged: (next: PageSharing) => Promise<void>;
+export function ShareGuestSection({
+  guests,
+  ready,
+  publicLink,
+  onAdd,
+  onRemove,
+  addErrorAction,
+  removeErrorAction,
+}: {
+  readonly guests: readonly { readonly email: string; readonly openedAt: string | null }[];
+  readonly ready: boolean;
+  readonly publicLink: string;
+  readonly onAdd: (emails: string[]) => Promise<{ failed?: ReadonlyArray<{ email: string }> }>;
+  readonly onRemove: (email: string) => Promise<void>;
+  readonly addErrorAction: Parameters<typeof userErrorMessage>[1];
+  readonly removeErrorAction: Parameters<typeof userErrorMessage>[1];
 }) {
   const [draft, setDraft] = useState("");
   const add = useMutation({
-    mutationFn: (emails: string[]) => pageApi.addGuests(spaceId, pageId, token, emails),
-    onSuccess: async (result) => { setDraft(""); await onChanged(result.sharing); },
+    mutationFn: (emails: string[]) => onAdd(emails),
+    onSuccess: () => { setDraft(""); },
   });
   const remove = useMutation({
-    mutationFn: (email: string) => pageApi.removeGuest(spaceId, pageId, token, email),
-    onSuccess: (result) => onChanged(result.sharing),
+    mutationFn: (email: string) => onRemove(email),
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -199,9 +212,8 @@ function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }:
     if (emails.length) add.mutate(emails);
   };
   const failed = add.data?.failed ?? [];
-  const error = add.error ? userErrorMessage(add.error, "Couldn't share this page")
-    : remove.error ? userErrorMessage(remove.error, "Couldn't stop sharing this page") : null;
-  const guests = sharing?.guests ?? [];
+  const error = add.error ? userErrorMessage(add.error, addErrorAction)
+    : remove.error ? userErrorMessage(remove.error, removeErrorAction) : null;
   return (
     <>
       <ShareRow icon={Mail} title="People outside the Space" detail="They sign in with the address you share with." />
@@ -212,7 +224,7 @@ function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }:
             <span className="shrink-0 text-[12px] text-muted-foreground">
               {guest.openedAt ? `Opened ${formatRelativeAge(guest.openedAt)}` : "Not opened yet"}
             </span>
-            <button type="button" className={QUIET} disabled={remove.isPending || !sharing}
+            <button type="button" className={QUIET} disabled={remove.isPending || !ready}
               aria-label={`Stop sharing with ${guest.email}`} onClick={() => remove.mutate(guest.email)}>
               <X className="size-3.5" />
             </button>
@@ -223,8 +235,8 @@ function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }:
             aria-label="Share with an email address" className={FIELD}
             // A field on the panel, flat: no glass edge or shadow under it (Daniel 2026-12-01).
             style={FLAT_FIELD}
-            disabled={!sharing || add.isPending} onChange={(event) => setDraft(event.target.value)} />
-          <DialogButton type="submit" icon={UserPlus} busy={add.isPending} disabled={!sharing || !draft.trim()}
+            disabled={!ready || add.isPending} onChange={(event) => setDraft(event.target.value)} />
+          <DialogButton type="submit" icon={UserPlus} busy={add.isPending} disabled={!ready || !draft.trim()}
             className="h-8 min-w-0 shrink-0 px-3 text-[13px]">Share</DialogButton>
         </form>
         {failed.length > 0 && (
@@ -235,6 +247,54 @@ function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }:
         )}
         {error && <p role="alert" className={cn(NOTE, statusInkClass("alert"))}>{error}</p>}
       </ShareBody>
+    </>
+  );
+}
+
+/** Shared public-link publication toggle + link bar for both Memory and Flow Share panels. */
+export function SharePublicSection({
+  published,
+  restricted,
+  restrictedDetail,
+  toggleLabel,
+  failureAction,
+  publicLink,
+  openTitle,
+  warningText,
+  onToggle,
+}: {
+  readonly published: boolean;
+  readonly restricted: boolean;
+  readonly restrictedDetail: string;
+  readonly toggleLabel: string;
+  readonly failureAction: Parameters<typeof userErrorMessage>[1];
+  readonly publicLink: string;
+  readonly openTitle: string;
+  readonly warningText: string;
+  readonly onToggle: () => Promise<void>;
+}) {
+  return (
+    <>
+      <ShareRow icon={Globe} title="Anyone with the link"
+        detail={!published && restricted ? restrictedDetail : "Read-only, no account needed."}>
+        <ShareSwitch label={toggleLabel} checked={published}
+          disabled={!published && restricted} failure={failureAction}
+          onChange={onToggle} />
+      </ShareRow>
+      {published && (
+        <ShareBody>
+          <div className={cn(FIELD, "page-share-link bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pr-1")}>
+            <a href={publicLink} target="_blank" rel="noreferrer" title={openTitle}
+              className="min-w-0 flex-1 truncate text-muted-foreground hover:text-foreground hover:underline">
+              {publicLink.replace(/^https?:\/\//u, "")}
+            </a>
+            <CopyButton text={publicLink} label="Copy" className="h-6 min-w-0 px-2.5 text-[12px]" />
+          </div>
+          <p role="note" data-testid="page-share-public-warning" className={cn(NOTE, statusInkClass("attention"))}>
+            {warningText}
+          </p>
+        </ShareBody>
+      )}
     </>
   );
 }

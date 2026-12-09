@@ -1796,10 +1796,46 @@ export const channelEditFocusPreventScroll = (
   hasPointerCoords: boolean,
 ): boolean => mbt.channel_edit_focus_prevent_scroll(isEditMode, hasPointerCoords);
 
-export const channelEditImageLayoutMode = (
+export type ChannelEditMediaFrameMode = "natural" | "image_tile" | "video";
+
+export const channelEditMediaFrameMode = (
+  editing: boolean,
   isAttachmentRef: boolean,
-): "natural" | "attachment_tile" =>
-  mbt.channel_edit_image_layout_mode(isAttachmentRef) === 1 ? "attachment_tile" : "natural";
+  isVideo: boolean,
+): ChannelEditMediaFrameMode => {
+  const mode = mbt.channel_edit_media_frame_mode(editing, isAttachmentRef, isVideo);
+  if (mode === 2) return "video";
+  if (mode === 1) return "image_tile";
+  return "natural";
+};
+
+export type ChannelEditMediaSurfaceState =
+  | "media"
+  | "unavailable"
+  | "download_progress"
+  | "loading_skeleton"
+  | "fallback_label";
+
+export const channelEditMediaSurfaceState = (
+  editing: boolean,
+  isAttachmentRef: boolean,
+  isVideo: boolean,
+  hasUrl: boolean,
+  loadFailed: boolean,
+): ChannelEditMediaSurfaceState => {
+  const state = mbt.channel_edit_media_surface_state(
+    editing,
+    isAttachmentRef,
+    isVideo,
+    hasUrl,
+    loadFailed,
+  );
+  if (state === 0) return "media";
+  if (state === 1) return "unavailable";
+  if (state === 2) return "download_progress";
+  if (state === 3) return "loading_skeleton";
+  return "fallback_label";
+};
 
 export const channelEditInlineCodeRefPromoted = (
   isLoneRef: boolean,
@@ -3078,6 +3114,62 @@ export function commentVisualLineSlotPos(i: {
     splitInline: raw.split_inline,
     slotPos: raw.slot_pos,
   };
+}
+
+export interface CommentHostOwnershipResult {
+  readonly tier: 0 | 1 | 2;
+  readonly hostIndex: number;
+}
+
+export function commentHostOwnershipStep(i: {
+  readonly bestTier: 0 | 1 | 2;
+  readonly bestIndex: number;
+  readonly candHasHighlight: boolean;
+  readonly candHasRawOverlap: boolean;
+  readonly candIndex: number;
+}): CommentHostOwnershipResult {
+  const clampBest = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000_000, Math.max(-1, Math.trunc(v))) : -1;
+  const clampCand = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000_000, Math.max(0, Math.trunc(v))) : 0;
+  const raw = mbt.comment_host_ownership_step(
+    i.bestTier,
+    clampBest(i.bestIndex),
+    i.candHasHighlight,
+    i.candHasRawOverlap,
+    clampCand(i.candIndex),
+  ) as {
+    tier: number;
+    host_index: number;
+  };
+  return {
+    tier: (raw.tier === 2 ? 2 : raw.tier === 1 ? 1 : 0) as 0 | 1 | 2,
+    hostIndex: raw.host_index,
+  };
+}
+
+export function commentVisualLineCompare(i: {
+  readonly refTop: number;
+  readonly refBottom: number;
+  readonly candTop: number;
+  readonly candBottom: number;
+  readonly edgeTolerance?: number;
+}): -1 | 0 | 1 {
+  const clampY = (v: number) =>
+    Number.isFinite(v) ? Math.min(99_999, Math.max(-100_000, Math.round(v))) : 0;
+  const refTop = clampY(i.refTop);
+  const refBottom = Math.min(100_000, Math.max(refTop + 1, clampY(i.refBottom)));
+  const candTop = clampY(i.candTop);
+  const candBottom = Math.min(100_000, Math.max(candTop + 1, clampY(i.candBottom)));
+  const edgeTolerance = Math.min(16, Math.max(0, Math.round(i.edgeTolerance ?? 2)));
+  const raw = mbt.comment_visual_line_compare(
+    refTop,
+    refBottom,
+    candTop,
+    candBottom,
+    edgeTolerance,
+  );
+  return raw > 0 ? 1 : raw < 0 ? -1 : 0;
 }
 
 // --- Unified Block Stream Monotonic Semilattice (`block_stream_v1`) ---

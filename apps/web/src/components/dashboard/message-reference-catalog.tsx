@@ -8,6 +8,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { shareByKey } from "../../lib/same-value";
+import type { ChannelReferenceResolutionState } from "./channel-reference-resolver";
 
 /** What a reference to a channel shows of it: what `#` completion and chips read. */
 export type ChannelReference = Pick<ChannelSnapshot, "id" | "spaceId" | "name" | "topic" | "summary">;
@@ -21,6 +22,10 @@ export type MessageReferenceCatalog = {
    */
   channelActivityMs: (channelId: string) => number;
   onOpenChannel: (channelId: string) => void;
+  /** Request batched Hub resolution for a channel missing from the loaded catalog pages. */
+  requestChannel?: (channelId: string) => void;
+  /** Whether a channel missing from `channels` is still resolving or confirmed unavailable. */
+  channelResolutionState?: (channelId: string) => ChannelReferenceResolutionState;
 };
 
 /**

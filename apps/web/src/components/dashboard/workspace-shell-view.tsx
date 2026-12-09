@@ -8,6 +8,7 @@ import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
 import { FlowHistoryView } from "./flow-history-view";
+import { FlowShareDialog } from "./flow-share-dialog";
 import {
   spaceRoleFor as transferSpaceRole,
   uploadDocumentAttachment,
@@ -18,7 +19,7 @@ import type {
 } from "@/lib/desktop/bridge";
 
 import {
-  useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
+  useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -80,6 +81,8 @@ import { preloadComposerEditor } from "./lazy-composer-editor";
 import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
+import { createChannelReferenceResolver } from "./channel-reference-resolver";
+import { listenForForegroundRefresh } from "./foreground-refresh";
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
 import { sameValue } from "../../lib/same-value";
 import { ManageSecretsProvider } from "./secret-request-card";
@@ -168,7 +171,8 @@ import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
-import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "@/components/pages/page-overview-model";
+import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
+import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
 import { searchWorkspacePages } from "./workspace-message-search";
@@ -246,8 +250,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
   const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
+  const [channelShareAnchor, setChannelShareAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
     setChannelHistoryOpen(false);
+    setChannelShareAnchor(null);
   }, [model.selectedChannel?.id]);
   const {
     children,
@@ -901,6 +907,46 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // `#` completion and `channel:<id>` chips read the channels this reader can see.
   const navigateToChannelRef = useRef(navigateToChannel);
   navigateToChannelRef.current = navigateToChannel;
+  const [channelRefResolutionVersion, bumpChannelRefResolution] = useReducer((version: number) => version + 1, 0);
+  const channelRefPagingRef = useRef(channelCatalogPaging);
+  channelRefPagingRef.current = channelCatalogPaging;
+  const channelRefSpaceIdRef = useRef(currentSpaceId);
+  channelRefSpaceIdRef.current = currentSpaceId;
+  const channelRefResolverRef = useRef<ReturnType<typeof createChannelReferenceResolver> | null>(null);
+  const getChannelRefResolver = useCallback(() => {
+    if (!channelRefResolverRef.current) {
+      channelRefResolverRef.current = createChannelReferenceResolver({
+        resolveBatch: (spaceId, channelIds) => channelRefPagingRef.current.forSpace(spaceId).resolve(channelIds),
+        onSettled: bumpChannelRefResolution,
+      });
+    }
+    return channelRefResolverRef.current;
+  }, []);
+  useEffect(() => {
+    const resolver = getChannelRefResolver();
+    const stopRefresh = listenForForegroundRefresh(() => resolver.resetFailed());
+    return () => {
+      stopRefresh();
+      resolver.dispose();
+      if (channelRefResolverRef.current === resolver) channelRefResolverRef.current = null;
+    };
+  }, [getChannelRefResolver]);
+  const requestChannelReference = useCallback((channelId: string) => {
+    getChannelRefResolver().request(channelRefSpaceIdRef.current, channelId);
+  }, [getChannelRefResolver]);
+  const openChannelReference = useCallback((channelId: string) => {
+    if (channelsByIdRef.current.has(channelId)) {
+      navigateToChannelRef.current(channelId);
+      return;
+    }
+    const spaceId = channelRefSpaceIdRef.current;
+    if (!spaceId) return;
+    void channelRefPagingRef.current.forSpace(spaceId).resolve([channelId]).then((resolved) => {
+      if (resolved.channels.some((channel) => channel.id === channelId)) {
+        navigateToChannelRef.current(channelId);
+      }
+    }).catch(() => undefined);
+  }, []);
   // One catalog while what references show of the channels is the same (channelReferences).
   const channelReferencesRef = useRef<readonly ChannelReference[]>([]);
   const referenceChannels = useMemo(
@@ -909,27 +955,66 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
   const channelsByIdRef = useRef(new Map<string, ChannelSnapshot>());
   channelsByIdRef.current = useMemo(() => new Map(channels.map((channel) => [channel.id, channel])), [channels]);
-  const messageReferenceCatalog = useMemo<MessageReferenceCatalog>(() => ({
-    channels: referenceChannels,
-    pages: pageTree.data,
-    channelActivityMs: (channelId) => {
-      const channel = channelsByIdRef.current.get(channelId);
-      return channel ? channelRecentActivityMs(channel) : 0;
-    },
-    onOpenChannel: (channelId) => navigateToChannelRef.current(channelId),
-  }), [referenceChannels, pageTree.data]);
+  const messageReferenceCatalog = useMemo<MessageReferenceCatalog>(() => {
+    void channelRefResolutionVersion;
+    const activeSpaceId = currentSpaceId;
+    return {
+      channels: referenceChannels,
+      pages: pageTree.data,
+      channelActivityMs: (channelId) => {
+        const channel = channelsByIdRef.current.get(channelId);
+        return channel ? channelRecentActivityMs(channel) : 0;
+      },
+      onOpenChannel: openChannelReference,
+      requestChannel: activeSpaceId ? requestChannelReference : undefined,
+      channelResolutionState: activeSpaceId
+        ? (channelId) => getChannelRefResolver().stateOf(activeSpaceId, channelId)
+        : undefined,
+    };
+  }, [
+    channelRefResolutionVersion,
+    currentSpaceId,
+    getChannelRefResolver,
+    openChannelReference,
+    pageTree.data,
+    referenceChannels,
+    requestChannelReference,
+  ]);
   const changeAppViewRef = useRef(changeAppView);
   changeAppViewRef.current = changeAppView;
   // The Machines the Machines view lists for this Space, scoped the same way, so
   // a Machine tag only links where that view has the Machine's page.
   // One value while the Machines are the same: a message changes `channels`, not them.
+  const spaceScopedMachines = useMemo(
+    () => machinesInSpace(machines, spaceChannelIdSet(channels, currentSpaceId), { ownerUserId: user?.id }),
+    [channels, currentSpaceId, machines, user?.id],
+  );
+  const overviewActive = view === "pages" && (selectedPageId === null || selectedPageId === OVERVIEW_PAGE_ID);
+  const overviewFleetStatus = useFleetStatus({
+    catalog: registrationCatalog.data,
+    machines: spaceScopedMachines,
+    channels: spaceChannels,
+    events,
+    active: overviewActive,
+  });
+  const overviewSystem = useMemo(
+    () => overviewSystemStatus({
+      machines: spaceScopedMachines,
+      workingOn: overviewFleetStatus.workingOn,
+      workingAgents: overviewFleetStatus.workingCount,
+      busyMachines: overviewFleetStatus.busy,
+      onOpenFleet: () => changeAppViewRef.current("status"),
+      onOpenMachine: (machineId) => changeAppViewRef.current("machines", machineId),
+    }),
+    [spaceScopedMachines, overviewFleetStatus.workingOn, overviewFleetStatus.workingCount, overviewFleetStatus.busy],
+  );
   const machineTargetsRef = useRef<MachineLinks["machines"]>([]);
   const machineTargets = useMemo(() => {
-    const targets = machinesInSpace(machines, spaceChannelIdSet(channels, currentSpaceId), { ownerUserId: user?.id })
+    const targets = spaceScopedMachines
       .flatMap((machine) => machine.machineId ? [{ machineId: machine.machineId, ownerUserId: machine.daemon?.userId }] : []);
     if (!sameValue(machineTargetsRef.current, targets)) machineTargetsRef.current = targets;
     return machineTargetsRef.current;
-  }, [channels, currentSpaceId, machines, user?.id]);
+  }, [spaceScopedMachines]);
   const machineLinks = useMemo<MachineLinks>(() => ({
     machines: machineTargets,
     onOpenMachine: (machineId) => changeAppViewRef.current("machines", machineId),
@@ -2573,6 +2658,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           spaces={spaces}
           currentUserId={user.id}
           onOpenHistory={placement === "main" && token ? () => setChannelHistoryOpen(true) : undefined}
+          shareOpen={placement === "main" && Boolean(channelShareAnchor)}
+          onToggleShare={placement === "main" && token
+            ? (anchor) => setChannelShareAnchor((current) => (current ? null : anchor))
+            : undefined}
           onOpenSearch={openWorkspaceSearch}
           onRename={renameSelectedChannel}
           onVisibilityChange={changeSelectedVisibility}
@@ -2738,6 +2827,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       })()}
       </>
       )}
+      {placement === "main" && !companion && !isDraftSurface && selectedChannel && token && (
+        <FlowShareDialog
+          open={Boolean(channelShareAnchor)}
+          anchor={channelShareAnchor}
+          onClose={() => setChannelShareAnchor(null)}
+          userId={user.id}
+          token={token}
+          channel={selectedChannel}
+          spaces={spaces}
+          admin={Boolean(currentSpace && ["owner", "admin"].includes(transferSpaceRole(currentSpace, user.id) || ""))}
+          canEdit={Boolean(currentSpace && transferSpaceRole(currentSpace, user.id) !== "viewer")}
+        />
+      )}
       </AnimationActivityScope>
   </DocumentSurface>
     );
@@ -2759,7 +2861,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesViewSurface = (
     <LiveWorkControlsContext.Provider value={liveWorkControls}>
     <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
-      overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
+      overview={{ channels: spaceChannels, systemStatus: overviewSystem, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
         onLand: () => {
           if (selectedPageIdRef.current === null) openPage(OVERVIEW_PAGE_ID, { replace: true });
         },
