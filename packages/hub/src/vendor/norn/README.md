@@ -1,6 +1,6 @@
 # Norn snapshot
 
-Source: https://github.com/norn-lang/norn/tree/882fd4d3418fb51c0e514c51524fa35dc5e50e0a
+Source: https://github.com/norn-lang/norn/tree/d26288c6fba5659768f1c9938d03a0054ad0f874
 
 Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator,
 the serializable continuation runtime and the request ledger are included.
@@ -38,6 +38,7 @@ Refresh with `node scripts/vendor-norn-core.mjs <local-norn-checkout>`.
 - `runtime/continuation.ts`
 - `runtime/facts.ts`
 - `runtime/form.ts`
+- `runtime/generated/ledger_core.ts`
 - `runtime/ledger.ts`
 - `runtime/machine.ts`
 - `runtime/pattern.ts`

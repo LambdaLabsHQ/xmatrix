@@ -1,0 +1,303 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const { CodexVoiceSession } = require("./codex-voice-client.ts");
+
+function installGlobal(t, name, value) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    writable: true,
+    value,
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, name, original);
+    else delete globalThis[name];
+  });
+}
+
+test("CodexVoiceSession captures mono speech without AudioContext, keeps remote audio active for AEC, and emits transcripts strictly once from sideband", async (t) => {
+  const capturedConstraints = [];
+  const audioElements = [];
+  const sentDataChannelFrames = [];
+  let createdDataChannel = null;
+  let audioContextCreated = false;
+  let pollCount = 0;
+
+  const localTrack = {
+    id: "mic-track-1",
+    enabled: true,
+    muted: false,
+    readyState: "live",
+    contentHint: "",
+    stop() {
+      this.readyState = "ended";
+    },
+  };
+  const localStream = {
+    getAudioTracks: () => [localTrack],
+    getTracks: () => [localTrack],
+  };
+
+  installGlobal(t, "AudioContext", class ForbiddenAudioContext {
+    constructor() {
+      audioContextCreated = true;
+      throw new Error("CodexVoiceSession must not create AudioContext on the capture stream");
+    }
+  });
+
+  installGlobal(t, "document", {
+    createElement(tag) {
+      assert.equal(tag, "audio");
+      const el = {
+        tagName: "AUDIO",
+        autoplay: false,
+        muted: true,
+        volume: 0,
+        dataset: {},
+        attributes: {},
+        style: {},
+        srcObject: null,
+        setAttribute(k, v) {
+          this.attributes[k] = v;
+        },
+        play: async () => {},
+        pause() {},
+        remove() {},
+      };
+      audioElements.push(el);
+      return el;
+    },
+    body: {
+      appendChild() {},
+    },
+  });
+
+  installGlobal(t, "navigator", {
+    mediaDevices: {
+      async getUserMedia(constraints) {
+        capturedConstraints.push(constraints);
+        return localStream;
+      },
+    },
+  });
+
+  installGlobal(t, "RTCPeerConnection", class FakePeerConnection {
+    constructor() {
+      this.iceGatheringState = "complete";
+      this.connectionState = "connected";
+      this.iceConnectionState = "connected";
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.tracks = [];
+      this.ondatachannel = null;
+      this.ontrack = null;
+    }
+    addTrack(track, stream) {
+      this.tracks.push({ track, stream });
+    }
+    createDataChannel(label) {
+      createdDataChannel = {
+        label,
+        readyState: "open",
+        onmessage: null,
+        addEventListener() {},
+        removeEventListener() {},
+        send(payload) {
+          sentDataChannelFrames.push(JSON.parse(payload));
+        },
+        close() {
+          this.readyState = "closed";
+        },
+      };
+      return createdDataChannel;
+    }
+    async createOffer() {
+      return { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+    }
+    async setRemoteDescription(desc) {
+      this.remoteDescription = desc;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    async getStats() {
+      return new Map([
+        [
+          "src-1",
+          {
+            type: "media-source",
+            kind: "audio",
+            trackIdentifier: "mic-track-1",
+            audioLevel: 0.1,
+          },
+        ],
+      ]);
+    }
+    close() {
+      this.connectionState = "closed";
+    }
+  });
+
+  let resolveSecondPoll;
+  const secondPollReady = new Promise((resolve) => {
+    resolveSecondPoll = resolve;
+  });
+
+  const actionResults = new Map();
+  let controlSeq = 0;
+
+  installGlobal(t, "fetch", async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    const urlStr = String(url);
+    if (method === "POST" && urlStr.endsWith("/voice/codex/actions")) {
+      const body = JSON.parse(init.body);
+      controlSeq += 1;
+      const controlId = `ctrl-${controlSeq}`;
+      if (body.action === "start") {
+        actionResults.set(controlId, {
+          status: "ready",
+          sdpAnswer: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+        });
+      } else if (body.action === "poll_events") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          actionResults.set(controlId, {
+            status: "events",
+            nextSeq: 2,
+            events: [
+              { seq: 1, kind: "assistant_done", text: "好的，我来帮你看。" },
+              { seq: 2, kind: "user_done", text: "帮我检查一下进度" },
+            ],
+          });
+        } else {
+          resolveSecondPoll();
+          actionResults.set(controlId, {
+            status: "events",
+            nextSeq: 2,
+            events: [{ seq: 3, kind: "closed", text: "done" }],
+          });
+        }
+      } else {
+        actionResults.set(controlId, { status: "ok" });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        async json() {
+          return { controlId };
+        },
+        async text() {
+          return JSON.stringify({ controlId });
+        },
+      };
+    }
+
+    if (method === "GET" && urlStr.includes("/voice/codex/actions/")) {
+      const controlId = urlStr.split("/").pop();
+      const payload = actionResults.get(controlId) ?? { status: "ok" };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        async json() {
+          return payload;
+        },
+        async text() {
+          return JSON.stringify(payload);
+        },
+      };
+    }
+
+    throw new Error(`Unexpected fetch: ${method} ${urlStr}`);
+  });
+
+  const transcripts = [];
+  const assistantTexts = [];
+  const states = [];
+
+  const session = new CodexVoiceSession({
+    spaceId: "space-1",
+    machineId: "machine-1",
+    machineName: "Mac",
+    token: "tok-1",
+    callbacks: {
+      onStateChange(state, detail) {
+        states.push({ state, detail });
+      },
+      onMicrophoneLevel() {},
+      onTranscript(entry) {
+        transcripts.push(entry);
+      },
+      onAssistantText(text) {
+        assistantTexts.push(text);
+      },
+      onDelegation() {},
+    },
+  });
+
+  await session.start({ voice: "cove" });
+
+  // Verify mono speech-optimized capture constraints and active hidden <audio> sink.
+  assert.equal(audioContextCreated, false);
+  assert.deepEqual(capturedConstraints, [
+    {
+      audio: {
+        channelCount: { ideal: 1 },
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    },
+  ]);
+  assert.equal(localTrack.contentHint, "speech");
+  assert.equal(audioElements.length, 1);
+  assert.notEqual(audioElements[0].style.display, "none");
+  assert.equal(audioElements[0].muted, false);
+  assert.equal(audioElements[0].volume, 1);
+
+  // Deliver the exact same turns on the WebRTC oai-events DataChannel as well.
+  createdDataChannel.onmessage({
+    data: JSON.stringify({
+      type: "turn.done",
+      turn: { role: "assistant", transcript: "好的，我来帮你看。" },
+    }),
+  });
+  createdDataChannel.onmessage({
+    data: JSON.stringify({
+      type: "turn.done",
+      turn: { role: "user", transcript: "帮我检查一下进度" },
+    }),
+  });
+
+  // Outbound commentary context still uses the low-latency DataChannel once server events are seen.
+  await session.appendContext("developer", "viewport synced");
+  assert.equal(sentDataChannelFrames.length, 1);
+  assert.equal(sentDataChannelFrames[0].type, "session.context.append");
+  assert.equal(sentDataChannelFrames[0].channel, "commentary");
+
+  // DataChannel transport errors are still surfaced.
+  createdDataChannel.onmessage({
+    data: JSON.stringify({ type: "error", error: { message: "transient dc warning" } }),
+  });
+
+  await secondPollReady;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await session.stop({ notifyRemote: false });
+
+  // Each spoken turn must be emitted strictly once (no DataChannel + sideband duplication).
+  assert.deepEqual(assistantTexts, ["好的，我来帮你看。"]);
+  assert.deepEqual(
+    transcripts.filter((entry) => entry.role === "user").map((entry) => entry.text),
+    ["帮我检查一下进度"],
+  );
+  assert.deepEqual(
+    transcripts.filter((entry) => entry.role === "system").map((entry) => entry.text),
+    ["transient dc warning"],
+  );
+  assert.ok(states.some((s) => s.state === "live"));
+});

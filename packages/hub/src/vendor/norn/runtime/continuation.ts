@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@882fd4d3418fb51c0e514c51524fa35dc5e50e0a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { ReportForm } from "../frontend/check/forms.js";
 import { compileAstJson, type Code } from "./code.js";
 import { advance, captureValue, collectEnvironments, resume, resumeThrough, runPure, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
