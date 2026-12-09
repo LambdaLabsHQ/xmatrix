@@ -33,6 +33,7 @@ const REQUIRED_SHELL_MODULES = Object.freeze([
   "workspace-channel-sidebar.tsx",
   "use-channel-pins.ts",
   "workspace-message-timeline.tsx",
+  "workspace-message-row.tsx",
   "timeline-view-model.ts",
   "channel-bottom-dock.tsx",
   "agent-instance-controls.tsx",

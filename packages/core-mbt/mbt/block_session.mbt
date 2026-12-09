@@ -13,7 +13,7 @@
 //   DO single writer instead of racing PostgreSQL directly.
 //
 // Flush action codes:
-//   0 = skip_keep_dirty, 1 = skip_clear_dirty, 2 = reject_empty, 3 = commit
+//   0 = skip_keep_dirty, 1 = skip_clear_dirty, 2 = reject_empty, 3 = commit, 4 = tombstone_empty
 // Post-commit reconcile action codes:
 //   0 = noop, 1 = adopt_persisted, 2 = word_merge_prefer_live
 // External edit plan codes (conflict_merge = 4 eliminated by construction):
@@ -59,11 +59,16 @@ pub fn block_session_flush_action(
   has_editor : Bool,
   body_blank : Bool,
   epoch_unchanged : Bool,
+  allow_tombstone_empty : Bool,
+  defer_empty_while_editing : Bool,
 ) -> Int where {
-    proof_ensure: result => result >= 0 && result <= 3,
-    proof_ensure: result => !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) || result != 3,
-    proof_ensure: result => !(!has_editor) || result != 3,
+    proof_ensure: result => result >= 0 && result <= 4,
+    proof_ensure: result => !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) || (result != 3 && result != 4),
+    proof_ensure: result => !(!has_editor) || (result != 3 && result != 4),
     proof_ensure: result => !body_blank || result != 3,
+    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) && allow_tombstone_empty) || result == 4,
+    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) && !allow_tombstone_empty && defer_empty_while_editing) || result == 0,
+    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) && !allow_tombstone_empty && !defer_empty_while_editing) || result == 2,
 } {
   let needs_notify = notify_agents && unnotified_commit
   if body_eq_committed && !needs_notify && !has_selections {
@@ -75,7 +80,13 @@ pub fn block_session_flush_action(
   } else if !has_editor {
     0
   } else if body_blank {
-    2
+    if allow_tombstone_empty {
+      4
+    } else if defer_empty_while_editing {
+      0
+    } else {
+      2
+    }
   } else {
     3
   }

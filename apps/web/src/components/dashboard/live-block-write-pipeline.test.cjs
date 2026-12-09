@@ -221,3 +221,68 @@ test("createLiveBlockWriteLoop fires onSettled when stop() aborts during an in-f
   assert.equal(idleCount, 0);
   assert.equal(settledCount, 1);
 });
+
+test("planLiveBlockCommit holds emptied co-editable blocks during pause and deletes them on explicit commit/leave", () => {
+  // Emptying an existing block holds silently on pause so the user can retype.
+  assert.deepEqual(
+    planLiveBlockCommit(basePlanInput({
+      mode: "edit",
+      reason: "pause",
+      closeAfter: false,
+      rawMd: "   ",
+      baselineMarkdown: "Cursor reply",
+      landedMarkdown: "Cursor reply",
+      hasUserDocChange: true,
+      canDeleteEmpty: true,
+    })),
+    { kind: "hold", shouldDismiss: false },
+  );
+
+  // Explicit blur / shortcut / navigate tombstones the emptied block instead of reverting to stale PG text.
+  for (const reason of ["blur", "shortcut", "navigate"]) {
+    assert.deepEqual(
+      planLiveBlockCommit(basePlanInput({
+        mode: "edit",
+        reason,
+        closeAfter: reason !== "navigate",
+        rawMd: "",
+        baselineMarkdown: "Cursor reply",
+        landedMarkdown: "Cursor reply",
+        hasUserDocChange: true,
+        canDeleteEmpty: true,
+      })),
+      { kind: "delete_empty", shouldCloseAfter: true },
+    );
+  }
+
+  // Remaining non-inline file attachments prevent accidental deletion when caption text is cleared.
+  assert.equal(
+    planLiveBlockCommit(basePlanInput({
+      mode: "edit",
+      reason: "blur",
+      closeAfter: true,
+      rawMd: "",
+      baselineMarkdown: "Caption",
+      landedMarkdown: "Caption",
+      hasUserDocChange: true,
+      totalAttachmentCount: 1,
+      canDeleteEmpty: true,
+    })).kind,
+    "commit",
+  );
+
+  // Non-deletable surfaces (e.g. Memory slices) keep noop semantics.
+  assert.deepEqual(
+    planLiveBlockCommit(basePlanInput({
+      mode: "edit",
+      reason: "blur",
+      closeAfter: true,
+      rawMd: "",
+      baselineMarkdown: "Memory slice",
+      landedMarkdown: "Memory slice",
+      hasUserDocChange: true,
+      canDeleteEmpty: false,
+    })),
+    { kind: "noop", shouldDismiss: true },
+  );
+});

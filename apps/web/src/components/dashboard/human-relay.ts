@@ -999,6 +999,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 scheduleProductTailCachePersist?.(message.channelId);
               }
             } else clearChannelHistory(message.channelId);
+            channelLive.blockStream.committed(message.message);
             announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
           }
