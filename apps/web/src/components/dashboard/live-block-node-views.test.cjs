@@ -5,10 +5,12 @@ const { markdownToPageDoc, pageDocToMarkdown } = require("@xmatrix/protocol/page
 const {
   captureTableScrollOffsets,
   liveBlockCodeBlockView,
+  liveBlockImageView,
   liveBlockTableView,
   restoreTableScrollOffsets,
   toggleMarkdownTaskCheckbox,
 } = require("./live-block-node-views.ts");
+const { isInlineEditBypassTarget } = require("./live-block-dom-helpers.ts");
 
 test("markdownToPageDoc splits CJK punctuation off bare autolinks identically to read view", () => {
   const source = "看 https://example.com/docs，然后继续处理。";
@@ -54,21 +56,61 @@ test("toggleMarkdownTaskCheckbox toggles only real GFM task items and ignores fe
 
 function withMockDocument(run) {
   const prevDocument = globalThis.document;
+  const prevVideo = globalThis.HTMLVideoElement;
+  const prevImage = globalThis.HTMLImageElement;
+  class MockElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.className = "";
+      this.dataset = {};
+      this.children = [];
+      this.attributes = new Map();
+      this.textContent = "";
+      this.style = {
+        values: new Map(),
+        setProperty(k, v) { this.values.set(k, v); this[k] = v; },
+        removeProperty(k) { this.values.delete(k); delete this[k]; },
+      };
+    }
+    append(...nodes) {
+      this.children.push(...nodes);
+    }
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    }
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+    }
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    }
+    removeAttribute(name) {
+      this.attributes.delete(name);
+    }
+    remove() {}
+    addEventListener() {}
+  }
+  class MockVideoElement extends MockElement {
+    constructor() { super("video"); }
+  }
+  class MockImageElement extends MockElement {
+    constructor() { super("img"); }
+  }
+  globalThis.HTMLVideoElement = MockVideoElement;
+  globalThis.HTMLImageElement = MockImageElement;
   globalThis.document = {
-    createElement: (tag) => ({
-      tagName: tag.toUpperCase(),
-      className: "",
-      dataset: {},
-      children: [],
-      append(child) {
-        this.children.push(child);
-      },
-    }),
+    createElement: (tag) => {
+      if (tag === "video") return new MockVideoElement();
+      if (tag === "img") return new MockImageElement();
+      return new MockElement(tag);
+    },
   };
   try {
     return run();
   } finally {
     globalThis.document = prevDocument;
+    globalThis.HTMLVideoElement = prevVideo;
+    globalThis.HTMLImageElement = prevImage;
   }
 }
 
@@ -119,4 +161,118 @@ test("liveBlockTableView omits tabIndex inside contenteditable and preserves cla
   restoreTableScrollOffsets({ querySelectorAll: () => targetScrollers }, [999, 50]);
   assert.equal(targetScrollers[0].scrollLeft, 180);
   assert.equal(targetScrollers[1].scrollLeft, 0);
+});
+
+test("liveBlockImageView preserves Read-mode download progress, unavailable, and loading states instead of raw filename fallback", () => {
+  withMockDocument(() => {
+    let resolved = {
+      name: "demo.mp4",
+      kind: "video",
+      width: 1280,
+      height: 720,
+      downloadProgress: { received: 11 * 1024 * 1024, total: 40 * 1024 * 1024 },
+    };
+    const createView = liveBlockImageView(() => ({ resolve: () => resolved }));
+    const node = { type: { name: "image" }, attrs: { src: "attachment:1", alt: "demo.mp4" } };
+    const view = createView(node, { isDestroyed: false }, () => 0);
+
+    // 1. Downloading video shows exact Read-mode progress text ("Downloading video 27%" / "11 MB / 40 MB")
+    const progressRoot = view.dom.children[0];
+    assert.equal(progressRoot.getAttribute("role"), "progressbar");
+    assert.equal(progressRoot.getAttribute("aria-valuenow"), "27");
+    assert.equal(progressRoot.children[0].textContent, "Downloading video 27%");
+    assert.equal(progressRoot.children[2].textContent, "11 MB / 40 MB");
+    assert.equal(progressRoot.children[1].children[0].style.width, "27%");
+
+    // 2. Progress updates mutate the existing progressbar node in place without tearing it down
+    resolved = {
+      ...resolved,
+      downloadProgress: { received: 28 * 1024 * 1024, total: 40 * 1024 * 1024 },
+    };
+    view.refresh();
+    assert.equal(view.dom.children[0], progressRoot, "progress root must update in place");
+    assert.equal(progressRoot.children[0].textContent, "Downloading video 70%");
+    assert.equal(progressRoot.children[2].textContent, "28 MB / 40 MB");
+
+    // 3. Once resolved, swaps cleanly to <video> preserving poster and aspect ratio
+    resolved = {
+      ...resolved,
+      url: "blob:video-ready",
+      poster: "blob:poster-1",
+      downloadProgress: undefined,
+    };
+    view.refresh();
+    assert.equal(view.dom.children[0].tagName, "VIDEO");
+    assert.equal(view.dom.children[0].src, "blob:video-ready");
+    assert.equal(view.dom.children[0].poster, "blob:poster-1");
+
+    // 4. Failed attachment shows Attachment unavailable (never raw filename)
+    resolved = { name: "demo.mp4", kind: "video", loadFailed: true };
+    view.refresh();
+    assert.equal(view.dom.children[0].dataset.state, "failed");
+    assert.equal(view.dom.children[0].textContent, "Attachment unavailable");
+
+    // 5. Loading image attachment shows image loading skeleton (never raw filename)
+    resolved = { name: "shot.png", kind: "image" };
+    view.refresh();
+    assert.ok(view.dom.children[0].className.includes("app-media-skeleton-image"));
+    assert.equal(view.dom.children[0].getAttribute("aria-label"), "Loading image");
+  });
+});
+
+test("liveBlockImageView delegates existing committed attachments to the shared Read-mode React portal host", () => {
+  withMockDocument(() => {
+    const mounted = new Map();
+    const portals = {
+      mount: (el, refId) => mounted.set(el, refId),
+      unmount: (el) => mounted.delete(el),
+    };
+    const createView = liveBlockImageView(
+      () => ({
+        canRenderViaPortal: (refId) => refId === "1" || refId === "2",
+        resolve: () => null,
+      }),
+      undefined,
+      portals,
+    );
+    const node1 = { type: { name: "image" }, attrs: { src: "attachment:1", alt: "demo.mp4" } };
+    const view = createView(node1, { isDestroyed: false }, () => 0);
+
+    assert.equal(view.dom.dataset.testid, "live-block-portal-attachment");
+    assert.ok(view.dom.className.includes("message-picture block max-w-full"));
+    assert.equal(mounted.get(view.dom), "1");
+    assert.equal(view.dom.children.length, 0, "portal host must not synthesize duplicate imperative DOM");
+
+    // Updating the node to another committed attachment re-targets the portal cleanly
+    assert.equal(view.update({ type: node1.type, attrs: { src: "attachment:2", alt: "other.mp4" } }), true);
+    assert.equal(mounted.get(view.dom), "2");
+
+    // Destroying the NodeView unmounts the portal entry
+    view.destroy();
+    assert.equal(mounted.has(view.dom), false);
+  });
+});
+
+test("isInlineEditBypassTarget excludes video/audio/download-progress surfaces while keeping plain prose editable", () => {
+  const prevElement = globalThis.Element;
+  class FakeElement {
+    constructor(matchedSelectors) {
+      this.matchedSelectors = matchedSelectors;
+    }
+    closest(selector) {
+      const tokens = selector.split(",").map((s) => s.trim());
+      return this.matchedSelectors.some((item) => tokens.includes(item)) ? this : null;
+    }
+  }
+  globalThis.Element = FakeElement;
+  try {
+    assert.equal(isInlineEditBypassTarget(new FakeElement(["video"])), true);
+    assert.equal(isInlineEditBypassTarget(new FakeElement(["audio"])), true);
+    assert.equal(isInlineEditBypassTarget(new FakeElement([".message-video-attachment"])), true);
+    assert.equal(isInlineEditBypassTarget(new FakeElement([".media-download-progress"])), true);
+    assert.equal(isInlineEditBypassTarget(new FakeElement(["[data-inline-edit-bypass]"])), true);
+    assert.equal(isInlineEditBypassTarget(new FakeElement(["p"])), false);
+  } finally {
+    globalThis.Element = prevElement;
+  }
 });

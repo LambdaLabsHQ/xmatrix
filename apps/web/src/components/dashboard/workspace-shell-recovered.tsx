@@ -106,6 +106,7 @@ import type { ImageDimensions } from "./image-attachment-compression";
 
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import {
+  formatFileSize,
   MESSAGE_IMAGE_ATTACHMENT_CLASS,
   MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
   MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
@@ -390,17 +391,7 @@ export function AttachmentOriginalOption({ name, checked, onChange }: {
   );
 }
 
-export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  return `${value >= 10 || unitIndex === 0 ? Math.round(value) : value.toFixed(1)} ${units[unitIndex]}`;
-}
+export { formatFileSize };
 
 /** A Markdown file by its stated type or its name: browsers often state none, or plain text, for `.md`. */
 export function isMarkdownAttachmentFile(file: File): boolean {

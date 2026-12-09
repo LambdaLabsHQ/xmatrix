@@ -84,6 +84,12 @@ pub fn channel_edit_image_layout_mode(Bool) -> Int32
 
 pub fn channel_edit_inline_code_ref_promoted(Bool, Bool, Bool) -> Bool
 
+pub fn channel_edit_media_frame_mode(Bool, Bool, Bool) -> Int32
+
+pub fn channel_edit_media_parity_delta(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn channel_edit_media_surface_state(Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn channel_edit_row_chrome_delta(Bool, Bool, Int32, Bool, Int32, Bool, Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Int32
 
 pub fn channel_edit_row_slot_visible(Int32, Bool, Bool, Bool) -> Bool

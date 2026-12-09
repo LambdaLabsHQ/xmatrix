@@ -1,5 +1,7 @@
 import {
-  channelEditImageLayoutMode,
+  channelEditMediaFrameMode,
+  channelEditMediaSurfaceState,
+  type ChannelEditMediaSurfaceState,
   tableCanScrollHorizontally,
   tableClampScrollLeft,
   tableRevealCaretScroll,
@@ -12,6 +14,17 @@ import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
 import {
+  formatMediaDownloadProgress,
+  MEDIA_DOWNLOAD_PROGRESS_BAR_CLASS,
+  MEDIA_DOWNLOAD_PROGRESS_CLASS,
+  MEDIA_DOWNLOAD_PROGRESS_DETAIL_CLASS,
+  MEDIA_DOWNLOAD_PROGRESS_HEADING_CLASS,
+  MEDIA_DOWNLOAD_PROGRESS_TRACK_CLASS,
+  MEDIA_IMAGE_LOADING_LABEL,
+  MEDIA_IMAGE_LOADING_SKELETON_CLASS,
+  MEDIA_UNAVAILABLE_CLASS,
+  MEDIA_UNAVAILABLE_TEXT,
+  MEDIA_VIDEO_DOWNLOAD_LABEL,
   MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS,
   MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
   MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
@@ -20,6 +33,7 @@ import {
   MESSAGE_MEDIA_UPLOAD_TRACK_CLASS,
   MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS,
   messageVideoAspectStyle,
+  type MediaDownloadProgressSnapshot,
 } from "./message-media-frame";
 
 export interface LiveBlockImageProgress {
@@ -30,6 +44,7 @@ export interface LiveBlockImageProgress {
 
 export interface LiveBlockResolvedImage {
   readonly url?: string;
+  readonly poster?: string;
   readonly name?: string;
   /** Same document frame for image tiles and video players. */
   readonly kind?: "image" | "video";
@@ -37,11 +52,23 @@ export interface LiveBlockResolvedImage {
   readonly height?: number;
   readonly removable?: boolean;
   readonly progress?: LiveBlockImageProgress;
+  readonly downloadProgress?: MediaDownloadProgressSnapshot;
+  readonly loadFailed?: boolean;
 }
 
 export interface LiveBlockImageResolver {
   readonly resolve: (src: string) => LiveBlockResolvedImage | null;
   readonly onRemove?: (src: string) => void;
+  /**
+   * True when the host editor renders this existing committed attachment
+   * through the exact same React renderer as Read mode (via portal).
+   */
+  readonly canRenderViaPortal?: (refId: string) => boolean;
+}
+
+export interface LiveBlockAttachmentPortalHost {
+  readonly mount: (element: HTMLElement, refId: string) => void;
+  readonly unmount: (element: HTMLElement) => void;
 }
 
 export interface LiveBlockImageViewHandle {
@@ -81,9 +108,18 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private getPos: () => number | undefined;
   private getResolver: () => LiveBlockImageResolver;
   private registry?: Set<LiveBlockImageViewHandle>;
+  private portals?: LiveBlockAttachmentPortalHost;
+  private portalRefId: string | null = null;
   private mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
   private lastUrl: string | undefined = undefined;
   private lastFallbackText: string | undefined = undefined;
+  private lastSurfaceState: ChannelEditMediaSurfaceState | null = null;
+  private downloadProgressRefs: {
+    root: HTMLSpanElement;
+    heading: HTMLSpanElement;
+    bar: HTMLSpanElement;
+    detail: HTMLSpanElement;
+  } | null = null;
   private overlayEl: HTMLDivElement | null = null;
   private removeBtn: HTMLButtonElement | null = null;
   private lastRemovable = false;
@@ -95,12 +131,14 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     getPos: () => number | undefined,
     getResolver: () => LiveBlockImageResolver,
     registry?: Set<LiveBlockImageViewHandle>,
+    portals?: LiveBlockAttachmentPortalHost,
   ) {
     this.node = node;
     this.view = view;
     this.getPos = getPos;
     this.getResolver = getResolver;
     this.registry = registry;
+    this.portals = portals;
     this.dom = document.createElement("span");
     this.dom.contentEditable = "false";
     this.dom.dataset.testid = "live-block-inline-image";
@@ -115,15 +153,51 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private render(): void {
     const rawSrc = String(this.node.attrs.src ?? "");
     const rawAlt = String(this.node.attrs.alt ?? "");
-    const isAttachment = ATTACHMENT_SRC_PATTERN.test(rawSrc);
+    const refId = attachmentIdFromImageSrc(rawSrc);
+    const isAttachment = refId !== null;
     const resolver = this.getResolver();
+    if (isAttachment && this.portals && resolver.canRenderViaPortal?.(refId)) {
+      this.dom.dataset.attachmentSrc = rawSrc;
+      this.dom.dataset.testid = "live-block-portal-attachment";
+      if (this.portalRefId === null) {
+        this.dom.replaceChildren();
+        this.mediaEl = null;
+        this.downloadProgressRefs = null;
+        this.overlayEl = null;
+        this.removeBtn = null;
+        this.lastRemovable = false;
+        this.lastUrl = undefined;
+        this.lastFallbackText = undefined;
+        this.lastSurfaceState = null;
+        this.lastFrame = null;
+        this.dom.style.removeProperty("--message-video-aspect");
+        this.dom.className =
+          "message-picture block max-w-full [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
+      }
+      if (this.portalRefId !== refId) {
+        this.portalRefId = refId;
+        this.portals.mount(this.dom, refId);
+      }
+      return;
+    }
+    if (this.portalRefId !== null) {
+      this.portals?.unmount(this.dom);
+      this.portalRefId = null;
+    }
     const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
     const isVideo = isAttachment && resolved?.kind === "video";
-    const layoutMode = isVideo ? "video" : channelEditImageLayoutMode(isAttachment) === "natural" ? "natural" : "image_tile";
+    const layoutMode = channelEditMediaFrameMode(true, isAttachment, isVideo);
     const effectiveUrl = isAttachment ? resolved?.url : rawSrc;
     const label = resolved?.name || rawAlt || (isVideo ? "video" : "image");
     const progress = resolved?.progress;
     const removable = Boolean(resolved?.removable);
+    const surfaceState = channelEditMediaSurfaceState(
+      true,
+      isAttachment,
+      isVideo,
+      Boolean(effectiveUrl),
+      Boolean(resolved?.loadFailed),
+    );
     this.dom.dataset.attachmentSrc = rawSrc;
     this.dom.dataset.testid = isVideo ? "live-block-inline-video" : "live-block-inline-image";
     if (isVideo && progress) this.dom.dataset.testid = "live-block-upload-placeholder";
@@ -137,6 +211,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
           : MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS;
       this.lastFrame = layoutMode;
       this.lastUrl = undefined;
+      this.lastSurfaceState = null;
+      this.downloadProgressRefs = null;
       this.mediaEl = null;
     }
 
@@ -148,21 +224,30 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.dom.style.removeProperty("--message-video-aspect");
     }
 
-    // Keep the same <img>/<video> mounted across progress ticks and pending→uploaded
-    // id handoff so the browser never flashes or re-decodes.
-    if (effectiveUrl) {
+    const resetBody = () => {
+      this.dom.replaceChildren();
+      this.mediaEl = null;
+      this.downloadProgressRefs = null;
+      this.overlayEl = null;
+      this.removeBtn = null;
+      this.lastRemovable = false;
+      this.lastUrl = undefined;
+      this.lastFallbackText = undefined;
+    };
+
+    // Keep the same <img>/<video>/progressbar mounted across progress ticks and
+    // pending→uploaded id handoff so the browser never flashes or swaps labels.
+    if (surfaceState === "media" && effectiveUrl) {
       const needsMedia = !this.mediaEl
+        || this.lastSurfaceState !== "media"
         || this.lastUrl !== effectiveUrl
         || (isVideo ? !(this.mediaEl instanceof HTMLVideoElement) : !(this.mediaEl instanceof HTMLImageElement));
       if (needsMedia) {
-        this.dom.replaceChildren();
-        this.overlayEl = null;
-        this.removeBtn = null;
-        this.lastRemovable = false;
-        this.lastFallbackText = undefined;
+        resetBody();
         if (isVideo) {
           const video = document.createElement("video");
           video.src = effectiveUrl;
+          if (resolved?.poster) video.poster = resolved.poster;
           video.controls = !progress;
           video.playsInline = true;
           video.preload = "metadata";
@@ -189,14 +274,80 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       } else if (this.mediaEl instanceof HTMLVideoElement) {
         this.mediaEl.controls = !progress;
         this.mediaEl.muted = Boolean(progress);
+        if (resolved?.poster && this.mediaEl.poster !== resolved.poster) {
+          this.mediaEl.poster = resolved.poster;
+        }
       }
-    } else if (this.mediaEl || this.lastFallbackText !== label) {
-      this.dom.replaceChildren();
-      this.mediaEl = null;
-      this.overlayEl = null;
-      this.removeBtn = null;
-      this.lastRemovable = false;
-      this.lastUrl = undefined;
+      this.lastSurfaceState = "media";
+    } else if (surfaceState === "download_progress") {
+      if (this.lastSurfaceState !== "download_progress" || !this.downloadProgressRefs) {
+        resetBody();
+        const root = document.createElement("span");
+        root.setAttribute("role", "progressbar");
+        root.setAttribute("aria-label", MEDIA_VIDEO_DOWNLOAD_LABEL);
+        root.setAttribute("aria-valuemin", "0");
+        root.setAttribute("aria-valuemax", "100");
+        root.className = `${MEDIA_DOWNLOAD_PROGRESS_CLASS} absolute inset-0 text-white/90`;
+        const heading = document.createElement("span");
+        heading.className = MEDIA_DOWNLOAD_PROGRESS_HEADING_CLASS;
+        const track = document.createElement("span");
+        track.className = MEDIA_DOWNLOAD_PROGRESS_TRACK_CLASS;
+        const bar = document.createElement("span");
+        bar.className = MEDIA_DOWNLOAD_PROGRESS_BAR_CLASS;
+        track.append(bar);
+        const detail = document.createElement("span");
+        detail.className = MEDIA_DOWNLOAD_PROGRESS_DETAIL_CLASS;
+        root.append(heading, track, detail);
+        this.dom.append(root);
+        this.downloadProgressRefs = { root, heading, bar, detail };
+        this.lastSurfaceState = "download_progress";
+      }
+      const progressLabel = resolved?.downloadProgress ? MEDIA_VIDEO_DOWNLOAD_LABEL : "Loading video";
+      const formatted = formatMediaDownloadProgress(progressLabel, resolved?.downloadProgress);
+      const { root, heading, bar, detail } = this.downloadProgressRefs;
+      root.setAttribute("aria-label", progressLabel);
+      heading.textContent = formatted.heading;
+      if (formatted.percent === null) {
+        root.removeAttribute("aria-valuenow");
+        bar.dataset.indeterminate = "true";
+        bar.style.removeProperty("width");
+      } else {
+        root.setAttribute("aria-valuenow", String(formatted.percent));
+        delete bar.dataset.indeterminate;
+        bar.style.width = `${formatted.percent}%`;
+      }
+      if (formatted.detail) {
+        root.setAttribute("aria-valuetext", formatted.detail);
+        detail.textContent = formatted.detail;
+        detail.style.display = "";
+      } else {
+        root.removeAttribute("aria-valuetext");
+        detail.textContent = "";
+        detail.style.display = "none";
+      }
+    } else if (surfaceState === "unavailable") {
+      if (this.lastSurfaceState !== "unavailable") {
+        resetBody();
+        const notice = document.createElement("span");
+        notice.className = MEDIA_UNAVAILABLE_CLASS;
+        notice.dataset.state = "failed";
+        notice.setAttribute("role", "status");
+        notice.textContent = MEDIA_UNAVAILABLE_TEXT;
+        this.dom.append(notice);
+        this.lastSurfaceState = "unavailable";
+      }
+    } else if (surfaceState === "loading_skeleton") {
+      if (this.lastSurfaceState !== "loading_skeleton") {
+        resetBody();
+        const skeleton = document.createElement("span");
+        skeleton.className = MEDIA_IMAGE_LOADING_SKELETON_CLASS;
+        skeleton.setAttribute("role", "status");
+        skeleton.setAttribute("aria-label", MEDIA_IMAGE_LOADING_LABEL);
+        this.dom.append(skeleton);
+        this.lastSurfaceState = "loading_skeleton";
+      }
+    } else if (this.lastSurfaceState !== "fallback_label" || this.lastFallbackText !== label) {
+      resetBody();
       this.lastFallbackText = label;
       const fallback = document.createElement("span");
       fallback.dataset.testid = "live-block-media-placeholder";
@@ -205,6 +356,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         : "flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
       fallback.textContent = label;
       this.dom.append(fallback);
+      this.lastSurfaceState = "fallback_label";
     }
 
     if (progress) {
@@ -280,11 +432,26 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   destroy(): void {
+    if (this.portalRefId !== null) {
+      this.portals?.unmount(this.dom);
+      this.portalRefId = null;
+    }
     this.registry?.delete(this);
   }
 
   stopEvent(event: Event): boolean {
-    if (event.target instanceof HTMLVideoElement) return true;
+    if (this.portalRefId !== null) {
+      if (
+        (typeof HTMLVideoElement !== "undefined" && event.target instanceof HTMLVideoElement)
+        || (typeof HTMLAudioElement !== "undefined" && event.target instanceof HTMLAudioElement)
+      ) {
+        return true;
+      }
+      return event.target instanceof Element && Boolean(
+        event.target.closest("button, a, video, audio, .media-download-progress, [data-inline-edit-bypass]"),
+      );
+    }
+    if (typeof HTMLVideoElement !== "undefined" && event.target instanceof HTMLVideoElement) return true;
     return event.target instanceof Element && Boolean(event.target.closest("button"));
   }
 
@@ -296,8 +463,9 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
 export function liveBlockImageView(
   getResolver: () => LiveBlockImageResolver,
   registry?: Set<LiveBlockImageViewHandle>,
+  portals?: LiveBlockAttachmentPortalHost,
 ): (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView {
-  return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver, registry);
+  return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver, registry, portals);
 }
 
 class LiveBlockCodeBlockNodeView implements NodeView {

@@ -4,6 +4,9 @@ import {
   channel_edit_focus_prevent_scroll,
   channel_edit_image_layout_mode,
   channel_edit_inline_code_ref_promoted,
+  channel_edit_media_frame_mode,
+  channel_edit_media_parity_delta,
+  channel_edit_media_surface_state,
   channel_edit_row_chrome_delta,
   channel_edit_row_slot_visible,
   channel_edit_seed_from_display,
@@ -112,6 +115,33 @@ test("exhaustive focus scroll, image layout, inline code refs, mentions, display
   for (const pmSpec of [0, 10, 100, 101]) {
     for (const ovSpec of [300, 301, 310, 400]) {
       assert.equal(css_edit_override_beats_prosemirror(pmSpec, 500, ovSpec, 10), true);
+    }
+  }
+});
+
+test("exhaustive inline media frame & presentation parity: Read and Edit never diverge", () => {
+  for (const isAttachment of BOOLS) {
+    for (const isVideo of BOOLS) {
+      const readFrame = channel_edit_media_frame_mode(false, isAttachment, isVideo);
+      const editFrame = channel_edit_media_frame_mode(true, isAttachment, isVideo);
+      assert.equal(editFrame, readFrame, `frame mode diverged for isAttachment=${isAttachment}, isVideo=${isVideo}`);
+      assert.equal(readFrame, !isAttachment ? 0 : isVideo ? 2 : 1);
+
+      for (const hasUrl of BOOLS) {
+        for (const loadFailed of BOOLS) {
+          const readState = channel_edit_media_surface_state(false, isAttachment, isVideo, hasUrl, loadFailed);
+          const editState = channel_edit_media_surface_state(true, isAttachment, isVideo, hasUrl, loadFailed);
+          assert.equal(
+            editState,
+            readState,
+            `surface state diverged for isAttachment=${isAttachment}, isVideo=${isVideo}, hasUrl=${hasUrl}, loadFailed=${loadFailed}`,
+          );
+          if (isAttachment) {
+            assert.notEqual(editState, 4, "attachments must never fall back to raw filename label");
+          }
+          assert.equal(channel_edit_media_parity_delta(isAttachment, isVideo, hasUrl, loadFailed), 0);
+        }
+      }
     }
   }
 });

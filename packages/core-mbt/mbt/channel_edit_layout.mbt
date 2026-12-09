@@ -231,6 +231,124 @@ pub fn channel_edit_image_layout_mode(is_attachment_ref : Bool) -> Int where {
 }
 
 ///|
+/// Inline media frame mode across both Read and Edit surfaces:
+///   0 = NaturalImage (external markdown image)
+///   1 = ImageTile    (`attachment:<n>` image tile)
+///   2 = VideoFrame   (`attachment:<n>` video frame)
+///
+/// Proves strict Read/Edit invariance: flipping `editing` NEVER changes the
+/// outer media frame classification (e.g. a video frame never collapses to an
+/// image tile or natural image when entering Edit mode).
+#export_name("channel_edit_media_frame_mode")
+pub fn channel_edit_media_frame_mode(
+  editing : Bool,
+  is_attachment_ref : Bool,
+  is_video : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 &&
+    res <= 2 &&
+    (if !is_attachment_ref {
+      res == 0
+    } else if is_video {
+      res == 2
+    } else {
+      res == 1
+    }),
+} {
+  let _ = editing
+  if !is_attachment_ref {
+    0
+  } else if is_video {
+    2
+  } else {
+    1
+  }
+}
+
+///|
+/// Inline media surface presentation state across both Read and Edit surfaces:
+///   0 = RenderMedia      (resolved URL ready -> render `<img>` or `<video>`)
+///   1 = Unavailable      (attachment load failed -> render unavailable notice)
+///   2 = DownloadProgress (video attachment without URL -> render download progress)
+///   3 = LoadingSkeleton  (image attachment without URL -> render loading skeleton)
+///   4 = FallbackLabel    (non-attachment image missing URL -> render alt fallback)
+///
+/// Proves universally via Z3:
+///   1. Strict Read/Edit invariance: toggling `editing` NEVER swaps rendered
+///      presentation text/UI (e.g. `Downloading video 28%` never flips to a raw
+///      filename fallback when entering Edit mode).
+///   2. Attachments (`is_attachment_ref == true`) NEVER drop into `FallbackLabel`
+///      (`res <= 3`).
+#export_name("channel_edit_media_surface_state")
+pub fn channel_edit_media_surface_state(
+  editing : Bool,
+  is_attachment_ref : Bool,
+  is_video : Bool,
+  has_url : Bool,
+  load_failed : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 &&
+    res <= 4 &&
+    (if has_url {
+      res == 0
+    } else if !is_attachment_ref {
+      res == 4
+    } else if load_failed {
+      res == 1
+    } else if is_video {
+      res == 2
+    } else {
+      res == 3
+    }),
+} {
+  let _ = editing
+  if has_url {
+    0
+  } else if !is_attachment_ref {
+    4
+  } else if load_failed {
+    1
+  } else if is_video {
+    2
+  } else {
+    3
+  }
+}
+
+///|
+/// Proves that across ALL inline media states, transitioning Read -> Edit
+/// produces strictly 0 frame-mode divergence and strictly 0 surface-state
+/// divergence.
+#export_name("channel_edit_media_parity_delta")
+pub fn channel_edit_media_parity_delta(
+  is_attachment_ref : Bool,
+  is_video : Bool,
+  has_url : Bool,
+  load_failed : Bool,
+) -> Int where {
+  proof_ensure: res => res == 0,
+} {
+  let read_frame = channel_edit_media_frame_mode(false, is_attachment_ref, is_video)
+  let edit_frame = channel_edit_media_frame_mode(true, is_attachment_ref, is_video)
+  let read_state = channel_edit_media_surface_state(
+    false,
+    is_attachment_ref,
+    is_video,
+    has_url,
+    load_failed,
+  )
+  let edit_state = channel_edit_media_surface_state(
+    true,
+    is_attachment_ref,
+    is_video,
+    has_url,
+    load_failed,
+  )
+  (if edit_frame == read_frame { 0 } else { 1 }) +
+  (if edit_state == read_state { 0 } else { 1 })
+}
+
+///|
 /// Whether a backticked inline-code reference (e.g. `` `page:<id>` `` or
 /// `` `channel:<id>` ``) should render as a reference chip in Edit mode,
 /// matching `workspace-shell-formatters.tsx` Read mode.
