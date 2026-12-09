@@ -21,7 +21,7 @@ function from(gitBranch: string) {
   };
 }
 
-test("a header back within one turn shows only the changed tag, old → new", async ({ page }) => {
+test("contiguous blocks stay clean prose at rest and preserve each block's branch snapshot in provenance", async ({ page }) => {
   const at = (minute: number) => new Date(Date.parse(E2E_NOW) + minute * 60_000).toISOString();
   const messages = [
     { body: "合并是我在 F 那版里为了缩短一行自作主张加的，不对。", sentAt: at(0), from: from("paper-label-tags") },
@@ -35,14 +35,25 @@ test("a header back within one turn shows only the changed tag, old → new", as
   const first = page.locator(".app-message-row").filter({ hasText: "自作主张" });
   const second = page.locator(".app-message-row").filter({ hasText: "拆回单独" });
   const third = page.locator(".app-message-row").filter({ hasText: "已合并" });
-  await expect(first.locator(".app-message-branch-badge")).toHaveText("paper-label-tags");
-  await expect(first.locator("[data-status-chip='model']")).toHaveCount(1);
-  const retag = second.locator(".app-message-retag");
-  await expect(retag).toHaveCount(1);
-  await expect(retag.locator(".app-message-retag-from .app-message-branch-badge")).toHaveText("paper-label-tags");
-  await expect(retag.locator("> .app-message-branch-badge")).toHaveText("split-effort-tag");
-  await expect(second.locator("[data-status-chip]")).toHaveCount(0);
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  await expect(third).toBeVisible();
+  // Legacy chat-room retag arrows are gone; blocks keep their own snapshot in right-click provenance.
+  await expect(page.locator(".app-message-retag")).toHaveCount(0);
+  await expect(second).toHaveAttribute("data-continuation", "true");
   await expect(third).toHaveAttribute("data-continuation", "true");
+
+  const provenance = page.getByTestId("block-provenance");
+  await first.locator(".rich-message").click({ button: "right" });
+  await expect(provenance.locator(".app-message-branch-badge")).toHaveText("paper-label-tags");
+  await expect(provenance.locator("[data-status-chip='model']")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+
+  await second.locator(".rich-message").click({ button: "right" });
+  await expect(provenance.locator(".app-message-branch-badge")).toHaveText("split-effort-tag");
+  await expect(provenance.locator("[data-status-chip='model']")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+
   if (process.env.RETAG_SHOT) {
     const top = (await first.boundingBox())!;
     const bottom = (await third.boundingBox())!;

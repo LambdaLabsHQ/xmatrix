@@ -7,24 +7,29 @@ import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW,
 for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2E_MOBILE_CONTEXT]] as const) {
   test.describe(device, () => {
     test.use(context);
-    test("Gmail's whole logo sits on a plain white disc in its work pill face", async ({ page }) => {
+    test("Gmail's whole logo sits on a plain white disc in its App avatar face", async ({ page }) => {
       await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 1,
         lastMessageSequence: 1, historyHeadSequence: 1, updatedAt: E2E_NOW }, [{
         messageId: "gmail-avatar", channelId: E2E_CHANNEL.id, sequence: 1,
-        body: "Worked for 4s · 1 action", sentAt: E2E_NOW,
+        body: "Inbox digest ready", sentAt: E2E_NOW,
         from: { identityId: "app:gmail", kind: "app", label: "Gmail", name: "Gmail", userId: "", email: "",
           avatarUrl: "/app-connectors/gmail.svg" },
-        metadata: {
-          xmatrixProvenance: "activity",
-          xmatrixActivity: {
-            kind: "work",
-            startedAt: E2E_NOW,
-            endedAt: new Date(Date.parse(E2E_NOW) + 4_000).toISOString(),
-            steps: [{ tool: "Search", detail: "inbox", at: E2E_NOW }],
-          },
+        thread: {
+          channelId: "thread-gmail-avatar",
+          replyCount: 1,
+          updatedAt: E2E_NOW,
+          replies: [{
+            messageId: "gmail-thread-reply",
+            channelId: "thread-gmail-avatar",
+            sequence: 2,
+            body: "Matched 1 thread",
+            sentAt: E2E_NOW,
+            from: { identityId: "app:gmail", kind: "app", label: "Gmail", name: "Gmail", userId: "", email: "",
+              avatarUrl: "/app-connectors/gmail.svg" },
+          }],
         },
       }]);
-      const image = page.locator('.app-work-fold img[src="/app-connectors/gmail.svg"]');
+      const image = page.locator('.app-thread-reply-preview img[src="/app-connectors/gmail.svg"]');
       await expect(image).toBeVisible();
       await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0)).toBe(true);
       const look = await image.evaluate((node: HTMLImageElement) => {

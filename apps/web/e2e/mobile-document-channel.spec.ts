@@ -83,9 +83,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
 
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
 
-  // Waiting blocks never stack a left vertical bar or fake typing caret.
+  // Waiting blocks never stack a left vertical bar or typing state, and surface the waiting cursor flag cleanly.
   await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
-  await expect(bottomRow.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]')).toHaveCount(0);
+  await expect(bottomRow.locator('[data-working-cursor-typing="true"]')).toHaveCount(0);
+  await expect(bottomRow.locator('[data-working-cursor-flag="true"]')).toContainText("在等你 · 批准发布");
 
   // Off-viewport pure solid-color cursor flag appears above with crisp avatar without auto-jumping the reader.
   const aboveCounter = page.getByTestId("working-cursor-edge-above");

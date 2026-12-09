@@ -8,6 +8,7 @@ import {
   E2E_USER_SENDER,
   openChannelDetails,
   openGeneralChannelWithHistory,
+  routeHumanSocket,
 } from "./workspace-fixtures";
 
 /* A conversation keeps talk whole; a runtime's plan is retired, so entries
@@ -105,16 +106,18 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   await page.screenshot({ path: test.info().outputPath("conversation-activity.png"), fullPage: false });
 });
 
-async function openWorkFold(page: Page, messages: ReturnType<typeof entry>[]) {
+async function openProofTermPanel(page: Page, messages: ReturnType<typeof entry>[]) {
   await openGeneralChannelWithHistory(page, {
     ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: at(1),
   }, messages);
-  const fold = page.locator(".app-work-fold");
-  await expect(fold).toHaveCount(1);
-  return { fold, head: fold.locator(".app-work-fold-head") };
+  // In 5.0 finished work attaches as a causal Proof Term on its host block rather than a standalone row.
+  await expect(page.locator(".app-work-fold")).toHaveCount(0);
+  const trigger = page.getByTestId("block-proof-term-trigger");
+  await expect(trigger).toHaveCount(1);
+  return { trigger, panel: page.getByTestId("block-proof-term-panel") };
 }
 
-test("a finished stretch of work reads apart from the reply above it and opens to its steps", async ({ page }) => {
+test("a finished stretch of work attaches as a proof term on its reply and opens to its steps", async ({ page }) => {
   sequence = 0;
   const messages = [
     entry(reviewer, 0, "Find the root cause."),
@@ -126,18 +129,21 @@ test("a finished stretch of work reads apart from the reply above it and opens t
           { tool: "Read", detail: "packages/protocol/src/channel-activity.ts", at: at(0) }] } },
     }),
   ];
-  const { fold, head } = await openWorkFold(page, messages);
-  await expect(head).toHaveText(/claude:1\s*worked for 27s · 2 actions/u);
-  // Not body text: smaller than the reply it follows, rendered as a quiet borderless footnote.
+  const { trigger, panel } = await openProofTermPanel(page, messages);
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByText("List directory")).toBeHidden();
   const reply = page.locator(".app-message-timeline").getByText("Root cause found; no code changed.");
+  await reply.hover();
+  await trigger.click();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText(/claude:1\s*27s · 2 actions/u);
+  // Not body text: smaller than the reply it accompanies, rendered as quiet borderless marginalia.
   const style = (locator: Locator, key: "fontSize" | "backgroundColor") =>
     locator.evaluate((node, name) => getComputedStyle(node)[name], key);
-  expect(Number.parseFloat(await style(fold, "fontSize"))).toBeLessThan(Number.parseFloat(await style(reply, "fontSize")));
-  expect(await style(head, "backgroundColor")).toBe("rgba(0, 0, 0, 0)");
-  await expect(fold.getByText("List directory")).toBeHidden();
-  await head.click();
-  await expect(fold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
-  await expect(fold.getByText("List directory")).toBeVisible();
+  expect(Number.parseFloat(await style(panel, "fontSize"))).toBeLessThan(Number.parseFloat(await style(reply, "fontSize")));
+  expect(await style(panel, "backgroundColor")).toBe("rgba(0, 0, 0, 0)");
+  await expect(panel.locator(".app-work-fold-tool").first()).toHaveText("Bash");
+  await expect(panel.getByText("List directory")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("work-fold.png"), fullPage: false });
 });
 
@@ -172,20 +178,22 @@ test("a finished stretch of work shows file modification diffs and stats", async
     }),
     entry(claude, 1, "Updated greeting.ts and added helper.ts."),
   ];
-  const { fold, head } = await openWorkFold(page, messages);
-  await expect(head).toContainText("worked for 18s · 3 actions · 2 files");
-  await expect(head).toContainText("+3");
-  await expect(head).toContainText("−1");
+  const { trigger, panel } = await openProofTermPanel(page, messages);
+  await page.locator(".app-message-timeline").getByText("Updated greeting.ts and added helper.ts.").hover();
+  await trigger.click();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("18s · 3 actions");
+  await expect(panel).toContainText("+3");
+  await expect(panel).toContainText("−1");
 
-  await head.click();
-  const diffs = fold.locator("[data-work-step-diff]");
+  const diffs = panel.locator("[data-work-step-diff]");
   await expect(diffs).toHaveCount(2);
   await expect(diffs.first().locator(".app-diff-line-removed")).toContainText('return "hi";');
   await expect(diffs.first().locator(".app-diff-line-added")).toContainText('return "hello";');
   await expect(diffs.nth(1).locator(".app-diff-line-added")).toHaveCount(2);
 
   // Paper style: diff surfaces sit flat on the timeline with no drop shadow, border, or glass caustics.
-  const surfaces = fold.locator("[data-work-step-diff-surface]");
+  const surfaces = panel.locator("[data-work-step-diff-surface]");
   await expect(surfaces).toHaveCount(2);
   const surfaceStyles = await surfaces.evaluateAll((nodes) =>
     nodes.map((node) => {
@@ -203,9 +211,9 @@ test("a finished stretch of work shows file modification diffs and stats", async
     expect(surface.borderTopWidth).toBe("0px");
     expect(surface.beforeContent).toBe("none");
   }
-  await expect(fold.locator(".identity-avatar, .identity-avatar-face")).toHaveCount(0);
+  await expect(panel.locator(".identity-avatar, .identity-avatar-face")).toHaveCount(0);
   const alignedLeft = await page.evaluate(() => {
-    const work = document.querySelector(".app-work-fold");
+    const work = document.querySelector('[data-testid="block-proof-term-panel"]');
     const prose = document.querySelector(".app-message-row .rich-message");
     if (!work || !prose) return null;
     return Math.abs(work.getBoundingClientRect().left - prose.getBoundingClientRect().left);
@@ -251,7 +259,7 @@ test("avatar status stays still while live work and rest states change", async (
       instanceId: agent.instances[0]!.id, instanceLabel: agent.instances[0]!.label, channelInstanceId: "1" },
   }));
   const send = await openWorkingAgentsSpace(page, space, messages, "Working now");
-  const avatar = page.locator(".identity-avatar:has(.identity-avatar-status)").first();
+  const avatar = page.locator(".app-details [data-rail-agent] .identity-avatar").first();
   const dot = avatar.locator(".identity-avatar-status");
   const face = avatar.locator(".identity-avatar-face");
   const still = async () => {
@@ -731,7 +739,23 @@ test("an in-progress persisted work activity survives reload as a live pill with
     }),
   ];
 
-  // Instance is still busy when the page loads (simulating a mid-turn browser refresh).
+  // Instance is still busy when the page loads (simulating a mid-turn browser refresh),
+  // and Hub pushes its authoritative reconnect working_presence snapshot upon focus.
+  await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
+    if (frame.type === "user_focus_channel" && frame.channelId === E2E_CHANNEL.id) {
+      reply({
+        type: "working_presence",
+        channelId: E2E_CHANNEL.id,
+        record: {
+          actor: { kind: "agent", id: "instance-claude-1", name: "claude:1" },
+          blockId: "work-persisted-1",
+          verb: "tool",
+          since: Date.parse(startedAt),
+        },
+      });
+    }
+  });
   await openGeneralChannelWithHistory(page, {
     ...E2E_CHANNEL,
     messageCount: messages.length,

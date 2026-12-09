@@ -59,7 +59,7 @@ test("a turn with no provider status says it stopped and how to continue", async
   await expect(report.locator("svg")).toHaveCount(0);
 });
 
-test("a later message from the same agent settles the turn-failure card", async ({ page }) => {
+test("a later message from the same agent filters the recovered turn-failure tombstone out of the document", async ({ page }) => {
   const channel = { ...CHANNEL, messageCount: 3, lastMessageSequence: 3 };
   const followed = { messageId: "followed", channelId: CHANNEL.id, sequence: 3, sentAt: "2026-07-01T00:01:00.000Z",
     body: "Picked the dry run up again.", from: AGENT };
@@ -68,10 +68,11 @@ test("a later message from the same agent settles the turn-failure card", async 
     messages: [ASK, FAILURE, followed], hasMore: false,
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await expect(page.locator(".app-message-timeline").getByText("Picked the dry run up again.", { exact: true })).toBeVisible({ timeout: 20_000 });
   const card = page.getByRole("group", { name: RATE_LIMIT_ERROR, exact: true });
-  await expect(card.getByRole("status")).toHaveText("codex continued afterward", { timeout: 20_000 });
-  await expect(card.getByText("To fix it", { exact: true })).toBeHidden();
-  await expect(card.getByText("Wait a few minutes", { exact: false })).toBeHidden();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText("To fix it", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Wait a few minutes", { exact: false })).toHaveCount(0);
 });
 
 test("a rate-limited turn says so and what to do, with the diagnostics folded away", async ({ page }) => {
@@ -127,21 +128,37 @@ test.describe("for a Chinese reader", () => {
     await page.screenshot({ path: test.info().outputPath("claude-usage-limit-zh.png") });
   });
 
-  test("a turn with no provider status is explained in Chinese, and settles after the agent continues", async ({ page }) => {
-    const channel = { ...CHANNEL, messageCount: 3, lastMessageSequence: 3 };
+  test("a turn with no provider status is explained in Chinese, and disappears after the agent continues", async ({ page }) => {
+    const channel = { ...CHANNEL, messageCount: 2, lastMessageSequence: 2 };
     const agent = { ...AGENT, label: "claude", agentName: "claude", instanceLabel: "claude:1" };
+    const noStatusFailure = {
+      ...FAILURE,
+      body: NO_STATUS,
+      from: agent,
+      metadata: { ...FAILURE.metadata, xmatrixFailureEvidence: noStatusEvidence },
+    };
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
     await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
-      messages: [ASK, { ...FAILURE, body: NO_STATUS, from: agent,
-        metadata: { ...FAILURE.metadata, xmatrixFailureEvidence: noStatusEvidence } },
-      { messageId: "followed", channelId: CHANNEL.id, sequence: 3, sentAt: "2026-07-01T00:01:00.000Z",
-        body: "预检已经接上了。", from: agent }],
+      messages: [ASK, noStatusFailure],
       hasMore: false,
     });
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
     const card = page.getByRole("group", { name: NO_STATUS_ERROR, exact: true });
-    await expect(card.getByRole("status")).toHaveText("claude:1 后来继续了", { timeout: 20_000 });
-    await expect(card.getByText("怎么修复", { exact: true })).toBeHidden();
-    await expect(card.getByText("接着做", { exact: true })).toBeHidden();
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await expect(card.getByText("接着做", { exact: true })).toBeVisible();
+
+    // Once the same Agent posts a later message, the recovered transient tombstone is filtered out.
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
+      messages: [ASK, noStatusFailure, {
+        messageId: "followed", channelId: CHANNEL.id, sequence: 3, sentAt: "2026-07-01T00:01:00.000Z",
+        body: "预检已经接上了。", from: agent,
+      }],
+      hasMore: false,
+    });
+    await page.reload();
+    await expect(page.locator(".app-message-timeline").getByText("预检已经接上了。", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(card).toHaveCount(0);
+    await expect(page.getByText("怎么修复", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("接着做", { exact: true })).toHaveCount(0);
   });
 });

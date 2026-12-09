@@ -290,8 +290,8 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(reopenedWaiter).toContainText("在等他人 · 评审");
   await closeChannelDetails(page);
 
-  // 5. Clicking a block emits Human `user_working_presence` over the Human WebSocket.
-  await targetRow.click();
+  // 5. Clicking a block's prose emits Human `user_working_presence` over the Human WebSocket.
+  await targetRow.locator(".rich-message").click({ position: { x: 16, y: 12 } });
   await expect.poll(() => sent.some(
     (frame) => frame.type === "user_working_presence" && frame.channelId === E2E_CHANNEL.id && frame.presence?.blockId === targetOldId,
   )).toBe(true);
