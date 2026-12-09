@@ -7,10 +7,11 @@ import { RichMessageContent } from "./workspace-shell-rich-message";
 import { PrivateConnectorResult } from "./private-connector-result";
 import { parseGmailMessage } from "@/lib/gmail-message";
 import { GmailMessageCard } from "./gmail-message-card";
-import { splitConnectorResult } from "@/lib/connector-result";
+import { parseConnectorReceiptValue } from "@/lib/evaluated-value";
 import { ConnectorResultLinkAction } from "./connector-result-link";
+import { ValueInspector } from "./value-inspector";
 
-const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label: string; tone: StatusTone; Icon: typeof CircleCheck }> = {
+export const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label: string; tone: StatusTone; Icon: typeof CircleCheck }> = {
   completed: { label: "Completed", tone: "settled", Icon: CircleCheck },
   failed: { label: "Failed", tone: "alert", Icon: CircleX },
   blocked: { label: "Blocked", tone: "alert", Icon: Ban },
@@ -49,7 +50,7 @@ export function ConnectorReceiptCard({ entries, collapsed = false, onOpenInterna
         const outcome = entry.status ? CONNECTOR_RECEIPT_OUTCOMES[entry.status] : undefined;
         const completed = entry.status === "completed";
         const email = entry.private || !entry.detail ? undefined : parseGmailMessage(entry.detail);
-        const result = entry.private || email || !entry.detail ? undefined : splitConnectorResult(entry.detail);
+        const parsed = entry.private || email || !entry.detail ? undefined : parseConnectorReceiptValue(entry.detail);
         return (
           <div key={index} className="app-connector-receipt-entry" data-status={entry.status ?? "unknown"}>
             {(entry.subject || outcome) && (
@@ -68,10 +69,16 @@ export function ConnectorReceiptCard({ entries, collapsed = false, onOpenInterna
               </p>
             ) : email ? (
               <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}><GmailMessageCard message={email} /></div>
-            ) : result ? (
+            ) : parsed?.evaluated ? (
               <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}>
-                <RichMessageContent body={result.body} collapsed={collapsed} onOpenInternalAppLink={onOpenInternalAppLink} />
-                {result.link && <ConnectorResultLinkAction link={result.link} />}
+                {parsed.header && <div className="mb-1 text-[12px] text-muted-foreground">{parsed.header}</div>}
+                <ValueInspector evaluated={parsed.evaluated} />
+                {parsed.link && <ConnectorResultLinkAction link={parsed.link} />}
+              </div>
+            ) : parsed ? (
+              <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}>
+                <RichMessageContent body={parsed.strippedText} collapsed={collapsed} onOpenInternalAppLink={onOpenInternalAppLink} />
+                {parsed.link && <ConnectorResultLinkAction link={parsed.link} />}
               </div>
             ) : null}
           </div>

@@ -114,10 +114,9 @@ function MarkdownCodeBlock({
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
   return (
     <>
-      {programFlow}
       <div
         {...passageProps}
-        className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0"
+        className={`message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0`}
         data-language={language || undefined}
       >
         {language ? <MarkdownCodeLanguage language={language} /> : null}
@@ -141,6 +140,7 @@ function MarkdownCodeBlock({
           )}
         </pre>
       </div>
+      {programFlow}
     </>
   );
 }
