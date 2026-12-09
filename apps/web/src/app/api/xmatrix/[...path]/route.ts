@@ -172,7 +172,14 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/join", PNoBody, (p) => HUB_ROUTES.channel_join(p.channelId)],
   ["channels/:channelId/leave", PNoBody, (p) => HUB_ROUTES.channel_leave(p.channelId)],
   ["channels/:channelId/messages", P, (p) => HUB_ROUTES.channel_messages(p.channelId)],
-  ["channels/:channelId/messages/:messageId", { PATCH: true, DELETE: { fixedBody: "{}" } }, (p) => HUB_ROUTES.channel_message(p.channelId, p.messageId)],
+  ["channels/:channelId/messages/:messageId", {
+    PATCH: true,
+    DELETE: {
+      fixedBody: "{}",
+      requestHeaders: ["x-xmatrix-idempotency-key"],
+      target: picked((p) => HUB_ROUTES.channel_message(p.channelId, p.messageId), ["expectedEntityVersion", "permanent"]),
+    },
+  }, (p) => HUB_ROUTES.channel_message(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/attachments", P, (p) => HUB_ROUTES.channel_message_attachments(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/connector-result", G, (p) => HUB_ROUTES.channel_message_connector_result(p.channelId, p.messageId)],
   ["channels/:channelId/messages/:messageId/decision-evidence", { GET: { responseHeaders: ["content-disposition"] } }, (p, url) => {

@@ -20,7 +20,11 @@ import {
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
-import { dispatchProductMessageEditPostCommit, dispatchProductMessagePostCommit } from "./product-message-post-commit";
+import {
+  dispatchProductMessageEditPostCommit,
+  dispatchProductMessagePostCommit,
+  dispatchProductMessageTombstonePostCommit,
+} from "./product-message-post-commit";
 import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import type { Env } from "./types";
 
@@ -153,6 +157,32 @@ export class ChannelBlockDoHost {
             ? { wokenInstanceIds: receipt.wokenInstanceIds as string[] }
             : {}),
         };
+      },
+      tombstoneBlock: async ({ principal, reason, commandId: callerCommandId, expectedEntityVersion }) => {
+        const commandKind = reason === "deleted" ? "delete-message" : "recall-message";
+        const commandId = callerCommandId?.trim()
+          ? `product:${commandKind}:${callerCommandId.trim().slice(0, 120)}`.slice(0, 200)
+          : `yjs-tombstone:${blockId}:${crypto.randomUUID()}`;
+        const receipt = await channelMessageCommand(this.env, channelId, commandKind, {
+          commandId,
+          messageId: blockId,
+          channelId,
+          ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+          skipYjsSync: true,
+          principal: { kind: "user", id: principal.id },
+        });
+        const committedAt = typeof receipt.committedAt === "string" ? receipt.committedAt : undefined;
+        const postCommitTask = dispatchProductMessageTombstonePostCommit({
+          env: this.env,
+          channelId,
+          messageId: blockId,
+          actorUserId: principal.id,
+          ...(committedAt ? { committedAt } : {}),
+        }).catch(() => {
+          /* best-effort post-commit reconciliation */
+        });
+        if (typeof this.ctx.waitUntil === "function") this.ctx.waitUntil(postCommitTask);
+        else await postCommitTask;
       },
       persist: async (state) => {
         await this.ctx.storage.put(STORAGE_STATE_KEY, state);
@@ -869,10 +899,10 @@ export class ChannelBlockDoHost {
       return;
     }
     const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
-    if (session.hasPendingEdits && !session.shouldDeferIdleFlush()) {
+    if (session.hasPendingEdits && !session.shouldDeferIdleFlush({ allowTombstoneEmpty: activeClients === 0 })) {
       await session.flush({
         notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
-        reason: "idle",
+        reason: activeClients === 0 ? "disconnect" : "idle",
       });
     }
     if (activeClients === 0) {

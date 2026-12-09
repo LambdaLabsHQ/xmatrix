@@ -235,7 +235,9 @@ function extractCssModel() {
   const mdImgSrc = readFile("apps/web/src/components/dashboard/message-markdown-image.tsx");
   const globalsSrc = readFile("apps/web/src/app/globals.css");
   const pageDocCss = readFile("apps/web/src/app/page-document.css");
-  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx");
+  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx")
+    + "\n"
+    + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
   const pmCss = readNodeModuleCss("prosemirror-view/style/prosemirror.css");
   const tablesCss = readNodeModuleCss("prosemirror-tables/style/tables.css");
 
@@ -745,7 +747,9 @@ test("CSS Cascade Level 5 formal proof: exhaustive UNSAT + Z3 SMT-LIB2 cross-che
 });
 
 test("source structural wiring: timeline, shell, and editor enforce proved layout invariants", () => {
-  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx");
+  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx")
+    + "\n"
+    + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
   const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
   const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");

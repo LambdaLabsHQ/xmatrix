@@ -171,6 +171,12 @@ export interface ChannelBlockSessionPorts {
     reason?: ChannelBlockYjsFlushReason;
     invocationSelections?: unknown;
   }): Promise<ChannelBlockCommitResult>;
+  tombstoneBlock?(input: {
+    principal: ChannelBlockSessionPrincipal;
+    reason: "recalled" | "deleted";
+    commandId?: string;
+    expectedEntityVersion?: number;
+  }): Promise<void>;
   persist?(state: ChannelBlockPersistedState): Promise<void>;
   clearPersisted?(): Promise<void>;
   send(connectionId: string, data: Uint8Array): void;
@@ -250,10 +256,13 @@ export class ChannelBlockSession {
    * command, ` ```norn ` / ` ```collaborators ` block), which wait for an
    * explicit `shortcut` (`↵` / `⌘↵`) while prose lands live.
    */
-  shouldDeferIdleFlush(): boolean {
+  shouldDeferIdleFlush(options?: { readonly allowTombstoneEmpty?: boolean }): boolean {
     if (!this.dirty || !this.fragment) return false;
     const live = this.currentMarkdown();
     if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return true;
+    if (live.trim().length === 0) {
+      return !(options?.allowTombstoneEmpty === true && Boolean(this.ports.tombstoneBlock));
+    }
     const plan = resolveBlockFlushPlan("idle", this.committedBody, live);
     if (plan.action !== "commit") return true;
     const body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
@@ -853,6 +862,10 @@ export class ChannelBlockSession {
         ...(payload.invocationSelections !== undefined
           ? { invocationSelections: payload.invocationSelections }
           : {}),
+        ...(payload.commandId !== undefined ? { commandId: payload.commandId } : {}),
+        ...(payload.expectedEntityVersion !== undefined
+          ? { expectedEntityVersion: payload.expectedEntityVersion }
+          : {}),
       }).then(() => undefined);
     }
   }
@@ -935,6 +948,8 @@ export class ChannelBlockSession {
     notifyAgents?: boolean;
     reason?: BlockFlushReason;
     invocationSelections?: unknown;
+    commandId?: string;
+    expectedEntityVersion?: number;
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
       await this.flushing;
@@ -958,6 +973,8 @@ export class ChannelBlockSession {
     notifyAgents?: boolean;
     reason?: BlockFlushReason;
     invocationSelections?: unknown;
+    commandId?: string;
+    expectedEntityVersion?: number;
   }): Promise<ChannelBlockCommitResult | null> {
     if (!this.doc || !this.fragment) return null;
     const editor = options.principal ?? this.lastEditor;
@@ -966,9 +983,19 @@ export class ChannelBlockSession {
     const live = readShardFragment(this.fragment);
     if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return null;
     const flushReason: BlockFlushReason = options.reason ?? "pause";
-    const plan = resolveBlockFlushPlan(flushReason, this.committedBody, live);
-    if (plan.action !== "commit") return null;
-    const body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
+    const isBlankLive = live.trim().length === 0;
+    const allowTombstoneEmpty =
+      Boolean(this.ports.tombstoneBlock)
+      && (flushReason === "blur" || flushReason === "shortcut" || flushReason === "navigate" || flushReason === "disconnect");
+    const deferEmptyWhileEditing = flushReason === "pause" || flushReason === "idle";
+    let body: string;
+    if (isBlankLive) {
+      body = "";
+    } else {
+      const plan = resolveBlockFlushPlan(flushReason, this.committedBody, live);
+      if (plan.action !== "commit") return null;
+      body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
+    }
     const commitReason: ChannelBlockYjsFlushReason | undefined =
       flushReason === "pause" || flushReason === "blur" || flushReason === "shortcut"
         ? flushReason
@@ -984,12 +1011,59 @@ export class ChannelBlockSession {
       hasEditor: Boolean(editor),
       bodyBlank: body.trim().length === 0,
       epochUnchanged: this.editEpoch === epochBefore,
+      allowTombstoneEmpty,
+      deferEmptyWhileEditing,
     });
     if (action === "skip_clear_dirty") {
       this.dirty = body !== live;
       return null;
     }
     if (action === "skip_keep_dirty") return null;
+    if (action === "tombstone_empty") {
+      if (!editor || !this.ports.tombstoneBlock) return null;
+      const expectedEntityVersion = options.expectedEntityVersion ?? (this.entityVersion >= 1 ? this.entityVersion : undefined);
+      try {
+        if (
+          options.expectedEntityVersion !== undefined
+          && this.entityVersion >= 1
+          && options.expectedEntityVersion !== this.entityVersion
+        ) {
+          throw Object.assign(new Error("Message version changed"), {
+            code: "message_version_conflict",
+            status: 409,
+          });
+        }
+        await this.ports.tombstoneBlock({
+          principal: editor,
+          reason: "recalled",
+          ...(options.commandId !== undefined ? { commandId: options.commandId } : {}),
+          ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+        });
+        await this.applyExternalTombstone("recalled");
+        return null;
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code
+          : "tombstone_failed";
+        const message = error instanceof Error ? error.message : "Failed to delete empty block";
+        if (this.doc && this.fragment) {
+          const liveNow = readShardFragment(this.fragment);
+          if (liveNow.trim().length === 0 && this.committedBody.trim().length > 0) {
+            writeShardFragment(this.fragment, this.committedBody, ORIGIN_EXTERNAL);
+            this.dirty = false;
+            await this.persistSnapshot();
+          }
+        }
+        this.ports.broadcast(
+          encodeChannelBlockNotice({
+            type: "error",
+            code,
+            message,
+          }),
+        );
+        return null;
+      }
+    }
     if (action === "reject_empty") {
       this.ports.broadcast(
         encodeChannelBlockNotice({
@@ -1300,6 +1374,7 @@ export class ChannelBlockSession {
         notifyAgents: !this.hasIncompleteDeclaration(),
         reason: "disconnect",
       });
+      if (!this.doc) return;
       await this.persistSnapshot();
       this.hibernate();
     } else if (action === "persist_and_hibernate") {
