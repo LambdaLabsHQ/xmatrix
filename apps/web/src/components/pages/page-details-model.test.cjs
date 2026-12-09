@@ -127,3 +127,26 @@ test("resolvePageCursorPresence keeps freshly-updated Agent awareness active bef
   assert.equal(resolvePageCursorPresence(freshAgent, idleRun, now), "active");
   assert.equal(resolvePageCursorPresence(staleAgent, idleRun, now), "idle");
 });
+
+test("buildPageCollaborators enriches live Agent rows with instanceId and conversationId for CursorInstancePopover", () => {
+  const rows = buildPageCollaborators({
+    present: [
+      {
+        state: {
+          user: { name: "claude", color: "#ea580c", kind: "agent", conversationId: "conv-42" },
+          activity: "editing",
+        },
+      },
+    ],
+    presentFace: (state) => ({ kind: "agent", name: state.user.name }),
+    awarenessUpdates: [],
+    members: [],
+    liveOnPage: [
+      { conversationId: "conv-42", instanceId: "inst-claude-42", name: "claude:1", status: "busy", activity: "editing" },
+    ],
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].instanceId, "inst-claude-42");
+  assert.equal(rows[0].conversationId, "conv-42");
+  assert.equal(rows[0].color, "#ea580c");
+});

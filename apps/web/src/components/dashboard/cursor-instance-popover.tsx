@@ -2,7 +2,7 @@
 
 import { memo, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Activity, ArrowRightLeft, AtSign, PauseCircle, Square } from "lucide-react";
+import { Activity, ArrowRightLeft, AtSign, MessageSquare, PauseCircle, Square } from "lucide-react";
 import type { ChannelActivity, FaceOf } from "@xmatrix/protocol";
 import { channelPresenceInstances } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -50,6 +50,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   point,
   details,
   onClose,
+  onOpenConversation,
   onOpenTrace,
   onMention,
   onInterrupt,
@@ -59,6 +60,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   point: { x: number; y: number };
   details: CursorInstanceDetails;
   onClose: () => void;
+  onOpenConversation?: () => void;
   onOpenTrace?: () => void;
   onMention?: () => void;
   onInterrupt?: () => void;
@@ -220,6 +222,12 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
         )}
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {onOpenConversation && (
+            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenConversation(); }}>
+              <MessageSquare className="size-3" aria-hidden="true" />
+              <span>Conversation</span>
+            </button>
+          )}
           {onOpenTrace && (
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenTrace(); }}>
               <Activity className="size-3" aria-hidden="true" />

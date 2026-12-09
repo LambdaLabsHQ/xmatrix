@@ -1,7 +1,8 @@
 "use client";
 
-import { Check, FileText, Loader2, MessageSquare, Users } from "lucide-react";
+import { Check, FileText, Loader2, MessageSquare, MoreHorizontal, Users } from "lucide-react";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
+import { actionClass } from "@/components/ui/action-tone";
 import { DetailBlock } from "@/components/dashboard/workspace-admin-views";
 import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
 import type { DocumentOutlineEntry } from "@/components/dashboard/document-heading-outline-model";
@@ -32,6 +33,7 @@ export function PageDetailsDrawer({
   getOutlineEntryLink,
   collaborators,
   onJumpToCollaborator,
+  onInspectCollaborator,
   onOpenConversations,
   onOpenConversation,
   onResolveConversation,
@@ -53,6 +55,7 @@ export function PageDetailsDrawer({
   readonly getOutlineEntryLink?: (entry: DocumentOutlineEntry) => string | null;
   readonly collaborators: readonly PageCollaboratorRow[];
   readonly onJumpToCollaborator?: (key: string) => void;
+  readonly onInspectCollaborator?: (entry: PageCollaboratorRow, point: { x: number; y: number }) => void;
   readonly onOpenConversations?: () => void;
   readonly onOpenConversation?: (conversationId: string) => void;
   readonly onResolveConversation?: (linkId: string) => void;
@@ -161,6 +164,11 @@ export function PageDetailsDrawer({
                     )}
                   </>
                 );
+                const canInspect = Boolean(
+                  entry.kind === "agent"
+                  && (entry.instanceId || entry.conversationId)
+                  && onInspectCollaborator,
+                );
                 return (
                   <div
                     key={entry.key}
@@ -180,6 +188,23 @@ export function PageDetailsDrawer({
                         >
                           {content}
                         </button>
+                        {canInspect && (
+                          <button
+                            type="button"
+                            aria-label={`Inspect ${entry.name}`}
+                            title={`Inspect ${entry.name}`}
+                            onClick={(event) => {
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              onInspectCollaborator?.(entry, { x: rect.left, y: rect.bottom });
+                            }}
+                            className={actionClass(
+                              { variant: "quiet", size: "icon-sm" },
+                              "opacity-70 transition-opacity group-hover:opacity-100 focus-visible:opacity-100",
+                            )}
+                          >
+                            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <div
