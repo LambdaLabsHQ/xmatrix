@@ -163,6 +163,8 @@ import { useMentionReadIndex } from "./mention-read-chip";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
+import { isSafeMessageImageSrc } from "./attachment-media-type";
+import { DOCUMENT_PROSE_EDIT_CLASS } from "./document-prose-typography";
 import {
   attachmentIdFromImageSrc,
   captureTableScrollOffsets,
@@ -173,7 +175,9 @@ import {
   restoreTableScrollOffsets,
   type LiveBlockImageResolver,
   type LiveBlockImageViewHandle,
+  type LiveBlockMediaPortalTarget,
 } from "./live-block-node-views";
+import { MessageMarkdownImage } from "./message-markdown-image";
 import type { MediaDownloadProgressSnapshot } from "./message-media-frame";
 import {
   channelMentionCandidates,
@@ -551,16 +555,23 @@ function isInsideCompletionSurface(node: Node | null): boolean {
   );
 }
 
-interface AttachmentPortalEntry {
+interface InlineMediaPortalEntry {
   readonly key: string;
   readonly element: HTMLElement;
-  readonly refId: string;
+  readonly target: LiveBlockMediaPortalTarget;
+  readonly targetKey: string;
 }
 
-class AttachmentPortalRegistry {
-  private entries = new Map<HTMLElement, AttachmentPortalEntry>();
+function mediaPortalTargetKey(target: LiveBlockMediaPortalTarget): string {
+  return target.kind === "attachment"
+    ? `attachment:${target.refId}`
+    : `markdown_image:${target.src}\u0000${target.alt}`;
+}
+
+class InlineMediaPortalRegistry {
+  private entries = new Map<HTMLElement, InlineMediaPortalEntry>();
   private listeners = new Set<() => void>();
-  private current: AttachmentPortalEntry[] = [];
+  private current: InlineMediaPortalEntry[] = [];
   private nextKey = 0;
   private notifyScheduled = false;
 
@@ -571,11 +582,12 @@ class AttachmentPortalRegistry {
 
   snapshot = () => this.current;
 
-  mount(element: HTMLElement, refId: string): void {
+  mount(element: HTMLElement, target: LiveBlockMediaPortalTarget): void {
+    const nextTargetKey = mediaPortalTargetKey(target);
     const existing = this.entries.get(element);
-    if (existing && existing.refId === refId) return;
-    const key = existing?.key ?? `attachment-portal-${++this.nextKey}`;
-    this.entries.set(element, { key, element, refId });
+    if (existing && existing.targetKey === nextTargetKey) return;
+    const key = existing?.key ?? `media-portal-${++this.nextKey}`;
+    this.entries.set(element, { key, element, target, targetKey: nextTargetKey });
     this.changed();
   }
 
@@ -600,31 +612,31 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_p]:mt-2 [&_p]:mb-0 [&_p]:whitespace-pre-wrap [&_li>div>*:first-child]:mt-0 [&_li>div>.ProseMirror-widget:first-child+*]:mt-0 [&_blockquote>*:first-child]:mt-0 [&_blockquote>.ProseMirror-widget:first-child+*]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
   // Horizontal multi-attachment picture row (matches read-mode `inline-pictures.tsx` `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
   "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment,.message-picture)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
-  // Headings (matches createMessageMarkdownComponents h1-h6)
-  "[&_h1]:mt-[1.2em] [&_h1]:text-[1.75em] [&_h1]:font-extrabold [&_h1]:leading-[1.3]",
-  "[&_h2]:mt-[1.1em] [&_h2]:text-[1.35em] [&_h2]:font-[750] [&_h2]:leading-[1.35]",
-  "[&_h3]:mt-[1em] [&_h3]:text-[1.12em] [&_h3]:font-bold [&_h3]:leading-[1.4]",
-  "[&_h4]:mt-[0.9em] [&_h4]:text-[1em] [&_h4]:font-bold [&_h4]:leading-[1.5]",
-  "[&_h5]:mt-[0.9em] [&_h5]:text-[0.95em] [&_h5]:font-bold [&_h5]:leading-[1.5]",
-  "[&_h6]:mt-[0.9em] [&_h6]:text-[0.95em] [&_h6]:font-bold [&_h6]:leading-[1.5]",
-  // Lists & task items (checkboxes rendered by ListItemView + page-document.css)
-  "[&_ul]:mt-2 [&_ul]:list-disc [&_ul]:pl-[1.5em] [&_ol]:mt-2 [&_ol]:list-decimal [&_ol]:pl-[1.5em]",
+  // Headings, lists, blockquotes, links, inline formatting, dividers, inline code, tables (single source of truth in document-prose-typography.ts)
+  DOCUMENT_PROSE_EDIT_CLASS.h1,
+  DOCUMENT_PROSE_EDIT_CLASS.h2,
+  DOCUMENT_PROSE_EDIT_CLASS.h3,
+  DOCUMENT_PROSE_EDIT_CLASS.h4,
+  DOCUMENT_PROSE_EDIT_CLASS.h5,
+  DOCUMENT_PROSE_EDIT_CLASS.h6,
+  DOCUMENT_PROSE_EDIT_CLASS.ul,
+  DOCUMENT_PROSE_EDIT_CLASS.ol,
   "[&_li+li]:mt-1 [&_li_ul]:mt-1 [&_li_ol]:mt-1",
-  // Blockquotes, links, inline formatting, dividers, images (image radius owned by LiveBlockImageNodeView per image mode)
-  "[&_blockquote]:mt-2 [&_blockquote]:min-w-0 [&_blockquote]:max-w-full [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
-  "[&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2",
-  "[&_strong]:font-bold [&_em]:italic [&_s]:text-muted-foreground [&_s]:line-through [&_del]:text-muted-foreground [&_del]:line-through",
-  "[&_hr]:my-[1.5em] [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border [&_img]:max-w-full",
-  // Inline code (matches createMessageMarkdownComponents.code)
-  "[&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:border-0! [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-0 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.9em] [&_:not(pre)>code]:[overflow-wrap:anywhere]",
+  DOCUMENT_PROSE_EDIT_CLASS.blockquote,
+  DOCUMENT_PROSE_EDIT_CLASS.a,
+  "[&_strong]:font-bold [&_em]:italic",
+  DOCUMENT_PROSE_EDIT_CLASS.del,
+  DOCUMENT_PROSE_EDIT_CLASS.hr,
+  "[&_img]:max-w-full",
+  DOCUMENT_PROSE_EDIT_CLASS.inlineCode,
   // Fenced code blocks (matches MarkdownPre + MarkdownCodeLanguage height, radius & formatted label)
   "[&_pre]:mt-2 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
   "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
   "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
   // Tables: scroll wrapper comes from liveBlockTableView (same .message-table-scroll as view mode)
   "[&_table]:table-auto [&_table]:overflow-visible",
-  "[&_th]:min-w-0 [&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
-  "[&_td]:min-w-0 [&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
+  DOCUMENT_PROSE_EDIT_CLASS.th,
+  DOCUMENT_PROSE_EDIT_CLASS.td,
   "[&_th:last-child]:pr-0 [&_td:last-child]:pr-0 [&_tr:last-child>td]:border-b-0",
   // First top-level child always flush with row top (including when gapCursor() / widgets precede pos 0)
   "[&>*:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+.ProseMirror-widget+*]:mt-0",
@@ -837,7 +849,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
   const removeInlineImageBySrcRef = useRef<(src: string) => void>(() => {});
   const imageViewsRef = useRef<Set<LiveBlockImageViewHandle>>(new Set());
-  const [attachmentPortals] = useState(() => new AttachmentPortalRegistry());
+  const [attachmentPortals] = useState(() => new InlineMediaPortalRegistry());
   const attachmentPortalEntries = useSyncExternalStore(
     attachmentPortals.subscribe,
     attachmentPortals.snapshot,
@@ -947,6 +959,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       return Boolean(propsRef.current.existingAttachments?.some((item) => item.id === refId));
     },
+    canRenderMarkdownImageViaPortal: (src: string) => isSafeMessageImageSrc(src),
     resolve: (src: string) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return null;
@@ -2855,7 +2868,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           () => imageResolverRef.current,
           imageViewsRef.current,
           {
-            mount: (element, refId) => attachmentPortals.mount(element, refId),
+            mount: (element, target) => attachmentPortals.mount(element, target),
             unmount: (element) => attachmentPortals.unmount(element),
           },
         ),
@@ -3687,7 +3700,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         </DocumentCompletionPortal>
       )}
       {attachmentPortalEntries.map((entry) =>
-        createPortal(props.renderExistingAttachment?.(entry.refId) ?? null, entry.element, entry.key),
+        createPortal(
+          entry.target.kind === "attachment"
+            ? (props.renderExistingAttachment?.(entry.target.refId) ?? null)
+            : <MessageMarkdownImage src={entry.target.src} alt={entry.target.alt} />,
+          entry.element,
+          entry.key,
+        ),
       )}
       {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (() => {
         const popover = (
