@@ -3,33 +3,27 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
 
+import { animateWoodSignSpring, readWoodSignPair, type WoodSignPose } from "./mobile-wood-sign-morph";
 import { useScreenChangeStore, type ScreenChangeStore } from "./screen-change-store";
 import { SPRING_SAMPLES, springDuration, springOffset, springProgress, springSpeed } from "./screen-spring";
 import { startAfterPaint } from "./start-after-paint";
+import { DOCK_TAB_VIEWS, type AppView } from "./workspace-shell-navigation";
 
 /*
- * Switching dock tabs on a phone moves the whole page: the track carries the
- * tabs' screens (globals.css, .app-mobile-dock-track) and the bar with its wood
- * sign goes with them. Every tab's own screen has the same bar, the Space's
- * sign and search, so one copy of the bar slides out with the page being left
- * while the other slides in with the new one. Going a level up or down keeps
- * the sign still instead (use-mobile-list-transition.ts); that is how the two
- * read apart. Both move by the same spring (screen-spring.ts).
+ * Switching dock tabs on a phone slides the tab track (globals.css,
+ * .app-mobile-dock-track) while keeping the top title wood plank fixed in
+ * place. When the title/width stays identical across dock roots (Flow / Memory
+ * / Agents / More), the wood plank does not move or duplicate at all. When the
+ * leaving view had a different wood-plank title or length (e.g. leaving a More
+ * sub-screen via the dock), only the wood plank's visible length (`clip-path`)
+ * and inner text smoothly morph in place along the same spring curve
+ * (mobile-wood-sign-morph.ts).
  *
- * A tap moves first and renders after, as Back to the channel list does. The
- * tab's screen is already on the track, mounted and painted, so the track, the
- * bar and a copy of it start on the compositor at once, and the shell renders
- * the new tab only once they land, while nothing moves. Rendering first held
- * the slide back on iOS by the shell's render and by the restyle of the two
- * screens whose `inert` changes, several frames before anything moved.
- *
- * A tab whose screen has not been shown yet, and a change the app makes by
- * itself (its address, a notification), renders first; that slide starts once
- * the frame painting the new screen is out (start-after-paint.ts), and its bar
- * copy is drawn by DockTabSlideLayer.
+ * A tap to an already-mounted tab moves first and renders after, as Back to
+ * the channel list does, so the slide starts on the compositor at once.
  */
-/** `span`: how many tabs along the new one is, which the bars cross in the track's time. */
-export type DockTabSlide = { key: number; direction: 1 | -1; span: number };
+/** `span`: how many tabs along the new one is; `leavingView`: the view left behind when its bar title differs. */
+export type DockTabSlide = { key: number; direction: 1 | -1; span: number; leavingView: AppView };
 
 export type DockTabSlideStore = ScreenChangeStore<DockTabSlide> & {
   /** The track the tabs' screens sit on; the shell hands it here. */
@@ -44,10 +38,9 @@ export type DockTabSlideStore = ScreenChangeStore<DockTabSlide> & {
   slideTo: (slot: number, commit: () => void, options: { create: boolean }) => boolean;
 };
 
-/** The live bar of a dock tab's own screen, not a copy drawn for a change. */
-const TAB_ROOT_BAR =
-  ".app-topbar.app-mobile-tab-root-bar:not(.app-dock-tab-slide-outgoing, .app-dock-tab-slide-incoming, .app-list-transition-target)";
+const LIVE_TOP_BAR = ".app-topbar:not(.app-dock-tab-slide-outgoing, .app-dock-tab-slide-incoming, .app-list-transition-target)";
 const CREATE_FAB = ".app-mobile-create-fab:not(.app-list-transition-controls *)";
+const GLYPH_FADE = 1.7;
 
 type Slide = {
   slot: number;
@@ -57,9 +50,8 @@ type Slide = {
   to: number;
   speed: number;
   track: Animation;
-  /** The bars, the + leaving and the bar's copy, which go when the slide lands. */
+  /** Any outgoing + FAB animation cancelled when the slide lands. */
   others: Animation[];
-  copy: HTMLElement | null;
 };
 
 function reducedMotion(): boolean {
@@ -85,33 +77,23 @@ function springFrames(from: number, to: number, duration: number, unit: (value: 
   });
 }
 
-const percentX = (value: number) => `translateX(${value}%)`;
 const pixelX = (value: number) => `translateX(${value}px)`;
 
-/** A copy of the bar to come in with the new screen: the same sign and search, out of reach. */
-function copyBar(bar: HTMLElement): HTMLElement {
-  const copy = bar.cloneNode(true) as HTMLElement;
-  copy.classList.add("app-dock-tab-slide-incoming");
-  copy.setAttribute("aria-hidden", "true");
-  copy.inert = true;
-  for (const element of copy.querySelectorAll("[id]")) element.removeAttribute("id");
-  bar.after(copy);
-  return copy;
-}
-
-export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
+export function useDockTabSlide({ slot, view, tabRootShowing, tabTapped, rootRef }: {
   /** The dock tab whose screen the track shows. */
   slot: number;
+  /** The active view, used to detect whether the leaving wood plank's title/length differs. */
+  view: AppView;
   /** The bar is a dock tab's own: no screen is pushed over the tabs. */
   tabRootShowing: boolean;
-  /** Set by a tap on a dock tab that renders first. Only that moves the bar;
-      the app settling on the tab its address names does not. */
+  /** Set by a tap on a dock tab that renders first. */
   tabTapped: MutableRefObject<boolean>;
   rootRef: MutableRefObject<HTMLElement | null>;
 }): DockTabSlideStore {
   const store = useScreenChangeStore<DockTabSlide>();
   const pending = useScreenChangeStore<number>();
   const previousSlot = useRef(slot);
+  const previousView = useRef(view);
   const trackRef = useRef<HTMLDivElement | null>(null);
   /** A slide that renders first. */
   const trackSlide = useRef<Animation | null>(null);
@@ -129,7 +111,6 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
       trackRef.current?.style.removeProperty("will-change");
       if (trackRef.current) delete trackRef.current.dataset.dockSliding;
       for (const animation of slide.others) animation.cancel();
-      slide.copy?.remove();
       pending.set(null);
     };
 
@@ -180,15 +161,11 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
       const duration = springDuration(from - to, 0);
       const timing = { duration: duration * 1000, easing: "linear", fill: "forwards" as const };
       const others: Animation[] = [];
-      const bar = root.querySelector<HTMLElement>(TAB_ROOT_BAR);
-      const copy = bar ? copyBar(bar) : null;
-      if (bar) others.push(bar.animate(springFrames(0, -direction * 100, duration, percentX), timing));
-      if (copy) others.push(copy.animate(springFrames(direction * 100, 0, duration, percentX), timing));
-      // The + stays where it is when the new screen has one too; otherwise it leaves with its page.
+      // The top wood plank stays fixed across dock roots; only the + leaves with its page when absent on the target.
       const fab = root.querySelector<HTMLElement>(CREATE_FAB);
       if (fab && !create) others.push(fab.animate(springFrames(0, -direction * width, duration, pixelX), timing));
       const started: Slide = {
-        slot: target, commit, from, to, speed: 0, track: moveTrack(track, from, to, 0), others, copy,
+        slot: target, commit, from, to, speed: 0, track: moveTrack(track, from, to, 0), others,
       };
       track.dataset.dockSliding = "true";
       track.style.willChange = "transform";
@@ -203,7 +180,9 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
 
   useLayoutEffect(() => {
     const from = previousSlot.current;
+    const fromView = previousView.current;
     previousSlot.current = slot;
+    previousView.current = view;
     if (from === slot || landing.current) return;
     // The app went to a tab by itself: that wins over a slide under way.
     if (running.current) controller.putAway(running.current);
@@ -230,8 +209,13 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
     }
     const tapped = tabTapped.current;
     tabTapped.current = false;
-    if (tapped && tabRootShowing) store.set({ key: performance.now(), direction: slot > from ? 1 : -1, span: Math.abs(slot - from) });
-  }, [controller, slot, store, tabRootShowing, tabTapped]);
+    // Dock root tabs share the same fixed Space wood plank; only morph the wood plank
+    // in place when leaving a view whose wood plank had a different title/length (e.g. a More child).
+    const sameRootSign = DOCK_TAB_VIEWS.includes(fromView) && DOCK_TAB_VIEWS.includes(view);
+    if (tapped && tabRootShowing && !sameRootSign) {
+      store.set({ key: performance.now(), direction: slot > from ? 1 : -1, span: Math.abs(slot - from), leavingView: fromView });
+    }
+  }, [controller, slot, store, tabRootShowing, tabTapped, view]);
 
   useEffect(() => () => {
     if (running.current) controller.putAway(running.current);
@@ -240,18 +224,38 @@ export function useDockTabSlide({ slot, tabRootShowing, tabTapped, rootRef }: {
   return useMemo(() => ({ ...store, trackRef, pending, slideTo: controller.slideTo }), [controller, pending, store]);
 }
 
-/** Slides the bar in with the new tab's page and its copy out with the old one, as the track moves. */
-export function slideDockTabBars(root: HTMLElement, slide: DockTabSlide): Animation | null {
-  // Reduced motion leaves the track still; the bar does not move either.
+/**
+ * Morphs the fixed top wood plank's visible length and inner text in place when a
+ * dock tab switch changes the top bar title (e.g. leaving a More child view for a
+ * dock root), without translating the wood plank horizontally off-screen.
+ */
+export function morphDockTabSign(
+  root: HTMLElement,
+  slide: DockTabSlide,
+): { finished: Promise<unknown>; cleanup: () => void } | null {
   if (reducedMotion()) return null;
-  const bar = root.querySelector<HTMLElement>(TAB_ROOT_BAR);
+  const bar = root.querySelector<HTMLElement>(LIVE_TOP_BAR);
   const ghost = root.querySelector<HTMLElement>(".app-dock-tab-slide-outgoing");
+  const pair = readWoodSignPair(ghost, bar);
+  if (!pair || !pair.changed) return null;
   const duration = springDuration(slide.span * window.innerWidth, 0);
-  const timing = { duration: duration * 1000, easing: "linear" };
-  const arriving = bar?.animate(springFrames(slide.direction * 100, 0, duration, percentX), timing);
-  const leaving = ghost?.animate(springFrames(0, -slide.direction * 100, duration, percentX),
-    { ...timing, fill: "forwards" }) ?? null;
-  // On the frame the track starts, held as it is (start-after-paint.ts).
-  startAfterPaint([arriving, leaving]);
-  return leaving;
+  const arrivingGlyphs = bar ? Array.from(bar.querySelectorAll<HTMLElement>(".app-mobile-search-icon")) : [];
+  const leavingGlyphs = ghost ? Array.from(ghost.querySelectorAll<HTMLElement>(".app-mobile-search-icon")) : [];
+  const extraPoses = (p: number): Array<[HTMLElement, WoodSignPose]> => {
+    const out: Array<[HTMLElement, WoodSignPose]> = [];
+    for (const g of leavingGlyphs) out.push([g, { opacity: String(Math.max(0, 1 - GLYPH_FADE * p)) }]);
+    for (const g of arrivingGlyphs) out.push([g, { opacity: String(Math.max(0, 1 - GLYPH_FADE * (1 - p))) }]);
+    return out;
+  };
+  root.dataset.dockSignMorph = "true";
+  const { animations, cleanup: stopMorph } = animateWoodSignSpring(pair, duration, slide.direction, extraPoses);
+  startAfterPaint(animations);
+  const cleanup = () => {
+    stopMorph();
+    delete root.dataset.dockSignMorph;
+  };
+  return {
+    finished: Promise.all(animations.map((anim) => anim.finished)),
+    cleanup,
+  };
 }
