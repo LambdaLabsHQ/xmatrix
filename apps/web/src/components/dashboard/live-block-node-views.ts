@@ -56,6 +56,10 @@ export interface LiveBlockResolvedImage {
   readonly loadFailed?: boolean;
 }
 
+export type LiveBlockMediaPortalTarget =
+  | { readonly kind: "attachment"; readonly refId: string }
+  | { readonly kind: "markdown_image"; readonly src: string; readonly alt: string };
+
 export interface LiveBlockImageResolver {
   readonly resolve: (src: string) => LiveBlockResolvedImage | null;
   readonly onRemove?: (src: string) => void;
@@ -64,10 +68,15 @@ export interface LiveBlockImageResolver {
    * through the exact same React renderer as Read mode (via portal).
    */
   readonly canRenderViaPortal?: (refId: string) => boolean;
+  /**
+   * True when the host editor renders this external markdown image (`https://...`)
+   * through Read mode's exact `<MessageMarkdownImage>` component (via portal).
+   */
+  readonly canRenderMarkdownImageViaPortal?: (src: string) => boolean;
 }
 
-export interface LiveBlockAttachmentPortalHost {
-  readonly mount: (element: HTMLElement, refId: string) => void;
+export interface LiveBlockMediaPortalHost {
+  readonly mount: (element: HTMLElement, target: LiveBlockMediaPortalTarget) => void;
   readonly unmount: (element: HTMLElement) => void;
 }
 
@@ -108,8 +117,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private getPos: () => number | undefined;
   private getResolver: () => LiveBlockImageResolver;
   private registry?: Set<LiveBlockImageViewHandle>;
-  private portals?: LiveBlockAttachmentPortalHost;
-  private portalRefId: string | null = null;
+  private portals?: LiveBlockMediaPortalHost;
+  private portalKey: string | null = null;
   private mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
   private lastUrl: string | undefined = undefined;
   private lastFallbackText: string | undefined = undefined;
@@ -131,7 +140,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     getPos: () => number | undefined,
     getResolver: () => LiveBlockImageResolver,
     registry?: Set<LiveBlockImageViewHandle>,
-    portals?: LiveBlockAttachmentPortalHost,
+    portals?: LiveBlockMediaPortalHost,
   ) {
     this.node = node;
     this.view = view;
@@ -150,6 +159,41 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     this.render();
   }
 
+  private resetBody(): void {
+    this.dom.replaceChildren();
+    this.mediaEl = null;
+    this.downloadProgressRefs = null;
+    this.overlayEl = null;
+    this.removeBtn = null;
+    this.lastRemovable = false;
+    this.lastUrl = undefined;
+    this.lastFallbackText = undefined;
+  }
+
+  private mountPortalHost(
+    target: LiveBlockMediaPortalTarget,
+    portalKey: string,
+    hostClassName: string,
+    testId: string,
+    rawSrc: string,
+  ): void {
+    this.dom.dataset.attachmentSrc = rawSrc;
+    this.dom.dataset.testid = testId;
+    if (this.portalKey === null) {
+      this.resetBody();
+      this.lastSurfaceState = null;
+      this.lastFrame = null;
+      this.dom.style.removeProperty("--message-video-aspect");
+    }
+    if (this.dom.className !== hostClassName) {
+      this.dom.className = hostClassName;
+    }
+    if (this.portalKey !== portalKey) {
+      this.portalKey = portalKey;
+      this.portals?.mount(this.dom, target);
+    }
+  }
+
   private render(): void {
     const rawSrc = String(this.node.attrs.src ?? "");
     const rawAlt = String(this.node.attrs.alt ?? "");
@@ -157,32 +201,28 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     const isAttachment = refId !== null;
     const resolver = this.getResolver();
     if (isAttachment && this.portals && resolver.canRenderViaPortal?.(refId)) {
-      this.dom.dataset.attachmentSrc = rawSrc;
-      this.dom.dataset.testid = "live-block-portal-attachment";
-      if (this.portalRefId === null) {
-        this.dom.replaceChildren();
-        this.mediaEl = null;
-        this.downloadProgressRefs = null;
-        this.overlayEl = null;
-        this.removeBtn = null;
-        this.lastRemovable = false;
-        this.lastUrl = undefined;
-        this.lastFallbackText = undefined;
-        this.lastSurfaceState = null;
-        this.lastFrame = null;
-        this.dom.style.removeProperty("--message-video-aspect");
-        this.dom.className =
-          "message-picture block max-w-full [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
-      }
-      if (this.portalRefId !== refId) {
-        this.portalRefId = refId;
-        this.portals.mount(this.dom, refId);
-      }
+      this.mountPortalHost(
+        { kind: "attachment", refId },
+        `attachment:${refId}`,
+        "message-picture block max-w-full [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary",
+        "live-block-portal-attachment",
+        rawSrc,
+      );
       return;
     }
-    if (this.portalRefId !== null) {
+    if (!isAttachment && this.portals && resolver.canRenderMarkdownImageViaPortal?.(rawSrc)) {
+      this.mountPortalHost(
+        { kind: "markdown_image", src: rawSrc, alt: rawAlt },
+        `markdown_image:${rawSrc}\u0000${rawAlt}`,
+        "inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary",
+        "live-block-portal-markdown-image",
+        rawSrc,
+      );
+      return;
+    }
+    if (this.portalKey !== null) {
       this.portals?.unmount(this.dom);
-      this.portalRefId = null;
+      this.portalKey = null;
     }
     const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
     const isVideo = isAttachment && resolved?.kind === "video";
@@ -224,17 +264,6 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.dom.style.removeProperty("--message-video-aspect");
     }
 
-    const resetBody = () => {
-      this.dom.replaceChildren();
-      this.mediaEl = null;
-      this.downloadProgressRefs = null;
-      this.overlayEl = null;
-      this.removeBtn = null;
-      this.lastRemovable = false;
-      this.lastUrl = undefined;
-      this.lastFallbackText = undefined;
-    };
-
     // Keep the same <img>/<video>/progressbar mounted across progress ticks and
     // pending→uploaded id handoff so the browser never flashes or swaps labels.
     if (surfaceState === "media" && effectiveUrl) {
@@ -243,7 +272,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         || this.lastUrl !== effectiveUrl
         || (isVideo ? !(this.mediaEl instanceof HTMLVideoElement) : !(this.mediaEl instanceof HTMLImageElement));
       if (needsMedia) {
-        resetBody();
+        this.resetBody();
         if (isVideo) {
           const video = document.createElement("video");
           video.src = effectiveUrl;
@@ -281,7 +310,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.lastSurfaceState = "media";
     } else if (surfaceState === "download_progress") {
       if (this.lastSurfaceState !== "download_progress" || !this.downloadProgressRefs) {
-        resetBody();
+        this.resetBody();
         const root = document.createElement("span");
         root.setAttribute("role", "progressbar");
         root.setAttribute("aria-label", MEDIA_VIDEO_DOWNLOAD_LABEL);
@@ -327,7 +356,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       }
     } else if (surfaceState === "unavailable") {
       if (this.lastSurfaceState !== "unavailable") {
-        resetBody();
+        this.resetBody();
         const notice = document.createElement("span");
         notice.className = MEDIA_UNAVAILABLE_CLASS;
         notice.dataset.state = "failed";
@@ -338,7 +367,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       }
     } else if (surfaceState === "loading_skeleton") {
       if (this.lastSurfaceState !== "loading_skeleton") {
-        resetBody();
+        this.resetBody();
         const skeleton = document.createElement("span");
         skeleton.className = MEDIA_IMAGE_LOADING_SKELETON_CLASS;
         skeleton.setAttribute("role", "status");
@@ -347,7 +376,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         this.lastSurfaceState = "loading_skeleton";
       }
     } else if (this.lastSurfaceState !== "fallback_label" || this.lastFallbackText !== label) {
-      resetBody();
+      this.resetBody();
       this.lastFallbackText = label;
       const fallback = document.createElement("span");
       fallback.dataset.testid = "live-block-media-placeholder";
@@ -432,15 +461,15 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   destroy(): void {
-    if (this.portalRefId !== null) {
+    if (this.portalKey !== null) {
       this.portals?.unmount(this.dom);
-      this.portalRefId = null;
+      this.portalKey = null;
     }
     this.registry?.delete(this);
   }
 
   stopEvent(event: Event): boolean {
-    if (this.portalRefId !== null) {
+    if (this.portalKey !== null) {
       if (
         (typeof HTMLVideoElement !== "undefined" && event.target instanceof HTMLVideoElement)
         || (typeof HTMLAudioElement !== "undefined" && event.target instanceof HTMLAudioElement)
@@ -448,7 +477,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         return true;
       }
       return event.target instanceof Element && Boolean(
-        event.target.closest("button, a, video, audio, .media-download-progress, [data-inline-edit-bypass]"),
+        event.target.closest("button, a, video, audio, [role='button'], .media-download-progress, [data-inline-edit-bypass]"),
       );
     }
     if (typeof HTMLVideoElement !== "undefined" && event.target instanceof HTMLVideoElement) return true;
@@ -463,7 +492,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
 export function liveBlockImageView(
   getResolver: () => LiveBlockImageResolver,
   registry?: Set<LiveBlockImageViewHandle>,
-  portals?: LiveBlockAttachmentPortalHost,
+  portals?: LiveBlockMediaPortalHost,
 ): (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView {
   return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver, registry, portals);
 }

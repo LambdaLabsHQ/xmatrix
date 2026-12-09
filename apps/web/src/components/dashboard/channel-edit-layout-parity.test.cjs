@@ -229,6 +229,7 @@ function editSelectorSpec(sel) {
 function extractCssModel() {
   const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
   const formattersSrc = readFile("apps/web/src/components/dashboard/workspace-shell-formatters.tsx");
+  const proseTypographySrc = readFile("apps/web/src/components/dashboard/document-prose-typography.ts");
   const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
   const mdImgSrc = readFile("apps/web/src/components/dashboard/message-markdown-image.tsx");
@@ -238,11 +239,31 @@ function extractCssModel() {
   const pmCss = readNodeModuleCss("prosemirror-view/style/prosemirror.css");
   const tablesCss = readNodeModuleCss("prosemirror-tables/style/tables.css");
 
+  const extractProseMap = (constName) => {
+    const block = new RegExp(`export const ${constName} = \\{([\\s\\S]*?)\\} as const;`).exec(proseTypographySrc);
+    assert.ok(block, `${constName} must exist in document-prose-typography.ts`);
+    const out = {};
+    for (const m of block[1].matchAll(/^\s*([a-zA-Z0-9_]+):\s*(?:\n\s*)?"([^"]+)"/gmu)) {
+      out[m[1]] = m[2];
+    }
+    return out;
+  };
+  const proseReadMap = extractProseMap("DOCUMENT_PROSE_READ_CLASS");
+  const proseEditMap = extractProseMap("DOCUMENT_PROSE_EDIT_CLASS");
+  assert.deepEqual(
+    Object.keys(proseReadMap).sort(),
+    Object.keys(proseEditMap).sort(),
+    "DOCUMENT_PROSE_READ_CLASS and DOCUMENT_PROSE_EDIT_CLASS must have identical element keys",
+  );
+
   const liveTypoMatch = /const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn\(([\s\S]*?)\n\);/.exec(liveEditorSrc);
   assert.ok(liveTypoMatch, "LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS must exist");
-  const liveTokens = [...liveTypoMatch[1].matchAll(/"([^"]+)"/g)]
-    .flatMap((m) => m[1].split(/\s+/))
-    .filter(Boolean);
+  const liveTokens = [];
+  for (const m of liveTypoMatch[1].matchAll(/"([^"]+)"|DOCUMENT_PROSE_EDIT_CLASS\.([a-zA-Z0-9_]+)/g)) {
+    const raw = m[1] ?? proseEditMap[m[2]];
+    assert.ok(raw, `Missing DOCUMENT_PROSE_EDIT_CLASS.${m[2]}`);
+    for (const tok of raw.split(/\s+/).filter(Boolean)) liveTokens.push(tok);
+  }
   const pClassMatch = /export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "([^"]+)"/.exec(rowFramesSrc);
   assert.ok(pClassMatch, "RICH_MESSAGE_PARAGRAPH_CLASS_NAME must exist");
 
@@ -456,24 +477,24 @@ function extractCssModel() {
     }
   }
   addReadTokens("(= tag 0)", pClassMatch[1]);
-  for (const [pred, re] of [
-    ["(= tag 1)", /h1:.*?className="([^"]+)"/],
-    ["(= tag 2)", /h2:.*?className="([^"]+)"/],
-    ["(= tag 3)", /h3:.*?className="([^"]+)"/],
-    ["(= tag 4)", /h4:.*?className="([^"]+)"/],
-    ["(= tag 5)", /h5:.*?className="([^"]+)"/],
-    ["(= tag 6)", /h6:.*?className="([^"]+)"/],
-    ["(= tag 17)", /hr:.*?className="([^"]+)"/],
-    ["(= tag 7)", /blockquote:[\s\S]*?className="([^"]+)"/],
-    ["(= tag 8)", /ul:.*?className="([^"]+)"/],
-    ["(= tag 9)", /ol:.*?className="([^"]+)"/],
-    ["(= tag 13)", /return <code className="([^"]+)"/],
-    ["(= tag 15)", /th:.*?className="([^"]+)"/],
-    ["(= tag 16)", /td:.*?className="([^"]+)"/],
+  for (const [pred, key, re] of [
+    ["(= tag 1)", "h1", /h1:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h1\}/],
+    ["(= tag 2)", "h2", /h2:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h2\}/],
+    ["(= tag 3)", "h3", /h3:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h3\}/],
+    ["(= tag 4)", "h4", /h4:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h4\}/],
+    ["(= tag 5)", "h5", /h5:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h5\}/],
+    ["(= tag 6)", "h6", /h6:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.h6\}/],
+    ["(= tag 17)", "hr", /hr:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.hr\}/],
+    ["(= tag 7)", "blockquote", /blockquote:[\s\S]*?className=\{DOCUMENT_PROSE_READ_CLASS\.blockquote\}/],
+    ["(= tag 8)", "ul", /ul:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.ul\}/],
+    ["(= tag 9)", "ol", /ol:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.ol\}/],
+    ["(= tag 13)", "inlineCode", /return <code className=\{DOCUMENT_PROSE_READ_CLASS\.inlineCode\}/],
+    ["(= tag 15)", "th", /th:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.th\}/],
+    ["(= tag 16)", "td", /td:.*?className=\{DOCUMENT_PROSE_READ_CLASS\.td\}/],
   ]) {
-    const m = re.exec(formattersSrc);
-    assert.ok(m, `Expected read formatter rule for ${pred}`);
-    addReadTokens(pred, m[1]);
+    assert.ok(re.test(formattersSrc), `Read formatter must reference DOCUMENT_PROSE_READ_CLASS.${key} verbatim`);
+    assert.ok(proseReadMap[key], `Expected DOCUMENT_PROSE_READ_CLASS.${key}`);
+    addReadTokens(pred, proseReadMap[key]);
   }
   addReadTokens("(= tag 11)", "list-none -ml-[1.5em] flex items-start gap-[0.5em]");
   addReadTokens("(= tag 14)", `${tableScrollMatch[1].replace(/\boverflow-x-auto\b/g, "")} ${tableClassMatch[1]} table-auto overflow-visible`);
@@ -764,12 +785,17 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     "MessageRow must pass its Read-mode attachment renderer into LiveBlockEditor via renderExistingAttachment so Read and Edit share one React renderer",
   );
   assert.ok(
-    editorSrc.includes("createPortal(props.renderExistingAttachment?.(entry.refId)"),
+    editorSrc.includes("entry.target.kind === \"attachment\"") && editorSrc.includes("props.renderExistingAttachment?.(entry.target.refId)"),
     "LiveBlockEditor must portal renderExistingAttachment into ProseMirror attachment nodes instead of duplicating a separate Read renderer",
   );
   assert.ok(
-    nodeViewsSrc.includes("resolver.canRenderViaPortal?.(refId)"),
-    "LiveBlockImageNodeView must delegate existing committed attachments to the shared React portal renderer",
+    editorSrc.includes("<MessageMarkdownImage src={entry.target.src} alt={entry.target.alt} />"),
+    "LiveBlockEditor must portal Read mode's exact MessageMarkdownImage component for external markdown images",
+  );
+  assert.ok(
+    nodeViewsSrc.includes("resolver.canRenderViaPortal?.(refId)")
+      && nodeViewsSrc.includes("resolver.canRenderMarkdownImageViaPortal?.(rawSrc)"),
+    "LiveBlockImageNodeView must delegate both committed attachments and external markdown images to the shared React portal renderer",
   );
   assert.ok(
     mediaPlayerSrc.includes('data-inline-edit-bypass="true"'),
