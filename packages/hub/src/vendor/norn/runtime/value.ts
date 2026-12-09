@@ -1,4 +1,7 @@
-// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+export type Environments = Record<string, { parent: string | null; bindings: Record<string, Value> }>;
+export type Closure = { type: "closure"; node: string; environment: string; captured?: Environments };
+
 /** All language values have a lossless JSON representation. */
 export type Value =
   | { type: "unit" }
@@ -9,7 +12,7 @@ export type Value =
   | { type: "variant"; name: string; args: Value[] }
   | { type: "list" | "tuple"; values: Value[] }
   | { type: "record"; fields: Record<string, Value> }
-  | { type: "closure"; node: string; environment: string }
+  | Closure
   | { type: "builtin"; name: string }
   | { type: "request"; id: string; transforms?: { kind: "validate" | "map"; fn: Value }[] }
   | { type: "source"; kind: "fact" | "stream"; name: string; args: Value[]; labels: Record<string, Value> }

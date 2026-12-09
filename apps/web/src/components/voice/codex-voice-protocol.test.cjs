@@ -137,6 +137,16 @@ test("derives concise in-place voice status labels and semantic tones", () => {
     { label: "Connecting…", tone: "attention" },
   );
   assert.deepEqual(
+    deriveVoiceControlStatus({
+      uiState: "connecting",
+      detail: "Retrying via Studio Server…",
+      lastAction: null,
+      activeWatchCount: 0,
+      hasPendingSend: false,
+    }),
+    { label: "Retrying…", tone: "attention" },
+  );
+  assert.deepEqual(
     deriveVoiceControlStatus({ uiState: "live", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
     { label: "Live", tone: "settled" },
   );

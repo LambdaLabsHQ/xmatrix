@@ -41,7 +41,10 @@ function createApp(user, { daemons = [codexDaemon()], member = true, initialVoic
   registerCodexVoiceRoutes(app, {
     authenticate: async () => user,
     isSpaceMember: async () => member,
-    daemons: async () => daemons,
+    daemons: async () => {
+      calls.push({ name: "daemons" });
+      return daemons;
+    },
     issue: async (_env, input) => {
       calls.push({ name: "issue", input });
       return { ok: true };
@@ -114,6 +117,107 @@ test("availability picks the caller's own online signed-in Codex machine and exp
   );
 });
 
+test("availability prefers reachable low-latency Codex machines over unreachable or unanswered ones and returns failover candidates", () => {
+  const now = Date.parse("2026-12-09T21:00:00.000Z");
+  const observedAt = "2026-12-09T20:55:00.000Z";
+  const networkWithCodex = (codex) => ({
+    observedAt,
+    target: "cloudflare-speed",
+    protocol: "https",
+    attempts: 10,
+    failures: 0,
+    latencyMedianMs: 40,
+    latencyP95Ms: 80,
+    harnesses: { codex: { observedAt, protocol: "https", ...codex } },
+  });
+
+  const unreachableWorkstation = codexDaemon({
+    id: "daemon:workstation",
+    name: "Workstation",
+    machineName: "Workstation",
+    machineId: "machine:workstation",
+    lastSeenAt: "2026-12-09T20:59:59.000Z",
+    metadata: {
+      ...codexDaemon().metadata,
+      machineResources: { network: networkWithCodex({ attempts: 6, failures: 6 }) },
+    },
+  });
+  const healthyServer = codexDaemon({
+    id: "daemon:studio-server",
+    name: "Studio Server",
+    machineName: "Studio Server",
+    machineId: "machine:studio-server",
+    lastSeenAt: "2026-12-09T20:59:00.000Z",
+    metadata: {
+      ...codexDaemon().metadata,
+      machineResources: {
+        network: networkWithCodex({ attempts: 6, failures: 0, latencyMedianMs: 11, latencyP95Ms: 45 }),
+      },
+    },
+  });
+  const healthyLaptop = codexDaemon({
+    id: "daemon:laptop",
+    name: "Laptop",
+    machineName: "Laptop",
+    machineId: "machine:laptop",
+    lastSeenAt: "2026-12-09T20:59:50.000Z",
+    metadata: {
+      ...codexDaemon().metadata,
+      machineResources: {
+        network: networkWithCodex({ attempts: 6, failures: 0, latencyMedianMs: 240, latencyP95Ms: 255 }),
+      },
+    },
+  });
+  const unmeasuredBox = codexDaemon({
+    id: "daemon:box",
+    name: "Box",
+    machineName: "Box",
+    machineId: "machine:box",
+    lastSeenAt: "2026-12-09T20:59:55.000Z",
+  });
+  const silentBox = codexDaemon({
+    id: "daemon:silent",
+    name: "Silent",
+    machineName: "Silent",
+    machineId: "machine:silent",
+    lastSeenAt: "2026-12-09T20:59:58.000Z",
+    unansweredSince: "2026-12-09T20:58:00.000Z",
+    metadata: {
+      ...codexDaemon().metadata,
+      machineResources: {
+        network: networkWithCodex({ attempts: 6, failures: 0, latencyMedianMs: 5, latencyP95Ms: 10 }),
+      },
+    },
+  });
+
+  const recentlyFailedVoiceBox = codexDaemon({
+    id: "daemon:flaky-voice",
+    name: "Flaky Voice",
+    machineName: "Flaky Voice",
+    machineId: "machine:flaky-voice",
+    lastSeenAt: "2026-12-09T20:59:59.500Z",
+    codexVoiceFailedAt: "2026-12-09T20:59:00.000Z",
+    metadata: {
+      ...codexDaemon().metadata,
+      machineResources: {
+        network: networkWithCodex({ attempts: 6, failures: 0, latencyMedianMs: 4, latencyP95Ms: 8 }),
+      },
+    },
+  });
+
+  const result = selectOwnerCodexVoiceAvailability(
+    [unreachableWorkstation, silentBox, recentlyFailedVoiceBox, unmeasuredBox, healthyLaptop, healthyServer],
+    undefined,
+    now,
+  );
+  assert.equal(result.available, true);
+  assert.equal(result.machineId, "machine:studio-server");
+  assert.deepEqual(
+    result.candidates?.map((c) => c.machineId),
+    ["machine:studio-server", "machine:laptop", "machine:box", "machine:flaky-voice", "machine:workstation", "machine:silent"],
+  );
+});
+
 test("a Space member with their own online Codex machine starts voice and polls status; non-members and Agent Runs are refused", async () => {
   const owner = createApp({ id: "owner" });
   const statusRes = await owner.status();
@@ -126,6 +230,8 @@ test("a Space member with their own online Codex machine starts voice and polls 
     sdpOffer: "v=0\r\n",
   });
   assert.equal(postRes.status, 202);
+  // One status call + one action post = 2 daemon list reads total (never double-queried on POST).
+  assert.equal(owner.calls.filter((c) => c.name === "daemons").length, 2);
   const posted = await postRes.json();
   assert.match(posted.controlId, /^voice:[0-9a-f-]{36}$/u);
   const issued = owner.calls.find((c) => c.name === "issue").input;

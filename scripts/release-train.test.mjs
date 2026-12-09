@@ -503,8 +503,8 @@ test("the train distinguishes unavailable production evidence from a failed cand
       invalid: true, reads: 2 },
   ];
   await eachInRepository(t, cases, (scenario, repo) => {
-    mkdirSync(path.join(repo.root, "docs/releases"), { recursive: true });
-    writeFileSync(path.join(repo.root, "docs/releases/1.0.1.md"), "# xMatrix 1.0.1\n\nUser-facing fixes.\n");
+    mkdirSync(path.join(repo.root, "docs/releases/1.0.1"), { recursive: true });
+    writeFileSync(path.join(repo.root, "docs/releases/1.0.1/web.md"), "- User-facing fixes.\n");
     const source = repo.commitMain("candidate");
     const candidate = "xmatrix-v1.0.1-beta.1";
     const beta = repo.release(source, "1.0.1-beta.1", { scope: "hub,web", source, channel: "beta" });
@@ -552,8 +552,8 @@ test("a stable ships only a delivered beta that covers its clients and moves no 
   t.after(() => rmSync(repo.directory, { recursive: true, force: true }));
   const first = repo.commitMain("first");
   repo.release(first, "1.0.605", {});
-  mkdirSync(path.join(repo.root, "docs/releases"), { recursive: true });
-  writeFileSync(path.join(repo.root, "docs/releases/1.1.0.md"), "# xMatrix 1.1.0\n\nNew user-facing features.\n");
+  mkdirSync(path.join(repo.root, "docs/releases/1.1.0"), { recursive: true });
+  writeFileSync(path.join(repo.root, "docs/releases/1.1.0/cli.md"), "- New user-facing features.\n");
   const second = repo.commitMain("second");
   const oldBeta = repo.release(first, "1.0.606-beta.1", { scope: "hub,web,cli", source: first });
   const beta = repo.release(second, "1.0.606-beta.2", { scope: "hub,web,cli,android", source: second });
@@ -591,8 +591,8 @@ test("multi-wave stable ships disjoint components under the same X.Y.Z, allows l
   const shellBeta = repo.release(base, "4.16.1-beta.534", { scope: "android,ios", source: base, channel: "beta" });
 
   // Author 5.0.0 notes on main AFTER shellBeta was built: wave 1 promotes shellBeta without rebuilding native apps.
-  mkdirSync(path.join(repo.root, "docs/releases"), { recursive: true });
-  writeFileSync(path.join(repo.root, "docs/releases/5.0.0.md"), "# xMatrix 5.0.0\n\nLive documents unified.\n");
+  mkdirSync(path.join(repo.root, "docs/releases/5.0.0"), { recursive: true });
+  writeFileSync(path.join(repo.root, "docs/releases/5.0.0/summary.md"), "Live documents unified.\n");
   const mainWithNotes = repo.commitMain("add 5.0.0 notes");
   repo.push();
 

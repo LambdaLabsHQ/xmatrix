@@ -1,6 +1,6 @@
 # Norn snapshot
 
-Source: https://github.com/norn-lang/norn/tree/addf8163a3662424b46b9be2303700ca37c54248
+Source: https://github.com/norn-lang/norn/tree/d26288c6fba5659768f1c9938d03a0054ad0f874
 
 Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator,
 the serializable continuation runtime and the request ledger are included.
@@ -38,6 +38,7 @@ Refresh with `node scripts/vendor-norn-core.mjs <local-norn-checkout>`.
 - `runtime/continuation.ts`
 - `runtime/facts.ts`
 - `runtime/form.ts`
+- `runtime/generated/ledger_core.ts`
 - `runtime/ledger.ts`
 - `runtime/machine.ts`
 - `runtime/pattern.ts`
@@ -51,6 +52,8 @@ Never edit these files by hand. The script applies every change:
 
 - every file: a provenance header, and `.ts` import suffixes rewritten to `.js`
 - `frontend/parser.ts`: unused `noAnnotation` helper removed for Hub noUnusedLocals
+- `runtime/continuation.ts`: redundant carryover spread fallback removed for Hub lint
+- `runtime/continuation.ts`: redundant wait stream spread fallback removed for Hub lint
 - `runtime/machine.ts`: unused parameter `env` renamed `_env`
 - `runtime/std.ts`: local `module` renamed `linkedModule`
 - `runtime/std.ts`: its one use renamed with it

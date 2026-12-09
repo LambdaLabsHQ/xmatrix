@@ -17,23 +17,37 @@ import {
   chunkVoiceContextUtf8,
   parseVoiceServerEvent,
 } from "./codex-voice-protocol";
-import { observeMicrophoneLevel } from "./microphone-level";
+import { observePeerMicrophoneLevel } from "./microphone-level";
 import {
   normalizeChannelMessagesForVoice,
   type VoiceChannelMessageEntry,
 } from "./space-voice-context";
 
 const POLL_INTERVAL_MS = 250;
+const SIDEBAND_POLL_INTERVALS_MS = [350, 500, 750, 950] as const;
 const POLL_TIMEOUT_MS = 25_000;
-const ICE_GATHER_TIMEOUT_MS = 3_000;
+const ICE_GATHER_TIMEOUT_MS = 1_500;
+const ICE_GATHER_SRFLX_GRACE_MS = 200;
 const TRANSPORT_READY_TIMEOUT_MS = 12_000;
+const CONTEXT_BATCH_WINDOW_MS = 180;
+const CONTEXT_BATCH_MAX_CHARS = 4_800;
+
+/**
+ * Mono speech-optimized capture constraints so MacBook multi-capsule arrays do
+ * not introduce stereo phase drift into WebRTC AEC3 / Opus voice coding.
+ */
+const VOICE_CAPTURE_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  channelCount: { ideal: 1 },
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
 
 const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
   {
     urls: [
-      "stun:stun.l.google.com:19302",
-      "stun:stun1.l.google.com:19302",
       "stun:stun.cloudflare.com:3478",
+      "stun:stun.l.google.com:19302",
     ],
   },
 ];
@@ -45,8 +59,14 @@ export interface VoiceTranscriptEntry {
   at: number;
 }
 
+export interface VoiceMachineCandidate {
+  machineId: string;
+  machineName: string;
+}
+
 export interface VoiceClientCallbacks {
   onStateChange(state: "connecting" | "live" | "muted" | "closed" | "error", detail?: string): void;
+  onMachineSelected?: (machine: VoiceMachineCandidate) => void;
   onMicrophoneLevel(level: number | null): void;
   onTranscript(entry: VoiceTranscriptEntry): void;
   onAssistantText(text: string): void;
@@ -81,8 +101,9 @@ export async function fetchCodexVoicePreference(
   token: string,
   signal?: AbortSignal,
 ): Promise<CodexVoicePreference> {
-  return xmatrixApiRequest<CodexVoicePreference>({
-    url: WEB_PROXY_ROUTES.me_codex_voice,
+  return xmatrixHubRead<CodexVoicePreference>({
+    hubPath: HUB_ROUTES.me_codex_voice,
+    webUrl: WEB_PROXY_ROUTES.me_codex_voice,
     token,
     signal,
   });
@@ -92,8 +113,9 @@ export async function saveCodexVoicePreference(
   token: string,
   voice: string | null,
 ): Promise<CodexVoicePreference> {
-  return xmatrixApiRequest<CodexVoicePreference>({
-    url: WEB_PROXY_ROUTES.me_codex_voice,
+  return xmatrixHubRead<CodexVoicePreference>({
+    hubPath: HUB_ROUTES.me_codex_voice,
+    webUrl: WEB_PROXY_ROUTES.me_codex_voice,
     method: "PUT",
     token,
     body: { voice },
@@ -105,8 +127,9 @@ export async function fetchCodexVoiceStatus(
   token: string,
   signal?: AbortSignal,
 ): Promise<CodexVoiceAvailability> {
-  return xmatrixApiRequest<CodexVoiceAvailability>({
-    url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/voice/codex/status`,
+  return xmatrixHubRead<CodexVoiceAvailability>({
+    hubPath: HUB_ROUTES.space_codex_voice_status(spaceId),
+    webUrl: WEB_PROXY_ROUTES.space_codex_voice_status(spaceId),
     token,
     signal,
   });
@@ -146,31 +169,46 @@ export async function fetchCodexVoiceCatalog(
   throw new Error(rawError || "Couldn't load available Codex voices");
 }
 
-async function runCodexVoiceAction(
+async function postCodexVoiceAction(
   spaceId: string,
   token: string,
   body: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<CodexVoiceActionStatus> {
-  const queued = await xmatrixApiRequest<{ controlId: string }>({
-    url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/voice/codex/actions`,
+): Promise<{ controlId: string }> {
+  return xmatrixHubRead<{ controlId: string }>({
+    hubPath: HUB_ROUTES.space_codex_voice_actions(spaceId),
+    webUrl: WEB_PROXY_ROUTES.space_codex_voice_actions(spaceId),
     method: "POST",
     token,
     body,
     signal,
   });
+}
+
+async function runCodexVoiceAction(
+  spaceId: string,
+  token: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  pollIntervalsMs: readonly number[] = [POLL_INTERVAL_MS],
+): Promise<CodexVoiceActionStatus> {
+  const queued = await postCodexVoiceAction(spaceId, token, body, signal);
   const deadline = Date.now() + POLL_TIMEOUT_MS;
+  let pollIndex = 0;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new Error("Cancelled");
-    const status = await xmatrixApiRequest<CodexVoiceActionStatus>({
-      url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/voice/codex/actions/${encodeURIComponent(queued.controlId)}`,
+    const status = await xmatrixHubRead<CodexVoiceActionStatus>({
+      hubPath: HUB_ROUTES.space_codex_voice_action(spaceId, queued.controlId),
+      webUrl: WEB_PROXY_ROUTES.space_codex_voice_action(spaceId, queued.controlId),
       token,
       signal,
     });
     if (status.status !== "queued" && status.status !== "running") {
       return status;
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    const delayMs = pollIntervalsMs[Math.min(pollIndex, pollIntervalsMs.length - 1)] ?? POLL_INTERVAL_MS;
+    pollIndex += 1;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   throw new Error("Timed out waiting for your Codex machine to answer");
 }
@@ -232,18 +270,35 @@ export async function patchVoiceChannelMessage(input: {
 function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    let srflxTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (srflxTimer) clearTimeout(srflxTimer);
       pc.removeEventListener("icegatheringstatechange", onStateChange);
+      pc.removeEventListener("icecandidate", onCandidate);
       resolve();
-    }, ICE_GATHER_TIMEOUT_MS);
+    };
+    const timer = setTimeout(finish, ICE_GATHER_TIMEOUT_MS);
     const onStateChange = () => {
-      if (pc.iceGatheringState === "complete") {
-        clearTimeout(timer);
-        pc.removeEventListener("icegatheringstatechange", onStateChange);
-        resolve();
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+      if (!event.candidate) {
+        finish();
+        return;
+      }
+      // Once a reachable STUN server yields a srflx candidate (e.g. Cloudflare STUN in CN),
+      // stop waiting early instead of blocking on an unreachable secondary STUN server.
+      const candidateLine = event.candidate.candidate ?? "";
+      if (!srflxTimer && (event.candidate.type === "srflx" || candidateLine.includes(" typ srflx"))) {
+        srflxTimer = setTimeout(finish, ICE_GATHER_SRFLX_GRACE_MS);
       }
     };
     pc.addEventListener("icegatheringstatechange", onStateChange);
+    pc.addEventListener("icecandidate", onCandidate);
   });
 }
 
@@ -305,7 +360,8 @@ function waitForTransportReady(
 export class CodexVoiceSession implements VoiceSessionTransport {
   readonly sessionId: string;
   private readonly spaceId: string;
-  private readonly machineId: string;
+  private machineId: string;
+  private readonly machineCandidates: readonly VoiceMachineCandidate[];
   private readonly token: string;
   private readonly callbacks: VoiceClientCallbacks;
   private pc: RTCPeerConnection | null = null;
@@ -315,10 +371,13 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   private stopMicrophoneMeter?: () => void;
   private playbackUnlockCleanup: (() => void) | null = null;
   private playbackBlockedNotified = false;
-  private pendingUserText = "";
-  private pendingAssistantText = "";
   private sawDataChannelServerEvent = false;
   private sidebandNextSeq = 0;
+  private pendingContextRole: CodexVoiceRole | null = null;
+  private pendingContextTexts: string[] = [];
+  private pendingContextChars = 0;
+  private contextFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private contextFlushChain: Promise<void> = Promise.resolve();
   private readonly seenDelegationIds = new Set<string>();
   private readonly seenToolCallIds = new Set<string>();
   private muted = false;
@@ -328,12 +387,25 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   constructor(input: {
     spaceId: string;
     machineId: string;
+    machineName?: string;
+    machineCandidates?: readonly VoiceMachineCandidate[];
     token: string;
     callbacks: VoiceClientCallbacks;
   }) {
     this.sessionId = crypto.randomUUID();
     this.spaceId = input.spaceId;
     this.machineId = input.machineId;
+    const seen = new Set<string>();
+    const ordered: VoiceMachineCandidate[] = [];
+    for (const candidate of input.machineCandidates ?? []) {
+      if (!candidate.machineId || seen.has(candidate.machineId)) continue;
+      seen.add(candidate.machineId);
+      ordered.push(candidate);
+    }
+    if (!seen.has(input.machineId)) {
+      ordered.unshift({ machineId: input.machineId, machineName: input.machineName ?? input.machineId });
+    }
+    this.machineCandidates = ordered;
     this.token = input.token;
     this.callbacks = input.callbacks;
   }
@@ -352,17 +424,26 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         throw new Error("Microphone access is not available in this browser");
       }
 
-      // Create and attach the hidden audio element synchronously during the user gesture.
+      // Create and attach a visually hidden (non-display:none) active audio element
+      // synchronously during the user gesture so Chromium's audio-service AEC always
+      // registers remote playback as its echo-cancellation reference.
       const audioEl = document.createElement("audio");
       audioEl.autoplay = true;
+      audioEl.muted = false;
+      audioEl.volume = 1;
       audioEl.setAttribute("playsinline", "true");
+      audioEl.setAttribute("aria-hidden", "true");
       audioEl.dataset.codexVoiceSession = this.sessionId;
-      audioEl.style.display = "none";
+      audioEl.style.position = "fixed";
+      audioEl.style.width = "0";
+      audioEl.style.height = "0";
+      audioEl.style.opacity = "0";
+      audioEl.style.pointerEvents = "none";
       document.body.appendChild(audioEl);
       this.remoteAudio = audioEl;
 
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: VOICE_CAPTURE_AUDIO_CONSTRAINTS,
       });
       if (this.closed) {
         stream.getTracks().forEach((t) => t.stop());
@@ -370,13 +451,25 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         return;
       }
       this.localStream = stream;
-      this.stopMicrophoneMeter = observeMicrophoneLevel(stream, this.callbacks.onMicrophoneLevel);
 
       const pc = new RTCPeerConnection({ iceServers: WEBRTC_ICE_SERVERS });
       this.pc = pc;
-      for (const track of stream.getAudioTracks()) {
+      const audioTracks = stream.getAudioTracks();
+      for (const track of audioTracks) {
+        if ("contentHint" in track) {
+          try {
+            track.contentHint = "speech";
+          } catch {
+            // Some browsers expose contentHint as read-only.
+          }
+        }
         pc.addTrack(track, stream);
       }
+      this.stopMicrophoneMeter = observePeerMicrophoneLevel(
+        pc,
+        audioTracks[0],
+        this.callbacks.onMicrophoneLevel,
+      );
 
       pc.ontrack = (event) => {
         if (this.closed) return;
@@ -412,11 +505,11 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       this.dc = dc;
       wireDataChannel(dc);
       pc.ondatachannel = (event) => {
-        if (this.closed) return;
+        if (this.closed || event.channel === this.dc) return;
         if (!this.dc || this.dc.readyState !== "open") {
           this.dc = event.channel;
+          wireDataChannel(event.channel);
         }
-        wireDataChannel(event.channel);
       };
 
       const offer = await pc.createOffer();
@@ -438,32 +531,68 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       const localSdp = pc.localDescription?.sdp ?? offer.sdp;
       if (!localSdp) throw new Error("Browser failed to create a WebRTC SDP offer");
 
-      const outcome = await runCodexVoiceAction(
-        this.spaceId,
-        this.token,
-        {
-          sessionId: this.sessionId,
-          machineId: this.machineId,
-          action: "start",
-          sdpOffer: localSdp,
-          ...(input.voice ? { voice: input.voice } : {}),
-          ...(input.instructions ? { instructions: input.instructions } : {}),
-          ...(input.brainInstructions ? { brainInstructions: input.brainInstructions } : {}),
-          ...(input.initialItems?.length ? { initialItems: input.initialItems } : {}),
-          ...(input.dynamicTools?.length ? { dynamicTools: input.dynamicTools } : {}),
-        },
-        this.abortController.signal,
-      );
+      let outcome: CodexVoiceActionStatus | null = null;
+      let lastStartError: string | null = null;
+      const attemptCandidates = this.machineCandidates.slice(0, 3);
+      for (let index = 0; index < attemptCandidates.length; index += 1) {
+        if (this.closed || this.abortController.signal.aborted) {
+          this.cleanupLocal();
+          return;
+        }
+        const candidate = attemptCandidates[index]!;
+        this.machineId = candidate.machineId;
+        this.callbacks.onMachineSelected?.(candidate);
+        if (index > 0) {
+          this.callbacks.onStateChange("connecting", `Retrying via ${candidate.machineName}…`);
+        }
+        try {
+          const attemptOutcome = await runCodexVoiceAction(
+            this.spaceId,
+            this.token,
+            {
+              sessionId: this.sessionId,
+              machineId: candidate.machineId,
+              action: "start",
+              sdpOffer: localSdp,
+              ...(input.voice ? { voice: input.voice } : {}),
+              ...(input.instructions ? { instructions: input.instructions } : {}),
+              ...(input.brainInstructions ? { brainInstructions: input.brainInstructions } : {}),
+              ...(input.initialItems?.length ? { initialItems: input.initialItems } : {}),
+              ...(input.dynamicTools?.length ? { dynamicTools: input.dynamicTools } : {}),
+            },
+            this.abortController.signal,
+          );
+          if (this.closed) {
+            this.cleanupLocal();
+            if (attemptOutcome.status === "ready") {
+              void this.notifyRemoteStop(false);
+            }
+            return;
+          }
+          if (attemptOutcome.status === "ready" && attemptOutcome.sdpAnswer) {
+            outcome = attemptOutcome;
+            break;
+          }
+          lastStartError = attemptOutcome.error || "Codex machine could not start a live voice session";
+        } catch (attemptError) {
+          if (this.closed || this.abortController.signal.aborted) {
+            this.cleanupLocal();
+            return;
+          }
+          lastStartError = userErrorMessage(attemptError, "Couldn't start Codex Voice")
+            ?? "Couldn't start Codex Voice";
+        }
+      }
 
       if (this.closed) {
         this.cleanupLocal();
-        if (outcome.status === "ready") {
+        if (outcome?.status === "ready") {
           void this.notifyRemoteStop(false);
         }
         return;
       }
-      if (outcome.status !== "ready" || !outcome.sdpAnswer) {
-        this.callbacks.onStateChange("error", outcome.error || "Codex machine could not start a live voice session");
+      if (!outcome || outcome.status !== "ready" || !outcome.sdpAnswer) {
+        this.callbacks.onStateChange("error", lastStartError || "Codex machine could not start a live voice session");
         this.cleanupLocal();
         return;
       }
@@ -544,66 +673,29 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     this.playbackUnlockCleanup = null;
   }
 
+  /**
+   * `codex app-server`'s sideband (`runSidebandEventLoop`) is the single
+   * authoritative owner of completed transcripts (`user_done` / `assistant_done`)
+   * and delegations. The `oai-events` DataChannel only marks direct outbound
+   * capability (`sawDataChannelServerEvent`) and surfaces transport errors so
+   * turns are never emitted twice across DataChannel + sideband.
+   */
   private handleServerEvent(raw: unknown): void {
     const event = parseVoiceServerEvent(raw);
     if (event.kind !== "ignore") {
       this.sawDataChannelServerEvent = true;
     }
-    switch (event.kind) {
-      case "user_delta":
-        this.pendingUserText += event.text;
-        return;
-      case "assistant_delta":
-        this.pendingAssistantText += event.text;
-        return;
-      case "user_done":
-        this.pendingUserText = "";
+    if (event.kind === "error") {
+      if (this.pc && isPeerConnected(this.pc, this.dc)) {
         this.callbacks.onTranscript({
           id: crypto.randomUUID(),
-          role: "user",
-          text: event.text,
+          role: "system",
+          text: event.message,
           at: Date.now(),
         });
-        return;
-      case "assistant_done":
-        this.pendingAssistantText = "";
-        this.callbacks.onAssistantText(event.text);
-        return;
-      case "response_done": {
-        const pendingUser = this.pendingUserText.trim();
-        if (pendingUser) {
-          this.pendingUserText = "";
-          this.callbacks.onTranscript({
-            id: crypto.randomUUID(),
-            role: "user",
-            text: pendingUser,
-            at: Date.now(),
-          });
-        }
-        const pendingAssistant = this.pendingAssistantText.trim();
-        if (pendingAssistant) {
-          this.pendingAssistantText = "";
-          this.callbacks.onAssistantText(pendingAssistant);
-        }
-        return;
+      } else {
+        this.callbacks.onStateChange("error", event.message);
       }
-      case "delegation":
-        this.dispatchDelegation(event.itemId, event.text);
-        return;
-      case "error":
-        if (this.pc && isPeerConnected(this.pc, this.dc)) {
-          this.callbacks.onTranscript({
-            id: crypto.randomUUID(),
-            role: "system",
-            text: event.message,
-            at: Date.now(),
-          });
-        } else {
-          this.callbacks.onStateChange("error", event.message);
-        }
-        return;
-      case "ignore":
-        return;
     }
   }
 
@@ -640,6 +732,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
             waitMs: 8_000,
           },
           this.abortController.signal,
+          SIDEBAND_POLL_INTERVALS_MS,
         );
         if (this.closed || this.abortController.signal.aborted) return;
 
@@ -731,24 +824,76 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
+  private flushPendingContext(): Promise<void> {
+    if (this.contextFlushTimer) {
+      clearTimeout(this.contextFlushTimer);
+      this.contextFlushTimer = null;
+    }
+    if (this.closed || this.pendingContextTexts.length === 0 || !this.pendingContextRole) {
+      this.pendingContextTexts = [];
+      this.pendingContextChars = 0;
+      this.pendingContextRole = null;
+      return this.contextFlushChain;
+    }
+    const role = this.pendingContextRole;
+    const mergedText = this.pendingContextTexts.join("\n\n");
+    this.pendingContextTexts = [];
+    this.pendingContextChars = 0;
+    this.pendingContextRole = null;
+    const chunks = chunkVoiceContextUtf8(mergedText, CODEX_VOICE_CONTEXT_MAX_BYTES);
+    if (chunks.length === 0) return this.contextFlushChain;
+    if (this.trySendDataChannelContext("commentary", chunks)) {
+      return this.contextFlushChain;
+    }
+    // Fire-and-forget POST to Hub: sideband context updates do not need a 250ms status poll loop.
+    this.contextFlushChain = this.contextFlushChain
+      .then(() =>
+        postCodexVoiceAction(
+          this.spaceId,
+          this.token,
+          {
+            sessionId: this.sessionId,
+            machineId: this.machineId,
+            action: "append_context",
+            role,
+            text: chunks.join("\n"),
+          },
+          this.abortController.signal,
+        ).then(() => undefined),
+      )
+      .catch(() => {
+        // Best-effort context push; never tear down an active voice call.
+      });
+    return this.contextFlushChain;
+  }
+
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {
     if (this.closed) return;
-    const chunks = chunkVoiceContextUtf8(text, CODEX_VOICE_CONTEXT_MAX_BYTES);
-    if (chunks.length === 0) return;
-
-    if (this.trySendDataChannelContext("commentary", chunks)) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
+      const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
+      if (chunks.length > 0 && this.trySendDataChannelContext("commentary", chunks)) {
+        return;
+      }
+    }
+    if (
+      this.pendingContextRole &&
+      (this.pendingContextRole !== role || this.pendingContextChars + trimmed.length > CONTEXT_BATCH_MAX_CHARS)
+    ) {
+      void this.flushPendingContext();
+    }
+    this.pendingContextRole = role;
+    this.pendingContextTexts.push(trimmed);
+    this.pendingContextChars += trimmed.length;
+    if (this.pendingContextChars >= CONTEXT_BATCH_MAX_CHARS) {
+      await this.flushPendingContext();
       return;
     }
-    try {
-      await runCodexVoiceAction(this.spaceId, this.token, {
-        sessionId: this.sessionId,
-        machineId: this.machineId,
-        action: "append_context",
-        role,
-        text: chunks.join("\n"),
-      });
-    } catch {
-      // Best-effort context push; never tear down an active voice call.
+    if (!this.contextFlushTimer) {
+      this.contextFlushTimer = setTimeout(() => {
+        void this.flushPendingContext();
+      }, CONTEXT_BATCH_WINDOW_MS);
     }
   }
 
@@ -761,6 +906,8 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     if (this.closed) return;
     const trimmed = text.trim();
     if (!trimmed) return;
+    await this.flushPendingContext();
+    if (this.closed) return;
     const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
 
@@ -779,6 +926,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         // Smooth compatibility fallback when an older daemon has not yet been updated for `append_speech`.
         if (msg.includes("unsupported") || msg.includes("unknown") || msg.includes("invalid codex voice action")) {
           await this.appendContext("user", trimmed);
+          await this.flushPendingContext();
         }
       }
     } catch {
@@ -838,12 +986,17 @@ export class CodexVoiceSession implements VoiceSessionTransport {
 
   private cleanupLocal(): void {
     this.abortController.abort();
+    if (this.contextFlushTimer) {
+      clearTimeout(this.contextFlushTimer);
+      this.contextFlushTimer = null;
+    }
+    this.pendingContextTexts = [];
+    this.pendingContextChars = 0;
+    this.pendingContextRole = null;
     this.stopMicrophoneMeter?.();
     this.stopMicrophoneMeter = undefined;
     this.callbacks.onMicrophoneLevel(null);
     this.clearPlaybackUnlock();
-    this.pendingUserText = "";
-    this.pendingAssistantText = "";
     if (this.dc) {
       try { this.dc.close(); } catch {}
       this.dc = null;

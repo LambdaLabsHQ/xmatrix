@@ -1,8 +1,8 @@
-// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { Argument, AstNode, BinaryOperator, Case, Expression, Lambda, Pattern, Statement, TopLevelItem } from "../frontend/ast.js";
 import type { Code } from "./code.js";
 import { match } from "./pattern.js";
-import { equal, number, show, text, unit, variant, type Value } from "./value.js";
+import { equal, number, show, text, unit, variant, type Closure, type Environments, type Value } from "./value.js";
 
 export interface Effect {
   name: string; args: Value[]; labels: Record<string, Value>;
@@ -48,7 +48,7 @@ export type Through = { fn: Value } | { wrap: string };
 export interface Machine {
   control: Control;
   frames: Frame[];
-  environments: Record<string, { parent: string | null; bindings: Record<string, Value> }>;
+  environments: Environments;
   nextEnvironment: number;
   resumedAt: number;
 }
@@ -201,6 +201,7 @@ function enterFunction(code: Code, machine: Machine, lambda: Lambda, env: string
 function invoke(code: Code, machine: Machine, fn: Value, args: Value[], labels: Record<string, Value>): void {
   if (fn.type === "builtin") { builtin(code, machine, fn.name, args, labels); return; }
   if (fn.type !== "closure") throw new Error("Attempted to call a non-function");
+  const captured = fn.captured === undefined ? fn.environment : importClosure(machine, fn);
   const lambda = code.nodes[fn.node];
   if (lambda.kind !== "Lambda") throw new Error("Invalid closure code reference");
   const positional = lambda.params.filter(p => p.kind !== "LabelledParam");
@@ -218,7 +219,7 @@ function invoke(code: Code, machine: Machine, fn: Value, args: Value[], labels: 
       Object.assign(bound, bindings(param.pattern, args[position++]));
     } else Object.assign(bound, bindings(param, args[position++]));
   }
-  const env = environment(machine, fn.environment, bound);
+  const env = environment(machine, captured, bound);
   // Empty sequence frames represent no further work. Discard them for proper tail calls.
   while (machine.frames.at(-1)?.kind === "sequence" && (machine.frames.at(-1) as Extract<Frame, {kind: "sequence"}>).rest.length === 0) machine.frames.pop();
   if (machine.frames.at(-1)?.kind !== "return") machine.frames.push({ kind: "return" });
@@ -377,8 +378,7 @@ function jsonToValue(raw: unknown): Value {
   if (typeof raw === "string") return text(raw);
   if (Array.isArray(raw)) return { type: "list", values: raw.map(jsonToValue) };
   if (typeof raw === "object") {
-    const fields: Record<string, Value> = {};
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) fields[k] = jsonToValue(v);
+    const fields = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, jsonToValue(value)]));
     return { type: "record", fields };
   }
   return unit;
@@ -470,7 +470,7 @@ function evalBuiltinModule(code: Code, machine: Machine, name: string, args: Val
     case "List.fold": {
       if (args.length !== 3 || args[0].type !== "list") throw new Error("List.fold needs a list, initial value, and function");
       let acc = args[1];
-      for (const item of args[0].values) acc = runPureMulti(code, machine, args[2], [acc, item]);
+      for (const item of args[0].values) acc = runPureArgs(code, args[2], [acc, item], machine, machine.resumedAt);
       return acc;
     }
     case "List.length":
@@ -550,23 +550,6 @@ function evalBuiltinModule(code: Code, machine: Machine, name: string, args: Val
   }
 }
 
-function runPureMulti(code: Code, parent: Machine, fn: Value, args: Value[], maxSteps = 100_000): Value {
-  const sub: Machine = {
-    control: { kind: "value", value: unit },
-    frames: [{ kind: "pureReturn" }],
-    environments: parent.environments,
-    nextEnvironment: parent.nextEnvironment,
-    resumedAt: parent.resumedAt,
-  };
-  invoke(code, sub, fn, args, Object.create(null));
-  advance(code, sub, maxSteps);
-  parent.nextEnvironment = sub.nextEnvironment;
-  if (sub.control.kind === "done") return sub.control.value;
-  if (sub.control.kind === "effect") throw new Error(`Pure callback cannot perform effect ${sub.control.effect.name}`);
-  if (sub.control.kind === "error") throw new Error(sub.control.message);
-  if (sub.control.kind === "failed") throw new Error(`Pure callback failed with ${show(sub.control.outcome)}`);
-  throw new Error("Pure callback exceeded step budget");
-}
 function choose(code: Code, machine: Machine, value: Value, cases: string[], env: string): void {
   for (let i = 0; i < cases.length; i++) {
     const arm = code.nodes[cases[i]] as Case;
@@ -736,27 +719,47 @@ function accept(code: Code, machine: Machine, value: Value): void {
     }
   }
 }
+/** Find local environments reachable from VM data without recursing on the JS stack. */
+function reachableEnvironments(environments: Environments, roots: unknown[], ids: string[] = []): Set<string> {
+  const reachable = new Set<string>();
+  const seen = new WeakSet<object>();
+  while (ids.length || roots.length) {
+    if (ids.length) {
+      const id = ids.pop()!;
+      if (reachable.has(id)) continue;
+      const entry = environments[id];
+      if (!entry) throw new Error(`Missing lexical environment ${id}`);
+      reachable.add(id);
+      if (entry.parent !== null) ids.push(entry.parent);
+      roots.push(entry.bindings);
+    } else {
+      const root = roots.pop();
+      if (!root || typeof root !== "object" || seen.has(root)) continue;
+      seen.add(root);
+      const item = root as Partial<Closure>;
+      if (item.type === "closure") {
+        // A portable closure owns its heap. Its IDs are relative to that heap.
+        if (item.captured === undefined) ids.push(item.environment!);
+      } else {
+        for (const child of Object.values(root)) roots.push(child);
+      }
+    }
+  }
+  return reachable;
+}
+
 /** Drop unreachable environments after each slice; recursion does not retain abandoned stacks. */
 export function collectEnvironments(machine: Machine): void {
-  const reachable = new Set<string>();
-  function env(id: string): void {
-    if (reachable.has(id)) return;
-    const entry = machine.environments[id]; if (!entry) throw new Error(`Missing environment ${id}`);
-    reachable.add(id); if (entry.parent) env(entry.parent);
-    Object.values(entry.bindings).forEach(value);
+  const ids: string[] = [];
+  if (machine.control.kind === "eval") ids.push(machine.control.env);
+  for (const frame of machine.frames) {
+    if ("env" in frame) ids.push(frame.env);
+    if (frame.kind === "guard") ids.push(frame.outerEnv);
   }
-  function value(v: unknown): void {
-    if (!v || typeof v !== "object") return;
-    if (Array.isArray(v)) { v.forEach(value); return; }
-    const item = v as Record<string, unknown>;
-    if (item.type === "closure") env(item.environment as string);
-    if (typeof item.env === "string") env(item.env);
-    if (typeof item.outerEnv === "string") env(item.outerEnv);
-    Object.values(item).forEach(value);
-  }
-  value(machine.control); machine.frames.forEach(value);
+  const reachable = reachableEnvironments(machine.environments, [machine.control, ...machine.frames], ids);
   for (const id of Object.keys(machine.environments)) if (!reachable.has(id)) delete machine.environments[id];
 }
+
 /** A time slice yields a ready machine; it is never a total execution quota. */
 export function advance(code: Code, machine: Machine, steps = 1_000): Machine {
   if (!Number.isSafeInteger(steps) || steps < 1) throw new Error("Time slice must have positive integer steps");
@@ -775,33 +778,46 @@ export function advance(code: Code, machine: Machine, steps = 1_000): Machine {
   return machine;
 }
 
-function copyEnvsFor(fn: Value, args: Value[], envSource: Machine): Machine["environments"] {
-  const environments: Machine["environments"] = {};
-  const copyEnv = (id: string): void => {
-    if (environments[id]) return;
-    const entry = envSource.environments[id];
-    if (!entry) throw new Error(`Missing lexical environment ${id}`);
-    environments[id] = { parent: entry.parent, bindings: Object.assign(Object.create(null), entry.bindings) };
-    if (entry.parent) copyEnv(entry.parent);
-    const walk = (v: unknown): void => {
-      if (!v || typeof v !== "object") return;
-      if (Array.isArray(v)) { v.forEach(walk); return; }
-      const item = v as Record<string, unknown>;
-      if (item.type === "closure" && typeof item.environment === "string") copyEnv(item.environment);
-      Object.values(item).forEach(walk);
-    };
-    Object.values(entry.bindings).forEach(walk);
-  };
-  const walkVal = (v: unknown): void => {
-    if (!v || typeof v !== "object") return;
-    if (Array.isArray(v)) { v.forEach(walkVal); return; }
-    const item = v as Record<string, unknown>;
-    if (item.type === "closure" && typeof item.environment === "string") copyEnv(item.environment);
-    Object.values(item).forEach(walkVal);
-  };
-  walkVal(fn);
-  walkVal(args);
+function copyEnvsFor(fn: Value, args: Value[], envSource: Machine): Environments {
+  const environments: Environments = {};
+  for (const id of reachableEnvironments(envSource.environments, [fn, args])) {
+    const { parent, bindings } = envSource.environments[id];
+    environments[id] = { parent, bindings: Object.assign(Object.create(null), bindings) };
+  }
   return environments;
+}
+
+/** Replace local closures inside a value or a VM binding table. */
+function mapClosures<T>(root: T, map: (closure: Closure) => Closure): T {
+  if (root === null || typeof root !== "object") return root;
+  const value = root as Partial<Closure>;
+  if (value.type === "closure") return (value.captured === undefined ? map(value as Closure) : value) as T;
+  if (Array.isArray(root)) return root.map(item => mapClosures(item, map)) as T;
+  return Object.fromEntries(Object.entries(root).map(([key, item]) => [key, mapClosures(item, map)])) as T;
+}
+
+/** Keep a value with its lexical environment when it leaves its owning machine. */
+export function captureValue(machine: Machine, value: Value): Value {
+  const ids = reachableEnvironments(machine.environments, [value]);
+  if (!ids.size) return value;
+  const captured = Object.fromEntries(Array.from(ids, id => {
+    const { parent, bindings } = machine.environments[id];
+    return [id, { parent, bindings: { ...bindings } }];
+  }));
+  return mapClosures(value, closure => ({ ...closure, captured }));
+}
+
+function importClosure(machine: Machine, closure: Closure): string {
+  const captured = closure.captured!;
+  const ids = new Map<string, string>();
+  for (const id of Object.keys(captured)) ids.set(id, `e${machine.nextEnvironment++}`);
+  for (const [id, { parent, bindings }] of Object.entries(captured)) {
+    machine.environments[ids.get(id)!] = {
+      parent: parent === null ? null : ids.get(parent)!,
+      bindings: mapClosures(bindings, fn => ({ ...fn, environment: ids.get(fn.environment)! })),
+    };
+  }
+  return ids.get(closure.environment)!;
 }
 
 /** Starts a sub-machine invoking a closure with captured lexical environments (for `spawn`). */
@@ -832,7 +848,15 @@ export function runPureArgs(code: Code, fn: Value, args: Value[], envSource: Mac
   };
   invoke(code, sub, fn, args, {});
   advance(code, sub, maxSteps);
-  if (sub.control.kind === "done") return sub.control.value;
+  if (sub.control.kind === "done") {
+    // GC has left only the result's environments. Existing IDs belong to the
+    // caller; newly allocated IDs move back with the result before the next call.
+    for (const [id, entry] of Object.entries(sub.environments)) {
+      if (Number(id.slice(1)) >= envSource.nextEnvironment) envSource.environments[id] = entry;
+    }
+    envSource.nextEnvironment = sub.nextEnvironment;
+    return sub.control.value;
+  }
   if (sub.control.kind === "effect") throw new Error("A pure callback may not perform effects");
   if (sub.control.kind === "error") throw new Error(sub.control.message);
   if (sub.control.kind === "failed") throw new Error("A pure callback cannot fail with a reply");

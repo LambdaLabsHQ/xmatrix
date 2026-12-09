@@ -246,7 +246,7 @@ test("Machine enroll rejects mismatched migrated audit evidence", async () => {
 });
 
 test("Machine list, daemon and status reads are lock-free so a dropped connection replays once (HUB-EX)", async () => {
-  const db = database((query) => query.name === "machine_control_list_v8" ? [daemon]
+  const db = database((query) => query.name === "machine_control_list_v9" ? [daemon]
     : query.name === "machine_control_get_daemon_v4" ? [daemon]
     : query.name === "machine_control_status_v3" ? [{
       command_type: "spawn", status: "pending", payload_json: { runId: "run-1" },
@@ -281,7 +281,7 @@ test("Machine list, daemon and status reads are lock-free so a dropped connectio
 });
 
 test("Machine list emits the required public connection timestamps", async () => {
-  const db = database((query) => query.name === "machine_control_list_v8"
+  const db = database((query) => query.name === "machine_control_list_v9"
     ? [{ ...daemon, machine_name: "Studio", active_runs: "2", auto_assign: false },
       { ...daemon, daemon_id: "daemon-2", auto_assign: null }] : []);
 
@@ -302,20 +302,25 @@ test("Machine list emits the required public connection timestamps", async () =>
 
 test("Machine list says since when an online daemon left work unanswered", async () => {
   const since = new Date("2026-10-07T10:09:00.000Z");
-  const db = database((query) => query.name === "machine_control_list_v8"
-    ? [{ ...daemon, unanswered_since: since },
-      { ...daemon, daemon_id: "daemon-2", status: "offline", unanswered_since: since }] : []);
+  const failedVoiceAt = new Date("2026-10-07T10:12:00.000Z");
+  const db = database((query) => query.name === "machine_control_list_v9"
+    ? [{ ...daemon, unanswered_since: since, codex_voice_failed_at: failedVoiceAt },
+      { ...daemon, daemon_id: "daemon-2", status: "offline", unanswered_since: since, codex_voice_failed_at: failedVoiceAt }] : []);
   const value = await new PostgresMachineControlRepository(db).list({ requestId: "list-2", ownerUserId: "user-1" });
   // Connection events alone kept it "online"; unclaimed work is the evidence it is not responding.
   assert.equal(value.daemons[0].status, "online");
   assert.equal(value.daemons[0].unansweredSince, "2026-10-07T10:09:00.000Z");
+  assert.equal(value.daemons[0].codexVoiceFailedAt, "2026-10-07T10:12:00.000Z");
   // An offline daemon is already shown offline; the field only qualifies "online".
   assert.equal(Object.hasOwn(value.daemons[1], "unansweredSince"), false);
-  const list = db.calls.find((call) => call.name === "machine_control_list_v8");
+  assert.equal(Object.hasOwn(value.daemons[1], "codexVoiceFailedAt"), false);
+  const list = db.calls.find((call) => call.name === "machine_control_list_v9");
   assert.equal(list.values[3], 60_000);
   assert.equal(list.values[4], 30 * 60_000);
   assert.match(list.text, /command_type<>'quota_probe'/u);
   assert.match(list.text, /expires_at IS NULL OR command\.expires_at>clock_timestamp\(\)/u);
+  assert.match(list.text, /command_type='codex_voice'/u);
+  assert.match(list.text, /AS codex_voice_failed_at/u);
 });
 
 test("Machine claim leases queued PostgreSQL commands with exact epoch evidence", async () => {
@@ -934,7 +939,7 @@ test("a progress snapshot or online check without a caller id keeps no replay", 
     eventType: progress.type, payload: progress });
   await minted.value;
   assert.equal(replays(minted.db), 0);
-  assert.ok(minted.db.calls.some((call) => call.name === "machine_resource_observation_v2"));
+  assert.ok(minted.db.calls.some((call) => call.name === "machine_resource_observation_v3"));
   const online = command({ commandId: "machine-confirm-online:minted", action: "confirm-online",
     replayable: false, payload: {} });
   await online.value;
@@ -1028,8 +1033,9 @@ test("Partial snapshots reach only the Channels of the Runs they name, and bind 
   const touched = db.calls.find((call) => call.name === "machine_control_route_progress_v2");
   assert.deepEqual(touched.values.slice(1), ["user-1", "machine-1", ["run-a", "run-b"]]);
   assert.equal(db.calls.some((call) => call.name === "machine_control_snapshot_routes_v3"), false);
-  const resources = db.calls.find((call) => call.name === "machine_resource_observation_v2");
+  const resources = db.calls.find((call) => call.name === "machine_resource_observation_v3");
   assert.deepEqual(JSON.parse(resources.values[2]), { observedAt, cpuLogicalCount: 8, connectionEpoch: 1 });
+  assert.match(resources.text, /jsonb_set\(\$3::jsonb,'\{network\}',metadata_json->'machineResources'->'network',true\)/u);
   // The same sample is kept as history for the owner's Machine, only while its connection is live.
   const history = db.calls.find((call) => call.name === "machine_resource_history_samples_v2");
   const minute = new Date(Date.parse(observedAt) - Date.parse(observedAt) % 60_000).toISOString();
@@ -1090,26 +1096,66 @@ test("Snapshots persist a valid harness inventory for their connection and drop 
   assert.equal(await report({ ...inventory, schemaVersion: 2 }), undefined);
 });
 
+async function connectMetadataWithStoredDaemon(storedDaemon, metadata, connectionEpoch = 1) {
+  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_") ||
+    query.name === "machine_control_daemon_update_v3" ? [storedDaemon] : []);
+  await new PostgresMachineControlRepository(db).command({
+    commandId: `connect-${crypto.randomUUID()}`, action: "connect", ownerUserId: "user-1",
+    ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1", daemonId: "daemon-1",
+    connectionEpoch, capabilities: ["machine_harness_inventory_v1"],
+    metadata, payload: {},
+    principal: machinePrincipal(),
+  });
+  const update = db.calls.find((call) => call.name === "machine_control_daemon_update_v3");
+  return update && JSON.parse(update.values[5]);
+}
+
 test("Connect keeps only a validated cached harness inventory in metadata", async () => {
   const capturedAt = new Date(Date.now() - 1_000).toISOString();
-  async function connect(harnesses) {
-    const db = database((query) => query.name.startsWith("machine_control_daemon_lock_") ||
-      query.name === "machine_control_daemon_update_v3" ? [daemon] : []);
-    await new PostgresMachineControlRepository(db).command({
-      commandId: `connect-${crypto.randomUUID()}`, action: "connect", ownerUserId: "user-1",
-      ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1", daemonId: "daemon-1",
-      connectionEpoch: 1, capabilities: ["machine_harness_inventory_v1"],
-      metadata: { xmatrixDaemonVersion: "0.16.600", harnesses }, payload: {},
-      principal: machinePrincipal(),
-    });
-    const update = db.calls.find((call) => call.name === "machine_control_daemon_update_v3");
-    return update && JSON.parse(update.values[5]);
-  }
-  const valid = await connect({ schemaVersion: 1, capturedAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] });
+  const valid = await connectMetadataWithStoredDaemon(daemon, {
+    xmatrixDaemonVersion: "0.16.600",
+    harnesses: { schemaVersion: 1, capturedAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
+  });
   assert.equal(valid.harnesses.items[0].id, "codex");
-  const invalid = await connect({ schemaVersion: 1, capturedAt, items: "nope" });
+  const invalid = await connectMetadataWithStoredDaemon(daemon, {
+    xmatrixDaemonVersion: "0.16.600",
+    harnesses: { schemaVersion: 1, capturedAt, items: "nope" },
+  });
   assert.equal(invalid.harnesses, undefined);
   assert.equal(invalid.xmatrixDaemonVersion, "0.16.600");
+});
+
+test("Connect preserves existing validated harness inventory and machine resources when omitted or older", async () => {
+  const existingAt = new Date(Date.now() - 2_000).toISOString();
+  const olderAt = new Date(Date.now() - 60_000).toISOString();
+  const newerAt = new Date(Date.now() - 500).toISOString();
+  const existingHarnesses = {
+    schemaVersion: 1,
+    capturedAt: existingAt,
+    items: [{ id: "codex", installed: true, version: "0.175.0", probeStatus: "ok", login: "signed_in" }],
+  };
+  const existingResources = { observedAt: existingAt, connectionEpoch: 1 };
+  const storedDaemon = {
+    ...daemon,
+    metadata_json: { harnesses: existingHarnesses, machineResources: existingResources },
+  };
+
+  const omitted = await connectMetadataWithStoredDaemon(storedDaemon, { xmatrixDaemonVersion: "5.0.1-beta.3" }, 2);
+  assert.deepEqual(omitted.harnesses, existingHarnesses);
+  assert.deepEqual(omitted.machineResources, existingResources);
+
+  const stale = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: olderAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
+  }, 2);
+  assert.deepEqual(stale.harnesses, existingHarnesses);
+
+  const fresher = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: newerAt, items: [{ id: "codex", installed: true, version: "0.176.0", probeStatus: "ok", login: "signed_in" }] },
+  }, 2);
+  assert.equal(fresher.harnesses.capturedAt, newerAt);
+  assert.equal(fresher.harnesses.items[0].version, "0.176.0");
 });
 
 test("Machine stop completion rejects unknown cleanup outcomes", async () => {

@@ -4,11 +4,13 @@ import {
   HUB_ROUTES,
   isCodexVoiceRequestId,
   MACHINE_CODEX_VOICE_CAPABILITY,
+  machineNetworkObservation,
   parseCodexVoicePreference,
   parseCodexVoiceRequest,
   parseHarnessInventory,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
+  type CodexVoiceCandidate,
   type CodexVoicePreference,
   type SerializedMachineDaemon,
 } from "@xmatrix/protocol";
@@ -94,14 +96,63 @@ function seenAtMillis(daemon: DaemonWithVoiceFields): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+interface CodexVoiceHealthScore {
+  /** 0 = verified reachable to Codex, 1 = unmeasured, 2 = unanswered or 100% Codex probe failure. */
+  tier: 0 | 1 | 2;
+  reliability: number;
+  latencyMs: number;
+}
+
+function daemonCodexVoiceHealth(daemon: DaemonWithVoiceFields, now: number): CodexVoiceHealthScore {
+  const unanswered = typeof daemon.unansweredSince === "string" && daemon.unansweredSince.trim().length > 0;
+  const recentVoiceFailure = typeof daemon.codexVoiceFailedAt === "string" && daemon.codexVoiceFailedAt.trim().length > 0;
+  const metadata = daemon.metadata && typeof daemon.metadata === "object"
+    ? daemon.metadata as Record<string, unknown>
+    : undefined;
+  const resources = metadata?.machineResources && typeof metadata.machineResources === "object"
+    ? metadata.machineResources as Record<string, unknown>
+    : undefined;
+  const network = machineNetworkObservation(resources?.network, now);
+  const codexNet = network?.harnesses?.codex;
+
+  if (unanswered || recentVoiceFailure) {
+    return { tier: 2, reliability: 0, latencyMs: Number.POSITIVE_INFINITY };
+  }
+  if (!codexNet) {
+    return { tier: 1, reliability: 0.5, latencyMs: Number.POSITIVE_INFINITY };
+  }
+  const reliability = 1 - codexNet.failures / codexNet.attempts;
+  if (codexNet.failures >= codexNet.attempts) {
+    return { tier: 2, reliability: 0, latencyMs: Number.POSITIVE_INFINITY };
+  }
+  const latencyMs = codexNet.latencyP95Ms ?? codexNet.latencyMedianMs ?? Number.POSITIVE_INFINITY;
+  return { tier: 0, reliability, latencyMs };
+}
+
+function compareVoiceReadyDaemons(a: DaemonWithVoiceFields, b: DaemonWithVoiceFields, now: number): number {
+  const aSignedIn = daemonCodexState(a).login === "signed_in" ? 0 : 1;
+  const bSignedIn = daemonCodexState(b).login === "signed_in" ? 0 : 1;
+  if (aSignedIn !== bSignedIn) return aSignedIn - bSignedIn;
+
+  const healthA = daemonCodexVoiceHealth(a, now);
+  const healthB = daemonCodexVoiceHealth(b, now);
+  if (healthA.tier !== healthB.tier) return healthA.tier - healthB.tier;
+  if (healthA.reliability !== healthB.reliability) return healthB.reliability - healthA.reliability;
+  if (healthA.latencyMs !== healthB.latencyMs) return healthA.latencyMs - healthB.latencyMs;
+
+  return seenAtMillis(b) - seenAtMillis(a);
+}
+
 /**
  * Selects the caller's own best online Machine running Codex for voice.
  * Only the caller's own machines are considered so one member never draws
- * against another member's Codex subscription.
+ * against another member's Codex subscription. Prefers machines whose Codex
+ * endpoint is observed reachable and responsive over unreachable or silent ones.
  */
 export function selectOwnerCodexVoiceAvailability(
   daemons: readonly SerializedMachineDaemon[],
   requestedMachineId?: string,
+  now = Date.now(),
 ): CodexVoiceAvailability {
   const list = (daemons as readonly DaemonWithVoiceFields[]).filter((daemon) =>
     typeof daemon.machineId === "string" && daemon.machineId.length > 0 &&
@@ -109,29 +160,37 @@ export function selectOwnerCodexVoiceAvailability(
   );
   const sorted = [...list].sort((a, b) => seenAtMillis(b) - seenAtMillis(a));
 
-  const readySignedIn = sorted.find((daemon) => {
-    const codex = daemonCodexState(daemon);
-    return daemon.status === "online" && codex.installed && codex.login === "signed_in" && daemonHasVoiceCapability(daemon);
-  });
-  if (readySignedIn && readySignedIn.machineId) {
-    return {
-      available: true,
-      machineId: readySignedIn.machineId,
-      machineName: daemonDisplayName(readySignedIn),
-      daemonId: readySignedIn.id,
-    };
-  }
+  const readyDaemons = sorted
+    .filter((daemon) => {
+      const codex = daemonCodexState(daemon);
+      return (
+        daemon.status === "online" &&
+        codex.installed &&
+        codex.login !== "signed_out" &&
+        daemonHasVoiceCapability(daemon)
+      );
+    })
+    .sort((a, b) => compareVoiceReadyDaemons(a, b, now));
 
-  const readyUnknownLogin = sorted.find((daemon) => {
-    const codex = daemonCodexState(daemon);
-    return daemon.status === "online" && codex.installed && codex.login !== "signed_out" && daemonHasVoiceCapability(daemon);
-  });
-  if (readyUnknownLogin && readyUnknownLogin.machineId) {
+  const seenMachines = new Set<string>();
+  const candidates: CodexVoiceCandidate[] = [];
+  for (const daemon of readyDaemons) {
+    if (!daemon.machineId || seenMachines.has(daemon.machineId)) continue;
+    seenMachines.add(daemon.machineId);
+    candidates.push({
+      machineId: daemon.machineId,
+      machineName: daemonDisplayName(daemon),
+      daemonId: daemon.id,
+    });
+  }
+  const primary = candidates[0];
+  if (primary) {
     return {
       available: true,
-      machineId: readyUnknownLogin.machineId,
-      machineName: daemonDisplayName(readyUnknownLogin),
-      daemonId: readyUnknownLogin.id,
+      machineId: primary.machineId,
+      machineName: primary.machineName,
+      daemonId: primary.daemonId,
+      ...(candidates.length > 1 ? { candidates } : {}),
     };
   }
 
@@ -270,6 +329,7 @@ export function registerCodexVoiceRoutes(
       requestId,
       commandType: "codex_voice",
       payload: { type: "machine_codex_voice", ...parsed },
+      daemons,
     });
     if (refused) return refused;
 

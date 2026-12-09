@@ -999,18 +999,27 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 scheduleProductTailCachePersist?.(message.channelId);
               }
             } else clearChannelHistory(message.channelId);
+            channelLive.blockStream.committed(message.message);
             announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
           }
           // An edit (a person's, or the Hub's to its own note/work trace) replaces
           // the copy this reader holds; a message not held is read with its window.
           const advanced = advanceContentRevisionIfContiguous();
-          const edited = editedHistoryMessage(historyBook.messages(message.channelId), message.message);
-          if (edited) mergeAndRememberChannelHistory(message.channelId, [edited]);
-          else if (advanced && historyBook.has(message.channelId)) {
-            scheduleProductTailCachePersist?.(message.channelId);
+          const currentChannelMessages = historyBook.messages(message.channelId);
+          const edited = editedHistoryMessage(currentChannelMessages, message.message);
+          if (edited) {
+            mergeAndRememberChannelHistory(message.channelId, [edited]);
+            channelLive.blockStream.committed(edited);
+          } else {
+            if (advanced && historyBook.has(message.channelId)) {
+              scheduleProductTailCachePersist?.(message.channelId);
+            }
+            const held = currentChannelMessages.find((item) => item.messageId === message.message.messageId);
+            if (held) {
+              channelLive.blockStream.committed(held);
+            }
           }
-          channelLive.blockStream.committed(message.message);
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
             channelLive.store.committedWork(

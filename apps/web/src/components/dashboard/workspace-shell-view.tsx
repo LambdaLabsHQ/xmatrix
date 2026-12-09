@@ -2238,6 +2238,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       },
     );
   });
+  const handleDeleteTailBoundBlock = useStableCallback((blockId: string) => {
+    const targetChannelId =
+      boundTailChannelByBlockIdRef.current.get(blockId)
+      ?? newConversationCreatedChannelRef.current?.id
+      ?? selectedChannelIdRef.current
+      ?? undefined;
+    releaseTailInsertClientId(blockId);
+    newConversationCreatedChannelRef.current = null;
+    newConversationCreateRef.current = null;
+    setDraftChannelSession(null);
+    if (targetChannelId) dismissTailDraft(targetChannelId);
+    handleTimelineRecall(
+      resolveBoundTimelineItem(timeline, blockId, targetChannelId, `user:${user?.id ?? ""}`),
+    );
+  });
+
   const handleEditTailBoundBlock = useStableCallback((
     blockId: string,
     body: string,
@@ -2372,6 +2388,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 }
               }}
               onEditBoundBlock={handleEditTailBoundBlock}
+              onDeleteBoundBlock={handleDeleteTailBoundBlock}
               onReleaseBoundBlock={(blockId) => {
                 releaseTailInsertClientId(blockId);
                 newConversationCreatedChannelRef.current = null;
@@ -2432,6 +2449,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     composerDraftAtom,
     desktopTailHasHistory,
     dismissTailDraft,
+    handleDeleteTailBoundBlock,
     handleEditTailBoundBlock,
     inlineMentionCandidates,
     inlinePopover,

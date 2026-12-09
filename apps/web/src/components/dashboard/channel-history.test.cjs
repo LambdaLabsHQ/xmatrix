@@ -210,6 +210,11 @@ test("an edited system note replaces the held text live, keeps what accrued, and
     update(3, "2026-11-24T14:03:00.000Z")), undefined, "a recalled message stays recalled");
   assert.equal(editedHistoryMessage([third], update(4, "not-a-valid-timestamp")), undefined,
     "a malformed/NaN editedAt never overwrites a valid held edit");
+  const sameMsNextVersion = editedHistoryMessage([third], update(4, "2026-11-24T14:03:00.000Z"));
+  assert.equal(sameMsNextVersion?.entityVersion, 4,
+    "a strictly higher entityVersion applies even when editedAt lands in the same millisecond");
+  assert.equal(editedHistoryMessage([sameMsNextVersion], update(3, "2026-11-24T14:05:00.000Z")), undefined,
+    "a strictly older entityVersion is rejected even if its editedAt timestamp is later");
 });
 
 test("a recall is final: a page read before it reached the Hub does not bring the message back", () => {

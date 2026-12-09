@@ -114,27 +114,54 @@ export function machineUnansweredAtSql(owner: string, machine: string): string {
           AND answered.result_json->>'unanswered' IS DISTINCT FROM 'true'))`;
 }
 const TEXT_TASK_FAILURE_WINDOW_MINUTES = 30;
+const CODEX_VOICE_FAILURE_WINDOW_MINUTES = 15;
+
+function recentCommandFailureSql(input: {
+  owner: string; machine: string; commandType: string; windowMinutes: number;
+  failedFilter: string; okMatch: string; okStatus: string;
+}): string {
+  return `(SELECT max(failed.completed_at) FROM data.machine_daemon_commands failed
+    WHERE failed.owner_user_id=${input.owner} AND failed.machine_id=${input.machine}
+      AND failed.status IN ('failed','completed')
+      AND failed.created_at>=statement_timestamp()-interval '${input.windowMinutes + 5} minutes'
+      AND failed.command_type='${input.commandType}'
+      AND ${input.failedFilter}
+      AND (failed.status='failed' OR failed.result_json->'result'->>'status' IS DISTINCT FROM '${input.okStatus}')
+      AND failed.completed_at>=statement_timestamp()-interval '${input.windowMinutes} minutes'
+      AND NOT EXISTS (SELECT 1 FROM data.machine_daemon_commands ok
+        WHERE ok.owner_user_id=failed.owner_user_id AND ok.machine_id=failed.machine_id
+          AND ok.status='completed' AND ok.created_at>=failed.created_at
+          AND ok.command_type='${input.commandType}'
+          AND ${input.okMatch}
+          AND ok.result_json->'result'->>'status'='${input.okStatus}'
+          AND ok.completed_at>failed.completed_at))`;
+}
+
 /**
  * When `(owner, machine, harness)` last failed a one-shot text task within the
  * breaker window, unless a newer text task for that harness succeeded since.
  * Bounds `created_at` so PostgreSQL scans `machine_daemon_commands_claim_idx`.
  */
 export function textTaskFailedAtSql(owner: string, machine: string, harness: string): string {
-  return `(SELECT max(failed.completed_at) FROM data.machine_daemon_commands failed
-    WHERE failed.owner_user_id=${owner} AND failed.machine_id=${machine}
-      AND failed.status IN ('failed','completed')
-      AND failed.created_at>=statement_timestamp()-interval '${TEXT_TASK_FAILURE_WINDOW_MINUTES + 5} minutes'
-      AND failed.command_type='text_task'
-      AND failed.payload_json->>'presetId'=${harness}
-      AND (failed.status='failed' OR failed.result_json->'result'->>'status' IS DISTINCT FROM 'completed')
-      AND failed.completed_at>=statement_timestamp()-interval '${TEXT_TASK_FAILURE_WINDOW_MINUTES} minutes'
-      AND NOT EXISTS (SELECT 1 FROM data.machine_daemon_commands ok
-        WHERE ok.owner_user_id=failed.owner_user_id AND ok.machine_id=failed.machine_id
-          AND ok.status='completed' AND ok.created_at>=failed.created_at
-          AND ok.command_type='text_task'
-          AND ok.payload_json->>'presetId'=failed.payload_json->>'presetId'
-          AND ok.result_json->'result'->>'status'='completed'
-          AND ok.completed_at>failed.completed_at))`;
+  return recentCommandFailureSql({
+    owner, machine, commandType: "text_task", windowMinutes: TEXT_TASK_FAILURE_WINDOW_MINUTES,
+    failedFilter: `failed.payload_json->>'presetId'=${harness}`,
+    okMatch: "ok.payload_json->>'presetId'=failed.payload_json->>'presetId'",
+    okStatus: "completed",
+  });
+}
+
+/**
+ * When `(owner, machine)` last failed a `codex_voice` `start` within the
+ * breaker window, unless a newer `start` reached `ready` since.
+ */
+export function codexVoiceFailedAtSql(owner: string, machine: string): string {
+  return recentCommandFailureSql({
+    owner, machine, commandType: "codex_voice", windowMinutes: CODEX_VOICE_FAILURE_WINDOW_MINUTES,
+    failedFilter: "failed.payload_json->>'action'='start'",
+    okMatch: "ok.payload_json->>'action'='start'",
+    okStatus: "ready",
+  });
 }
 const MACHINE_ACTIVATION_RUN_LIMIT = 1_000;
 const SNAPSHOT_ROUTE_WINDOW_MS = 15 * 60 * 1_000;
@@ -273,6 +300,8 @@ function daemon(row: QueryResultRow) {
     ...(row.active_runs != null ? { activeRuns: Number(row.active_runs) } : {}),
     ...(row.unanswered_since && row.status === "online"
       ? { unansweredSince: new Date(row.unanswered_since as Date | string).toISOString() } : {}),
+    ...(row.codex_voice_failed_at && row.status === "online"
+      ? { codexVoiceFailedAt: new Date(row.codex_voice_failed_at as Date | string).toISOString() } : {}),
     capabilities: Array.isArray(row.capabilities_json) ? row.capabilities_json : [],
     metadata: row.metadata_json && typeof row.metadata_json === "object" ? row.metadata_json : {},
     version: Number(row.version), connectedAt: new Date(row.created_at as Date).toISOString(),
@@ -799,9 +828,18 @@ export class PostgresMachineControlRepository {
       if (action === "report" && input.eventType === "machine_run_snapshot") {
         // The daemon reports its resources when they change, not on a timer, so
         // an observation stays current for the connection that reported it.
+        // Preserve an existing network observation when a freshly reconnected
+        // daemon sends its initial CPU/RAM snapshot before the async network probe completes.
         const resources = machineResourceObservation(payload.machineResources, Date.parse(at));
-        if (resources) await tx.query({ name: "machine_resource_observation_v2", text: `UPDATE data.machine_daemons
-          SET metadata_json=jsonb_set(metadata_json,'{machineResources}',$3::jsonb)
+        if (resources) await tx.query({ name: "machine_resource_observation_v3", text: `UPDATE data.machine_daemons
+          SET metadata_json=jsonb_set(
+            metadata_json,
+            '{machineResources}',
+            CASE WHEN ($3::jsonb ? 'network') OR (metadata_json->'machineResources'->'network' IS NULL)
+              THEN $3::jsonb
+              ELSE jsonb_set($3::jsonb,'{network}',metadata_json->'machineResources'->'network',true)
+            END
+          )
           WHERE daemon_id=$1 AND connection_epoch=$2 AND status='online'
             AND (metadata_json->'machineResources'->>'observedAt' IS NULL
               OR metadata_json->'machineResources'->>'connectionEpoch' IS DISTINCT FROM $2::text
@@ -1228,11 +1266,26 @@ export class PostgresMachineControlRepository {
     const capabilities = Array.isArray(input.input.capabilities) ? input.input.capabilities : [];
     const body: Record<string, unknown> = input.input.metadata && typeof input.input.metadata === "object" &&
       !Array.isArray(input.input.metadata) ? { ...input.input.metadata as Record<string, unknown> } : {};
-    // Connect metadata carries the daemon's cached inventory; keep only its validated shape.
+    // Connect metadata carries the daemon's cached inventory; keep only its validated shape,
+    // and preserve a newer stored inventory/resource snapshot when a fresh connect omits them.
+    const existingMetadata = input.current?.metadata_json && typeof input.current.metadata_json === "object" &&
+      !Array.isArray(input.current.metadata_json) ? input.current.metadata_json as Record<string, unknown> : undefined;
+    const existingHarnesses = parseHarnessInventory(existingMetadata?.harnesses);
     if (body.harnesses !== undefined) {
       const harnesses = parseHarnessInventory(body.harnesses);
-      if (harnesses) body.harnesses = harnesses;
-      else delete body.harnesses;
+      if (harnesses) {
+        body.harnesses = existingHarnesses && Date.parse(existingHarnesses.capturedAt) > Date.parse(harnesses.capturedAt)
+          ? existingHarnesses
+          : harnesses;
+      } else {
+        delete body.harnesses;
+      }
+    } else if (existingHarnesses && Object.keys(body).length > 0) {
+      body.harnesses = existingHarnesses;
+    }
+    if (body.machineResources === undefined && existingMetadata?.machineResources !== undefined &&
+      Object.keys(body).length > 0) {
+      body.machineResources = existingMetadata.machineResources;
     }
     const observedHostname = input.input.hostname ?? input.input.hostName ?? input.hostId;
     const hostName = typeof observedHostname === "string" && observedHostname.trim()
@@ -1995,7 +2048,7 @@ export class PostgresMachineControlRepository {
       // Reachability follows connection events only, so an online daemon also says since when it
       // left work unanswered: a command available but unclaimed, or a lease it stopped renewing,
       // for longer than UNANSWERED_AFTER_MS. Quota probes are bound to one connection and excluded.
-      const rows = await tx.query<QueryResultRow>({ name: "machine_control_list_v8", text: `SELECT
+      const rows = await tx.query<QueryResultRow>({ name: "machine_control_list_v9", text: `SELECT
         daemon.*,machine.name AS machine_name,machine.parent_machine_id,machine.auto_assign,
         (SELECT COUNT(*) FROM data.runs run WHERE run.owner_user_id=daemon.owner_user_id
           AND run.metadata_json->>'machineId'=daemon.machine_id AND run.status IN (${ACTIVE_RUN_STATUS_SQL})) AS active_runs,
@@ -2008,7 +2061,8 @@ export class PostgresMachineControlRepository {
             AND ((command.status='pending' AND COALESCE(command.available_at,command.created_at) BETWEEN
                 clock_timestamp()-($5::integer*interval '1 millisecond') AND clock_timestamp()-($4::integer*interval '1 millisecond'))
               OR (command.status='leased' AND command.lease_until BETWEEN
-                clock_timestamp()-($5::integer*interval '1 millisecond') AND clock_timestamp()-($4::integer*interval '1 millisecond')))) AS unanswered_since
+                clock_timestamp()-($5::integer*interval '1 millisecond') AND clock_timestamp()-($4::integer*interval '1 millisecond')))) AS unanswered_since,
+        CASE WHEN daemon.status='online' THEN ${codexVoiceFailedAtSql("daemon.owner_user_id", "daemon.machine_id")} END AS codex_voice_failed_at
         FROM data.machine_daemons daemon
         LEFT JOIN data.machines machine ON machine.owner_user_id=daemon.owner_user_id AND machine.machine_id=daemon.machine_id
         WHERE daemon.owner_user_id=$1 AND daemon.daemon_id>$2 AND machine.retired_at IS NULL

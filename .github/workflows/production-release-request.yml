@@ -121,10 +121,11 @@ jobs:
           git checkout --quiet --detach "$SOURCE_SHA"
           node scripts/version.mjs set "$VERSION" >/dev/null
           if [[ "$RELEASE_CHANNEL" == stable ]]; then
-            notes_file="docs/releases/${VERSION}.md"
+            notes_dir="docs/releases/${VERSION}"
+            rm -rf "$notes_dir"
             mkdir -p docs/releases
-            git show "${MAIN_SHA}:${notes_file}" > "$notes_file"
-            git add "$notes_file"
+            git archive "$MAIN_SHA" "$notes_dir" | tar -x
+            git add "$notes_dir"
           fi
           if [[ -z "$(git status --porcelain)" ]]; then
             deploy_sha="$SOURCE_SHA"

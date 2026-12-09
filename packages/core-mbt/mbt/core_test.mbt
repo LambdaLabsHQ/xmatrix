@@ -184,8 +184,10 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.gh_workflow_group_state(2, 0, 1, 1), 2)
   assert_eq(@core.gh_workflow_is_terminal(2, true), false)
 
-  assert_eq(@core.block_session_flush_action(true, false, false, false, true, false, true), 1)
-  assert_eq(@core.block_session_flush_action(false, true, false, false, true, true, true), 2)
+  assert_eq(@core.block_session_flush_action(true, false, false, false, true, false, true, false, false), 1)
+  assert_eq(@core.block_session_flush_action(false, true, false, false, true, true, true, false, false), 2)
+  assert_eq(@core.block_session_flush_action(false, false, false, false, true, true, true, true, false), 4)
+  assert_eq(@core.block_session_flush_action(false, false, false, false, true, true, true, false, true), 0)
   assert_eq(@core.block_session_post_commit_reconcile_action(true, false, false, false), 0)
   assert_eq(@core.block_session_post_commit_reconcile_action(false, true, false, false), 1)
   assert_eq(@core.block_session_post_commit_reconcile_action(false, false, false, false), 2)

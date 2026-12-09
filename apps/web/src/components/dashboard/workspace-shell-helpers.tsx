@@ -777,7 +777,15 @@ export type MessageRowProps = {
       attachmentsOnly?: boolean;
     },
   ) => void | Promise<void>;
-  onRecall: (message: TimelineItem) => void;
+  onRecall: (
+    message: TimelineItem,
+    options?: {
+      readonly crdtFlushed?: boolean;
+      readonly settled?: Promise<void>;
+      readonly commandId?: string;
+      readonly expectedEntityVersion?: number;
+    },
+  ) => void;
   onUnsentAction: (message: TimelineItem, action: UnsentMessageAction) => void;
   onOpenThread: (message: TimelineItem) => void;
   onMentionSender: (message: TimelineItem) => void;

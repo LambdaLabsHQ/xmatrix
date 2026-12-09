@@ -47,8 +47,9 @@ export async function readActionBody(request: Request, maxBytes: number, noun: s
  */
 export async function issueToOnlineDaemon(port: MachineActionDelivery, env: Env, input: {
   ownerUserId: string; machineId: string; requestId: string; commandType: string; payload: Record<string, unknown>;
+  daemons?: readonly SerializedMachineDaemon[];
 }): Promise<Response | undefined> {
-  const daemons = await port.daemons(env, input.ownerUserId);
+  const daemons = input.daemons ?? await port.daemons(env, input.ownerUserId);
   const online = daemons.filter(daemon => daemon.machineId === input.machineId && daemon.status === "online");
   if (online.length !== 1) {
     return refuse(online.length ? "The Machine has conflicting active daemons" : "The Machine is offline", 409);

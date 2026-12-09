@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
@@ -6,9 +6,30 @@ import type { ReportForm } from "../frontend/check/forms.js";
 import type { Code } from "./code.js";
 import { slicesContinuation, type ContinuationHelpers, type ContinuationState } from "./continuation.js";
 import { mismatch, mismatchAll, type FormPathError } from "./form.js";
-import { advance, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
+import { advance, captureValue, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
 import { sha256 } from "./sha256.js";
 import { equal, eventKey, show, text, unit, variant, type Json, type Value } from "./value.js";
+import {
+  None as CoreNone,
+  Some as CoreSome,
+  ReplyAnswered,
+  ReplyBroke,
+  ReplyCancelled,
+  ReplyNoReply,
+  ReplyOpen,
+  ReplyRefused,
+  ReplyRevoked,
+  cancel as coreCancel,
+  delegate as coreDelegate,
+  reclaim as coreReclaim,
+  release as coreRelease,
+  settle as coreSettle,
+  settleDue as coreSettleDue,
+  take as coreTake,
+  type Option as CoreOption,
+  type replyKind as CoreReplyKind,
+  type requestState as CoreRequestState,
+} from "./generated/ledger_core.js";
 
 export type { ContinuationState } from "./continuation.js";
 
@@ -457,12 +478,71 @@ function external(source: Value, kind: "fact" | "stream", verb: string): string 
   return eventKey(source);
 }
 
+function toCoreReplyKind(reply: Reply | null): CoreReplyKind {
+  if (reply === null) return ReplyOpen;
+  switch (reply.tag) {
+    case "Answered": return ReplyAnswered;
+    case "Refused": return ReplyRefused;
+    case "Broke": return ReplyBroke;
+    case "NoReply": return ReplyNoReply;
+    case "Cancelled": return ReplyCancelled;
+    case "Revoked": return ReplyRevoked;
+  }
+}
+
+function toCoreOption<T>(value: T | null | undefined): CoreOption<T> {
+  return value === null || value === undefined ? CoreNone : CoreSome(value);
+}
+
+function fromCoreOption<T>(opt: CoreOption<T>): T | null {
+  return opt.tag === "Some" ? opt.value : null;
+}
+
+function toCoreRequest(request: LedgerRequest): CoreRequestState {
+  return {
+    reply: toCoreReplyKind(request.reply),
+    holder: request.holder,
+    epoch: request.epoch,
+    hasCandidates: Boolean(request.candidates?.length),
+    delegatedBy: toCoreOption(request.delegatedBy),
+    by: toCoreOption(request.by),
+    settledAt: toCoreOption(request.settledAt),
+    takenAt: toCoreOption(request.takenAt),
+    isJudge: request.verb === "judge",
+    isAction: Boolean(request.action),
+  };
+}
+
+function applyCoreState(request: LedgerRequest, next: CoreRequestState, settledReply?: Reply): void {
+  request.holder = next.holder;
+  request.epoch = next.epoch;
+  request.delegatedBy = fromCoreOption(next.delegatedBy);
+  request.settledAt = fromCoreOption(next.settledAt);
+  if (next.takenAt.tag === "Some") {
+    request.takenAt = next.takenAt.value;
+  } else if (request.takenAt !== undefined) {
+    request.takenAt = null;
+  }
+  if (request.reply === null && next.reply.tag !== "ReplyOpen") {
+    if (settledReply !== undefined) {
+      request.reply = settledReply;
+    } else if (next.reply.tag === "ReplyNoReply") {
+      request.reply = { tag: "NoReply" };
+    } else if (next.reply.tag === "ReplyCancelled") {
+      request.reply = { tag: "Cancelled" };
+    }
+  }
+}
+
 /** The ledger's own clock closes requests whose `~by` has passed; no program does. Returns the requests it closed. */
 export function settleDue(ledger: Ledger, now: number): LedgerRequest[] {
   const closed: LedgerRequest[] = [];
   for (const request of Object.values(ledger.requests)) {
-    if (request.reply === null && request.by !== null && request.by <= now) {
-      request.reply = { tag: "NoReply" }; request.settledAt = request.by; closed.push(request);
+    const wasOpen = request.reply === null;
+    const next = coreSettleDue(toCoreRequest(request), now);
+    if (wasOpen && next.reply.tag === "ReplyNoReply") {
+      applyCoreState(request, next);
+      closed.push(request);
     }
   }
   return closed;
@@ -482,22 +562,42 @@ export function settle(ledger: Ledger, id: string, holder: string, reply: Reply,
   settleDue(ledger, now);
   const request = ledger.requests[id];
   if (!request) return false;
-  // An answer from one of a group takes the request for them in the same step.
-  if (request.reply === null && request.candidates?.includes(holder) && (epoch === undefined || epoch === request.epoch) && formError(request, reply) === null) {
-    take(ledger, id, holder, now);
-    epoch = request.epoch;
-  }
-  const reason = request.reply !== null ? "The request has already ended"
-    : request.holder !== holder || (epoch !== undefined && epoch !== request.epoch) ? "Not the request's holder" : formError(request, reply);
-  if (reason !== null) { ledger.evidence.push({ request: id, holder, at: now, reply, reason }); return false; }
-  const delegator = request.delegatedBy ?? null;
-  if (delegator !== null && (reply.tag === "Refused" || reply.tag === "Broke")) {
-    (ledger.delegations ??= []).push({ request: id, at: now, kind: "returned", from: holder, to: delegator, reason: reply.reason, reply });
-    request.holder = delegator; request.delegatedBy = null; request.epoch++;
+  const formErr = formError(request, reply);
+  const inCandidates = Boolean(request.candidates?.includes(holder));
+  const outcome = coreSettle(
+    toCoreRequest(request),
+    holder,
+    toCoreReplyKind(reply),
+    toCoreOption(formErr),
+    now,
+    toCoreOption(epoch),
+    inCandidates,
+  );
+  if (outcome.tag === "SettleRejected") {
+    ledger.evidence.push({ request: id, holder, at: now, reply, reason: outcome._1 });
     return false;
   }
-  if (reply.tag === "Answered" && request.takenAt == null) request.takenAt = now;
-  request.reply = reply; request.settledAt = now;
+  if (outcome.tag === "SettleReturned") {
+    const delegator = outcome._1;
+    const returnedReply = reply.tag === "Refused" || reply.tag === "Broke" ? reply : undefined;
+    (ledger.delegations ??= []).push({
+      request: id,
+      at: now,
+      kind: "returned",
+      from: holder,
+      to: delegator,
+      reason: returnedReply?.reason ?? null,
+      ...(returnedReply ? { reply: returnedReply } : {}),
+    });
+    applyCoreState(request, outcome._0);
+    return false;
+  }
+  if (outcome._1 && request.candidates) {
+    if (request.initialCandidates === undefined) request.initialCandidates = [...request.candidates];
+    if (request.initialGroupHolder === undefined) request.initialGroupHolder = request.holder;
+    request.candidates = null;
+  }
+  applyCoreState(request, outcome._0, reply);
   return true;
 }
 
@@ -521,20 +621,21 @@ function excludes(excluded: string, who: string): boolean {
 export function delegate(ledger: Ledger, id: string, from: string, to: string, now: number, options: { epoch?: number; reason?: string } = {}): string | null {
   settleDue(ledger, now);
   const request = ledger.requests[id];
-  const refusal = !request ? "No such request"
-    : request.reply !== null ? "The request has already ended"
-    : request.verb === "judge" ? "Only the host's judge decides a judgement"
-    : request.action ? "The host performs an action; it is nobody's to delegate"
-    : request.candidates?.length ? "Nobody of the group has taken the request yet"
-    : request.holder !== from || (options.epoch !== undefined && options.epoch !== request.epoch) ? "Not the request's holder"
-    : (request.delegatedBy ?? null) !== null ? "A delegate answers the request or gives it back; they cannot delegate it again"
-    : !ONE_PARTICIPANT.test(to) || to === "@judge" ? "A request is delegated to one participant, as in @alice or @codex:2"
-    : to === from ? "The holder already holds the request"
-    : (request.excluded ?? []).some(excluded => excludes(excluded, to)) ? `The request leaves out ${to}`
-    : null;
-  if (refusal !== null) return refusal;
+  if (!request) return "No such request";
+  const validTarget = ONE_PARTICIPANT.test(to);
+  const targetExcluded = (request.excluded ?? []).some(excluded => excludes(excluded, to));
+  const outcome = coreDelegate(
+    toCoreRequest(request),
+    from,
+    to,
+    now,
+    toCoreOption(options.epoch),
+    validTarget,
+    targetExcluded,
+  );
+  if (outcome.tag === "DelegateRejected") return outcome._1;
   (ledger.delegations ??= []).push({ request: id, at: now, kind: "delegated", from, to, reason: options.reason ?? null });
-  request.holder = to; request.delegatedBy = from; request.epoch++;
+  applyCoreState(request, outcome._0);
   return null;
 }
 
@@ -546,13 +647,11 @@ export function delegate(ledger: Ledger, id: string, from: string, to: string, n
 export function reclaim(ledger: Ledger, id: string, by: string, now: number): string | null {
   settleDue(ledger, now);
   const request = ledger.requests[id];
-  const refusal = !request ? "No such request"
-    : request.reply !== null ? "The request has already ended"
-    : (request.delegatedBy ?? null) !== by ? `${by} has not delegated the request`
-    : null;
-  if (refusal !== null) return refusal;
-  (ledger.delegations ??= []).push({ request: id, at: now, kind: "reclaimed", from: request.holder, to: by, reason: null });
-  request.holder = by; request.delegatedBy = null; request.epoch++;
+  if (!request) return "No such request";
+  const outcome = coreReclaim(toCoreRequest(request), by, now);
+  if (outcome.tag === "ReclaimRejected") return outcome._1;
+  (ledger.delegations ??= []).push({ request: id, at: now, kind: "reclaimed", from: outcome._1, to: by, reason: null });
+  applyCoreState(request, outcome._0);
   return null;
 }
 function runFormError(answer: Value, form: ReportForm | null): string | null {
@@ -578,10 +677,16 @@ function formError(request: LedgerRequest, reply: Reply): string | null {
 export function take(ledger: Ledger, id: string, taker: string, now: number): boolean {
   settleDue(ledger, now);
   const request = ledger.requests[id];
-  if (!request || request.reply !== null || !request.candidates?.includes(taker)) return false;
-  if (request.initialCandidates === undefined) request.initialCandidates = [...request.candidates];
-  if (request.initialGroupHolder === undefined) request.initialGroupHolder = request.holder;
-  request.holder = taker; request.candidates = null; request.takenAt ??= now; request.epoch++;
+  if (!request) return false;
+  const inCandidates = Boolean(request.candidates?.includes(taker));
+  const outcome = coreTake(toCoreRequest(request), taker, inCandidates, now);
+  if (outcome.tag === "TakeRejected") return false;
+  if (request.candidates) {
+    if (request.initialCandidates === undefined) request.initialCandidates = [...request.candidates];
+    if (request.initialGroupHolder === undefined) request.initialGroupHolder = request.holder;
+    request.candidates = null;
+  }
+  applyCoreState(request, outcome._0);
   return true;
 }
 
@@ -610,21 +715,23 @@ export function release(
 ): string | null {
   settleDue(ledger, now);
   const request = ledger.requests[id];
-  const pool = options.candidates ?? request?.initialCandidates ?? null;
-  const refusal = !request ? "No such request"
-    : request.reply !== null ? "The request has already ended"
-    : request.candidates?.length ? "Nobody of the group has taken the request yet"
-    : request.holder !== holder || (options.epoch !== undefined && options.epoch !== request.epoch) ? "Not the request's holder"
-    : !pool?.length ? "Only a group request offered with anyOf can be released back to the pool"
-    : null;
-  if (refusal !== null) return refusal;
-  const groupHolder = request.initialGroupHolder ?? `anyOf([${pool!.join(", ")}])`;
+  if (!request) return "No such request";
+  const pool = options.candidates ?? request.initialCandidates ?? null;
+  const hasPool = Boolean(pool?.length);
+  const groupHolder = request.initialGroupHolder ?? `anyOf([${(pool ?? []).join(", ")}])`;
+  const outcome = coreRelease(
+    toCoreRequest(request),
+    holder,
+    now,
+    toCoreOption(options.epoch),
+    hasPool,
+    groupHolder,
+  );
+  if (outcome.tag === "ReleaseRejected") return outcome._1;
   (ledger.delegations ??= []).push({ request: id, at: now, kind: "returned", from: holder, to: groupHolder, reason: options.reason ?? null });
-  request.holder = groupHolder;
   request.candidates = [...pool!];
-  request.delegatedBy = null;
   request.takenAt = null;
-  request.epoch++;
+  applyCoreState(request, outcome._0);
   return null;
 }
 
@@ -738,8 +845,14 @@ function candidatesOf(who: Value, ledger?: Ledger): string[] | null {
 export function stop(ledger: Ledger, now: number, reason: string): LedgerRequest[] {
   if (ledger.ended) return [];
   settleDue(ledger, now);
-  const closed = Object.values(ledger.requests).filter(request => request.reply === null);
-  for (const request of closed) { request.reply = { tag: "Cancelled" }; request.settledAt = now; }
+  const closed: LedgerRequest[] = [];
+  for (const request of Object.values(ledger.requests)) {
+    const outcome = coreCancel(toCoreRequest(request), now);
+    if (outcome.tag === "CancelledNow") {
+      applyCoreState(request, outcome._0);
+      closed.push(request);
+    }
+  }
   if (ledger.continuation) ledger.continuation.fibers = {};
   ledger.ended = { at: now, status: "failed", result: null, error: reason };
   return closed;
@@ -948,7 +1061,7 @@ function applyOps(
         throw new ProgramError("scan reducer must return (nextState, option<out>)");
       }
       const [nextState, emitted] = pair.values;
-      scanStates?.set(op.stateKey, nextState);
+      if (scanStates) scanStates.set(op.stateKey, captureValue(machine, nextState));
       if (emitted.type !== "variant" || (emitted.name !== "None" && (emitted.name !== "Some" || emitted.args.length !== 1))) {
         throw new ProgramError("scan reducer must return (nextState, Some(value) | None)");
       }
@@ -956,7 +1069,7 @@ function applyOps(
       current = emitted.args[0];
     }
   }
-  return current;
+  return captureValue(machine, current);
 }
 
 /**
@@ -1330,7 +1443,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           spawnOwner: childReq.id,
         });
         if (childOutcome.kind === "done") {
-          childReq.reply = { tag: "Answered", value: childOutcome.value };
+          childReq.reply = { tag: "Answered", value: captureValue(childMachine, childOutcome.value) };
           childReq.settledAt = now;
           cancelSpawnChildren(childReq.id);
         } else if (childOutcome.kind === "failed") {

@@ -14,17 +14,14 @@ browser-session release path.
   review credentials. Changes receive normal PR CI. The 1024px icon remains in the
   native asset catalog and travels with the build, not an independent upload.
 - Existing production secrets `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`, `ASC_P8_BASE64`
-  and iOS signing secrets stay in the protected environment. The API key needs
-  permission to manage the app's versions and review submissions, not just uploads.
-  If Apple refuses access, correct its role through the account administrator;
-  automation never widens permissions or falls back to an Apple ID password.
-- Contact and demo-account fields stay at Apple. A new version inherits only the
-  required review fields from an existing configured version. Existing fields are
-  preserved. Configure the first version in App Store Connect before enabling use.
-- Optional production secret `ASC_REVIEW_NOTES` replaces the review notes and adds
-  the exact release version/build. Without it the existing private notes remain.
-  Maintain current reviewer login/setup instructions and private evidence links
-  there or at Apple; don't place them in the public metadata JSON.
+  and iOS signing secrets stay in the protected environment. CI uses the API key
+  only to upload builds and verify exact build processing (`VALID`); App Store
+  version metadata, review notes, and review submissions are performed inside
+  xMatrix via the App Store Connect connector after pre-submission review.
+- Contact, demo-account, and review-notes fields stay at Apple and are inherited
+  when the App Store Connect connector creates or updates a version. Maintain
+  current reviewer login/setup instructions and private evidence at Apple (never
+  in public metadata JSON or CI logs).
 - Screenshots, recordings, review attachments, and credentials are **not** uploaded
   from checkout or published as Actions artifacts. Review assets separately in
   App Store Connect. Use demonstration data; never upload internal workspaces or
@@ -63,11 +60,19 @@ stable `X.Y.Z` it precedes upload under the same store version, told apart by
 build number. The archive carries the channel in the Web it loads, set from the
 release version: a beta's build loads `https://beta.xmatrix.sh/app`, a
 stable's `https://xmatrix.sh/app` (`XMATRIX_WEB_URL` in
-`scripts/ios-testflight.sh`). A beta stops after TestFlight (`testflight-only`
-in the job summary); only a stable continues to App Store metadata and review
-submission.
-The stable release Agent verifies the stable's own TestFlight build and keeps
-the review state (submitted, deferred, approved, live) on the release Page.
+`scripts/ios-testflight.sh`). CI builds with Xcode 27, signs, uploads to App
+Store Connect, and waits until Apple processes the exact build as `VALID`. It
+never writes App Store metadata or submits to App Review directly:
+
+- A **beta** stops after TestFlight (`testflight-only` in the job summary).
+- A **stable** stops once the exact build is `VALID` (`awaiting-xmatrix-review`
+  in the job summary, carrying the requested `releaseType`: `AFTER_APPROVAL` by
+  default or `MANUAL` for coordinated major launches). Apple's `Build upload
+  COMPLETE` event notifies the iOS App Store review channel in xMatrix, where
+  an Agent runs a pre-submission review (iOS-focused What's New, all locales in
+  `apps/ios/app-store/metadata.json`, EULA/privacy links, Apple review
+  guidelines, release type, and review notes) and submits via the App Store
+  Connect connector (`create_version`, `set_metadata`, `set_build`, `submit`).
 
 The build number is the Production Release run ID. It is stable across attempts of
 that run and unique across release runs. Before archiving, the workflow queries
@@ -75,46 +80,16 @@ Apple by app, iOS marketing version, and that build number. An existing exact bu
 is reused; expired/invalid or ambiguous builds stop the job. Otherwise the signed
 binary is uploaded normally. No `latest build` lookup is used.
 
-Submission waits up to 60 build-processing observations at 20-second intervals;
-individual API calls time out at 30 seconds. Only read requests retry transient
-429/5xx failures. Mutation failures stop without blindly replaying requests. A
-retry reconciles Apple's version, build relationship, submission and items first.
-
-The job updates only declared localizations, preserving other languages, screenshots,
-pricing, territories, privacy declarations and release settings. It uses an editable
-version or creates a new one; an existing higher editable version is never downgraded.
-Every version the release job creates or updates is released automatically after approval (`AFTER_APPROVAL`, Daniel 2026-11-24); manual release is never used.
-The exact build relationship is read back before submission. Apple must return a
-waiting/in-review/completed submission receipt before `submitted` is reported.
-What's New carries the authored stable notes once an earlier version has been on
-sale; Apple refuses it on an app's first version, so that version omits it.
-
-An older version still waiting for App Review (Apple has not started it) would
-otherwise reach the App Store first and hold the stable back. The job cancels
-that submission, waits up to two minutes for Apple to close it, then reuses the
-withdrawn version for this release, carrying the withdrawn submission's
-subscription and subscription group items into the new one (Apple reviews a
-first subscription only with an app version); `submitted` then names the
-version it `replaced`. A version Apple is reviewing or has approved is never withdrawn.
+Build verification waits up to 60 observations at 20-second intervals; individual
+API calls time out at 30 seconds. Only read requests retry transient 429/5xx
+failures.
 
 Outcomes in the Actions job summary:
 
-- `submitted`: Apple accepted the review submission. This is **not** approval or live
-  App Store distribution.
-- `already-submitted`: that exact version and build were already submitted or approved.
-- `deferred-existing-review`: Apple is reviewing, or has approved, another version.
-  The current build is available in TestFlight and is **not** submitted; the job
-  logs a warning annotation. Submit it once that version has been released.
-- `deferred-review-response-required`: Apple has unresolved rejection issues. The build
-  remains in TestFlight, and the editable draft receives the current public metadata
-  and exact build (including its icon). Complete the requested evidence and response
-  at Apple first;
-  the script does not declare issues resolved or fabricate a reviewer demonstration.
-
-Deferred outcomes do not turn a successful binary upload into a failed production
-release. The next stable iOS release re-evaluates the app record and submits its own exact
-build when possible. There is no hidden background queue that will later submit a
-stale deferred binary. Operators must not describe a deferred result as submitted.
+- `testflight-only`: beta build was processed as `VALID` by Apple and stays in
+  TestFlight.
+- `awaiting-xmatrix-review`: stable build was processed as `VALID` by Apple and
+  awaits xMatrix pre-submission review and App Store Connect connector submission.
 
 ## Migration and recovery
 

@@ -1758,7 +1758,7 @@ export async function postgresMessageMutation(
     });
   }
   messageId = bounded(messageId, "messageId");
-  const { sealedAttachments: _sealedAttachments, ...digestInput } = input;
+  const { sealedAttachments: _sealedAttachments, skipYjsSync: _skipYjsSync, ...digestInput } = input;
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
     family, input: digestInput,
   }))));
