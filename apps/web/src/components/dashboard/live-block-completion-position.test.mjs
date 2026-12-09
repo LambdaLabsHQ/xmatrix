@@ -95,6 +95,26 @@ describe("live-block-completion-position", () => {
     assert.equal(findActiveCompletionAnchorPos(wikiDoc, endPos), bracketPos);
   });
 
+  it("anchors directly to @ and ＠ typed after CJK text or Chinese punctuation", () => {
+    for (const sample of ["帮我看下@anti", "有时候打完艾特他不出，@anti", "（＠cod"]) {
+      const doc = markdownToPageDoc(sample);
+      let atPos = -1;
+      let endPos = -1;
+      doc.descendants((node, pos) => {
+        if (node.isText && node.text) {
+          const idx = Math.max(node.text.lastIndexOf("@"), node.text.lastIndexOf("＠"));
+          if (idx >= 0) {
+            atPos = pos + idx;
+            endPos = pos + node.text.length;
+          }
+        }
+        return true;
+      });
+      assert.ok(atPos > 0 && endPos > atPos, sample);
+      assert.equal(findActiveCompletionAnchorPos(doc, endPos), atPos, sample);
+    }
+  });
+
   it("places below the caret line with compact width and clamps near the right viewport edge", () => {
     const pos = computeCaretPopoverPosition(
       { left: 1120, top: 200, bottom: 224 },

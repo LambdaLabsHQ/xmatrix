@@ -34,10 +34,16 @@ const DEFAULT_GAP = 6;
 const HORIZONTAL_SPACE_CHAR_RE = /^[\t\p{Zs}]$/u;
 const WHITESPACE_CHAR_RE = /^\s$/u;
 const OPENER_CHAR_RE = /^[\s([{"'“‘（【《「『]$/u;
+const MENTION_OPENER_CHAR_RE =
+  /^[\s([{"'“”‘’（）【】《》「」『』、，。；：！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u;
 const LAUNCH_OPTION_KEYS = new Set(["machine", "model", "effort", "repo", "pwd", "harness", "fast"]);
 
 function isTriggerBoundary(text: string, index: number): boolean {
   return index === 0 || OPENER_CHAR_RE.test(text[index - 1]!);
+}
+
+function isMentionTriggerBoundary(text: string, index: number): boolean {
+  return index === 0 || MENTION_OPENER_CHAR_RE.test(text[index - 1]!);
 }
 
 function isLaunchOptionKey(token: string): boolean {
@@ -60,9 +66,15 @@ function findTokenTriggerStart(lineBefore: string): number {
   while (wordStart > 0 && !WHITESPACE_CHAR_RE.test(lineBefore[wordStart - 1]!)) {
     wordStart -= 1;
   }
+  for (let i = lineBefore.length - 1; i >= wordStart; i -= 1) {
+    const ch = lineBefore[i]!;
+    if ((ch === "@" || ch === "＠") && isMentionTriggerBoundary(lineBefore, i)) {
+      return i;
+    }
+  }
   for (let i = wordStart; i < lineBefore.length; i += 1) {
     const ch = lineBefore[i]!;
-    if ((ch === "@" || ch === "＠" || ch === "#" || ch === "/") && isTriggerBoundary(lineBefore, i)) {
+    if ((ch === "#" || ch === "/") && isTriggerBoundary(lineBefore, i)) {
       return i;
     }
   }
