@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@882fd4d3418fb51c0e514c51524fa35dc5e50e0a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 export type Environments = Record<string, { parent: string | null; bindings: Record<string, Value> }>;
 export type Closure = { type: "closure"; node: string; environment: string; captured?: Environments };
 
