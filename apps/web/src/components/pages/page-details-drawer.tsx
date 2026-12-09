@@ -6,7 +6,9 @@ import { DetailBlock } from "@/components/dashboard/workspace-admin-views";
 import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
 import type { DocumentOutlineEntry } from "@/components/dashboard/document-heading-outline-model";
 import { Face } from "@/components/dashboard/face";
+import { LIVE_DOING } from "@/components/dashboard/live-work-mark";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
+import { cn } from "@/lib/utils";
 import type { PageCollaboratorRow } from "./page-details-model";
 import type { MarginConversation } from "./page-margin-model";
 
@@ -126,45 +128,71 @@ export function PageDetailsDrawer({
             title="Collaborators"
             icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
           >
-            <ul className="space-y-2.5 text-sm">
+            <div className="space-y-0.5" data-testid="page-details-collaborators">
               {collaborators.map((entry) => {
-                const canJump = Boolean(entry.active && onJumpToCollaborator);
+                const canJump = Boolean((entry.canJump ?? entry.active) && onJumpToCollaborator);
+                const dimmed = !entry.active;
+                const titleBase = `${entry.name}${entry.isSelf ? " (you)" : ""}${entry.status ? ` · ${entry.status}` : ""}`;
                 const content = (
                   <>
                     <Face
                       of={entry.face}
-                      size="sm"
-                      shape="circle"
-                      glass={false}
-                      status={entry.active ? "online" : undefined}
+                      size="xs"
+                      status={entry.avatarStatus ?? (entry.active ? "online" : undefined)}
                       className="shrink-0"
                     />
-                    <div className="min-w-0 flex-1 truncate text-left">
-                      <span className="font-medium text-foreground">{entry.name}</span>
-                      <span className="ml-1.5 text-xs text-muted-foreground">{entry.status}</span>
-                    </div>
+                    <span
+                      className={cn(
+                        "shrink-0 whitespace-nowrap text-[12px] font-semibold leading-tight",
+                        dimmed ? "text-muted-foreground" : "text-foreground",
+                      )}
+                    >
+                      {entry.name}
+                    </span>
+                    {entry.status && (
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-[12px] leading-tight",
+                          entry.live ? LIVE_DOING : "text-muted-foreground",
+                        )}
+                      >
+                        {entry.status}
+                      </span>
+                    )}
                   </>
                 );
                 return (
-                  <li key={entry.key}>
+                  <div
+                    key={entry.key}
+                    className="relative w-full"
+                    data-rail-collaborator={entry.kind ?? "user"}
+                  >
                     {canJump ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (overlayOpen) onCloseOverlay?.();
-                          onJumpToCollaborator?.(entry.key);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-1 py-0.5 transition-colors hover:bg-foreground/[0.05]"
+                      <div className="group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (overlayOpen) onCloseOverlay?.();
+                            onJumpToCollaborator?.(entry.key);
+                          }}
+                          title={`${titleBase}（点击定位到对应位置）`}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary"
+                        >
+                          {content}
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        title={titleBase}
+                        className="flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5"
                       >
                         {content}
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-2.5 px-1 py-0.5">{content}</div>
+                      </div>
                     )}
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </div>
           </DetailBlock>
         )}
 
