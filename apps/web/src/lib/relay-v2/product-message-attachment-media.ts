@@ -42,9 +42,21 @@ export const PRODUCT_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const MOBILE_PRODUCT_MEDIA_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const PRODUCT_MEDIA_CACHE_MAX_ENTRIES = 160;
 const MOBILE_PRODUCT_MEDIA_CACHE_MAX_ENTRIES = 60;
+/** Parallel ranged download settings: 4 MiB chunks across 4 concurrent HTTP Range streams. */
+const PRODUCT_MEDIA_PARALLEL_RANGE_BYTES = 4 * 1024 * 1024;
+const PRODUCT_MEDIA_PARALLEL_CONCURRENCY = 4;
+const PRODUCT_MEDIA_PARALLEL_ATTEMPTS = 3;
+const PRODUCT_MEDIA_PARALLEL_MAX_DESKTOP_BYTES = 128 * 1024 * 1024;
+const PRODUCT_MEDIA_PARALLEL_MAX_MOBILE_BYTES = 48 * 1024 * 1024;
 
 function isCoarseMobileCacheClient(): boolean {
   return typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
+}
+
+function parallelDownloadMaxBytes(): number {
+  return isCoarseMobileCacheClient()
+    ? PRODUCT_MEDIA_PARALLEL_MAX_MOBILE_BYTES
+    : PRODUCT_MEDIA_PARALLEL_MAX_DESKTOP_BYTES;
 }
 
 /** Bytes of one attachment received so far; `total` is null when the response does not say. */
@@ -168,16 +180,167 @@ export class ProductMessageAttachmentMediaClient {
     };
   }
 
+  /**
+   * Downloads a signed stream URL across up to `PRODUCT_MEDIA_PARALLEL_CONCURRENCY`
+   * concurrent HTTP Range requests (4 MiB chunks) to saturate high-RTT and mobile
+   * downlinks. Returns the assembled Blob matching `expectedSize`, or throws if
+   * the endpoint does not support 206 partial content.
+   */
+  async downloadStreamUrlInParallel(input: {
+    url: string;
+    expectedSize: number;
+    mimeType: string;
+    chunkBytes?: number;
+    concurrency?: number;
+    onProgress?: ProductMessageAttachmentProgress;
+    signal?: AbortSignal;
+  }): Promise<Blob> {
+    const chunkBytes = Math.max(1, Math.floor(input.chunkBytes ?? PRODUCT_MEDIA_PARALLEL_RANGE_BYTES));
+    const total = input.expectedSize;
+    if (!Number.isSafeInteger(total) || total < 1) {
+      throw new Error("Message attachment size is invalid for ranged download");
+    }
+    const ranges: Array<{ index: number; start: number; end: number; expected: number }> = [];
+    for (let start = 0, index = 0; start < total; start += chunkBytes, index += 1) {
+      const end = Math.min(total - 1, start + chunkBytes - 1);
+      ranges.push({ index, start, end, expected: end - start + 1 });
+    }
+    const results = Array.from<Uint8Array<ArrayBuffer>>({ length: ranges.length });
+    const inFlightLoaded = new Map<number, number>();
+    let completedBytes = 0;
+    const reportProgress = () => {
+      if (!input.onProgress) return;
+      let active = 0;
+      for (const loaded of inFlightLoaded.values()) active += loaded;
+      input.onProgress(Math.min(total, completedBytes + active), total);
+    };
+    reportProgress();
+
+    const isDirect = /^https?:\/\//iu.test(input.url);
+    const batchController = new AbortController();
+    const onAbort = () => batchController.abort(input.signal?.reason);
+    if (input.signal?.aborted) onAbort();
+    else input.signal?.addEventListener("abort", onAbort, { once: true });
+
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < ranges.length) {
+        if (batchController.signal.aborted) {
+          throw new DOMException("Download cancelled", "AbortError");
+        }
+        const slice = ranges[cursor++]!;
+        let lastError: unknown;
+        for (let attempt = 1; attempt <= PRODUCT_MEDIA_PARALLEL_ATTEMPTS; attempt += 1) {
+          try {
+            inFlightLoaded.set(slice.index, 0);
+            const response = await this.fetchImpl(input.url, {
+              method: "GET",
+              headers: { range: `bytes=${slice.start}-${slice.end}` },
+              ...(isDirect ? { credentials: "omit" as const, cache: "default" as const } : {}),
+              signal: batchController.signal,
+            });
+            if (response.status !== 206 && !(ranges.length === 1 && response.status === 200)) {
+              const err = await errorFromProductMediaResponse(response);
+              if (response.status >= 500 && attempt < PRODUCT_MEDIA_PARALLEL_ATTEMPTS) {
+                lastError = err;
+                await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+                continue;
+              }
+              throw err;
+            }
+            const buffer = await readResponseRangeChunk(response, (loaded) => {
+              inFlightLoaded.set(slice.index, loaded);
+              reportProgress();
+            });
+            if (buffer.byteLength !== slice.expected) {
+              throw new Error(`Range chunk ${slice.index} length mismatch (${buffer.byteLength} !== ${slice.expected})`);
+            }
+            results[slice.index] = buffer;
+            inFlightLoaded.delete(slice.index);
+            completedBytes += buffer.byteLength;
+            reportProgress();
+            lastError = undefined;
+            break;
+          } catch (error) {
+            inFlightLoaded.delete(slice.index);
+            if (batchController.signal.aborted) throw error;
+            lastError = error;
+            const status = (error as { status?: number } | null)?.status;
+            if (typeof status === "number" && status >= 400 && status < 500) throw error;
+            if (attempt < PRODUCT_MEDIA_PARALLEL_ATTEMPTS) {
+              await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+            }
+          }
+        }
+        if (lastError !== undefined) throw lastError;
+      }
+    };
+
+    try {
+      const concurrency = Math.max(1, Math.min(input.concurrency ?? PRODUCT_MEDIA_PARALLEL_CONCURRENCY, ranges.length));
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    } catch (error) {
+      batchController.abort(error);
+      throw error;
+    } finally {
+      input.signal?.removeEventListener("abort", onAbort);
+    }
+
+    return new Blob(results, input.mimeType ? { type: input.mimeType } : undefined);
+  }
+
   async loadMessageAttachment(
     accessToken: string,
     messageAttachment: { channelId: string; messageId: string; attachmentId: string },
     onProgress?: ProductMessageAttachmentProgress,
+    options?: { expectedSize?: number; signal?: AbortSignal },
   ): Promise<ProductMessageAttachmentResult> {
     const cacheKey = productMediaCacheKey(messageAttachment);
     const cached = await this.cache?.match(cacheKey);
     if (cached?.ok) {
       const result = await resultFromProductMediaResponse(cached, messageAttachment);
       return { ...result, source: "cache", retained: true };
+    }
+
+    const expectedSize = options?.expectedSize;
+    if (
+      typeof expectedSize === "number" &&
+      Number.isSafeInteger(expectedSize) &&
+      expectedSize > PRODUCT_MEDIA_PARALLEL_RANGE_BYTES &&
+      expectedSize <= parallelDownloadMaxBytes()
+    ) {
+      try {
+        const stream = await this.requestMediaStreamUrl(accessToken, messageAttachment);
+        if (
+          stream.attachment.size > PRODUCT_MEDIA_PARALLEL_RANGE_BYTES &&
+          stream.attachment.size <= parallelDownloadMaxBytes()
+        ) {
+          const body = await this.downloadStreamUrlInParallel({
+            url: stream.url,
+            expectedSize: stream.attachment.size,
+            mimeType: stream.attachment.mimeType,
+            onProgress,
+            signal: options?.signal,
+          });
+          const retained = await retainProductMediaBlob(
+            this.cache,
+            cacheKey,
+            stream.attachment,
+            body,
+            new Headers(),
+          );
+          return {
+            kind: "message_attachment_ready",
+            attachment: stream.attachment,
+            body,
+            source: "network",
+            retained,
+          };
+        }
+      } catch (error) {
+        if (options?.signal?.aborted) throw error;
+        // Fall back to single-stream POST /product-media when stream tickets or 206 ranges are unavailable.
+      }
     }
 
     const { response } = await this.postDirectOrProxy({
@@ -244,6 +407,58 @@ function declaredProductMediaSize(response: Response): number | null {
   return Number.isSafeInteger(declared) && declared >= 1 ? declared : null;
 }
 
+async function readStreamChunks(
+  body: ReadableStream<Uint8Array<ArrayBuffer>>,
+  onLoaded: (received: number) => void,
+): Promise<{ chunks: Uint8Array<ArrayBuffer>[]; total: number }> {
+  const reader = body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      chunks.push(value);
+      total += value.byteLength;
+      onLoaded(total);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return { chunks, total };
+}
+
+async function readResponseRangeChunk(
+  response: Response,
+  onLoaded?: (bytes: number) => void,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!onLoaded || !response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    onLoaded?.(bytes.byteLength);
+    return bytes;
+  }
+  const { chunks, total } = await readStreamChunks(
+    response.body as ReadableStream<Uint8Array<ArrayBuffer>>,
+    onLoaded,
+  );
+  if (
+    chunks.length === 1 &&
+    chunks[0]!.buffer instanceof ArrayBuffer &&
+    chunks[0]!.byteOffset === 0 &&
+    chunks[0]!.byteLength === chunks[0]!.buffer.byteLength
+  ) {
+    return chunks[0]!;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 /**
  * Reads a response body once into a `Blob`, reporting bytes as chunks arrive
  * without teeing the stream or blocking network intake on Cache Storage I/O.
@@ -256,22 +471,11 @@ async function readProductMediaBlob(
     return response.blob();
   }
   const total = declaredProductMediaSize(response);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let received = 0;
-  onProgress(received, total);
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      chunks.push(value);
-      received += value.byteLength;
-      onProgress(received, total);
-    }
-  } finally {
-    reader.releaseLock();
-  }
+  onProgress(0, total);
+  const { chunks } = await readStreamChunks(
+    response.body as ReadableStream<Uint8Array<ArrayBuffer>>,
+    (received) => onProgress(received, total),
+  );
   const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || "";
   return new Blob(chunks, mimeType ? { type: mimeType } : undefined);
 }

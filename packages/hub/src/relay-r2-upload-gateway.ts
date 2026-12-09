@@ -1,7 +1,14 @@
 import { ControlError } from "@xmatrix/db";
-import { immutableContentObjectKey, ResumableSha256 } from "@xmatrix/protocol";
 import {
-  RELAY_V2_BLOB_PART_BYTES,
+  immutableContentObjectKey,
+  ResumableSha256,
+  SHA256_INITIAL_STATE,
+  verifyMultipartSha256Chain,
+  type MultipartSha256PartRecord,
+} from "@xmatrix/protocol";
+import {
+  RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+  relayV2BlobPartBytes,
   relayV2BlobPartCount,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
@@ -46,17 +53,25 @@ export interface RelayR2LiveUploadIntentContext {
 export interface RelayR2MultipartState {
   uploadId: string;
   partBytes: number;
-  /** R2 ETags of the parts recorded so far, in part order. */
+  /** R2 ETags of the sequential parts recorded so far, in part order. */
   etags: readonly string[];
-  /** SHA-256 state after the recorded parts; after the last one, the whole body's digest. */
+  /** SHA-256 state after the sequential parts; after the last one, the whole body's digest. */
   sha256State: string | null;
+  /** Parallel out-of-order parts keyed by 1-based part number with verified (etag, inState, outState). */
+  parts?: Readonly<Record<string, MultipartSha256PartRecord>>;
 }
 
 /** Records multipart progress on the live intent (content authority). */
 export interface RelayR2MultipartProgress {
   /** Records `uploadId`, or returns the upload another request recorded first. */
   begin(uploadId: string, partBytes: number): Promise<RelayR2MultipartState>;
-  record(uploadId: string, partNumber: number, etag: string, sha256State: string): Promise<RelayR2MultipartState>;
+  record(
+    uploadId: string,
+    partNumber: number,
+    etag: string,
+    sha256State: string,
+    inState?: string,
+  ): Promise<RelayR2MultipartState>;
   reset(uploadId: string): Promise<void>;
 }
 
@@ -65,6 +80,10 @@ export interface RelayR2MultipartStatus {
   partBytes: number;
   partCount: number;
   uploadedParts: number;
+  /** Sorted 1-based part numbers already recorded (supports sparse parallel resume). */
+  uploadedPartNumbers: readonly number[];
+  /** Hub supports out-of-order parallel part uploads carrying `x-xmatrix-part-sha256-state`. */
+  parallelParts: boolean;
   /** The immutable object already exists: commit the intent without sending more. */
   complete: boolean;
 }
@@ -319,15 +338,41 @@ async function storage<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+function recordedPartNumbers(state: RelayR2MultipartState): number[] {
+  const seen = new Set<number>();
+  for (let i = 1; i <= state.etags.length; i += 1) seen.add(i);
+  if (state.parts) {
+    for (const key of Object.keys(state.parts)) {
+      const partNumber = Number(key);
+      if (Number.isSafeInteger(partNumber) && partNumber >= 1) seen.add(partNumber);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
+function contiguousUploadedPrefix(partNumbers: readonly number[]): number {
+  let prefix = 0;
+  for (const partNumber of partNumbers) {
+    if (partNumber !== prefix + 1) break;
+    prefix = partNumber;
+  }
+  return prefix;
+}
+
 function multipartStatus(
   intent: RelayR2LiveUploadIntentContext,
   state: RelayR2MultipartState,
   complete = false,
 ): RelayR2MultipartStatus {
+  const uploadedPartNumbers = recordedPartNumbers(state);
   return {
     partBytes: state.partBytes,
     partCount: relayV2BlobPartCount(intent.encodedSize, state.partBytes),
-    uploadedParts: state.etags.length,
+    uploadedParts: state.parts && Object.keys(state.parts).length > 0
+      ? contiguousUploadedPrefix(uploadedPartNumbers)
+      : state.etags.length,
+    uploadedPartNumbers,
+    parallelParts: true,
     complete,
   };
 }
@@ -369,12 +414,18 @@ export async function startRelayR2Multipart(input: {
   partBytes?: number;
 }): Promise<RelayR2MultipartStatus> {
   validateIntent(input.intent, input.visibilityScopeId, input.now);
-  const partBytes = input.partBytes ?? RELAY_V2_BLOB_PART_BYTES;
+  const partBytes = input.partBytes ?? relayV2BlobPartBytes(input.intent.encodedSize);
   if (await existingObject(input.bucket, input.intent)) {
     const recorded = input.intent.multipart;
     if (recorded) await abandonMultipart(input.bucket, input.progress, input.intent, recorded.uploadId);
-    return { partBytes, partCount: relayV2BlobPartCount(input.intent.encodedSize, partBytes),
-      uploadedParts: 0, complete: true };
+    return {
+      partBytes,
+      partCount: relayV2BlobPartCount(input.intent.encodedSize, partBytes),
+      uploadedParts: 0,
+      uploadedPartNumbers: [],
+      parallelParts: true,
+      complete: true,
+    };
   }
   if (input.intent.multipart) return multipartStatus(input.intent, input.intent.multipart);
   const uploadId = await storage(() =>
@@ -387,11 +438,16 @@ export async function startRelayR2Multipart(input: {
 }
 
 /**
- * Streams part `partNumber` into R2 while carrying the body's SHA-256 on from
- * the parts before it. Parts go in order, each exactly the agreed size (the
- * last one the rest). The last part must complete the intent's digest, or the
- * whole upload is dropped and has to start again. A part already recorded is
- * not sent again: its replay answers with the recorded progress.
+ * Streams part `partNumber` into R2 while hashing it on the fly.
+ *
+ * - **Parallel mode** (header `x-xmatrix-part-sha256-state` present): parts may
+ *   arrive in any order and concurrently; each part starts from its declared
+ *   chaining state (part 1 must start from `SHA256_INITIAL_STATE`) and records
+ *   `(etag, inState, outState)`. `completeRelayR2Multipart` then proves the full
+ *   SHA-256 induction chain before R2 publishes the object.
+ * - **Sequential mode** (no part-state header, used by older clients/CLI):
+ *   parts arrive strictly in order `1..N`, chaining from the previous part's
+ *   recorded `sha256State`.
  */
 export async function uploadRelayR2MultipartPart(input: {
   request: Request;
@@ -417,6 +473,46 @@ export async function uploadRelayR2MultipartPart(input: {
   if (parseContentLength(input.request) !== length) {
     fail("invalid_request", 400, `part ${partNumber} must be exactly ${length} bytes`);
   }
+
+  const rawPartState = input.request.headers.get(RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER);
+  if (rawPartState !== null) {
+    const inState = rawPartState.trim().toLowerCase();
+    if (!SHA256_PATTERN.test(inState)) {
+      fail("invalid_request", 400, `${RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER} must be a 64-character lowercase SHA-256 state`);
+    }
+    if (partNumber === 1 && inState !== SHA256_INITIAL_STATE) {
+      fail("invalid_request", 400, "part 1 must start from the initial SHA-256 state");
+    }
+    const existingPart = multipart.parts?.[String(partNumber)];
+    if (existingPart && existingPart.inState === inState) {
+      await input.request.body?.cancel().catch(() => undefined);
+      return multipartStatus(input.intent, multipart);
+    }
+    if (input.request.body === null) fail("invalid_request", 400, "upload body is required");
+    const digest = partNumber === 1
+      ? new ResumableSha256()
+      : new ResumableSha256({ state: inState, processedBytes: (partNumber - 1) * multipart.partBytes });
+    const hashed = input.request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        digest.update(chunk);
+        controller.enqueue(chunk);
+      },
+    }));
+    const etag = await storage(() =>
+      input.bucket.uploadPart(input.intent.finalKey, multipart.uploadId, partNumber, hashed, length));
+    if (digest.bytes !== (partNumber - 1) * multipart.partBytes + length) {
+      fail("invalid_request", 400, `part ${partNumber} did not carry exactly ${length} bytes`);
+    }
+    const outState = partNumber === partCount ? digest.digest() : digest.save();
+    if (partNumber === partCount && outState !== input.intent.contentHash) {
+      fail("content_mismatch", 409, "the uploaded bytes do not match the intent's SHA-256; upload the file again");
+    }
+    return multipartStatus(
+      input.intent,
+      await input.progress.record(multipart.uploadId, partNumber, etag, outState, inState),
+    );
+  }
+
   const recorded = multipart.etags.length;
   if (partNumber <= recorded) {
     await input.request.body?.cancel().catch(() => undefined);
@@ -457,8 +553,9 @@ export async function uploadRelayR2MultipartPart(input: {
 
 /**
  * Publishes a multipart upload whose every part was recorded, and so whose
- * digest already matched, as the intent's immutable object. A repeated call
- * after a lost answer finds the object and returns it.
+ * digest already matched (either sequentially or via the verified SHA-256
+ * induction chain across parallel parts), as the intent's immutable object.
+ * A repeated call after a lost answer finds the object and returns it.
  */
 export async function completeRelayR2Multipart(input: {
   now: number;
@@ -476,12 +573,44 @@ export async function completeRelayR2Multipart(input: {
   }
   if (!multipart) fail("multipart_required", 409, "start the multipart upload before completing it");
   const partCount = relayV2BlobPartCount(input.intent.encodedSize, multipart.partBytes);
-  if (multipart.etags.length !== partCount || multipart.sha256State !== input.intent.contentHash) {
-    fail("multipart_part_conflict", 409,
-      `${multipart.etags.length} of ${partCount} parts are uploaded; send part ${multipart.etags.length + 1}`);
+
+  let orderedEtags: readonly string[];
+  if (multipart.parts && Object.keys(multipart.parts).length > 0) {
+    const partsMap = new Map<number, MultipartSha256PartRecord>();
+    for (const [key, record] of Object.entries(multipart.parts)) {
+      const num = Number(key);
+      if (Number.isSafeInteger(num) && num >= 1 && num <= partCount) {
+        partsMap.set(num, record);
+      }
+    }
+    if (partsMap.size !== partCount) {
+      let firstMissing = 1;
+      while (firstMissing <= partCount && partsMap.has(firstMissing)) firstMissing += 1;
+      fail(
+        "multipart_part_conflict",
+        409,
+        `${partsMap.size} of ${partCount} parts are uploaded; send part ${firstMissing}`,
+      );
+    }
+    const verifiedEtags = verifyMultipartSha256Chain({
+      partCount,
+      expectedDigest: input.intent.contentHash,
+      parts: partsMap,
+    });
+    if (!verifiedEtags) {
+      await abandonMultipart(input.bucket, input.progress, input.intent, multipart.uploadId);
+      fail("content_mismatch", 409, "the uploaded parts do not form a valid SHA-256 chain for the intent; upload the file again");
+    }
+    orderedEtags = verifiedEtags;
+  } else {
+    if (multipart.etags.length !== partCount || multipart.sha256State !== input.intent.contentHash) {
+      fail("multipart_part_conflict", 409,
+        `${multipart.etags.length} of ${partCount} parts are uploaded; send part ${multipart.etags.length + 1}`);
+    }
+    orderedEtags = multipart.etags;
   }
   const metadata = await storage(() =>
-    input.bucket.completeMultipart(input.intent.finalKey, multipart.uploadId, multipart.etags));
+    input.bucket.completeMultipart(input.intent.finalKey, multipart.uploadId, orderedEtags));
   validateMetadata(metadata, input.intent, expectedCustomMetadata(input.intent));
   return verified(input.intent, metadata, "created");
 }
