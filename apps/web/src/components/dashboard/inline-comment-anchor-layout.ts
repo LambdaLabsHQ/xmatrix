@@ -423,6 +423,12 @@ function findOwningSlotBlock(anchorEl: Element, rootEl: HTMLElement): SlotBlockO
     if (tag === "p") {
       return { blockEl: cursor as HTMLElement, canSplit: true, slotParentIsSelf: false };
     }
+    if (tag === "table") {
+      const scrollWrapper = cursor.parentElement?.classList.contains("message-table-scroll")
+        ? cursor.parentElement
+        : cursor;
+      return { blockEl: scrollWrapper as HTMLElement, canSplit: false, slotParentIsSelf: false };
+    }
     if (
       tag === "h1"
       || tag === "h2"
@@ -431,14 +437,16 @@ function findOwningSlotBlock(anchorEl: Element, rootEl: HTMLElement): SlotBlockO
       || tag === "h5"
       || tag === "h6"
       || tag === "pre"
-      || tag === "table"
     ) {
       return { blockEl: cursor as HTMLElement, canSplit: false, slotParentIsSelf: false };
     }
     if (
       tag === "div"
       && cursor.parentElement?.tagName.toLowerCase() === "li"
-      && cursor.parentElement.classList.contains("task-list-item")
+      && (
+        cursor.parentElement.classList.contains("task-list-item")
+        || cursor.parentElement.classList.contains("page-task")
+      )
     ) {
       return { blockEl: cursor as HTMLElement, canSplit: true, slotParentIsSelf: true };
     }

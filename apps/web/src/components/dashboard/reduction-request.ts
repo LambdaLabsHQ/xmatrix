@@ -417,6 +417,188 @@ export function placementForCommentReply<T extends CommentTimelineLike>(
   return { anchorId: rootId, placement: decision.placement };
 }
 
+const ASCII_MARKDOWN_ESCAPE_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/u;
+const MARKDOWN_FENCE_LINE_RE = /^[ \t]*(```+|~~~+)/u;
+const MARKDOWN_TABLE_SEP_LINE_RE = /^[ \t]*(?:\|(?:[ \t]*:?-{1,}:?[ \t]*\|)+|(?::?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?)[ \t]*$/u;
+const MARKDOWN_BLOCK_PREFIX_RE = /^[ \t]*(?:(?:>[ \t]*)+)?(?:(?:#{1,6}[ \t]+)|(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))?/u;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+interface BodyLineMeta {
+  readonly start: number;
+  readonly end: number;
+  readonly inFence: boolean;
+  readonly isTableRow: boolean;
+  readonly isTableSeparator: boolean;
+}
+
+function classifyMarkdownBodyLines(body: string): BodyLineMeta[] {
+  const rawLines: Array<{ readonly start: number; readonly end: number; readonly text: string; readonly inFence: boolean; readonly isSep: boolean; readonly hasPipe: boolean }> = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let pos = 0;
+  while (pos <= body.length) {
+    const nl = body.indexOf("\n", pos);
+    const lineEnd = nl < 0 ? body.length : nl;
+    const text = body.slice(pos, lineEnd).replace(/\r$/u, "");
+    const fenceMatch = MARKDOWN_FENCE_LINE_RE.exec(text);
+    let inFence = fenceLen > 0;
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (fenceLen === 0) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+        inFence = true;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && text.slice(fenceMatch[0].length).trim() === "") {
+        fenceChar = "";
+        fenceLen = 0;
+        inFence = true;
+      }
+    }
+    const isSep = !inFence && MARKDOWN_TABLE_SEP_LINE_RE.test(text);
+    const hasPipe = !inFence && text.includes("|");
+    rawLines.push({ start: pos, end: lineEnd, text, inFence, isSep, hasPipe });
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+
+  const isTable = Array.from({ length: rawLines.length }, () => false);
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    if (!rawLines[idx]!.isSep) continue;
+    isTable[idx] = true;
+    for (let up = idx - 1; up >= 0 && rawLines[up]!.hasPipe; up -= 1) isTable[up] = true;
+    for (let dn = idx + 1; dn < rawLines.length && rawLines[dn]!.hasPipe; dn += 1) isTable[dn] = true;
+  }
+
+  return rawLines.map((line, idx) => ({
+    start: line.start,
+    end: line.end,
+    inFence: line.inFence,
+    isTableRow: isTable[idx]!,
+    isTableSeparator: line.isSep,
+  }));
+}
+
+function scanNormalizedMarkdownBody(
+  body: string,
+  options: { readonly stripDelimiterUnderscores: boolean; readonly backtickAsApostrophe: boolean },
+): { readonly normalized: string; readonly rawOffsets: number[] } {
+  const linkSpans = findMarkdownLinkSpans(body);
+  const lines = classifyMarkdownBodyLines(body);
+  let linkIdx = 0;
+  let lineIdx = 0;
+  const rawOffsets: number[] = [];
+  let normalized = "";
+  let inlineCodeTickLen = 0;
+
+  const pushSpace = (rawPos: number) => {
+    if (normalized.length > 0 && !normalized.endsWith(" ")) {
+      normalized += " ";
+      rawOffsets.push(rawPos);
+    }
+  };
+
+  // Preserve an offset for every UTF-16 unit, including emoji, combining marks,
+  // Markdown links `[label](url)`, backslash escapes, list/blockquote/heading
+  // prefixes, and GFM table cells.
+  for (let i = 0; i < body.length; i += 1) {
+    while (lineIdx + 1 < lines.length && i > lines[lineIdx]!.end) lineIdx += 1;
+    const line = lines[lineIdx]!;
+
+    if (i === line.start) {
+      if (line.isTableSeparator) {
+        pushSpace(i);
+        i = line.end;
+        continue;
+      }
+      if (!line.inFence && inlineCodeTickLen === 0) {
+        const lineText = body.slice(line.start, line.end);
+        const prefixMatch = MARKDOWN_BLOCK_PREFIX_RE.exec(lineText);
+        if (prefixMatch && prefixMatch[0].length > 0) {
+          pushSpace(i);
+          i = line.start + prefixMatch[0].length - 1;
+          continue;
+        }
+      }
+    }
+
+    while (linkIdx < linkSpans.length && i >= linkSpans[linkIdx]!.spanEnd) linkIdx += 1;
+    const activeLink = !line.inFence && inlineCodeTickLen === 0 && linkIdx < linkSpans.length
+      ? linkSpans[linkIdx]!
+      : null;
+    if (activeLink) {
+      if (i === activeLink.spanStart) continue;
+      if (i >= activeLink.labelEnd && i < activeLink.spanEnd) {
+        i = activeLink.spanEnd - 1;
+        continue;
+      }
+    }
+
+    const ch = body[i]!;
+    if (ch === "`") {
+      let ticks = 1;
+      while (i + ticks < body.length && body[i + ticks] === "`") ticks += 1;
+      if (options.backtickAsApostrophe) {
+        normalized += "'";
+        rawOffsets.push(i);
+      } else if (!line.inFence) {
+        if (inlineCodeTickLen === 0) inlineCodeTickLen = ticks;
+        else if (inlineCodeTickLen === ticks) inlineCodeTickLen = 0;
+      }
+      i += ticks - 1;
+      continue;
+    }
+
+    if (!line.inFence && inlineCodeTickLen === 0) {
+      if (ch === "\\" && i + 1 < body.length && ASCII_MARKDOWN_ESCAPE_RE.test(body[i + 1]!)) {
+        normalized += body[i + 1]!;
+        rawOffsets.push(i + 1);
+        i += 1;
+        continue;
+      }
+      if (ch === "*" || ch === "~") continue;
+      if (
+        options.stripDelimiterUnderscores
+        && ch === "_"
+        && !(WORD_CHAR_RE.test(body[i - 1] ?? "") && WORD_CHAR_RE.test(body[i + 1] ?? ""))
+      ) {
+        continue;
+      }
+      if (line.isTableRow && ch === "|") {
+        pushSpace(i);
+        continue;
+      }
+    } else if (ch === "*" || ch === "~") {
+      continue;
+    }
+
+    if (/\s/u.test(ch)) {
+      if (ch === "\n") inlineCodeTickLen = 0;
+      if (!normalized.endsWith(" ")) {
+        normalized += " ";
+        rawOffsets.push(i);
+      }
+      continue;
+    }
+
+    normalized += ch;
+    rawOffsets.push(i);
+  }
+
+  return { normalized, rawOffsets };
+}
+
+function collectMatchesInNormalized(
+  normalized: string,
+  rawOffsets: readonly number[],
+  needle: string,
+): AnchorTextRange[] {
+  const ranges: AnchorTextRange[] = [];
+  for (let index = normalized.indexOf(needle); index >= 0; index = normalized.indexOf(needle, index + 1)) {
+    ranges.push({ start: rawOffsets[index]!, end: rawOffsets[index + needle.length - 1]! + 1 });
+  }
+  return ranges;
+}
+
 function matchQuoteRanges(body: string, quote: string): AnchorTextRange[] {
   const plainQuote = replaceMarkdownBracketTargets(quote, {
     isImage: false,
@@ -425,33 +607,41 @@ function matchQuoteRanges(body: string, quote: string): AnchorTextRange[] {
   });
   const needle = plainQuote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
   if (needle.length < 2) return [];
-  const linkSpans = findMarkdownLinkSpans(body);
-  let linkIdx = 0;
-  const rawOffsets: number[] = [];
-  let normalized = "";
-  // Preserve an offset for every UTF-16 unit, including emoji, combining marks, and
-  // text spanning Markdown links `[label](url)` (using the Z3-proved link scanner).
-  for (let i = 0; i < body.length; i += 1) {
-    while (linkIdx < linkSpans.length && i >= linkSpans[linkIdx]!.spanEnd) linkIdx += 1;
-    const activeLink = linkIdx < linkSpans.length ? linkSpans[linkIdx]! : null;
-    if (activeLink) {
-      if (i === activeLink.spanStart) continue;
-      if (i >= activeLink.labelEnd && i < activeLink.spanEnd) {
-        i = activeLink.spanEnd - 1;
-        continue;
-      }
-    }
-    const ch = body[i]!;
-    if (ch === "*" || ch === "`" || ch === "~") continue;
-    if (/\s/u.test(ch) && normalized.endsWith(" ")) continue;
-    normalized += /\s/u.test(ch) ? " " : ch;
-    rawOffsets.push(i);
+
+  const strict = scanNormalizedMarkdownBody(body, {
+    stripDelimiterUnderscores: false,
+    backtickAsApostrophe: false,
+  });
+  const strictMatches = collectMatchesInNormalized(strict.normalized, strict.rawOffsets, needle);
+  if (strictMatches.length > 0) return strictMatches;
+
+  if (body.includes("_")) {
+    const underscoreRelaxed = scanNormalizedMarkdownBody(body, {
+      stripDelimiterUnderscores: true,
+      backtickAsApostrophe: false,
+    });
+    const underscoreMatches = collectMatchesInNormalized(
+      underscoreRelaxed.normalized,
+      underscoreRelaxed.rawOffsets,
+      needle,
+    );
+    if (underscoreMatches.length > 0) return underscoreMatches;
   }
-  const ranges: AnchorTextRange[] = [];
-  for (let index = normalized.indexOf(needle); index >= 0; index = normalized.indexOf(needle, index + 1)) {
-    ranges.push({ start: rawOffsets[index]!, end: rawOffsets[index + needle.length - 1]! + 1 });
+
+  if (needle.includes("'") && body.includes("`")) {
+    const backtickRelaxed = scanNormalizedMarkdownBody(body, {
+      stripDelimiterUnderscores: true,
+      backtickAsApostrophe: true,
+    });
+    const backtickMatches = collectMatchesInNormalized(
+      backtickRelaxed.normalized,
+      backtickRelaxed.rawOffsets,
+      needle,
+    );
+    if (backtickMatches.length > 0) return backtickMatches;
   }
-  return ranges;
+
+  return [];
 }
 
 /**
@@ -465,8 +655,16 @@ export function findAnchorQuoteRange(
   range?: AnchorTextRange,
 ): AnchorTextRange | null {
   if (range && range.start >= 0 && range.end <= body.length && range.end > range.start) {
-    const matches = matchQuoteRanges(body.slice(range.start, range.end), quote);
-    if (matches.some((match) => match.start === 0 && match.end === range.end - range.start)) return range;
+    const slice = body.slice(range.start, range.end);
+    const matches = matchQuoteRanges(slice, quote);
+    const truncated = quote.trimEnd().endsWith("…");
+    if (
+      matches.some(
+        (match) => match.start === 0 && (match.end === slice.length || (truncated && match.end > 0)),
+      )
+    ) {
+      return range;
+    }
   }
   const matches = matchQuoteRanges(body, quote);
   if (matches.length === 1) return matches[0]!;

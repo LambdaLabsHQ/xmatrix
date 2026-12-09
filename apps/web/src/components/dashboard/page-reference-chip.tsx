@@ -83,7 +83,12 @@ export const PageReferenceRichText = memo(function PageReferenceRichText({ text 
       pieces.push(<Fragment key={`t-${cursor}`}>{text.slice(cursor, span.start)}</Fragment>);
     }
     pieces.push(
-      <span key={`r-${span.start}`} data-hast-len={span.end - span.start} className="inline">
+      <span
+        key={`r-${span.start}`}
+        data-hast-len={span.end - span.start}
+        data-comment-raw-text={text.slice(span.start, span.end)}
+        className="inline"
+      >
         <MessageReferenceChip span={span} />
       </span>,
     );
