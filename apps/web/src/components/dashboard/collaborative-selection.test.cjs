@@ -946,4 +946,53 @@ test("outer list item never steals comment slots from nested lists, blockquotes,
     { left: 209, right: 270, top: 125, bottom: 142 }, // line 2 inline code ("Discuss")
   ]);
   assert.deepEqual(merged, { left: 48, right: 270, top: 124, bottom: 143 });
+
+  // 5. Fenced code block `<pre>` maps inner code spans strictly inside `<pre>` without spilling into trailing paragraphs.
+  const codeRaw = "```md\n使用 `code` 语法\n```\n\n第二段。";
+  const codeStart = codeRaw.indexOf("使用 `code` 语法");
+  const codeEnd = codeStart + "使用 `code` 语法".length;
+  const codeTree = {
+    type: "root",
+    children: [
+      el("pre", [el("code", [txt("使用 `code` 语法")])], pos(0, 22)),
+      el("p", [txt("第二段。", pos(24, 28))], pos(24, 28)),
+    ],
+  };
+  applyCollaborativeSelectionsToHast(
+    codeTree,
+    [{ start: codeStart, end: codeEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-code" }],
+    { rawSource: codeRaw },
+  );
+  assert.equal(codeTree.children.length, 3);
+  assert.equal(codeTree.children[0].tagName, "pre");
+  assert.equal(codeTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(codeTree.children[1].properties.dataCommentIds, "c-code");
+  assert.equal(codeTree.children[2].tagName, "p");
+
+  // 6. CRLF rawSource offsets align cleanly against LF-normalized pageSchema AST spans.
+  const crlfRaw = "第一段话在这里。\r\n\r\n第二段话包含目标词组。\r\n\r\n第三段话。";
+  const lfRaw = crlfRaw.replace(/\r\n?/gu, "\n");
+  const crlfStart = crlfRaw.indexOf("目标词组");
+  const crlfEnd = crlfStart + "目标词组".length;
+  const p1LfEnd = lfRaw.indexOf("\n\n");
+  const p2LfStart = p1LfEnd + 2;
+  const p2LfEnd = lfRaw.indexOf("\n\n", p2LfStart);
+  const p3LfStart = p2LfEnd + 2;
+  const crlfTree = {
+    type: "root",
+    children: [
+      el("p", [txt(lfRaw.slice(0, p1LfEnd), pos(0, p1LfEnd))], pos(0, p1LfEnd)),
+      el("p", [txt(lfRaw.slice(p2LfStart, p2LfEnd), pos(p2LfStart, p2LfEnd))], pos(p2LfStart, p2LfEnd)),
+      el("p", [txt(lfRaw.slice(p3LfStart), pos(p3LfStart, lfRaw.length))], pos(p3LfStart, lfRaw.length)),
+    ],
+  };
+  applyCollaborativeSelectionsToHast(
+    crlfTree,
+    [{ start: crlfStart, end: crlfEnd, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-crlf" }],
+    { rawSource: crlfRaw, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(crlfTree.children.length, 4);
+  assert.equal(crlfTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(crlfTree.children[2].properties.dataCommentIds, "c-crlf");
+  assert.equal(findSelectionSpans(crlfTree).map(textOf).join(""), "目标词组");
 });

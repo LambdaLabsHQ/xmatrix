@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@b47d4af28d6913557444e0cdb959fe6b6bd773d6; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { Span } from "./ast.js";
 
 /** What a program that nests deeper than the stack allows is told: the platform's real limit, not a fixed bound. */

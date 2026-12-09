@@ -109,17 +109,49 @@ test("pageJsonToHast maps all pageSchema nodes/marks, picture rows, norn run ind
   assert.equal(hast.children[7].properties.dataMarkdown, "");
 });
 
-test("pageJsonToHast preserves source offsets for collaborative selections and inline comment anchors", () => {
-  const sample = "Hello `foo` world @alice";
+function buildAnchoredHast(sample, selections) {
   const doc = markdownToPageJson(sample, { includeSourceSpans: true });
   const hast = pageJsonToHast(doc, new Set(), { count: 0 });
-  const applied = applyCollaborativeSelectionsToHast(
-    hast,
-    [{ start: 6, end: 11, color: "#f2b632", kind: "anchor", commentId: "c1" }],
-    { rawSource: sample },
-  );
+  const applied = applyCollaborativeSelectionsToHast(hast, selections, { rawSource: sample });
+  return { hast, applied };
+}
+
+test("pageJsonToHast preserves source offsets for collaborative selections and inline comment anchors", () => {
+  const sample = "Hello `foo` world @alice";
+  const { hast, applied } = buildAnchoredHast(sample, [
+    { start: 6, end: 11, color: "#f2b632", kind: "anchor", commentId: "c1" },
+  ]);
   assert.equal(applied, true);
   const slot = hast.children.find((node) => node.tagName === "xmatrix-comment-slot");
   assert.ok(slot, "Inline comment slot should be injected beneath the owning paragraph");
   assert.equal(slot.properties.dataCommentIds ?? slot.properties["data-comment-ids"], "c1");
+});
+
+test("pageJsonToHast anchors comments on backtick-wrapped page references and fenced code blocks beneath their owning blocks", () => {
+  const sample = [
+    "先看 `page:ff60e734-c13d-5ce8-a559-8c4f8e4aefc4` 的说明。",
+    "",
+    "```md",
+    "使用 `code` 语法",
+    "```",
+    "",
+    "尾段正文。",
+  ].join("\n");
+  const refText = "page:ff60e734-c13d-5ce8-a559-8c4f8e4aefc4";
+  const refStart = sample.indexOf(refText);
+  const codeText = "使用 `code` 语法";
+  const codeStart = sample.indexOf(codeText);
+
+  const { hast, applied } = buildAnchoredHast(sample, [
+    { start: refStart, end: refStart + refText.length, color: "#f2b632", kind: "anchor", commentId: "c-ref" },
+    { start: codeStart, end: codeStart + codeText.length, color: "#f2b632", kind: "anchor", commentId: "c-code" },
+  ]);
+  assert.equal(applied, true);
+  assert.deepEqual(
+    hast.children.map((node) => (node.tagName === "xmatrix-comment-slot" ? `slot:${node.properties.dataCommentIds}` : node.tagName)),
+    ["p", "slot:c-ref", "pre", "slot:c-code", "p"],
+  );
+  const codeEl = hast.children[0].children.find((child) => child.tagName === "code");
+  assert.equal(codeEl.children[0].tagName, "span");
+  assert.equal(codeEl.children[0].properties.dataCommentId, "c-ref");
 });

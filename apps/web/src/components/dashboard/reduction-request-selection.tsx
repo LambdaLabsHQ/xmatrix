@@ -43,6 +43,32 @@ function resolveSelectionBodyHost(range: Range, container: HTMLElement): HTMLEle
   return single;
 }
 
+function extractRawFaithfulText(root: ParentNode): string {
+  for (const embedded of root.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) {
+    embedded.remove();
+  }
+  for (const rawEl of root.querySelectorAll<HTMLElement>("[data-comment-raw-text]")) {
+    const raw = rawEl.dataset.commentRawText;
+    if (raw) rawEl.textContent = raw;
+  }
+  return root.textContent ?? "";
+}
+
+function resolveRawFaithfulSelectionQuote(range: Range, fallbackQuote: string): string {
+  const startRaw = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
+    ?.closest<HTMLElement>("[data-comment-raw-text]");
+  const endRaw = (range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement)
+    ?.closest<HTMLElement>("[data-comment-raw-text]");
+  if (startRaw && startRaw === endRaw && startRaw.dataset.commentRawText) {
+    return startRaw.dataset.commentRawText;
+  }
+  const selectedFragment = range.cloneContents();
+  if (!selectedFragment.querySelector("[data-comment-raw-text]")) {
+    return fallbackQuote;
+  }
+  return extractRawFaithfulText(selectedFragment).trim() || fallbackQuote;
+}
+
 /**
  * Selection-driven solid monochrome comment trigger for Channel read-only passage selections.
  */
@@ -101,25 +127,19 @@ export function ReductionRequestSelectionPopover({
           for (const sibling of Array.from(startPassage.parentElement.children)) {
             if (sibling === startPassage) break;
             if (sibling instanceof HTMLElement && sibling.dataset.commentSplitGroup === splitGroup) {
-              const clone = sibling.cloneNode(true) as HTMLElement;
-              for (const embedded of clone.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) {
-                embedded.remove();
-              }
-              splitGroupPrefix += clone.textContent ?? "";
+              splitGroupPrefix += extractRawFaithfulText(sibling.cloneNode(true) as HTMLElement);
             }
           }
         }
         const prefix = document.createRange();
         prefix.selectNodeContents(prefixScope);
         prefix.setEnd(range.startContainer, range.startOffset);
-        const fragment = prefix.cloneContents();
-        for (const embedded of fragment.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) embedded.remove();
         return {
           targetMessageId,
-          quote,
+          quote: resolveRawFaithfulSelectionQuote(range, quote),
           passageStart: decision.passageStart,
           passageEnd: decision.passageEnd,
-          textBeforeSelection: splitGroupPrefix + (fragment.textContent ?? ""),
+          textBeforeSelection: splitGroupPrefix + extractRawFaithfulText(prefix.cloneContents()),
         };
       }}
       onActivate={onStartAnnotation}

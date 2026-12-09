@@ -1011,3 +1011,93 @@ test("nested list comment spanning inline code stays inside the nested list item
   const editPointerCenterX = editPointerBox!.x + editPointerBox!.width / 2;
   expect(Math.abs(editPointerCenterX - editFullCenterX)).toBeLessThanOrEqual(4);
 });
+
+test("backtick page reference chip, underscore emphasis, and cross-bullet selections anchor inline instead of dropping to message bottom", async ({ page }) => {
+  const refId = "page:ff60e734-c13d-5ce8-a559-8c4f8e4aefc4";
+  const body = [
+    `请先核对 \`${refId}\` 里的设计说明，并结合 _重点规则_ 逐条确认。`,
+    "",
+    "- 第一条需要联动的条目",
+    "- 第二条紧跟在后的条目",
+    "",
+    "最后一段收尾说明，用来验证评论绝不会掉到整条消息下方。",
+  ].join("\n");
+  const refStart = body.indexOf(refId);
+  const refEnd = refStart + refId.length;
+  const t0 = Date.parse(E2E_NOW);
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-rich-anchor",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: new Date(t0).toISOString(),
+      from: E2E_USER_SENDER,
+      body,
+    },
+    {
+      messageId: "c-ref-chip",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      parentMessageId: "m-rich-anchor",
+      sentAt: new Date(t0 + 1000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: `\`\`\`comment\ntarget: m-rich-anchor\nquote: ${refId}\nrange: ${refStart}:${refEnd}\n\`\`\`\n引用 chip 评论应紧贴第一段下方`,
+    },
+  ]);
+
+  const msgBody = page.locator("[data-message-body='m-rich-anchor']");
+  const firstPara = msgBody.locator("p").first();
+  const listEl = msgBody.locator("ul").first();
+  const tailPara = msgBody.getByText("最后一段收尾说明，用来验证评论绝不会掉到整条消息下方。", { exact: true });
+  const refAnchor = msgBody.locator("[data-comment-id='c-ref-chip']").first();
+  const refCard = msgBody.locator("[data-comment-card-id='c-ref-chip']");
+  const refPointer = refCard.locator("[data-comment-anchor-pointer='true']");
+
+  await expect(refAnchor).toBeVisible();
+  await expect(refAnchor.locator(`[data-hast-len='${refId.length}']`)).toHaveCount(1);
+  await expect(refCard).toBeVisible();
+  await expect(refCard).toHaveAttribute("data-comment-anchor-aligned", "true");
+  await expect(refPointer).toBeVisible();
+
+  const [p1Box, refCardBox, ulBox, tailBox] = await Promise.all([
+    firstPara.boundingBox(),
+    refCard.boundingBox(),
+    listEl.boundingBox(),
+    tailPara.boundingBox(),
+  ]);
+  expect(p1Box && refCardBox && ulBox && tailBox).toBeTruthy();
+  expect(refCardBox!.y).toBeGreaterThanOrEqual(p1Box!.y + p1Box!.height - 4);
+  expect(refCardBox!.y + refCardBox!.height).toBeLessThanOrEqual(ulBox!.y + 4);
+  expect(refCardBox!.y + refCardBox!.height).toBeLessThan(tailBox!.y);
+
+  // Drag-selecting across two bullet items opens the inline composer directly under the 2nd bullet (strictly above tailPara).
+  await listEl.evaluate((ul) => {
+    const items = ul.querySelectorAll("li");
+    const firstWalker = document.createTreeWalker(items[0]!, NodeFilter.SHOW_TEXT);
+    const secondWalker = document.createTreeWalker(items[1]!, NodeFilter.SHOW_TEXT);
+    const firstText = firstWalker.nextNode();
+    const secondText = secondWalker.nextNode();
+    if (!firstText || !secondText) return;
+    const range = document.createRange();
+    range.setStart(firstText, 0);
+    range.setEnd(secondText, secondText.textContent!.length);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+  });
+  await listEl.dispatchEvent("mouseup");
+
+  const popover = page.getByTestId("reduction-selection-popover");
+  await expect(popover).toBeVisible();
+  await popover.locator("[data-action='start-reduction-request']").click();
+
+  const composer = msgBody.getByTestId("reduction-request-composer");
+  await expect(composer).toBeVisible();
+  await expect(composer).toHaveAttribute("data-comment-anchor-aligned", "true");
+  const [composerBox, updatedTailBox] = await Promise.all([
+    composer.boundingBox(),
+    tailPara.boundingBox(),
+  ]);
+  expect(composerBox && updatedTailBox).toBeTruthy();
+  expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(updatedTailBox!.y + 4);
+});

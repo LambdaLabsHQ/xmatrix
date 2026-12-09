@@ -1,6 +1,8 @@
-// Vendored from norn-lang/norn@b47d4af28d6913557444e0cdb959fe6b6bd773d6; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { Argument, AstNode, BinaryOperator, Case, Expression, Lambda, Pattern, Statement, TopLevelItem } from "../frontend/ast.js";
+import type { ReportForm } from "../frontend/check/forms.js";
 import type { Code } from "./code.js";
+import { decodeWithForm } from "./form.js";
 import { match } from "./pattern.js";
 import { equal, number, show, text, unit, variant, type Closure, type Environments, type Value } from "./value.js";
 import {
@@ -385,7 +387,8 @@ function jsonToValue(raw: unknown): Value {
   if (typeof raw === "string") return text(raw);
   if (Array.isArray(raw)) return { type: "list", values: raw.map(jsonToValue) };
   if (typeof raw === "object") {
-    const fields = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, jsonToValue(value)]));
+    const fields: Record<string, Value> = Object.create(null);
+    for (const [key, value] of Object.entries(raw)) fields[key] = jsonToValue(value);
     return { type: "record", fields };
   }
   return unit;
@@ -409,7 +412,10 @@ function valueToJson(val: Value): unknown {
 }
 
 function evalBuiltinModule(code: Code, machine: Machine, name: string, args: Value[], labels: Record<string, Value>): Value | null {
-  if (!name.includes(".") || Object.keys(labels).length) return null;
+  const labelKeys = Object.keys(labels);
+  if (!name.includes(".") || (labelKeys.length > 0 && !(name === "JSON.decode" && labelKeys.length === 1 && labelKeys[0] === "form"))) {
+    return null;
+  }
   switch (name) {
     case "String.toLowerCase":
       if (args.length !== 1 || args[0].type !== "string") throw new Error("String.toLowerCase needs a string");
@@ -531,13 +537,22 @@ function evalBuiltinModule(code: Code, machine: Machine, name: string, args: Val
     case "JSON.encode":
       if (args.length !== 1) throw new Error("JSON.encode needs one argument");
       return text(JSON.stringify(valueToJson(args[0])));
-    case "JSON.decode":
+    case "JSON.decode": {
       if (args.length !== 1) throw new Error("JSON.decode needs one json value");
+      let decoded: Value;
       if (args[0].type === "string") {
-        try { return variant("Ok", jsonToValue(JSON.parse(args[0].value))); }
+        try { decoded = jsonToValue(JSON.parse(args[0].value)); }
         catch (err) { return variant("Error", text(err instanceof Error ? err.message : String(err))); }
+      } else {
+        decoded = args[0];
       }
-      return variant("Ok", args[0]);
+      if (labels.form?.type === "string" && labels.form.value.length > 0) {
+        const reportForm = JSON.parse(labels.form.value) as ReportForm;
+        const validated = decodeWithForm(decoded, reportForm);
+        return validated.ok ? variant("Ok", validated.value) : variant("Error", text(validated.error));
+      }
+      return variant("Ok", decoded);
+    }
     case "JSON.get":
       if (args.length !== 2 || args[1].type !== "string") throw new Error("JSON.get needs json and key");
       if (args[0].type === "record" && Object.hasOwn(args[0].fields, args[1].value)) return variant("Some", args[0].fields[args[1].value]!);
