@@ -50,3 +50,42 @@ test("[[send]] stages a draft for explicit user confirmation and never posts dir
     global.fetch = originalFetch;
   }
 });
+
+test("[[agent:...]] delegates directly to the Voice channel Agent and [[open_voice_channel]] opens the Voice channel", async () => {
+  const delegated = [];
+  let openedVoiceChannel = false;
+  const result = await executeSpaceVoiceDirectives(
+    [
+      { kind: "agent", task: "新建一个叫语音测试的频道并更新文档" },
+      { kind: "open_voice_channel" },
+    ],
+    {
+      spaceId: "sp-1",
+      spaceName: "Lambda Labs",
+      token: "tok-1",
+      activeSurface: { kind: "page", id: "p-1", title: "Voice Companion RFC" },
+      activeChannelId: null,
+      pages: [],
+      channels: [],
+      viewport: null,
+      onFocusBlockId: () => {},
+      onStatusLabel: () => {},
+      onStageSend: () => {},
+      onOpenPage: () => {},
+      onOpenChannel: () => {},
+      onOpenVoiceChannel: () => {
+        openedVoiceChannel = true;
+        return { ok: true, label: "Opened Voice channel #voice-test" };
+      },
+      onDelegateToAgent: async (task) => {
+        delegated.push(task);
+        return { dispatched: true, summary: "Handed off to the real xMatrix Agent." };
+      },
+    },
+  );
+  assert.equal(result.executed, true);
+  assert.equal(result.viewportMoved, true);
+  assert.deepEqual(delegated, ["新建一个叫语音测试的频道并更新文档"]);
+  assert.equal(openedVoiceChannel, true);
+  assert.match(result.replyParts[0], /Handed off to the real xMatrix Agent/u);
+});
