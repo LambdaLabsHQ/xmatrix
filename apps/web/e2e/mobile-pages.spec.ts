@@ -262,19 +262,27 @@ test("a phone inserts a video inline into a Page via the media button and slash 
   await expect(page.getByTestId("page-media-failure")).toHaveCount(0);
 });
 
+async function stubMobilePageDoc(page: Page, doc: ReturnType<typeof summary>, body: string) {
+  await fixtureJson(page, `doc-${doc.pageId}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${doc.pageId}$`, "u"), {
+    page: { ...doc, body, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
+  });
+}
+
+function makeRecentFlows(count: number, prefix: string) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...E2E_CHANNEL,
+    id: `channel-${prefix}-${index + 1}`,
+    name: `${prefix}-${index + 1}`,
+    updatedAt: new Date(Date.parse(NOW) - index * 60_000).toISOString(),
+  }));
+}
+
 test("phone nested Memory page exposes clickable parent chip and navigates up cleanly", async ({ page }) => {
-  await installMobilePages(page, [
-    summary("p-lambda", null, "Lambda Labs"),
-    summary("p-xm", "p-lambda", "xMatrix"),
-  ]);
-  await fixtureJson(page, "doc-xm", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-xm$/u, {
-    page: { ...summary("p-xm", "p-lambda", "xMatrix"), body: "# xMatrix\n\n## Status\n\nMobile ready.\n",
-      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
-  });
-  await fixtureJson(page, "doc-lambda", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-lambda$/u, {
-    page: { ...summary("p-lambda", null, "Lambda Labs"), body: "# Lambda Labs\n\nCompany root.\n",
-      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: NOW } },
-  });
+  const lambda = summary("p-lambda", null, "Lambda Labs");
+  const xm = summary("p-xm", "p-lambda", "xMatrix");
+  await installMobilePages(page, [lambda, xm]);
+  await stubMobilePageDoc(page, xm, "# xMatrix\n\n## Status\n\nMobile ready.\n");
+  await stubMobilePageDoc(page, lambda, "# Lambda Labs\n\nCompany root.\n");
   await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
 
   const { list } = await openMobilePages(page);
@@ -289,13 +297,7 @@ test("phone nested Memory page exposes clickable parent chip and navigates up cl
 });
 
 test("phone Flow list folds quiet older Flows behind Earlier flows and expands on tap", async ({ page }) => {
-  const flows = Array.from({ length: 32 }, (_, index) => ({
-    ...E2E_CHANNEL,
-    id: `channel-flow-${index + 1}`,
-    name: `flow-${index + 1}`,
-    updatedAt: new Date(Date.parse(NOW) - index * 60_000).toISOString(),
-  }));
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: flows });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: makeRecentFlows(32, "flow") });
   await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
 
   const toggle = page.getByTestId("mobile-flow-earlier-toggle");
@@ -336,4 +338,70 @@ test("phone Flow renders placed Memory live window with zero overflow and writes
   await expect.poll(async () => fixtureRequestBodies(page, "patch-mobile-block")).toEqual([
     expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2, notifyAgents: true }),
   ]);
+});
+
+test("phone Memory page keeps live back gesture enabled and hides markdown # syntax until focused", async ({ page }) => {
+  const lambda = summary("p-lambda", null, "Lambda Labs");
+  const focus = summary("p-focus", null, "Focus Page");
+  await installMobilePages(page, [lambda, focus]);
+  await stubMobilePageDoc(page, focus, "# Focus Page\n\nRead cleanly without stray hash prefixes.\n");
+  await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
+
+  const { list } = await openMobilePages(page);
+  await list.getByRole("button", { name: "Focus Page" }).click();
+  await expect(page).toHaveURL(/page=p-focus/u);
+  await expect(page.locator(".app-mobile-pushed-page")).toBeVisible();
+
+  // Wait for any forward push transition to settle, then verify iOS edge-swipe uses live in-page transition.
+  await expect(page.locator("[data-list-transition]")).toHaveCount(0);
+  const canSwipeBack = await page.evaluate(() => {
+    const gesture = (window as Window & { __xmatrixBackGesture?: { begin: () => boolean; end: (back: boolean, speed: number) => void } }).__xmatrixBackGesture;
+    if (!gesture) return false;
+    const ok = gesture.begin();
+    if (ok) gesture.end(false, 0);
+    return ok;
+  });
+  expect(canSwipeBack).toBe(true);
+  await expect(page.locator("[data-list-transition]")).toHaveCount(0);
+
+  // Even if a syntax marker widget exists in an editable document, unfocused browsing keeps it hidden.
+  const hiddenWhenUnfocused = await page.evaluate(() => {
+    const doc = document.querySelector<HTMLElement>(".page-document");
+    if (!doc) return false;
+    const prevEditable = doc.dataset.editable;
+    doc.dataset.editable = "true";
+    const probe = document.createElement("span");
+    probe.className = "page-md-syntax";
+    probe.textContent = "# ";
+    doc.prepend(probe);
+    const display = getComputedStyle(probe).display;
+    probe.remove();
+    if (prevEditable === undefined) delete doc.dataset.editable;
+    else doc.dataset.editable = prevEditable;
+    return display === "none";
+  });
+  expect(hiddenWhenUnfocused).toBe(true);
+});
+
+test("phone Agents -> Flow tab switch keeps all recent Flow rows mounted and shows + FAB immediately", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: makeRecentFlows(12, "recent-flow") });
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  const flowList = page.getByTestId("mobile-flow-list");
+  await expect(flowList.locator(".app-mobile-channel-flat-node")).toHaveCount(12);
+
+  const dock = page.getByRole("navigation", { name: "Primary" });
+  await dock.getByRole("button", { name: "Agents" }).tap();
+  await expect(dock.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".app-mobile-create-fab")).toHaveCount(0);
+
+  // Tapping Flow from Agents mounts the + FAB immediately and preserves all 12 rows without collapsing to 1.
+  const atSwitch = await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('nav[aria-label="Primary"] button[aria-label="Flow"]')?.click();
+    return {
+      rows: document.querySelectorAll('[data-testid="mobile-flow-list"] .app-mobile-channel-flat-node').length,
+    };
+  });
+  expect(atSwitch.rows).toBe(12);
+  await expect(page.locator(".app-mobile-create-fab")).toBeVisible();
+  await expect(flowList.locator(".app-mobile-channel-flat-node")).toHaveCount(12);
 });
