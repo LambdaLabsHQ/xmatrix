@@ -150,13 +150,17 @@ export function plainStoreText(markdown) {
     .replace(/>/gu, "›");
 }
 
-const APP_STORE_EXCLUDED_HEADINGS = new Set([
-  "cli and daemon",
-  "hub and automation",
-  "hub and automation (already live)",
-  "compatibility and updating",
-  "known limitations",
-]);
+const APP_STORE_EXCLUDED_HEADING_PATTERN = /\b(?:android|google\s*play|windows|linux|desktop|cli|daemon|hub|automation|compatibility|known\s+limitations)\b/iu;
+
+// App Store Guideline 2.3.10 rejects metadata / What's New referencing third-party mobile platforms.
+export const APP_STORE_THIRD_PARTY_PLATFORM_PATTERN = /\b(?:android|apk|google\s+play|play\s+store|play\s+billing)\b|安卓/iu;
+
+export function assertAppStoreTextClean(text, label = "App Store text") {
+  const match = APP_STORE_THIRD_PARTY_PLATFORM_PATTERN.exec(text);
+  if (match) {
+    throw new Error(`${label} must not reference third-party mobile platform '${match[0]}' (App Store Guideline 2.3.10).`);
+  }
+}
 
 function filterAppStoreSections(markdown) {
   const lines = markdown.split("\n");
@@ -174,8 +178,10 @@ function filterAppStoreSections(markdown) {
   sections.push(current);
   const named = sections.filter((s) => s.heading !== null);
   if (!named.length) return markdown;
-  const kept = named.filter((s) => !APP_STORE_EXCLUDED_HEADINGS.has(s.heading.toLowerCase()));
-  if (!kept.length) return markdown;
+  const kept = named.filter((s) => !APP_STORE_EXCLUDED_HEADING_PATTERN.test(s.heading));
+  if (!kept.length) {
+    throw new Error("Release notes contain no App Store eligible sections after excluding non-iOS platform sections.");
+  }
   // Prefer iOS section first when present so mobile users read iOS changes immediately.
   kept.sort((a, b) => (a.heading.toLowerCase() === "ios" ? -1 : b.heading.toLowerCase() === "ios" ? 1 : 0));
   return kept.map((s) => s.lines.join("\n").trim()).filter(Boolean).join("\n\n");
@@ -184,6 +190,7 @@ function filterAppStoreSections(markdown) {
 /** Apple's What's New field is plain text, bounded to 4,000 CRLF characters. */
 export function appStoreReleaseNotes(root, version) {
   const notes = plainStoreText(filterAppStoreSections(authoredReleaseNotes(root, version)));
+  assertAppStoreTextClean(notes, "App Store What's New");
   const link = `\n\nFull release notes: https://xmatrix.sh/releases/${version}`;
   const available = 4_000 - appleTextLength(link);
   if (appleTextLength(notes) <= available) return notes + link;
