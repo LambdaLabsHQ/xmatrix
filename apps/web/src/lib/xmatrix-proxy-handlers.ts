@@ -5,7 +5,7 @@
  * the page's own hop (extension-app/hub-proxy.ts) in the app bundled into the
  * Chrome extension, which runs the same routes in the page.
  */
-export type ProxyMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type ProxyMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export type HubProxyRequest = {
   route: string;
@@ -18,6 +18,8 @@ export type HubProxyRequest = {
   streamResponse?: boolean;
   /** Extra response headers to forward from Hub (default: standard media/proxy set). */
   responseHeaders?: readonly string[];
+  /** Skip proxy session/cookie Authorization lookup when the route carries its own signed ticket. */
+  skipAuthorization?: boolean;
   /** The caller's own abort, for a hop that can follow it. */
   signal?: AbortSignal;
 };
@@ -28,6 +30,7 @@ export type ForwardOptions = {
   requestHeaders?: readonly string[];
   streamResponse?: boolean;
   responseHeaders?: readonly string[];
+  skipAuthorization?: boolean;
 };
 
 /** The route handlers that send each request on through `proxy`. */

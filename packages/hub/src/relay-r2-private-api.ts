@@ -1,21 +1,34 @@
+import { SignJWT, jwtVerify } from "jose";
 import { ControlError } from "@xmatrix/db";
 import { readBoundedStream } from "./read-bounded-stream";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
 import { plainRecord } from "@xmatrix/protocol";
 import {
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH as PROTOCOL_PRODUCT_MEDIA_PATH,
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH as PROTOCOL_PRODUCT_MEDIA_STREAM_PATH,
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH as PROTOCOL_PRODUCT_MEDIA_STREAM_TICKET_PATH,
   parseRelayV2MessageAttachmentAuthority,
   type RelayV2MessageAttachmentAuthority,
+  type RelayV2MessageAttachmentDescriptor,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 import type { RelayPrivateR2ObjectMetadata } from "./relay-r2-download-gateway.ts";
 import { lowercaseHex, utf8ByteLength } from "@xmatrix/protocol";
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const encoder = new TextEncoder();
 const SHA256 = /^[0-9a-f]{64}$/u;
 const RELAY_R2_ATTACHMENT_AUTHORITY_MAX_BYTES = 16 * 1024;
 const RELAY_PRODUCT_ATTACHMENT_MEDIA_MAX_REQUEST_BYTES = 4 * 1024;
+const PRODUCT_MEDIA_STREAM_ISSUER = "xmatrix-hub";
+const PRODUCT_MEDIA_STREAM_AUDIENCE = "xmatrix-product-media-stream";
+const PRODUCT_MEDIA_STREAM_TTL_SECONDS = 15 * 60;
+const PRODUCT_MEDIA_STREAM_TICKET_MAX_BYTES = 4 * 1024;
 
 /** Product UX media read-through companion to Authority channel-history. */
-export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH =
-  "/api/relay-v2/message-attachments/product-media" as const;
+export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH = PROTOCOL_PRODUCT_MEDIA_PATH;
+export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH =
+  PROTOCOL_PRODUCT_MEDIA_STREAM_TICKET_PATH;
+export const RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH =
+  PROTOCOL_PRODUCT_MEDIA_STREAM_PATH;
 
 export type RelayR2PrivateApiErrorCode =
   | "invalid_request"
@@ -271,6 +284,168 @@ async function readAuthoritativeMessageAttachment(input: {
   }
 }
 
+async function parseProductMediaRequest(
+  request: Request,
+  requiredChannelId?: string,
+): Promise<{ authorityChannelId: string; messageId: string; attachmentId: string }> {
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, RELAY_PRODUCT_ATTACHMENT_MEDIA_MAX_REQUEST_BYTES);
+  } catch {
+    throw apiError("invalid_request", 400, "message attachment product media request is invalid");
+  }
+  if (!isRecord(body)) {
+    throw apiError("invalid_request", 400, "message attachment product media request is invalid");
+  }
+  const channelId = boundedString(body.channelId, "channelId", 200);
+  const messageId = boundedString(body.messageId, "messageId", 200);
+  const attachmentId = boundedString(body.attachmentId, "attachmentId", 200);
+  // A request outside the Run's scope is re-scoped to it, so Authority only
+  // serves it when that message is readable through the scope itself — i.e.
+  // when the scope is a thread and the message is its parent-channel root.
+  // Every other cross-channel read still fails closed at the authority.
+  const authorityChannelId =
+    requiredChannelId && channelId !== requiredChannelId
+      ? requiredChannelId
+      : channelId;
+  return { authorityChannelId, messageId, attachmentId };
+}
+
+function assertStoredR2ObjectMatches(
+  object: R2Object | null,
+  expected: { encodedBytes: number; contentHash: string },
+): void {
+  if (!object) {
+    throw apiError(
+      "private_storage_unavailable",
+      503,
+      "message attachment failed immutable storage verification",
+    );
+  }
+  const stored = metadataFromR2Object(object);
+  if (
+    !stored ||
+    stored.size !== expected.encodedBytes ||
+    stored.checksumSha256 !== expected.contentHash
+  ) {
+    throw apiError(
+      "private_storage_unavailable",
+      503,
+      "message attachment failed immutable storage verification",
+    );
+  }
+}
+
+function attachmentContentDisposition(name: string): string {
+  const cleaned = name.replace(/[\r\n\p{Cc}]/gu, "_").slice(0, 180) || "attachment";
+  const ascii = cleaned
+    .replace(/[^\x20-\x7e]/gu, "_")
+    .replace(/["\\]/gu, "_")
+    .trim() || "attachment";
+  const rfc5987 = encodeURIComponent(cleaned).replace(
+    /[!'()*]/gu,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987}`;
+}
+
+function productMediaResponseHeaders(
+  attachment: Pick<RelayV2MessageAttachmentDescriptor, "id" | "name" | "mimeType" | "version" | "size">,
+  contentHash: string,
+  options: { download?: boolean } = {},
+): Headers {
+  const headers = new Headers({
+    "content-type": attachment.mimeType,
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "x-xmatrix-attachment-id": attachment.id,
+    "x-xmatrix-attachment-name": encodeURIComponent(attachment.name),
+    "x-xmatrix-attachment-version": String(attachment.version),
+    "x-xmatrix-attachment-size": String(attachment.size),
+    "x-xmatrix-content-hash": contentHash,
+  });
+  if (options.download) {
+    headers.set("content-disposition", attachmentContentDisposition(attachment.name));
+  }
+  return headers;
+}
+
+function streamTicketSecret(signingSecret: string | undefined): Uint8Array {
+  if (typeof signingSecret !== "string" || utf8ByteLength(signingSecret) < 32) {
+    throw apiError(
+      "capability_security_unavailable",
+      503,
+      "message attachment streaming is temporarily unavailable",
+    );
+  }
+  return encoder.encode(`xmatrix-product-media-stream-v1\0${signingSecret}`);
+}
+
+async function resolveAuthoritativeProductMedia(input: {
+  request: Request;
+  userId: string;
+  requiredChannelId?: string;
+  attachmentAuthority: RelayR2MessageAttachmentAuthority;
+}): Promise<{
+  authorityChannelId: string;
+  messageId: string;
+  authority: RelayV2MessageAttachmentAuthority;
+}> {
+  const { authorityChannelId, messageId, attachmentId } = await parseProductMediaRequest(
+    input.request,
+    input.requiredChannelId,
+  );
+  const authority = await readAuthoritativeMessageAttachment({
+    attachmentAuthority: input.attachmentAuthority,
+    userId: input.userId,
+    channelId: authorityChannelId,
+    messageId,
+    attachmentId,
+  });
+  return { authorityChannelId, messageId, authority };
+}
+
+async function readVerifiedR2Object(
+  bucket: R2Bucket,
+  expected: { objectKey: string; encodedBytes: number; contentHash: string },
+  requestHeaders: Headers,
+): Promise<{ object: R2ObjectBody; ranged: boolean }> {
+  let object: R2ObjectBody | null;
+  let ranged: boolean;
+  try {
+    ({ object, ranged } = await readR2Object(bucket, expected.objectKey, requestHeaders));
+  } catch {
+    throw apiError(
+      "private_storage_unavailable",
+      503,
+      "message attachment failed immutable storage verification",
+      true,
+    );
+  }
+  assertStoredR2ObjectMatches(object, expected);
+  return { object: object!, ranged };
+}
+
+async function headVerifiedR2Object(
+  bucket: R2Bucket,
+  expected: { objectKey: string; encodedBytes: number; contentHash: string },
+): Promise<R2Object> {
+  let head: R2Object | null;
+  try {
+    head = await bucket.head(expected.objectKey);
+  } catch {
+    throw apiError(
+      "private_storage_unavailable",
+      503,
+      "message attachment failed immutable storage verification",
+      true,
+    );
+  }
+  assertStoredR2ObjectMatches(head, expected);
+  return head!;
+}
+
 /**
  * Product UX companion to Authority channel-history read-through: stream one
  * message attachment after Authority rechecks channel ACL and selects the
@@ -290,76 +465,162 @@ export async function handleRelayV2MessageAttachmentProductMedia(input: {
   attachmentAuthority: RelayR2MessageAttachmentAuthority;
   bucket: R2Bucket;
 }): Promise<Response> {
-  let body: unknown;
-  try {
-    body = await readBoundedJson(input.request, RELAY_PRODUCT_ATTACHMENT_MEDIA_MAX_REQUEST_BYTES);
-  } catch {
-    throw apiError("invalid_request", 400, "message attachment product media request is invalid");
-  }
-  if (!isRecord(body)) {
-    throw apiError("invalid_request", 400, "message attachment product media request is invalid");
-  }
-  const channelId = boundedString(body.channelId, "channelId", 200);
-  const messageId = boundedString(body.messageId, "messageId", 200);
-  const attachmentId = boundedString(body.attachmentId, "attachmentId", 200);
-  // A request outside the Run's scope is re-scoped to it, so Authority only
-  // serves it when that message is readable through the scope itself — i.e.
-  // when the scope is a thread and the message is its parent-channel root.
-  // Every other cross-channel read still fails closed at the authority.
-  const authorityChannelId =
-    input.requiredChannelId && channelId !== input.requiredChannelId
-      ? input.requiredChannelId
-      : channelId;
-  const authority = await readAuthoritativeMessageAttachment({
-    attachmentAuthority: input.attachmentAuthority,
-    userId: input.userId,
-    channelId: authorityChannelId,
-    messageId,
-    attachmentId,
-  });
-  let object: R2ObjectBody | null;
-  let ranged: boolean;
-  try {
-    ({ object, ranged } = await readR2Object(input.bucket, authority.object.objectKey, input.request.headers));
-  } catch {
-    throw apiError(
-      "private_storage_unavailable",
-      503,
-      "message attachment failed immutable storage verification",
-      true,
-    );
-  }
-  if (!object) {
-    throw apiError(
-      "private_storage_unavailable",
-      503,
-      "message attachment failed immutable storage verification",
-    );
-  }
-  const stored = metadataFromR2Object(object);
-  if (
-    !stored ||
-    stored.size !== authority.object.encodedBytes ||
-    stored.checksumSha256 !== authority.object.contentHash
-  ) {
-    throw apiError(
-      "private_storage_unavailable",
-      503,
-      "message attachment failed immutable storage verification",
-    );
-  }
+  const { authority } = await resolveAuthoritativeProductMedia(input);
+  const { object, ranged } = await readVerifiedR2Object(
+    input.bucket,
+    authority.object,
+    input.request.headers,
+  );
   // A `Range` request is answered in part: a large video plays from where it
   // is sought, and an interrupted download resumes.
-  return r2ObjectResponse(object, ranged, new Headers({
-    "content-type": authority.attachment.mimeType,
-    "cache-control": "private, no-store",
-    "x-content-type-options": "nosniff",
-    "x-xmatrix-attachment-id": authority.attachment.id,
-    "x-xmatrix-attachment-name": encodeURIComponent(authority.attachment.name),
-    "x-xmatrix-attachment-version": String(authority.attachment.version),
-    "x-xmatrix-attachment-size": String(authority.attachment.size),
-    "x-xmatrix-content-hash": authority.object.contentHash,
-  }));
+  return r2ObjectResponse(
+    object,
+    ranged,
+    productMediaResponseHeaders(authority.attachment, authority.object.contentHash),
+  );
+}
+
+/**
+ * Mints a short-lived, single-attachment signed ticket after Authority verifies
+ * channel ACL so browser `<video>`, `<audio>`, and native downloads can stream
+ * directly from Hub with HTTP Range (`206 Partial Content`) instead of buffering
+ * the entire media file into a Blob first.
+ */
+export async function handleRelayV2MessageAttachmentProductMediaStreamTicket(input: {
+  request: Request;
+  userId: string;
+  requiredChannelId?: string;
+  attachmentAuthority: RelayR2MessageAttachmentAuthority;
+  bucket: R2Bucket;
+  signingSecret: string | undefined;
+  nowMs?: number;
+}): Promise<Response> {
+  const secret = streamTicketSecret(input.signingSecret);
+  const { authorityChannelId, messageId, authority } = await resolveAuthoritativeProductMedia(input);
+  await headVerifiedR2Object(input.bucket, authority.object);
+  const issuedAtSec = Math.floor((input.nowMs ?? Date.now()) / 1000);
+  const expiresAtSec = issuedAtSec + PRODUCT_MEDIA_STREAM_TTL_SECONDS;
+  const ticket = await new SignJWT({
+    media: {
+      channelId: authorityChannelId,
+      messageId,
+      attachmentId: authority.attachment.id,
+      objectKey: authority.object.objectKey,
+      contentHash: authority.object.contentHash,
+      encodedBytes: authority.object.encodedBytes,
+      mimeType: authority.attachment.mimeType,
+      name: authority.attachment.name,
+      version: authority.attachment.version,
+    },
+  })
+    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+    .setIssuer(PRODUCT_MEDIA_STREAM_ISSUER)
+    .setAudience(PRODUCT_MEDIA_STREAM_AUDIENCE)
+    .setSubject(input.userId)
+    .setIssuedAt(issuedAtSec)
+    .setExpirationTime(expiresAtSec)
+    .sign(secret);
+  return Response.json(
+    {
+      ticket,
+      expiresAt: new Date(expiresAtSec * 1000).toISOString(),
+      attachment: authority.attachment,
+    },
+    {
+      status: 200,
+      headers: {
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      },
+    },
+  );
+}
+
+interface VerifiedStreamTicketClaims {
+  userId: string;
+  objectKey: string;
+  contentHash: string;
+  encodedBytes: number;
+  attachment: Pick<RelayV2MessageAttachmentDescriptor, "id" | "name" | "mimeType" | "version" | "size">;
+}
+
+async function verifyStreamTicket(
+  ticket: string | null,
+  secret: Uint8Array,
+  nowMs?: number,
+): Promise<VerifiedStreamTicketClaims> {
+  const invalid = () => apiError("not_authenticated", 401, "media stream ticket is invalid or expired");
+  if (!ticket || utf8ByteLength(ticket) > PRODUCT_MEDIA_STREAM_TICKET_MAX_BYTES) throw invalid();
+  let payload: Record<string, unknown>;
+  try {
+    ({ payload } = await jwtVerify(ticket, secret, {
+      algorithms: ["HS256"],
+      issuer: PRODUCT_MEDIA_STREAM_ISSUER,
+      audience: PRODUCT_MEDIA_STREAM_AUDIENCE,
+      ...(nowMs !== undefined ? { currentDate: new Date(nowMs) } : {}),
+    }));
+  } catch {
+    throw invalid();
+  }
+  const userId = typeof payload.sub === "string" && payload.sub.trim() ? payload.sub.trim() : "";
+  const media = isRecord(payload.media) ? payload.media : null;
+  if (!userId || !media) throw invalid();
+  const id = typeof media.attachmentId === "string" && media.attachmentId.trim() ? media.attachmentId.trim() : "";
+  const name = typeof media.name === "string" && media.name.trim() ? media.name : "";
+  const mimeType = typeof media.mimeType === "string" && media.mimeType.trim() ? media.mimeType.trim() : "";
+  const contentHash = typeof media.contentHash === "string" && SHA256.test(media.contentHash) ? media.contentHash : "";
+  const objectKey = typeof media.objectKey === "string" ? media.objectKey : "";
+  const encodedBytes = typeof media.encodedBytes === "number" ? media.encodedBytes : 0;
+  const version = typeof media.version === "number" ? media.version : 0;
+  if (
+    !id || !name || !mimeType || !contentHash ||
+    objectKey !== `objects/${contentHash}` ||
+    !Number.isSafeInteger(encodedBytes) || encodedBytes < 1 ||
+    !Number.isSafeInteger(version) || version < 1
+  ) {
+    throw invalid();
+  }
+  return {
+    userId,
+    objectKey,
+    contentHash,
+    encodedBytes,
+    attachment: { id, name, mimeType, version, size: encodedBytes },
+  };
+}
+
+/**
+ * Streams one message attachment authorized by a short-lived signed ticket.
+ * Answers `GET` (200 or 206 `Range`) and `HEAD` directly from R2 while
+ * verifying account revocation and immutable object integrity on every read.
+ */
+export async function handleRelayV2MessageAttachmentProductMediaStream(input: {
+  request: Request;
+  bucket: R2Bucket;
+  signingSecret: string | undefined;
+  isAccountRevoked?: (userId: string) => Promise<boolean>;
+  nowMs?: number;
+}): Promise<Response> {
+  const secret = streamTicketSecret(input.signingSecret);
+  const url = new URL(input.request.url);
+  const claims = await verifyStreamTicket(url.searchParams.get("ticket"), secret, input.nowMs);
+  if (input.isAccountRevoked && await input.isAccountRevoked(claims.userId)) {
+    throw apiError("not_authenticated", 401, "media stream ticket is invalid or expired");
+  }
+  const download = url.searchParams.get("download") === "1";
+  const headers = productMediaResponseHeaders(claims.attachment, claims.contentHash, { download });
+  if (input.request.method === "HEAD") {
+    const head = await headVerifiedR2Object(input.bucket, claims);
+    headers.set("accept-ranges", "bytes");
+    headers.set("content-length", String(head.size));
+    return new Response(null, { status: 200, headers });
+  }
+  const { object, ranged } = await readVerifiedR2Object(
+    input.bucket,
+    claims,
+    input.request.headers,
+  );
+  return r2ObjectResponse(object, ranged, headers);
 }
 
 function metadataFromR2Object(object: R2Object): RelayPrivateR2ObjectMetadata | null {

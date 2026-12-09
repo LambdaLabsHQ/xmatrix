@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import { relayResponse } from "./private-response";
 import type { Env } from "./types";
+import { accountIdentityRevoked } from "./account-identity-status";
 import { authorizePageMediaCommit } from "./index-routes-pages";
 import { postgresMessageAttachmentAuthorityRequest } from "./postgres-message-attachment-authority";
 import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
@@ -21,7 +22,11 @@ import {
 } from "./relay-r2-upload-private-api";
 import {
   handleRelayV2MessageAttachmentProductMedia,
+  handleRelayV2MessageAttachmentProductMediaStream,
+  handleRelayV2MessageAttachmentProductMediaStreamTicket,
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH,
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH,
+  RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH,
 } from "./relay-r2-private-api";
 import {
   requireAuth,
@@ -105,28 +110,45 @@ async function adminInternalStatus(
   }
 }
 
+/** Shared auth + Agent Run channel scoping for product-media reads and stream tickets. */
+async function resolveProductMediaAccess(c: RelayStorageContext) {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  const bucket = payloadBucket(c.env);
+  const run = authUser.agentRun;
+  const requestedChannelId = await relayChannelIdFromRequest(c.req.raw);
+  // A Run reads attachments wherever it may act as its owner, the same
+  // proof that let it post there; elsewhere it stays bound to its birth
+  // Channel, which still serves a thread's parent-channel root message.
+  const authorityChannelId = run && requestedChannelId !== run.channelId &&
+      await agentRunDelegationDenied(c.env, run, [requestedChannelId])
+    ? run.channelId
+    : requestedChannelId;
+  return {
+    request: c.req.raw,
+    userId: actorUserId(authUser),
+    ...(run ? { requiredChannelId: authorityChannelId } : {}),
+    attachmentAuthority: (input: Parameters<typeof postgresMessageAttachmentAuthorityRequest>[1]) =>
+      postgresMessageAttachmentAuthorityRequest(c.env, input),
+    bucket,
+  };
+}
+
 /** Relay v2 capability, R2 storage and relay administration routes. */
 export function registerRelayStorageRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post(RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH, relayR2Route(async (c) => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const bucket = payloadBucket(c.env);
-    const run = authUser.agentRun;
-    const requestedChannelId = await relayChannelIdFromRequest(c.req.raw);
-    // A Run reads attachments wherever it may act as its owner, the same
-    // proof that let it post there; elsewhere it stays bound to its birth
-    // Channel, which still serves a thread's parent-channel root message.
-    const authorityChannelId = run && requestedChannelId !== run.channelId &&
-        await agentRunDelegationDenied(c.env, run, [requestedChannelId])
-      ? run.channelId
-      : requestedChannelId;
-    return handleRelayV2MessageAttachmentProductMedia({
+  app.post(RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH, relayR2Route(async (c) =>
+    handleRelayV2MessageAttachmentProductMedia(await resolveProductMediaAccess(c))));
+  app.post(RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_TICKET_PATH, relayR2Route(async (c) =>
+    handleRelayV2MessageAttachmentProductMediaStreamTicket({
+      ...await resolveProductMediaAccess(c),
+      signingSecret: c.env.RELAY_R2_CAPABILITY_HMAC_SECRET,
+    })));
+  app.on(["GET", "HEAD"], RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH, relayR2Route(async (c) =>
+    handleRelayV2MessageAttachmentProductMediaStream({
       request: c.req.raw,
-      userId: actorUserId(authUser),
-      ...(run ? { requiredChannelId: authorityChannelId } : {}),
-      attachmentAuthority: (input) => postgresMessageAttachmentAuthorityRequest(c.env, input),
-      bucket,
-    });
-  }));
+      bucket: payloadBucket(c.env),
+      signingSecret: c.env.RELAY_R2_CAPABILITY_HMAC_SECRET,
+      isAccountRevoked: (userId) => accountIdentityRevoked(c.env, userId),
+    })));
   app.post(RELAY_R2_UPLOAD_INTENT_PATH, relayR2Route(async (c) => {
     const visibilityScopeId = await relayVisibilityScopeIdFromRequest(c.req.raw);
     return handleRelayR2UploadIntentCreate({

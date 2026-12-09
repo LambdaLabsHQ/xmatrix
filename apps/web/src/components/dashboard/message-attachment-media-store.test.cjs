@@ -229,3 +229,88 @@ test("seedChannelAttachmentMedia pre-seeds local blob & video dimensions under s
   assert.deepEqual(store.videoDimensions.get("blob:local-clip"), { width: 1080, height: 1920 });
   releaseMessageAttachmentMediaStores();
 });
+
+test("stream URLs track expiry margin, invalidate cleanly, and do not revoke HTTP URLs on release", async () => {
+  const {
+    commitMessageAttachmentStreamUrl,
+    createMessageAttachmentMediaStore,
+    invalidateMessageAttachmentStreamUrl,
+    releaseMessageAttachmentMediaStore,
+    resolvedMessageAttachmentMedia,
+  } = await loadStore();
+  await withRevokedUrls(async revoked => {
+    const store = createMessageAttachmentMediaStore(SCOPE);
+    const now = 1_700_000_000_000;
+    const url = "https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=t1";
+    assert.equal(commitMessageAttachmentStreamUrl(store, "vid-id", { id: "v1", url }, now + 120_000), true);
+    assert.equal(store.bytes, 0);
+    assert.equal(resolvedMessageAttachmentMedia(store, "vid-id", now)?.url, url);
+    // Within 60s of expiry -> dropped so caller mints a fresh ticket.
+    assert.equal(resolvedMessageAttachmentMedia(store, "vid-id", now + 70_000), undefined);
+    // Recommit and test explicit invalidation & release.
+    commitMessageAttachmentStreamUrl(store, "vid-id", { id: "v1", url }, now + 900_000);
+    invalidateMessageAttachmentStreamUrl(store, "vid-id");
+    assert.equal(resolvedMessageAttachmentMedia(store, "vid-id", now), undefined);
+    commitMessageAttachmentStreamUrl(store, "vid-id", { id: "v1", url }, now + 900_000);
+    releaseMessageAttachmentMediaStore(store);
+    assert.deepEqual(revoked, []);
+    assert.equal(store.streamExpiresAt.size, 0);
+  });
+});
+
+test("video/audio resolve via signed stream URL without full-blob download, generic files skip eager load, and fallback/recovery work", async () => {
+  require("./typescript-require.cjs").installTypeScriptRequire();
+  const {
+    recoverChannelAttachmentStreamMedia,
+    resolveChannelAttachmentDownload,
+    resolveChannelAttachmentMedia,
+    shouldEagerlyResolveMessageAttachment,
+  } = require("./message-attachment-media-loader.ts");
+  const { createMessageAttachmentMediaStore } = await loadStore();
+  const hash = "a".repeat(64);
+  const video = {
+    id: "vid-1", kind: "video", name: "demo.mp4", mimeType: "video/mp4",
+    size: 40_000_000, version: 1, contentHash: hash, objectKey: `objects/${hash}`,
+  };
+  const archive = {
+    id: "zip-1", kind: "file", name: "bundle.zip", mimeType: "application/zip",
+    size: 80_000_000, version: 1, contentHash: hash, objectKey: `objects/${hash}`,
+  };
+  assert.equal(shouldEagerlyResolveMessageAttachment(video), true);
+  assert.equal(shouldEagerlyResolveMessageAttachment(archive), false);
+
+  const store = createMessageAttachmentMediaStore(SCOPE);
+  let streamCalls = 0;
+  let blobCalls = 0;
+  const client = {
+    async requestMediaStreamUrl(_token, ref) {
+      streamCalls += 1;
+      return {
+        kind: "message_attachment_stream",
+        attachment: { id: ref.attachmentId, name: ref.attachmentId === "vid-1" ? "demo.mp4" : "bundle.zip", mimeType: ref.attachmentId === "vid-1" ? "video/mp4" : "application/zip", size: 40_000_000, version: 1 },
+        url: `https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=t-${streamCalls}`,
+        expiresAt: Date.now() + 900_000,
+      };
+    },
+    async loadMessageAttachment() {
+      blobCalls += 1;
+      throw new Error("should not download full video blob when stream ticket succeeds");
+    },
+  };
+  const ctx = { client, mediaStore: store, token: "tok", channelId: "ch-1", messageId: "msg-1", onUpdate: () => {} };
+
+  const resolved = await resolveChannelAttachmentMedia(ctx, video);
+  assert.equal(streamCalls, 1);
+  assert.equal(blobCalls, 0);
+  assert.match(resolved.url, /stream\?ticket=t-1$/u);
+
+  // Recovery invalidates the stale ticket and mints a fresh one.
+  const recovered = await recoverChannelAttachmentStreamMedia(ctx, video);
+  assert.equal(streamCalls, 2);
+  assert.match(recovered.url, /stream\?ticket=t-2$/u);
+
+  // Download for a generic file mints a ?download=1 stream URL without downloading the blob.
+  const download = await resolveChannelAttachmentDownload(ctx, archive);
+  assert.equal(blobCalls, 0);
+  assert.match(download.href, /stream\?ticket=t-3&download=1$/u);
+});
