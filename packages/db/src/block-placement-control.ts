@@ -517,9 +517,10 @@ async function resolveContainersAccess(
   if (channelIds.length > 0) {
     const channelPrincipalKind = principal.kind === "agent" ? "agent" : "user";
     const channelPrincipalId = principal.kind === "agent" ? principal.runProof.instanceId : principal.id;
-    const rows = await tx.query<QueryResultRow & { channel_id: string; can_read: boolean; can_write: boolean }>({
-      name: "block_placement_channel_access_v1",
+    const rows = await tx.query<QueryResultRow & { channel_id: string; can_read: boolean; can_write: boolean; agent_suggest_only: boolean }>({
+      name: "block_placement_channel_access_v2",
       text: `SELECT c.channel_id,
+          c.agent_suggest_only,
           (${channelCapabilityPredicate({
             capability: "message_content_read",
             channelAlias: "c",
@@ -546,7 +547,7 @@ async function resolveContainersAccess(
         canRead: row?.can_read === true,
         canWrite: row?.can_write === true,
         isAdmin: isHumanAdmin,
-        agentSuggestOnly: false,
+        agentSuggestOnly: row?.agent_suggest_only === true,
         memberUserId: actor?.userId ?? null,
       });
     }

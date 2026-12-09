@@ -1475,6 +1475,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   onToggleMembers,
   detailsOpen = false,
   onOpenHistory,
+  shareOpen = false,
+  onToggleShare,
   onOpenSearch,
   showVoice = true,
   actions,
@@ -1491,6 +1493,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
   detailsOpen?: boolean;
   onOpenHistory?: () => void;
+  shareOpen?: boolean;
+  onToggleShare?: (anchor: HTMLElement) => void;
   onOpenSearch: () => void;
   /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
   showVoice?: boolean;
@@ -1602,6 +1606,22 @@ export const ChannelHeader = memo(function ChannelHeader({
               className="relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <HistoryIcon className="size-4" aria-hidden="true" />
+            </button>
+          )}
+          {channel && onToggleShare && (
+            <button
+              type="button"
+              title="Share"
+              aria-label="Share"
+              aria-expanded={shareOpen}
+              data-testid="channel-share-button"
+              onClick={(event) => onToggleShare(event.currentTarget)}
+              className={cn(
+                "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+                shareOpen && "text-foreground",
+              )}
+            >
+              <Share className="size-4" aria-hidden="true" />
             </button>
           )}
           <button

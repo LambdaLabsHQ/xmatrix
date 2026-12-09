@@ -8,6 +8,7 @@ import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
 import { FlowHistoryView } from "./flow-history-view";
+import { FlowShareDialog } from "./flow-share-dialog";
 import {
   spaceRoleFor as transferSpaceRole,
   uploadDocumentAttachment,
@@ -247,8 +248,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
   const [channelHistoryOpen, setChannelHistoryOpen] = useState(false);
+  const [channelShareAnchor, setChannelShareAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
     setChannelHistoryOpen(false);
+    setChannelShareAnchor(null);
   }, [model.selectedChannel?.id]);
   const {
     children,
@@ -2597,6 +2600,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           spaces={spaces}
           currentUserId={user.id}
           onOpenHistory={placement === "main" && token ? () => setChannelHistoryOpen(true) : undefined}
+          shareOpen={placement === "main" && Boolean(channelShareAnchor)}
+          onToggleShare={placement === "main" && token
+            ? (anchor) => setChannelShareAnchor((current) => (current ? null : anchor))
+            : undefined}
           onOpenSearch={openWorkspaceSearch}
           onRename={renameSelectedChannel}
           onVisibilityChange={changeSelectedVisibility}
@@ -2761,6 +2768,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       );
       })()}
       </>
+      )}
+      {placement === "main" && !companion && !isDraftSurface && selectedChannel && token && (
+        <FlowShareDialog
+          open={Boolean(channelShareAnchor)}
+          anchor={channelShareAnchor}
+          onClose={() => setChannelShareAnchor(null)}
+          userId={user.id}
+          token={token}
+          channel={selectedChannel}
+          spaces={spaces}
+          admin={Boolean(currentSpace && ["owner", "admin"].includes(transferSpaceRole(currentSpace, user.id) || ""))}
+          canEdit={Boolean(currentSpace && transferSpaceRole(currentSpace, user.id) !== "viewer")}
+        />
       )}
       </AnimationActivityScope>
   </DocumentSurface>

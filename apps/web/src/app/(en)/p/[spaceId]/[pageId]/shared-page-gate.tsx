@@ -27,17 +27,25 @@ const REFRESH_MS = 15_000;
  * sign in with the address it was shared with, or told, by the address they are signed in with, that it is
  * not shared with them. Which of these a page is never shows before then.
  */
-export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: string }) {
+export function SharedPageGate({ spaceId, pageId, kind = "page" }: {
+  spaceId: string;
+  pageId: string;
+  kind?: "page" | "channel";
+}) {
   const { loading, session, user, logout } = useAuth();
   const token = session?.access_token ?? null;
-  const here = `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
+  const noun = kind === "channel" ? "flow" : "page";
+  const prefix = kind === "channel" ? "/f" : "/p";
+  const here = `${prefix}/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
   const signIn = `/login?next=${encodeURIComponent(here)}`;
   const read = useQuery({
-    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-reader", [spaceId, pageId]),
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, `${kind}-reader`, [spaceId, pageId]),
     enabled: Boolean(token),
     refetchInterval: REFRESH_MS,
     retry: (count, error) => !(error instanceof XMatrixApiError && error.status === 404) && count < 2,
-    queryFn: ({ signal }) => pageApi.reader(spaceId, pageId, token!, signal),
+    queryFn: ({ signal }) => kind === "channel"
+      ? pageApi.channelReader(spaceId, pageId, token!, signal)
+      : pageApi.reader(spaceId, pageId, token!, signal),
   });
   if (read.data) {
     return <PublicPageDocument page={read.data.page} present={read.data.present} live={null} signedIn />;
@@ -54,7 +62,7 @@ export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: s
       <main className={PUBLIC_PAGE_SHEET_CLASS} aria-busy={waiting || undefined}>
         {waiting ? null : !token ? (
           <section className="max-w-md py-16">
-            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This page is shared with specific people</h1>
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This {noun} is shared with specific people</h1>
             <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
               Sign in with the email address it was shared with to read it.
             </p>
@@ -64,7 +72,7 @@ export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: s
           </section>
         ) : notShared ? (
           <section className="max-w-md py-16">
-            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This page isn&apos;t shared with you</h1>
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This {noun} isn&apos;t shared with you</h1>
             <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
               You are signed in as <strong className="text-foreground">{user?.email}</strong>. Ask whoever sent the
               link to share it with this address, or sign in with the one they shared it with.
@@ -76,7 +84,7 @@ export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: s
           </section>
         ) : (
           <section className="max-w-md py-16">
-            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This page didn&apos;t open</h1>
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This {noun} didn&apos;t open</h1>
             <p role="alert" className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
               {userErrorMessage(read.error, "That didn't work")}
             </p>

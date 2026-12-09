@@ -21,6 +21,7 @@ import { registerOnboardingFunnelRoutes } from "./index-routes-onboarding-funnel
 import { registerChannelTransferRoutes } from "./index-routes-channel-transfer";
 import { registerPageRoutes } from "./index-routes-pages";
 import { registerBlockPlacementRoutes } from "./index-routes-block-placements";
+import { registerChannelSharingRoutes } from "./index-routes-channel-sharing";
 import { registerBlockRevisionRoutes } from "./index-routes-block-revisions";
 import { registerPageProgramRoutes } from "./index-routes-page-programs";
 import { registerPageMigrationRoutes } from "./index-routes-page-migration";
@@ -143,6 +144,7 @@ registerIndexRoutesChannelAgent(app);
 registerPageRoutes(app);
 registerBlockPlacementRoutes(app);
 registerBlockRevisionRoutes(app);
+registerChannelSharingRoutes(app);
 registerPageProgramRoutes(app);
 registerPageMigrationRoutes(app);
 registerGovernanceRoutes(app);
