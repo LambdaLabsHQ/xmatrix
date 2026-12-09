@@ -1112,6 +1112,52 @@ test("Connect keeps only a validated cached harness inventory in metadata", asyn
   assert.equal(invalid.xmatrixDaemonVersion, "0.16.600");
 });
 
+test("Connect preserves existing validated harness inventory and machine resources when omitted or older", async () => {
+  const existingAt = new Date(Date.now() - 2_000).toISOString();
+  const olderAt = new Date(Date.now() - 60_000).toISOString();
+  const newerAt = new Date(Date.now() - 500).toISOString();
+  const existingHarnesses = {
+    schemaVersion: 1,
+    capturedAt: existingAt,
+    items: [{ id: "codex", installed: true, version: "0.175.0", probeStatus: "ok", login: "signed_in" }],
+  };
+  const existingResources = { observedAt: existingAt, connectionEpoch: 1 };
+  const storedDaemon = {
+    ...daemon,
+    metadata_json: { harnesses: existingHarnesses, machineResources: existingResources },
+  };
+  async function reconnect(metadata) {
+    const db = database((query) => query.name.startsWith("machine_control_daemon_lock_") ||
+      query.name === "machine_control_daemon_update_v3" ? [storedDaemon] : []);
+    await new PostgresMachineControlRepository(db).command({
+      commandId: `connect-${crypto.randomUUID()}`, action: "connect", ownerUserId: "user-1",
+      ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1", daemonId: "daemon-1",
+      connectionEpoch: 2, capabilities: ["machine_harness_inventory_v1"],
+      metadata, payload: {},
+      principal: machinePrincipal(),
+    });
+    const update = db.calls.find((call) => call.name === "machine_control_daemon_update_v3");
+    return update && JSON.parse(update.values[5]);
+  }
+
+  const omitted = await reconnect({ xmatrixDaemonVersion: "5.0.1-beta.3" });
+  assert.deepEqual(omitted.harnesses, existingHarnesses);
+  assert.deepEqual(omitted.machineResources, existingResources);
+
+  const stale = await reconnect({
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: olderAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
+  });
+  assert.deepEqual(stale.harnesses, existingHarnesses);
+
+  const fresher = await reconnect({
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: newerAt, items: [{ id: "codex", installed: true, version: "0.176.0", probeStatus: "ok", login: "signed_in" }] },
+  });
+  assert.equal(fresher.harnesses.capturedAt, newerAt);
+  assert.equal(fresher.harnesses.items[0].version, "0.176.0");
+});
+
 test("Machine stop completion rejects unknown cleanup outcomes", async () => {
   await assert.rejects(new PostgresMachineControlRepository(database(() => [])).command({
     commandId: "complete-stop-1", action: "complete", controlId: "stop-1",

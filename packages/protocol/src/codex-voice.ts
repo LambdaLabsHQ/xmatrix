@@ -186,12 +186,20 @@ export interface CodexVoiceActionStatus extends CodexVoiceOutcomeFields {
   action?: CodexVoiceAction;
 }
 
+export interface CodexVoiceCandidate {
+  machineId: string;
+  machineName: string;
+  daemonId: string;
+}
+
 export type CodexVoiceAvailability =
   | {
       available: true;
       machineId: string;
       machineName: string;
       daemonId: string;
+      /** Ordered fallback candidates when more than one online Codex machine is ready. */
+      candidates?: CodexVoiceCandidate[];
     }
   | {
       available: false;

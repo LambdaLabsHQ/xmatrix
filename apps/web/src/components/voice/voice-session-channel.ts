@@ -261,6 +261,8 @@ function summarizeProgressLine(body: string): string {
 
 export class VoiceSessionChannelBridge {
   private readonly config: VoiceSessionChannelBridgeConfig;
+  private voiceMachineId: string | null;
+  private voiceMachineName: string | null;
   private readonly pollIntervalMs: number;
   private readonly maxBusyPollMs: number;
 
@@ -290,6 +292,8 @@ export class VoiceSessionChannelBridge {
 
   constructor(config: VoiceSessionChannelBridgeConfig) {
     this.config = config;
+    this.voiceMachineId = config.voiceMachineId ?? null;
+    this.voiceMachineName = config.voiceMachineName ?? null;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxBusyPollMs = config.maxBusyPollMs ?? DEFAULT_MAX_BUSY_POLL_MS;
     this.createRequestKey =
@@ -307,6 +311,11 @@ export class VoiceSessionChannelBridge {
     if (!this.channel || !trimmed || this.channel.name === trimmed) return;
     this.channel = { ...this.channel, name: trimmed };
     this.config.onChannelReady?.({ ...this.channel });
+  }
+
+  setVoiceMachine(machine: { machineId: string; machineName: string }): void {
+    this.voiceMachineId = machine.machineId;
+    this.voiceMachineName = machine.machineName;
   }
 
   private isOpenChannelWriteAllowed(): boolean {
@@ -474,8 +483,8 @@ export class VoiceSessionChannelBridge {
           ? selectVoiceBackingAgentSummon({
               registrations: this.config.getRegistrations?.(),
               userId: this.config.userId,
-              voiceMachineId: this.config.voiceMachineId,
-              voiceMachineName: this.config.voiceMachineName,
+              voiceMachineId: this.voiceMachineId,
+              voiceMachineName: this.voiceMachineName,
             })
           : null;
 
