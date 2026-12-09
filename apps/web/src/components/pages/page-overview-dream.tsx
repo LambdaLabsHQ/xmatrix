@@ -61,12 +61,9 @@ function MetricPills({ metrics }: { metrics: SpaceDreamMetrics }) {
       {pills.map((pill) => (
         <span
           key={pill.text}
-          className={cn(
-            "rounded-full px-2 py-0.5 text-[11.5px] font-semibold tabular-nums",
-            pill.warn
-              ? "bg-amber-500/12 text-amber-800 dark:text-amber-300"
-              : "bg-foreground/[0.06] text-muted-foreground",
-          )}
+          className={pill.warn
+            ? cn(statusChipClass("attention"), "text-[11.5px] tabular-nums")
+            : "rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[11.5px] font-semibold text-muted-foreground tabular-nums"}
         >
           {pill.text}
         </span>
