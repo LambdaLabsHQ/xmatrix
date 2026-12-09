@@ -36,24 +36,28 @@ export const MessageMemoryEmbeds = memo(function MessageMemoryEmbeds({
       data-testid="message-memory-embeds"
       className="mt-2 flex w-full max-w-[var(--app-doc-max-width,48rem)] flex-col gap-2"
     >
-      {visibleTargets.map((target) => (
-        <MemoryLiveBlockWindow
-          key={target.key}
-          spaceId={scope.spaceId}
-          hostContainerId={channelId}
-          pageId={target.pageId}
-          pageTitle={knownById?.get(target.pageId)}
-          blockId={target.blockId}
-          token={scope.token}
-          activity="referenced"
-          collapsible
-          hideWhenUnavailable
-          onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(pageId, blockId ?? null, {
-            from: { channelId, messageId },
-            ...(focusTexts?.length ? { focusTexts } : {}),
-          })}
-        />
-      ))}
+      {visibleTargets.map((target) => {
+        const hasReaders = Boolean(target.readers && target.readers.length > 0);
+        return (
+          <MemoryLiveBlockWindow
+            key={target.key}
+            spaceId={scope.spaceId}
+            hostContainerId={channelId}
+            pageId={target.pageId}
+            pageTitle={knownById?.get(target.pageId)}
+            blockId={target.blockId}
+            token={scope.token}
+            activity={hasReaders ? "read" : "referenced"}
+            readers={hasReaders ? target.readers : undefined}
+            collapsible
+            hideWhenUnavailable
+            onOpenPage={(pageId, blockId, focusTexts) => scope.onOpenPage(pageId, blockId ?? null, {
+              from: { channelId, messageId },
+              ...(focusTexts?.length ? { focusTexts } : {}),
+            })}
+          />
+        );
+      })}
     </div>
   );
 });

@@ -58,15 +58,17 @@ test("projectMemoryCursorTrail preserves multiple sections read on the same page
   assert.equal(projected.trailCoveredPageIds.has("page-1"), true);
 });
 
-test("projectMemoryCursorTrail routes outline and injected visits to secondary context chips and hides them once a primary slice exists", () => {
+test("projectMemoryCursorTrail suppresses exploratory outline, injected, search, and unconfirmed reads from the Flow stream", () => {
+  const confirmedUuid = "11111111-1111-4111-8111-111111111111";
   const messages = [
-    { id: "m-1", sentAt: "2026-12-08T23:01:00.000Z", body: "Looked around.", isAgent: true },
+    { id: "m-1", sentAt: "2026-12-08T23:01:00.000Z", body: `Looked around and cited page:${confirmedUuid}#cursor.`, isAgent: true },
   ];
   const trailEntries = [
     makeEntry({ pageId: "page-outline-only", pageTitle: "Roadmap", blockId: "", verb: "reading", scope: "outline", createdAt: "2026-12-08T23:00:50.000Z" }),
     makeEntry({ pageId: "page-injected", pageTitle: "Rules", blockId: "", verb: "reading", scope: "injected", createdAt: "2026-12-08T23:00:51.000Z" }),
-    makeEntry({ pageId: "page-both", pageTitle: "Design", blockId: "", verb: "reading", scope: "outline", createdAt: "2026-12-08T23:00:52.000Z" }),
-    makeEntry({ pageId: "page-both", pageTitle: "Design", blockId: "cursor", verb: "reading", scope: "section", createdAt: "2026-12-08T23:00:55.000Z" }),
+    makeEntry({ pageId: "page-search-hit", pageTitle: "Unrelated Search Hit", blockId: "", verb: "reading", scope: "search", createdAt: "2026-12-08T23:00:52.000Z" }),
+    makeEntry({ pageId: "page-exploratory", pageTitle: "Checked But Unrelated", blockId: "", verb: "reading", scope: "full", createdAt: "2026-12-08T23:00:53.000Z" }),
+    makeEntry({ pageId: confirmedUuid, pageTitle: "Design", blockId: "cursor", verb: "reading", scope: "section", createdAt: "2026-12-08T23:00:55.000Z" }),
   ];
 
   const projected = projectMemoryCursorTrail({
@@ -77,17 +79,12 @@ test("projectMemoryCursorTrail routes outline and injected visits to secondary c
 
   const slices = projected.slicesByMessageId.get("m-1") ?? [];
   assert.deepEqual(slices.map((item) => [item.pageId, item.blockId, item.activity]), [
-    ["page-both", "cursor", "read"],
+    [confirmedUuid, "cursor", "read"],
   ]);
-
-  const chips = projected.contextChipsByMessageId.get("m-1") ?? [];
-  assert.deepEqual(
-    chips.map((chip) => [chip.pageId, chip.scope]),
-    [
-      ["page-outline-only", "outline"],
-      ["page-injected", "injected"],
-    ],
-  );
+  assert.equal(projected.contextChipsByMessageId.size, 0);
+  assert.equal(projected.trailCoveredPageIds.has("page-exploratory"), false);
+  assert.equal(projected.trailCoveredPageIds.has("page-search-hit"), false);
+  assert.equal(projected.trailCoveredPageIds.has("page-outline-only"), false);
 });
 
 test("projectMemoryCursorTrail attaches live Memory cursors to matching slices and surfaces activeLiveItems mid-turn", () => {
@@ -131,6 +128,7 @@ test("projectMemoryCursorTrail attaches live Memory cursors to matching slices a
     trailEntries: [makeEntry({ pageId: "page-1", blockId: "alpha", createdAt: "2026-12-08T23:00:05.000Z" })],
     liveMemoryCursors,
     messages,
+    confirmedPageIds: new Set(["page-1"]),
     pageTitleLookup: new Map([["page-2", "Plan"]]),
   });
 
@@ -231,6 +229,7 @@ test("projectMemoryCursorTrail attributes reads to specific Agent instances, rou
     trailEntries,
     liveMemoryCursors: [],
     messages,
+    confirmedPageIds: new Set(["page-arch", "page-mobile"]),
   });
 
   const claudeSlices = projected.slicesByMessageId.get("m-claude") ?? [];
@@ -245,11 +244,8 @@ test("projectMemoryCursorTrail attributes reads to specific Agent instances, rou
     [["page-arch", ["codex:2"]]],
   );
 
-  const codexChips = projected.contextChipsByMessageId.get("m-codex") ?? [];
-  assert.deepEqual(
-    codexChips.map((chip) => [chip.pageId, chip.readers.map((r) => r.label)]),
-    [["page-outline", ["codex:2"]]],
-  );
+  // Exploratory outline scans never produce secondary process chips in Flow.
+  assert.equal(projected.contextChipsByMessageId.size, 0);
 });
 
 test("projectMemoryCursorTrail merges multiple distinct Agent readers on the same turn without duplicating", () => {
@@ -279,8 +275,10 @@ test("projectMemoryCursorTrail merges multiple distinct Agent readers on the sam
     ],
     liveMemoryCursors: [],
     messages,
+    confirmedPageIds: new Set(["page-shared"]),
   });
   const slices = projected.slicesByMessageId.get("m-shared") ?? [];
   assert.equal(slices.length, 1);
   assert.deepEqual(slices[0].readers.map((r) => r.label), ["claude:1", "codex:2"]);
+  assert.deepEqual(projected.readersByPageId.get("page-shared")?.map((r) => r.label), ["claude:1", "codex:2"]);
 });
