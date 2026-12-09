@@ -164,7 +164,6 @@ import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
 import { isSafeMessageImageSrc } from "./attachment-media-type";
-import { DOCUMENT_PROSE_EDIT_CLASS } from "./document-prose-typography";
 import {
   attachmentIdFromImageSrc,
   captureTableScrollOffsets,
@@ -606,40 +605,17 @@ class InlineMediaPortalRegistry {
   }
 }
 
+// Prose typography (`h1..h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `a`, `s`, `hr`, inline `code`, `table`/`th`/`td`,
+// first-child resets) comes from the single shared `DOCUMENT_PROSE_CONTAINER_CLASS` inside `RICH_MESSAGE_CLASS_NAME`.
+// This constant holds ONLY ProseMirror-editor-specific rules (focus outline, picture-row separator, editable `<pre>`).
 const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "app-live-block-editor outline-none pb-0 whitespace-normal [font-variant-ligatures:normal] [font-feature-settings:normal]",
-  // Paragraphs & nested container first-child resets (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + `.page-document` 8px rhythm + first:mt-0 on all blocks inside blockquote / li>div / table cells, including when a leading ProseMirror-widget/gapcursor precedes the first content node)
-  "[&_p]:mt-2 [&_p]:mb-0 [&_p]:whitespace-pre-wrap [&_li>div>*:first-child]:mt-0 [&_li>div>.ProseMirror-widget:first-child+*]:mt-0 [&_blockquote>*:first-child]:mt-0 [&_blockquote>.ProseMirror-widget:first-child+*]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
-  // Horizontal multi-attachment picture row (matches read-mode `inline-pictures.tsx` `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
+  // Horizontal multi-attachment picture row (matches read-mode `.message-picture-row`; pull ProseMirror-separator out of flex flow so gap-2 never offsets pictures)
   "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment,.message-picture)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
-  // Headings, lists, blockquotes, links, inline formatting, dividers, inline code, tables (single source of truth in document-prose-typography.ts)
-  DOCUMENT_PROSE_EDIT_CLASS.h1,
-  DOCUMENT_PROSE_EDIT_CLASS.h2,
-  DOCUMENT_PROSE_EDIT_CLASS.h3,
-  DOCUMENT_PROSE_EDIT_CLASS.h4,
-  DOCUMENT_PROSE_EDIT_CLASS.h5,
-  DOCUMENT_PROSE_EDIT_CLASS.h6,
-  DOCUMENT_PROSE_EDIT_CLASS.ul,
-  DOCUMENT_PROSE_EDIT_CLASS.ol,
-  "[&_li+li]:mt-1 [&_li_ul]:mt-1 [&_li_ol]:mt-1",
-  DOCUMENT_PROSE_EDIT_CLASS.blockquote,
-  DOCUMENT_PROSE_EDIT_CLASS.a,
-  "[&_strong]:font-bold [&_em]:italic",
-  DOCUMENT_PROSE_EDIT_CLASS.del,
-  DOCUMENT_PROSE_EDIT_CLASS.hr,
-  "[&_img]:max-w-full",
-  DOCUMENT_PROSE_EDIT_CLASS.inlineCode,
-  // Fenced code blocks (matches MarkdownPre + MarkdownCodeLanguage height, radius & formatted label)
+  // Fenced code blocks (matches MarkdownCodeBlock height, radius & formatted label)
   "[&_pre]:mt-2 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
   "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
   "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
-  // Tables: scroll wrapper comes from liveBlockTableView (same .message-table-scroll as view mode)
-  "[&_table]:table-auto [&_table]:overflow-visible",
-  DOCUMENT_PROSE_EDIT_CLASS.th,
-  DOCUMENT_PROSE_EDIT_CLASS.td,
-  "[&_th:last-child]:pr-0 [&_td:last-child]:pr-0 [&_tr:last-child>td]:border-b-0",
-  // First top-level child always flush with row top (including when gapCursor() / widgets precede pos 0)
-  "[&>*:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+.ProseMirror-widget+*]:mt-0",
 );
 
 /**

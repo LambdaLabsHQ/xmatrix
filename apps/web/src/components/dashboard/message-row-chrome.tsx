@@ -2,11 +2,9 @@
 
 import { Fragment, useCallback, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import ReactMarkdown from "react-markdown";
 import { AlertTriangle, FileText, Hash } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
-import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
@@ -34,7 +32,7 @@ import { reactionReactorsSummary } from "./timeline-view-model";
 import { attachmentSource, loadAttachmentBlob } from "./workspace-shell-helpers";
 import type { TimelineItem } from "./workspace-shell-message-model";
 import { formatFileSize, MachineRunFailureNotice } from "./workspace-shell-recovered";
-import { messageMarkdownComponents } from "./workspace-shell-rich-message";
+import { RichMessageContent } from "./workspace-shell-rich-message";
 
 export function TimelineHeightProbe({ deeper = 5 }: { deeper?: number }) {
   const probe = { [TIMELINE_HEIGHT_PROBE_ATTRIBUTE]: "" };
@@ -185,8 +183,8 @@ export function MarkdownAttachmentViewer({ attachment }: { attachment: ChannelAt
             {userErrorMessage(query.error, "Couldn't load this file")}
           </div>
         ) : query.data ? (
-          <div className="rich-message max-w-none text-[15px] leading-[1.75]">
-            <ReactMarkdown remarkPlugins={markdownRemarkPlugins} components={messageMarkdownComponents}>{query.data}</ReactMarkdown>
+          <div className="max-w-none [&_.rich-message]:mt-0 [&_.rich-message]:leading-[1.75]">
+            <RichMessageContent body={query.data} />
           </div>
         ) : (
           <ContentSkeleton label="Loading Markdown" lines={6} />

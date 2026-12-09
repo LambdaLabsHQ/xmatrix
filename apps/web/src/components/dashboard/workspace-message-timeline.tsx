@@ -376,7 +376,7 @@ import {
   TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS,
   TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX,
 } from "./workspace-shell-constants";
-import { createMessageMarkdownComponents, isLongMessageBody } from "./workspace-shell-formatters";
+import { isLongMessageBody } from "./workspace-shell-formatters";
 import {
   attachmentDownloadHref,
   attachmentDownloadName,
@@ -3481,7 +3481,6 @@ const MessageRow = memo(function MessageRow({
     message.senderKind,
   );
   const nonOperationalRanges = useMemo(() => (/[@＠]/u.test(displayBody) ? nonOperationalMentionRanges(displayBody) : []), [displayBody]);
-  const markdownComponents = useMemo(() => createMessageMarkdownComponents(onOpenInternalAppLink), [onOpenInternalAppLink]);
   const connectorInvocation = useMemo(() => (contextOnly || message.editedAt ? undefined : parseConnectorInvocation(displayBody)),
     [contextOnly, message.editedAt, displayBody]);
   const controlInvocations = useMemo(() => (contextOnly || message.editedAt ? [] : parseAgentControlInvocations(displayBody)),
@@ -3946,7 +3945,7 @@ const MessageRow = memo(function MessageRow({
   } else if (supportHandoff) {
     baseCardBody = (
       <SupportHandoffCard card={supportHandoff} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
-        body={<RichMessageContent body={displayBody} components={markdownComponents} />} />
+        body={<RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />} />
     );
   } else if (crossSpaceRead) {
     baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
@@ -3966,7 +3965,7 @@ const MessageRow = memo(function MessageRow({
     const nornNotice = message.commandNotices?.[0];
     baseCardBody = (
       <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
-        render={(text) => <RichMessageContent body={text} components={markdownComponents} />}
+        render={(text) => <RichMessageContent body={text} onOpenInternalAppLink={onOpenInternalAppLink} />}
         onHandleInSidePanel={handleThisCardInSidePanel}
         {...(activeCardCursors.length ? {
           liveCursors: activeCardCursors,
@@ -4024,7 +4023,7 @@ const MessageRow = memo(function MessageRow({
       <HarnessSignedOutNotice signedOut={signedOutNotice.signedOut} requestedBy={signedOutNotice.requestedBy}
         spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
         onSignedIn={signedOutNotice.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOutNotice.summon!.sourceMessageId, signedOutNotice.summon!.sourceMention))}
-        notice={<RichMessageContent body={displayBody} components={markdownComponents} />} />
+        notice={<RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />} />
     );
   } else if (offlineNotice) {
     baseCardBody = (
@@ -4062,7 +4061,7 @@ const MessageRow = memo(function MessageRow({
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
-        <ConnectorReceiptCard entries={connectorReceipt} collapsed={receiptCollapsible && !expanded} components={markdownComponents}
+        <ConnectorReceiptCard entries={connectorReceipt} collapsed={receiptCollapsible && !expanded} onOpenInternalAppLink={onOpenInternalAppLink}
           {...(channel && message.messageId && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string"
             ? { privateResult: { channelId: channel.id, messageId: message.messageId, ownerUserId: message.metadata.xmatrixPrivateConnectorResultOwner, token } } : {})} />
         {channel && token && !contextOnly && message.messageId && message.sequence && connectorReceiptFixesOf(message.metadata).length ? (
@@ -4078,7 +4077,7 @@ const MessageRow = memo(function MessageRow({
 
   const cardBody = supportOffer && !supportOfferInCard ? (
     <div className="app-paper-card space-y-2">
-      {baseCardBody ?? <RichMessageContent body={displayBody} components={markdownComponents} />}
+      {baseCardBody ?? <RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />}
       {supportOffer}
     </div>
   ) : baseCardBody;
@@ -4175,14 +4174,14 @@ const MessageRow = memo(function MessageRow({
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
   const renderProgramText = useCallback(
-    (text: string) => <RichMessageContent body={text} components={markdownComponents} />,
-    [markdownComponents],
+    (text: string) => <RichMessageContent body={text} onOpenInternalAppLink={onOpenInternalAppLink} />,
+    [onOpenInternalAppLink],
   );
   const connectorResults = message.connectorResults;
   const connectorChip = useMemo(() => connectorResults?.length ? (invocation: ConnectorInvocation, text: string) => (
-    <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} components={markdownComponents}
+    <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} onOpenInternalAppLink={onOpenInternalAppLink}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
-  ) : undefined, [connectorResults, markdownComponents, channel, token]);
+  ) : undefined, [connectorResults, onOpenInternalAppLink, channel, token]);
   const activeInlineCursor = useMemo<{
     readonly actorId: string;
     readonly color: string;
@@ -4512,14 +4511,14 @@ const MessageRow = memo(function MessageRow({
       body: hasCardBody ? "" : (parsedReductionRequest ? parsedReductionRequest.content : displayBody),
       collapsed: false,
       streaming: isActivelyStreaming,
-      components: markdownComponents,
+      onOpenInternalAppLink,
       connector: connectorInvocation,
       connectorChip,
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
       ...(readInlineComments.visualLineBreaks ? { visualLineBreaks: readInlineComments.visualLineBreaks } : {}),
     }),
-    [hasCardBody, parsedReductionRequest, displayBody, isActivelyStreaming, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
+    [hasCardBody, parsedReductionRequest, displayBody, isActivelyStreaming, onOpenInternalAppLink, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections, readInlineComments.visualLineBreaks],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];

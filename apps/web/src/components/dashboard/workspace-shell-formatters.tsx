@@ -1,8 +1,5 @@
 "use client";
 import {
-  GITHUB_FILE_REFERENCE_SCHEME,
-  gitHubFileUrl,
-  parseGitHubFileReference,
   usageWithoutQuota,
   accountQuotaUsageFromCandidates,
   agentModelEntry,
@@ -15,13 +12,7 @@ import {
 export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
 export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
 import { commentBodyForPreview } from "./reduction-request";
-import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
-import { DOCUMENT_PROSE_READ_CLASS } from "./document-prose-typography";
-import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
-import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
-import { useMessageProgramFlow } from "./message-program-flow";
-import { MediaLink } from "./media-player";
-import { MessageMarkdownImage } from "./message-markdown-image";
+import { isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
 import { formatInstant, formatZonedDateTime } from "./time-display";
 
 import { messageRichMetadata } from "./workspace-shell-message-model";
@@ -47,28 +38,7 @@ export type {
   UsageLimitSummary,
 } from "./workspace-shell-domain-types";
 
-import {
-  Children,
-  isValidElement,
-  useEffect,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-} from "react";
-
-import { type Components } from "react-markdown";
-
-import {
-  Braces,
-  Check,
-  Copy,
-  FileCode2,
-  Terminal,
-} from "lucide-react";
-
-import { NonOperationalMentions, renderMentionChildren, useMarkdownSourceBaseOffset } from "@/components/dashboard/mention-read-chip";
-import { commentPassageAttribute } from "./mention-source-offsets";
-import { MessageReferenceChip, RequestReferenceBlock } from "@/components/dashboard/page-reference-chip";
-import { loneMessageReference, withoutDiscussionHeads } from "@xmatrix/protocol";
+import { withoutDiscussionHeads } from "@xmatrix/protocol";
 
 import {
   type AgentTraceTimelineBlock,
@@ -81,10 +51,6 @@ import {
   type DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 
-import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
-import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
-import { isShortCell } from "../pages/page-table-cells";
-import { RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { AGENT_PRESETS } from "@xmatrix/protocol";
 
 import type {
@@ -110,230 +76,6 @@ export function collapsedMessagePreview(body: string): string {
     : normalized;
   if (lineLimited.length <= COLLAPSED_MESSAGE_PREVIEW_LENGTH) return lineLimited;
   return lineLimited.slice(0, COLLAPSED_MESSAGE_PREVIEW_LENGTH);
-}
-
-function isTaskCheckboxElement(child: React.ReactNode): boolean {
-  return isValidElement<{ type?: unknown }>(child) && child.props.type === "checkbox";
-}
-
-const markdownComponentsByHandler = new WeakMap<(href: string) => boolean, Components>();
-
-type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";
-
-function useCommentPassageProps(node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } }) {
-  return commentPassageAttribute(node?.position, useMarkdownSourceBaseOffset());
-}
-
-function CommentPassage<T extends CommentPassageTag>({
-  as,
-  node,
-  children,
-  ...rest
-}: {
-  as: T;
-  node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } };
-  children?: React.ReactNode;
-} & Omit<React.ComponentPropsWithoutRef<T>, "children">) {
-  const Tag = as as React.ElementType;
-  return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
-}
-
-export function createMessageMarkdownComponents(
-  onOpenInternalAppLink?: (href: string) => boolean
-): Components {
-  if (onOpenInternalAppLink) {
-    const cached = markdownComponentsByHandler.get(onOpenInternalAppLink);
-    if (cached) return cached;
-  }
-  const components: Components = {
-  // Typography matches `.page-document` (page-document.css) via shared DOCUMENT_PROSE_READ_CLASS.
-  h1: ({ children, node }) => <CommentPassage as="h1" node={node} className={DOCUMENT_PROSE_READ_CLASS.h1}>{renderMentionChildren(children, node)}</CommentPassage>,
-  h2: ({ children, node }) => <CommentPassage as="h2" node={node} className={DOCUMENT_PROSE_READ_CLASS.h2}>{renderMentionChildren(children, node)}</CommentPassage>,
-  h3: ({ children, node }) => <CommentPassage as="h3" node={node} className={DOCUMENT_PROSE_READ_CLASS.h3}>{renderMentionChildren(children, node)}</CommentPassage>,
-  h4: ({ children, node }) => <CommentPassage as="h4" node={node} className={DOCUMENT_PROSE_READ_CLASS.h4}>{renderMentionChildren(children, node)}</CommentPassage>,
-  h5: ({ children, node }) => <CommentPassage as="h5" node={node} className={DOCUMENT_PROSE_READ_CLASS.h5}>{renderMentionChildren(children, node)}</CommentPassage>,
-  h6: ({ children, node }) => <CommentPassage as="h6" node={node} className={DOCUMENT_PROSE_READ_CLASS.h6}>{renderMentionChildren(children, node)}</CommentPassage>,
-  hr: () => <hr className={DOCUMENT_PROSE_READ_CLASS.hr} />,
-  // Mentions carry read state, so body text runs pass through the mention
-  // renderer. Code spans keep their children untouched.
-  p: ({ children, node }) => {
-    // A delivery's "**Request** `request:<ref>`" line is the request itself: it is shown in full, as paragraphs.
-    const delivered = /^Request\s+(request:\S+)$/u.exec(markdownTextContent(children).trim());
-    const span = delivered && node?.children.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
-    if (span?.kind === "request") return <RequestReferenceBlock requestRef={span.requestRef} />;
-    const splitGroup = typeof node?.properties?.dataCommentSplitGroup === "string"
-      ? node.properties.dataCommentSplitGroup
-      : undefined;
-    const splitPart = typeof node?.properties?.dataCommentSplitPart === "string"
-      ? node.properties.dataCommentSplitPart
-      : undefined;
-    const embeddedGitHubFiles = extractParagraphGitHubFiles(node as Parameters<typeof extractParagraphGitHubFiles>[0]);
-    const paragraph = (
-      <CommentPassage
-        as="p"
-        node={node}
-        {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
-        {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
-        className={splitPart === "cont" ? "mt-0 whitespace-pre-wrap" : RICH_MESSAGE_PARAGRAPH_CLASS_NAME}
-      >
-        {renderMentionChildren(children, node)}
-      </CommentPassage>
-    );
-    if (embeddedGitHubFiles.length === 0) return paragraph;
-    return (
-      <>
-        {paragraph}
-        <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />
-      </>
-    );
-  },
-  blockquote: ({ children }) => (
-    <blockquote className={DOCUMENT_PROSE_READ_CLASS.blockquote}>
-      <NonOperationalMentions>{children}</NonOperationalMentions>
-    </blockquote>
-  ),
-  ul: ({ children }) => <ul className={DOCUMENT_PROSE_READ_CLASS.ul}>{children}</ul>,
-  ol: ({ children, start }) => <ol start={start} className={DOCUMENT_PROSE_READ_CLASS.ol}>{children}</ol>,
-  li: ({ children, node, className }) => {
-    const rendered = renderMentionChildren(children, node);
-    if (!className?.includes("task-list-item")) {
-      return <CommentPassage as="li" node={node}>{rendered}</CommentPassage>;
-    }
-    const items = Children.toArray(rendered);
-    if (items.length > 0 && isTaskCheckboxElement(items[0])) {
-      const checked = isValidElement<{ checked?: unknown }>(items[0]) && Boolean(items[0].props.checked);
-      return (
-        <CommentPassage as="li" node={node} className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]" data-checked={String(checked)}>
-          {items[0]}
-          <div className={checked ? "min-w-0 flex-1 text-muted-foreground" : "min-w-0 flex-1"}>{items.slice(1)}</div>
-        </CommentPassage>
-      );
-    }
-    const looseFirstChild = items[0];
-    const looseCheckbox = isValidElement<{ children?: React.ReactNode }>(looseFirstChild)
-      ? Children.toArray(looseFirstChild.props.children).find(isTaskCheckboxElement)
-      : undefined;
-    const looseChecked = isValidElement<{ checked?: unknown }>(looseCheckbox) && Boolean(looseCheckbox.props.checked);
-    return (
-      <CommentPassage
-        as="li"
-        node={node}
-        className={
-          looseChecked
-            ? "task-list-item list-none -ml-[1.5em] pl-[1.55em] text-muted-foreground [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
-            : "task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
-        }
-        data-checked={String(looseChecked)}
-      >
-        {rendered}
-      </CommentPassage>
-    );
-  },
-  a: ({ href, children }) => {
-    if (typeof href === "string" && href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) {
-      const reference = parseGitHubFileReference(href);
-      if (reference) {
-        return (
-          <a
-            href={gitHubFileUrl(reference)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="page-github-file-link"
-          >
-            {children}
-          </a>
-        );
-      }
-    }
-    const safeHref = typeof href === "string" && isSafeRichTextHref(href) ? href : undefined;
-    if (!safeHref) return <>{children}</>;
-    if (directMediaLink(safeHref)) return <MediaLink href={safeHref}>{children}</MediaLink>;
-    const handleClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
-      if (
-        !onOpenInternalAppLink ||
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      ) {
-        return;
-      }
-      if (onOpenInternalAppLink(safeHref)) {
-        event.preventDefault();
-      }
-    };
-    return (
-      <a href={safeHref} target="_blank" rel="noreferrer" className={DOCUMENT_PROSE_READ_CLASS.a} onClick={handleClick}>
-        {children}
-      </a>
-    );
-  },
-  img: ({ src, alt }) => {
-    if (typeof src !== "string" || !isSafeMessageImageSrc(src)) return null;
-    return <MessageMarkdownImage src={src} alt={typeof alt === "string" ? alt : ""} />;
-  },
-  // A fenced block's own code element is drawn by MarkdownPre; this is only the inline span.
-  code: ({ children }) => {
-    // Agents often wrap `page:<id>` or `channel:<id>` in backticks; promote a lone reference to the same live chip.
-    const span = loneMessageReference(markdownTextContent(children));
-    if (span) return <MessageReferenceChip span={span} />;
-    return <code className={DOCUMENT_PROSE_READ_CLASS.inlineCode}>{children}</code>;
-  },
-  pre: MarkdownPre,
-  table: ({ children, node }) => (
-    <CommentPassage as="div" node={node} className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
-      <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
-    </CommentPassage>
-  ),
-  th: ({ children, node }) => <CommentPassage as="th" node={node} scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className={DOCUMENT_PROSE_READ_CLASS.th}>{renderMentionChildren(children, node)}</CommentPassage>,
-  td: ({ children, node }) => <CommentPassage as="td" node={node} data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className={DOCUMENT_PROSE_READ_CLASS.td}>{renderMentionChildren(children, node)}</CommentPassage>,
-  del: ({ children }) => <del className={DOCUMENT_PROSE_READ_CLASS.del}><NonOperationalMentions>{children}</NonOperationalMentions></del>,
-  span: ({ children, node: _node, ...props }) => {
-    const isSelection = "data-collaborative-selection" in props;
-    return <span {...props}>{isSelection ? renderMentionChildren(children) : children}</span>;
-  },
-  section: ({ children, node: _node, ...props }) => <section {...props}><NonOperationalMentions>{children}</NonOperationalMentions></section>,
-  input: ({ checked, type }) =>
-    type === "checkbox" ? (
-      <span
-        data-task-checkbox={checked ? "checked" : "unchecked"}
-        className={
-          checked
-            ? "mt-[0.32em] inline-flex size-[1.05em] shrink-0 items-center justify-center rounded-[0.3em]! border-[1.5px]! border-foreground! bg-foreground! text-background!"
-            : "mt-[0.32em] inline-flex size-[1.05em] shrink-0 items-center justify-center rounded-[0.3em]! border-[1.5px]! border-[color-mix(in_oklch,var(--foreground)_38%,transparent)]! bg-transparent!"
-        }
-      >
-        <input type="checkbox" checked={Boolean(checked)} readOnly tabIndex={-1} className="sr-only" />
-        {checked ? <Check className="size-[0.75em] stroke-[2.6]" aria-hidden="true" /> : null}
-      </span>
-    ) : null,
-  };
-  if (onOpenInternalAppLink) markdownComponentsByHandler.set(onOpenInternalAppLink, components);
-  return components;
-}
-
-export function markdownTextContent(node: React.ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(markdownTextContent).join("");
-  if (node && typeof node === "object" && "props" in node) {
-    return markdownTextContent((node as { props?: { children?: React.ReactNode } }).props?.children);
-  }
-  return "";
-}
-
-export function markdownCodeLanguage(node: React.ReactNode): string {
-  if (!node || typeof node !== "object" || !("props" in node)) return "";
-  const className = (node as { props?: { className?: unknown } }).props?.className;
-  return typeof className === "string" ? /language-([A-Za-z0-9_-]+)/.exec(className)?.[1] || "" : "";
-}
-
-function markdownNornRunIndex(node: React.ReactNode): number | null {
-  if (!node || typeof node !== "object" || !("props" in node)) return null;
-  const raw = (node as { props?: Record<string, unknown> }).props?.["data-norn-run-index"];
-  if (typeof raw !== "string" || !/^\d+$/u.test(raw)) return null;
-  return Number(raw);
 }
 
 /** Pure clipboard helper (no shell reverse deps). */
@@ -369,74 +111,6 @@ export function busiestAgentInstance(
     instances.find((instance) => isOnlinePresence(instance.status)) ||
     instances[0]
   );
-}
-
-const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, source: FileCode2 };
-
-// The language is interface text over the code, an icon and a name in the UI face, never a line that reads as
-// the code's own first line.
-function MarkdownCodeLanguage({ language }: { language: string }) {
-  const label = codeLanguageLabel(language);
-  const Icon = CODE_LANGUAGE_ICONS[label.kind];
-  return (
-    <div className="message-code-language flex min-w-0 items-center gap-1.5 pt-2.5 pr-12 pb-0 pl-3.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground">
-      <Icon aria-hidden className="size-3.5 shrink-0" />
-      <span className="truncate">{label.name}</span>
-    </div>
-  );
-}
-
-export function MarkdownPre({
-  children,
-  node,
-}: {
-  children?: React.ReactNode;
-  node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } };
-}) {
-  const passageProps = useCommentPassageProps(node);
-  const [codeCopied, setCodeCopied] = useState(false);
-
-  useEffect(() => {
-    if (!codeCopied) return;
-    const timeout = window.setTimeout(() => setCodeCopied(false), 1200);
-    return () => window.clearTimeout(timeout);
-  }, [codeCopied]);
-
-  const text = markdownTextContent(children).replace(/\n$/, "");
-  async function copyCodeBlock() {
-    await copyTextToClipboard(text);
-    setCodeCopied(true);
-  }
-
-  const language = markdownCodeLanguage(children);
-  const runBlockIndex = markdownNornRunIndex(children);
-  const highlighted = useHighlightedCode(text, language);
-  // A program's flow stands over its text: what it does, before how it is written.
-  const programFlow = useMessageProgramFlow(language, runBlockIndex);
-  // The block draws its own code element from the text, so a fence without a language never falls through to the
-  // inline span's chip and gets a rim on every line.
-  return (<>
-    {programFlow}
-    <div {...passageProps} className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
-      {language ? <MarkdownCodeLanguage language={language} /> : null}
-      <button
-        type="button"
-        title={codeCopied ? "Copied" : "Copy code"}
-        aria-label={codeCopied ? "Copied" : "Copy code"}
-        onClick={() => void copyCodeBlock()}
-        className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
-      >
-        {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
-      </button>
-      <pre className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`} tabIndex={0}>
-        {highlighted === null ? (
-          <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
-        ) : (
-          <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
-        )}
-      </pre>
-    </div>
-  </>);
 }
 
 export { isSafeMessageImageSrc, isSafeRichTextHref };

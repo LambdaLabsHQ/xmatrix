@@ -2,7 +2,6 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
-import type { Components } from "react-markdown";
 import { useAuth } from "@/lib/auth-context";
 import {
   PRIVATE_CONNECTOR_RESULT_GC_TIME_MS,
@@ -15,17 +14,7 @@ import { parseGmailMessage } from "@/lib/gmail-message";
 import { GmailMessageCard } from "./gmail-message-card";
 import { splitConnectorResult } from "@/lib/connector-result";
 import { ConnectorResultLinkAction } from "./connector-result-link";
-import { messageMarkdownComponents, RichMessageContent } from "./workspace-shell-rich-message";
-import { isSafeRichTextHref } from "./workspace-shell-formatters";
-
-/** Its Markdown is drawn like a message's, but nothing in it loads media from a host the result names. */
-const PRIVATE_RESULT_COMPONENTS: Components = {
-  ...messageMarkdownComponents,
-  img: () => null,
-  a: ({ href, children }) => typeof href === "string" && isSafeRichTextHref(href)
-    ? <a href={href} target="_blank" rel="noreferrer" className="font-medium text-primary underline underline-offset-2">{children}</a>
-    : <>{children}</>,
-};
+import { RichMessageContent } from "./workspace-shell-rich-message";
 
 /** Private values never enter the shared message model, quote/selection actions or Markdown media. */
 export function PrivateConnectorResult({ channelId, messageId, ownerUserId, ownerName, token, compact = false }: {
@@ -72,7 +61,7 @@ export function PrivateConnectorResult({ channelId, messageId, ownerUserId, owne
     </p>}
     {result && <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]">
       <div data-testid="private-connector-result" className="max-h-80 overflow-auto [overflow-wrap:anywhere]">
-        <RichMessageContent body={result.body} components={PRIVATE_RESULT_COMPONENTS} />
+        <RichMessageContent body={result.body} allowExternalMedia={false} />
       </div>
       {result.link && <ConnectorResultLinkAction link={result.link} />}
     </div>}

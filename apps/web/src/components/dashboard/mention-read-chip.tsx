@@ -198,10 +198,6 @@ export function MentionReadMessageScopeProvider({
  * or other markdown elements keeps whatever the author wrote.
  */
 type SourcePosition = { start: number; end: number };
-type MarkdownSourceNode = { children?: readonly { type: string; value?: unknown;
-  position?: { start: { offset?: number }; end: { offset?: number } } }[] };
-
-const INTERACTIVE_TEXT_TRIGGER = /[@＠/:]/u;
 
 /**
  * When `prepareRichMessageContent` parses a top-level Markdown chunk alone
@@ -227,25 +223,6 @@ export function MarkdownSourceBaseOffsetProvider({
 
 export function useMarkdownSourceBaseOffset(): number {
   return useContext(MarkdownSourceBaseOffsetContext);
-}
-
-export function renderMentionChildren(children: ReactNode, node?: MarkdownSourceNode): ReactNode {
-  let cursor = 0;
-  const render = (text: string, key?: number) => {
-    if (!INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
-    let sourcePosition: SourcePosition | null | undefined;
-    if (node) {
-      const index = node.children?.findIndex((child, index) => index >= cursor && child.type === "text" && child.value === text) ?? -1;
-      const position = index >= 0 ? node.children?.[index]?.position : undefined;
-      if (index >= 0) cursor = index + 1;
-      sourcePosition = typeof position?.start.offset === "number" && typeof position.end.offset === "number"
-        ? { start: position.start.offset, end: position.end.offset } : null;
-    }
-    return <MentionRichText key={key} text={text} sourcePosition={sourcePosition} />;
-  };
-  if (typeof children === "string") return render(children);
-  if (!Array.isArray(children)) return children;
-  return children.map((child, index) => typeof child === "string" ? render(child, index) : child);
 }
 
 export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown = false, sourcePosition }: {

@@ -165,8 +165,8 @@
 .page-document ol { list-style: decimal; padding-left: 1.5em; }
 .page-document li + li { margin-top: 4px; }
 .page-document li > :is(ul, ol) { margin-top: 4px; }
-:is(.page-document, .app-live-block-editor) li.page-task { list-style: none; margin-left: -1.5em; display: flex; gap: 0.5em; align-items: flex-start; }
-:is(.page-document, .app-live-block-editor) li.page-task > input {
+:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task { list-style: none; margin-left: -1.5em; display: flex; gap: 0.5em; align-items: flex-start; }
+:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > input {
   appearance: none;
   flex: none;
   margin-top: 0.32em;
@@ -178,25 +178,25 @@
   cursor: pointer;
 }
 /* A done task is ticked in ink and its words step back; they stay legible, with their chips, rather than struck. */
-:is(.page-document, .app-live-block-editor) li.page-task > input:checked {
+:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > input:checked {
   border-color: var(--foreground);
   background-color: var(--foreground);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 /* The app's field and background resets reach every input with !important (globals.css); a task's box outranks
    them so it keeps its own paper box and ink tick. */
-html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input {
+html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-document-prose.app-document-prose, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input {
   border-color: color-mix(in oklch, var(--foreground) 38%, transparent) !important;
   background-color: transparent !important;
   background-image: none !important;
 }
-html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input:checked {
+html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-document-prose.app-document-prose, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input:checked {
   border-color: var(--foreground) !important;
   background-color: var(--foreground) !important;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
 }
-:is(.page-document, .app-live-block-editor) li.page-task > div { flex: 1; min-width: 0; }
-:is(.page-document, .app-live-block-editor) li.page-task[data-checked="true"] > div { color: var(--muted-foreground); }
+:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task > div { flex: 1; min-width: 0; }
+:is(.page-document, .app-document-prose, .app-live-block-editor) li.page-task[data-checked="true"] > div { color: var(--muted-foreground); }
 .page-document hr { border: none; border-top: 1px solid var(--border); margin: 1.5em 0; }
 .page-document img { max-width: 100%; border-radius: 6px; }
 /* An image or video pasted into the page (page-media.ts). */

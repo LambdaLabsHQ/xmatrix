@@ -1,0 +1,488 @@
+"use client";
+
+/**
+ * Single-engine React renderer for Channel Read mode directly over
+ * `@xmatrix/protocol`'s `pageSchema` JSON AST (`markdownToPageJson` -> `pageJsonToHast`).
+ *
+ * Read mode and Edit mode (`LiveBlockEditor`) parse Markdown through the exact
+ * same parser (`parseMarkdown`), share the exact same 18-node / 5-mark
+ * `pageSchema` structure, share the exact same single CSS typography contract
+ * (`DOCUMENT_PROSE_CONTAINER_CLASS`), and portal/reuse the exact same React
+ * attachment & external-image components — with ZERO `react-markdown` runtime.
+ */
+import {
+  Fragment,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
+import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
+import {
+  GITHUB_FILE_REFERENCE_SCHEME,
+  gitHubFileUrl,
+  loneMessageReference,
+  parseGitHubFileReference,
+} from "@xmatrix/protocol";
+import { Braces, Check, Copy, FileCode2, Terminal } from "lucide-react";
+import { isShortCell } from "../pages/page-table-cells";
+import { directMediaLink, isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
+import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
+import { INLINE_COMMENT_SLOT_TAG, type SelectionHastNode } from "./collaborative-selection";
+import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
+import { MessagePicture } from "./inline-pictures";
+import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
+import { MediaLink } from "./media-player";
+import { MentionRichText, NonOperationalMentions, useMarkdownSourceBaseOffset } from "./mention-read-chip";
+import { commentPassageAttribute } from "./mention-source-offsets";
+import { MessageMarkdownImage } from "./message-markdown-image";
+import { useMessageProgramFlow } from "./message-program-flow";
+import { attachmentPlaceFromSrc } from "./page-doc-hast";
+import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
+import { copyTextToClipboard } from "./workspace-shell-formatters";
+
+export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
+
+export interface PageHastRenderOptions {
+  readonly onOpenInternalAppLink?: (href: string) => boolean;
+  readonly allowExternalMedia?: boolean;
+  readonly renderCollaborativeCursor?: () => ReactNode;
+  readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
+}
+
+const INTERACTIVE_TEXT_TRIGGER = /[@＠/:]/u;
+const CODE_LANGUAGE_ICONS = { terminal: Terminal, data: Braces, source: FileCode2 };
+
+type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";
+
+function useCommentPassageProps(node?: SelectionHastNode) {
+  return commentPassageAttribute(node?.position, useMarkdownSourceBaseOffset());
+}
+
+function CommentPassage<T extends CommentPassageTag>({
+  as,
+  node,
+  children,
+  ...rest
+}: {
+  as: T;
+  node?: SelectionHastNode;
+  children?: ReactNode;
+} & Omit<React.ComponentPropsWithoutRef<T>, "children">) {
+  const Tag = as as React.ElementType;
+  return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
+}
+
+function MarkdownCodeLanguage({ language }: { readonly language: string }) {
+  const label = codeLanguageLabel(language);
+  const Icon = CODE_LANGUAGE_ICONS[label.kind];
+  return (
+    <div className="message-code-language flex min-w-0 items-center gap-1.5 pt-2.5 pr-12 pb-0 pl-3.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground">
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      <span className="truncate">{label.name}</span>
+    </div>
+  );
+}
+
+function MarkdownCodeBlock({
+  language,
+  runBlockIndex,
+  text,
+  node,
+}: {
+  readonly language: string;
+  readonly runBlockIndex: number | null;
+  readonly text: string;
+  readonly node: SelectionHastNode;
+}) {
+  const passageProps = useCommentPassageProps(node);
+  const [codeCopied, setCodeCopied] = useState(false);
+
+  useEffect(() => {
+    if (!codeCopied) return;
+    const timeout = window.setTimeout(() => setCodeCopied(false), 1200);
+    return () => window.clearTimeout(timeout);
+  }, [codeCopied]);
+
+  async function copyCodeBlock() {
+    await copyTextToClipboard(text);
+    setCodeCopied(true);
+  }
+
+  const highlighted = useHighlightedCode(text, language);
+  const programFlow = useMessageProgramFlow(language, runBlockIndex);
+  return (
+    <>
+      {programFlow}
+      <div
+        {...passageProps}
+        className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0"
+        data-language={language || undefined}
+      >
+        {language ? <MarkdownCodeLanguage language={language} /> : null}
+        <button
+          type="button"
+          title={codeCopied ? "Copied" : "Copy code"}
+          aria-label={codeCopied ? "Copied" : "Copy code"}
+          onClick={() => void copyCodeBlock()}
+          className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
+        >
+          {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+        </button>
+        <pre
+          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
+          tabIndex={0}
+        >
+          {highlighted === null ? (
+            <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
+          ) : (
+            <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          )}
+        </pre>
+      </div>
+    </>
+  );
+}
+
+function hastTextContent(node: SelectionHastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (!node.children?.length) return "";
+  let out = "";
+  for (const child of node.children) out += hastTextContent(child);
+  return out;
+}
+
+function parseInlineStyle(raw: unknown): CSSProperties | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const style: Record<string, string> = {};
+  for (const decl of raw.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon < 0) continue;
+    const prop = decl.slice(0, colon).trim().replace(/-([a-z])/gu, (_m, c: string) => c.toUpperCase());
+    const value = decl.slice(colon + 1).trim();
+    if (prop && value) style[prop] = value;
+  }
+  return style as CSSProperties;
+}
+
+function toSpanDomProps(properties: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!properties) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (value === undefined || value === null) continue;
+    if (key === "className") {
+      out.className = Array.isArray(value) ? value.join(" ") : String(value);
+    } else if (key === "style") {
+      out.style = parseInlineStyle(value);
+    } else if (key === "title") {
+      out.title = String(value);
+    } else if (key.startsWith("data") && key.length > 4) {
+      const attr = `data-${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
+      out[attr] = String(value);
+    } else if (key.startsWith("data-")) {
+      out[key] = String(value);
+    }
+  }
+  return out;
+}
+
+function renderTextLeaf(node: SelectionHastNode, key: number, mentionsActive: boolean): ReactNode {
+  const text = node.value ?? "";
+  if (!mentionsActive || !INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  const sourcePosition = typeof start === "number" && typeof end === "number" ? { start, end } : null;
+  return <MentionRichText key={key} text={text} sourcePosition={sourcePosition} />;
+}
+
+function renderHastChildren(
+  children: readonly SelectionHastNode[] | undefined,
+  options: PageHastRenderOptions,
+  mentionsActive: boolean,
+): ReactNode {
+  if (!children || children.length === 0) return null;
+  if (children.length === 1) {
+    return renderHastNode(children[0]!, 0, options, mentionsActive);
+  }
+  return children.map((child, index) => renderHastNode(child, index, options, mentionsActive));
+}
+
+function renderHastNode(
+  node: SelectionHastNode,
+  key: number,
+  options: PageHastRenderOptions,
+  mentionsActive: boolean,
+): ReactNode {
+  if (node.type === "text") {
+    return renderTextLeaf(node, key, mentionsActive);
+  }
+  if (node.type === "root") {
+    return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive)}</Fragment>;
+  }
+  if (node.type !== "element") return null;
+
+  const props = node.properties ?? {};
+  const allowExternalMedia = options.allowExternalMedia !== false;
+
+  switch (node.tagName) {
+    case PAGE_DOC_COLLABORATIVE_CURSOR_TAG:
+      return <Fragment key={key}>{options.renderCollaborativeCursor?.() ?? null}</Fragment>;
+    case INLINE_COMMENT_SLOT_TAG: {
+      const rawIds = typeof props["data-comment-ids"] === "string"
+        ? props["data-comment-ids"]
+        : typeof props.dataCommentIds === "string"
+          ? props.dataCommentIds
+          : undefined;
+      return <Fragment key={key}>{options.renderInlineCommentSlot?.(rawIds) ?? null}</Fragment>;
+    }
+    case "h1":
+    case "h2":
+    case "h3":
+    case "h4":
+    case "h5":
+    case "h6":
+      return (
+        <CommentPassage key={key} as={node.tagName} node={node}>
+          {renderHastChildren(node.children, options, true)}
+        </CommentPassage>
+      );
+    case "hr":
+      return <hr key={key} />;
+    case "p": {
+      if (props.dataPictureRow === "true") {
+        return (
+          <div key={key} className="message-picture-row flex flex-wrap gap-2 not-first:mt-2.5 [&+*]:mt-2.5">
+            {renderHastChildren(node.children, options, false)}
+          </div>
+        );
+      }
+      // A delivery's "**Request** `request:<ref>`" line is the request itself: shown in full as paragraphs.
+      const delivered = /^Request\s+(request:\S+)$/u.exec(hastTextContent(node).trim());
+      const span = delivered && node.children?.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
+      if (span?.kind === "request") {
+        return <RequestReferenceBlock key={key} requestRef={span.requestRef} />;
+      }
+      const splitGroup = typeof props.dataCommentSplitGroup === "string" ? props.dataCommentSplitGroup : undefined;
+      const splitPart = typeof props.dataCommentSplitPart === "string" ? props.dataCommentSplitPart : undefined;
+      const embeddedGitHubFiles = extractParagraphGitHubFiles(node);
+      const paragraph = (
+        <CommentPassage
+          key={key}
+          as="p"
+          node={node}
+          {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
+          {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
+          className={splitPart === "cont" ? "mt-0! whitespace-pre-wrap" : undefined}
+        >
+          {renderHastChildren(node.children, options, true)}
+        </CommentPassage>
+      );
+      if (embeddedGitHubFiles.length === 0) return paragraph;
+      return (
+        <Fragment key={key}>
+          {paragraph}
+          <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />
+        </Fragment>
+      );
+    }
+    case "blockquote":
+      return (
+        <blockquote key={key}>
+          <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
+        </blockquote>
+      );
+    case "ul":
+      return <ul key={key}>{renderHastChildren(node.children, options, true)}</ul>;
+    case "ol": {
+      const start = typeof props.start === "number" ? props.start : undefined;
+      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true)}</ol>;
+    }
+    case "li": {
+      const dataChecked = typeof props.dataChecked === "string" ? props.dataChecked : undefined;
+      const children = renderHastChildren(node.children, options, true);
+      if (dataChecked === "true" || dataChecked === "false") {
+        const checked = dataChecked === "true";
+        return (
+          <CommentPassage key={key} as="li" node={node} className="page-task" data-checked={dataChecked}>
+            <input
+              type="checkbox"
+              checked={checked}
+              readOnly
+              tabIndex={-1}
+              data-task-checkbox={checked ? "checked" : "unchecked"}
+            />
+            <div>{children}</div>
+          </CommentPassage>
+        );
+      }
+      return (
+        <CommentPassage key={key} as="li" node={node}>
+          <div>{children}</div>
+        </CommentPassage>
+      );
+    }
+    case "pre": {
+      if (props.dataMarkdown === "") {
+        return <pre key={key} data-markdown="">{hastTextContent(node)}</pre>;
+      }
+      const language = typeof props.dataLanguage === "string" ? props.dataLanguage : "";
+      const rawRunIndex = typeof props.dataNornRunIndex === "string" ? props.dataNornRunIndex : "";
+      const runBlockIndex = /^\d+$/u.test(rawRunIndex) ? Number(rawRunIndex) : null;
+      const text = hastTextContent(node).replace(/\n$/u, "");
+      return (
+        <MarkdownCodeBlock
+          key={key}
+          language={language}
+          runBlockIndex={runBlockIndex}
+          text={text}
+          node={node}
+        />
+      );
+    }
+    case "code": {
+      const text = hastTextContent(node);
+      if (props.dataMarkdown === "") {
+        return <code key={key} data-markdown="">{text}</code>;
+      }
+      const span = loneMessageReference(text);
+      if (span) return <MessageReferenceChip key={key} span={span} />;
+      return <code key={key}>{renderHastChildren(node.children, options, false)}</code>;
+    }
+    case "table":
+      return (
+        <CommentPassage
+          key={key}
+          as="div"
+          node={node}
+          className={MESSAGE_TABLE_SCROLL_CLASS_NAME}
+          tabIndex={tableScrollWrapperTabIndex(false)}
+        >
+          <table className={MESSAGE_TABLE_CLASS_NAME}>
+            {renderHastChildren(node.children, options, true)}
+          </table>
+        </CommentPassage>
+      );
+    case "tbody":
+      return <tbody key={key}>{renderHastChildren(node.children, options, true)}</tbody>;
+    case "tr":
+      return <tr key={key}>{renderHastChildren(node.children, options, true)}</tr>;
+    case "th":
+    case "td": {
+      const align = typeof props.dataAlign === "string"
+        ? (props.dataAlign as CSSProperties["textAlign"])
+        : undefined;
+      const shortCell = isShortCell(hastTextContent(node));
+      return (
+        <CommentPassage
+          key={key}
+          as={node.tagName}
+          node={node}
+          {...(node.tagName === "th" ? { scope: "col" } : {})}
+          style={align ? { textAlign: align } : undefined}
+          data-short-cell={shortCell ? "" : undefined}
+        >
+          {renderHastChildren(node.children, options, true)}
+        </CommentPassage>
+      );
+    }
+    case "a": {
+      const href = typeof props.href === "string" ? props.href : "";
+      const children = renderHastChildren(node.children, options, false);
+      if (href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) {
+        const reference = parseGitHubFileReference(href);
+        if (reference) {
+          return (
+            <a
+              key={key}
+              href={gitHubFileUrl(reference)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="page-github-file-link"
+            >
+              {children}
+            </a>
+          );
+        }
+      }
+      const safeHref = isSafeRichTextHref(href) ? href : undefined;
+      if (!safeHref) return <Fragment key={key}>{children}</Fragment>;
+      if (allowExternalMedia && directMediaLink(safeHref)) {
+        return <MediaLink key={key} href={safeHref}>{children}</MediaLink>;
+      }
+      const title = typeof props.title === "string" ? props.title : undefined;
+      const onOpenInternalAppLink = options.onOpenInternalAppLink;
+      const handleClick = onOpenInternalAppLink
+        ? (event: ReactMouseEvent<HTMLAnchorElement>) => {
+            if (
+              event.defaultPrevented
+              || event.button !== 0
+              || event.metaKey
+              || event.ctrlKey
+              || event.shiftKey
+              || event.altKey
+            ) {
+              return;
+            }
+            if (onOpenInternalAppLink(safeHref)) {
+              event.preventDefault();
+            }
+          }
+        : undefined;
+      return (
+        <a
+          key={key}
+          href={safeHref}
+          title={title}
+          target="_blank"
+          rel="noreferrer"
+          onClick={handleClick}
+        >
+          {children}
+        </a>
+      );
+    }
+    case "img": {
+      const src = typeof props.src === "string" ? props.src : "";
+      const alt = typeof props.alt === "string" ? props.alt : "";
+      const place = attachmentPlaceFromSrc(src);
+      if (place !== null) {
+        return <MessagePicture key={key} place={place} alt={alt} />;
+      }
+      if (!allowExternalMedia || !isSafeMessageImageSrc(src)) return null;
+      return <MessageMarkdownImage key={key} src={src} alt={alt} />;
+    }
+    case "br":
+      return <br key={key} />;
+    case "strong":
+      return <strong key={key}>{renderHastChildren(node.children, options, mentionsActive)}</strong>;
+    case "em":
+      return <em key={key}>{renderHastChildren(node.children, options, mentionsActive)}</em>;
+    case "s":
+    case "del":
+      return (
+        <s key={key}>
+          <NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions>
+        </s>
+      );
+    case "span": {
+      const domProps = toSpanDomProps(props);
+      const isSelection = "data-collaborative-selection" in domProps;
+      return (
+        <span key={key} {...domProps}>
+          {renderHastChildren(node.children, options, isSelection ? true : mentionsActive)}
+        </span>
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+/** Renders a `SelectionHastNode` tree derived from `pageSchema` JSON into React nodes. */
+export function renderPageHastToReact(
+  root: SelectionHastNode,
+  options: PageHastRenderOptions = {},
+): ReactNode {
+  return renderHastChildren(root.children, options, true);
+}
