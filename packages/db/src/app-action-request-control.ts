@@ -39,7 +39,7 @@ export interface XUploadOutcome {
   receipt: string;
   status: "completed" | "failed" | "blocked";
   /** What a completed action gave back, for a program that reads it as its answer. */
-  result?: { summary: string; url?: string };
+  result?: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> };
 }
 
 function uploadOutcomeValue(value: unknown, status: unknown): Omit<XUploadOutcome, "request"> {
@@ -55,11 +55,13 @@ function uploadOutcomeValue(value: unknown, status: unknown): Omit<XUploadOutcom
       (payload.senderId !== undefined && !identifier(payload.senderId))) throw invalid();
   const result = outcome.result as Record<string, unknown> | undefined;
   if (result !== undefined && (!result || typeof result !== "object" || Array.isArray(result) || typeof result.summary !== "string" ||
-      (result.url !== undefined && typeof result.url !== "string"))) throw invalid();
+      (result.url !== undefined && typeof result.url !== "string") ||
+      (result.data !== undefined && (!result.data || typeof result.data !== "object" || Array.isArray(result.data))))) throw invalid();
   return { receipt: outcome.receipt, status: status as XUploadOutcome["status"], payload: {
     messageId: payload.messageId, senderKind: payload.senderKind,
     ...(payload.senderId !== undefined ? { senderId: payload.senderId } : {}),
-  }, ...(result ? { result: { summary: String(result.summary), ...(typeof result.url === "string" ? { url: result.url } : {}) } } : {}) };
+  }, ...(result ? { result: { summary: String(result.summary), ...(typeof result.url === "string" ? { url: result.url } : {}),
+    ...(result.data ? { data: result.data as Record<string, unknown> } : {}) } } : {}) };
 }
 
 function view(row: QueryResultRow) {

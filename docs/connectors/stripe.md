@@ -60,14 +60,11 @@ Every read except `accounts` names an explicit `acct_…` account ID; there is
 no default account.
 
 - `@stripe:accounts:*` — list active OAuth-connected Stripe account IDs in the Space.
-- `@stripe:list_events:<acct_…> [type=…] [limit=1-50] [starting_after=evt_…] [created_gte=…] [created_lte=…]` and `@stripe:get_event:<acct_…>/<evt_…>`
-- `@stripe:list_payment_intents:<acct_…> [customer=cus_…] [limit=1-50] [starting_after=pi_…] [created_gte=…] [created_lte=…]` and `@stripe:get_payment_intent:<acct_…>/<pi_…>` (includes `last_payment_error` code, `decline_code`, and embedded payment method summary)
-- `@stripe:list_invoices:<acct_…> [status=…] [customer=cus_…] [subscription=sub_…] [limit=1-50] [starting_after=in_…] [created_gte=…] [created_lte=…]` and `@stripe:get_invoice:<acct_…>/<in_…>`
-- `@stripe:list_subscriptions:<acct_…> [status=…] [customer=cus_…] [limit=1-50] [starting_after=sub_…] [created_gte=…] [created_lte=…]` and `@stripe:get_subscription:<acct_…>/<sub_…>`
-- `@stripe:list_disputes:<acct_…> [payment_intent=pi_…] [limit=1-50] [starting_after=dp_…] [created_gte=…] [created_lte=…]` and `@stripe:get_dispute:<acct_…>/<dp_…>`
+- `@stripe:api_schema:* [optional keyword]` — list the allowlisted Stripe read routes (`/v1/events`, `/v1/payment_intents`, `/v1/invoices`, `/v1/subscriptions`, `/v1/disputes` and their `/v1/<resource>/{id}` item routes) and pagination/filter conventions.
+- `@stripe:api_read:<acct_…>:/v1/<resource>[/<id>][?limit=10&status=open&starting_after=…] [select=data[].{id,amount_due,status}]` — run an allowlisted read with optional `select=` server-side projection and structured `body: json` output for Norn programs.
 
-All eleven actions are read-only and callable via `xmatrix call` (public or
-`--private`) as well as Channel commands. Endpoints outside those five
+All three actions are read-only and callable via `xmatrix call` (public or
+`--private`) as well as Channel commands and Norn `Actions.read`. Endpoints outside those five
 permissions (such as Checkout Sessions, which require `checkout_session_read`
 in a future Stripe App version) are rejected by the Hub's path allowlist.
 
