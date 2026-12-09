@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@b47d4af28d6913557444e0cdb959fe6b6bd773d6; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The effects shown for review (docs/types.md §8, spec §12 item 5): the effect
  * families a program may perform, and the participant and ref literals that
