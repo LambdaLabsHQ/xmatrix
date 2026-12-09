@@ -1,7 +1,8 @@
 import type { ChannelAttachment } from "@xmatrix/protocol";
-import type {
-  MessageAttachmentMediaProgress,
-  MessageAttachmentMediaStore,
+import {
+  resolvedMessageAttachmentMedia,
+  type MessageAttachmentMediaProgress,
+  type MessageAttachmentMediaStore,
 } from "./message-attachment-media-store";
 import type { MediaDownloadProgressSnapshot } from "./message-media-frame";
 import {
@@ -41,7 +42,7 @@ export function resolveMessageAttachmentPresentation(
   mediaStore: MessageAttachmentMediaStore,
 ): ResolvedMessageAttachmentPresentation {
   const mediaId = relayV2AttachmentMediaIdentity(attachment);
-  const base = mediaId ? mediaStore.resolved.get(mediaId) ?? attachment : attachment;
+  const base = mediaId ? resolvedMessageAttachmentMedia(mediaStore, mediaId) ?? attachment : attachment;
   const display: ChannelAttachment = { ...base, kind: presentationAttachmentKind(base) };
   const source = attachmentSource(display);
   const mediaLoadFailed = mediaId ? mediaStore.failures.has(mediaId) : !source;

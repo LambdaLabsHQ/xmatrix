@@ -820,4 +820,38 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
     VERIFIED_READ_EDIT_COUNTERPARTS,
     "Read-mode markdown components changed without updating the Read/Edit parity manifest & Z3 proof",
   );
+
+  // Closed-world Edit-schema inventory gate:
+  // Every ProseMirror node & mark in `pageSchema` MUST be explicitly accounted for so
+  // adding a new Edit node/mark cannot silently skip Read/Edit parity verification.
+  const { pageSchema } = require("@xmatrix/protocol/page-document");
+  assert.deepEqual(
+    Object.keys(pageSchema.nodes).sort(),
+    [
+      "blockquote",
+      "bullet_list",
+      "code_block",
+      "doc",
+      "hard_break",
+      "heading",
+      "horizontal_rule",
+      "image",
+      "list_item",
+      "markdown",
+      "markdown_inline",
+      "ordered_list",
+      "paragraph",
+      "table",
+      "table_cell",
+      "table_header",
+      "table_row",
+      "text",
+    ],
+    "Edit-mode pageSchema.nodes changed without updating the Read/Edit parity manifest & Z3 proof",
+  );
+  assert.deepEqual(
+    Object.keys(pageSchema.marks).sort(),
+    ["code", "em", "link", "strike", "strong"],
+    "Edit-mode pageSchema.marks changed without updating the Read/Edit parity manifest & Z3 proof",
+  );
 });

@@ -302,8 +302,10 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         this.downloadProgressRefs = { root, heading, bar, detail };
         this.lastSurfaceState = "download_progress";
       }
-      const formatted = formatMediaDownloadProgress(MEDIA_VIDEO_DOWNLOAD_LABEL, resolved?.downloadProgress);
+      const progressLabel = resolved?.downloadProgress ? MEDIA_VIDEO_DOWNLOAD_LABEL : "Loading video";
+      const formatted = formatMediaDownloadProgress(progressLabel, resolved?.downloadProgress);
       const { root, heading, bar, detail } = this.downloadProgressRefs;
+      root.setAttribute("aria-label", progressLabel);
       heading.textContent = formatted.heading;
       if (formatted.percent === null) {
         root.removeAttribute("aria-valuenow");

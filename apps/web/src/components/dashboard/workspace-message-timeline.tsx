@@ -27,7 +27,6 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { Virtuoso, type Components as VirtuosoComponents, type ListItem, type VirtuosoHandle } from "react-virtuoso";
 import {
-  attachmentKind,
   browserPageOf,
   channelPresenceInstances,
   connectorReceiptFixesOf,
@@ -196,13 +195,17 @@ import {
   type MentionReadIndex,
 } from "./mention-read-state";
 import {
-  clearMessageAttachmentMediaProgress,
-  commitMessageAttachmentMedia,
   holdMessageAttachmentMediaStore,
   letGoMessageAttachmentMediaStore,
   messageAttachmentMediaStoreFor,
-  noteMessageAttachmentMediaProgress,
+  resolvedMessageAttachmentMedia,
 } from "./message-attachment-media-store";
+import {
+  recoverChannelAttachmentStreamMedia,
+  resolveChannelAttachmentDownload,
+  resolveChannelAttachmentMedia,
+  shouldEagerlyResolveMessageAttachment,
+} from "./message-attachment-media-loader";
 import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
 import { collectOpenRedexes, resolveDocumentOpeningAnchor } from "./live-redex-index";
 import { FlowGitHubFileContext } from "./flow-github-file-embed";
@@ -3574,57 +3577,28 @@ const MessageRow = memo(function MessageRow({
     }
   }, [mediaStore]);
 
-  const resolveAttachmentMedia = useCallback(async (attachment: ChannelAttachment): Promise<ChannelAttachment> => {
-    if (!message.messageId && attachmentSource(attachment)) return attachment;
-    const identity = relayV2AttachmentMediaIdentity(attachment);
-    if (!identity) return attachment;
-    if (!mediaStore.active || mediaStore.released) throw new Error("Attachment view was closed");
-    const resolved = mediaStore.resolved.get(identity);
-    if (resolved) return resolved;
-    let load = mediaStore.loads.get(identity);
-    if (!load) {
-      const channelId = message.channelId ?? channel?.id;
-      if (!token || !channelId || !message.messageId) {
-        const reason = "Local attachment media is unavailable";
-        mediaStore.failures.set(identity, reason);
-        refreshAttachmentMedia();
-        throw new Error(reason);
-      }
-      load = (async () => {
-        const result = await productMessageAttachmentMediaClient.loadMessageAttachment(
-          token,
-          { channelId, messageId: message.messageId!, attachmentId: attachment.id },
-          (received, total) => noteMessageAttachmentMediaProgress(mediaStore, identity, received, total ?? (attachment.size || null)),
-        );
-        if (!mediaStore.active || mediaStore.released) throw new Error("Attachment view was closed");
-        const objectUrl = URL.createObjectURL(result.body);
-        const next = {
-          ...attachment, ...result.attachment,
-          kind: attachmentKind(result.attachment.mimeType, result.attachment.name),
-          dataUrl: undefined, url: objectUrl, localMediaBlob: result.body,
-        } as ChannelAttachment;
-        if (!commitMessageAttachmentMedia(mediaStore, identity, next, objectUrl, result.body.size)) throw new Error("Attachment view was closed");
-        mediaStore.failures.delete(identity);
-        return next;
-      })().catch((err) => {
-        if (!mediaStore.active || mediaStore.released) throw err;
-        mediaStore.failures.set(identity, "attachment media load failed");
-        throw err;
-      }).finally(() => {
-        mediaStore.loads.delete(identity);
-        clearMessageAttachmentMediaProgress(mediaStore, identity);
-      });
-      mediaStore.loads.set(identity, load);
-    }
-    try {
-      const next = await load;
-      refreshAttachmentMedia();
-      return next;
-    } catch (err) {
-      refreshAttachmentMedia();
-      throw err;
-    }
-  }, [channel?.id, mediaStore, message.channelId, message.messageId, refreshAttachmentMedia, token]);
+  const attachmentMediaContext = useCallback(() => ({
+    client: productMessageAttachmentMediaClient,
+    mediaStore,
+    token,
+    channelId: message.channelId ?? channel?.id,
+    messageId: message.messageId,
+    onUpdate: refreshAttachmentMedia,
+  }), [channel?.id, mediaStore, message.channelId, message.messageId, refreshAttachmentMedia, token]);
+
+  const resolveAttachmentMedia = useCallback(
+    (attachment: ChannelAttachment): Promise<ChannelAttachment> =>
+      resolveChannelAttachmentMedia(attachmentMediaContext(), attachment),
+    [attachmentMediaContext],
+  );
+
+  const recoverAttachmentMedia = useCallback(async (attachment: ChannelAttachment): Promise<boolean> => {
+    const recovered = await recoverChannelAttachmentStreamMedia(attachmentMediaContext(), attachment);
+    if (!recovered) return false;
+    setOpenAttachment((cur) => (cur?.id === attachment.id && mediaStore.active && !mediaStore.released
+      ? { ...recovered, kind: presentationAttachmentKind(recovered) } : cur));
+    return true;
+  }, [attachmentMediaContext, mediaStore]);
 
   useScopedEffect("visit", "row-attachment-mounted", (s) => {
     attachmentMediaMountedRef.current = true;
@@ -3639,7 +3613,11 @@ const MessageRow = memo(function MessageRow({
   useEffect(() => {
     for (const attachment of message.attachments ?? []) {
       presentationAttachmentKind(attachment);
-      if (relayV2AttachmentMediaIdentity(attachment) && !attachmentSource(attachment)) {
+      if (
+        shouldEagerlyResolveMessageAttachment(attachment) &&
+        relayV2AttachmentMediaIdentity(attachment) &&
+        !attachmentSource(attachment)
+      ) {
         void resolveAttachmentMedia(attachment).catch(() => undefined);
       }
     }
@@ -3681,7 +3659,7 @@ const MessageRow = memo(function MessageRow({
 
   async function openMessageAttachment(attachment: ChannelAttachment) {
     const mediaId = relayV2AttachmentMediaIdentity(attachment);
-    const cached = mediaId ? mediaStore.resolved.get(mediaId) : undefined;
+    const cached = mediaId ? resolvedMessageAttachmentMedia(mediaStore, mediaId) : undefined;
     const initial = cached ?? attachment;
     setOpenAttachment({ ...initial, kind: presentationAttachmentKind(initial) });
     if (cached || (!mediaId && attachmentSource(initial))) return;
@@ -3733,9 +3711,14 @@ const MessageRow = memo(function MessageRow({
     return (
       <AttachmentLightbox label={open.name} onRequestClose={() => setOpenAttachment(null)} actions={actions}>
         {open.kind === "video" && !attachmentSource(open) ? (
-          <MediaDownloadProgress label="Downloading video" progress={openProgress} className="app-media-skeleton-stage h-[min(64vh,28rem)] min-h-0 w-[min(72vw,40rem)] bg-black text-white/90" />
+          <MediaDownloadProgress
+            label={openProgress ? "Downloading video" : "Loading video"}
+            progress={openProgress}
+            className="app-media-skeleton-stage h-[min(64vh,28rem)] min-h-0 w-[min(72vw,40rem)] bg-black text-white/90"
+          />
         ) : open.kind === "video" ? (
           <MediaPlayer kind="video" name={open.name} src={attachmentSource(open)} poster={open.thumbnailUrl}
+            onRecoverSource={() => recoverAttachmentMedia(open)}
             className="max-h-[94dvh] max-w-[96vw] bg-black object-contain" autoPlay />
         ) : open.kind === "markdown" && attachmentSource(open) ? (
           <MarkdownAttachmentViewer attachment={open} />
@@ -3748,12 +3731,11 @@ const MessageRow = memo(function MessageRow({
 
   async function downloadMessageAttachment(attachment: ChannelAttachment) {
     try {
-      const ready = await resolveAttachmentMedia(attachment);
-      const href = attachmentDownloadHref(ready);
-      if (!href) return;
+      const resolved = await resolveChannelAttachmentDownload(attachmentMediaContext(), attachment);
+      if (!resolved) return;
       const anchor = document.createElement("a");
-      anchor.href = href;
-      anchor.download = attachmentDownloadName(ready);
+      anchor.href = resolved.href;
+      anchor.download = attachmentDownloadName(resolved.attachment);
       anchor.click();
     } catch { /* row-level unavailable state remains visible */ }
   }
@@ -3879,9 +3861,9 @@ const MessageRow = memo(function MessageRow({
         {playableMediaKind(display.mimeType, display.name) === "audio" ? (
           <div data-inline-edit-bypass="true" className="app-paper-tile p-3">
             <div className="mb-2 truncate text-sm font-medium">{display.name}</div>
-            {source ? <MediaPlayer kind="audio" src={source} name={display.name} />
+            {source ? <MediaPlayer kind="audio" src={source} name={display.name} onRecoverSource={() => recoverAttachmentMedia(display)} />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
-              : <MediaDownloadProgress label="Downloading audio" progress={mediaProgress} className="min-h-16 text-muted-foreground" />}
+              : <MediaDownloadProgress label={mediaProgress ? "Downloading audio" : "Loading audio"} progress={mediaProgress} className="min-h-16 text-muted-foreground" />}
             <button type="button" className="mt-2 text-xs text-primary underline" onClick={() => void downloadMessageAttachment(display)}>
               Download {display.name}
             </button>
@@ -3890,7 +3872,9 @@ const MessageRow = memo(function MessageRow({
           <MessageVideoAttachment name={display.name} source={source} poster={display.thumbnailUrl}
             width={width} height={height} mediaLoadFailed={mediaLoadFailed} mediaProgress={mediaProgress}
             mediaStore={mediaStore} onOpen={() => void openMessageAttachment(display)}
-            onDownload={() => void downloadMessageAttachment(display)} unavailable={<AttachmentMediaUnavailable />}
+            onDownload={() => void downloadMessageAttachment(display)}
+            onRecoverSource={() => recoverAttachmentMedia(display)}
+            unavailable={<AttachmentMediaUnavailable />}
             uploadOverlay={upload ? <SentUploadProgress upload={upload} media /> : undefined} />
         ) : display.kind === "markdown" || display.kind === "file" ? (
           <button type="button" title={`${display.kind === "markdown" ? "Open" : "Download"} ${display.name}`}

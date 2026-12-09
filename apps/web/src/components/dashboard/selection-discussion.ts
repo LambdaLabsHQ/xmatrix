@@ -56,8 +56,11 @@ export function quotedMessage<T extends { start: number; end: number }>(quote: D
     ({ ...selection, start: selection.start + head.length, end: selection.end + head.length })) };
 }
 
-/** A link to a page of this app (`…/pages?page=<id>`), as a page's discussion links back to it. */
-const PAGE_LINK = /\/pages\?(?:[^#]*&)?page=/u;
+/**
+ * A link to a real page of this app (`…/pages?page=<id>`), excluding the Overview
+ * board (`page=overview`) which has no margin anchor header above its docked thread.
+ */
+const PAGE_LINK = /\/pages\?(?:[^#]*&)?page=(?!overview(?:&|$|#))/u;
 
 /**
  * A message as a page's margin thread or a preview shows it. A page

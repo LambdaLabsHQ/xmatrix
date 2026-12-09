@@ -185,3 +185,52 @@ test("ProductMessageAttachmentMediaClient reports download progress against the 
   assert.deepEqual(reports, [[0, 5], [3, 5], [5, 5]]);
   assert.equal(result.body.size, 5);
 });
+
+test("ProductMessageAttachmentMediaClient prefers direct Hub for stream tickets and blob reads, falling back to proxy on 401/426", async () => {
+  const { ProductMessageAttachmentMediaClient } = require("./product-message-attachment-media.ts");
+  const urls = [];
+  const direct = () => ({ origin: "https://xmatrix-hub.example", headers: { "x-xmatrix-client-version": "1.0.0" } });
+  const directClient = new ProductMessageAttachmentMediaClient(async (url) => {
+    urls.push(String(url));
+    if (String(url).endsWith("/stream-ticket")) {
+      return Response.json({
+        ticket: "signed-ticket-1",
+        expiresAt: "2026-12-09T14:00:00.000Z",
+        attachment: { id: "vid-1", name: "clip.mp4", mimeType: "video/mp4", size: 40_000_000, version: 1 },
+      });
+    }
+    return new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { "content-type": "image/png", "x-xmatrix-attachment-id": "img-1", "x-xmatrix-attachment-size": "3", "x-xmatrix-attachment-version": "1" },
+    });
+  }, null, direct);
+
+  const stream = await directClient.requestMediaStreamUrl("tok", { channelId: "c", messageId: "m", attachmentId: "vid-1" });
+  assert.equal(stream.url, "https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=signed-ticket-1");
+  const img = await directClient.loadMessageAttachment("tok", { channelId: "c", messageId: "m", attachmentId: "img-1" });
+  assert.equal(img.body.size, 3);
+  assert.deepEqual(urls, [
+    "https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media/stream-ticket",
+    "https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media",
+  ]);
+
+  // Direct Hub rejects with 401 -> retries via Web proxy and binds stream URL to proxy path.
+  const fallbackUrls = [];
+  const fallbackClient = new ProductMessageAttachmentMediaClient(async (url) => {
+    fallbackUrls.push(String(url));
+    if (String(url).startsWith("https://xmatrix-hub.example")) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+    return Response.json({
+      ticket: "proxy-ticket-1",
+      expiresAt: "2026-12-09T14:00:00.000Z",
+      attachment: { id: "vid-1", name: "clip.mp4", mimeType: "video/mp4", size: 40_000_000, version: 1 },
+    });
+  }, null, direct);
+  const fallbackStream = await fallbackClient.requestMediaStreamUrl("tok", { channelId: "c", messageId: "m", attachmentId: "vid-1" });
+  assert.equal(fallbackStream.url, "/api/xmatrix/relay-v2/message-attachments/product-media/stream?ticket=proxy-ticket-1");
+  assert.deepEqual(fallbackUrls, [
+    "https://xmatrix-hub.example/api/relay-v2/message-attachments/product-media/stream-ticket",
+    "/api/xmatrix/relay-v2/message-attachments/product-media/stream-ticket",
+  ]);
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { channelEditMediaSurfaceState } from "@xmatrix/core-mbt";
 import { Download, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -23,7 +23,7 @@ import {
 } from "./message-media-frame";
 
 /** Uses the host browser's decoder, including Chromium in the Electron shell. */
-export function MediaPlayer({ kind, src, name, poster, className, autoPlay = false, onVideoDimensions }: {
+export function MediaPlayer({ kind, src, name, poster, className, autoPlay = false, onVideoDimensions, onRecoverSource }: {
   kind: "video" | "audio";
   src: string;
   name: string;
@@ -31,17 +31,49 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
   className?: string;
   autoPlay?: boolean;
   onVideoDimensions?: (dimensions: { width: number; height: number }) => void;
+  /** Called once per source when playback fails (e.g. expired stream ticket); return true if a fresh URL is loading. */
+  onRecoverSource?: () => Promise<boolean> | boolean;
 }) {
   const [failedSource, setFailedSource] = useState<string | null>(null);
+  const recoverySrcRef = useRef<string | null>(null);
+  const resumeTimeRef = useRef<number>(0);
   if (failedSource === src) {
     return <span role="status" className="flex h-full min-h-16 items-center justify-center bg-muted p-3 text-sm text-muted-foreground">
       This media could not be played. Download it or open the original link.
     </span>;
   }
+  const handleError = (event: React.SyntheticEvent<HTMLMediaElement>) => {
+    if (onRecoverSource && recoverySrcRef.current !== src) {
+      recoverySrcRef.current = src;
+      const currentTime = event.currentTarget.currentTime;
+      if (Number.isFinite(currentTime) && currentTime > 0) {
+        resumeTimeRef.current = currentTime;
+      }
+      void Promise.resolve(onRecoverSource()).then(
+        (recovered) => { if (!recovered) setFailedSource(src); },
+        () => setFailedSource(src),
+      );
+      return;
+    }
+    setFailedSource(src);
+  };
+  const restoreResumeTime = (media: HTMLMediaElement) => {
+    const target = resumeTimeRef.current;
+    if (target > 0) {
+      resumeTimeRef.current = 0;
+      try {
+        if (!Number.isFinite(media.duration) || target < media.duration) {
+          media.currentTime = target;
+        }
+      } catch {
+        // Ignore seek errors if the browser does not yet expose seekable ranges.
+      }
+    }
+  };
   const props = {
     src, controls: true, preload: "metadata", autoPlay,
     "aria-label": name,
-    onError: () => setFailedSource(src),
+    onError: handleError,
   };
   return kind === "video"
     ? <video
@@ -50,14 +82,22 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
         poster={poster}
         playsInline
         className={className}
-        onLoadedMetadata={onVideoDimensions ? (event) => {
-          const { videoWidth, videoHeight } = event.currentTarget;
-          if (videoWidth > 0 && videoHeight > 0) {
-            onVideoDimensions({ width: videoWidth, height: videoHeight });
+        onLoadedMetadata={(event) => {
+          restoreResumeTime(event.currentTarget);
+          if (onVideoDimensions) {
+            const { videoWidth, videoHeight } = event.currentTarget;
+            if (videoWidth > 0 && videoHeight > 0) {
+              onVideoDimensions({ width: videoWidth, height: videoHeight });
+            }
           }
-        } : undefined}
+        }}
       />
-    : <audio key={src} {...props} className="w-full" />;
+    : <audio
+        key={src}
+        {...props}
+        className="w-full"
+        onLoadedMetadata={(event) => restoreResumeTime(event.currentTarget)}
+      />;
 }
 
 function positiveDimension(value: number | undefined): number | undefined {
@@ -79,6 +119,7 @@ export function MessageVideoAttachment({
   mediaStore,
   onOpen,
   onDownload,
+  onRecoverSource,
   unavailable,
   uploadOverlay,
 }: {
@@ -92,6 +133,7 @@ export function MessageVideoAttachment({
   mediaStore: MessageAttachmentMediaStore;
   onOpen: () => void;
   onDownload: () => void;
+  onRecoverSource?: () => Promise<boolean> | boolean;
   unavailable: ReactNode;
   uploadOverlay?: ReactNode;
 }) {
@@ -116,6 +158,7 @@ export function MessageVideoAttachment({
           src={source}
           poster={poster}
           className="absolute inset-0 h-full w-full bg-black object-contain"
+          onRecoverSource={onRecoverSource}
           onVideoDimensions={(dimensions) => {
             noteMessageAttachmentVideoDimensions(mediaStore, source, dimensions);
             if (
@@ -137,7 +180,11 @@ export function MessageVideoAttachment({
       ) : surfaceState === "unavailable" ? (
         unavailable
       ) : (
-        <MediaDownloadProgress label={MEDIA_VIDEO_DOWNLOAD_LABEL} progress={mediaProgress} className="absolute inset-0 text-white/90" />
+        <MediaDownloadProgress
+          label={mediaProgress ? MEDIA_VIDEO_DOWNLOAD_LABEL : "Loading video"}
+          progress={mediaProgress}
+          className="absolute inset-0 text-white/90"
+        />
       )}
       {uploadOverlay}
       <button

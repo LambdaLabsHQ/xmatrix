@@ -40,9 +40,13 @@ shows unverified bytes. Each part keeps the intent live for another hour. An
 upload abandoned without a mismatch is left to R2's lifecycle rule, which
 aborts incomplete multipart uploads after seven days.
 
-Reads (`product-media`, Page media) answer a `Range` request in part and stream
-through the Web; the browser keeps only attachments up to 64 MiB in Cache
-Storage.
+Reads (`product-media`, Page media) answer a `Range` request in part; Channel
+video, audio, and file downloads mint short-lived signed stream tickets
+(`POST /api/relay-v2/message-attachments/product-media/stream-ticket` →
+`GET/HEAD /api/relay-v2/message-attachments/product-media/stream`) and stream
+directly from the Hub with `206 Partial Content` (falling back through the Web
+proxy when direct Hub reads are unavailable). Inline images read directly from
+the Hub and retain bodies up to 64 MiB in Cache Storage.
 
 ## Storage metering
 

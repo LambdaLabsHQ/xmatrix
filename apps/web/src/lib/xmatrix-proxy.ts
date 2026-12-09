@@ -64,8 +64,10 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
 
   const startedAt = Date.now();
   try {
-    const authorization = await getProxyAuthorization(input.authorization)
-      .catch((cause) => { throw new ProxySessionRefreshError(cause); });
+    const authorization = input.skipAuthorization
+      ? undefined
+      : await getProxyAuthorization(input.authorization)
+          .catch((cause) => { throw new ProxySessionRefreshError(cause); });
     const response = await fetch(withRoute(getXMatrixHubUrl(), input.route), {
       method: input.method,
       headers: {

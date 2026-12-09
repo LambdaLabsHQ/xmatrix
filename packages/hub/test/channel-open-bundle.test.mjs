@@ -104,6 +104,9 @@ test("committedChannelWithLiveHumanPresence skips redundant getChannel re-read w
 test("registerDirectReadCors answers 204 preflights for static /api/channels/open and previously missing channel/page routes", async () => {
   const app = new Hono();
   registerDirectReadCors(app);
+  app.post("/api/relay-v2/message-attachments/product-media", () => new Response("ok", {
+    headers: { "x-xmatrix-attachment-size": "2" },
+  }));
   const env = { APP_URL: "https://xmatrix.sh" };
   const cases = [
     ["POST", "/api/channels/open"],
@@ -119,6 +122,9 @@ test("registerDirectReadCors answers 204 preflights for static /api/channels/ope
     ["GET", "/api/spaces/sp-1/pages/page-1/comments"],
     ["GET", "/api/spaces/sp-1/pages/page-1/programs"],
     ["POST", "/api/relay-v2/message-attachments/product-media"],
+    ["POST", "/api/relay-v2/message-attachments/product-media/stream-ticket"],
+    ["GET", "/api/relay-v2/message-attachments/product-media/stream"],
+    ["HEAD", "/api/relay-v2/message-attachments/product-media/stream"],
   ];
   for (const [method, path] of cases) {
     const response = await app.fetch(
@@ -133,5 +139,15 @@ test("registerDirectReadCors answers 204 preflights for static /api/channels/ope
     );
     assert.equal(response.status, 204, `${method} ${path} must return 204 CORS preflight`);
     assert.equal(response.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
+    assert.match(response.headers.get("access-control-allow-headers") ?? "", /\brange\b/u);
   }
+  const direct = await app.fetch(
+    new Request("https://xmatrix-hub.xmatrix.sh/api/relay-v2/message-attachments/product-media", {
+      method: "POST",
+      headers: { origin: "https://xmatrix.sh" },
+    }),
+    env,
+  );
+  assert.match(direct.headers.get("access-control-expose-headers") ?? "", /x-xmatrix-attachment-size/u);
+  assert.match(direct.headers.get("access-control-expose-headers") ?? "", /content-range/u);
 });

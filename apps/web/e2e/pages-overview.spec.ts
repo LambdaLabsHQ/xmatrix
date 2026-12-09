@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
+import { fixtureChannelCreate, fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, installWorkspaceStubs } from "./workspace-fixtures";
 
 /**
@@ -64,8 +64,12 @@ const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliv
 const OLD_REQUEST = { ...REQUEST, messageId: "norn:r0oldold:1", deliveredAt: ago(60 * 24 * 16),
   card: { ...REQUEST.card, ref: "r0oldold", verb: "confirm", text: "Merge the font change as in the picture above?", options: [] } };
 
-async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown } = {}) {
-  await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, waiting] });
+async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown; machineDaemons?: unknown[] } = {}) {
+  await installWorkspaceStubs(browser, {
+    spaces: [E2E_SPACE],
+    channels: [E2E_CHANNEL, waiting],
+    ...(options.machineDaemons ? { machineDaemons: options.machineDaemons } : {}),
+  });
   await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
     { pages: PAGES });
   await fixtureJson(browser, "page-overview", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview$/u, options.overview ?? OVERVIEW,
@@ -128,9 +132,9 @@ test.describe("on a desktop", () => {
       view.getByTestId("overview-briefings").boundingBox()]);
     expect(todo!.x, "what waits stands beside what changed, which leads").toBeGreaterThan(changed!.x + changed!.width - 1);
     expect(changed!.width, "what changed has the wider column").toBeGreaterThan(todo!.width);
-    const [told, waits] = await Promise.all([view.getByRole("heading", { level: 2, name: "Last 24 hours" }).boundingBox(),
-      view.getByRole("heading", { level: 2, name: /^Needs you/u }).boundingBox()]);
-    expect(Math.abs(told!.y + told!.height / 2 - (waits!.y + waits!.height / 2)), "the two columns' first lines stand level").toBeLessThanOrEqual(3);
+    const [told, rightHead] = await Promise.all([view.getByRole("heading", { level: 2, name: "Last 24 hours" }).boundingBox(),
+      view.getByRole("heading", { level: 2, name: /^Suggested actions/u }).boundingBox()]);
+    expect(Math.abs(told!.y + told!.height / 2 - (rightHead!.y + rightHead!.height / 2)), "the two columns' first lines stand level").toBeLessThanOrEqual(3);
     await expect(view.getByTestId("overview-request")).toContainText("Publish the changelog today?");
     await expect(view.getByTestId("overview-wait")).toContainText("Which headline ships?");
     await expect(view.getByTestId("overview-problem")).toContainText("Import fails on files over 10 MB");
@@ -173,8 +177,11 @@ test.describe("on a desktop", () => {
     // A page it draws on is a chip that opens it; one the reader's tree does not hold is not drawn.
     await expect(items.nth(0).getByTestId("overview-briefing-page")).toHaveText(["Relay"]);
     await expect(today.getByTestId("overview-briefing-notes")).toContainText("CostsHosting fell by a third.");
-    const calls = today.getByTestId("overview-briefing-calls");
-    await expect(calls).toContainText("Your call");
+    // Suggested actions are lifted once into the right-hand rail instead of repeating in each stretch.
+    await expect(today.getByTestId("overview-briefing-calls")).toHaveCount(0);
+    const calls = view.getByTestId("overview-todo").getByTestId("overview-briefing-calls");
+    await expect(calls).toHaveCount(1);
+    await expect(view.getByTestId("overview-todo")).toContainText("Suggested actions");
     await expect(calls).toContainText("Pick the launch dateNow");
     await expect(calls.getByTestId("overview-briefing-page")).toHaveText(["Plan"]);
     // What it was written from is one line, and opens to the pages.
@@ -255,6 +262,83 @@ test.describe("on a desktop", () => {
     await row.click();
     await expect(browser).toHaveURL(/page=overview/u);
     await expect(view).toBeVisible();
+  });
+
+  test("selecting text in a briefing or Suggested actions opens Discuss and docks a conversation with cited pages", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    await stubOverview(browser);
+    const created = { ...E2E_CHANNEL, id: "channel-briefing-discuss", name: "“Search went to beta and nobody new came.”" };
+    await fixtureChannelCreate(browser, "channel-create", created);
+    await fixtureJson(browser, "link-create", /\/api\/xmatrix\/spaces\/[^/]+\/page-links$/u, { link: {
+      linkId: "link-1", conversationId: created.id, pageId: "p-relay", source: "manual",
+      createdAt: ago(0), lastSeenAt: ago(0), anchor: null, resolvedAt: null } }, { method: "POST" });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
+
+    const selectText = (locator: ReturnType<Page["locator"]>) => locator.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    const view = browser.getByTestId("pages-overview");
+    const firstParagraph = view.getByTestId("overview-briefing-item").first().locator("p").first();
+    await expect(firstParagraph).toBeVisible();
+    await selectText(firstParagraph);
+    const menu = browser.getByTestId("overview-briefing-selection-menu");
+    await expect(menu).toBeVisible();
+    await menu.getByRole("button", { name: "Discuss" }).click();
+
+    const beside = browser.getByTestId("page-conversation");
+    await expect(beside).toBeVisible();
+    await expect(browser).toHaveURL(/page=overview&conversation=[^&]+/u);
+    const firstConvId = new URL(browser.url()).searchParams.get("conversation");
+    expect(firstConvId).toBeTruthy();
+    await expect.poll(async () => await fixtureRequestBodies(browser, "link-create")).toEqual([
+      { conversationId: firstConvId, pageId: "p-relay", source: "manual" },
+    ]);
+    await expect(beside).toContainText("Search went to beta and nobody new came.");
+    await browser.keyboard.press("Escape");
+    await expect(beside).toHaveCount(0);
+
+    // Selecting text inside right-hand Suggested actions also opens Discuss and links its cited page.
+    await selectText(view.getByTestId("overview-briefing-calls").locator("p").first());
+    await expect(menu).toBeVisible();
+    await menu.getByRole("button", { name: "Discuss" }).click();
+    await expect(beside).toBeVisible();
+    await expect(browser).toHaveURL(/page=overview&conversation=[^&]+/u);
+    const secondConvId = new URL(browser.url()).searchParams.get("conversation");
+    expect(secondConvId).toBeTruthy();
+    await expect.poll(async () => (await fixtureRequestBodies(browser, "link-create")).length).toBe(2);
+    expect((await fixtureRequestBodies(browser, "link-create"))[1]).toEqual({ conversationId: secondConvId, pageId: "p-plan", source: "manual" });
+  });
+
+  test("the right-hand rail shows live System status when machines are present and omits the empty placeholder", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    await stubOverview(browser, {
+      overview: { seenAt: ago(600), results: [], handled: [] },
+      requests: [],
+      briefing: { state: "none" },
+      machineDaemons: [
+        { daemonId: "d-1", userId: "e2e-user", machineId: "mac-studio", machineName: "Mac Studio", name: "Mac Studio",
+          status: "online", activeRuns: 2, updatedAt: ago(1), metadata: {} },
+        { daemonId: "d-2", userId: "e2e-user", machineId: "mac-mini", machineName: "Mac Mini", name: "Mac Mini",
+          status: "offline", activeRuns: 0, updatedAt: ago(60), metadata: {} },
+      ],
+    });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
+    const view = browser.getByTestId("pages-overview");
+    const statusCard = view.getByTestId("overview-system-status");
+    await expect(statusCard).toBeVisible();
+    await expect(statusCard).toContainText("System status");
+    await expect(statusCard).toContainText("1/2 online");
+    await expect(statusCard).toContainText("Mac Studio");
+    await expect(statusCard).toContainText("Mac Mini");
+    await expect(view.getByTestId("overview-clear")).toHaveCount(0);
   });
 });
 
@@ -452,6 +536,7 @@ test.describe("on a phone", () => {
     await expect(row.getByTestId("phone-overview-items")).toContainText("actives 2→1");
     await expect(row.getByTestId("phone-overview-items")).toContainText("Plan");
     await expect(row.getByTestId("phone-overview-items")).toContainText("Pricing stays monthly.");
+    await expect(row.getByTestId("phone-overview-call")).toContainText("Suggested actions");
     await expect(row.getByTestId("phone-overview-call")).toContainText("Pick the launch date");
     await expect(row.getByTestId("phone-overview-meta")).toContainText("2 need you · 1 problem");
     await expect(row.getByTestId("phone-overview-meta")).toContainText("as of ");
