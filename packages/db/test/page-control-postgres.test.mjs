@@ -243,6 +243,10 @@ integration("pages: what a change resulted in is kept with its revision and make
     }
     assert.deepEqual(await call("recordSummary", { pageId, revision: 2, summary: "On beta",
       result: { kind: "shipped", text: " Replay\n is on beta " } }), { recorded: true });
+    // Reading that revision surfaces the Hub-recorded change result directly on `revisionInfo.result`.
+    assert.deepEqual((await call("read", { principal: owner, pageId })).page.revisionInfo.result,
+      { kind: "shipped", text: "Replay is on beta" });
+    assert.equal((await call("read", { principal: owner, pageId, revision: 1 })).page.revisionInfo.result, undefined);
     const [result, ...more] = (await overview()).results;
     assert.deepEqual(more, []);
     assert.deepEqual({ ...result, createdAt: "", authors: result.authors.map((author) => author.id) }, { pageId, title: "Plan",
@@ -1243,15 +1247,20 @@ integration("an Agent message shows the page revisions its Instance committed th
     await edit(1, "# Plan\n\nBudget.\n");
     await edit(2, "# Plan\n\nBudget 2.\n");
     await message("first-reply", 2, at(60));
+    const edits = (principal, messageIds) => pages.conversationPageEdits({ requestId: r(), conversationId: ids.open,
+      messageIds, principal });
+    assert.deepEqual((await edits(owner, ["first-reply"])).edits, [{ messageId: "first-reply", pageId: page.pageId, title: "Plan",
+      revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }] }]);
+    await pages.recordSummary({ requestId: r(), spaceId: ids.space, pageId: page.pageId, revision: 3,
+      summary: "Budget raised to 2", result: { kind: "decided", text: "Budget raised to 2" } });
     await pages.edit({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, baseRevision: 3,
       conversationIds: [ids.open], body: "# Plan\n\nBudget 3.\n" });
     await message("second-reply", 3, at(120));
-    const edits = (principal, messageIds) => pages.conversationPageEdits({ requestId: r(), conversationId: ids.open,
-      messageIds, principal });
     const { spaceId, edits: found } = await edits(owner, ["asked", "first-reply", "second-reply"]);
     assert.equal(spaceId, ids.space);
     assert.deepEqual(found, [{ messageId: "first-reply", pageId: page.pageId, title: "Plan",
-      revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }] }],
+      revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }],
+      result: { kind: "decided", text: "Budget raised to 2" } }],
     "a person's message and a revision someone else made show nothing");
     assert.deepEqual((await edits(viewer, ["first-reply"])).edits.map((item) => item.pageId), [page.pageId]);
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: page.pageId, principal: owner, accessMode: "restricted" });

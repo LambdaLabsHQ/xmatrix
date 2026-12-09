@@ -28,8 +28,8 @@ integration("page.read recovers a lost BEGIN without replaying a commit (XMATRIX
     assert.equal((await links()).rows[0].n, 0);
     assert.equal((await trails()).rows[0].n, 0);
 
-    for (const matches of [/SELECT role FROM data\.space_members/u,
-      /FROM data\.page_revisions WHERE space_id=\$1 AND page_id=\$2 AND revision=\$3/u]) {
+    const revisionReadSql = /FROM data\.page_revisions\b[\s\S]*WHERE (?:r\.)?space_id=\$1 AND (?:r\.)?page_id=\$2 AND (?:r\.)?revision=\$3/u;
+    for (const matches of [/SELECT role FROM data\.space_members/u, revisionReadSql]) {
       const before = clients.length;
       fault = { matches, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
       assert.equal((await read()).page.body, "Recovered body");
@@ -39,11 +39,11 @@ integration("page.read recovers a lost BEGIN without replaying a commit (XMATRIX
       assert.ok(clients.slice(before).every((entry) => entry.ended &&
         !entry.queries.some((sql) => /^(BEGIN|COMMIT)/u.test(sql))));
     }
-    fault = { matches: /FROM data\.page_revisions WHERE space_id=\$1/u, remaining: 3,
+    fault = { matches: revisionReadSql, remaining: 3,
       error: new Error("Query read timeout"), checkouts: [] };
     await assert.rejects(read(), /Query read timeout/u);
     assert.equal(fault.checkouts.length, 2, "a second lost read is not tried again");
-    fault = { matches: /FROM data\.page_revisions WHERE space_id=\$1/u, remaining: 3,
+    fault = { matches: revisionReadSql, remaining: 3,
       error: Object.assign(new Error("statement timeout"), { code: "57014" }), checkouts: [] };
     await assert.rejects(read(), /statement timeout/u);
     assert.equal(fault.checkouts.length, 1, "an answered read failure is not replayed");
