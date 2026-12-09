@@ -37,7 +37,12 @@ on:
         default: ""
         type: string
       bump:
-        description: "Stable only: patch, minor or major over the last stable, as its changes call for"
+        description: "Stable only: patch, minor, major over the last stable, or same to ship remaining components of the current stable"
+        required: false
+        default: ""
+        type: string
+      ios_release_type:
+        description: "Stable + iOS only: AFTER_APPROVAL (default) or MANUAL (hold in PENDING_DEVELOPER_RELEASE for coordinated launch)"
         required: false
         default: ""
         type: string
@@ -79,9 +84,10 @@ jobs:
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RELEASE_CANDIDATE: ${{ inputs.candidate }}
           RELEASE_BUMP: ${{ inputs.bump }}
+          RELEASE_IOS_RELEASE_TYPE: ${{ inputs.ios_release_type }}
         run: >-
           node scripts/release-train.mjs intent "$GITHUB_RUN_ID" "$RELEASE_CHANNEL" "$RELEASE_COMPONENTS"
-          "$RELEASE_CANDIDATE" "$RELEASE_BUMP"
+          "$RELEASE_CANDIDATE" "$RELEASE_BUMP" "$RELEASE_IOS_RELEASE_TYPE"
       - name: Record the intent and wake the train
         uses: actions/github-script@v7
         env:

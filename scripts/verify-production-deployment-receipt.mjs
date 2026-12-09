@@ -4,7 +4,7 @@ import fs from "node:fs";
 import process from "node:process";
 
 import { runCliMain } from "./cli-entrypoint.mjs";
-import { RELEASE_TAG_PATTERN, compareSemver, releaseChannel } from "./release-version-order.mjs";
+import { RELEASE_TAG_PATTERN, compareSemver, parseReleaseTag, releaseChannel } from "./release-version-order.mjs";
 
 const STABLE_WEB = "https://xmatrix.sh";
 const BETA_WEB = "https://beta.xmatrix.sh";
@@ -19,9 +19,10 @@ export function verifyProductionDeploymentReceipt(receipt, expected) {
       !Number.isSafeInteger(runAttempt) || runAttempt < 1) {
     throw new Error("Invalid expected production receipt identity");
   }
+  const { version: expectedVersion } = parseReleaseTag(tag);
   if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) ||
       receipt.schemaVersion !== 1 || receipt.scope !== scope ||
-      receipt.releaseTag !== tag || receipt.version !== tag.slice("xmatrix-v".length) ||
+      receipt.releaseTag !== tag || receipt.version !== expectedVersion ||
       receipt.deploySha !== sha || receipt.runId !== runId ||
       receipt.runAttempt !== runAttempt ||
       !Array.isArray(receipt.components) ||

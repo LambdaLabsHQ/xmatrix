@@ -181,6 +181,7 @@ function releaseOrderOptions(args) {
   let requestedBaseRef = process.env.XMATRIX_RELEASE_BASE_REF || null;
   let requireNewVersion = false;
   let mergedTagsOnly = false;
+  let allowStableWave = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -192,22 +193,26 @@ function releaseOrderOptions(args) {
       mergedTagsOnly = true;
       continue;
     }
+    if (arg === "--allow-stable-wave") {
+      allowStableWave = true;
+      continue;
+    }
     if (arg === "--base-ref" && index + 1 < args.length) {
       requestedBaseRef = args[index + 1] || null;
       index += 1;
       continue;
     }
     throw new Error(
-      "Usage: node scripts/version.mjs check-release-order [--base-ref <git-ref>] [--require-new-version] [--merged-tags-only]",
+      "Usage: node scripts/version.mjs check-release-order [--base-ref <git-ref>] [--require-new-version] [--merged-tags-only] [--allow-stable-wave]",
     );
   }
 
-  return { requestedBaseRef, requireNewVersion, mergedTagsOnly };
+  return { requestedBaseRef, requireNewVersion, mergedTagsOnly, allowStableWave };
 }
 
 function checkReleaseOrder(args) {
   const version = canonicalVersion();
-  const { requestedBaseRef, requireNewVersion, mergedTagsOnly } = releaseOrderOptions(args);
+  const { requestedBaseRef, requireNewVersion, mergedTagsOnly, allowStableWave } = releaseOrderOptions(args);
   const baseRef =
     requestedBaseRef && !/^0+$/.test(requestedBaseRef) ? requestedBaseRef : null;
   const baselineVersion = baseRef ? readVersionAtRef(rootDir, baseRef) : null;
@@ -217,6 +222,7 @@ function checkReleaseOrder(args) {
     baselineLabel: baseRef ? `comparison ref ${baseRef}` : undefined,
     tagNames: listReleaseTags(rootDir, { mergedOnly: mergedTagsOnly }),
     requireNewVersion,
+    allowStableWave,
   });
 
   const comparisons = [];
