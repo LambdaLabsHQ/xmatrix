@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: launch iOS app on Flow instead of Memory on cold start
+
+Changes iOS `WebContainerView` (`apps/ios/xMatrix/WebContainerView.swift`) to start on `Flow` (`defaultLaunchTab = .messages`) instead of `Memory` (`.pages`) during cold launch and WKWebView process-termination fallback recovery, matching Web, Android, and Desktop default landing behavior and the `Flow`-first dock order; covered by `WebContainerTests.testDefaultLaunchTabStartsOnFlow` (`apps/ios/xMatrixTests/WebContainerTests.swift`). iOS only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: fix Rust CLI full-tier unit tests for partial-clone retired check and optional sender email
 
 Fixes the 3 Rust CLI unit tests that failed under full-tier `5.0.0` Wave 2 CI (`rust-cli` and `rust-cli-windows`): (1) passes `--no-local` to `git clone --filter=blob:none` in `git_credential::tests::partial_clone_does_not_lazy_fetch_missing_commit_during_retired_check` (`packages/cli-rs/crates/core/src/git_credential.rs`) so Git uses `upload-pack` instead of ignoring `--filter` and hardlinking all local bare-remote objects; and (2) updates `wire_compat::real_protocol_tests` (`packages/cli-rs/crates/core/src/wire_compat.rs`) to verify that management-authored messages without `email` decode cleanly via `MessageSender.email`'s `#[serde(default)]` while exercising real-protocol tolerant repair and compatibility reporting against a required missing field (`from.label`). CLI tests only. Recovery is reverting this PR on `main`.
