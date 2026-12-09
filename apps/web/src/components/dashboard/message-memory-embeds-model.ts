@@ -1,4 +1,5 @@
 import { messageReferenceSpans } from "@xmatrix/protocol";
+import type { MemoryActivityReader } from "./memory-activity-model";
 
 /** Maximum distinct inline Memory section slices embedded under a single Flow message. */
 export const MAX_INLINE_MEMORY_EMBEDS_PER_MESSAGE = 4;
@@ -7,6 +8,7 @@ export interface InlineMemoryEmbedTarget {
   readonly pageId: string;
   readonly blockId: string;
   readonly key: string;
+  readonly readers?: readonly MemoryActivityReader[];
 }
 
 export interface MessageMemoryEmbedInput {
