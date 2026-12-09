@@ -51,7 +51,8 @@ import {
   Terminal,
 } from "lucide-react";
 
-import { NonOperationalMentions, renderMentionChildren } from "@/components/dashboard/mention-read-chip";
+import { NonOperationalMentions, renderMentionChildren, useMarkdownSourceBaseOffset } from "@/components/dashboard/mention-read-chip";
+import { commentPassageAttribute } from "./mention-source-offsets";
 import { MessageReferenceChip, RequestReferenceBlock } from "@/components/dashboard/page-reference-chip";
 import { loneMessageReference, withoutDiscussionHeads } from "@xmatrix/protocol";
 
@@ -103,12 +104,24 @@ function isTaskCheckboxElement(child: React.ReactNode): boolean {
 
 const markdownComponentsByHandler = new WeakMap<(href: string) => boolean, Components>();
 
-function commentPassageProps(node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } }) {
-  const start = node?.position?.start?.offset;
-  const end = node?.position?.end?.offset;
-  return typeof start === "number" && typeof end === "number" && end > start
-    ? { "data-comment-passage": `${start}:${end}` }
-    : {};
+type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";
+
+function useCommentPassageProps(node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } }) {
+  return commentPassageAttribute(node?.position, useMarkdownSourceBaseOffset());
+}
+
+function CommentPassage<T extends CommentPassageTag>({
+  as,
+  node,
+  children,
+  ...rest
+}: {
+  as: T;
+  node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } };
+  children?: React.ReactNode;
+} & Omit<React.ComponentPropsWithoutRef<T>, "children">) {
+  const Tag = as as React.ElementType;
+  return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
 }
 
 export function createMessageMarkdownComponents(
@@ -120,12 +133,12 @@ export function createMessageMarkdownComponents(
   }
   const components: Components = {
   // Typography matches `.page-document` (page-document.css) so Channels read like Pages.
-  h1: ({ children, node }) => <h1 {...commentPassageProps(node)} className="mt-[1.2em] text-[1.75em] font-extrabold leading-[1.3] first:mt-0">{renderMentionChildren(children, node)}</h1>,
-  h2: ({ children, node }) => <h2 {...commentPassageProps(node)} className="mt-[1.1em] text-[1.35em] font-[750] leading-[1.35] first:mt-0">{renderMentionChildren(children, node)}</h2>,
-  h3: ({ children, node }) => <h3 {...commentPassageProps(node)} className="mt-[1em] text-[1.12em] font-bold leading-[1.4] first:mt-0">{renderMentionChildren(children, node)}</h3>,
-  h4: ({ children, node }) => <h4 {...commentPassageProps(node)} className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h4>,
-  h5: ({ children, node }) => <h5 {...commentPassageProps(node)} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h5>,
-  h6: ({ children, node }) => <h6 {...commentPassageProps(node)} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h6>,
+  h1: ({ children, node }) => <CommentPassage as="h1" node={node} className="mt-[1.2em] text-[1.75em] font-extrabold leading-[1.3] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
+  h2: ({ children, node }) => <CommentPassage as="h2" node={node} className="mt-[1.1em] text-[1.35em] font-[750] leading-[1.35] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
+  h3: ({ children, node }) => <CommentPassage as="h3" node={node} className="mt-[1em] text-[1.12em] font-bold leading-[1.4] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
+  h4: ({ children, node }) => <CommentPassage as="h4" node={node} className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
+  h5: ({ children, node }) => <CommentPassage as="h5" node={node} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
+  h6: ({ children, node }) => <CommentPassage as="h6" node={node} className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</CommentPassage>,
   hr: () => <hr className="my-[1.5em] border-0 border-t border-border first:mt-0" />,
   // Mentions carry read state, so body text runs pass through the mention
   // renderer. Code spans keep their children untouched.
@@ -141,14 +154,15 @@ export function createMessageMarkdownComponents(
       ? node.properties.dataCommentSplitPart
       : undefined;
     return (
-      <p
-        {...commentPassageProps(node)}
+      <CommentPassage
+        as="p"
+        node={node}
         {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
         {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
         className={splitPart === "cont" ? "mt-0 whitespace-pre-wrap" : RICH_MESSAGE_PARAGRAPH_CLASS_NAME}
       >
         {renderMentionChildren(children, node)}
-      </p>
+      </CommentPassage>
     );
   },
   blockquote: ({ children }) => (
@@ -161,16 +175,16 @@ export function createMessageMarkdownComponents(
   li: ({ children, node, className }) => {
     const rendered = renderMentionChildren(children, node);
     if (!className?.includes("task-list-item")) {
-      return <li {...commentPassageProps(node)}>{rendered}</li>;
+      return <CommentPassage as="li" node={node}>{rendered}</CommentPassage>;
     }
     const items = Children.toArray(rendered);
     if (items.length > 0 && isTaskCheckboxElement(items[0])) {
       const checked = isValidElement<{ checked?: unknown }>(items[0]) && Boolean(items[0].props.checked);
       return (
-        <li {...commentPassageProps(node)} className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]" data-checked={String(checked)}>
+        <CommentPassage as="li" node={node} className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]" data-checked={String(checked)}>
           {items[0]}
           <div className={checked ? "min-w-0 flex-1 text-muted-foreground" : "min-w-0 flex-1"}>{items.slice(1)}</div>
-        </li>
+        </CommentPassage>
       );
     }
     const looseFirstChild = items[0];
@@ -179,8 +193,9 @@ export function createMessageMarkdownComponents(
       : undefined;
     const looseChecked = isValidElement<{ checked?: unknown }>(looseCheckbox) && Boolean(looseCheckbox.props.checked);
     return (
-      <li
-        {...commentPassageProps(node)}
+      <CommentPassage
+        as="li"
+        node={node}
         className={
           looseChecked
             ? "task-list-item list-none -ml-[1.5em] pl-[1.55em] text-muted-foreground [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
@@ -189,7 +204,7 @@ export function createMessageMarkdownComponents(
         data-checked={String(looseChecked)}
       >
         {rendered}
-      </li>
+      </CommentPassage>
     );
   },
   a: ({ href, children }) => {
@@ -231,12 +246,12 @@ export function createMessageMarkdownComponents(
   },
   pre: MarkdownPre,
   table: ({ children, node }) => (
-    <div {...commentPassageProps(node)} className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
+    <CommentPassage as="div" node={node} className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
       <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
-    </div>
+    </CommentPassage>
   ),
-  th: ({ children, node }) => <th {...commentPassageProps(node)} scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
-  td: ({ children, node }) => <td {...commentPassageProps(node)} data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
+  th: ({ children, node }) => <CommentPassage as="th" node={node} scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</CommentPassage>,
+  td: ({ children, node }) => <CommentPassage as="td" node={node} data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</CommentPassage>,
   del: ({ children }) => <del className="text-muted-foreground"><NonOperationalMentions>{children}</NonOperationalMentions></del>,
   span: ({ children, node: _node, ...props }) => {
     const isSelection = "data-collaborative-selection" in props;
@@ -341,6 +356,7 @@ export function MarkdownPre({
   children?: React.ReactNode;
   node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } };
 }) {
+  const passageProps = useCommentPassageProps(node);
   const [codeCopied, setCodeCopied] = useState(false);
 
   useEffect(() => {
@@ -364,7 +380,7 @@ export function MarkdownPre({
   // inline span's chip and gets a rim on every line.
   return (<>
     {programFlow}
-    <div {...commentPassageProps(node)} className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
+    <div {...passageProps} className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
       {language ? <MarkdownCodeLanguage language={language} /> : null}
       <button
         type="button"
