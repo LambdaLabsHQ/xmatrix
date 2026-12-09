@@ -176,7 +176,11 @@ export function CodexVoiceProvider({
   const saveVoicePreference = useSaveCodexVoicePreference(user?.id ?? null, token);
 
   const [availability, setAvailability] = useState<CodexVoiceAvailability | null>(null);
-  const [firstRunMachine, setFirstRunMachine] = useState<{ machineId: string; machineName: string } | null>(null);
+  const [firstRunMachine, setFirstRunMachine] = useState<{
+    machineId: string;
+    machineName: string;
+    candidates?: readonly { machineId: string; machineName: string }[];
+  } | null>(null);
   const [uiState, setUiState] = useState<VoiceUiState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
   const [microphoneLevel, setMicrophoneLevel] = useState<number | null>(null);
@@ -750,7 +754,11 @@ export function CodexVoiceProvider({
   const launchVoiceSessionWithTicket = useCallback(
     async (
       ticket: VoiceLaunchTicket,
-      machine: { machineId: string; machineName: string },
+      machine: {
+        machineId: string;
+        machineName: string;
+        candidates?: readonly { machineId: string; machineName: string }[];
+      },
       selectedVoice: string | null,
     ) => {
       const slot = slotRef.current;
@@ -768,9 +776,13 @@ export function CodexVoiceProvider({
       resetSessionSurfaceState();
       setTranscripts([]);
 
+      let activeMachine: { machineId: string; machineName: string } = {
+        machineId: machine.machineId,
+        machineName: machine.machineName,
+      };
       const voiceSuffix = selectedVoice ? ` · ${formatCodexVoiceLabel(selectedVoice)}` : "";
       setUiState("connecting");
-      setDetail(`Connecting via ${machine.machineName}${voiceSuffix}…`);
+      setDetail(`Connecting via ${activeMachine.machineName}${voiceSuffix}…`);
 
       const vpKind = toViewportKind(current.activeSurface);
       viewportRef.current = vpKind ? createViewportController(vpKind) : null;
@@ -859,8 +871,15 @@ export function CodexVoiceProvider({
       const session = new CodexVoiceSession({
         spaceId: current.spaceId,
         machineId: machine.machineId,
+        machineName: machine.machineName,
+        machineCandidates: machine.candidates,
         token: current.token,
         callbacks: {
+          onMachineSelected(nextMachine) {
+            if (!slot.isCurrentSession(session)) return;
+            activeMachine = nextMachine;
+            voiceChannelBridgeRef.current?.setVoiceMachine(nextMachine);
+          },
           onStateChange(next, message) {
             if (!slot.isCurrentSession(session)) return;
             if (next === "closed") {
@@ -881,9 +900,9 @@ export function CodexVoiceProvider({
             setDetail(
               message ??
                 (next === "live"
-                  ? `Live · ${machine.machineName}${voiceSuffix}`
+                  ? `Live · ${activeMachine.machineName}${voiceSuffix}`
                   : next === "muted"
-                    ? `Muted · ${machine.machineName}${voiceSuffix}`
+                    ? `Muted · ${activeMachine.machineName}${voiceSuffix}`
                     : null),
             );
           },
@@ -1126,9 +1145,10 @@ export function CodexVoiceProvider({
     setUiState("connecting");
     setDetail("Connecting…");
     try {
-      const current = availability?.available
-        ? availability
-        : await refreshAvailability(ticket.signal);
+      // Refresh machine availability on every start/retry so Hub's latest
+      // Codex reachability ranking and fallback candidates are always used.
+      const refreshed = await refreshAvailability(ticket.signal);
+      const current = refreshed ?? availability;
       if (!slot.isCurrentEpoch(ticket.epoch) || ticket.signal.aborted) {
         return true;
       }
@@ -1137,6 +1157,11 @@ export function CodexVoiceProvider({
         setDetail(null);
         return false;
       }
+
+      const machineCandidates = current.candidates?.map(({ machineId, machineName }) => ({
+        machineId,
+        machineName,
+      }));
 
       let preferenceLoaded = voicePreferenceQuery.data !== undefined;
       let selectedVoice = voicePreferenceQuery.data?.voice ?? null;
@@ -1160,13 +1185,21 @@ export function CodexVoiceProvider({
       if (shouldPromptForFirstVoice({ preferenceLoaded, preferredVoice: selectedVoice })) {
         setUiState("idle");
         setDetail(null);
-        setFirstRunMachine({ machineId: current.machineId, machineName: current.machineName });
+        setFirstRunMachine({
+          machineId: current.machineId,
+          machineName: current.machineName,
+          ...(machineCandidates ? { candidates: machineCandidates } : {}),
+        });
         return true;
       }
 
       await launchVoiceSessionWithTicket(
         ticket,
-        { machineId: current.machineId, machineName: current.machineName },
+        {
+          machineId: current.machineId,
+          machineName: current.machineName,
+          ...(machineCandidates ? { candidates: machineCandidates } : {}),
+        },
         selectedVoice,
       );
       return true;

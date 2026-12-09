@@ -1090,26 +1090,66 @@ test("Snapshots persist a valid harness inventory for their connection and drop 
   assert.equal(await report({ ...inventory, schemaVersion: 2 }), undefined);
 });
 
+async function connectMetadataWithStoredDaemon(storedDaemon, metadata, connectionEpoch = 1) {
+  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_") ||
+    query.name === "machine_control_daemon_update_v3" ? [storedDaemon] : []);
+  await new PostgresMachineControlRepository(db).command({
+    commandId: `connect-${crypto.randomUUID()}`, action: "connect", ownerUserId: "user-1",
+    ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1", daemonId: "daemon-1",
+    connectionEpoch, capabilities: ["machine_harness_inventory_v1"],
+    metadata, payload: {},
+    principal: machinePrincipal(),
+  });
+  const update = db.calls.find((call) => call.name === "machine_control_daemon_update_v3");
+  return update && JSON.parse(update.values[5]);
+}
+
 test("Connect keeps only a validated cached harness inventory in metadata", async () => {
   const capturedAt = new Date(Date.now() - 1_000).toISOString();
-  async function connect(harnesses) {
-    const db = database((query) => query.name.startsWith("machine_control_daemon_lock_") ||
-      query.name === "machine_control_daemon_update_v3" ? [daemon] : []);
-    await new PostgresMachineControlRepository(db).command({
-      commandId: `connect-${crypto.randomUUID()}`, action: "connect", ownerUserId: "user-1",
-      ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1", daemonId: "daemon-1",
-      connectionEpoch: 1, capabilities: ["machine_harness_inventory_v1"],
-      metadata: { xmatrixDaemonVersion: "0.16.600", harnesses }, payload: {},
-      principal: machinePrincipal(),
-    });
-    const update = db.calls.find((call) => call.name === "machine_control_daemon_update_v3");
-    return update && JSON.parse(update.values[5]);
-  }
-  const valid = await connect({ schemaVersion: 1, capturedAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] });
+  const valid = await connectMetadataWithStoredDaemon(daemon, {
+    xmatrixDaemonVersion: "0.16.600",
+    harnesses: { schemaVersion: 1, capturedAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
+  });
   assert.equal(valid.harnesses.items[0].id, "codex");
-  const invalid = await connect({ schemaVersion: 1, capturedAt, items: "nope" });
+  const invalid = await connectMetadataWithStoredDaemon(daemon, {
+    xmatrixDaemonVersion: "0.16.600",
+    harnesses: { schemaVersion: 1, capturedAt, items: "nope" },
+  });
   assert.equal(invalid.harnesses, undefined);
   assert.equal(invalid.xmatrixDaemonVersion, "0.16.600");
+});
+
+test("Connect preserves existing validated harness inventory and machine resources when omitted or older", async () => {
+  const existingAt = new Date(Date.now() - 2_000).toISOString();
+  const olderAt = new Date(Date.now() - 60_000).toISOString();
+  const newerAt = new Date(Date.now() - 500).toISOString();
+  const existingHarnesses = {
+    schemaVersion: 1,
+    capturedAt: existingAt,
+    items: [{ id: "codex", installed: true, version: "0.175.0", probeStatus: "ok", login: "signed_in" }],
+  };
+  const existingResources = { observedAt: existingAt, connectionEpoch: 1 };
+  const storedDaemon = {
+    ...daemon,
+    metadata_json: { harnesses: existingHarnesses, machineResources: existingResources },
+  };
+
+  const omitted = await connectMetadataWithStoredDaemon(storedDaemon, { xmatrixDaemonVersion: "5.0.1-beta.3" }, 2);
+  assert.deepEqual(omitted.harnesses, existingHarnesses);
+  assert.deepEqual(omitted.machineResources, existingResources);
+
+  const stale = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: olderAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
+  }, 2);
+  assert.deepEqual(stale.harnesses, existingHarnesses);
+
+  const fresher = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: newerAt, items: [{ id: "codex", installed: true, version: "0.176.0", probeStatus: "ok", login: "signed_in" }] },
+  }, 2);
+  assert.equal(fresher.harnesses.capturedAt, newerAt);
+  assert.equal(fresher.harnesses.items[0].version, "0.176.0");
 });
 
 test("Machine stop completion rejects unknown cleanup outcomes", async () => {

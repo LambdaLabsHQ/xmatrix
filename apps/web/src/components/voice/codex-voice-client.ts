@@ -45,8 +45,14 @@ export interface VoiceTranscriptEntry {
   at: number;
 }
 
+export interface VoiceMachineCandidate {
+  machineId: string;
+  machineName: string;
+}
+
 export interface VoiceClientCallbacks {
   onStateChange(state: "connecting" | "live" | "muted" | "closed" | "error", detail?: string): void;
+  onMachineSelected?: (machine: VoiceMachineCandidate) => void;
   onMicrophoneLevel(level: number | null): void;
   onTranscript(entry: VoiceTranscriptEntry): void;
   onAssistantText(text: string): void;
@@ -305,7 +311,8 @@ function waitForTransportReady(
 export class CodexVoiceSession implements VoiceSessionTransport {
   readonly sessionId: string;
   private readonly spaceId: string;
-  private readonly machineId: string;
+  private machineId: string;
+  private readonly machineCandidates: readonly VoiceMachineCandidate[];
   private readonly token: string;
   private readonly callbacks: VoiceClientCallbacks;
   private pc: RTCPeerConnection | null = null;
@@ -328,12 +335,25 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   constructor(input: {
     spaceId: string;
     machineId: string;
+    machineName?: string;
+    machineCandidates?: readonly VoiceMachineCandidate[];
     token: string;
     callbacks: VoiceClientCallbacks;
   }) {
     this.sessionId = crypto.randomUUID();
     this.spaceId = input.spaceId;
     this.machineId = input.machineId;
+    const seen = new Set<string>();
+    const ordered: VoiceMachineCandidate[] = [];
+    for (const candidate of input.machineCandidates ?? []) {
+      if (!candidate.machineId || seen.has(candidate.machineId)) continue;
+      seen.add(candidate.machineId);
+      ordered.push(candidate);
+    }
+    if (!seen.has(input.machineId)) {
+      ordered.unshift({ machineId: input.machineId, machineName: input.machineName ?? input.machineId });
+    }
+    this.machineCandidates = ordered;
     this.token = input.token;
     this.callbacks = input.callbacks;
   }
@@ -438,32 +458,68 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       const localSdp = pc.localDescription?.sdp ?? offer.sdp;
       if (!localSdp) throw new Error("Browser failed to create a WebRTC SDP offer");
 
-      const outcome = await runCodexVoiceAction(
-        this.spaceId,
-        this.token,
-        {
-          sessionId: this.sessionId,
-          machineId: this.machineId,
-          action: "start",
-          sdpOffer: localSdp,
-          ...(input.voice ? { voice: input.voice } : {}),
-          ...(input.instructions ? { instructions: input.instructions } : {}),
-          ...(input.brainInstructions ? { brainInstructions: input.brainInstructions } : {}),
-          ...(input.initialItems?.length ? { initialItems: input.initialItems } : {}),
-          ...(input.dynamicTools?.length ? { dynamicTools: input.dynamicTools } : {}),
-        },
-        this.abortController.signal,
-      );
+      let outcome: CodexVoiceActionStatus | null = null;
+      let lastStartError: string | null = null;
+      const attemptCandidates = this.machineCandidates.slice(0, 3);
+      for (let index = 0; index < attemptCandidates.length; index += 1) {
+        if (this.closed || this.abortController.signal.aborted) {
+          this.cleanupLocal();
+          return;
+        }
+        const candidate = attemptCandidates[index]!;
+        this.machineId = candidate.machineId;
+        this.callbacks.onMachineSelected?.(candidate);
+        if (index > 0) {
+          this.callbacks.onStateChange("connecting", `Retrying via ${candidate.machineName}…`);
+        }
+        try {
+          const attemptOutcome = await runCodexVoiceAction(
+            this.spaceId,
+            this.token,
+            {
+              sessionId: this.sessionId,
+              machineId: candidate.machineId,
+              action: "start",
+              sdpOffer: localSdp,
+              ...(input.voice ? { voice: input.voice } : {}),
+              ...(input.instructions ? { instructions: input.instructions } : {}),
+              ...(input.brainInstructions ? { brainInstructions: input.brainInstructions } : {}),
+              ...(input.initialItems?.length ? { initialItems: input.initialItems } : {}),
+              ...(input.dynamicTools?.length ? { dynamicTools: input.dynamicTools } : {}),
+            },
+            this.abortController.signal,
+          );
+          if (this.closed) {
+            this.cleanupLocal();
+            if (attemptOutcome.status === "ready") {
+              void this.notifyRemoteStop(false);
+            }
+            return;
+          }
+          if (attemptOutcome.status === "ready" && attemptOutcome.sdpAnswer) {
+            outcome = attemptOutcome;
+            break;
+          }
+          lastStartError = attemptOutcome.error || "Codex machine could not start a live voice session";
+        } catch (attemptError) {
+          if (this.closed || this.abortController.signal.aborted) {
+            this.cleanupLocal();
+            return;
+          }
+          lastStartError = userErrorMessage(attemptError, "Couldn't start Codex Voice")
+            ?? "Couldn't start Codex Voice";
+        }
+      }
 
       if (this.closed) {
         this.cleanupLocal();
-        if (outcome.status === "ready") {
+        if (outcome?.status === "ready") {
           void this.notifyRemoteStop(false);
         }
         return;
       }
-      if (outcome.status !== "ready" || !outcome.sdpAnswer) {
-        this.callbacks.onStateChange("error", outcome.error || "Codex machine could not start a live voice session");
+      if (!outcome || outcome.status !== "ready" || !outcome.sdpAnswer) {
+        this.callbacks.onStateChange("error", lastStartError || "Codex machine could not start a live voice session");
         this.cleanupLocal();
         return;
       }
