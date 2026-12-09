@@ -25,6 +25,7 @@ import {
   type ChannelAttachment,
   type ChannelSnapshot,
   type LiveBlockDraftInput,
+  type PageProgramStatus,
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
@@ -45,6 +46,8 @@ import {
   yUndoPlugin,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
+import { githubFileEmbeds, type ReadGitHubFile } from "@/components/pages/page-github-file-embeds";
+import { buildProgramsMap, programChips, programsKey, type AnswerPageProgramCard } from "@/components/pages/page-program-chips";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import {
   buildSharedFormattingBindings,
@@ -318,6 +321,12 @@ export interface LiveBlockEditorProps {
   readonly onMergeWithNext?: (currentBody: string) => boolean;
   readonly onSelectAllDocument?: () => boolean;
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
+  /** Live read-through loader for `xmatrix:github-file/…` embeds inside Flow blocks. */
+  readonly readGitHubFile?: ReadGitHubFile;
+  /** Live Hub status for `norn run` blocks so the flow bar stays visible while editing. */
+  readonly programs?: readonly PageProgramStatus[];
+  readonly onOpenConversation?: (conversationId: string) => void;
+  readonly onAnswerOpenCard?: AnswerPageProgramCard;
   readonly className?: string;
 }
 
@@ -2481,7 +2490,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             Delete: handleDelete,
           }),
         ],
-        postMarkdownPlugins: [liveBlockPictureRowDecorations()],
+        postMarkdownPlugins: [
+          liveBlockPictureRowDecorations(),
+          githubFileEmbeds(() => propsRef.current.readGitHubFile),
+          programChips(
+            (conversationId) => propsRef.current.onOpenConversation?.(conversationId),
+            () => {},
+            (answer) => propsRef.current.onAnswerOpenCard?.(answer) ?? Promise.resolve(undefined),
+          ),
+        ],
       }),
     ];
 
@@ -2533,6 +2550,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         plugins: [...crdtPlugins, ...buildBasePlugins()],
       });
       view.updateState(nextState);
+      if (propsRef.current.programs?.length) {
+        view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
+      }
       view.dom.dataset.liveBlockCrdt = "active";
 
       const syncedMd = editableMarkdownOf(view.state.doc);
@@ -3033,6 +3053,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
+    if (propsRef.current.programs?.length) {
+      view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
+    }
     const initialSelection = resolveInitialSelection(view, propsRef.current.initialCaret);
     view.dispatch(view.state.tr.setSelection(initialSelection).setMeta("liveBlockInit", true));
     const focusEditorView = () => {
@@ -3262,6 +3285,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
     };
   }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
+
+  useEffect(() => {
+    const current = viewRef.current;
+    if (!current || current.isDestroyed || !props.programs) return;
+    current.dispatch(current.state.tr.setMeta(programsKey, buildProgramsMap(props.programs)));
+  }, [props.programs, editorView]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;

@@ -5,6 +5,7 @@
  * message's n-th attachment there, and pictures on adjacent lines are one row, wrapping when it runs out of room.
  * The message row says how an attachment is drawn, as it draws the ones under its words.
  */
+import { GITHUB_FILE_REFERENCE_SCHEME, parseGitHubFileReference } from "@xmatrix/protocol";
 import { createContext, useContext, type ReactNode } from "react";
 import { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 
@@ -17,7 +18,9 @@ const PLACE = /^attachment:([1-9][0-9]*)$/u;
 
 /** Links and images keep the default safety, and a picture keeps its place among the message's attachments. */
 export function messageUrlTransform(url: string): string {
-  return PLACE.test(url) ? url : defaultUrlTransform(url);
+  if (PLACE.test(url)) return url;
+  if (url.startsWith(GITHUB_FILE_REFERENCE_SCHEME) && parseGitHubFileReference(url)) return url;
+  return defaultUrlTransform(url);
 }
 
 function placeOf(node: ElementContent): number | null {

@@ -127,60 +127,93 @@ function header(reference: GitHubFileReference): HTMLElement {
   return head;
 }
 
-export function githubFileEmbeds(read: () => ReadGitHubFile | undefined): Plugin<DecorationSet> {
-  const recent = new Map<string, { at: number; file: Promise<PageGitHubFile> }>();
-  const aborts = new WeakMap<Node, AbortController>();
+type RecentGitHubFileMap = Map<string, { at: number; file: Promise<PageGitHubFile> }>;
 
-  const readFile = (reader: ReadGitHubFile, href: string, signal: AbortSignal) => {
-    const hit = recent.get(href);
-    if (hit && Date.now() - hit.at < RECENT_MS) return hit.file;
-    const file = reader(href, signal);
-    recent.set(href, { at: Date.now(), file });
-    file.catch(() => { if (recent.get(href)?.file === file) recent.delete(href); });
-    return file;
-  };
+function readCachedGitHubFile(
+  recent: RecentGitHubFileMap,
+  reader: ReadGitHubFile,
+  href: string,
+  signal: AbortSignal,
+): Promise<PageGitHubFile> {
+  const hit = recent.get(href);
+  if (hit && Date.now() - hit.at < RECENT_MS) return hit.file;
+  const file = reader(href, signal);
+  recent.set(href, { at: Date.now(), file });
+  file.catch(() => { if (recent.get(href)?.file === file) recent.delete(href); });
+  return file;
+}
 
-  const load = (card: HTMLElement, body: HTMLElement, href: string, reference: GitHubFileReference,
-    signal: AbortSignal, attempt: number) => {
-    const reader = read();
-    if (!reader) {
-      body.replaceChildren(note("Open it on GitHub to read it."));
+function loadGitHubFileIntoCard(
+  recent: RecentGitHubFileMap,
+  read: () => ReadGitHubFile | undefined,
+  card: HTMLElement,
+  body: HTMLElement,
+  href: string,
+  reference: GitHubFileReference,
+  signal: AbortSignal,
+  attempt: number,
+): void {
+  const reader = read();
+  if (!reader) {
+    body.replaceChildren(note("Open it on GitHub to read it."));
+    return;
+  }
+  readCachedGitHubFile(recent, reader, href, signal).then((file) => {
+    if (!signal.aborted) drawFile(card, body, reference, file);
+  }, (error: unknown) => {
+    if (signal.aborted) return;
+    const code = errorCode(error);
+    body.replaceChildren(note(githubFileRefusal(code, reference)));
+    if (code === "page_github_file_not_referenced" && attempt < UNSAVED_RETRIES) {
+      const timer = window.setTimeout(
+        () => loadGitHubFileIntoCard(recent, read, card, body, href, reference, signal, attempt + 1),
+        UNSAVED_RETRY_MS,
+      );
+      signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
       return;
     }
-    readFile(reader, href, signal).then((file) => {
-      if (!signal.aborted) drawFile(card, body, reference, file);
-    }, (error: unknown) => {
-      if (signal.aborted) return;
-      const code = errorCode(error);
-      body.replaceChildren(note(githubFileRefusal(code, reference)));
-      if (code === "page_github_file_not_referenced" && attempt < UNSAVED_RETRIES) {
-        const timer = window.setTimeout(() => load(card, body, href, reference, signal, attempt + 1), UNSAVED_RETRY_MS);
-        signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
-        return;
-      }
-      if (!code || code === "github_read_failed" || code === "request_failed" || code === "network_error") {
-        const again = element("button", "page-github-file-unfold", "Try again");
-        again.type = "button";
-        again.addEventListener("click", () => {
-          body.replaceChildren(note("Reading the file…"));
-          load(card, body, href, reference, signal, attempt);
-        });
-        body.append(again);
-      }
-    });
-  };
+    if (!code || code === "github_read_failed" || code === "request_failed" || code === "network_error") {
+      const again = element("button", "page-github-file-unfold", "Try again");
+      again.type = "button";
+      again.addEventListener("click", () => {
+        body.replaceChildren(note("Reading the file…"));
+        loadGitHubFileIntoCard(recent, read, card, body, href, reference, signal, attempt);
+      });
+      body.append(again);
+    }
+  });
+}
+
+/**
+ * Builds and populates a live `.page-github-file` card element. Shared by both
+ * the ProseMirror `githubFileEmbeds` plugin (Memory + Flow edit mode) and
+ * Flow read-mode `<FlowGitHubFileEmbedList>`.
+ */
+export function createGitHubFileEmbedCard(
+  href: string,
+  reference: GitHubFileReference,
+  read: () => ReadGitHubFile | undefined,
+  recent: RecentGitHubFileMap = new Map(),
+): { readonly card: HTMLElement; readonly abort: () => void } {
+  const card = element("div", "page-github-file");
+  card.contentEditable = "false";
+  card.dataset.githubFile = href;
+  card.dataset.testid = "page-github-file";
+  const body = element("div", "page-github-file-body");
+  body.append(note("Reading the file…"));
+  card.append(body, header(reference));
+  const controller = new AbortController();
+  loadGitHubFileIntoCard(recent, read, card, body, href, reference, controller.signal, 0);
+  return { card, abort: () => controller.abort() };
+}
+
+export function githubFileEmbeds(read: () => ReadGitHubFile | undefined): Plugin<DecorationSet> {
+  const recent: RecentGitHubFileMap = new Map();
+  const aborts = new WeakMap<Node, () => void>();
 
   const widget = (href: string, reference: GitHubFileReference) => () => {
-    const card = element("div", "page-github-file");
-    card.contentEditable = "false";
-    card.dataset.githubFile = href;
-    card.dataset.testid = "page-github-file";
-    const body = element("div", "page-github-file-body");
-    body.append(note("Reading the file…"));
-    card.append(body, header(reference));
-    const controller = new AbortController();
-    aborts.set(card, controller);
-    load(card, body, href, reference, controller.signal, 0);
+    const { card, abort } = createGitHubFileEmbedCard(href, reference, read, recent);
+    aborts.set(card, abort);
     return card;
   };
 
@@ -205,7 +238,7 @@ export function githubFileEmbeds(read: () => ReadGitHubFile | undefined): Plugin
         seen.set(href, occurrence + 1);
         found.push(Decoration.widget(pos + node.nodeSize, widget(href, reference), {
           key: `github-file:${occurrence}:${href}`, side: -1, ignoreSelection: true, stopEvent: () => true,
-          destroy: (dom) => aborts.get(dom)?.abort(),
+          destroy: (dom) => aborts.get(dom)?.(),
         }));
       }
       return false;

@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -12,7 +11,6 @@ import {
   MessageSquare,
   MoreHorizontal,
   PanelRight,
-  Pencil,
   Play,
   Share,
   Trash2,
@@ -21,7 +19,7 @@ import {
 import type { PageSummary } from "@/lib/pages/page-client";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
-import { isImeKeyDown } from "@/lib/ime-keydown";
+import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Button } from "@/components/ui/button";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -128,13 +126,10 @@ export function PageHeader(props: PageHeaderProps) {
     onToggleDetails,
   } = props;
 
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [draftTitle, setDraftTitle] = useState(title);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setEditingTitle(false);
     setMoreOpen(false);
   }, [page?.pageId, mode]);
 
@@ -153,20 +148,6 @@ export function PageHeader(props: PageHeaderProps) {
   );
 
   const canRename = Boolean(canEdit && !pending && drawn && onRenameTitle);
-  const startRename = () => {
-    if (!canRename) return;
-    setDraftTitle(title);
-    setEditingTitle(true);
-  };
-  const submitRename = () => {
-    const trimmed = draftTitle.trim();
-    setEditingTitle(false);
-    if (!trimmed || trimmed === title.trim()) {
-      setDraftTitle(title);
-      return;
-    }
-    onRenameTitle?.(trimmed);
-  };
 
   const headerClassName = phone
     ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1"
@@ -174,14 +155,15 @@ export function PageHeader(props: PageHeaderProps) {
 
   if (mode === "history") {
     return (
-      <header
+      <DocumentHeaderFrame
         className={headerClassName}
-        data-testid="page-controls"
-      >
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          {historyBar}
-        </div>
-      </header>
+        testId="page-controls"
+        left={
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            {historyBar}
+          </div>
+        }
+      />
     );
   }
 
@@ -189,11 +171,11 @@ export function PageHeader(props: PageHeaderProps) {
   const showChanges = Boolean(drawn && changeCount > 0);
 
   return (
-    <header
+    <DocumentHeaderFrame
       className={headerClassName}
-      data-testid="page-controls"
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      testId="page-controls"
+      left={
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {backToLabel && onReturnToMessage && (
           <button
             type="button"
@@ -241,69 +223,24 @@ export function PageHeader(props: PageHeaderProps) {
           </nav>
         )}
 
-        {editingTitle ? (
-          <form
-            className="flex min-w-0 max-w-md flex-1 items-center gap-1"
-            onSubmit={(event) => {
-              event.preventDefault();
-              submitRename();
-            }}
-          >
-            <input
-              autoFocus
-              aria-label="Page title"
-              value={draftTitle}
-              onChange={(event) => setDraftTitle(event.target.value)}
-              onBlur={submitRename}
-              onKeyDown={(event) => {
-                if (isImeKeyDown(event.nativeEvent)) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setEditingTitle(false);
-                  setDraftTitle(title);
-                }
-              }}
-              className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-2 text-[15px] font-bold leading-none outline-none focus:border-primary"
-            />
-            <button
-              type="submit"
-              title="Save page title"
-              aria-label="Save page title"
-              disabled={draftTitle.trim().length === 0}
-              className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            >
-              <Check className="size-4" />
-            </button>
-          </form>
-        ) : !phone ? (
-          <div className="group flex min-w-0 items-center gap-1">
-            {breadcrumbs.length === 0 && (
-              <FileText className="size-4 shrink-0 text-muted-foreground/75" aria-hidden="true" />
-            )}
-            <span
-              data-testid="page-header-title"
-              title={title}
-              onClick={canRename ? startRename : undefined}
-              className={cn(
-                "truncate text-[15px] font-bold leading-none text-foreground",
-                canRename && "cursor-text rounded-sm px-1 py-0.5 hover:bg-muted/60",
-              )}
-            >
-              {title}
-            </span>
-            {canRename && (
-              <button
-                type="button"
-                title={`Rename ${title}`}
-                aria-label="Rename page"
-                onClick={startRename}
-                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-              >
-                <Pencil className="size-3.5" />
-              </button>
-            )}
-          </div>
-        ) : null}
+        {!phone && (
+          <DocumentInlineTitle
+            resetKey={`${page?.pageId ?? ""}:${mode}`}
+            value={title}
+            canRename={canRename}
+            onRename={onRenameTitle}
+            inputAriaLabel="Page title"
+            saveLabel="Save page title"
+            renameTitle={`Rename ${title}`}
+            renameAriaLabel="Rename page"
+            titleTestId="page-header-title"
+            leading={
+              breadcrumbs.length === 0 ? (
+                <FileText className="size-4 shrink-0 text-muted-foreground/75" aria-hidden="true" />
+              ) : null
+            }
+          />
+        )}
 
         <span
           className="ml-1 inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
@@ -323,9 +260,10 @@ export function PageHeader(props: PageHeaderProps) {
                 : null}
         </span>
       </div>
-
-      <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-        {pending && showInsertMedia && (
+      }
+      actions={
+        <>
+          {pending && showInsertMedia && (
           <Button
             variant="ghost"
             size="sm"
@@ -502,7 +440,8 @@ export function PageHeader(props: PageHeaderProps) {
             )}
           </>
         )}
-      </div>
-    </header>
+        </>
+      }
+    />
   );
 }
