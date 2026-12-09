@@ -23,7 +23,7 @@ import {
   staticFace, type AgentInvocationSelection, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
-import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "@/components/dashboard/composer-completion";
+import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "@/components/dashboard/composer-completion";
 import { openNativeAttachmentPanel } from "@/components/dashboard/composer-attachment-picker";
 import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -1554,7 +1554,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (() => {
         const popover = (
           <div
-            className={composerPopoverPos ? "z-50" : "absolute z-30 w-[min(23rem,calc(100vw-1.5rem))]"}
+            className={composerPopoverPos ? COMPLETION_PORTAL_CLASS : "absolute z-30 w-[min(23rem,calc(100vw-1.5rem))]"}
             style={
               composerPopoverPos
                 ? buildCaretPopoverStyle(composerPopoverPos)
@@ -1564,9 +1564,9 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
             data-completion-placement={composerPopoverPos?.placement ?? "below"}
             onMouseDown={(event) => event.preventDefault()}
           >
-            <div className={COMPLETION_POPOVER_CARD_CLASS}>
+            <CompletionPopover>
               {pageComposerCompletion.renderOverlays()}
-            </div>
+            </CompletionPopover>
           </div>
         );
         return composerPopoverPos && typeof document !== "undefined"

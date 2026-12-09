@@ -237,3 +237,45 @@ test("Codex Voice UI stays in-place on flat paper/PaperPopover without detached 
     "Codex Voice UI must follow xMatrix flat paper + PaperPopover design rules:\n" + offenders.join("\n")
   );
 });
+
+test("completion dropdown stays a flat PaperPopover with xmatrix-app portal scope and shadowless rows", () => {
+  /* Product owner ruling (2026-12-08): the @ / / / # / [[ completion dropdown
+     must follow xMatrix's flat paper-slip style (`PaperPopover`, full-bleed
+     rows, restored coloured flat section labels via `.xmatrix-app` portal
+     scope, shadowless faces) — never a floating `bg-popover`/`bg-card` card
+     with outer border, drop shadow, or backdrop-blur. */
+  const completionFile = tree.files(/composer-completion\.tsx$/);
+  const optionFile = tree.files(/completion-option-button\.tsx$/);
+  const slashFile = tree.files(/slash-command-panel\.tsx$/);
+  assert.equal(completionFile.length, 1, "expected composer-completion.tsx");
+  assert.equal(optionFile.length, 1, "expected completion-option-button.tsx");
+  assert.equal(slashFile.length, 1, "expected slash-command-panel.tsx");
+
+  const completionSrc = strippedOfComments(tree.read(completionFile[0]));
+  assert.match(completionSrc, /<PaperPopover\b/u, "CompletionPopover must compose PaperPopover");
+  assert.match(completionSrc, /\bxmatrix-app\b/u, "COMPLETION_PORTAL_CLASS must preserve .xmatrix-app scope");
+  assert.doesNotMatch(completionSrc, /\bCOMPLETION_POPOVER_CARD_CLASS\b/u, "legacy shadowed COMPLETION_POPOVER_CARD_CLASS must stay retired");
+
+  const FORBIDDEN = [
+    { name: "popover/card background", re: /\bbg-(?:card|popover)\b/u },
+    { name: "floating drop shadow", re: /\bshadow-(?:\[|sm|md|lg|xl|2xl)\b/u },
+    { name: "backdrop blur", re: /\bbackdrop-blur-(?!none\b)/u },
+  ];
+  const offenders = [];
+  for (const file of [completionFile[0], optionFile[0], slashFile[0]]) {
+    const source = strippedOfComments(tree.read(file));
+    source.split("\n").forEach((line, index) => {
+      for (const check of FORBIDDEN) {
+        if (check.re.test(line)) {
+          offenders.push(`${tree.basename(file)}:${index + 1} [${check.name}]: ${line.trim().slice(0, 120)}`);
+        }
+      }
+    });
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    "completion dropdown must render as a flat PaperPopover with no bg-popover, drop shadow, or backdrop blur:\n" +
+      offenders.join("\n")
+  );
+});
