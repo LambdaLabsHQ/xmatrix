@@ -4,11 +4,29 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assertSemver, compareSemver, RELEASE_TAG_PATTERN, releaseChannel } from "./release-version-order.mjs";
+import {
+  assertSemver,
+  compareSemver,
+  parseReleaseTag,
+  RELEASE_TAG_PATTERN,
+} from "./release-version-order.mjs";
 
 const NOTES_MARKER = "<!-- xmatrix-release-notes:v1 -->";
 
-/** Stable notes belong to the candidate's immutable source, never newer main. */
+/** Validate and strip the required heading from authored stable release notes text. */
+export function validateAuthoredReleaseNotes(version, rawText) {
+  assertSemver(version);
+  const file = `docs/releases/${version}.md`;
+  const text = String(rawText ?? "").replace(/\r\n/gu, "\n");
+  const heading = `# xMatrix ${version}`;
+  const body = text.trim().slice(heading.length).trim();
+  if (!text.trim().startsWith(`${heading}\n`) || !body || Buffer.byteLength(text) > 32_768 || /<!--\s*xmatrix-release-/u.test(text)) {
+    throw new Error(`${file} must start with '${heading}', contain user-facing changes, fit 32 KiB and contain no release control markers`);
+  }
+  return body;
+}
+
+/** Read and validate authored stable notes from `revision` (or the working tree). */
 export function authoredReleaseNotes(root, version, revision) {
   assertSemver(version);
   const file = `docs/releases/${version}.md`;
@@ -18,15 +36,9 @@ export function authoredReleaseNotes(root, version, revision) {
       ? execFileSync("git", ["show", `${revision}:${file}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
       : readFileSync(path.join(root, file), "utf8");
   } catch {
-    throw new Error(`Missing release notes: ${file}. The stable release Agent must write them, merge, and verify a beta containing them before requesting stable.`);
+    throw new Error(`Missing release notes: ${file}. Write and merge ${file} on main before requesting stable.`);
   }
-  text = text.replace(/\r\n/gu, "\n");
-  const heading = `# xMatrix ${version}`;
-  const body = text.trim().slice(heading.length).trim();
-  if (!text.trim().startsWith(`${heading}\n`) || !body || Buffer.byteLength(text) > 32_768 || /<!--\s*xmatrix-release-/u.test(text)) {
-    throw new Error(`${file} must start with '${heading}', contain user-facing changes, fit 32 KiB and contain no release control markers`);
-  }
-  return body;
+  return validateAuthoredReleaseNotes(version, text);
 }
 
 const RATE_LIMIT_DELAY_CAP_MS = 60_000;
@@ -103,8 +115,8 @@ export async function generatedBetaReleaseNotes({
   // are stamped siblings. Name the preceding published version explicitly.
   const releases = await api("?per_page=100");
   const previous = releases.filter((release) => !release.draft && RELEASE_TAG_PATTERN.test(release.tag_name) &&
-    compareSemver(release.tag_name.slice("xmatrix-v".length), version) < 0)
-    .sort((left, right) => compareSemver(right.tag_name.slice("xmatrix-v".length), left.tag_name.slice("xmatrix-v".length)))[0];
+    compareSemver(parseReleaseTag(release.tag_name).version, version) < 0)
+    .sort((left, right) => compareSemver(parseReleaseTag(right.tag_name).version, parseReleaseTag(left.tag_name).version))[0];
   if (!previous && releases.length) throw new Error(`No published release baseline found before ${tag}`);
   const generated = await api("/generate-notes", { tag_name: tag, ...(previous ? { previous_tag_name: previous.tag_name } : {}) });
   return generated.body;
@@ -187,10 +199,9 @@ export function appStoreReleaseNotes(root, version) {
 }
 
 async function publish(root) {
-  const version = process.env.RELEASE_TAG?.replace(/^xmatrix-v/u, "");
-  assertSemver(version);
+  const { version, channel } = parseReleaseTag(process.env.RELEASE_TAG);
   let notes;
-  if (releaseChannel(version) === "stable") {
+  if (channel === "stable") {
     notes = authoredReleaseNotes(root, version);
   } else {
     // Beta notes describe the exact tag's merged PRs; stable gets an authored

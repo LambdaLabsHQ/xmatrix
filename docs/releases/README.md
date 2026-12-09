@@ -7,11 +7,20 @@ upgrade actions, and known limitations since the previous stable. Omit empty
 sections. Describe verified behavior; do not substitute deployment logs or a
 list of PR titles for the summary. Keep the document within 32 KiB.
 
-Merge the notes through a PR, request a beta containing them, verify that beta,
-then request stable with the intended bump. Both the intent and the train read
-the exact target version's notes from the candidate's source tree; notes added
-only to newer main cannot authorize an older beta. If the chosen bump changes,
-update the filename and heading and verify a new candidate.
+Merge the notes through a PR on `main`, then request stable with the intended
+bump against an already-verified beta candidate (`patch`, `minor`, `major`, or
+`same` for a subsequent wave of remaining components under the current stable
+version). Both the intent and the train validate `docs/releases/<version>.md`
+on `main` and stamp that exact file into the immutable stable release commit
+alongside the version manifests, so authoring or polishing release notes never
+requires rebuilding already-verified client betas. If the chosen bump changes,
+update the filename and heading on `main` before requesting stable.
+
+A major or coordinated stable release can ship in multiple waves under the same
+`X.Y.Z` product version (for example, wave 1 `xmatrix-v5.0.0` for `android,ios`
+with `ios_release_type=MANUAL`, followed by wave 2 `xmatrix-v5.0.0+wave.2` via
+`bump=same` for `web,cli,desktop`). Per-component immutability still holds: once
+a component has shipped under `X.Y.Z`, shipping it again requires a new bump.
 
 The successful release receipt publishes this text to the immutable GitHub
 Release. Beta releases use GitHub's generated change list for their exact tag.

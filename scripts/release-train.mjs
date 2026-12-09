@@ -62,17 +62,20 @@ import { deferWaitingIntents } from "./release-dependencies.mjs";
 import { authoredReleaseNotes } from "./release-notes.mjs";
 import {
   compareSemver,
+  parseReleaseTag,
   parseSemver,
   RELEASE_TAG_PATTERN,
   releaseChannel,
   releaseCore,
+  releaseTagForVersion,
 } from "./release-version-order.mjs";
 
 export const COMPONENTS = Object.freeze(["hub", "web", "cli", "desktop", "android", "ios"]);
 // The Hub is the single production service every beta deploys; a beta
 // deploys the beta Web and a stable the stable Web.
 export const STABLE_COMPONENTS = Object.freeze(["web", "cli", "desktop", "android", "ios"]);
-export const BUMPS = Object.freeze(["patch", "minor", "major"]);
+export const BUMPS = Object.freeze(["patch", "minor", "major", "same"]);
+export const IOS_RELEASE_TYPES = Object.freeze(["AFTER_APPROVAL", "MANUAL"]);
 // The CodeQL language each component is written in.
 const CODEQL_LANGUAGE = Object.freeze({
   hub: "javascript-typescript",
@@ -158,24 +161,37 @@ export function codeqlAnalyses(scope, channel) {
 }
 
 function isBetaTag(tag) {
-  return RELEASE_TAG_PATTERN.test(tag ?? "") && releaseChannel(tag.slice("xmatrix-v".length)) === "beta";
+  return RELEASE_TAG_PATTERN.test(tag ?? "") && parseReleaseTag(tag).channel === "beta";
 }
 
-/** The open intent ref; a stable one also names its bump and the beta it releases. */
+export function normalizeIosReleaseType(value, scope) {
+  const normalized = value ? String(value).trim().toUpperCase() : "AFTER_APPROVAL";
+  if (!IOS_RELEASE_TYPES.includes(normalized)) {
+    throw new Error(`ios_release_type must be one of ${IOS_RELEASE_TYPES.join(", ")}`);
+  }
+  if (normalized === "MANUAL" && !scope.includes("ios")) {
+    throw new Error("ios_release_type=MANUAL requires ios in release_components");
+  }
+  return normalized;
+}
+
+/** The open intent ref; a stable one also names its bump, beta candidate and optional manual iOS mode. */
 export function intentRef(runId, scope, stable = null) {
   if (!RUN_ID.test(String(runId))) throw new Error(`Invalid intent run id ${runId}`);
-  const ref = `${OPEN_PREFIX}${runId}/${normalizeScope(scope.join(","), stable ? "stable" : "beta").join("+")}`;
+  const canonicalScope = normalizeScope(scope.join(","), stable ? "stable" : "beta");
+  const ref = `${OPEN_PREFIX}${runId}/${canonicalScope.join("+")}`;
   if (!stable) return ref;
   if (!BUMPS.includes(stable.bump)) throw new Error(`bump must be one of ${BUMPS.join(", ")}`);
   if (!isBetaTag(stable.candidate)) {
     throw new Error(`A stable release ships a verified beta tag xmatrix-vX.Y.Z-beta.N, not '${stable.candidate}'`);
   }
-  return `${ref}/${stable.bump}/${stable.candidate}`;
+  const iosReleaseType = normalizeIosReleaseType(stable.iosReleaseType, canonicalScope);
+  return `${ref}/${stable.bump}/${stable.candidate}${iosReleaseType === "MANUAL" ? "/manual" : ""}`;
 }
 
 export function inflightRef(tag, runId, scope, stable = null) {
   if (!RELEASE_TAG_PATTERN.test(tag)) throw new Error(`Invalid release tag ${tag}`);
-  if (stable && releaseChannel(tag.slice("xmatrix-v".length)) !== "stable") {
+  if (stable && parseReleaseTag(tag).channel !== "stable") {
     throw new Error(`Stable intent cannot ship as ${tag}`);
   }
   return `${INFLIGHT_PREFIX}${tag}/${intentRef(runId, scope, stable).slice(OPEN_PREFIX.length)}`;
@@ -187,11 +203,12 @@ export function parseIntentRef(ref, sha) {
   if (!inflight && !ref.startsWith(OPEN_PREFIX)) return null;
   const parts = ref.slice(inflight ? INFLIGHT_PREFIX.length : OPEN_PREFIX.length).split("/");
   const tag = inflight ? parts.shift() : undefined;
-  if (parts.length !== 2 && parts.length !== 4) return null;
-  const [id, scopeText, bump, candidate] = parts;
+  if (parts.length !== 2 && parts.length !== 4 && parts.length !== 5) return null;
+  const [id, scopeText, bump, candidate, mode] = parts;
   if ((inflight && (!RELEASE_TAG_PATTERN.test(tag) ||
-      (candidate !== undefined && releaseChannel(tag.slice("xmatrix-v".length)) !== "stable"))) ||
-      !RUN_ID.test(id) || (candidate !== undefined && (!BUMPS.includes(bump) || !isBetaTag(candidate)))) return null;
+      (candidate !== undefined && parseReleaseTag(tag).channel !== "stable"))) ||
+      !RUN_ID.test(id) || (candidate !== undefined && (!BUMPS.includes(bump) || !isBetaTag(candidate))) ||
+      (mode !== undefined && mode !== "manual")) return null;
   let scope;
   try {
     scope = normalizeScope(scopeText.split("+").join(","), candidate === undefined ? "beta" : "stable");
@@ -199,9 +216,12 @@ export function parseIntentRef(ref, sha) {
     return null;
   }
   if (scope.join("+") !== scopeText) return null;
+  if (mode === "manual" && !scope.includes("ios")) return null;
   return {
     ref, sha, id, scope, ...(inflight ? { tag, state: "inflight" } : { state: "open" }),
-    ...(candidate === undefined ? {} : { stable: { bump, candidate } }),
+    ...(candidate === undefined
+      ? {}
+      : { stable: { bump, candidate, ...(mode === "manual" ? { iosReleaseType: "MANUAL" } : {}) } }),
   };
 }
 
@@ -209,8 +229,8 @@ const byId = (left, right) => Number(left.id) - Number(right.id);
 
 /** Whether a later successful stable shipped every component a pending one names. */
 function superseded(stables, intent) {
-  const version = intent.tag.slice("xmatrix-v".length);
-  return stables.some((stable) => compareSemver(stable.tag.slice("xmatrix-v".length), version) > 0 &&
+  const version = parseReleaseTag(intent.tag).version;
+  return stables.some((stable) => compareSemver(parseReleaseTag(stable.tag).version, version) > 0 &&
     intent.scope.every((component) => stable.scope.includes(component)));
 }
 
@@ -307,11 +327,17 @@ function releaseVersions(tagNames) {
   const versions = [];
   for (const tag of tagNames) {
     if (!RELEASE_TAG_PREFIX.test(tag)) continue;
-    const version = tag.replace(RELEASE_TAG_PREFIX, "");
-    try {
-      releaseChannel(version);
-    } catch {
-      continue;
+    let version;
+    if (tag.startsWith("xmatrix-v")) {
+      if (!RELEASE_TAG_PATTERN.test(tag)) continue;
+      version = parseReleaseTag(tag).version;
+    } else {
+      version = tag.replace(RELEASE_TAG_PREFIX, "");
+      try {
+        releaseChannel(version);
+      } catch {
+        continue;
+      }
     }
     versions.push(version);
   }
@@ -319,6 +345,22 @@ function releaseVersions(tagNames) {
 }
 
 const isStable = (version) => releaseChannel(version) === "stable";
+
+/** All immutable production tags belonging to one stable version, wave 1 first. */
+export function stableWaveTags(tagNames, version) {
+  if (releaseChannel(version) !== "stable") {
+    throw new Error(`Expected stable version, got '${version}'`);
+  }
+  const waves = [];
+  for (const tag of tagNames) {
+    if (!RELEASE_TAG_PATTERN.test(tag)) continue;
+    const parsed = parseReleaseTag(tag);
+    if (parsed.channel === "stable" && parsed.version === version) {
+      waves.push(parsed);
+    }
+  }
+  return waves.sort((left, right) => left.wave - right.wave);
+}
 
 /**
  * Pure: the next beta. Its X.Y.Z is the patch after the highest stable, unless
@@ -349,7 +391,7 @@ export function nextBetaVersion({ tagNames, mainVersion }) {
  */
 export function stableVersion({ tagNames, candidate, bump }) {
   const versions = releaseVersions(tagNames);
-  const core = releaseCore(candidate.slice("xmatrix-v".length));
+  const core = releaseCore(parseReleaseTag(candidate).version);
   const highestStable = versions.find(isStable);
   const version = highestStable ? bumpVersion(highestStable, bump) : core;
   if (compareSemver(version, core) < 0) {
@@ -359,6 +401,45 @@ export function stableVersion({ tagNames, candidate, bump }) {
     throw new Error(`${version} must be newer than every release, and ${versions[0]} exists`);
   }
   return version;
+}
+
+/**
+ * Pure: resolve the exact stable version, wave number, and immutable tag for a
+ * stable intent. `bump=patch|minor|major` opens wave 1 of a brand-new stable
+ * version (`xmatrix-vX.Y.Z`). `bump=same` ships remaining unshipped components
+ * under the latest stable version as wave N >= 2 (`xmatrix-vX.Y.Z+wave.N`),
+ * enforcing strict per-component immutability.
+ */
+export function stableWaveTarget({ tagNames, candidate, bump, scope = [], existingWaves = [] }) {
+  if (bump !== "same") {
+    const version = stableVersion({ tagNames, candidate, bump });
+    return { version, wave: 1, tag: releaseTagForVersion(version, 1) };
+  }
+  const versions = releaseVersions(tagNames);
+  const highestStable = versions.find(isStable);
+  if (!highestStable) {
+    throw new Error("Cannot use bump=same before any stable release exists; choose patch, minor or major");
+  }
+  if (!existingWaves.length) {
+    throw new Error(`Cannot extend stable ${highestStable}: no existing wave tags found for ${highestStable}`);
+  }
+  const shipped = new Set();
+  let maxWave = 0;
+  for (const wave of existingWaves) {
+    if (!Array.isArray(wave.scope) || !wave.scope.length) {
+      throw new Error(`Cannot extend stable ${highestStable}: ${wave.tag} does not record its shipped scope`);
+    }
+    for (const component of wave.scope) shipped.add(component);
+    if (wave.wave > maxWave) maxWave = wave.wave;
+  }
+  const overlap = scope.filter((component) => shipped.has(component));
+  if (overlap.length) {
+    throw new Error(
+      `Stable ${highestStable} already includes ${overlap.join(",")}; bump patch, minor or major to ship them again`,
+    );
+  }
+  const nextWave = maxWave + 1;
+  return { version: highestStable, wave: nextWave, tag: releaseTagForVersion(highestStable, nextWave) };
 }
 
 function git(root, args, options = {}) {
@@ -393,6 +474,7 @@ export function tagRecord(root, tag) {
   git(root, ["fetch", "--no-tags", "--force", "origin", `+refs/tags/${tag}:refs/tags/${tag}`]);
   const message = git(root, ["for-each-ref", "--format=%(contents)", `refs/tags/${tag}`]);
   const field = (name) => new RegExp(`^${name}: (\\S+)$`, "mu").exec(message)?.[1] ?? null;
+  const wave = RELEASE_TAG_PATTERN.test(tag) ? parseReleaseTag(tag).wave : 1;
   return {
     commit: git(root, ["rev-parse", `refs/tags/${tag}^{commit}`]),
     scope: (field("scope") ?? "").split(",").filter(Boolean),
@@ -400,6 +482,8 @@ export function tagRecord(root, tag) {
     channel: field("channel"),
     workflow: field("workflow"),
     run: field("run"),
+    iosReleaseType: field("ios_release_type") ?? "AFTER_APPROVAL",
+    wave,
   };
 }
 
@@ -502,7 +586,8 @@ class ProductionEvidenceUnavailable extends Error {}
  * Release that shipped every component asked for, and its source must contain
  * the last stable's source, so no component's stable ever moves back.
  */
-export async function checkStable(root, { candidate, bump, scope, sha }, { tagNames, mainSha, productionState }) {
+export async function checkStable(root, { candidate, bump, scope, sha, iosReleaseType }, { tagNames, mainSha, productionState }) {
+  const resolvedIosReleaseType = normalizeIosReleaseType(iosReleaseType, scope);
   if (!isBetaTag(candidate) || !tagNames.includes(candidate)) {
     throw new Error(`${candidate} is not a published beta tag`);
   }
@@ -522,18 +607,34 @@ export async function checkStable(root, { candidate, bump, scope, sha }, { tagNa
   if (missing.length) {
     throw new Error(`${candidate} did not ship ${missing.join(",")}; verify a beta that did`);
   }
-  const version = stableVersion({ tagNames, candidate, bump });
-  const sourceSha = sourceOf(root, record.commit, mainSha);
   const previous = releaseVersions(tagNames).find(isStable);
-  if (previous) {
-    const previousSource = sourceOf(root, tagRecord(root, `xmatrix-v${previous}`).commit, mainSha);
+  const previousWaves = previous
+    ? stableWaveTags(tagNames, previous).map((entry) => ({ ...entry, ...tagRecord(root, entry.tag) }))
+    : [];
+  const { version, wave, tag } = stableWaveTarget({
+    tagNames,
+    candidate,
+    bump,
+    scope,
+    existingWaves: bump === "same" ? previousWaves : [],
+  });
+  const sourceSha = sourceOf(root, record.commit, mainSha);
+  for (const prevWave of previousWaves) {
+    const previousSource = sourceOf(root, prevWave.commit, mainSha);
     if (!isAncestorIn(root)(previousSource, sourceSha)) {
       throw new Error(`${candidate} was cut from ${sourceSha}, which does not contain ${previousSource}, the source of ` +
-        `stable ${previous}; a stable never moves back`);
+        `stable ${prevWave.tag.slice("xmatrix-v".length)}; a stable never moves back`);
     }
   }
-  authoredReleaseNotes(root, version, sourceSha);
-  return { version, tag: `xmatrix-v${version}`, sourceSha, commit: record.commit };
+  authoredReleaseNotes(root, version, mainSha);
+  return {
+    version,
+    wave,
+    tag,
+    sourceSha,
+    commit: record.commit,
+    iosReleaseType: resolvedIosReleaseType,
+  };
 }
 
 function pushUpdates(root, updates) {
@@ -547,7 +648,7 @@ function output(name, value) {
   console.log(`${name}=${value}`);
 }
 
-async function claimAndShip(root, { tag, version, channel, sourceSha, runId, intents, scope, token }) {
+async function claimAndShip(root, { tag, version, wave = 1, iosReleaseType = "AFTER_APPROVAL", channel, sourceSha, runId, intents, scope, token }) {
   await claimRelease({
     root, tag, runId, sha: sourceSha,
     readHolderRun: async (holder) => {
@@ -563,9 +664,11 @@ async function claimAndShip(root, { tag, version, channel, sourceSha, runId, int
     { delete: intent.ref },
     ...(intent.rest ? [{ create: intentRef(intent.id, intent.rest), sha: intent.sha }] : []),
   ]));
-  console.log(`Train ${tag} ships ${scope.join(",")} (${channel}) for intents ${intents.map((intent) => intent.id).join(", ")}.`);
+  console.log(`Train ${tag} ships ${scope.join(",")} (${channel}, wave=${wave}, ios_release_type=${iosReleaseType}) for intents ${intents.map((intent) => intent.id).join(", ")}.`);
   output("scope", scope.join(","));
   output("version", version);
+  output("wave", String(wave));
+  output("ios_release_type", iosReleaseType);
   output("tag", tag);
   output("channel", channel);
   output("source_sha", sourceSha);
@@ -591,11 +694,12 @@ async function plan(root) {
   const stables = [];
   const oldestPending = inflight.filter((intent) => intent.stable && tagNames.includes(intent.tag) &&
     !["success", "active"].includes(productionStates.get(intent.tag)))
-    .map((intent) => intent.tag.slice("xmatrix-v".length)).sort(compareSemver)[0];
+    .map((intent) => parseReleaseTag(intent.tag).version).sort(compareSemver)[0];
   if (oldestPending) {
-    for (const version of releaseVersions(tagNames)) {
-      if (!isStable(version) || compareSemver(version, oldestPending) <= 0) continue;
-      const tag = `xmatrix-v${version}`;
+    for (const tag of tagNames) {
+      if (!RELEASE_TAG_PATTERN.test(tag)) continue;
+      const parsed = parseReleaseTag(tag);
+      if (parsed.channel !== "stable" || compareSemver(parsed.version, oldestPending) <= 0) continue;
       const record = tagRecord(root, tag);
       if (record.channel === "stable" && await productionState(tag) === "success") stables.push({ tag, scope: record.scope });
     }
@@ -670,25 +774,30 @@ async function plan(root) {
  * A stable intent is checked against its evidence now, so a refusal reaches
  * the stable release Agent at once; the train checks it again before shipping.
  */
-async function intent(root, { runId, channel, components, candidate, bump }) {
+async function intent(root, { runId, channel, components, candidate, bump, iosReleaseType = "" }) {
   const mainSha = process.env.GITHUB_SHA;
   if (channel === "beta") {
-    if (candidate || bump) throw new Error("candidate and bump belong to a stable release");
+    if (candidate || bump || (iosReleaseType && iosReleaseType !== "AFTER_APPROVAL")) {
+      throw new Error("candidate, bump and ios_release_type belong to a stable release");
+    }
     output("ref", intentRef(runId, normalizeScope(components)));
     output("sha", mainSha);
     return;
   }
   if (channel !== "stable") throw new Error("channel must be beta or stable");
   const scope = normalizeScope(components, "stable");
-  const ref = intentRef(runId, scope, { bump, candidate });
+  const resolvedIosReleaseType = normalizeIosReleaseType(iosReleaseType, scope);
+  const ref = intentRef(runId, scope, { bump, candidate, iosReleaseType: resolvedIosReleaseType });
   const tagNames = lsRemote(root, ["refs/tags/*"]).map(({ ref: name }) => name.slice("refs/tags/".length));
-  const stable = await checkStable(root, { candidate, bump, scope }, {
+  const stable = await checkStable(root, { candidate, bump, scope, iosReleaseType: resolvedIosReleaseType }, {
     tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
   });
-  console.log(`${candidate} can ship as stable ${stable.version} (${scope.join(",")}) from ${stable.sourceSha}.`);
+  console.log(`${candidate} can ship as stable ${stable.tag} (${scope.join(",")}, wave=${stable.wave}, ios_release_type=${stable.iosReleaseType}) from ${stable.sourceSha}.`);
   output("ref", ref);
   output("sha", stable.commit);
   output("version", stable.version);
+  output("wave", String(stable.wave));
+  output("ios_release_type", stable.iosReleaseType);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -700,10 +809,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (rest[0] !== "push" && rest[0] !== "full") throw new Error("codeql takes push or full");
       console.log(JSON.stringify(codeqlAnalyses(COMPONENTS, rest[0] === "full" ? "stable" : "beta")));
     } else if (command === "intent") {
-      const [runId, channel, components, candidate = "", bump = ""] = rest;
-      await intent(process.cwd(), { runId, channel, components, candidate, bump });
+      const [runId, channel, components, candidate = "", bump = "", iosReleaseType = ""] = rest;
+      await intent(process.cwd(), { runId, channel, components, candidate, bump, iosReleaseType });
     } else {
-      console.error("Usage: node scripts/release-train.mjs <plan|codeql <push|full>|intent <run-id> <beta|stable> <components> [candidate bump]>");
+      console.error("Usage: node scripts/release-train.mjs <plan|codeql <push|full>|intent <run-id> <beta|stable> <components> [candidate bump [ios_release_type]]>");
       process.exit(2);
     }
   } catch (error) {

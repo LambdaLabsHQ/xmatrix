@@ -32,6 +32,8 @@ jobs:
       scope: ${{ steps.plan.outputs.scope }}
       tag: ${{ steps.plan.outputs.tag }}
       channel: ${{ steps.plan.outputs.channel }}
+      wave: ${{ steps.plan.outputs.wave }}
+      ios_release_type: ${{ steps.plan.outputs.ios_release_type }}
       source_sha: ${{ steps.plan.outputs.source_sha }}
       gates_reused: ${{ steps.ledger.outputs.hit || 'false' }}
       web_content_hit: ${{ steps.web_content.outputs.hit || 'false' }}
@@ -101,9 +103,12 @@ jobs:
         name: Stamp the release commit
         if: steps.plan.outputs.scope != ''
         env:
+          MAIN_SHA: ${{ github.sha }}
           SOURCE_SHA: ${{ steps.plan.outputs.source_sha }}
           VERSION: ${{ steps.plan.outputs.version }}
           VERSION_TAG: ${{ steps.plan.outputs.tag }}
+          RELEASE_CHANNEL: ${{ steps.plan.outputs.channel }}
+          RELEASE_WAVE: ${{ steps.plan.outputs.wave }}
           RELEASE_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
         shell: bash
         run: |
@@ -115,16 +120,30 @@ jobs:
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           git checkout --quiet --detach "$SOURCE_SHA"
           node scripts/version.mjs set "$VERSION" >/dev/null
-          if git diff --quiet; then
+          if [[ "$RELEASE_CHANNEL" == stable ]]; then
+            notes_file="docs/releases/${VERSION}.md"
+            mkdir -p docs/releases
+            git show "${MAIN_SHA}:${notes_file}" > "$notes_file"
+            git add "$notes_file"
+          fi
+          if [[ -z "$(git status --porcelain)" ]]; then
             deploy_sha="$SOURCE_SHA"
           else
+            commit_msg="Release $VERSION"
+            if [[ "${RELEASE_WAVE:-1}" -gt 1 ]]; then
+              commit_msg="Release $VERSION (wave $RELEASE_WAVE)"
+            fi
             git -c user.name="xMatrix Release" -c user.email="release@xmatrix.sh" \
-              commit --quiet --all --no-verify --message "Release $VERSION"
+              commit --quiet --all --no-verify --message "$commit_msg"
             deploy_sha="$(git rev-parse HEAD)"
             git push --force origin "$deploy_sha:refs/release-candidates/$VERSION_TAG"
           fi
           node scripts/release-commit.mjs verify "$deploy_sha" "$SOURCE_SHA"
-          node scripts/version.mjs check-release-order --require-new-version
+          order_args=(--require-new-version)
+          if [[ "${RELEASE_WAVE:-1}" -gt 1 ]]; then
+            order_args+=(--allow-stable-wave)
+          fi
+          node scripts/version.mjs check-release-order "${order_args[@]}"
           echo "deploy_sha=$deploy_sha" >> "$GITHUB_OUTPUT"
 
       # When every CI partition required for this train's scope and channel
@@ -338,6 +357,8 @@ jobs:
           VERSION_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_SCOPE: ${{ needs.plan.outputs.scope }}
           RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_WAVE: ${{ needs.plan.outputs.wave }}
+          RELEASE_IOS_RELEASE_TYPE: ${{ needs.plan.outputs.ios_release_type }}
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
           RELEASE_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
         with:
@@ -349,16 +370,23 @@ jobs:
               core.setFailed("XMATRIX_RELEASE_GITHUB_TOKEN is required to freeze a production revision");
               return;
             }
+            const lines = [
+              `xMatrix production ${process.env.VERSION_TAG}`,
+              "",
+              `scope: ${process.env.RELEASE_SCOPE}`,
+              `source: ${process.env.SOURCE_SHA}`,
+              `channel: ${process.env.RELEASE_CHANNEL}`,
+            ];
+            if (Number(process.env.RELEASE_WAVE) > 1) {
+              lines.push(`wave: ${process.env.RELEASE_WAVE}`);
+            }
+            if (process.env.RELEASE_IOS_RELEASE_TYPE && process.env.RELEASE_IOS_RELEASE_TYPE !== "AFTER_APPROVAL") {
+              lines.push(`ios_release_type: ${process.env.RELEASE_IOS_RELEASE_TYPE}`);
+            }
             const annotation = await github.rest.git.createTag({
               ...context.repo,
               tag: process.env.VERSION_TAG,
-              message: [
-                `xMatrix production ${process.env.VERSION_TAG}`,
-                "",
-                `scope: ${process.env.RELEASE_SCOPE}`,
-                `source: ${process.env.SOURCE_SHA}`,
-                `channel: ${process.env.RELEASE_CHANNEL}`,
-              ].join("\n"),
+              message: lines.join("\n"),
               object: process.env.DEPLOY_SHA,
               type: "commit",
             });
