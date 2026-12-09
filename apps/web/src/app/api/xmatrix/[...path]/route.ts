@@ -71,14 +71,12 @@ const spaceSubpath = (
 
 const PRODUCT_MEDIA_HEADERS = [
   "content-type", "content-length", "accept-ranges", "content-range", "cache-control", "etag",
+  "content-security-policy", "content-disposition",
   "x-content-type-options", "referrer-policy", "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
   "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
 ] as const;
 
-const PRODUCT_MEDIA_STREAM_HEADERS = [
-  ...PRODUCT_MEDIA_HEADERS,
-  "content-disposition",
-] as const;
+const PRODUCT_MEDIA_STREAM_HEADERS = PRODUCT_MEDIA_HEADERS;
 
 const ROUTES: readonly RouteSpec[] = [
   // Account deletion, auth & profile
