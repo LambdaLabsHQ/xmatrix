@@ -65,7 +65,7 @@ async function fixture(t, options = {}) {
     placement: { spaceId, shardId: "shard-0", placementEpoch: 1 },
   }, (transaction) => transaction.query({
     name: `fence_probe_${marker}_v1`,
-    text: `SELECT '${marker}'::text AS marker, pg_sleep(${sleepSeconds})::text AS slept`,
+    text: `SELECT '${marker}'::text AS marker, CASE WHEN pg_sleep(${sleepSeconds}) IS NOT NULL THEN extract(epoch FROM clock_timestamp()) END AS ended_at`,
     maxRows: 1,
   }));
   /** The backend running this fixture's in-flight read, as pg_stat_activity sees it. */
@@ -89,7 +89,8 @@ integration("a move waits for a placed read that holds the fence, and the read k
   await new Promise((resolve) => setTimeout(resolve, 200));
 
   const moving = track(mover.query(`UPDATE control.space_placement
-    SET placement_epoch=2, updated_at=now() WHERE space_id=$1`, [spaceId]));
+    SET placement_epoch=2, updated_at=now() WHERE space_id=$1
+    RETURNING extract(epoch FROM clock_timestamp()) AS moved_at`, [spaceId]));
   await waitFor(async () => (await admin.query(`SELECT 1 FROM pg_stat_activity
     WHERE query LIKE 'UPDATE control.space_placement%' AND wait_event_type='Lock'`)).rowCount > 0,
   "the move to block on the read's fence");
@@ -101,7 +102,10 @@ integration("a move waits for a placed read that holds the fence, and the read k
   assert.equal(reading.error, undefined);
   assert.deepEqual(reading.value.map((row) => row.marker), ["hold-a"], "the read admits its rows at epoch 1");
   assert.equal(moving.error, undefined);
-  assert.ok(moving.at >= reading.at, "the move completes only after the read's statement ends");
+  assert.ok(
+    Number(moving.value.rows[0].moved_at) >= Number(reading.value[0].ended_at),
+    "the move completes only after the read's statement ends",
+  );
   const after = await admin.query("SELECT placement_epoch FROM control.space_placement WHERE space_id=$1", [spaceId]);
   assert.equal(Number(after.rows[0].placement_epoch), 2);
 });

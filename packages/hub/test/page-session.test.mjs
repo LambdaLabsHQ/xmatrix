@@ -2203,3 +2203,31 @@ test("with no human on the page, one co-writing Agent editing does not trigger a
   assert.equal(writerB.turns().length, 1,
     "Agent B is not asked again over Agent A's edit when no human is on the page");
 });
+
+test("Agent awareness carries principal id + updatedAt and co-writer thinking moves its cursor to the edited section", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 2_000_000 });
+  const h = harness();
+  const ann = await annConnected(h);
+  const writer = joinCoWriter(h);
+
+  const initial = coWriterOf(ann);
+  assert.equal(initial.user?.id, agent.id, "awareness user carries canonical principal id for collaborator dedup");
+  assert.equal(typeof initial.updatedAt, "number", "awareness carries updatedAt freshness timestamp");
+  assert.ok(initial.cursor?.anchor, "newly joined co-writer immediately publishes a visible cursor");
+  writer.write(1, "⟦pass⟧");
+  writer.done(1);
+
+  // Human edits the Notes section and pauses: co-writer's thinking cursor moves straight to Notes.
+  const notesAt = HEAD.indexOf("none") + "none".length;
+  ann.text.insert(notesAt, " yet");
+  t.mock.timers.tick(CO_WRITER_PAUSE_MS + 10);
+
+  const thinking = coWriterOf(ann);
+  assert.equal(thinking.activity, "thinking");
+  assert.ok(thinking.updatedAt >= 2_000_000 + CO_WRITER_PAUSE_MS);
+  const anchor = Y.createAbsolutePositionFromRelativePosition(
+    Y.createRelativePositionFromJSON(thinking.cursor.anchor),
+    ann.doc,
+  );
+  assert.equal(anchor?.type.toString(), "Notes", "thinking cursor glides to the section the human just edited");
+});

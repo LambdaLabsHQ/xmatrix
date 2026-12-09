@@ -3,7 +3,7 @@ import {
   type PageCoWriteReply, type PageCoWriteRequest,
 } from "@xmatrix/protocol";
 import { trimJsWhitespaceEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
-import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
+import { markdownToPageDoc, pageDocBlocks, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { Fragment, type Node as DocNode } from "prosemirror-model";
 import { Selection } from "prosemirror-state";
 import {
@@ -610,7 +610,8 @@ export class PageCoWriter {
     turn.timing = new PageCoWriteTiming(turn.id, edited, (event) => this.host.observe?.(event));
     this.active = turn;
     this.awaitTurn(turn);
-    this.show({ activity: "thinking" });
+    const focusCursor = changedIds.length > 0 ? this.sectionCaret(changedIds[0]!) : null;
+    this.show({ activity: "thinking", ...(focusCursor ? { cursor: focusCursor } : {}) });
     this.host.send({ type: "turn", turn: turn.id, text: lines.join("\n") });
   }
 
@@ -858,6 +859,30 @@ export class PageCoWriter {
 
   private caretAfter(live: Live, index: number): Y.RelativePosition | null {
     return this.caretAt(live.doc, index + 1, live.mapping);
+  }
+
+  /** Places the co-writer's thinking caret at the heading/start of the section that just changed. */
+  private sectionCaret(blockId: string): Y.RelativePosition | null {
+    if (this.host.fragment.length === 0) return null;
+    try {
+      const live = initProseMirrorDoc(this.host.fragment, pageSchema);
+      const trimmed = blockId.trim();
+      let targetPos: number | null = null;
+      if (trimmed) {
+        const matched = pageDocBlocks(live.doc).find((block) => block.id === trimmed);
+        if (matched) {
+          const $pos = Selection.near(live.doc.resolve(Math.min(matched.pos + 1, live.doc.content.size)), 1).$head;
+          targetPos = $pos.parent.isTextblock ? $pos.end() : $pos.pos;
+        }
+      }
+      if (targetPos === null) {
+        const $start = Selection.atStart(live.doc).$head;
+        targetPos = $start.parent.isTextblock ? $start.end() : $start.pos;
+      }
+      return absolutePositionToRelativePosition(targetPos, this.host.fragment, live.mapping) as Y.RelativePosition;
+    } catch {
+      return null;
+    }
   }
 
   private show(state: { activity: PageCoWriterActivity; cursor?: Y.RelativePosition | null }): void {
