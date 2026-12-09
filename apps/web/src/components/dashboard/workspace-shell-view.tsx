@@ -910,13 +910,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [channelRefResolutionVersion, bumpChannelRefResolution] = useReducer((version: number) => version + 1, 0);
   const channelRefPagingRef = useRef(channelCatalogPaging);
   channelRefPagingRef.current = channelCatalogPaging;
-  const channelRefSpaceIdRef = useRef(currentSpaceId);
-  channelRefSpaceIdRef.current = currentSpaceId;
+  const channelRefReadySpaceId = currentSpaceId && channelCatalogPaging.forSpace(currentSpaceId).spaceId === currentSpaceId
+    ? currentSpaceId
+    : null;
+  const channelRefSpaceIdRef = useRef(channelRefReadySpaceId);
+  channelRefSpaceIdRef.current = channelRefReadySpaceId;
   const channelRefResolverRef = useRef<ReturnType<typeof createChannelReferenceResolver> | null>(null);
   const getChannelRefResolver = useCallback(() => {
     if (!channelRefResolverRef.current) {
       channelRefResolverRef.current = createChannelReferenceResolver({
-        resolveBatch: (spaceId, channelIds) => channelRefPagingRef.current.forSpace(spaceId).resolve(channelIds),
+        resolveBatch: async (spaceId, channelIds) => {
+          const catalog = channelRefPagingRef.current.forSpace(spaceId);
+          if (catalog.spaceId !== spaceId) return false;
+          await catalog.resolve(channelIds);
+          return channelRefPagingRef.current.forSpace(spaceId).spaceId === spaceId;
+        },
         onSettled: bumpChannelRefResolution,
       });
     }
@@ -958,6 +966,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const messageReferenceCatalog = useMemo<MessageReferenceCatalog>(() => {
     void channelRefResolutionVersion;
     const activeSpaceId = currentSpaceId;
+    const readySpaceId = channelRefReadySpaceId;
     return {
       channels: referenceChannels,
       pages: pageTree.data,
@@ -966,12 +975,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         return channel ? channelRecentActivityMs(channel) : 0;
       },
       onOpenChannel: openChannelReference,
-      requestChannel: activeSpaceId ? requestChannelReference : undefined,
+      requestChannel: readySpaceId ? requestChannelReference : undefined,
       channelResolutionState: activeSpaceId
-        ? (channelId) => getChannelRefResolver().stateOf(activeSpaceId, channelId)
+        ? (channelId) => (readySpaceId ? getChannelRefResolver().stateOf(readySpaceId, channelId) : "resolving")
         : undefined,
     };
   }, [
+    channelRefReadySpaceId,
     channelRefResolutionVersion,
     currentSpaceId,
     getChannelRefResolver,
