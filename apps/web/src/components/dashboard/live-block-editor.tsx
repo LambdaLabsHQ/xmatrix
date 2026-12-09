@@ -91,7 +91,7 @@ import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
-import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "./composer-completion";
+import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "./composer-completion";
 import {
   buildMentionSpanDecorations,
   keyEvent,
@@ -3640,16 +3640,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const popover = (
           <div
             ref={menuRef}
-            className={caretPopoverPos ? "z-50" : "absolute left-0 top-full z-40 mt-1.5 w-[min(23rem,100%)]"}
+            className={caretPopoverPos ? COMPLETION_PORTAL_CLASS : "absolute left-0 top-full z-40 mt-1.5 w-[min(23rem,100%)]"}
             style={caretPopoverPos ? buildCaretPopoverStyle(caretPopoverPos) : undefined}
             data-testid="live-block-mention-menu"
             data-live-block-completion-popover="true"
             data-completion-placement={caretPopoverPos?.placement ?? "below"}
             onClick={(event) => event.stopPropagation()}
           >
-            <div className={COMPLETION_POPOVER_CARD_CLASS}>
+            <CompletionPopover>
               {completion.renderOverlays()}
-            </div>
+            </CompletionPopover>
           </div>
         );
         return caretPopoverPos && typeof document !== "undefined"
@@ -3660,13 +3660,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const popover = (
           <div
             ref={menuRef}
-            className={fallbackMentionPopoverPos ? "z-50" : "absolute left-0 top-full z-40 mt-1 w-64"}
+            className={fallbackMentionPopoverPos ? COMPLETION_PORTAL_CLASS : "absolute left-0 top-full z-40 mt-1 w-64"}
             style={fallbackMentionPopoverPos ? buildCaretPopoverStyle(fallbackMentionPopoverPos) : undefined}
             data-testid="live-block-mention-menu"
             data-completion-placement={fallbackMentionPopoverPos?.placement ?? "below"}
             onClick={(event) => event.stopPropagation()}
           >
-            <div className={cn(COMPLETION_POPOVER_CARD_CLASS, "max-h-56 overflow-y-auto p-1.5")}>
+            <CompletionPopover className="max-h-56 overflow-y-auto py-1.5">
               {filteredMentions.map((candidate, index) => (
                 <button
                   key={`${candidate.kind}:${candidate.id}`}
@@ -3677,8 +3677,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                     applyMentionRef.current(candidate);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors",
-                    index === mentionIndex ? "bg-foreground/[0.075] text-foreground" : "text-foreground/85 hover:bg-foreground/[0.05]",
+                    "flex min-h-[34px] w-full items-center gap-2.5 rounded-none px-3 py-[6px] text-left text-[13.5px] leading-[1.35] transition-colors",
+                    index === mentionIndex ? "bg-foreground/[0.085] text-foreground" : "text-foreground/90 hover:bg-foreground/[0.06]",
                   )}
                 >
                   <Face
@@ -3687,15 +3687,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                     shape="circle"
                     showKindBadge={false}
                     glass={false}
-                    className="size-5! shrink-0 rounded-full"
+                    className="app-usage-face size-5! shrink-0 rounded-full"
                   />
-                  <span className="truncate font-medium">@{candidate.label}</span>
+                  <span className="truncate font-medium tracking-[-0.005em]">@{candidate.label}</span>
                   {candidate.detail && (
-                    <span className="ml-auto truncate text-[11.5px] text-muted-foreground">{candidate.detail}</span>
+                    <span className="ml-auto truncate text-[12px] text-foreground/55">{candidate.detail}</span>
                   )}
                 </button>
               ))}
-            </div>
+            </CompletionPopover>
           </div>
         );
         return fallbackMentionPopoverPos && typeof document !== "undefined"

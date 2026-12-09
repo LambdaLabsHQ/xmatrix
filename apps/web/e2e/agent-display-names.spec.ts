@@ -44,39 +44,89 @@ test("same-name Agents collapse to one shout without offering retired launch suf
   await expectDraft(draft, "@codex ");
 });
 
-test("selected category option is inset and rounded inside a single glass surface", async ({ page }) => {
+test("mention dropdown renders as a flat PaperPopover with coloured paper category labels, aligned full-bleed rows, and shadowless faces", async ({ page }) => {
   await draftCodexMention(page);
-  const panel = page.locator(".app-mention-suggestions");
+  const popover = page.getByTestId("live-block-mention-menu");
+  const card = popover.locator("[data-material='paper-popover']");
+  const panel = popover.locator(".app-mention-suggestions");
   const option = panel.getByRole("option").filter({ hasText: "codex" }).first();
+  const categoryLabel = panel.locator(".app-list-section-label").first();
+
+  await expect(card).toBeVisible();
   await expect(option).toBeVisible();
   await expect(option).toHaveAttribute("aria-selected", "true");
+  await expect(categoryLabel).toBeVisible();
 
-  const geometry = await option.evaluate((element) => {
-    const panel = element.closest(".app-mention-suggestions");
-    if (!panel) return null;
-    const optionBox = element.getBoundingClientRect();
-    const panelBox = panel.getBoundingClientRect();
-    const style = getComputedStyle(element);
+  const metrics = await option.evaluate((optionEl) => {
+    const portalEl = optionEl.closest("[data-testid='live-block-mention-menu']") as HTMLElement | null;
+    const cardEl = optionEl.closest("[data-material='paper-popover']") as HTMLElement | null;
+    const panelEl = optionEl.closest(".app-mention-suggestions") as HTMLElement | null;
+    const labelEl = panelEl?.querySelector(".app-list-section-label") as HTMLElement | null;
+    const faceEl = optionEl.querySelector(".identity-avatar-face") as HTMLElement | null;
+    if (!portalEl || !cardEl || !panelEl || !labelEl || !faceEl) return null;
+
+    const cardStyle = getComputedStyle(cardEl);
+    const optionStyle = getComputedStyle(optionEl);
+    const labelStyle = getComputedStyle(labelEl);
+    const faceStyle = getComputedStyle(faceEl);
+    const panelBox = panelEl.getBoundingClientRect();
+    const optionBox = optionEl.getBoundingClientRect();
+    const labelBox = labelEl.getBoundingClientRect();
+    const faceBox = faceEl.getBoundingClientRect();
+
     return {
-      radius: style.borderRadius,
-      background: style.backgroundColor,
-      backdrop: style.backdropFilter,
-      shadow: style.boxShadow,
-      optionLeft: optionBox.left,
-      optionRight: optionBox.right,
-      panelLeft: panelBox.left,
-      panelRight: panelBox.right,
+      portalHasAppScope: portalEl.classList.contains("xmatrix-app"),
+      cardShadow: cardStyle.boxShadow,
+      cardBackdrop: cardStyle.backdropFilter,
+      cardBorderWidth: cardStyle.borderTopWidth,
+      cardBg: cardStyle.backgroundColor,
+      optionRadius: optionStyle.borderRadius,
+      optionBg: optionStyle.backgroundColor,
+      optionBackdrop: optionStyle.backdropFilter,
+      optionShadow: optionStyle.boxShadow,
+      optionLeftDelta: optionBox.left - panelBox.left,
+      optionRightDelta: panelBox.right - optionBox.right,
+      labelRadius: labelStyle.borderRadius,
+      labelShadow: labelStyle.boxShadow,
+      labelBackdrop: labelStyle.backdropFilter,
+      labelBg: labelStyle.backgroundColor,
+      labelColor: labelStyle.color,
+      labelToFaceLeftDelta: Math.abs(labelBox.left - faceBox.left),
+      faceShadow: faceStyle.boxShadow,
+      faceBackdrop: faceStyle.backdropFilter,
     };
   });
 
-  expect(geometry).not.toBeNull();
-  expect(geometry!.radius).toBe("10px");
-  expect(geometry!.backdrop).toBe("none");
-  const shadowLayers = geometry!.shadow === "none" ? [] : geometry!.shadow.split(/,(?![^(]*\))/u).map((l) => l.trim());
-  expect(shadowLayers.every((layer) => /^rgba\(0,\s*0,\s*0,\s*0\)\s+0px\s+0px\s+0px\s+0px$/u.test(layer))).toBe(true);
-  expect(geometry!.background).not.toBe("rgba(0, 0, 0, 0)");
-  expect(geometry!.optionLeft - geometry!.panelLeft).toBeCloseTo(8, 0);
-  expect(geometry!.panelRight - geometry!.optionRight).toBeCloseTo(8, 0);
+  const isShadowless = (value: string) =>
+    value === "none"
+    || value
+      .split(/,(?![^(]*\))/u)
+      .map((layer) => layer.trim())
+      .every((layer) => /^rgba\(0,\s*0,\s*0,\s*0\)\s+0px\s+0px\s+0px\s+0px$/u.test(layer));
+
+  expect(metrics).not.toBeNull();
+  expect(metrics!.portalHasAppScope).toBe(true);
+  // Flat warm PaperPopover: no border, no drop shadow, no backdrop blur.
+  expect(isShadowless(metrics!.cardShadow)).toBe(true);
+  expect(metrics!.cardBackdrop).toBe("none");
+  expect(metrics!.cardBorderWidth).toBe("0px");
+  expect(metrics!.cardBg).not.toBe("rgba(0, 0, 0, 0)");
+  // Full-bleed edge-to-edge paper rows with flat ink wash selection.
+  expect(metrics!.optionRadius).toBe("0px");
+  expect(metrics!.optionBackdrop).toBe("none");
+  expect(isShadowless(metrics!.optionShadow)).toBe(true);
+  expect(metrics!.optionBg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(metrics!.optionLeftDelta).toBeCloseTo(0, 0);
+  expect(metrics!.optionRightDelta).toBeCloseTo(0, 0);
+  // Coloured flat paper section tag (not a shadowed white pill), aligned with faces below.
+  expect(metrics!.labelRadius).toBe("6px");
+  expect(isShadowless(metrics!.labelShadow)).toBe(true);
+  expect(metrics!.labelBackdrop).toBe("none");
+  expect(metrics!.labelBg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(metrics!.labelToFaceLeftDelta).toBeLessThanOrEqual(1);
+  // Faces inside the paper menu wear no liquid-glass shadow or blur.
+  expect(isShadowless(metrics!.faceShadow)).toBe(true);
+  expect(metrics!.faceBackdrop).toBe("none");
 });
 
 test("message headers and the details rail distinguish same-name Agents by owner and machine", async ({ page }) => {

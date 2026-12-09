@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -45,8 +46,15 @@ import {
 import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
 import { IdentityAvatar } from "@/components/dashboard/identity-avatar";
 import { Face } from "@/components/dashboard/face";
-import { MentionCategoryLabel } from "./mention-category-label";
+import { ListSectionLabel } from "@/components/dashboard/list-section-heading";
+import {
+  MentionCategoryLabel,
+  MentionStageLabel,
+  REFERENCE_MARKS,
+} from "./mention-category-label";
 import { SlashCommandPanel } from "@/components/dashboard/slash-command-panel";
+import { PaperPopover } from "@/components/ui/material-surfaces";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
@@ -143,8 +151,28 @@ export type ComposerContextFields = {
   onEditHarnessProfile?: (harness: string) => void;
 };
 
-export const COMPLETION_POPOVER_CARD_CLASS =
-  "app-completion-card overflow-hidden rounded-xl border border-border/80 bg-popover/98 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16),0_2px_8px_-2px_rgba(15,23,42,0.08)] backdrop-blur-md dark:shadow-[0_16px_36px_-8px_rgba(0,0,0,0.5),0_2px_10px_-2px_rgba(0,0,0,0.3)]";
+/**
+ * Portal wrapper class for caret-anchored completion popovers: restores the
+ * `.xmatrix-app` theme scope when portaled to `document.body` so paper section
+ * labels, category tones, and flat faces keep their app styles without pulling
+ * in the shell's safe-area padding or background.
+ */
+export const COMPLETION_PORTAL_CLASS = "xmatrix-app z-50 p-0! bg-transparent!";
+
+/** Flat wood-tinted paper slip for caret-anchored `@` / `/` / `#` / `[[` completion menus. */
+export function CompletionPopover({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <PaperPopover className={cn("app-completion-card overflow-hidden", className)}>
+      {children}
+    </PaperPopover>
+  );
+}
 
 export type ComposerCompletionInput = ComposerContextFields & {
   fieldRef: RefObject<ComposerField | null>;
@@ -945,22 +973,27 @@ export function useComposerCompletion({
   function renderOverlays() {
     const isPopover = panelPlacement === "popover";
     const listFrameClass = isPopover
-      ? "app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,19rem),19rem,45dvh)]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y p-1.5"
-      : `app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y p-1.5 ${panelPlacement === "below" ? "border-t border-border/60" : "border-b border-border/60"}`;
+      ? "app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,22.5rem),22.5rem,52dvh)]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1.5"
+      : `app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1.5 ${panelPlacement === "below" ? "border-t border-foreground/[0.08]" : "border-b border-foreground/[0.08]"}`;
+    const sectionHeadingClass =
+      "app-mention-category-heading flex items-center justify-between gap-2 px-3 pt-1 pb-1.5 [&_.app-list-section-label]:px-[7px] [&_.app-list-section-label]:py-[2px] [&_.app-list-section-label]:text-[11.5px] [&_.app-list-section-label]:font-semibold [&_.app-list-section-label]:leading-[1.35]";
+    const recoveryButtonClass =
+      "shrink-0 rounded-md bg-foreground/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-foreground/[0.13]";
     const renderCandidateLabel = (candidate: MentionCandidate, isLaunch: boolean) => {
       if (isLaunch && candidate.launchField && candidate.name.includes(":")) {
         const colonIndex = candidate.name.indexOf(":");
         const prefix = candidate.name.slice(0, colonIndex + 1);
         const value = candidate.name.slice(colonIndex + 1);
         return (
-          <span className="min-w-0 shrink-0 truncate font-medium text-foreground">
-            <span className="font-normal text-muted-foreground">{prefix}</span>
+          <span className="min-w-0 shrink-0 truncate font-medium tracking-[-0.005em] text-foreground">
+            <span className="font-normal text-foreground/50">{prefix}</span>
             {value}
           </span>
         );
       }
-      return <span className="min-w-0 shrink-0 truncate font-medium text-foreground">{candidate.name}</span>;
+      return <span className="min-w-0 shrink-0 truncate font-medium tracking-[-0.005em] text-foreground">{candidate.name}</span>;
     };
+    const stageCandidateCount = mentionSuggestionSections.reduce((sum, section) => sum + section.totalCount, 0);
     return (
       <>
         {showSlashSuggestions && (
@@ -991,12 +1024,21 @@ export function useComposerCompletion({
               onTouchStart={stopTouchPropagation}
               onTouchMove={stopTouchPropagation}
             >
-              <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">
-                {activeReference.kind === "channel"
-                  ? "Flow"
-                  : activeReference.section !== null
-                    ? "Sections"
-                    : "Memory · # for a section"}
+              <div className={cn("app-mention-category", sectionHeadingClass, "pt-0.5")}>
+                <ListSectionLabel
+                  label={
+                    activeReference.kind === "channel"
+                      ? "Flow"
+                      : activeReference.section !== null
+                        ? "Sections"
+                        : "Memory"
+                  }
+                  count={referenceItems.length > 0 ? referenceItems.length : undefined}
+                  mark={REFERENCE_MARKS[activeReference.kind]}
+                />
+                {activeReference.kind === "page" && activeReference.section === null ? (
+                  <span className="truncate text-[11px] text-foreground/45"># for a section</span>
+                ) : null}
               </div>
               {referenceItems.map((candidate, index) => (
                 <CompletionOptionButton
@@ -1008,13 +1050,13 @@ export function useComposerCompletion({
                   onSelect={() => applyReference(candidate)}
                   className="min-h-9"
                 >
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.04] text-muted-foreground [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.065] text-foreground/60 [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
                     {candidate.kind === "channel" ? <Hash /> : <FileText />}
                   </span>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="block truncate font-medium text-foreground">{candidate.label}</span>
+                    <span className="block truncate font-medium tracking-[-0.005em] text-foreground">{candidate.label}</span>
                     {candidate.detail ? (
-                      <span className="block truncate text-[11.5px] text-muted-foreground">{candidate.detail}</span>
+                      <span className="block truncate text-[12px] text-foreground/55">{candidate.detail}</span>
                     ) : null}
                   </span>
                 </CompletionOptionButton>
@@ -1030,23 +1072,27 @@ export function useComposerCompletion({
               onTouchMove={stopTouchPropagation}
             >
               {mentionCompletion.stage !== "target" ? (
-                <div className="mb-1 border-b border-border/50 px-2.5 pt-1 pb-1.5 text-[11.5px] font-medium text-muted-foreground">
-                  {mentionCompletion.stageLabel}
+                <div className={cn("app-mention-category", sectionHeadingClass, "pt-0.5")}>
+                  <MentionStageLabel
+                    stage={mentionCompletion.stage}
+                    label={mentionCompletion.stageLabel}
+                    count={stageCandidateCount > 0 ? stageCandidateCount : undefined}
+                  />
                 </div>
               ) : null}
               {showLaunchTargetStatus ? (
                 launchTargetLoadState?.status === "loading" ? (
-                  <ContentSkeleton label="Loading launch targets" lines={2} className="px-2.5 py-2" />
+                  <ContentSkeleton label="Loading launch targets" lines={2} className="px-3 py-2" />
                 ) : (
-                <div className="flex min-h-9 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs">
-                  <span className="min-w-0 text-muted-foreground">
+                <div className="flex min-h-9 items-center justify-between gap-2 px-3 py-1.5 text-xs">
+                  <span className="min-w-0 text-foreground/65">
                     {launchTargetLoadState?.message}
                   </span>
                   {launchTargetLoadState ? (
                     launchTargetLoadState.recovery === "configure" && onConfigureAppConnector ? (
                       <button
                         type="button"
-                        className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                        className={recoveryButtonClass}
                         onClick={() => onConfigureAppConnector("github")}
                       >
                         Configure GitHub
@@ -1054,7 +1100,7 @@ export function useComposerCompletion({
                     ) : (
                       <button
                         type="button"
-                        className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                        className={recoveryButtonClass}
                         onClick={retryLaunchTargets}
                       >
                         Retry
@@ -1069,11 +1115,11 @@ export function useComposerCompletion({
                   <ContentSkeleton
                     label={`Loading ${mentionCompletion.stageLabel.toLowerCase()}`}
                     lines={2}
-                    className="px-2.5 py-2"
+                    className="px-3 py-2"
                   />
                 ) : (
-                <div className="flex min-h-9 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs">
-                  <span className="min-w-0 text-muted-foreground">
+                <div className="flex min-h-9 items-center justify-between gap-2 px-3 py-1.5 text-xs">
+                  <span className="min-w-0 text-foreground/65">
                     {mentionDynamicLoadState?.status === "error"
                         ? mentionDynamicLoadState.message
                         : `No matching ${mentionCompletion.stageLabel.toLowerCase()}.`}
@@ -1084,7 +1130,7 @@ export function useComposerCompletion({
                   onConfigureAppConnector ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                      className={recoveryButtonClass}
                       onClick={() => onConfigureAppConnector(mentionDynamicProviderId)}
                     >
                       Configure GitHub
@@ -1093,7 +1139,7 @@ export function useComposerCompletion({
                     mentionDynamicLoadState.recovery === "retry" ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                      className={recoveryButtonClass}
                       onClick={retryMentionDynamicCompletion}
                     >
                       Retry
@@ -1102,10 +1148,10 @@ export function useComposerCompletion({
                 </div>
                 )
               ) : null}
-              {mentionSuggestionSections.map((section) => (
+              {mentionSuggestionSections.map((section, sectionPosition) => (
                 <div
                   key={section.kind}
-                  className="app-mention-category [&+.app-mention-category]:mt-1 [&+.app-mention-category]:border-t [&+.app-mention-category]:border-border/45 [&+.app-mention-category]:pt-1 [&_.app-completion-option]:min-h-[34px] pointer-coarse:[&_.app-completion-option]:min-h-[40px]"
+                  className="app-mention-category [&+.app-mention-category]:mt-1.5 [&+.app-mention-category]:border-t [&+.app-mention-category]:border-foreground/[0.08] [&+.app-mention-category]:pt-1.5 [&_.app-completion-option]:min-h-[34px] pointer-coarse:[&_.app-completion-option]:min-h-[40px]"
                   role="group"
                   aria-label={section.label}
                 >
@@ -1113,7 +1159,7 @@ export function useComposerCompletion({
                       so it costs one line rather than a header plus a row. */}
                   {mentionCompletion.stage === "target" &&
                     section.candidates.length > 0 ? (
-                    <div className="app-mention-category-heading flex px-2.5 pt-1 pb-1">
+                    <div className={cn(sectionHeadingClass, sectionPosition === 0 && "pt-0.5")}>
                       <MentionCategoryLabel section={section} />
                     </div>
                   ) : null}
@@ -1125,6 +1171,7 @@ export function useComposerCompletion({
                     // Auto and runtimes sit among the Agents at a fresh `@`.
                     const isLaunch = Boolean(candidate.launchTags) || candidate.kind === "launch" ||
                       candidate.id.endsWith(":auto");
+                    const isAutoAgent = isLaunch && !candidate.launchField;
                     const isAppCommand = candidate.action === "app-command";
                     const isAgentGoal = candidate.action?.startsWith("agent-goal-") || false;
                     const isAgentCommand =
@@ -1172,9 +1219,24 @@ export function useComposerCompletion({
                         onSelect={() => applyMention(candidate)}
                       >
                         {launchHarness ? (
-                          <Face of={{ kind: "agent", name: launchHarness, harness: launchHarness }} size="xs" shape="circle" />
-                        ) : isApp || isAiService || isLaunch || isAgentCommand ? (
-                          <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.045] text-muted-foreground [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
+                          <Face
+                            of={{ kind: "agent", name: launchHarness, harness: launchHarness }}
+                            size="xs"
+                            shape="circle"
+                            glass={false}
+                            className="app-usage-face"
+                          />
+                        ) : isAutoAgent ? (
+                          // auto is an Agent chosen for you: a flat circular badge in the Agent section's tone.
+                          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklch,oklch(45%_0.11_305)_12%,transparent)] text-[oklch(45%_0.11_305)] [&_svg]:size-3 [&_svg]:stroke-[1.9]">
+                            <Bot />
+                          </span>
+                        ) : isApp ? (
+                          <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_oklch,oklch(45%_0.11_205)_12%,transparent)] text-[oklch(45%_0.11_205)] [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
+                            <PlugZap />
+                          </span>
+                        ) : isAiService || isLaunch || isAgentCommand ? (
+                          <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.065] text-foreground/65 [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
                             {isAgentGoal ? (
                               <Pin className="size-3.5" />
                             ) : candidate.action === "agent-model-switch" ||
@@ -1182,18 +1244,19 @@ export function useComposerCompletion({
                               <Wrench className="size-3.5" />
                             ) : isLaunch && candidate.launchField ? (
                               <SlidersHorizontal className="size-3.5" />
-                            ) : isLaunch ? (
-                              // auto is an Agent chosen for you: it wears the Agent mark.
-                              <Bot className="size-3.5" />
-                            ) : isAiService ? (
-                              <Sparkles className="size-3.5" />
                             ) : (
-                              <PlugZap className="size-3.5" />
+                              <Sparkles className="size-3.5" />
                             )}
                           </span>
                         ) : candidate.face ? (
                           // A row's face is named as the row is: `codex:1`, not the Agent's bare name.
-                          <Face of={{ ...candidate.face, name: candidate.name }} size="xs" shape="circle" />
+                          <Face
+                            of={{ ...candidate.face, name: candidate.name }}
+                            size="xs"
+                            shape="circle"
+                            glass={false}
+                            className="app-usage-face"
+                          />
                         ) : (
                           // A row that is no one, as a command an Agent advertises, keeps its own letters.
                           <IdentityAvatar
@@ -1202,6 +1265,8 @@ export function useComposerCompletion({
                             initials={faceInitials(candidate.name)}
                             size="xs"
                             shape="circle"
+                            glass={false}
+                            className="app-usage-face"
                           />
                         )}
                         {/* One line per choice: the name, then what it does in
@@ -1212,8 +1277,8 @@ export function useComposerCompletion({
                             <span
                               className={
                                 interruptsBusyInstance
-                                  ? statusInkClass("attention", "min-w-0 truncate text-[11.5px]")
-                                  : "min-w-0 truncate text-[11.5px] text-muted-foreground/75"
+                                  ? statusInkClass("attention", "min-w-0 truncate text-[12px]")
+                                  : "min-w-0 truncate text-[12px] text-foreground/55"
                               }
                             >
                               {detail}
@@ -1225,7 +1290,7 @@ export function useComposerCompletion({
                               and presence badges. A normal Profile needs no
                               badge merely because it can be summoned here. */}
                           {candidate.local && !isSummonableAgent && (
-                            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            <span className="rounded-[5px] bg-[color-mix(in_oklch,oklch(45%_0.11_255)_12%,transparent)] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-[oklch(45%_0.11_255)]">
                               this machine
                             </span>
                           )}
@@ -1233,8 +1298,8 @@ export function useComposerCompletion({
                             <span
                               className={
                                 interruptsBusyInstance
-                                  ? statusChipClass("attention", "px-1.5 py-0.5 text-[10px]")
-                                  : "rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                  ? statusChipClass("attention", "rounded-[5px] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45]")
+                                  : "rounded-[5px] bg-foreground/[0.07] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-foreground/65"
                               }
                             >
                               {badge}
@@ -1245,21 +1310,21 @@ export function useComposerCompletion({
                     );
                     if (!profileHarness || !onEditHarnessProfile) return option;
                     /* The invitation stands where the description would, in its
-                       grey, laid over the row by a copy of the row's own layout:
+                       quiet ink, laid over the row by a copy of the row's own layout:
                        the row still summons, and this control opens the editor
                        without nesting one button in another. */
                     return (
-                      <div key={candidate.id} className="app-mention-capability grid w-full [&>*]:[grid-area:1/1] [&_.app-completion-option]:w-full! [&_.app-completion-option]:min-w-0 [&_.app-completion-option]:m-0! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:bg-foreground/[0.055]!">
+                      <div key={candidate.id} className="app-mention-capability grid w-full [&>*]:[grid-area:1/1] [&_.app-completion-option]:w-full! [&_.app-completion-option]:min-w-0 [&_.app-completion-option]:m-0! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:bg-foreground/[0.06]!">
                         {option}
-                        <span className="app-mention-profile-layer relative z-[1] flex min-w-0 items-center gap-2.5 px-2.5 pointer-events-none text-[13px]">
-                          <span className="app-mention-profile-face flex-none w-[20px]" aria-hidden="true" />
+                        <span className="app-mention-profile-layer relative z-[1] flex min-w-0 items-center gap-2.5 px-3 pointer-events-none text-[13.5px] leading-[1.35]">
+                          <span className="app-mention-profile-face flex-none w-5" aria-hidden="true" />
                           <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                            <span className="invisible min-w-0 shrink-0 truncate font-medium" aria-hidden="true">
+                            <span className="invisible min-w-0 shrink-0 truncate font-medium tracking-[-0.005em]" aria-hidden="true">
                               {candidate.name}
                             </span>
                             <button
                               type="button"
-                              className="app-mention-profile-edit min-w-0 min-h-0 -m-[6px] p-[6px] pointer-coarse:-my-[10px] pointer-coarse:-mx-[6px] pointer-coarse:py-[10px] pointer-coarse:px-[6px] border-0! bg-transparent! shadow-none! backdrop-blur-none! text-muted-foreground/75 hover:text-foreground text-left cursor-pointer pointer-events-auto truncate text-[11.5px]"
+                              className="app-mention-profile-edit min-w-0 min-h-0 -m-[6px] p-[6px] pointer-coarse:-my-[10px] pointer-coarse:-mx-[6px] pointer-coarse:py-[10px] pointer-coarse:px-[6px] border-0! bg-transparent! shadow-none! backdrop-blur-none! text-foreground/42 italic hover:text-foreground/80 hover:not-italic text-left cursor-pointer pointer-events-auto truncate text-[12px]"
                               aria-label={profileCopy.editNamed(candidate.name)}
                               onPointerDown={(event) => {
                                 if (event.pointerType === "mouse") event.preventDefault();
@@ -1288,18 +1353,18 @@ export function useComposerCompletion({
                           }}
                           selected={index === activeIndex}
                           onSelect={() => expandMentionKind(section.kind)}
-                          className="app-mention-category-more min-h-[28px]! pointer-coarse:min-h-[34px]! text-muted-foreground text-[11.5px]"
+                          className="app-mention-category-more min-h-[32px]! py-1! pointer-coarse:min-h-[38px]! text-[12px] text-foreground/55 [&_.app-list-section-label]:px-[7px] [&_.app-list-section-label]:py-[2px] [&_.app-list-section-label]:text-[11.5px] [&_.app-list-section-label]:font-semibold [&_.app-list-section-label]:leading-[1.35]"
                         >
                           {section.candidates.length === 0 ? <MentionCategoryLabel section={section} /> :
-                            <span className="min-w-0 flex-1 truncate pl-7">Show {section.hiddenCount} more</span>}
-                          <ChevronRight aria-hidden="true" className="ml-auto size-3.5 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate pl-[30px]">Show {section.hiddenCount} more</span>}
+                          <ChevronRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-foreground/40" />
                         </CompletionOptionButton>
                       );
                     })()}
                 </div>
               ))}
               {continuingLaunch && showMentionSuggestions && (
-                <div className="mt-1 flex items-center justify-between border-t border-border/45 px-2.5 pt-1.5 pb-0.5 text-[11px] text-muted-foreground/70 select-none">
+                <div className="mt-1 flex items-center justify-between border-t border-foreground/[0.08] px-3 pt-1.5 pb-0.5 text-[11px] text-foreground/45 select-none">
                   <span>Optional parameters</span>
                   <span>Space to dismiss · ↑↓ · ↵</span>
                 </div>
