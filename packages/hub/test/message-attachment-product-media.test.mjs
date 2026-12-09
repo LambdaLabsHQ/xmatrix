@@ -233,6 +233,28 @@ test("stream-ticket mints a short-lived signed URL that answers GET Range, HEAD,
   assert.equal(rangedRes.headers.get("content-length"), "1024");
   assert.equal(rangedRes.headers.get("referrer-policy"), "no-referrer");
   assert.equal(rangedRes.headers.get("content-disposition"), null);
+  assert.equal(rangedRes.headers.get("etag"), `"${contentHash}"`);
+  assert.equal(rangedRes.headers.get("cache-control"), "private, max-age=300, immutable");
+
+  // Conditional revalidation answers 304 without reading R2 when ETag matches.
+  let r2GetCalls = 0;
+  const notModifiedRes = await handleRelayV2MessageAttachmentProductMediaStream({
+    request: new Request(
+      `https://hub.example/api/relay-v2/message-attachments/product-media/stream?ticket=${encodeURIComponent(minted.ticket)}`,
+      { method: "GET", headers: { "if-none-match": `"${contentHash}"` } },
+    ),
+    bucket: {
+      async get() {
+        r2GetCalls += 1;
+        throw new Error("R2 should not be read on 304 ETag hit");
+      },
+    },
+    signingSecret: TEST_SIGNING_SECRET,
+    isAccountRevoked: async () => false,
+    nowMs: nowMs + 60_000,
+  });
+  assert.equal(notModifiedRes.status, 304);
+  assert.equal(r2GetCalls, 0);
 
   const headRes = await handleRelayV2MessageAttachmentProductMediaStream({
     request: new Request(
@@ -246,6 +268,7 @@ test("stream-ticket mints a short-lived signed URL that answers GET Range, HEAD,
   assert.equal(headRes.status, 200);
   assert.equal(headRes.body, null);
   assert.equal(headRes.headers.get("content-length"), String(size));
+  assert.equal(headRes.headers.get("cache-control"), "private, no-store");
   assert.match(headRes.headers.get("content-disposition") ?? "", /^attachment; filename="demo __\.mp4"; filename\*=UTF-8''demo%20/u);
 });
 

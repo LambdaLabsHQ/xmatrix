@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 
-import { immutableContentObjectKey, ResumableSha256 } from "@xmatrix/protocol";
+import { immutableContentObjectKey, ResumableSha256, SHA256_INITIAL_STATE } from "@xmatrix/protocol";
+import { RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER } from "@xmatrix/protocol/relay-v2/message-attachment";
 import {
   completeRelayR2Multipart,
   startRelayR2Multipart,
@@ -75,8 +76,13 @@ function recordedProgress(intent) {
       intent.multipart ??= { uploadId, partBytes, etags: [], sha256State: null };
       return intent.multipart;
     },
-    async record(uploadId, partNumber, etag, sha256State) {
+    async record(uploadId, partNumber, etag, sha256State, inState) {
       assert.equal(intent.multipart.uploadId, uploadId);
+      if (inState !== undefined) {
+        const nextParts = { ...intent.multipart.parts, [String(partNumber)]: { etag, inState, outState: sha256State } };
+        intent.multipart = { ...intent.multipart, parts: nextParts };
+        return intent.multipart;
+      }
       assert.equal(intent.multipart.etags.length, partNumber - 1);
       intent.multipart = { ...intent.multipart, etags: [...intent.multipart.etags, etag], sha256State };
       return intent.multipart;
@@ -95,9 +101,9 @@ function liveIntent(bytes, contentHash = sha256(bytes)) {
   };
 }
 
-function partRequest(body) {
+function partRequest(body, extraHeaders = {}) {
   return new Request("https://hub.example/part", {
-    method: "PUT", body, headers: { "content-length": String(body.byteLength) }, duplex: "half",
+    method: "PUT", body, headers: { "content-length": String(body.byteLength), ...extraHeaders }, duplex: "half",
   });
 }
 
@@ -108,8 +114,12 @@ function uploader(bytes, intent = liveIntent(bytes)) {
   return {
     intent, bucket,
     start: () => startRelayR2Multipart({ ...common(), partBytes: PART }),
-    part: (partNumber, body = bytes.subarray((partNumber - 1) * PART, partNumber * PART)) =>
-      uploadRelayR2MultipartPart({ ...common(), request: partRequest(body), partNumber }),
+    part: (partNumber, body = bytes.subarray((partNumber - 1) * PART, partNumber * PART), inState) =>
+      uploadRelayR2MultipartPart({
+        ...common(),
+        request: partRequest(body, inState !== undefined ? { [RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER]: inState } : {}),
+        partNumber,
+      }),
     complete: () => completeRelayR2Multipart(common()),
   };
 }
@@ -117,7 +127,14 @@ function uploader(bytes, intent = liveIntent(bytes)) {
 test("a body larger than one request is published only once its parts' SHA-256 matches the intent", async () => {
   const bytes = randomBytes(PART * 2 + 44);
   const upload = uploader(bytes);
-  assert.deepEqual(await upload.start(), { partBytes: PART, partCount: 3, uploadedParts: 0, complete: false });
+  assert.deepEqual(await upload.start(), {
+    partBytes: PART,
+    partCount: 3,
+    uploadedParts: 0,
+    uploadedPartNumbers: [],
+    parallelParts: true,
+    complete: false,
+  });
   assert.equal((await upload.part(1)).uploadedParts, 1);
   // A replayed part is answered from the record and not stored again.
   assert.equal((await upload.part(1)).uploadedParts, 1);
@@ -184,4 +201,65 @@ test("a SHA-256 resumed from saved block-boundary states equals one pass over th
     assert.equal(resumed.digest(), sha256(bytes));
   }
   assert.equal(new ResumableSha256().digest(), sha256(Buffer.alloc(0)));
+});
+
+function partBoundaryStates(bytes, partBytes) {
+  const digest = new ResumableSha256();
+  const states = [SHA256_INITIAL_STATE];
+  for (let offset = 0; offset + partBytes < bytes.byteLength; offset += partBytes) {
+    digest.update(bytes.subarray(offset, offset + partBytes));
+    states.push(digest.save());
+  }
+  return states;
+}
+
+test("parallel out-of-order multipart parts publish only when their SHA-256 induction chain proves the whole body", async () => {
+  const bytes = randomBytes(PART * 3 + 29);
+  const states = partBoundaryStates(bytes, PART);
+  const upload = uploader(bytes);
+  await upload.start();
+
+  // Upload parts completely out of order (4, 2, 1, 3) with per-part input states.
+  const after4 = await upload.part(4, undefined, states[3]);
+  assert.deepEqual(after4.uploadedPartNumbers, [4]);
+  assert.equal(after4.uploadedParts, 0);
+
+  const after2 = await upload.part(2, undefined, states[1]);
+  assert.deepEqual(after2.uploadedPartNumbers, [2, 4]);
+  assert.equal(after2.uploadedParts, 0);
+
+  // Resume reports sparse recorded part numbers so already-uploaded parts are skipped.
+  const resumed = await upload.start();
+  assert.deepEqual(resumed.uploadedPartNumbers, [2, 4]);
+
+  // Cannot complete while parts 1 and 3 are missing.
+  await assert.rejects(upload.complete(), { code: "multipart_part_conflict", status: 409 });
+
+  // Part 1 refuses any non-IV input state.
+  await assert.rejects(upload.part(1, undefined, states[1]), { code: "invalid_request", status: 400 });
+
+  await upload.part(1, undefined, states[0]);
+  await upload.part(3, undefined, states[2]);
+
+  const verified = await upload.complete();
+  assert.equal(verified.disposition, "created");
+  assert.deepEqual(upload.bucket.objects.get(upload.intent.finalKey).bytes, bytes);
+});
+
+test("parallel multipart fails closed and aborts R2 upload if any SHA-256 chain link is forged or broken", async () => {
+  const bytes = randomBytes(PART * 2 + 19);
+  const states = partBoundaryStates(bytes, PART);
+  const upload = uploader(bytes);
+  await upload.start();
+
+  // Upload part 1 with tampered bytes (producing wrong outState), while parts 2 and 3 carry real states.
+  const tamperedPart1 = Buffer.from(bytes.subarray(0, PART));
+  tamperedPart1[0] ^= 0xff;
+  await upload.part(1, tamperedPart1, states[0]);
+  await upload.part(2, undefined, states[1]);
+  await upload.part(3, undefined, states[2]);
+
+  await assert.rejects(upload.complete(), { code: "content_mismatch", status: 409 });
+  assert.equal(upload.bucket.uploads.size, 0, "forged chain must abort R2 multipart upload");
+  assert.equal(await upload.bucket.head(upload.intent.finalKey), null, "tampered bytes must never publish");
 });

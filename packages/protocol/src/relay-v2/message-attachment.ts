@@ -19,13 +19,25 @@ export const RELAY_V2_BLOB_REF_PATH =
 export const RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER =
   "x-xmatrix-content-sha256" as const;
 /**
- * One upload request body. A blob up to this size goes in one PUT; a larger one
- * goes in parts of exactly this size (the last one shorter). It stays below the
- * Cloudflare Worker request body limit (100 MB on every plan) the Hub and the
- * Web proxy both sit behind, and is a whole number of SHA-256 blocks, so the Hub
- * can carry one running digest from part to part.
+ * Intermediate 32-byte SHA-256 chaining state (lowercase hex) at the start of a
+ * multipart part, enabling out-of-order parallel part uploads whose end-to-end
+ * SHA-256 induction chain is proved by the Hub before publishing the object.
+ */
+export const RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER =
+  "x-xmatrix-part-sha256-state" as const;
+/**
+ * Maximum upload part size. Also defines the largest private blob ceiling
+ * (`RELAY_V2_BLOB_MAX_PARTS * RELAY_V2_BLOB_PART_BYTES` = 625 GiB) while
+ * staying below the 100 MB Cloudflare Worker request body limit.
  */
 export const RELAY_V2_BLOB_PART_BYTES = 64 * 1024 * 1024;
+/**
+ * Default multipart part size for blobs up to 80 GiB (`10,000 * 8 MiB`).
+ * Above R2's 5 MiB minimum and aligned to 64-byte SHA-256 blocks, 8 MiB parts
+ * saturate mobile and high-RTT links via concurrent uploads while bounding
+ * transient retry cost to 8 MiB instead of 64 MiB.
+ */
+export const RELAY_V2_BLOB_FAST_PART_BYTES = 8 * 1024 * 1024;
 /** R2's own ceiling on the parts of one multipart upload. */
 export const RELAY_V2_BLOB_MAX_PARTS = 10_000;
 /**
@@ -36,6 +48,21 @@ export const RELAY_V2_BLOB_MAX_PARTS = 10_000;
  * ceiling; storage is metered per Space instead (`space_storage_usage`).
  */
 export const RELAY_V2_BLOB_MAX_BYTES = RELAY_V2_BLOB_MAX_PARTS * RELAY_V2_BLOB_PART_BYTES;
+
+/**
+ * Selects the canonical part size for an upload of `encodedBytes`: 8 MiB for
+ * all blobs up to 80 GiB (including single-PUT blobs <= 8 MiB), scaling up in
+ * 1 MiB (64-byte-aligned) steps to 64 MiB so blobs up to 625 GiB still fit
+ * within R2's 10,000-part limit.
+ */
+export function relayV2BlobPartBytes(encodedBytes: number): number {
+  if (!Number.isSafeInteger(encodedBytes) || encodedBytes <= RELAY_V2_BLOB_MAX_PARTS * RELAY_V2_BLOB_FAST_PART_BYTES) {
+    return RELAY_V2_BLOB_FAST_PART_BYTES;
+  }
+  const mib = 1024 * 1024;
+  const needed = Math.ceil(encodedBytes / RELAY_V2_BLOB_MAX_PARTS / mib) * mib;
+  return Math.min(RELAY_V2_BLOB_PART_BYTES, Math.max(RELAY_V2_BLOB_FAST_PART_BYTES, needed));
+}
 
 /** How many parts a blob of `encodedBytes` is sent in; 1 means one PUT. */
 export function relayV2BlobPartCount(encodedBytes: number, partBytes = RELAY_V2_BLOB_PART_BYTES): number {

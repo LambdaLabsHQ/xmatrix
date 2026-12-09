@@ -90,6 +90,21 @@ integration("a Space's held blob storage and multipart uploads are recorded by t
       assert.ok(Date.parse(recorded.expiresAt) > Date.now() + 50 * 60_000, "each part keeps the intent live");
       assert.deepEqual((await content.readIntent(step)).multipart, recorded.multipart);
       assert.equal((await content.resetMultipartUpload({ ...step, uploadId: "r2-upload" })).multipart, undefined);
+
+      // Parallel out-of-order multipart parts record independently with (etag, inState, outState).
+      await content.beginMultipartUpload({ ...step, uploadId: "r2-parallel", partBytes: 8 * 1024 * 1024 });
+      const recParallel = (partNumber, etag, inState, outState) => content.recordMultipartPart({
+        ...step, uploadId: "r2-parallel", partNumber, etag, inState, sha256State: outState,
+      });
+      await recParallel(3, "etag-p3", "b".repeat(64), "c".repeat(64));
+      await recParallel(1, "etag-p1", "0".repeat(64), "a".repeat(64));
+      // Replay of the same parallel part is idempotent.
+      const replayed = await recParallel(1, "etag-p1", "0".repeat(64), "a".repeat(64));
+      assert.deepEqual(replayed.multipart.parts, {
+        1: { etag: "etag-p1", inState: "0".repeat(64), outState: "a".repeat(64) },
+        3: { etag: "etag-p3", inState: "b".repeat(64), outState: "c".repeat(64) },
+      });
+      assert.equal((await content.resetMultipartUpload({ ...step, uploadId: "r2-parallel" })).multipart, undefined);
     });
   } finally { await f.close(); }
 });

@@ -541,6 +541,7 @@ interface VerifiedStreamTicketClaims {
   objectKey: string;
   contentHash: string;
   encodedBytes: number;
+  expiresAtSec: number;
   attachment: Pick<RelayV2MessageAttachmentDescriptor, "id" | "name" | "mimeType" | "version" | "size">;
 }
 
@@ -580,19 +581,32 @@ async function verifyStreamTicket(
   ) {
     throw invalid();
   }
+  const expiresAtSec = typeof payload.exp === "number" && Number.isSafeInteger(payload.exp) ? payload.exp : 0;
   return {
     userId,
     objectKey,
     contentHash,
     encodedBytes,
+    expiresAtSec,
     attachment: { id, name, mimeType, version, size: encodedBytes },
   };
 }
 
+const STREAM_PRIVATE_CACHE_MAX_SECONDS = 300;
+
+function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  return header.split(",").some((token) => {
+    const trimmed = token.trim();
+    return trimmed === "*" || trimmed === etag || trimmed === `W/${etag}`;
+  });
+}
+
 /**
  * Streams one message attachment authorized by a short-lived signed ticket.
- * Answers `GET` (200 or 206 `Range`) and `HEAD` directly from R2 while
- * verifying account revocation and immutable object integrity on every read.
+ * Answers `GET` (200, 206 `Range`, or 304 `If-None-Match`) and `HEAD` directly
+ * from R2 while overlapping account revocation checks with the R2 read
+ * (cancelling and failing closed before any byte leaves the Worker if revoked).
  */
 export async function handleRelayV2MessageAttachmentProductMediaStream(input: {
   request: Request;
@@ -604,22 +618,66 @@ export async function handleRelayV2MessageAttachmentProductMediaStream(input: {
   const secret = streamTicketSecret(input.signingSecret);
   const url = new URL(input.request.url);
   const claims = await verifyStreamTicket(url.searchParams.get("ticket"), secret, input.nowMs);
-  if (input.isAccountRevoked && await input.isAccountRevoked(claims.userId)) {
-    throw apiError("not_authenticated", 401, "media stream ticket is invalid or expired");
-  }
   const download = url.searchParams.get("download") === "1";
   const headers = productMediaResponseHeaders(claims.attachment, claims.contentHash, { download });
+  const etag = `"${claims.contentHash}"`;
+  headers.set("etag", etag);
+  const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1000);
+  const cacheMaxAge = !download && claims.expiresAtSec > nowSec
+    ? Math.min(STREAM_PRIVATE_CACHE_MAX_SECONDS, claims.expiresAtSec - nowSec)
+    : 0;
+  if (cacheMaxAge > 0) {
+    headers.set("cache-control", `private, max-age=${cacheMaxAge}, immutable`);
+  }
+
+  const checkRevoked = () => input.isAccountRevoked ? input.isAccountRevoked(claims.userId) : Promise.resolve(false);
+
+  if (
+    input.request.method === "GET" &&
+    !download &&
+    !input.request.headers.has("range") &&
+    matchesIfNoneMatch(input.request.headers.get("if-none-match"), etag)
+  ) {
+    if (await checkRevoked()) {
+      throw apiError("not_authenticated", 401, "media stream ticket is invalid or expired");
+    }
+    return new Response(null, { status: 304, headers });
+  }
+
   if (input.request.method === "HEAD") {
-    const head = await headVerifiedR2Object(input.bucket, claims);
+    const [revoked, head] = await Promise.all([
+      checkRevoked(),
+      headVerifiedR2Object(input.bucket, claims),
+    ]);
+    if (revoked) {
+      throw apiError("not_authenticated", 401, "media stream ticket is invalid or expired");
+    }
     headers.set("accept-ranges", "bytes");
     headers.set("content-length", String(head.size));
     return new Response(null, { status: 200, headers });
   }
-  const { object, ranged } = await readVerifiedR2Object(
-    input.bucket,
-    claims,
-    input.request.headers,
-  );
+
+  // Overlap revocation check and R2 read to cut per-Range TTFB nearly in half,
+  // while strictly failing closed and cancelling the R2 stream if revoked.
+  const revokedPromise = checkRevoked();
+  const r2Promise = readVerifiedR2Object(input.bucket, claims, input.request.headers);
+  const [revokedResult, r2Result] = await Promise.allSettled([revokedPromise, r2Promise]);
+  if (revokedResult.status === "rejected") {
+    if (r2Result.status === "fulfilled") {
+      await r2Result.value.object.body?.cancel?.().catch(() => undefined);
+    }
+    throw revokedResult.reason;
+  }
+  if (revokedResult.value) {
+    if (r2Result.status === "fulfilled") {
+      await r2Result.value.object.body?.cancel?.().catch(() => undefined);
+    }
+    throw apiError("not_authenticated", 401, "media stream ticket is invalid or expired");
+  }
+  if (r2Result.status === "rejected") {
+    throw r2Result.reason;
+  }
+  const { object, ranged } = r2Result.value;
   return r2ObjectResponse(object, ranged, headers);
 }
 
