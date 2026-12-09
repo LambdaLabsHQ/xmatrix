@@ -93,7 +93,7 @@ import { setBounded } from "../../lib/bounded-collection";
 import { sameValue, shareByKey } from "../../lib/same-value";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { AttachmentLightbox, ImageGalleryLightbox, LIGHTBOX_BUTTON_CLASS, type GalleryImage } from "./attachment-lightbox";
-import { BlockAuthorGutter } from "./block-author-gutter";
+import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
@@ -4712,26 +4712,24 @@ const MessageRow = memo(function MessageRow({
           proofOpen={proofOpen}
           onToggleProof={proofSummary ? toggleProof : undefined} />
       )}
-      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
-        <BlockAuthorGutter
-          authors={gutterAuthors}
-          timestamp={message.sentAt}
-          meta={gutterMeta}
-          proofSummary={proofSummary}
-          proofOpen={proofOpen}
-          onToggleProof={proofSummary ? toggleProof : undefined}
-          className={cn(
-            "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.25rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
-            message.continuation ? "top-[6px]" : "top-[16px]",
-          )}
-        />
-      )}
       <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {foldsDiscussionHead && !workActivity && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
             {blockMeta}
           </div>
+        )}
+        <div className="relative">
+        {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
+          <BlockAuthorGutter
+            authors={gutterAuthors}
+            timestamp={message.sentAt}
+            meta={gutterMeta}
+            proofSummary={proofSummary}
+            proofOpen={proofOpen}
+            onToggleProof={proofSummary ? toggleProof : undefined}
+            className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]")}
+          />
         )}
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
@@ -4974,6 +4972,7 @@ const MessageRow = memo(function MessageRow({
         {!recalled && !isOutboundPending && (
           <MessageReactions message={message} currentUserIdentityId={currentUserIdentityId} onReact={(emoji) => onReact(message, emoji)} />
         )}
+        </div>
       </div>
       {openAttachment && attachmentLightbox(openAttachment)}
     </div>

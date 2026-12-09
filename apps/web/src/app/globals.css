@@ -977,7 +977,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   @apply app-liquid-material-recipe;
 }
 
-.xmatrix-app :is(.app-usage-face, .app-work-fold) .identity-avatar-face.identity-avatar-face {
+.xmatrix-app :is(.app-usage-face, .app-work-fold, .app-block-author-gutter) .identity-avatar-face.identity-avatar-face {
   background: color-mix(in oklch, var(--foreground) 5%, transparent) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -1851,8 +1851,10 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
        working-cursor rails and tags, block change badges, top/bottom viewport
        slots, fold rows, the approvals dock and composer keep to it. Phones use
        --mobile-content-inset instead. */
-    /* 32px at 768px, growing to 40px at 1024px and wider. */
-    --app-doc-inset: clamp(2rem, calc(2rem + (100vw - 768px) / 32), 2.5rem);
+    /* 48px at 768px, growing to 56px at 1024px and wider so prose keeps clean
+       breathing room and the hover-revealed left author/time gutter centers
+       symmetrically without crowding either edge. */
+    --app-doc-inset: clamp(3rem, calc(3rem + (100vw - 768px) / 32), 3.5rem);
     /* Adaptive desktop document column: 48rem floor plus side inset on compact
        panes, scaling fluidly at 82% of the pane when widening or zooming out. */
     --app-doc-column-max-width: max(calc(48rem + 2 * var(--app-doc-inset)), 82%);
