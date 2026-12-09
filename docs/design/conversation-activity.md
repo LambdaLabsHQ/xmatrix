@@ -237,7 +237,11 @@ context fold each to its stored line, and the web timeline leaves them out.
   newest by each entry's latest event: a pull request's current mark, `#121`
   and its title (read when the subscription is made, then the latest GitHub
   said, carried into later stretches), the latest time, and beneath its steps
-  `opened by claude:1 · CI passed · merged`. The
+  `opened by claude:1 · CI passed · merged`. While CI or a followed workflow
+  is still running, that entry's mark is a spinning loader (same
+  `invocation-spin` cadence as `@` invocation chips, HTML wrapper via
+  `AnimatedIcon`, `motion-reduce:animate-none`) so a reader sees it is live
+  without reading the word 运行中; settled ticks and failures stay still. The
   subscription and its end are how the steps reach the conversation, not
   steps a person acts on, so the line does not say them; the subscription
   stays in the conversation as context for Agents. Talk ends the
