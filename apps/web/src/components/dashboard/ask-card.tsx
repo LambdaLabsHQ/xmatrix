@@ -68,23 +68,23 @@ export function AskCard({
       data-ask-card={cardState}
       style={accentStyle}
     >
-      <div className="min-w-0">
-        {header ? (
-          <span className="mb-1.5 inline-flex items-center rounded bg-foreground/[0.07] px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-[var(--app-ask-ink)]">
+      {header ? (
+        <div className="mb-1">
+          <span className="inline-flex items-center rounded-[4px] bg-[color-mix(in_oklch,var(--app-ask-ink)_9%,transparent)] px-1.5 py-[1px] text-[11px] font-semibold tracking-[0.01em] text-[var(--app-ask-ink)]">
             {header}
           </span>
-        ) : null}
-        <h3
-          className={questionTone === "body"
-            ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
-            : "text-[16.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]"}
-        >
-          {question}
-        </h3>
-      </div>
-      <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2">
-        <span className="app-ask-card-kicker flex min-w-0 items-center gap-1.5 text-xs font-extrabold">
-          <span className="shrink-0" aria-hidden="true">{icon}</span>
+        </div>
+      ) : null}
+      <h3
+        className={questionTone === "body"
+          ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
+          : "text-[15.5px] font-[650] leading-[1.45] tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]"}
+      >
+        {question}
+      </h3>
+      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="app-ask-card-kicker flex min-w-0 items-center gap-1.5 text-[12px] font-semibold">
+          <span className="shrink-0 opacity-85" aria-hidden="true">{icon}</span>
           <span className="min-w-0 truncate">{[`${who} asks`, kind].filter(Boolean).join(" · ")}</span>
         </span>
         {status ? (
@@ -95,9 +95,9 @@ export function AskCard({
             <span className="min-w-0 truncate">{status.label}</span>
           </span>
         ) : null}
-        {aside ? <span className="-my-1 ml-auto shrink-0">{aside}</span> : null}
+        {aside ? <span className="-my-0.5 ml-auto shrink-0">{aside}</span> : null}
       </div>
-      {detail ? <div className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">{detail}</div> : null}
+      {detail ? <div className="mt-1.5 text-[12.5px] leading-[1.5] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{detail}</div> : null}
       {children}
       {liveStatus ? <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-1.5">{liveStatus}</div> : null}
     </section>

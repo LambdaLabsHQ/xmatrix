@@ -20,17 +20,12 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Circle,
-  CircleDot,
   Eye,
   Forward,
   Loader2,
   MessageCircleQuestion,
   Pencil,
   RotateCcw,
-  Sparkles,
-  Square,
-  SquareCheck,
   Undo2,
   User,
   X,
@@ -94,6 +89,12 @@ function settledAnswerPreviewText(text: string): string {
   const trimmed = text.trim();
   const { asked } = nornRequestWords(trimmed);
   return asked || trimmed;
+}
+
+function formatRequestDeadline(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 function resolveCardOptions(request: NornRequestMetadata): NornRequestOption[] {
@@ -385,16 +386,16 @@ export function NornRequestCard({
 
   const isDeclinePending = pendingTarget?.kind === "decline";
   const decline = (
-    <span className="flex items-center gap-1">
+    <span className="flex items-center gap-0.5">
       {!request.delegatedBy && (
         <button
           type="button"
           disabled={busy}
           aria-expanded={delegating}
           onClick={() => setDelegating((shown) => !shown)}
-          className={actionClass({ variant: "quiet", size: "sm" })}
+          className={QUIET_CARD_ACTION}
         >
-          <Forward className="size-3.5" />
+          <Forward className="size-3" strokeWidth={1.75} />
           Delegate…
         </button>
       )}
@@ -402,9 +403,9 @@ export function NornRequestCard({
         type="button"
         disabled={busy}
         onClick={() => void send("refused", words.trim() || (request.delegatedBy ? "Given back" : "Declined"), undefined, undefined, { kind: "decline" })}
-        className={actionClass({ variant: "quiet", size: "sm" })}
+        className={QUIET_CARD_ACTION}
       >
-        {isDeclinePending ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
+        {isDeclinePending ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" /> : <X className="size-3" strokeWidth={1.75} />}
         {isDeclinePending
           ? (request.delegatedBy ? "Giving back…" : "Declining…")
           : (request.delegatedBy ? "Give back" : "Decline")}
@@ -534,25 +535,24 @@ export function NornRequestCard({
     />
   );
 
+  const hasDetail = Boolean(request.delegatedBy || more || request.context);
   const cardNode = (
     <AskCard
       who={request.asker ?? "A program"}
       kind={request.about ?? undefined}
       header={request.header ?? undefined}
-      icon={isAgentHolder ? <Bot className="size-3.5" /> : <MessageCircleQuestion className="size-3.5" />}
+      icon={isAgentHolder ? <Bot className="size-3.5" strokeWidth={1.75} /> : <MessageCircleQuestion className="size-3.5" strokeWidth={1.75} />}
       open={open}
       visualState={visualState}
       accentColor={primaryActiveCursor?.color}
       aside={open && !onHandleInSidePanel && decline}
       questionTone={questionTone}
       question={<div className="app-ask-question [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]">{render(asked)}</div>}
-      detail={<>
+      detail={hasDetail ? <>
         {request.delegatedBy && <div>{request.delegatedBy.replace(/^@/u, "")} delegated this to you: you answer it for them.</div>}
-        {more && <div className="app-ask-more mt-1.5 text-[var(--app-panel-ink,var(--foreground))] text-[14px] leading-[1.5] [overflow-wrap:anywhere]">{render(more)}</div>}
+        {more && <div className="app-ask-more mt-1 text-[13.5px] leading-[1.55] text-foreground/85 [overflow-wrap:anywhere]">{render(more)}</div>}
         {request.context && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{request.context}</div>}
-        {request.by && !isSettled && <div>Closes {new Date(request.by).toLocaleString()}. {request.otherwise
-          ? `Without an answer by then: ${request.otherwise}.` : "Without an answer by then it counts as no reply."}</div>}
-      </>}
+      </> : undefined}
       status={statusChipLabel
         ? { tone: "settled", label: statusChipLabel }
         : isAgentHolder
@@ -615,7 +615,7 @@ export function NornRequestCard({
 
           {/* Open Human controls */}
           {open && !delegating && (
-            <div className="mt-3 flex flex-col gap-2">
+            <div className="mt-2.5 flex flex-col gap-2">
               {isMultiQuestionForm && (
                 <MultiQuestionForm
                   questions={formQuestions}
@@ -627,7 +627,7 @@ export function NornRequestCard({
               )}
 
               {!isMultiQuestionForm && options.length > 0 && !hasRichDetails && (
-                <div className="flex flex-wrap items-center gap-2" aria-busy={busy || undefined}>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5" aria-busy={busy || undefined}>
                   {options.map((option, index) => {
                     const isOptionPending = pendingTarget?.kind === "option" && pendingTarget.values.includes(option.value);
                     return (
@@ -654,77 +654,81 @@ export function NornRequestCard({
               )}
 
               {!isMultiQuestionForm && options.length > 0 && hasRichDetails && (
-                <div className="flex flex-col gap-1.5" role={isMultiple ? "group" : "radiogroup"} aria-label={asked} aria-busy={busy || undefined}>
-                  {options.map((option) => {
-                    const isOptionPending = pendingTarget?.kind === "option" && pendingTarget.values.includes(option.value);
-                    return (
-                      <RedexOptionRow
-                        key={option.value}
-                        option={option}
-                        multiple={isMultiple}
-                        checked={isMultiple ? multiSelected.includes(option.value) : (picked === option.value || isOptionPending)}
-                        pending={isOptionPending}
-                        dimmed={busy && !isOptionPending}
-                        busy={busy}
-                        previewShown={previewOpen === option.value}
-                        onTogglePreview={() => setPreviewOpen(previewOpen === option.value ? null : option.value)}
-                        render={render}
-                        onSelect={() => {
-                          if (isMultiple) {
-                            toggleMulti(option.value);
-                          } else if (option.takesWords) {
-                            pickWordsOption(option);
-                          } else {
-                            void send("answered", option.value, [option.value], undefined, { kind: "option", values: [option.value] });
-                          }
-                        }}
-                      />
-                    );
-                  })}
+                <div className="flex flex-col" aria-busy={busy || undefined}>
+                  <div className={PAPER_OPTION_LIST} role={isMultiple ? "group" : "radiogroup"} aria-label={asked}>
+                    {options.map((option) => {
+                      const isOptionPending = pendingTarget?.kind === "option" && pendingTarget.values.includes(option.value);
+                      return (
+                        <RedexOptionRow
+                          key={option.value}
+                          option={option}
+                          multiple={isMultiple}
+                          checked={isMultiple ? multiSelected.includes(option.value) : (picked === option.value || isOptionPending)}
+                          pending={isOptionPending}
+                          dimmed={busy && !isOptionPending}
+                          busy={busy}
+                          previewShown={previewOpen === option.value}
+                          onTogglePreview={() => setPreviewOpen(previewOpen === option.value ? null : option.value)}
+                          render={render}
+                          onSelect={() => {
+                            if (isMultiple) {
+                              toggleMulti(option.value);
+                            } else if (option.takesWords) {
+                              pickWordsOption(option);
+                            } else {
+                              void send("answered", option.value, [option.value], undefined, { kind: "option", values: [option.value] });
+                            }
+                          }}
+                        />
+                      );
+                    })}
 
-                  {allowOther && (
-                    <div
-                      className="app-ask-answer mt-0.5 flex min-w-0 cursor-text items-start gap-2.5 rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3"
-                      onClick={(event) => {
-                        if (event.target instanceof Element && event.target.closest("button, input")) return;
-                        event.currentTarget.querySelector<HTMLInputElement>("input")?.focus();
-                      }}
-                    >
-                      <Pencil className="mt-[3px] size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <input
-                        type="text"
-                        value={otherText}
-                        disabled={busy}
-                        onChange={(event) => setOtherText(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" && !isMultiple && otherText.trim()) {
-                            event.preventDefault();
-                            void send("answered", otherText.trim(), undefined, undefined, { kind: "other" });
-                          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && isMultiple && canSubmitMulti) {
-                            event.preventDefault();
-                            submitMulti();
-                          }
-                        }}
-                        placeholder="其他，直接输入你的想法…"
-                        aria-label="Other answer"
-                        className="min-w-0 flex-1 bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
-                      />
-                      {!isMultiple && otherText.trim() ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void send("answered", otherText.trim(), undefined, undefined, { kind: "other" })}
-                          className={actionClass({ variant: "primary", size: "icon-sm" }, "rounded-full")}
-                          aria-label="Send other answer"
+                    {allowOther && (
+                      <div className="py-[2px]">
+                        <div
+                          className="-mx-2 flex min-w-0 cursor-text items-center gap-2.5 rounded-[6px] px-2 py-2 transition-colors focus-within:bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)]"
+                          onClick={(event) => {
+                            if (event.target instanceof Element && event.target.closest("button, input")) return;
+                            event.currentTarget.querySelector<HTMLInputElement>("input")?.focus();
+                          }}
                         >
-                          {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
-                        </button>
-                      ) : null}
-                    </div>
-                  )}
+                          <Pencil className="size-[15px] shrink-0 text-muted-foreground/75" strokeWidth={1.75} aria-hidden="true" />
+                          <input
+                            type="text"
+                            value={otherText}
+                            disabled={busy}
+                            onChange={(event) => setOtherText(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && !isMultiple && otherText.trim()) {
+                                event.preventDefault();
+                                void send("answered", otherText.trim(), undefined, undefined, { kind: "other" });
+                              } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && isMultiple && canSubmitMulti) {
+                                event.preventDefault();
+                                submitMulti();
+                              }
+                            }}
+                            placeholder="其他，直接输入你的想法…"
+                            aria-label="Other answer"
+                            className="min-w-0 flex-1 bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                          />
+                          {!isMultiple && otherText.trim() ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void send("answered", otherText.trim(), undefined, undefined, { kind: "other" })}
+                              className={actionClass({ variant: "primary", size: "icon-sm" }, "rounded-full")}
+                              aria-label="Send other answer"
+                            >
+                              {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {isMultiple && (
-                    <div className="mt-1 flex items-center gap-2">
+                    <div className="mt-2.5 flex items-center gap-2">
                       <button
                         type="button"
                         disabled={busy || !canSubmitMulti}
@@ -752,8 +756,8 @@ export function NornRequestCard({
                         data-redex-option-pending={isSuggestionPending ? "true" : undefined}
                         onClick={() => void send("answered", suggestion, undefined, undefined, { kind: "suggestion", value: suggestion })}
                         className={cn(
-                          "app-paper-tile inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-semibold text-foreground transition-[background-color,box-shadow,transform,opacity] duration-150 active:scale-[0.98] disabled:cursor-wait",
-                          isSuggestionPending && "ring-1 ring-inset ring-[var(--app-ask-ink)]/55",
+                          "app-paper-tile inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-foreground transition-[background-color,opacity] duration-150 disabled:cursor-wait",
+                          isSuggestionPending && "bg-[color-mix(in_oklch,var(--app-ask-ink)_12%,transparent)]",
                           busy && !isSuggestionPending && "opacity-50",
                         )}
                       >
@@ -767,14 +771,14 @@ export function NornRequestCard({
 
               {writing && (
                 <div
-                  className="app-ask-answer rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3 cursor-text [&_button]:cursor-pointer [&_textarea::placeholder]:text-[var(--app-ask-ink)] [&_textarea::placeholder]:font-bold [&_textarea::placeholder]:opacity-100 flex min-w-0 items-start gap-3"
+                  className="app-ask-answer rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3 cursor-text [&_button]:cursor-pointer [&_textarea::placeholder]:text-muted-foreground [&_textarea::placeholder]:font-normal [&_textarea::placeholder]:opacity-100 flex min-w-0 items-start gap-2.5"
                   onClick={(event) => {
                     if (event.target instanceof Element && event.target.closest("button, textarea")) return;
                     field.current?.focus();
                   }}
                 >
                   <span className="app-tool-state-icon mt-[3px]" data-state={words.trim() ? "running" : "attention"} aria-hidden="true">
-                    <Pencil className="size-4" />
+                    <Pencil className="size-3.5" strokeWidth={1.75} />
                   </span>
                   <textarea
                     ref={field}
@@ -812,17 +816,17 @@ export function NornRequestCard({
             <div className="mt-2.5 flex flex-col gap-2" data-testid="norn-agent-evaluating-options">
               {isMultiQuestionForm ? formQuestions.map((question, idx) => (
                 <div key={question.id} className="flex flex-col gap-1">
-                  <div className="text-[12.5px] font-bold text-foreground/85">
+                  <div className="text-[12.5px] font-semibold text-foreground/85">
                     {question.header ? `${question.header} · ` : `${idx + 1}. `}{question.label}
                   </div>
-                  <ul className="flex flex-col gap-1">
+                  <ul className={PAPER_OPTION_LIST}>
                     {question.options.map((option) => (
                       <StaticOptionRow key={option.value} option={option} multiple={question.selectionMode === "multiple"} muted={false} />
                     ))}
                   </ul>
                 </div>
               )) : (
-                <ul className="flex flex-col gap-1">
+                <ul className={PAPER_OPTION_LIST}>
                   {options.map((option) => (
                     <StaticOptionRow key={option.value} option={option} multiple={isMultiple} muted={false} />
                   ))}
@@ -834,24 +838,28 @@ export function NornRequestCard({
           {/* Crystallized Normal Form (Multi-question settled view) */}
           {showSettledMultiForm && (
             <div className="mt-2.5 flex flex-col gap-2" data-testid="norn-card-settled-state">
-              {formQuestions.map((question, idx) => {
-                const chosenValues = effectiveResolution.formAnswers?.[question.id] ?? [];
-                return (
-                  <div key={question.id} className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 flex-col gap-1")}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[12px] font-semibold text-muted-foreground">
-                        {question.header ?? `Q${idx + 1}`}
-                      </span>
-                      <span className="text-[13px] font-bold text-foreground">{question.label}</span>
-                      {idx === 0 && actorBadge}
+              <div className={PAPER_OPTION_LIST}>
+                {formQuestions.map((question, idx) => {
+                  const chosenValues = effectiveResolution.formAnswers?.[question.id] ?? [];
+                  return (
+                    <div key={question.id} className="py-[3px]">
+                      <div className={cn(PAPER_OPTION_CHOSEN, "-mx-2 flex min-w-0 flex-col gap-1")}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11.5px] font-semibold text-muted-foreground">
+                            {question.header ?? `Q${idx + 1}`}
+                          </span>
+                          <span className="text-[13px] font-semibold text-foreground">{question.label}</span>
+                          {idx === 0 && actorBadge}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-foreground [overflow-wrap:anywhere]">
+                          <Check className="size-3.5 shrink-0 text-foreground" strokeWidth={2.25} aria-hidden="true" />
+                          <span className="min-w-0">{chosenValues.length > 0 ? chosenValues.join(", ") : (effectiveResolution.text ?? "")}</span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-foreground [overflow-wrap:anywhere]">
-                      <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                      <span className="min-w-0">{chosenValues.length > 0 ? chosenValues.join(", ") : (effectiveResolution.text ?? "")}</span>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
               {settledFooter()}
             </div>
           )}
@@ -859,42 +867,22 @@ export function NornRequestCard({
           {/* Crystallized Normal Form (Settled state with explicit Human vs AI attribution) */}
           {showSettledComparison && !revising && (
             <div className="mt-2.5 flex flex-col gap-1.5" data-testid="norn-card-settled-state">
-              <ul className="flex flex-col gap-1">
+              <ul className={PAPER_OPTION_LIST}>
                 {matchedSettledOptions.map((option) => (
-                  <li
+                  <SettledChosenRow
                     key={option.value}
-                    data-redex-option="chosen"
-                    className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}
-                  >
-                    {isMultiple
-                      ? <SquareCheck className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
-                      : <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />}
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13.5px] font-bold text-foreground">{option.label}</span>
-                        {actorBadge}
-                      </span>
-                      {option.description ? (
-                        <span className="mt-0.5 block text-[12px] text-muted-foreground">{option.description}</span>
-                      ) : null}
-                    </span>
-                  </li>
+                    label={option.label}
+                    description={option.description}
+                    actorBadge={actorBadge}
+                  />
                 ))}
 
                 {/* Custom "Other" or non-matching answer text */}
                 {matchedSettledOptions.length === 0 && effectiveResolution?.text ? (
-                  <li
-                    data-redex-option="chosen"
-                    className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}
-                  >
-                    <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="min-w-0 text-[13.5px] font-bold text-foreground [overflow-wrap:anywhere] [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit]">{render(effectiveResolution.text)}</span>
-                        {actorBadge}
-                      </span>
-                    </span>
-                  </li>
+                  <SettledChosenRow
+                    label={<span className="min-w-0 [overflow-wrap:anywhere] [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit]">{render(effectiveResolution.text)}</span>}
+                    actorBadge={actorBadge}
+                  />
                 ) : null}
 
                 {/* Unselected options: inline when <= 3 total options, collapsible when > 3 */}
@@ -909,11 +897,11 @@ export function NornRequestCard({
 
           {/* Settled freeform answer (AI or revised/revisable Human): keep concise normal form + revise / proof-term link */}
           {showSettledFreeform && effectiveResolution?.text && (
-            <div className="mt-2.5 flex flex-col gap-1.5" data-testid="norn-card-settled-state">
-              <div className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}>
+            <div className="mt-2.5 flex flex-col gap-1.5 border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)] pt-2" data-testid="norn-card-settled-state">
+              <div className={cn(PAPER_OPTION_CHOSEN, "-mx-2 flex min-w-0 items-start gap-2.5")}>
                 {isAiResolved
-                  ? <Bot className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
-                  : <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />}
+                  ? <Bot className="mt-[3px] size-[15px] shrink-0 text-foreground" strokeWidth={1.75} aria-hidden="true" />
+                  : <Check className="mt-[3px] size-[15px] shrink-0 text-foreground" strokeWidth={2.25} aria-hidden="true" />}
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">{actorBadge}</div>
                   <div className="mt-1 line-clamp-3 text-[13.5px] leading-snug text-foreground [overflow-wrap:anywhere] [&_:is(p,li,h1,h2,h3,h4)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(h1,h2,h3,h4)]:text-[inherit] [&_:is(h1,h2,h3,h4)]:font-semibold">
@@ -927,7 +915,7 @@ export function NornRequestCard({
 
           {/* In-place revision mode on settled cards */}
           {revising && (
-            <div className="mt-3 flex flex-col gap-2" data-testid="norn-card-revise-panel">
+            <div className="mt-2.5 flex flex-col gap-2" data-testid="norn-card-revise-panel">
               {isMultiQuestionForm ? (
                 <MultiQuestionForm
                   questions={formQuestions}
@@ -941,7 +929,7 @@ export function NornRequestCard({
               ) : (
                 <>
                   {options.length > 0 && (
-                    <div className="flex flex-col gap-1.5" role={isMultiple ? "group" : "radiogroup"} aria-label={`修订：${asked}`}>
+                    <div className={PAPER_OPTION_LIST} role={isMultiple ? "group" : "radiogroup"} aria-label={`修订：${asked}`}>
                       {options.map((option) => (
                         <RedexOptionRow
                           key={option.value}
@@ -971,7 +959,7 @@ export function NornRequestCard({
                       onChange={(event) => setReviseText(event.target.value)}
                       placeholder={options.length > 0 ? "其他回答（可选）" : "输入修订后的回答…"}
                       aria-label="Revised answer"
-                      className="rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 py-2 text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                      className="rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 py-2 text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                     />
                   )}
                   <input
@@ -1014,6 +1002,13 @@ export function NornRequestCard({
           )}
         </>
       )}
+      {request.by && !isSettled && (
+        <div className="mt-2 border-t border-[color-mix(in_oklch,var(--foreground)_7%,transparent)] pt-2 text-[11.5px] leading-[1.45] text-[var(--app-panel-ink-faint,var(--muted-foreground))]">
+          Closes {formatRequestDeadline(request.by)}. {request.otherwise
+            ? `Without an answer by then: ${request.otherwise}.`
+            : "Without an answer by then it counts as no reply."}
+        </div>
+      )}
     </AskCard>
   );
 
@@ -1026,9 +1021,49 @@ export function NornRequestCard({
   );
 }
 
-const REDEX_OPTION_BASE = "rounded-[8px] px-[11px] py-[9px] bg-[color-mix(in_oklch,var(--app-panel-paper,oklch(0.976_0.005_85))_72%,transparent)]";
-const REDEX_OPTION_CHOSEN = "rounded-[8px] px-[11px] py-[9px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15";
-const REDEX_OPTION_PENDING = "rounded-[8px] px-[11px] py-[9px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-[var(--app-ask-ink)]/55";
+const QUIET_CARD_ACTION =
+  "inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))] transition-colors hover:bg-foreground/[0.05] hover:text-foreground disabled:pointer-events-none disabled:opacity-45";
+const PAPER_OPTION_LIST =
+  "border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)] divide-y divide-[color-mix(in_oklch,var(--foreground)_7%,transparent)]";
+const PAPER_OPTION_ROW = "rounded-[6px] px-2 py-2.5 bg-transparent";
+const PAPER_OPTION_ACTIVE = "rounded-[6px] px-2 py-2.5 bg-[color-mix(in_oklch,var(--app-ask-ink)_8%,transparent)]";
+const PAPER_OPTION_CHOSEN = "rounded-[6px] px-2 py-2 bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]";
+
+function OptionIndicator({
+  multiple,
+  checked,
+  pending = false,
+  muted = false,
+}: {
+  multiple: boolean;
+  checked: boolean;
+  pending?: boolean;
+  muted?: boolean;
+}) {
+  if (pending) {
+    return <AnimatedIcon icon={Loader2} className="mt-[3px] size-[15px] shrink-0 animate-spin text-[var(--app-ask-ink)]" aria-hidden="true" />;
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "mt-[3px] inline-flex size-[15px] shrink-0 items-center justify-center border-[1.5px] transition-colors duration-150",
+        multiple ? "rounded-[4px]" : "rounded-full",
+        checked
+          ? "border-[var(--app-ask-ink)] bg-[var(--app-ask-ink)] text-[var(--app-panel-paper,white)]"
+          : muted
+            ? "border-foreground/20 bg-transparent"
+            : "border-foreground/28 bg-transparent group-hover/redex-opt:border-[var(--app-ask-ink)]",
+      )}
+    >
+      {checked ? (
+        multiple
+          ? <Check className="size-2.5" strokeWidth={3} />
+          : <span className="size-[5px] rounded-full bg-current" />
+      ) : null}
+    </span>
+  );
+}
 
 function RedexOptionRow({
   option,
@@ -1053,12 +1088,9 @@ function RedexOptionRow({
   render: (text: string) => ReactNode;
   onSelect: () => void;
 }) {
-  const Mark = multiple
-    ? (checked ? SquareCheck : Square)
-    : (checked ? CircleDot : Circle);
   return (
-    <div className="app-redex-option-wrap">
-      <div className="flex min-w-0 items-stretch gap-1">
+    <div className="app-redex-option-wrap py-[2px]">
+      <div className="-mx-2 flex min-w-0 items-stretch gap-1">
         <button
           type="button"
           disabled={busy}
@@ -1067,44 +1099,33 @@ function RedexOptionRow({
           data-redex-option-pending={pending ? "true" : undefined}
           onClick={onSelect}
           className={cn(
-            pending ? REDEX_OPTION_PENDING : checked ? REDEX_OPTION_CHOSEN : REDEX_OPTION_BASE,
-            "group/redex-opt flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition-[background-color,box-shadow,transform,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--app-ask-ink)]/55",
-            !busy && "hover:bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] hover:ring-1 hover:ring-inset hover:ring-[var(--app-ask-ink)]/35 active:scale-[0.995]",
+            pending || checked ? PAPER_OPTION_ACTIVE : PAPER_OPTION_ROW,
+            "group/redex-opt flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left transition-[background-color,opacity] duration-150 focus-visible:outline-none focus-visible:bg-[color-mix(in_oklch,var(--app-ask-ink)_9%,transparent)]",
+            !busy && !checked && !pending && "hover:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
             busy && "disabled:cursor-wait",
             dimmed && "opacity-50",
           )}
         >
-          {pending
-            ? <AnimatedIcon icon={Loader2} className="mt-[2px] size-4 shrink-0 animate-spin text-[var(--app-ask-ink)]" aria-hidden="true" />
-            : (
-              <Mark
-                className={cn(
-                  "mt-[2px] size-4 shrink-0 text-[var(--app-ask-ink)] transition-transform duration-150",
-                  !busy && !checked && "group-hover/redex-opt:scale-110",
-                )}
-                aria-hidden="true"
-              />
-            )}
+          <OptionIndicator multiple={multiple} checked={checked} pending={pending} />
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[14px] font-bold leading-snug text-foreground">{option.label}</span>
+              <span className="text-[14px] font-semibold leading-[1.4] text-foreground">{option.label}</span>
               {option.recommended ? (
-                <span className="inline-flex items-center gap-0.5 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--m-ink-attention,var(--accent))]">
-                  <Sparkles className="size-2.5" aria-hidden="true" />
+                <span className="inline-flex items-center rounded-[4px] bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_11%,transparent)] px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--m-ink-attention,var(--accent))]">
                   推荐
                 </span>
               ) : null}
               {pending ? (
                 <span
                   data-redex-option-saving="true"
-                  className="ml-auto inline-flex items-center rounded bg-[color-mix(in_oklch,var(--app-ask-ink)_12%,transparent)] px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--app-ask-ink)]"
+                  className="ml-auto inline-flex items-center rounded-[4px] bg-[color-mix(in_oklch,var(--app-ask-ink)_12%,transparent)] px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--app-ask-ink)]"
                 >
                   保存中…
                 </span>
               ) : null}
             </span>
             {option.description ? (
-              <span className="mt-0.5 block text-[12.5px] leading-snug text-muted-foreground">
+              <span className="mt-0.5 block text-[12.5px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
                 {option.description}
               </span>
             ) : null}
@@ -1116,7 +1137,7 @@ function RedexOptionRow({
             disabled={busy}
             aria-expanded={previewShown}
             onClick={onTogglePreview}
-            className="shrink-0 self-start rounded px-2 py-1.5 text-[11.5px] font-semibold text-muted-foreground hover:text-foreground"
+            className="shrink-0 self-start rounded-[6px] px-2 py-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground"
             title="Toggle preview"
           >
             <Eye className="size-3.5" />
@@ -1124,7 +1145,7 @@ function RedexOptionRow({
         ) : null}
       </div>
       {option.preview && previewShown ? (
-        <div className="mt-1 ml-6 rounded-md bg-foreground/[0.04] px-3 py-2 text-[12.5px] leading-relaxed ring-1 ring-inset ring-foreground/10">
+        <div className="mb-1.5 ml-6 rounded-[6px] bg-foreground/[0.035] px-3 py-2 text-[12.5px] leading-relaxed">
           {render(option.preview)}
         </div>
       ) : null}
@@ -1208,7 +1229,7 @@ function SettledFooter({
             <button
               type="button"
               onClick={onToggleUnselected}
-              className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
+              className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))] transition-colors hover:text-foreground"
             >
               {showUnselected ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
               {showUnselected ? "收起备选" : `其余 ${unselectedCount} 个备选`}
@@ -1218,7 +1239,7 @@ function SettledFooter({
             <button
               type="button"
               onClick={onRevise}
-              className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
+              className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))] transition-colors hover:text-foreground"
             >
               <RotateCcw className="size-3.5" />
               修订选择
@@ -1228,7 +1249,7 @@ function SettledFooter({
             <button
               type="button"
               onClick={() => onJumpToMessage!(proofMessageId!)}
-              className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
+              className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))] transition-colors hover:text-foreground"
             >
               查看 AI 依据
               <ArrowUpRight className="size-3.5" />
@@ -1312,47 +1333,54 @@ function MultiQuestionForm({
         const picked = selections[question.id] ?? [];
         return (
           <div key={question.id} className="flex flex-col gap-1.5" role={multiple ? "group" : "radiogroup"} aria-label={question.label}>
-            <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-bold text-foreground">
-              <span className="rounded bg-foreground/[0.06] px-1.5 py-[1px] text-[11px] font-semibold text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-foreground">
+              <span className="rounded-[4px] bg-foreground/[0.06] px-1.5 py-[1px] text-[11px] font-semibold text-muted-foreground">
                 {question.header ?? `Q${idx + 1}`}
               </span>
               <span>{question.label}</span>
             </div>
-            {question.options.map((option) => {
-              const pKey = `${question.id}:${option.value}`;
-              return (
-                <RedexOptionRow
-                  key={option.value}
-                  option={option}
-                  multiple={multiple}
-                  checked={picked.includes(option.value)}
-                  busy={busy}
-                  previewShown={previewKey === pKey}
-                  onTogglePreview={() => setPreviewKey(previewKey === pKey ? null : pKey)}
-                  render={render}
-                  onSelect={() => {
-                    setSelections((cur) => {
-                      const prev = cur[question.id] ?? [];
-                      const next = multiple
-                        ? (prev.includes(option.value) ? prev.filter((item) => item !== option.value) : [...prev, option.value])
-                        : [option.value];
-                      return { ...cur, [question.id]: next };
-                    });
-                  }}
-                />
-              );
-            })}
-            {question.allowOther && (
-              <input
-                type="text"
-                value={others[question.id] ?? ""}
-                disabled={busy}
-                onChange={(event) => setOthers((cur) => ({ ...cur, [question.id]: event.target.value }))}
-                placeholder="其他，直接输入…"
-                aria-label={`${question.header ?? question.label} other`}
-                className="h-8 rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
-              />
-            )}
+            <div className={PAPER_OPTION_LIST}>
+              {question.options.map((option) => {
+                const pKey = `${question.id}:${option.value}`;
+                return (
+                  <RedexOptionRow
+                    key={option.value}
+                    option={option}
+                    multiple={multiple}
+                    checked={picked.includes(option.value)}
+                    busy={busy}
+                    previewShown={previewKey === pKey}
+                    onTogglePreview={() => setPreviewKey(previewKey === pKey ? null : pKey)}
+                    render={render}
+                    onSelect={() => {
+                      setSelections((cur) => {
+                        const prev = cur[question.id] ?? [];
+                        const next = multiple
+                          ? (prev.includes(option.value) ? prev.filter((item) => item !== option.value) : [...prev, option.value])
+                          : [option.value];
+                        return { ...cur, [question.id]: next };
+                      });
+                    }}
+                  />
+                );
+              })}
+              {question.allowOther && (
+                <div className="py-[2px]">
+                  <div className="-mx-2 flex min-w-0 items-center gap-2.5 rounded-[6px] px-2 py-2 transition-colors focus-within:bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)]">
+                    <Pencil className="size-[15px] shrink-0 text-muted-foreground/75" strokeWidth={1.75} aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={others[question.id] ?? ""}
+                      disabled={busy}
+                      onChange={(event) => setOthers((cur) => ({ ...cur, [question.id]: event.target.value }))}
+                      placeholder="其他，直接输入…"
+                      aria-label={`${question.header ?? question.label} other`}
+                      className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         );
       })}
@@ -1382,6 +1410,29 @@ function MultiQuestionForm({
   );
 }
 
+function SettledChosenRow({ label, description, actorBadge }: {
+  label: ReactNode;
+  description?: string;
+  actorBadge: ReactNode;
+}) {
+  return (
+    <li data-redex-option="chosen" className="py-[3px]">
+      <div className={cn(PAPER_OPTION_CHOSEN, "-mx-2 flex min-w-0 items-start gap-2.5")}>
+        <Check className="mt-[3px] size-[15px] shrink-0 text-foreground" strokeWidth={2.25} aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="text-[13.5px] font-semibold text-foreground">{label}</span>
+            {actorBadge}
+          </span>
+          {description ? (
+            <span className="mt-0.5 block text-[12px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{description}</span>
+          ) : null}
+        </span>
+      </div>
+    </li>
+  );
+}
+
 function StaticOptionRow({ option, multiple, muted, dataState }: {
   option: NornRequestOption;
   multiple: boolean;
@@ -1391,17 +1442,15 @@ function StaticOptionRow({ option, multiple, muted, dataState }: {
   return (
     <li
       {...(dataState ? { "data-redex-option": dataState } : {})}
-      className={cn(REDEX_OPTION_BASE, "flex min-w-0 items-start gap-2.5", muted ? "opacity-45" : "opacity-80")}
+      className={cn("flex min-w-0 items-start gap-2.5 py-2", muted ? "opacity-50" : "opacity-85")}
     >
-      {multiple
-        ? <Square className="mt-[2px] size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        : <Circle className="mt-[2px] size-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+      <OptionIndicator multiple={multiple} checked={false} muted />
       <span className="min-w-0 flex-1">
         <span className={cn(muted ? "text-[13px] font-medium" : "text-[13.5px] font-semibold", "text-foreground")}>
           {option.label}
         </span>
         {option.description ? (
-          <span className="mt-0.5 block text-[12px] text-muted-foreground">{option.description}</span>
+          <span className="mt-0.5 block text-[12px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{option.description}</span>
         ) : null}
       </span>
     </li>
