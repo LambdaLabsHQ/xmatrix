@@ -132,3 +132,80 @@ test("resolveFlowMemoryOwnerMessageId matches exact Agent instance even when ano
   );
   assert.equal(ownerId, "m-claude-1");
 });
+
+test("resolveFlowMemoryOwnerMessageId keeps an in-place edited Agent block as owner even after later turns arrive", () => {
+  const timedBefore = [
+    {
+      message: {
+        id: "m-codex-1",
+        sentAt: "2026-12-09T21:14:37.000Z",
+        editedAt: "2026-12-09T21:16:55.000Z",
+        body: "Updated page",
+        isAgent: true,
+        senderInstanceId: "ch:4",
+      },
+      sentAtMs: parseFlowMemoryIsoMs("2026-12-09T21:14:37.000Z"),
+    },
+  ];
+  const timedAfter = [
+    ...timedBefore,
+    {
+      message: {
+        id: "m-human-2",
+        sentAt: "2026-12-09T21:28:55.000Z",
+        body: "Mem card jumped!",
+        isAgent: false,
+      },
+      sentAtMs: parseFlowMemoryIsoMs("2026-12-09T21:28:55.000Z"),
+    },
+    {
+      message: {
+        id: "m-codex-2",
+        sentAt: "2026-12-09T21:29:14.000Z",
+        body: "Investigating",
+        isAgent: true,
+        senderInstanceId: "ch:4",
+      },
+      sentAtMs: parseFlowMemoryIsoMs("2026-12-09T21:29:14.000Z"),
+    },
+  ];
+  const editAtMs = parseFlowMemoryIsoMs("2026-12-09T21:16:34.000Z");
+
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(editAtMs, timedBefore, "m-codex-1", { kind: "agent", id: "ch:4" }),
+    "m-codex-1",
+  );
+  // Once Daniel posts a new turn and codex:4 replies below it, the 21:16 Memory card MUST stay on m-codex-1.
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(editAtMs, timedAfter, "m-codex-2", { kind: "agent", id: "ch:4" }),
+    "m-codex-1",
+  );
+  // Same stability even without editedAt when a human turn intervened between the touch and the later Agent reply.
+  const withoutEditedAt = timedAfter.map((item) => ({
+    ...item,
+    message: { ...item.message, editedAt: undefined },
+  }));
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(editAtMs, withoutEditedAt, "m-codex-2", { kind: "agent", id: "ch:4" }),
+    "m-codex-1",
+  );
+  // And for a brand-new touch AFTER the human turn, it still attaches to m-codex-2.
+  const newTurnTouchMs = parseFlowMemoryIsoMs("2026-12-09T21:29:05.000Z");
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(newTurnTouchMs, withoutEditedAt, "m-codex-2", { kind: "agent", id: "ch:4" }),
+    "m-codex-2",
+  );
+  // Non-actor fallback (legacy page_links) also stays on m-codex-1 across later human/agent turns.
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(editAtMs, timedAfter.slice(0, 2), "m-human-2"),
+    "m-codex-1",
+  );
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(editAtMs, withoutEditedAt.slice(0, 2), "m-human-2"),
+    "m-codex-1",
+  );
+  assert.equal(
+    resolveFlowMemoryOwnerMessageId(editAtMs, withoutEditedAt, "m-codex-2"),
+    "m-codex-1",
+  );
+});
