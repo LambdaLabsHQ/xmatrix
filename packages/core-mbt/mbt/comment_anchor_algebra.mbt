@@ -1349,3 +1349,146 @@ pub fn comment_visual_line_slot_pos(
     { split_inline: false, slot_pos: block_after_pos }
   }
 }
+
+///|
+/// Accumulator for two-phase global leaf-host ownership selection:
+///   - `tier == 0`: no host matched yet (`host_index == -1`)
+///   - `tier == 1`: raw-Markdown-overlap fallback host (unhighlighted blocks such as `<pre>`)
+///   - `tier == 2`: exact highlighted `<span data-comment-id>` leaf host
+pub(all) struct CommentHostOwnership {
+  tier : Int
+  host_index : Int
+}
+
+///|
+/// Fold step comparing one candidate atomic leaf host against the best host
+/// found so far across the document.
+///
+/// Z3-proved invariants:
+///   1. Tier is monotonic (`res.tier >= best_tier`) and stays in `[0, 2]`.
+///   2. Highlight ownership (`tier == 2`) strictly dominates raw-overlap fallback
+///      (`tier == 1`) regardless of document order, making ancestor or earlier-block
+///      stealing mathematically impossible.
+///   3. Within any positive tier, a later host (`cand_index >= best_index`) wins,
+///      guaranteeing multi-block highlights anchor beneath their final block
+///      rather than splitting the highlighted passage in half.
+///   4. Non-matching candidates leave the best host untouched.
+#export_name("comment_host_ownership_step")
+pub fn comment_host_ownership_step(
+  best_tier : Int,
+  best_index : Int,
+  cand_has_highlight : Bool,
+  cand_has_raw_overlap : Bool,
+  cand_index : Int,
+) -> CommentHostOwnership where {
+  proof_require: best_tier >= 0 && best_tier <= 2,
+  proof_require: best_index >= -1 && best_index <= COMMENT_MAX_OFFSET,
+  proof_require: cand_index >= 0 && cand_index <= COMMENT_MAX_OFFSET,
+  proof_ensure: res => res.tier >= best_tier && res.tier <= 2,
+  proof_ensure: res => if cand_has_highlight {
+    res.tier == 2 &&
+    (if best_tier < 2 || cand_index >= best_index {
+      res.host_index == cand_index
+    } else {
+      res.host_index == best_index
+    })
+  } else if cand_has_raw_overlap {
+    if best_tier == 2 {
+      res.tier == 2 && res.host_index == best_index
+    } else if best_tier < 1 || cand_index >= best_index {
+      res.tier == 1 && res.host_index == cand_index
+    } else {
+      res.tier == 1 && res.host_index == best_index
+    }
+  } else {
+    res.tier == best_tier && res.host_index == best_index
+  },
+} {
+  let cand_tier = if cand_has_highlight {
+    2
+  } else if cand_has_raw_overlap {
+    1
+  } else {
+    0
+  }
+  if cand_tier > best_tier ||
+    (cand_tier > 0 && cand_tier == best_tier && cand_index >= best_index) {
+    { tier: cand_tier, host_index: cand_index }
+  } else {
+    { tier: best_tier, host_index: best_index }
+  }
+}
+
+///|
+/// Classifies a candidate glyph/span vertical box `[cand_top, cand_bottom]`
+/// relative to a reference visual-line box `[ref_top, ref_bottom]`:
+///   - `-1`: strictly preceding visual line (above `ref`)
+///   - `0`:  same visual line as `ref` (tolerates inline `<code>`, `<sup>`, `<sub>`, emoji)
+///   - `1`:  strictly subsequent visual line (below `ref`)
+///
+/// Z3-proved invariants:
+///   1. Strict trichotomy: output is always in `{-1, 0, 1}`.
+///   2. Reflexivity: identical boxes ALWAYS classify as `0` (same line).
+///   3. Centered inline marks (`cand_top + cand_bottom == ref_top + ref_bottom`,
+///      e.g. inline `<code>` centered inside prose) ALWAYS classify as `0`.
+///   4. Non-overlapping lower boxes (`cand_top >= ref_bottom - edge_tolerance`,
+///      `cand_bottom > ref_bottom`, `cand_mid > ref_mid`) ALWAYS classify as `1`.
+///   5. Non-overlapping upper boxes (`ref_top >= cand_bottom - edge_tolerance`,
+///      `ref_bottom > cand_bottom`, `ref_mid > cand_mid`) ALWAYS classify as `-1`.
+#export_name("comment_visual_line_compare")
+pub fn comment_visual_line_compare(
+  ref_top : Int,
+  ref_bottom : Int,
+  cand_top : Int,
+  cand_bottom : Int,
+  edge_tolerance : Int,
+) -> Int where {
+  proof_require: ref_top >= -100_000 && ref_top <= 100_000,
+  proof_require: ref_bottom > ref_top && ref_bottom <= 100_000,
+  proof_require: cand_top >= -100_000 && cand_top <= 100_000,
+  proof_require: cand_bottom > cand_top && cand_bottom <= 100_000,
+  proof_require: edge_tolerance >= 0 && edge_tolerance <= 16,
+  proof_ensure: res => res == -1 || res == 0 || res == 1,
+  proof_ensure: res => if ref_top + ref_bottom == cand_top + cand_bottom {
+    res == 0
+  } else {
+    true
+  },
+  proof_ensure: res => if cand_top + cand_bottom > ref_top + ref_bottom &&
+    cand_top >= ref_bottom - edge_tolerance &&
+    cand_bottom > ref_bottom {
+    res == 1
+  } else {
+    true
+  },
+  proof_ensure: res => if ref_top + ref_bottom > cand_top + cand_bottom &&
+    ref_top >= cand_bottom - edge_tolerance &&
+    ref_bottom > cand_bottom {
+    res == -1
+  } else {
+    true
+  },
+} {
+  let ref_h = ref_bottom - ref_top
+  let cand_h = cand_bottom - cand_top
+  let min_h = if ref_h < cand_h { ref_h } else { cand_h }
+  let ref_mid2 = ref_top + ref_bottom
+  let cand_mid2 = cand_top + cand_bottom
+  let scaled_sep = (min_h * 6) / 5
+  let min_sep2 = if scaled_sep > 12 { scaled_sep } else { 12 }
+  if cand_mid2 > ref_mid2 &&
+    (
+      (cand_top >= ref_bottom - edge_tolerance && cand_bottom > ref_bottom) ||
+      (cand_top * 2 >= ref_mid2 && cand_mid2 - ref_mid2 > min_sep2)
+    ) {
+    1
+  } else if ref_mid2 > cand_mid2 &&
+    (
+      (ref_top >= cand_bottom - edge_tolerance && ref_bottom > cand_bottom) ||
+      (ref_top * 2 >= cand_mid2 && ref_mid2 - cand_mid2 > min_sep2)
+    ) {
+    -1
+  } else {
+    0
+  }
+}
