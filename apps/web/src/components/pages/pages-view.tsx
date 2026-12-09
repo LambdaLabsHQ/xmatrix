@@ -152,22 +152,39 @@ function liveRunOf(state: PagePresenceState, agents: readonly PageTreeAgent[]): 
   return agents.find((a) => a.conversationId === user.conversationId && (a.name === user.name || a.name.startsWith(`${user.name}:`)));
 }
 
-function usePresence(session: PageLiveSession | null): Array<{ clientId: number; state: PagePresenceState }> {
+function usePresence(session: PageLiveSession | null): {
+  readonly peers: Array<{ clientId: number; state: PagePresenceState }>;
+  readonly localActivity: PagePresenceState["activity"] | undefined;
+} {
   const [states, setStates] = useState<Array<{ clientId: number; state: PagePresenceState }>>([]);
+  const [localActivity, setLocalActivity] = useState<PagePresenceState["activity"] | undefined>(undefined);
   useScopedEffect("visit", "page-presence", (scope) => {
-    if (!session) return;
-    const read = () => startTransition(() => setStates([...session.awareness.getStates().entries()]
+    if (!session) {
+      setLocalActivity(undefined);
+      return;
+    }
+    const readPeers = () => startTransition(() => setStates([...session.awareness.getStates().entries()]
       .filter(([clientId]) => clientId !== session.doc.clientID)
       .map(([clientId, state]) => ({ clientId, state: state as PagePresenceState }))
       .filter(({ state }) => Boolean(state?.user))));
-    const changed = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
-      if ([...added, ...updated, ...removed].some((id) => id !== session.doc.clientID)) read();
+    const readLocal = () => {
+      const next = (session.awareness.getLocalState() as PagePresenceState | null)?.activity;
+      setLocalActivity((prev) => (prev === next ? prev : next));
     };
-    read();
+    const changed = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
+      const ids = [...added, ...updated, ...removed];
+      if (ids.some((id) => id !== session.doc.clientID)) readPeers();
+      if (ids.includes(session.doc.clientID)) readLocal();
+    };
+    readPeers();
+    readLocal();
     session.awareness.on("change", changed);
     scope.defer(() => session.awareness.off("change", changed));
   }, [session]);
-  return session ? states : [];
+  return {
+    peers: session ? states : [],
+    localActivity: session ? localActivity : undefined,
+  };
 }
 
 function liveAgents(channel: LiveChannel | undefined): LiveConversation["agents"] {
@@ -563,7 +580,7 @@ function PagesView({
 
   const [editorBlocks, setEditorBlocks] = useState<{ session: PageLiveSession; blocks: PageDocBlock[] } | null>(null);
   const blocks = useMemo(() => (editorBlocks && editorBlocks.session === session ? editorBlocks.blocks : []), [editorBlocks, session]);
-  const presence = usePresence(session);
+  const { peers: presence, localActivity } = usePresence(session);
   const links = useQuery({
     ...pageLinksQuery(userId, spaceId ?? "", pageId ?? "", token),
     enabled: Boolean(spaceId && pageId),
@@ -783,24 +800,6 @@ function PagesView({
       scope.timeout(() => setPresenceFreshTick((n) => n + 1), Math.max(50, nextExpiry - now + 25));
     }
   }, [liveOnPage, pageAgents, presence, presenceFreshTick]);
-
-  const [localActivity, setLocalActivity] = useState<PagePresenceState["activity"] | undefined>(undefined);
-  useScopedEffect("visit", "page-local-activity", (scope) => {
-    if (!session) {
-      setLocalActivity(undefined);
-      return;
-    }
-    const read = () => {
-      const next = (session.awareness.getLocalState() as PagePresenceState | null)?.activity;
-      setLocalActivity((prev) => (prev === next ? prev : next));
-    };
-    const changed = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
-      if ([...added, ...updated, ...removed].includes(session.doc.clientID)) read();
-    };
-    read();
-    session.awareness.on("change", changed);
-    scope.defer(() => session.awareness.off("change", changed));
-  }, [session]);
 
   const cursorPresence = useCallback<CursorPresence>((raw) => {
     void presenceFreshTick;
