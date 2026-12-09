@@ -133,11 +133,11 @@ test("selectVoiceBackingAgentSummon prefers the user's online Codex on the voice
       makeRegistration({
         key: { ownerUserId: "u-1", machineId: otherMachineId, harness: "claude" },
         displayName: "claude",
-        machineName: "srv2006562",
+        machineName: "devbox-01",
       }),
     ],
   });
-  assert.equal(fallbackOwned, "@claude machine:srv2006562");
+  assert.equal(fallbackOwned, "@claude machine:devbox-01");
 
   assert.equal(selectVoiceBackingAgentSummon({ userId: "u-1", registrations: [] }), "@auto");
 });
@@ -152,12 +152,12 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   assert.match(transcript, /- \*\*Voice\*\*: 好的，我让后台马上创建/u);
 
   const openTaskBody = formatVoiceChannelTaskBody({
-    summon: "@codex machine:srv2006562",
+    summon: "@codex machine:devbox-01",
     spaceName: "Lambda Labs",
     activeSurface: { kind: "page", id: "p-1", title: "Voice Companion RFC" },
     task: "把这个文档补上写入能力说明",
   });
-  assert.match(openTaskBody, /^@codex machine:srv2006562/u);
+  assert.match(openTaskBody, /^@codex machine:devbox-01/u);
   assert.match(openTaskBody, /Page "Voice Companion RFC" \(page:p-1\)/u);
   assert.match(openTaskBody, /dedicated new final block/u);
 
@@ -181,11 +181,11 @@ test("waits strictly for authoritative execution.finalReply.messageId even after
   let finalReplyId = null;
   const { bridge, createdCalls, posted, patched, replies, questions } = createBridgeHarness({
     voiceMachineId: "machine:11111111-1111-1111-1111-111111111111",
-    voiceMachineName: "srv2006562",
+    voiceMachineName: "devbox-01",
     getRegistrations: () => [
       makeRegistration({
         key: { ownerUserId: "u-1", machineId: "machine:11111111-1111-1111-1111-111111111111", harness: "codex" },
-        machineName: "srv2006562",
+        machineName: "devbox-01",
       }),
     ],
     fetchFinalReplyMessageId: async (_channelId, sourceMessageId) =>
@@ -202,7 +202,7 @@ test("waits strictly for authoritative execution.finalReply.messageId even after
     const res1 = await bridge.delegateTask("帮我新建一个叫语音测试的频道，再建一篇文档叫测试计划");
     assert.equal(res1.dispatched, true);
     assert.equal(posted[1].launch, true);
-    assert.match(posted[1].body, /^@codex machine:srv2006562/u);
+    assert.match(posted[1].body, /^@codex machine:devbox-01/u);
 
     // Even when Agent posts plain progress prose and flips to idle with no finalReply receipt yet,
     // Voice must NOT speak it as final.
