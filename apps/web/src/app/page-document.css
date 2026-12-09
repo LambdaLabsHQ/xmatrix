@@ -551,7 +551,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 /* A page's program is a code block with its flow joined under it: one tinted surface, the code above and, below a
    hairline, what the program has asked, what it waits for now and what it does next (program-flow.ts). A
    conversation draws the same flow over the program's text. No badge colours beyond the inks the code already uses. */
-.page-document pre.page-program-code { margin-bottom: 0; border-radius: 10px 10px 0 0; }
+:is(.page-document, .rich-message) pre.page-program-code { margin-bottom: 0; border-radius: 10px 10px 0 0; }
 .page-program-wrong { text-decoration: underline wavy var(--destructive); text-underline-offset: 3px; }
 .page-program-steps {
   display: block;
@@ -714,10 +714,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 
 /* A GitHub file the page embeds (§6.5): text on the page's paper, with its
    source in a small citation below. Long files start folded. */
-.page-document .page-github-file-link,
-.page-document .page-github-file-link a,
-.page-document a:has(> .page-github-file-link) { color: var(--muted-foreground); text-decoration: none; }
-.page-document .page-github-file-link { font-size: 0.85em; }
+:is(.page-document, .rich-message) .page-github-file-link,
+:is(.page-document, .rich-message) .page-github-file-link a,
+:is(.page-document, .rich-message) a:has(> .page-github-file-link) { color: var(--muted-foreground); text-decoration: none; }
+:is(.page-document, .rich-message) .page-github-file-link { font-size: 0.85em; }
 .page-github-file {
   margin: 0.5em 0 1em;
   border-block: 1px solid var(--border);
@@ -740,10 +740,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .page-github-file-body { max-height: 32rem; overflow: hidden; padding: 1em 0 0; }
 /* Body text keeps the page's reading size; file headings sit below the page's. */
 .page-github-file-doc > * + * { margin-top: 8px; }
-.page-document .page-github-file-doc > :first-child { margin-top: 0; }
-.page-document .page-github-file-doc h1 { font-size: 1.3em; margin-top: 0.9em; }
-.page-document .page-github-file-doc h2 { font-size: 1.15em; margin-top: 0.9em; }
-.page-document .page-github-file-doc h3 { font-size: 1.05em; margin-top: 0.8em; }
+:is(.page-document, .rich-message) .page-github-file-doc > :first-child { margin-top: 0; }
+:is(.page-document, .rich-message) .page-github-file-doc h1 { font-size: 1.3em; margin-top: 0.9em; }
+:is(.page-document, .rich-message) .page-github-file-doc h2 { font-size: 1.15em; margin-top: 0.9em; }
+:is(.page-document, .rich-message) .page-github-file-doc h3 { font-size: 1.05em; margin-top: 0.8em; }
 .page-github-file[data-folded="true"] .page-github-file-body {
   mask-image: linear-gradient(to bottom, black 75%, transparent);
 }

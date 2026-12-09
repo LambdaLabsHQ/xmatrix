@@ -1299,21 +1299,23 @@ export interface CollaborativeChannelBlockSnapshot {
  * Fails closed on non-members (404), read-only viewers / Agents (403), and
  * recalled, deleted, archived, streaming, system, app, or card blocks (409).
  */
-export async function postgresReadCollaborativeChannelBlock(
+async function loadAuthorizedChannelBlockBundle(
   env: Env,
   input: {
     channelId: string;
     blockId: string;
     principal: AuthorityPrincipal;
+    operation: string;
+    requireWrite: boolean;
     allowAgent?: boolean;
   },
   dependencies: PostgresMessageDependencies = {},
-): Promise<CollaborativeChannelBlockSnapshot> {
+) {
   const { actor, requestId, authorityDatabase, channelId, spaceId, messages } =
     await postgresMessageQueryContextFromDependencies(
       env,
       { channelId: input.channelId, principal: input.principal },
-      "channel-block-yjs-read",
+      input.operation,
       dependencies,
     );
   const blockId = bounded(input.blockId, "blockId");
@@ -1327,13 +1329,17 @@ export async function postgresReadCollaborativeChannelBlock(
     channelId,
     principal: actor,
   });
-  const principalPermitted = actor.kind === "user" || (input.allowAgent === true && actor.kind === "agent");
-  if (!principalPermitted || !channelAccess.canWrite) {
-    throw new MessageAuthorityError(
-      "channel_write_forbidden",
-      403,
-      "Channel write permission is required to co-edit blocks",
-    );
+  if (input.requireWrite) {
+    const principalPermitted = actor.kind === "user" || (input.allowAgent === true && actor.kind === "agent");
+    if (!principalPermitted || !channelAccess.canWrite) {
+      throw new MessageAuthorityError(
+        "channel_write_forbidden",
+        403,
+        "Channel write permission is required to co-edit blocks",
+      );
+    }
+  } else if (!channelAccess.canRead) {
+    throw new MessageAuthorityError("channel_read_forbidden", 403, "Channel read permission is required");
   }
   const candidate = await messages.mutationCandidate({
     requestId,
@@ -1341,23 +1347,62 @@ export async function postgresReadCollaborativeChannelBlock(
     channelId,
     messageId: blockId,
     principal: actor,
-    family: "edit-message",
+    ...(input.requireWrite ? { family: "edit-message" as const } : { access: "participant" as const }),
   });
   if (candidate.recalledAt) {
-    throw new MessageAuthorityError("message_recalled", 409, "Recalled blocks cannot be edited");
+    throw new MessageAuthorityError("message_recalled", 409, "Recalled blocks cannot be accessed");
   }
   if (candidate.deletedAt) {
-    throw new MessageAuthorityError("message_deleted", 409, "Deleted blocks cannot be edited");
+    throw new MessageAuthorityError("message_deleted", 409, "Deleted blocks cannot be accessed");
   }
   if (typeof candidate.payloadBundleBase64 !== "string") {
     throw new MessageAuthorityError(
       "message_payload_not_local",
       409,
-      "Archived message payload must be restored before mutation",
+      "Archived message payload must be restored before access",
     );
   }
   const bundle = decodeRelayV2MessagePayloadBundle(
     base64UrlDecodeBytes(candidate.payloadBundleBase64),
+  );
+  return { spaceId, channelId, blockId, candidate, bundle };
+}
+
+/**
+ * Authorizes a reader of `channelId` and decodes a single non-deleted,
+ * non-recalled message's Markdown body (e.g. for embedded GitHub file reads).
+ */
+export async function postgresReadChannelBlockText(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<{ spaceId: string; channelId: string; blockId: string; body: string }> {
+  const { spaceId, channelId, blockId, bundle } = await loadAuthorizedChannelBlockBundle(
+    env,
+    { ...input, operation: "channel-block-text-read", requireWrite: false },
+    dependencies,
+  );
+  return { spaceId, channelId, blockId, body: bundle.body };
+}
+
+export async function postgresReadCollaborativeChannelBlock(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+    allowAgent?: boolean;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<CollaborativeChannelBlockSnapshot> {
+  const { spaceId, channelId, blockId, candidate, bundle } = await loadAuthorizedChannelBlockBundle(
+    env,
+    { ...input, operation: "channel-block-yjs-read", requireWrite: true },
+    dependencies,
   );
   if (isStreamingBlockMetadata(bundle.residual?.appMetadata)) {
     throw new MessageAuthorityError(

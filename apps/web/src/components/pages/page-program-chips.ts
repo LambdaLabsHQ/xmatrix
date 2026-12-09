@@ -210,22 +210,37 @@ function steps(
   return surface;
 }
 
+/** Maps Hub program statuses by both program name and `blockIndex` so Memory and Flow blocks resolve identically. */
+export function buildProgramsMap(programs: readonly PageProgramStatus[]): Map<string, PageProgramStatus> {
+  const map = new Map<string, PageProgramStatus>();
+  for (const program of programs) {
+    if (program.name) map.set(program.name, program);
+    if (typeof program.blockIndex === "number") {
+      map.set(String(program.blockIndex), program);
+    }
+  }
+  return map;
+}
+
 function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
   openConversation: (conversationId: string) => void,
   onAnswerOpenCard?: AnswerPageProgramCard): DecorationSet {
   const decorations: Decoration[] = [];
+  let runIndex = 0;
   // Only a block at the top of the page is a program, as the Hub reads it.
   doc.forEach((node, pos) => {
     if (node.type !== pageSchema.nodes.code_block) return;
     const block = nornRunBlock(node.attrs.language);
     if (!block) return;
-    const program = programs.get(block.name);
+    const indexKey = String(runIndex);
+    runIndex += 1;
+    const program = programs.get(indexKey) ?? programs.get(block.name);
     // The block and its steps are one surface.
     decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "page-program-code" }));
     const wrong = problemRange(node.textContent, program?.problem);
     if (wrong) decorations.push(Decoration.inline(pos + 1 + wrong.from, pos + 1 + wrong.to, { class: "page-program-wrong" }));
     decorations.push(Decoration.widget(pos + node.nodeSize, () => steps(program, openConversation, onAnswerOpenCard),
-      { side: -1, ignoreSelection: true, key: `program:${block.name}:${JSON.stringify(program ?? null)}:${Math.floor(Date.now() / 60_000)}` }));
+      { side: -1, ignoreSelection: true, key: `program:${block.name}:${indexKey}:${JSON.stringify(program ?? null)}:${Math.floor(Date.now() / 60_000)}` }));
   });
   return DecorationSet.create(doc, decorations);
 }

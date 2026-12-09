@@ -1,10 +1,23 @@
 "use client";
-import { usageWithoutQuota, accountQuotaUsageFromCandidates, agentModelEntry, formatQuotaBalance, mergeUsageAttributes, quotaAccountBalance, routingQuotaScopeConstrains, type AgentModelInfo } from "@xmatrix/protocol";
+import {
+  GITHUB_FILE_REFERENCE_SCHEME,
+  gitHubFileUrl,
+  parseGitHubFileReference,
+  usageWithoutQuota,
+  accountQuotaUsageFromCandidates,
+  agentModelEntry,
+  formatQuotaBalance,
+  mergeUsageAttributes,
+  quotaAccountBalance,
+  routingQuotaScopeConstrains,
+  type AgentModelInfo,
+} from "@xmatrix/protocol";
 export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
 export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
 import { commentBodyForPreview } from "./reduction-request";
 import { directMediaLink } from "./attachment-media-type";
 import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
+import { extractParagraphGitHubFiles, FlowGitHubFileEmbedList } from "./flow-github-file-embed";
 import { useMessageProgramFlow } from "./message-program-flow";
 import { MediaLink } from "./media-player";
 import { MessageMarkdownImage } from "./message-markdown-image";
@@ -153,7 +166,8 @@ export function createMessageMarkdownComponents(
     const splitPart = typeof node?.properties?.dataCommentSplitPart === "string"
       ? node.properties.dataCommentSplitPart
       : undefined;
-    return (
+    const embeddedGitHubFiles = extractParagraphGitHubFiles(node as Parameters<typeof extractParagraphGitHubFiles>[0]);
+    const paragraph = (
       <CommentPassage
         as="p"
         node={node}
@@ -163,6 +177,13 @@ export function createMessageMarkdownComponents(
       >
         {renderMentionChildren(children, node)}
       </CommentPassage>
+    );
+    if (embeddedGitHubFiles.length === 0) return paragraph;
+    return (
+      <>
+        {paragraph}
+        <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />
+      </>
     );
   },
   blockquote: ({ children }) => (
@@ -208,6 +229,21 @@ export function createMessageMarkdownComponents(
     );
   },
   a: ({ href, children }) => {
+    if (typeof href === "string" && href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) {
+      const reference = parseGitHubFileReference(href);
+      if (reference) {
+        return (
+          <a
+            href={gitHubFileUrl(reference)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="page-github-file-link"
+          >
+            {children}
+          </a>
+        );
+      }
+    }
     const safeHref = typeof href === "string" && isSafeRichTextHref(href) ? href : undefined;
     if (!safeHref) return <>{children}</>;
     if (directMediaLink(safeHref)) return <MediaLink href={safeHref}>{children}</MediaLink>;

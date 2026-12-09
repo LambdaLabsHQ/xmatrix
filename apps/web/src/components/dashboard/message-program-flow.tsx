@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { PageProgramStatus } from "@xmatrix/protocol";
 
-import { drawProgramFlow, type DrawnProgramFlow } from "@/components/pages/program-flow";
+import { drawProgramBranches, drawProgramFlow, type DrawnProgramFlow } from "@/components/pages/program-flow";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -52,7 +52,11 @@ function ProgramFlowView({ program, render }: {
   useLayoutEffect(() => {
     if (!host.current) return;
     const drawn = drawProgramFlow(program, { richText: true });
-    host.current.replaceChildren(drawn.root);
+    const nodes: Node[] = [drawn.root];
+    if (program.branches?.length) {
+      nodes.push(drawProgramBranches(program.branches, () => {}));
+    }
+    host.current.replaceChildren(...nodes);
     setTexts(drawn.texts);
   }, [program, minuteNow]);
   return (
@@ -60,6 +64,37 @@ function ProgramFlowView({ program, render }: {
       {texts.map((place, index) => createPortal(render(place.text), place.at, String(index)))}
     </div>
   );
+}
+
+/** Shared live query for a Flow message's `norn run` programs across both read mode and `LiveBlockEditor` edit mode. */
+export function useChannelMessagePrograms({
+  spaceId,
+  programId,
+  token,
+  userId,
+  enabled = true,
+}: {
+  spaceId: string | null | undefined;
+  programId: string | null | undefined;
+  token: string | null | undefined;
+  userId: string;
+  enabled?: boolean;
+}): PageProgramStatus[] {
+  const paneActive = useAnimationActivity();
+  const canQuery = Boolean(enabled && spaceId && programId && token);
+  const query = useQuery<PageProgramStatus[]>({
+    queryKey: xmatrixQueryKeys.domain({ userId }, "norn-program", [spaceId ?? "", programId ?? ""]),
+    enabled: canQuery,
+    retry: false,
+    staleTime: 15_000,
+    // A program that runs or drains is read again, as an open request's chip is, so its flow moves on as it does; one that
+    // has ended does not change.
+    refetchInterval: paneActive && canQuery
+      ? (current) => (current.state.data?.some((program) => program.state === "running" || program.state === "draining") ? refetchUnlessHumanPush(30_000) : false)
+      : false,
+    queryFn: ({ signal }) => pageApi.messagePrograms(spaceId!, programId!, token!, signal),
+  });
+  return query.data ?? [];
 }
 
 export function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunBlocks, render, children }: {
@@ -74,19 +109,10 @@ export function MessageProgramFlowProvider({ spaceId, programId, token, userId, 
   render: (text: string) => ReactNode;
   children: ReactNode;
 }) {
-  const paneActive = useAnimationActivity();
-  const query = useQuery<PageProgramStatus[]>({
-    queryKey: xmatrixQueryKeys.domain({ userId }, "norn-program", [spaceId, programId]), retry: false, staleTime: 15_000,
-    // A program that runs or drains is read again, as an open request's chip is, so its flow moves on as it does; one that
-    // has ended does not change.
-    refetchInterval: paneActive
-      ? (current) => (current.state.data?.some((program) => program.state === "running" || program.state === "draining") ? refetchUnlessHumanPush(30_000) : false)
-      : false,
-    queryFn: ({ signal }) => pageApi.messagePrograms(spaceId, programId, token, signal),
-  });
+  const programs = useChannelMessagePrograms({ spaceId, programId, token, userId });
   const value = useMemo<MessageProgramContextValue>(
-    () => ({ programs: query.data ?? [], hasRunBlocks, render }),
-    [query.data, hasRunBlocks, render],
+    () => ({ programs, hasRunBlocks, render }),
+    [programs, hasRunBlocks, render],
   );
   return <MessageProgramContext.Provider value={value}>{children}</MessageProgramContext.Provider>;
 }

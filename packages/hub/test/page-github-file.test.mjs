@@ -7,6 +7,7 @@ import { test } from "node:test";
  * can only read that one repository's contents, and keeps no copy.
  */
 import { GITHUB_FILE_TEXT_LIMIT, GitHubFileError, readGitHubFile } from "../src/app-connectors.ts";
+import { readEmbeddedGitHubFile } from "../src/embedded-github-file.ts";
 import { githubAppEnv, githubConnection, jsonResponse, stubGitHubInstallation } from "./support/github-app.mjs";
 import { agentRunAllowed as allowed } from "./support/agent-run-routes.mjs";
 
@@ -87,7 +88,70 @@ test("a repository outside this Space's installations is refused before any file
   }
 });
 
-test("an Agent Run reads a page's embedded files as its owner may", () => {
+test("an Agent Run reads embedded files on both Pages and Channels as its owner may", () => {
   assert.equal(allowed("GET", "/api/spaces/space-1/pages/page-1/github-file"), true);
   assert.equal(allowed("POST", "/api/spaces/space-1/pages/page-1/github-file"), false);
+  assert.equal(allowed("GET", "/api/channels/channel-1/github-file"), true);
+  assert.equal(allowed("POST", "/api/channels/channel-1/github-file"), false);
+});
+
+test("readEmbeddedGitHubFile enforces reference, validation, and connection gates identically for messages and pages", async () => {
+  const href = "xmatrix:github-file/LambdaLabsHQ/xmatrix/docs/prompts/bootstrap.md";
+  const invalid = await readEmbeddedGitHubFile(env, {
+    spaceId: "space-1",
+    actorUserId: "user-1",
+    documentBody: `[bootstrap.md](${href})`,
+    rawHref: "https://github.com/LambdaLabsHQ/xmatrix/blob/main/a.md",
+    containerLabel: "message",
+  }, { findAppConnection: async () => null });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.code, "invalid_request");
+
+  const unreferenced = await readEmbeddedGitHubFile(env, {
+    spaceId: "space-1",
+    actorUserId: "user-1",
+    documentBody: "No embed here.",
+    rawHref: href,
+    containerLabel: "message",
+  }, { findAppConnection: async () => null });
+  assert.equal(unreferenced.ok, false);
+  assert.equal(unreferenced.status, 404);
+  assert.equal(unreferenced.code, "page_github_file_not_referenced");
+  assert.match(unreferenced.error, /message/u);
+
+  const noConnection = await readEmbeddedGitHubFile(env, {
+    spaceId: "space-1",
+    actorUserId: "user-1",
+    documentBody: `[bootstrap.md](${href})`,
+    rawHref: href,
+    containerLabel: "message",
+  }, {
+    findAppConnection: async () => null,
+  });
+  assert.equal(noConnection.ok, false);
+  assert.equal(noConnection.status, 409);
+  assert.equal(noConnection.code, "github_connection_required");
+
+  const resolved = await readEmbeddedGitHubFile(env, {
+    spaceId: "space-1",
+    actorUserId: "user-1",
+    documentBody: `Check [bootstrap.md](${href})`,
+    rawHref: href,
+    containerLabel: "message",
+  }, {
+    findAppConnection: async () => githubConnection({ id: "conn-msg", version: 1 }),
+    readGitHubFile: async () => ({
+      repository: "LambdaLabsHQ/xmatrix",
+      path: "docs/prompts/bootstrap.md",
+      ref: null,
+      sha: "def456",
+      size: 12,
+      htmlUrl: "https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/prompts/bootstrap.md",
+      text: "# Embedded\n",
+      truncated: false,
+    }),
+  });
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.file.text, "# Embedded\n");
 });
