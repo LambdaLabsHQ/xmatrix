@@ -4,64 +4,89 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { appleTextLength, appStoreReleaseNotes, authoredReleaseNotes, plainStoreText, composeReleaseNotes, generatedBetaReleaseNotes, githubRetryDelayMs } from "./release-notes.mjs";
+import {
+  appleTextLength,
+  appStoreReleaseNotes,
+  authoredReleaseNotes,
+  composeReleaseNoteParts,
+  composeReleaseNotes,
+  generatedBetaReleaseNotes,
+  githubRetryDelayMs,
+  plainStoreText,
+  playStoreReleaseNotes,
+  validateReleaseNotePart,
+} from "./release-notes.mjs";
 
 // These protect publication content and its transaction boundary. The train's
 // repository test separately proves that notes must be in the candidate tree.
-test("stable notes are version-specific, nonempty and cannot carry transaction markers", (t) => {
+test("stable notes live in per-surface files under docs/releases/<version>/ and compose cleanly by surface", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "xmatrix-notes-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const directory = path.join(root, "docs/releases");
-  mkdirSync(directory, { recursive: true });
-  const file = path.join(directory, "1.2.0.md");
   assert.throws(() => authoredReleaseNotes(root, "1.2.0"), /Missing release notes/u);
-  for (const invalid of ["# xMatrix 1.1.0\n\nOld notes", "# xMatrix 1.2.0\n", "# xMatrix 1.2.0\n\n<!-- xmatrix-release-transaction:1:1 -->", `# xMatrix 1.2.0\n\n${"x".repeat(32_768)}`]) {
-    writeFileSync(file, invalid);
-    assert.throws(() => authoredReleaseNotes(root, "1.2.0"), /must start/u);
+
+  const dir = path.join(root, "docs/releases/1.2.0");
+  mkdirSync(dir, { recursive: true });
+  assert.throws(() => authoredReleaseNotes(root, "1.2.0"), /Missing release notes/u);
+
+  // Reject disallowed filenames, H1 banners, control markers, and oversized content.
+  assert.throws(() => validateReleaseNotePart("1.2.0", "random.md", "Changes."), /Unsupported release notes part/u);
+  for (const invalid of ["", "# xMatrix 1.2.0\n\nBanner", "<!-- xmatrix-release-transaction:1:1 -->", "x".repeat(32_769)]) {
+    assert.throws(() => validateReleaseNotePart("1.2.0", "web.md", invalid), /must (?:contain|not start)/u);
   }
-  writeFileSync(file, "# xMatrix 1.2.0\n\n## Improvements\n\nRead release notes before updating.\n");
-  assert.equal(authoredReleaseNotes(root, "1.2.0"), "## Improvements\n\nRead release notes before updating.");
-  assert.match(appStoreReleaseNotes(root, "1.2.0"), /^Improvements\n\nRead release notes before updating\./u);
-  writeFileSync(file, "# xMatrix 1.2.0\n\n- **Search.** `xmatrix channels --find <words>` matches [titles](https://xmatrix.sh/docs).\n");
-  const plain = appStoreReleaseNotes(root, "1.2.0");
-  assert.doesNotMatch(plain, /[<>`]|\*\*/u);
-  assert.match(plain, /^- Search\. xmatrix channels --find ‹words› matches titles \(https:\/\/xmatrix\.sh\/docs\)\./u);
+  assert.throws(
+    () => composeReleaseNoteParts("1.2.0", { "ios.md": "a".repeat(20_000), "web.md": "b".repeat(20_000) }),
+    /total size exceeds 32 KiB/u,
+  );
+
+  writeFileSync(path.join(dir, "summary.md"), "Live document workspace across mobile and web.\n");
+  writeFileSync(path.join(dir, "ios.md"), "- **Native picker.** Use `<account>` with [docs](https://xmatrix.sh/docs).\n");
+  writeFileSync(path.join(dir, "android.md"), "- Faster APK asset serving and Play Billing cleanup.\n");
+  writeFileSync(path.join(dir, "web.md"), "- Cleaner workspace search.\n");
+  writeFileSync(path.join(dir, "cli.md"), "- Lighter channel lookup.\n");
+  writeFileSync(path.join(dir, "hub.md"), "## Hub and automation (already live)\n\n- Faster snapshots.\n");
+  writeFileSync(path.join(dir, "notes.md"), "## Known limitations\n\n- Windows CLI binaries are not yet Authenticode-signed.\n");
+
+  const full = authoredReleaseNotes(root, "1.2.0");
+  assert.match(full, /^Live document workspace across mobile and web\.\n\n## iOS\n\n- \*\*Native picker\.\*\*/u);
+  assert.match(full, /## Android\n\n- Faster APK asset serving/u);
+  assert.match(full, /## Website\n\n- Cleaner workspace search\./u);
+  assert.match(full, /## CLI and daemon\n\n- Lighter channel lookup\./u);
+  assert.match(full, /## Hub and automation \(already live\)\n\n- Faster snapshots\./u);
+  assert.match(full, /## Known limitations\n\n- Windows CLI binaries/u);
+
+  // iOS App Store surface composes ONLY ios.md + web.md as plain text.
+  const iosNotes = appStoreReleaseNotes(root, "1.2.0");
+  assert.match(iosNotes, /^iOS\n\n- Native picker\. Use ‹account› with docs \(https:\/\/xmatrix\.sh\/docs\)\./u);
+  assert.match(iosNotes, /Website\n\n- Cleaner workspace search\./u);
+  assert.doesNotMatch(iosNotes, /Android|APK|Play Billing|CLI and daemon|Hub and automation|Authenticode-signed|[<>`]|\*\*/u);
+  assert.ok(iosNotes.endsWith("\n\nFull release notes: https://xmatrix.sh/releases/1.2.0"));
+
+  // Google Play surface composes ONLY android.md + web.md as plain text.
+  const playNotes = playStoreReleaseNotes(root, "1.2.0");
+  assert.match(playNotes, /^Android\n\n- Faster APK asset serving and Play Billing cleanup\./u);
+  assert.match(playNotes, /Website\n\n- Cleaner workspace search\./u);
+  assert.doesNotMatch(playNotes, /Native picker|CLI and daemon|Hub and automation|Authenticode-signed/u);
+
   assert.equal(plainStoreText("Keep a - list, 2 * 3 and a_b."), "Keep a - list, 2 * 3 and a_b.");
-  writeFileSync(file, `# xMatrix 1.2.0\n\n${"界".repeat(5000)}`);
-  const storeNotes = appStoreReleaseNotes(root, "1.2.0");
+
+  // Reject unexpected files inside docs/releases/<version>/.
+  writeFileSync(path.join(dir, "extra.md"), "- Unexpected.\n");
+  assert.throws(() => authoredReleaseNotes(root, "1.2.0"), /Unsupported release notes entry/u);
+  rmSync(path.join(dir, "extra.md"));
+
+  // Apple 4,000-char CRLF truncation boundary.
+  const bigDir = path.join(root, "docs/releases/1.2.1");
+  mkdirSync(bigDir, { recursive: true });
+  writeFileSync(path.join(bigDir, "ios.md"), "界".repeat(5000));
+  const storeNotes = appStoreReleaseNotes(root, "1.2.1");
   assert.equal(appleTextLength(storeNotes), 4000);
-  assert.ok(storeNotes.endsWith("…\n\nFull release notes: https://xmatrix.sh/releases/1.2.0"));
-  // Multi-line notes must still fit Apple's 4,000-char limit after LF->CRLF normalization and strip angle brackets.
-  writeFileSync(file, `# xMatrix 1.2.0\n\n${Array.from({ length: 40 }, () => `Use <account> ${"a".repeat(86)}`).join("\n")}`);
-  const multilineNotes = appStoreReleaseNotes(root, "1.2.0");
+  assert.ok(storeNotes.endsWith("…\n\nFull release notes: https://xmatrix.sh/releases/1.2.1"));
+
+  writeFileSync(path.join(bigDir, "ios.md"), Array.from({ length: 40 }, () => `Use <account> ${"a".repeat(86)}`).join("\n"));
+  const multilineNotes = appStoreReleaseNotes(root, "1.2.1");
   assert.equal(appleTextLength(multilineNotes) <= 4000, true, `appleTextLength=${appleTextLength(multilineNotes)}`);
   assert.equal(/[<>]/u.test(multilineNotes), false);
-  // Multi-platform notes prioritize iOS/Website and drop CLI/Known limitations from App Store What's New.
-  writeFileSync(file, [
-    "# xMatrix 1.2.0",
-    "",
-    "This release updates website, CLI, and iOS.",
-    "",
-    "## Website",
-    "",
-    "- Cleaner workspace search.",
-    "",
-    "## CLI and daemon",
-    "",
-    "- Lighter channel lookup.",
-    "",
-    "## iOS",
-    "",
-    "- Native attachment picker.",
-    "",
-    "## Known limitations",
-    "",
-    "- Windows CLI binaries are not yet Authenticode-signed.",
-  ].join("\n"));
-  const filtered = appStoreReleaseNotes(root, "1.2.0");
-  assert.match(filtered, /^iOS\n\n- Native attachment picker\./u);
-  assert.match(filtered, /Website\n\n- Cleaner workspace search\./u);
-  assert.doesNotMatch(filtered, /CLI and daemon|Authenticode-signed/u);
+
   assert.throws(() => authoredReleaseNotes(root, "../../outside"), /version/iu);
 });
 
