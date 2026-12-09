@@ -1,5 +1,6 @@
 import type { QueryResultRow } from "pg";
 import type { ChannelGuestRecord, ChannelSharingState } from "@xmatrix/protocol";
+import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { inActiveSpace } from "./page-control.js";
 import { SpaceControlError } from "./space-control.js";
@@ -418,27 +419,23 @@ export class PostgresChannelSharingRepository {
 
       const buildMeta = (role: ChannelReaderMeta["role"]) => this.assembleReaderMeta(tx, row, role);
 
-      // 1. Space member check
-      const [member] = await tx.query<QueryResultRow & { role: string }>({
-        name: "channel_sharing_reader_member_v1",
-        text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-        values: [input.spaceId, input.userId],
+      // 1. Space member check via shared Channel capability policy (`message_content_read`)
+      const [memberRead] = await tx.query<QueryResultRow & { can_read: boolean }>({
+        name: "channel_sharing_reader_capability_v1",
+        text: `SELECT (${channelCapabilityPredicate({
+            capability: "message_content_read",
+            channelAlias: "c",
+            principalKindSql: "$3",
+            principalIdSql: "$4",
+          })}) AS can_read
+          FROM data.channels c
+          WHERE c.space_id = $1 AND c.channel_id = $2
+          LIMIT 1`,
+        values: [input.spaceId, input.channelId, "user", input.userId],
         maxRows: 1,
       });
-      if (member) {
-        if (row.mode === "open" || member.role === "owner" || member.role === "admin") {
-          return buildMeta("member");
-        }
-        const [access] = await tx.query<QueryResultRow & { channel_id: string }>({
-          name: "channel_sharing_reader_access_v1",
-          text: `SELECT channel_id FROM data.channel_access
-            WHERE space_id = $1 AND channel_id = $2 AND principal_kind = 'user' AND principal_id = $3 LIMIT 1`,
-          values: [input.spaceId, input.channelId, input.userId],
-          maxRows: 1,
-        });
-        if (access) {
-          return buildMeta("member");
-        }
+      if (memberRead?.can_read === true) {
+        return buildMeta("member");
       }
 
       // 2. Public open channel
