@@ -15,6 +15,7 @@ export interface FlowLinkedMemoryMessage {
   readonly body: string;
   readonly recalled?: boolean;
   readonly isAgent?: boolean;
+  readonly senderInstanceId?: string | null;
   readonly editedPageIds?: readonly string[];
   readonly embeddedKeys?: readonly string[];
 }
@@ -37,8 +38,26 @@ export function resolveFlowMemoryOwnerMessageId(
   timestampMs: number | null,
   timedMessages: readonly { readonly message: FlowLinkedMemoryMessage; readonly sentAtMs: number | null }[],
   lastMessageId: string | null,
+  actor?: { readonly kind: "agent" | "user"; readonly id: string } | null,
 ): string | null {
   if (!lastMessageId) return null;
+  if (actor?.kind === "agent" && actor.id.trim()) {
+    const actorId = actor.id.trim();
+    const sameInstanceMessages = timedMessages.filter(
+      (item) => item.message.isAgent && item.message.senderInstanceId === actorId,
+    );
+    if (sameInstanceMessages.length > 0) {
+      if (timestampMs !== null) {
+        const followingSameInstance = sameInstanceMessages.find(
+          (item) => item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,
+        );
+        if (followingSameInstance) return followingSameInstance.message.id;
+      }
+      // When the same Agent instance edited its existing block in place or read after posting,
+      // keep the attribution attached to that Agent's latest turn rather than a peer Agent's message.
+      return sameInstanceMessages.at(-1)!.message.id;
+    }
+  }
   if (timestampMs !== null) {
     const agentOwner = timedMessages.find(
       (item) => item.message.isAgent && item.sentAtMs !== null && item.sentAtMs >= timestampMs - TIMESTAMP_MATCH_SLACK_MS,

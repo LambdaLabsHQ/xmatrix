@@ -147,3 +147,140 @@ test("projectMemoryCursorTrail attaches live Memory cursors to matching slices a
   assert.equal(projected.activeLiveItems[0].activity, "updated");
   assert.equal(projected.activeLiveItems[0].activeCursors[0].actorId, "inst-2");
 });
+
+test("projectMemoryCursorTrail attributes reads to specific Agent instances, routes concurrent Agents to their own blocks, and never records human readers", () => {
+  const messages = [
+    {
+      id: "m-claude",
+      sentAt: "2026-12-08T23:00:10.000Z",
+      body: "Claude reviewed the mobile design.",
+      isAgent: true,
+      senderInstanceId: "ch-1:1",
+    },
+    {
+      id: "m-codex",
+      sentAt: "2026-12-08T23:00:12.000Z",
+      body: "Codex checked architecture and outline.",
+      isAgent: true,
+      senderInstanceId: "ch-1:2",
+    },
+  ];
+  const trailEntries = [
+    // Codex reads BEFORE Claude replies — senderInstanceId ensures it still attaches to m-codex, not m-claude!
+    makeEntry({
+      pageId: "page-arch",
+      pageTitle: "Architecture",
+      blockId: "",
+      actorKind: "agent",
+      actorId: "ch-1:2",
+      actorName: "codex",
+      verb: "reading",
+      scope: "full",
+      createdAt: "2026-12-08T23:00:04.000Z",
+    }),
+    makeEntry({
+      pageId: "page-mobile",
+      pageTitle: "Mobile Design",
+      blockId: "",
+      actorKind: "agent",
+      actorId: "ch-1:1",
+      actorName: "claude",
+      verb: "reading",
+      scope: "full",
+      createdAt: "2026-12-08T23:00:05.000Z",
+    }),
+    // Duplicate read by the same Agent instance updates lastReadAt without duplicating reader badges.
+    makeEntry({
+      pageId: "page-mobile",
+      pageTitle: "Mobile Design",
+      blockId: "",
+      actorKind: "agent",
+      actorId: "ch-1:1",
+      actorName: "claude:1",
+      verb: "reading",
+      scope: "full",
+      createdAt: "2026-12-08T23:00:08.000Z",
+    }),
+    // Human reading entry must NEVER surface as a read receipt in readers.
+    makeEntry({
+      pageId: "page-mobile",
+      pageTitle: "Mobile Design",
+      blockId: "",
+      actorKind: "user",
+      actorId: "user-daniel",
+      actorName: "Daniel",
+      verb: "reading",
+      scope: "full",
+      createdAt: "2026-12-08T23:00:09.000Z",
+    }),
+    // Secondary outline chip keeps its Agent reader too.
+    makeEntry({
+      pageId: "page-outline",
+      pageTitle: "Roadmap",
+      blockId: "",
+      actorKind: "agent",
+      actorId: "ch-1:2",
+      actorName: "codex",
+      verb: "reading",
+      scope: "outline",
+      createdAt: "2026-12-08T23:00:06.000Z",
+    }),
+  ];
+
+  const projected = projectMemoryCursorTrail({
+    trailEntries,
+    liveMemoryCursors: [],
+    messages,
+  });
+
+  const claudeSlices = projected.slicesByMessageId.get("m-claude") ?? [];
+  assert.deepEqual(
+    claudeSlices.map((item) => [item.pageId, item.readers.map((r) => r.label)]),
+    [["page-mobile", ["claude:1"]]],
+  );
+
+  const codexSlices = projected.slicesByMessageId.get("m-codex") ?? [];
+  assert.deepEqual(
+    codexSlices.map((item) => [item.pageId, item.readers.map((r) => r.label)]),
+    [["page-arch", ["codex:2"]]],
+  );
+
+  const codexChips = projected.contextChipsByMessageId.get("m-codex") ?? [];
+  assert.deepEqual(
+    codexChips.map((chip) => [chip.pageId, chip.readers.map((r) => r.label)]),
+    [["page-outline", ["codex:2"]]],
+  );
+});
+
+test("projectMemoryCursorTrail merges multiple distinct Agent readers on the same turn without duplicating", () => {
+  const messages = [
+    { id: "m-shared", sentAt: "2026-12-08T23:00:10.000Z", body: "Summary", isAgent: true },
+  ];
+  const projected = projectMemoryCursorTrail({
+    trailEntries: [
+      makeEntry({
+        pageId: "page-shared",
+        pageTitle: "Shared Spec",
+        blockId: "",
+        actorKind: "agent",
+        actorId: "ch-1:1",
+        actorName: "claude",
+        createdAt: "2026-12-08T23:00:01.000Z",
+      }),
+      makeEntry({
+        pageId: "page-shared",
+        pageTitle: "Shared Spec",
+        blockId: "",
+        actorKind: "agent",
+        actorId: "ch-1:2",
+        actorName: "codex",
+        createdAt: "2026-12-08T23:00:02.000Z",
+      }),
+    ],
+    liveMemoryCursors: [],
+    messages,
+  });
+  const slices = projected.slicesByMessageId.get("m-shared") ?? [];
+  assert.equal(slices.length, 1);
+  assert.deepEqual(slices[0].readers.map((r) => r.label), ["claude:1", "codex:2"]);
+});

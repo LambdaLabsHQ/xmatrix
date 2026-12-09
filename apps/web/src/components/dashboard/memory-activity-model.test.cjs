@@ -5,6 +5,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  formatMemoryReaderSummary,
   memoryActivityFromLinkSource,
   memoryActivityPresentation,
   resolveMemoryWindowActivity,
@@ -15,7 +16,7 @@ const {
 test("memoryActivityFromLinkSource maps every PageLink source to reader-facing activity", () => {
   assert.equal(memoryActivityFromLinkSource("edit"), "updated");
   assert.equal(memoryActivityFromLinkSource("read"), "read");
-  assert.equal(memoryActivityFromLinkSource("jev"), "read");
+  assert.equal(memoryActivityFromLinkSource("jev"), "auto_linked");
   assert.equal(memoryActivityFromLinkSource("reference"), "referenced");
   assert.equal(memoryActivityFromLinkSource("manual"), "linked");
   assert.equal(memoryActivityFromLinkSource("migration"), "linked");
@@ -25,9 +26,50 @@ test("memoryActivityFromLinkSource maps every PageLink source to reader-facing a
   assert.equal(memoryActivityPresentation("updated").tone, "attention");
   assert.equal(memoryActivityPresentation("read").label, "Memory read");
   assert.equal(memoryActivityPresentation("read").tone, "secondary");
+  assert.equal(memoryActivityPresentation("auto_linked").label, "Auto-linked");
+  assert.equal(memoryActivityPresentation("auto_linked").tone, "secondary");
   assert.equal(memoryActivityPresentation("referenced").label, "Memory referenced");
   assert.equal(memoryActivityPresentation("linked").label, "Memory linked");
   assert.equal(memoryActivityPresentation("live").label, "Live");
+});
+
+test("formatMemoryReaderSummary deduplicates and bounds Agent reader badges", () => {
+  assert.equal(formatMemoryReaderSummary(undefined), null);
+  assert.equal(formatMemoryReaderSummary([]), null);
+  assert.equal(formatMemoryReaderSummary([{ id: "ch:1", label: "   " }]), null);
+
+  assert.deepEqual(
+    formatMemoryReaderSummary([
+      { id: "ch:1", label: "claude:1" },
+      { id: "ch:1", label: "claude:1" },
+    ]),
+    { text: "claude:1", title: "Read by claude:1", labels: ["claude:1"] },
+  );
+
+  assert.deepEqual(
+    formatMemoryReaderSummary([
+      { id: "ch:1", label: "claude:1" },
+      { id: "ch:2", label: "codex:2" },
+    ]),
+    {
+      text: "claude:1, codex:2",
+      title: "Read by claude:1, codex:2",
+      labels: ["claude:1", "codex:2"],
+    },
+  );
+
+  assert.deepEqual(
+    formatMemoryReaderSummary([
+      { id: "ch:1", label: "claude:1" },
+      { id: "ch:2", label: "codex:2" },
+      { id: "ch:3", label: "antigravity:3" },
+    ]),
+    {
+      text: "claude:1, codex:2 +1",
+      title: "Read by claude:1, codex:2, antigravity:3",
+      labels: ["claude:1", "codex:2", "antigravity:3"],
+    },
+  );
 });
 
 test("resolveMemoryWindowActivity upgrades Flow-authored latest revisions unless scoped diff is untouched", () => {

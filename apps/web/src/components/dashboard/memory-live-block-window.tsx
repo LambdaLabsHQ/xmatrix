@@ -51,6 +51,7 @@ import {
   memoryActivityPresentation,
   resolveMemoryWindowActivity,
   resolveMemoryWindowDefaultDiff,
+  type MemoryActivityReader,
   type MemoryWindowActivity,
 } from "./memory-activity-model";
 import { RichMessageContent } from "./workspace-shell-rich-message";
@@ -123,6 +124,8 @@ export interface MemoryLiveBlockWindowProps {
   readonly embeddedInEditCard?: boolean;
   /** Reader-facing Memory interaction kind (e.g. updated, read, referenced, linked). */
   readonly activity?: MemoryWindowActivity | null;
+  /** Deduplicated Agent readers attributed to this Memory slice when `activity === "read"`. */
+  readonly readers?: readonly MemoryActivityReader[];
   /** Live Agent cursors currently focused on this Memory page/section from the host Flow. */
   readonly activeCursors?: readonly InlineRowCursorDescriptor[];
   readonly className?: string;
@@ -165,6 +168,7 @@ export function MemoryLiveBlockWindow({
   hideWhenUnavailable = false,
   embeddedInEditCard = false,
   activity = null,
+  readers,
   activeCursors,
   className,
 }: MemoryLiveBlockWindowProps) {
@@ -680,7 +684,11 @@ export function MemoryLiveBlockWindow({
           onClick={() => onOpenPage(pageId, openTargetBlock, focusTexts)}
           className="group/crumb flex min-w-[12.5rem] flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
-          <MemoryActivityBadge activity={effectiveActivity} testId="memory-live-window-badge" />
+          <MemoryActivityBadge
+            activity={effectiveActivity}
+            readers={effectiveActivity === "read" ? readers : undefined}
+            testId="memory-live-window-badge"
+          />
           <span className="truncate text-[13.5px] font-[650] group-hover/crumb:underline group-hover/crumb:underline-offset-2">
             {resolvedTitle}
           </span>

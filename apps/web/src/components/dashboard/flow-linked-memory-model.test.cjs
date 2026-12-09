@@ -1,7 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { assignFlowLinkedMemoryEntries } = require("./flow-linked-memory-model.ts");
+const {
+  assignFlowLinkedMemoryEntries,
+  parseFlowMemoryIsoMs,
+  resolveFlowMemoryOwnerMessageId,
+} = require("./flow-linked-memory-model.ts");
 
 const P_SPEC = "267f5468-ba71-5e2d-8c62-cedf88ea7a42";
 const P_FLOW = "bdc4bf6c-8e7d-47c2-aa2a-1ecaf2bcecea";
@@ -105,4 +109,25 @@ test("keeps section-scoped link even when prose only cites bare page:<id>, and h
     (result.byMessageId.get("m1") ?? []).map((entry) => `${entry.pageId}#${entry.blockId}`),
     [`${P_FLOW}#status`],
   );
+});
+
+test("resolveFlowMemoryOwnerMessageId matches exact Agent instance even when another Agent replies first or the block was edited in place", () => {
+  const timed = [
+    {
+      message: { id: "m-claude-1", sentAt: "2026-12-08T19:18:00.000Z", body: "Working", isAgent: true, senderInstanceId: "ch:1" },
+      sentAtMs: parseFlowMemoryIsoMs("2026-12-08T19:18:00.000Z"),
+    },
+    {
+      message: { id: "m-codex-1", sentAt: "2026-12-08T19:18:10.000Z", body: "Peer reply", isAgent: true, senderInstanceId: "ch:2" },
+      sentAtMs: parseFlowMemoryIsoMs("2026-12-08T19:18:10.000Z"),
+    },
+  ];
+  // Claude reads after posting its progress block (which it edits in place), after Codex posted a peer block.
+  const ownerId = resolveFlowMemoryOwnerMessageId(
+    parseFlowMemoryIsoMs("2026-12-08T19:18:20.000Z"),
+    timed,
+    "m-codex-1",
+    { kind: "agent", id: "ch:1" },
+  );
+  assert.equal(ownerId, "m-claude-1");
 });

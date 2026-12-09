@@ -1,6 +1,17 @@
 import type { PageLink, PageRevision } from "@xmatrix/protocol";
 
-export type MemoryWindowActivity = "updated" | "read" | "referenced" | "linked" | "live";
+export type MemoryWindowActivity = "updated" | "read" | "referenced" | "linked" | "auto_linked" | "live";
+
+export interface MemoryActivityReader {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface MemoryReaderSummary {
+  readonly text: string;
+  readonly title: string;
+  readonly labels: readonly string[];
+}
 
 export interface MemoryActivityPresentation {
   readonly activity: MemoryWindowActivity;
@@ -34,6 +45,12 @@ const PRESENTATIONS: Readonly<Record<MemoryWindowActivity, MemoryActivityPresent
     chipPrefix: "Memory linked ·",
     tone: "secondary",
   },
+  auto_linked: {
+    activity: "auto_linked",
+    label: "Auto-linked",
+    chipPrefix: "Auto-linked ·",
+    tone: "secondary",
+  },
   live: {
     activity: "live",
     label: "Live",
@@ -46,6 +63,35 @@ export function memoryActivityPresentation(activity: MemoryWindowActivity): Memo
   return PRESENTATIONS[activity];
 }
 
+/**
+ * Formats deduplicated Agent readers for compact badge display (`claude:1`,
+ * `claude:1, codex:2`, or `claude:1, codex:2 +1`) with a full hover title.
+ */
+export function formatMemoryReaderSummary(
+  readers: readonly MemoryActivityReader[] | null | undefined,
+): MemoryReaderSummary | null {
+  if (!readers || readers.length === 0) return null;
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const reader of readers) {
+    const label = reader.label.trim();
+    if (!label) continue;
+    const key = reader.id.trim() || label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(label);
+  }
+  if (labels.length === 0) return null;
+  const text = labels.length <= 2
+    ? labels.join(", ")
+    : `${labels.slice(0, 2).join(", ")} +${labels.length - 2}`;
+  return {
+    text,
+    title: `Read by ${labels.join(", ")}`,
+    labels,
+  };
+}
+
 /** Maps a persisted `PageLink.source` to the reader-facing Flow Memory activity. */
 export function memoryActivityFromLinkSource(
   source: PageLink["source"] | null | undefined,
@@ -54,8 +100,9 @@ export function memoryActivityFromLinkSource(
     case "edit":
       return "updated";
     case "read":
-    case "jev":
       return "read";
+    case "jev":
+      return "auto_linked";
     case "reference":
       return "referenced";
     case "manual":

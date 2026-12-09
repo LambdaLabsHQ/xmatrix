@@ -1,15 +1,23 @@
-import type { PageCursorTrailEntry, PageCursorTrailScope } from "@xmatrix/protocol";
+import {
+  parseNaturalInstanceId,
+  type PageCursorTrailEntry,
+  type PageCursorTrailScope,
+} from "@xmatrix/protocol";
 import type { InlineRowCursorDescriptor, PlacedMemoryCursor } from "./channel-attention-projection";
 import {
   parseFlowMemoryIsoMs,
   resolveFlowMemoryOwnerMessageId,
   type FlowLinkedMemoryMessage,
 } from "./flow-linked-memory-model";
-import type { MemoryWindowActivity } from "./memory-activity-model";
+import type { MemoryActivityReader, MemoryWindowActivity } from "./memory-activity-model";
 import { memoryEmbedTargetKey } from "./message-memory-embeds-model";
 
 export const MAX_TRAIL_SLICES_PER_MESSAGE = 6;
 export const MAX_CONTEXT_CHIPS_PER_MESSAGE = 8;
+
+export interface MemoryTrailReader extends MemoryActivityReader {
+  readonly lastReadAt: string;
+}
 
 export interface ProjectedMemoryTrailItem {
   readonly key: string;
@@ -19,6 +27,7 @@ export interface ProjectedMemoryTrailItem {
   readonly activity: MemoryWindowActivity;
   readonly scope: PageCursorTrailScope;
   readonly focusTexts: readonly string[];
+  readonly readers: readonly MemoryTrailReader[];
   readonly activeCursors: readonly InlineRowCursorDescriptor[];
   readonly lastSeenAt: string;
 }
@@ -29,6 +38,7 @@ export interface MemoryTrailContextChip {
   readonly pageTitle: string;
   readonly scope: "outline" | "injected";
   readonly revision: number | null;
+  readonly readers: readonly MemoryTrailReader[];
 }
 
 export interface MemoryCursorTrailProjection {
@@ -49,6 +59,41 @@ export function isSecondaryTrailScope(scope: PageCursorTrailScope): scope is "ou
 function targetKey(pageId: string, blockId: string): string {
   const trimmed = blockId.trim();
   return trimmed ? memoryEmbedTargetKey(pageId, trimmed) : pageId;
+}
+
+function formatAgentReaderLabel(actorId: string, actorName: string): string {
+  const trimmedName = actorName.trim();
+  const parsed = parseNaturalInstanceId(actorId);
+  if (!parsed) return trimmedName || actorId.trim();
+  const suffix = `:${parsed.channelInstanceId}`;
+  if (!trimmedName) return actorId.trim();
+  return trimmedName.endsWith(suffix) ? trimmedName : `${trimmedName}${suffix}`;
+}
+
+/** Extracts an Agent reader attribution from a reading cursor-trail entry (humans are never recorded as read receipts). */
+function agentReaderFromTrailEntry(entry: PageCursorTrailEntry): MemoryTrailReader | null {
+  if (entry.actorKind !== "agent" || entry.verb !== "reading") return null;
+  const id = entry.actorId.trim();
+  const label = formatAgentReaderLabel(id, entry.actorName);
+  if (!id || !label) return null;
+  return { id, label, lastReadAt: entry.createdAt };
+}
+
+function upsertTrailReader(readers: MemoryTrailReader[], incoming: MemoryTrailReader | null): void {
+  if (!incoming) return;
+  const existing = readers.find((reader) => reader.id === incoming.id);
+  if (!existing) {
+    readers.push(incoming);
+    return;
+  }
+  if (incoming.lastReadAt >= existing.lastReadAt) {
+    const index = readers.indexOf(existing);
+    readers[index] = {
+      id: existing.id,
+      label: incoming.label || existing.label,
+      lastReadAt: incoming.lastReadAt,
+    };
+  }
 }
 
 /**
@@ -115,19 +160,35 @@ export function projectMemoryCursorTrail(input: {
     activity: MemoryWindowActivity;
     scope: PageCursorTrailScope;
     focusTexts: string[];
+    readers: MemoryTrailReader[];
     lastSeenAt: string;
   };
 
+  type MutableChip = {
+    key: string;
+    pageId: string;
+    pageTitle: string;
+    scope: "outline" | "injected";
+    revision: number | null;
+    readers: MemoryTrailReader[];
+  };
+
   const slicesByMessageMut = new Map<string, Map<string, MutableItem>>();
-  const contextByMessageMut = new Map<string, Map<string, MemoryTrailContextChip>>();
+  const contextByMessageMut = new Map<string, Map<string, MutableChip>>();
 
   for (const entry of trailEntries) {
     if (!entry.pageId || entry.pageId === excludePageId) continue;
     trailCoveredPageIds.add(entry.pageId);
 
-    const ownerId = resolveFlowMemoryOwnerMessageId(parseFlowMemoryIsoMs(entry.createdAt), timedMessages, lastMessageId);
+    const ownerId = resolveFlowMemoryOwnerMessageId(
+      parseFlowMemoryIsoMs(entry.createdAt),
+      timedMessages,
+      lastMessageId,
+      { kind: entry.actorKind, id: entry.actorId },
+    );
     if (!ownerId) continue;
 
+    const reader = agentReaderFromTrailEntry(entry);
     const trimmedBlockId = entry.blockId.trim();
     const key = targetKey(entry.pageId, trimmedBlockId);
 
@@ -138,14 +199,20 @@ export function projectMemoryCursorTrail(input: {
         contextByMessageMut.set(ownerId, chipBucket);
       }
       const chipKey = `${entry.pageId}:${entry.scope}`;
-      if (!chipBucket.has(chipKey) && chipBucket.size < MAX_CONTEXT_CHIPS_PER_MESSAGE) {
-        chipBucket.set(chipKey, {
-          key: chipKey,
-          pageId: entry.pageId,
-          pageTitle: entry.pageTitle,
-          scope: entry.scope,
-          revision: entry.revision,
-        });
+      const existingChip = chipBucket.get(chipKey);
+      if (!existingChip) {
+        if (chipBucket.size < MAX_CONTEXT_CHIPS_PER_MESSAGE) {
+          chipBucket.set(chipKey, {
+            key: chipKey,
+            pageId: entry.pageId,
+            pageTitle: entry.pageTitle,
+            scope: entry.scope,
+            revision: entry.revision,
+            readers: reader ? [reader] : [],
+          });
+        }
+      } else {
+        upsertTrailReader(existingChip.readers, reader);
       }
       continue;
     }
@@ -176,6 +243,7 @@ export function projectMemoryCursorTrail(input: {
         activity: nextActivity,
         scope: entry.scope,
         focusTexts: entry.focusText ? [entry.focusText] : [],
+        readers: reader ? [reader] : [],
         lastSeenAt: entry.createdAt,
       });
     } else {
@@ -184,6 +252,7 @@ export function projectMemoryCursorTrail(input: {
         existing.activity = "updated";
         existing.scope = entry.scope;
       }
+      upsertTrailReader(existing.readers, reader);
       if (entry.focusText && !existing.focusTexts.includes(entry.focusText) && existing.focusTexts.length < 4) {
         existing.focusTexts.push(entry.focusText);
       }
@@ -235,6 +304,7 @@ export function projectMemoryCursorTrail(input: {
     activity: MemoryWindowActivity;
     scope: PageCursorTrailScope;
     focusTexts: string[];
+    readers: MemoryTrailReader[];
     activeCursors: InlineRowCursorDescriptor[];
     lastSeenAt: string;
   }>();
@@ -246,9 +316,18 @@ export function projectMemoryCursorTrail(input: {
     const activity: MemoryWindowActivity = live.record.verb === "editing" || live.record.verb === "writing"
       ? "updated"
       : "read";
+    const liveSinceIso = new Date(live.record.since).toISOString();
+    const liveReader: MemoryTrailReader | null = activity === "read" && live.descriptor.actorKind === "agent"
+      ? {
+          id: live.instanceId || live.descriptor.actorId,
+          label: formatAgentReaderLabel(live.instanceId || live.descriptor.actorId, live.descriptor.label),
+          lastReadAt: liveSinceIso,
+        }
+      : null;
     const existing = activeLiveByKey.get(key);
     if (existing) {
       existing.activeCursors.push(live.descriptor);
+      upsertTrailReader(existing.readers, liveReader);
       if (activity === "updated") existing.activity = "updated";
     } else {
       activeLiveByKey.set(key, {
@@ -259,8 +338,9 @@ export function projectMemoryCursorTrail(input: {
         activity,
         scope: live.blockId ? "section" : "full",
         focusTexts: live.record.object ? [live.record.object] : [],
+        readers: liveReader ? [liveReader] : [],
         activeCursors: [live.descriptor],
-        lastSeenAt: new Date(live.record.since).toISOString(),
+        lastSeenAt: liveSinceIso,
       });
     }
   }
