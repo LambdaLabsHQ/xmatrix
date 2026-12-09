@@ -174,14 +174,14 @@ test("a minute of messages into a thousand conversations costs each of them once
   const lastOpen = sentTo.get(E2E_CHANNEL.id)!;
   expect(sequences.get(E2E_CHANNEL.id)).toBe(HISTORY + toOpen);
   await expect(page.locator(".app-message-timeline").getByText(lastOpen.body.replace(/[*`]/gu, ""), { exact: false })).toBeVisible();
-  // Another conversation shows its message and counts it unread, wherever it stands in the list.
+  // Another conversation shows its latest arriving message wherever it stands in the list.
+  // (xMatrix 5.0 Flow list stays quiet for ordinary unread messages; CountPill is reserved for Needs-you / @mentions.)
   const list = page.locator(".app-sidebar .app-sidebar-pane-body");
   const shows = async (slot: number) => {
     const channelId = space.channelId(others[slot % others.length]!);
     const sent = sentTo.get(channelId)!;
     const row = page.locator(`.app-sidebar [data-channel-row-id="${channelId}"]`);
     await expect(row).toContainText(sent.body.replace(/[*`]/gu, "").slice(0, 24));
-    await expect(row.locator(".app-count-pill-value")).toHaveText(String(sent.count));
   };
   // The last one is the newest: the first row of the list once its window has closed.
   await shows(toOthers - 1);

@@ -308,26 +308,29 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
     email: "",
   };
   const agentSender = buildAgentSender("inst-ag-slip");
-  // 120 messages: seq 110 (top of older page) and seq 111 (bottom of initial page) are
+  // 170 messages: seq 160 (top of older page) and seq 161 (bottom of initial page) are
   // consecutive GitHub PR events that merge into a single `pull:` slip across the page boundary.
-  const messages = Array.from({ length: 120 }, (_, index) => {
+  // With 2-page RAM lookahead (OLDER_HISTORY_LOOKAHEAD_PAGES = 2), initial open warms 161 & 111;
+  // committing 1 page (111..160) warms 61; a runaway 2nd commit would advance earliestSequence
+  // to 61 and warm 11.
+  const messages = Array.from({ length: 170 }, (_, index) => {
     const seq = index + 1;
     const sentAt = new Date(baseMs + seq * 45_000).toISOString();
-    if (seq === 110 || seq === 111) {
+    if (seq === 160 || seq === 161) {
       return buildChannelMessage(
         "slip-msg",
         seq,
         sentAt,
         appSender,
-        seq === 110
+        seq === 160
           ? "Opened PR LambdaLabsHQ/xmatrix#2680"
           : "CI passed on LambdaLabsHQ/xmatrix#2680",
         {
           xmatrixProvenance: "activity",
           xmatrixGitHub: {
             kind: "pull_request",
-            event: seq === 110 ? "opened" : "status",
-            state: seq === 110 ? "open" : "ci_passed",
+            event: seq === 160 ? "opened" : "status",
+            state: seq === 160 ? "open" : "ci_passed",
             repository: "LambdaLabsHQ/xmatrix",
             number: 2680,
             title: "Fix large channel scroll",
@@ -349,13 +352,13 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
   });
   await openCustomHistoryChannel(page, messages);
   const timeline = page.locator(".app-message-timeline");
-  await expect(timeline.getByText("Entry 120", { exact: false })).toBeVisible();
+  await expect(timeline.getByText("Entry 170", { exact: false })).toBeVisible();
 
-  // Wait for pre-warm of beforeSequence=111 so the boundary-merged prepend commits immediately
+  // Wait for pre-warm of beforeSequence=161 so the boundary-merged prepend commits immediately
   // on upward scroll, then scroll up near the top of the initial 10-message page and verify
-  // the viewport stays anchored in the 111..120 neighborhood instead of teleporting to Entry 61.
+  // the viewport stays anchored in the 161..170 neighborhood instead of teleporting to Entry 111.
   await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(111))
+    .poll(async () => (await requestedHistoryCursors(page)).includes(161))
     .toBe(true);
   await timeline.evaluate((el) => {
     el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true, cancelable: true }));
@@ -378,12 +381,12 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
     };
   });
 
-  // Must remain anchored in the initial tail (111..120), NEVER jumped to scrollTop≈0 (Entry 61)!
+  // Must remain anchored in the initial tail (161..170), NEVER jumped to scrollTop≈0 (Entry 111)!
   expect(afterPrepend.scrollTop).toBeGreaterThan(1_500);
-  expect(afterPrepend.visibleText).not.toContain("Entry 61");
-  expect(afterPrepend.visibleText).toMatch(/Entry 11\d|Entry 120|2680/);
-  // Must NOT have chained a runaway commit of the second page (which would advance earliestSequence to 11
-  // and request beforeSequence = 11 after a single upward scroll).
+  expect(afterPrepend.visibleText).not.toContain("Entry 111");
+  expect(afterPrepend.visibleText).toMatch(/Entry 16\d|Entry 170|2680/);
+  // Must NOT have chained a runaway commit of the second page (which would advance earliestSequence to 61
+  // and lookahead-request beforeSequence = 11 after a single upward scroll).
   const cursors = await requestedHistoryCursors(page);
   expect(cursors).not.toContain(11);
 });
