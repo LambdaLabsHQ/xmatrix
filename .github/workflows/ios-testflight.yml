@@ -52,7 +52,8 @@ jobs:
           export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
 
-          XCODE_FIRST_LINE="$(xcodebuild -version | head -n 1)"
+          XCODE_VERSION_OUT="$(xcodebuild -version)"
+          XCODE_FIRST_LINE="${XCODE_VERSION_OUT%%$'\n'*}"
           XCODE_MAJOR="$(sed -E 's/^Xcode ([0-9]+).*/\1/' <<<"$XCODE_FIRST_LINE")"
           if [[ ! "$XCODE_MAJOR" =~ ^[0-9]+$ ]] || (( XCODE_MAJOR < 27 )); then
             echo "Xcode 27 or newer (iOS 27 SDK) is required for App Store upload, found: $XCODE_FIRST_LINE" >&2
