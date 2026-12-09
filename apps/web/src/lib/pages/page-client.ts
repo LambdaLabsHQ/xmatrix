@@ -152,6 +152,20 @@ export const pageApi = {
       token,
       signal,
     }),
+  /** Chronological document revision history for a Flow (M3A History & Replay). */
+  channelDocumentHistory: (channelId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ headRevision: number; revisions: PageRevision[] }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/document/history`,
+      token,
+      signal,
+    }),
+  /** Full Markdown snapshot for one revision of a Flow document (M3A History & Replay). */
+  channelDocumentRevision: (channelId: string, token: string, revision: number, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ revision: number; body: string; createdAt: string }>({
+      url: `/api/xmatrix/channels/${encodeURIComponent(channelId)}/document/revisions/${encodeURIComponent(String(revision))}`,
+      token,
+      signal,
+    }),
   /**
    * When and where each section last changed. The page reads its discussions and who is on it on their own,
    * live, so this asks the Hub for the sections alone.

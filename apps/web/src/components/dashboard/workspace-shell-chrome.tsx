@@ -1474,6 +1474,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   updatingVisibility,
   onToggleMembers,
   detailsOpen = false,
+  onOpenHistory,
   onOpenSearch,
   showVoice = true,
   actions,
@@ -1489,6 +1490,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   onToggleMembers: () => void;
   /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
   detailsOpen?: boolean;
+  onOpenHistory?: () => void;
   onOpenSearch: () => void;
   /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
   showVoice?: boolean;
@@ -1589,6 +1591,18 @@ export const ChannelHeader = memo(function ChannelHeader({
               containerId={channel.id}
               containerTitle={channelHeading}
             />
+          )}
+          {channel && onOpenHistory && (
+            <button
+              type="button"
+              title="Version history"
+              aria-label="Version history"
+              data-testid="channel-history-button"
+              onClick={onOpenHistory}
+              className="relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <HistoryIcon className="size-4" aria-hidden="true" />
+            </button>
           )}
           <button
             type="button"

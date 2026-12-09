@@ -15,11 +15,16 @@ import {
   planChannelDocumentPatch,
   projectChannelDocumentComments,
   projectChannelDocumentWindow,
-  type StorageChunkInput,
 } from "./channel-document-adapter";
+import {
+  buildChannelDocumentHistory,
+  type ChannelBlockRevisionInput,
+  type ChannelDocumentHistoryMessage,
+} from "./channel-document-history";
 import {
   appendChannelMessage,
   applyChannelDocumentPatchBatch,
+  channelBlockHistory,
   channelEvaluationTraces,
   channelMessageCommand,
   channelMessageHistory,
@@ -42,7 +47,7 @@ const DEFAULT_DOCUMENT_WINDOW_CHUNKS = 80;
 const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
 
 interface HistoryPayload {
-  readonly messages?: readonly StorageChunkInput[];
+  readonly messages?: readonly ChannelDocumentHistoryMessage[];
   readonly hasMore?: boolean;
   readonly historyHeadSequence?: number;
   readonly contentAuthority?: { readonly contentRevision?: number };
@@ -609,5 +614,83 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
     }
     return c.json(outcome.file as unknown as Record<string, unknown>, 200, NO_STORE);
+  }));
+
+  const loadChannelDocumentHistory = async (
+    c: DocumentRouteContext,
+    channelId: string,
+    principal: DocumentReadPrincipal,
+  ) => {
+    const response = await readOrderedWindow(c.env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS });
+    if (!response.ok) return { ok: false as const, response };
+    const payload = (await response.json()) as HistoryPayload;
+    const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    // Hydrate per-block edit revisions for up to 20 most recently edited blocks when enabled.
+    const editedBlocks = messages
+      .filter((msg) => !msg.recalledAt && !msg.deletedAt && (Number(msg.entityVersion ?? 1) > 1 || Boolean(msg.editedAt)))
+      .slice(-20);
+    const blockRevisions = new Map<string, readonly ChannelBlockRevisionInput[]>();
+    if (editedBlocks.length > 0) {
+      await Promise.all(
+        editedBlocks.map(async (msg) => {
+          try {
+            const history = await channelBlockHistory(c.env, {
+              channelId,
+              blockId: msg.messageId,
+              principal,
+              limit: 20,
+            });
+            if (history.revisions.length > 0 && history.recalledAt === null) {
+              blockRevisions.set(msg.messageId, history.revisions);
+            }
+          } catch {
+            // Block revisions may be disabled for this Space; fall back to message timeline.
+          }
+        }),
+      );
+    }
+    return {
+      ok: true as const,
+      history: buildChannelDocumentHistory(messages, blockRevisions),
+    };
+  };
+
+  app.get("/api/channels/:channelId/document/history", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const loaded = await loadChannelDocumentHistory(c, channelId, documentReadPrincipal(authUser));
+    if (!loaded.ok) return loaded.response;
+    return c.json(
+      {
+        headRevision: loaded.history.headRevision,
+        revisions: loaded.history.revisions,
+      },
+      200,
+      NO_STORE,
+    );
+  }));
+
+  app.get("/api/channels/:channelId/document/revisions/:revision", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const revision = Number.parseInt(c.req.param("revision"), 10);
+    if (!Number.isSafeInteger(revision) || revision < 1) {
+      return c.json({ error: "revision must be a positive integer", code: "invalid_request" }, 400);
+    }
+    const loaded = await loadChannelDocumentHistory(c, channelId, documentReadPrincipal(authUser));
+    if (!loaded.ok) return loaded.response;
+    const snapshot = loaded.history.snapshotBody(revision);
+    if (!snapshot) {
+      return c.json({ error: "Revision not found", code: "revision_not_found" }, 404);
+    }
+    return c.json(
+      {
+        revision,
+        body: snapshot.body,
+        createdAt: snapshot.createdAt,
+      },
+      200,
+      NO_STORE,
+    );
   }));
 }
