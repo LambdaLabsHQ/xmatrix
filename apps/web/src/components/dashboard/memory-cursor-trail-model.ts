@@ -14,7 +14,6 @@ import type { MemoryActivityReader, MemoryWindowActivity } from "./memory-activi
 import { memoryEmbedTargetKey } from "./message-memory-embeds-model";
 
 export const MAX_TRAIL_SLICES_PER_MESSAGE = 6;
-export const MAX_CONTEXT_CHIPS_PER_MESSAGE = 8;
 
 export interface MemoryTrailReader extends MemoryActivityReader {
   readonly lastReadAt: string;
@@ -57,12 +56,8 @@ export interface MemoryCursorTrailProjection {
   readonly readersByPageId: ReadonlyMap<string, readonly MemoryTrailReader[]>;
 }
 
-export function isExploratoryTrailScope(scope: PageCursorTrailScope): boolean {
+function isExploratoryTrailScope(scope: PageCursorTrailScope): boolean {
   return scope === "outline" || scope === "injected" || scope === "search";
-}
-
-export function isSecondaryTrailScope(scope: PageCursorTrailScope): scope is "outline" | "injected" {
-  return scope === "outline" || scope === "injected";
 }
 
 function targetKey(pageId: string, blockId: string): string {
