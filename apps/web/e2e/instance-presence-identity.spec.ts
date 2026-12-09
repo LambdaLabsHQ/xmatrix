@@ -167,7 +167,11 @@ test("versioned Instance reports alone drive dock, sender badge and Reborn throu
   send!({ type: "instance_records", records: [instance] });
   const rail = await openChannelDetails(page);
   await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
-  await expect(row.getByRole("button", { name: "codex:1 Agent busy", exact: true })).toHaveCount(1);
+  const provenance = page.getByTestId("block-provenance");
+  await row.locator(".rich-message").click({ button: "right" });
+  await expect(provenance.locator(".app-message-author-name")).toHaveText("codex:1");
+  await expect(provenance.getByText("instance offline", { exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   // The late/empty directory is a query window, never a roster removal.
   send!({ type: "channel_updated", channel });
   await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
@@ -181,15 +185,15 @@ test("versioned Instance reports alone drive dock, sender badge and Reborn throu
   // A stop wins even against a later-delivered old socket report with a future clock.
   send!({ type: "instance_records", records: [{ ...instance, status: "offline", revision: { version: 3, sequence: 0 } }] });
   send!({ type: "instance_records", records: [{ ...instance, lastSeenAt: "2099-01-01T00:00:00Z", revision: { version: 2, sequence: 999 } }] });
-  await expect(row.getByText("instance offline", { exact: true })).toBeVisible();
-  await expect(row.getByRole("button", { name: "codex:1 Agent offline", exact: true })).toHaveCount(1);
   await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toHaveCount(0);
-  await row.locator(".identity-avatar").hover();
-  await expect(row.getByRole("button", { name: /Reborn/ })).toBeVisible();
+  await row.locator(".rich-message").click({ button: "right" });
+  await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
+  await provenance.locator(".app-message-author-trigger").hover();
+  await expect(provenance.getByRole("button", { name: /Reborn/ })).toBeVisible();
   send!({ type: "instance_records", records: [{ ...instance, status: "idle", revision: { version: 4, sequence: 1 } }] });
-  await expect(row.getByText("instance offline", { exact: true })).toHaveCount(0);
+  await expect(provenance.getByText("instance offline", { exact: true })).toHaveCount(0);
   await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
-  await expect(row.getByRole("button", { name: /Reborn/ })).toHaveCount(0);
+  await expect(provenance.getByRole("button", { name: /Reborn/ })).toHaveCount(0);
   // A stop missed while backgrounded is answered by exact ID, including ended
   // rows; the ordinary live/resting catalog window deliberately omits it.
   await fixtureJson(page, "canonical-exact", "**/api/xmatrix/channels/resolve", {
@@ -197,7 +201,7 @@ test("versioned Instance reports alone drive dock, sender badge and Reborn throu
       revision: { version: 5, sequence: 0 } }], missingInstanceIds: [] }], pathsByChannelId: {},
   });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(row.getByText("instance offline", { exact: true })).toBeVisible();
+  await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
   expect(await fixtureRequestBodies(page, "canonical-exact")).toContainEqual(expect.objectContaining({
     knownInstanceIds: [instance.id], includeParticipants: true,
   }));

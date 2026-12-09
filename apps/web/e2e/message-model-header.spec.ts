@@ -85,6 +85,27 @@ test("human message headers omit the redundant identity-kind badge", async ({ pa
   await expect(row.locator(".app-sender-kind-badge")).toHaveCount(0);
 });
 
+async function openBlockProvenance(page: Parameters<typeof openGeneralChannel>[0], text: string) {
+  const row = page.locator(".app-message-row", { hasText: text });
+  await expect(row).toBeVisible();
+  await row.locator(".rich-message").click({ button: "right" });
+  const provenance = page.getByTestId("block-provenance");
+  await expect(provenance).toBeVisible();
+  return provenance;
+}
+
+async function openPrepaidAgentLiveChips(
+  page: Parameters<typeof openGeneralChannel>[0],
+  usage: Parameters<typeof prepaidAgentChannel>[0],
+) {
+  await openGeneralChannel(page, prepaidAgentChannel(usage), [PREPAID_AGENT_MESSAGE]);
+  const rail = await openChannelDetails(page);
+  await rail.locator('[data-rail-agent-details-trigger="instance-deepseek-live"]').click();
+  const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
+  await expect(liveStatus.locator("[data-status-chip='model']")).toContainText("DeepSeek-V4.1-Flash");
+  return liveStatus;
+}
+
 test("agent message header shows sender context snapshots", async ({ page }) => {
   await openGeneralChannel(page, messageChannel(), [
     agentMessage({
@@ -113,22 +134,21 @@ test("agent message header shows sender context snapshots", async ({ page }) => 
     }),
   ]);
 
-  const row = page.locator(".app-message-row", { hasText: "The implementation is ready for review." });
-  await expect(row).toBeVisible();
-  await expect(row.locator(".app-sender-kind-badge")).toHaveCount(0);
-  await expect(row.locator(".app-goal-status-badge")).toHaveText("Goal: active");
-  await expect(row.locator(".app-goal-status-badge-shell")).toHaveAttribute(
+  const provenance = await openBlockProvenance(page, "The implementation is ready for review.");
+  await expect(provenance.locator(".app-sender-kind-badge")).toHaveCount(0);
+  await expect(provenance.locator(".app-goal-status-badge")).toHaveText("Goal: active");
+  await expect(provenance.locator(".app-goal-status-badge-shell")).toHaveAttribute(
     "aria-label",
     /Show model names in message headers/
   );
-  await expect(row.locator(".app-message-branch-badge")).toContainText("fix-display-model-name");
-  const repoChip = row.locator("[data-status-chip='repo']");
+  await expect(provenance.locator(".app-message-branch-badge")).toContainText("fix-display-model-name");
+  const repoChip = provenance.locator("[data-status-chip='repo']");
   await expect(repoChip).toHaveText("LambdaLabsHQ/xmatrix");
   await expect(repoChip).toHaveAttribute("aria-label", "Repository: LambdaLabsHQ/xmatrix");
-  const modelChip = row.locator("[data-status-chip='model']");
+  const modelChip = provenance.locator("[data-status-chip='model']");
   await expect(modelChip).toContainText("gpt-5-codex");
   await expect(modelChip).toHaveAttribute("aria-label", "Model: gpt-5-codex");
-  const effortChip = row.locator("[data-status-chip='effort']");
+  const effortChip = provenance.locator("[data-status-chip='effort']");
   await expect(effortChip).toContainText("xhigh");
   await expect(effortChip).toHaveAttribute("aria-label", "Effort: xhigh");
 });
@@ -180,7 +200,8 @@ test("details rail shows live instance header labels instead of message snapshot
     }),
   ]);
 
-  await openChannelDetails(page);
+  const rail = await openChannelDetails(page);
+  await rail.locator('[data-rail-agent-details-trigger="instance-codex-live"]').click();
   const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
   await expect(liveStatus).toBeVisible();
   const liveGoal = liveStatus.locator(".app-goal-status-badge");
@@ -287,13 +308,10 @@ const PREPAID_AGENT_MESSAGE = agentMessage({
 
 test("a prepaid Agent's card shows the money left on its account", async ({ page }, testInfo) => {
   // The reading as the Hub serves it for a prepaid account: no window, the balance in the account.
-  await openGeneralChannel(page, prepaidAgentChannel({
+  const liveStatus = await openPrepaidAgentLiveChips(page, {
     quotaState: "observed", quotaSource: "provider_api", quotaObservedAt: E2E_NOW, quotaUsages: [],
     quotaAccount: { allowed: true, credits: { balance: 6.97, currency: "CNY" } },
-  }), [PREPAID_AGENT_MESSAGE]);
-  await openChannelDetails(page);
-  const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
-  await expect(liveStatus.locator("[data-status-chip='model']")).toContainText("DeepSeek-V4.1-Flash");
+  });
   await expect(liveStatus.getByTitle("Provider balance: ¥6.97 left")).toHaveText("¥6.97");
   await expect(liveStatus.locator("[data-usage-meter-chip]")).toHaveCount(1);
   await expect(liveStatus.locator("[data-usage-meter-chip]")).toContainText("ctx");
@@ -303,10 +321,7 @@ test("a prepaid Agent's card shows the money left on its account", async ({ page
 
 test("a prepaid Agent's card without a reading keeps its other tags", async ({ page }, testInfo) => {
   // A key the provider refuses, or a failed read, leaves no reading.
-  await openGeneralChannel(page, prepaidAgentChannel({ quotaState: "unknown" }), [PREPAID_AGENT_MESSAGE]);
-  await openChannelDetails(page);
-  const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
-  await expect(liveStatus.locator("[data-status-chip='model']")).toContainText("DeepSeek-V4.1-Flash");
+  const liveStatus = await openPrepaidAgentLiveChips(page, { quotaState: "unknown" });
   await expect(liveStatus.locator("[data-usage-meter-chip]")).toContainText("ctx");
   await expect(liveStatus.getByText("¥")).toHaveCount(0);
   await testInfo.attach("prepaid-unread-card", {
@@ -335,11 +350,13 @@ test("agent message header does not present a usage-limit snapshot as current st
   ]);
 
   const row = page.locator(".app-message-row", { hasText: "The turn stopped at the previous quota window." });
-  const goalBadge = row.locator(".app-goal-status-badge");
+  await row.locator(".rich-message").click({ button: "right" });
+  const provenance = page.getByTestId("block-provenance");
+  const goalBadge = provenance.locator(".app-goal-status-badge");
   await expect(goalBadge).toHaveText("Goal: paused");
   await expect(goalBadge).not.toContainText("Finish the image pipeline");
   await expect(goalBadge).not.toContainText("usageLimit");
-  await expect(row.locator(".app-goal-status-badge-shell")).toHaveAttribute(
+  await expect(provenance.locator(".app-goal-status-badge-shell")).toHaveAttribute(
     "aria-label",
     /Status when sent: usage limit/
   );
@@ -402,6 +419,7 @@ test("agent usage alerts stop at the provider-reported reset time", async ({ pag
   await expect(currentRow).toHaveCount(1);
   await expect(currentRow.locator('[title*="Usage limit reached"]').first()).toBeVisible();
 
+  await currentRow.locator('[data-rail-agent-details-trigger]').click();
   const toolbar = currentRow.getByRole("toolbar", { name: "Controls for current quota" });
   await expect(toolbar.getByRole("button", { name: "Stop current quota" })).toBeVisible();
   const railBox = await rail.boundingBox();
@@ -458,12 +476,11 @@ test("agent message header does not derive historical context from live instance
     }),
   ]);
 
-  const row = page.locator(".app-message-row", { hasText: "This came from an older sender snapshot." });
-  await expect(row).toBeVisible();
-  await expect(row.locator(".app-sender-instance-stale-badge")).toHaveCount(0);
-  await expect(row.locator(".app-goal-status-badge")).toHaveCount(0);
-  await expect(row.locator(".app-message-branch-badge")).toHaveCount(0);
-  await expect(row.locator("[data-status-chip='model'], [data-status-chip='effort']")).toHaveCount(0);
+  const provenance = await openBlockProvenance(page, "This came from an older sender snapshot.");
+  await expect(provenance.locator(".app-sender-instance-stale-badge")).toHaveCount(0);
+  await expect(provenance.locator(".app-goal-status-badge")).toHaveCount(0);
+  await expect(provenance.locator(".app-message-branch-badge")).toHaveCount(0);
+  await expect(provenance.locator("[data-status-chip='model'], [data-status-chip='effort']")).toHaveCount(0);
 });
 
 test("hub system notices keep the xMatrix identity instead of the owning user's profile", async ({ page }) => {
@@ -506,8 +523,10 @@ test("hub system notices keep the xMatrix identity instead of the owning user's 
     hasText: "The Machine confirmed the process tree is terminated.",
   });
   await expect(row).toBeVisible();
-  await expect(row.locator(".app-message-author-name")).toHaveText("xMatrix");
-  await expect(row.locator(".app-sender-kind-badge")).toHaveCount(0);
+  await row.locator(".rich-message").click({ button: "right" });
+  const provenance = page.getByTestId("block-provenance");
+  await expect(provenance.locator(".app-message-author-name")).toHaveText("xMatrix");
+  await expect(provenance.locator(".app-sender-kind-badge")).toHaveCount(0);
   await expect(row.locator(".identity-avatar-status")).toHaveCount(0);
 });
 
@@ -548,7 +567,9 @@ for (const relay of [false, true]) for (const legacy of [true, false]) test(`cro
   await fulfillChannelHistory(page, [message]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
   const row = page.locator(".app-message-row", { hasText: "The sender works in another Channel." });
-  await expect(row.locator(".app-agent-identity-labels")).toContainText("fixture-node");
-  await expect(row.locator(".app-agent-identity-labels")).not.toContainText("Unnamed machine");
-  await expect(row.locator(".app-agent-identity-labels")).not.toContainText("Laptop");
+  await row.locator(".rich-message").click({ button: "right" });
+  const provenance = page.getByTestId("block-provenance");
+  await expect(provenance.locator(".app-agent-identity-labels")).toContainText("fixture-node");
+  await expect(provenance.locator(".app-agent-identity-labels")).not.toContainText("Unnamed machine");
+  await expect(provenance.locator(".app-agent-identity-labels")).not.toContainText("Laptop");
 });

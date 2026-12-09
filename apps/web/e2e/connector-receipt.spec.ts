@@ -302,7 +302,7 @@ for (const [device, viewport] of [["desktop", E2E_DESKTOP_CONTEXT.viewport], ["m
       metadata: { xmatrixProvenance: "system_fact" },
     });
     const messages = [
-      { messageId: "intro", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: agent, body: "Checking Play Console and Gmail reports now." },
+      { messageId: "intro", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: TESTER, body: "Check Play Console and Gmail reports now." },
       makeCall(2, "call-1", "@googleplay:list_apps:*"),
       makeReceipt(3, playApp, "call-1", "List apps: completed; 3 apps this sign-in can see:\n[\n{"),
       makeCall(4, "call-2", "@googleplay:store_reports:sh.xmatrix.app kind=list"),
@@ -315,7 +315,7 @@ for (const [device, viewport] of [["desktop", E2E_DESKTOP_CONTEXT.viewport], ["m
       makeReceipt(11, playApp, "call-5", "Store reports: completed; Play Console export objects for sh.xmatrix.app"),
       makeCall(12, "call-6", "@googleplay:store_reports:sh.xmatrix.app kind=installs month=202611"),
       makeReceipt(13, playApp, "call-6", "Store reports: completed; Google Play installs report for sh.xmatrix.app"),
-      { messageId: "outro", channelId: E2E_CHANNEL.id, sequence: 14, sentAt: E2E_NOW, from: agent, body: "Pulled the November installs report from Play Console." },
+      { messageId: "outro", channelId: E2E_CHANNEL.id, sequence: 14, sentAt: E2E_NOW, from: TESTER, body: "Thanks for pulling the November installs report." },
     ];
     await openGeneralChannelWithHistory(page, {
       ...E2E_CHANNEL,
