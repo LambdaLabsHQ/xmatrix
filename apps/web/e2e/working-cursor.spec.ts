@@ -272,7 +272,9 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const scrollBox = await page.locator(".app-message-timeline").boundingBox();
   expect(bottomSlotBox).not.toBeNull();
   expect(scrollBox).not.toBeNull();
-  expect(bottomSlotBox!.y).toBeGreaterThanOrEqual(scrollBox!.y + scrollBox!.height - 1);
+  // Bottom edge pill overlays the bottom edge of the timeline viewport so showing/hiding it never resizes Virtuoso.
+  expect(bottomSlotBox!.y + bottomSlotBox!.height).toBeLessThanOrEqual(scrollBox!.y + scrollBox!.height + 1);
+  expect(bottomSlotBox!.y).toBeGreaterThanOrEqual(scrollBox!.y + scrollBox!.height - 64);
 
   await page.screenshot({ path: testInfo.outputPath("working-cursor-jumped-thin-line.png") });
 
@@ -1534,7 +1536,7 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   const inst = agent.instances[0]!;
   const history = channelHistory(2, "glide", (row) => (
     row === 1
-      ? "请 @agent0:1 看一下这段光标防抖与丝滑滑移方案。第二句用于验证思考框选持续约 6 秒后自然淡出，且光标稳稳停在关注句句尾绝不跳变。"
+      ? "请 @agent0:1 看一下这段光标防抖与丝滑滑移方案。第二句用于验证思考框选持续约 6 秒后自然淡出，且光标稳稳停在关注句句尾绝不跳变，同时保持后续正文完全不被框选。"
       : "第二段：切换到写入态时，光标立刻以 260ms 缓出曲线丝滑滑落至此，且正常写作严格保持零背景高亮。"
   ));
   const firstId = history[0]!.messageId;
@@ -1589,10 +1591,18 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
 
   const readCaretGeometry = () => caret1.evaluate((el) => {
     const rect = el.getBoundingClientRect();
+    const paragraph = el.closest("p, .rich-message");
+    let textAfterCaret = el.nextSibling?.textContent ?? "";
+    if (paragraph && paragraph.lastChild) {
+      const range = document.createRange();
+      range.setStartAfter(el);
+      range.setEndAfter(paragraph.lastChild);
+      textAfterCaret = range.toString();
+    }
     return {
       left: rect.left,
       top: rect.top,
-      beforeSecondSentence: Boolean(el.nextSibling?.textContent?.includes("第二句")),
+      beforeSecondSentence: textAfterCaret.includes("第二句"),
       animCount: ((window as unknown as { __cursorAnimLog?: unknown[] }).__cursorAnimLog ?? []).length,
     };
   });
