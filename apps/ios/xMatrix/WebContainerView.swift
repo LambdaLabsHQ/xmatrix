@@ -9,6 +9,8 @@ import WebKit
 struct WebContainerView: UIViewRepresentable {
     // The Wood theme's light paper, including while a page is loading.
     static let shellBackground = UIColor(red: 249 / 255, green: 247 / 255, blue: 243 / 255, alpha: 1)
+    /// Cold-launching without a deep link or push notification lands on Flow.
+    static let defaultLaunchTab: MobileTabView = .messages
     @ObservedObject var router: AppRouter
 
     func makeCoordinator() -> Coordinator {
@@ -26,11 +28,11 @@ struct WebContainerView: UIViewRepresentable {
         } else if let pendingTap = NotificationTaps.shared.takePending(),
                   let target = NativeBridge.notificationDestination(from: pendingTap) {
             // Cold-launching from a push notification opens directly at its
-            // target URL instead of loading `.pages` and immediately redirecting.
+            // target URL instead of loading Flow and immediately redirecting.
             context.coordinator.openDeepLink(target)
         } else {
-            // With nothing to open, the app starts on how the Space stands.
-            context.coordinator.load(AppConfiguration.mobileTabURL(.pages))
+            // With nothing to open, the app starts on Flow.
+            context.coordinator.load(AppConfiguration.mobileTabURL(Self.defaultLaunchTab))
         }
         return containerView
     }
@@ -200,7 +202,7 @@ struct WebContainerView: UIViewRepresentable {
             if webView.url != nil {
                 webView.reload()
             } else {
-                let fallback = lastRequestedURL ?? AppConfiguration.mobileTabURL(.pages)
+                let fallback = lastRequestedURL ?? AppConfiguration.mobileTabURL(WebContainerView.defaultLaunchTab)
                 lastRequestedURL = fallback
                 webView.load(URLRequest(url: fallback))
             }
@@ -399,7 +401,7 @@ struct WebContainerView: UIViewRepresentable {
 
         private func retryLoad() {
             guard loadFailureView != nil else { return }
-            webView?.load(URLRequest(url: lastRequestedURL ?? AppConfiguration.mobileTabURL(.messages)))
+            webView?.load(URLRequest(url: lastRequestedURL ?? AppConfiguration.mobileTabURL(WebContainerView.defaultLaunchTab)))
         }
 
         /// A tab tap switches the page's own dock pane; nothing loads.
