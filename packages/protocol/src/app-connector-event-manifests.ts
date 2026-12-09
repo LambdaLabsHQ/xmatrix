@@ -1,4 +1,3 @@
-import { linearActionManifests } from "./linear-action-manifests.js";
 import type { AppConnectorProviderId, AppConnectorProviderKind } from "./authority.js";
 import type { AppConnectorProviderManifest } from "./app-connector-manifests.js";
 
@@ -20,6 +19,29 @@ function writeAction(id: string, label: string, description: string, usage: stri
 
 function readAction(id: string, label: string, description: string, usage: string): Action {
   return { id, label, description, usage, effect: "read", completion: { trailingDelimiter: ":" } };
+}
+
+function restGatewayActions(providerName: string, options?: { readOnly?: boolean; accountPrefix?: string }): Action[] {
+  const prefix = options?.accountPrefix ? `${options.accountPrefix}:` : "";
+  const base: Action[] = [
+    readAction("api_schema", `${providerName} gateway routes`, `List allowed ${providerName} REPL gateway routes, methods, effects and notes.`, "* [optional route or keyword]"),
+    readAction("api_read", `Read ${providerName} API`, `Run an allowlisted ${providerName} read route with optional select= projection and structured JSON output for Norn.`, `${prefix}[METHOD:]/path[?k=v] [select=field,arr[].{id,name}]`),
+  ];
+  if (options?.readOnly) return base;
+  return [
+    ...base,
+    readAction("api_plan", `Preview ${providerName} write`, `Snapshot the current target without writing and return a before→after diff and digest for api_write.`, `${prefix}METHOD:/path [intent="Why"]\\n{JSON body}`),
+    writeAction("api_write", `Write ${providerName} API`, `Execute an allowlisted ${providerName} write after verifying the api_plan snapshot digest and write permission.`, `${prefix}METHOD:/path digest=<sha256> intent="Why"\\n{JSON body}`),
+  ];
+}
+
+function graphqlGatewayActions(providerName: string): Action[] {
+  return [
+    readAction("graphql_schema", `${providerName} GraphQL schema`, `Inspect ${providerName} GraphQL root operations or live-introspect a named type.`, "*|<TypeName>"),
+    readAction("graphql_read", `Query ${providerName} GraphQL`, `Run a bounded read-only ${providerName} GraphQL query with optional select= projection and structured JSON output for Norn.`, "* [select=path]\\nquery { … }"),
+    readAction("graphql_plan", `Preview ${providerName} mutation`, `Validate a ${providerName} GraphQL mutation without writing and compute its digest for graphql_write.`, '* intent="Why"\\nmutation { … }'),
+    writeAction("graphql_write", `Execute ${providerName} mutation`, `Run a ${providerName} GraphQL mutation after verifying its graphql_plan digest and write permission.`, '* digest=<sha256> intent="Why"\\nmutation { … }'),
+  ];
 }
 
 type ConnectorBase = {
@@ -168,23 +190,12 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     extraAuthorizeParams: { include_granted_scopes: "false" },
     extraCredentials: [{ id: "oauthScopes", label: "Granted scopes", managed: true, description: "Confirmed by Google at consent; reconnect an older grant to enable verification." }],
     actions: [
-      readAction("get_site", "Get property", "Read the connected account's permission for one property.", "<property>"),
-      writeAction("add_site", "Add property", "Add a property to the connected account; this does not verify ownership.", "<property>"),
-      writeAction("delete_site", "Remove property", "Remove a property from the connected account's list; does not delete site content.", "<property>"),
-      readAction("get_sitemap", "Get sitemap", "Read one submitted sitemap inside the property.", "<property> <sitemap url>"),
-      writeAction("delete_sitemap", "Remove sitemap", "Remove a sitemap submission; does not delete the sitemap file.", "<property> <sitemap url>"),
-      readAction("get_verification_token", "Get verification token", "Get the connected account's public token to publish in DNS or on the website. Reconnect older grants for verification permission.", "<property> DNS_TXT|DNS_CNAME|FILE|META|ANALYTICS|TAG_MANAGER"),
-      writeAction("verify_site", "Verify ownership", "Verify the connected account's ownership after publishing its token; does not publish DNS or website content.", "<property> DNS_TXT|DNS_CNAME|FILE|META|ANALYTICS|TAG_MANAGER"),
-      readAction("list_verifications", "List verified resources", "List the connected account's verified resources and their owner lists.", "*"),
-      readAction("get_verification", "Get verified resource", "Read one exact Site Verification resource returned by verification or listing.", "<resource id>"),
-      writeAction("update_verification_owners", "Replace resource owners", "Replace the complete owner list with explicitly supplied emails. Google requires removed owners' verification tokens to be removed first and protects the caller's ownership.", '<resource id> {"owners":["email@example.com"]}'),
-      writeAction("delete_verification", "Unverify ownership", "Remove only the connected account's ownership; Google requires its verification tokens to be removed first.", "<resource id>"),
       readAction("list_sites", "List properties", "List the Search Console properties and permission levels of the connected account.", "*"),
       readAction("query", "Query search performance", "Search Analytics with concise options or API JSON for dates, filters, all dimensions, startRow pagination, aggregation and fresh/hourly data. At most 250 rows per call; dates are Pacific Time.",
         "<sc-domain:example.com or https://www.example.com/> [by=query,page|none] [days=1-480] [limit=1-250] [type=web|image|video|news|discover|googleNews] or <Search Analytics JSON>"),
-      readAction("list_sitemaps", "List sitemaps", "List submitted sitemaps with their errors, warnings and indexed counts.", "<property>"),
       readAction("inspect_url", "Inspect URL", "Read the full stored URL inspection including index status, canonicals, rich results and referring URLs; optionally choose a language.", "<property> <page url> [language=en-US]"),
       writeAction("submit_sitemap", "Submit sitemap", "Submit or resubmit a sitemap URL that belongs to the property.", "<property> <sitemap url>"),
+      ...restGatewayActions("Search Console & Site Verification"),
     ],
   }),
   actionConnector({
@@ -217,14 +228,10 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     scopes: ["https://www.googleapis.com/auth/adsense.readonly"],
     actions: [
       readAction("list_accounts", "List accounts", "List the AdSense accounts of the connected Google account with their state and time zone.", "*"),
-      readAction("list_sites", "List sites", "List the sites of an account with their approval state and whether Auto ads are on.", "<pub-…>"),
-      readAction("list_adunits", "List ad units", "List the account's ad units with their state, type and size.", "<pub-…>"),
       readAction("report", "Earnings report",
         "Earnings, page views, page RPM, impressions, clicks, ad requests, coverage and viewability over whole days in the account time zone, ending yesterday unless include_today. Defaults: by=date days=7 limit=50.",
         "<pub-…> [by=date,month,domain,site,country,platform,page,format,ad_unit|none] [days=1-1095] [limit=1-250] [domain=example.com] [include_today]"),
-      readAction("list_payments", "List payments", "The unpaid balance and past payments of the account.", "<pub-…>"),
-      readAction("list_alerts", "List alerts", "The account's current AdSense alerts.", "<pub-…>"),
-      readAction("list_policy_issues", "List policy issues", "Policy issues Google found on the account's sites and pages.", "<pub-…>"),
+      ...restGatewayActions("AdSense", { readOnly: true }),
     ],
   }),
   googleActionConnector({
@@ -256,6 +263,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       readAction("list_properties", "List properties", "List the GA4 properties of the connected Google account with their account.", "*"),
       readAction("report", "Traffic report", "Sessions, users, engaged sessions, engagement rate and key events; metrics=app reads an app's active users, new users (first opens), sessions, events and engagement time, by platform, os, version or event. channel=organic keeps Organic Search sessions only. Defaults: by=date days=28 limit=50 metrics=traffic.",
         "<property id> [by=date,month,page,channel,source,medium,country,device,platform,os,version,event,stream|none] [days=1-1095] [limit=1-250] [channel=organic|direct|referral|social|paid|email] [metrics=traffic|app]"),
+      ...restGatewayActions("Google Analytics", { readOnly: true }),
     ],
   }),
   googleActionConnector({
@@ -289,6 +297,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
         "<accounts/1/locations/2> [days=1-540]"),
       readAction("reviews", "Reviews", "The 50 newest reviews with stars, reply state and text, and the location's average rating.", "<accounts/1/locations/2>"),
       writeAction("reply_review", "Reply to review", "Post or replace the owner's public reply to one review.", "<accounts/1/locations/2/reviews/<id>> <reply text>"),
+      ...restGatewayActions("Business Profile"),
     ],
   }),
   googleActionConnector({
@@ -494,6 +503,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       writeAction("resolve", "Resolve issue", "Mark a Sentry issue resolved.", "<issue short id>"),
       writeAction("unresolve", "Unresolve issue", "Mark a Sentry issue unresolved.", "<issue short id>"),
       writeAction("ignore", "Ignore issue", "Mark a Sentry issue ignored.", "<issue short id>"),
+      ...restGatewayActions("Sentry"),
     ],
   }),
   eventConnector({
@@ -519,7 +529,15 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       { id: "project", label: "Projects", description: "Project, project update, and cycle changes." },
     ],
     defaultFeatures: ["issue", "comment"],
-    actions: linearActionManifests(readAction, writeAction),
+    actions: [
+      readAction("workspace", "Connected workspace", "Identify the Linear workspace and current user behind this Space connection.", "*"),
+      readAction("search_issues", "Search issues", "Search and filter tasks; explicit cursor pages contain at most 50 results.", '<team key or *> {"query":"login","stateId":"optional UUID","limit":25}'),
+      readAction("read_issue", "Read issue", "Read one issue by identifier or UUID with description, state and bounded comments.", "<ENG-42 or issue UUID>"),
+      writeAction("create_issue", "Create issue", "Create an issue with text or structured fields.", '<team key> <title>\\n<description> or {"title":"…","priority":2}'),
+      writeAction("update_issue", "Update issue", "Edit issue fields, state, assignee, project, cycle, labels, priority, due date and estimate.", '<ENG-42 or UUID> {"stateId":"UUID","priority":2}'),
+      writeAction("comment", "Comment on issue", "Add a comment to an issue.", "<ENG-42 or UUID> <text>"),
+      ...graphqlGatewayActions("Linear"),
+    ],
   }),
   eventConnector({
     id: "appstoreconnect",
@@ -661,6 +679,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       writeAction("acknowledge", "Acknowledge incident", "Acknowledge a PagerDuty incident.", "<incident id>"),
       writeAction("resolve", "Resolve incident", "Resolve a PagerDuty incident.", "<incident id>"),
       writeAction("note", "Add note", "Add a note to a PagerDuty incident.", "<incident id> <text>"),
+      ...restGatewayActions("PagerDuty"),
     ],
   }),
   eventConnector({
@@ -693,6 +712,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       writeAction("comment", "Comment", "Comment on a merge request (group/project!5) or issue (group/project#12).", "<group/project!5> <text>"),
       writeAction("merge", "Merge merge request", "Merge a GitLab merge request.", "<group/project!5>"),
       writeAction("retry_pipeline", "Retry pipeline", "Retry the failed jobs of a pipeline.", "<group/project/123>"),
+      ...restGatewayActions("GitLab"),
     ],
   }),
   eventConnector({
@@ -744,6 +764,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       readAction("read_issue", "Read issue", "Read a Jira Cloud issue and a bounded plain-text excerpt of its newest comments.", "<ENG-9>"),
       writeAction("comment", "Comment on issue", "Add a comment to a Jira issue.", "<ENG-9> <text>"),
       writeAction("transition", "Transition issue", "Move a Jira issue to a status.", "<ENG-9> <status>"),
+      ...restGatewayActions("Jira"),
     ],
   }),
   eventConnector({
@@ -772,6 +793,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     defaultFeatures: ["failed", "succeeded"],
     actions: [
       writeAction("redeploy", "Redeploy", "Redeploy an existing Vercel deployment.", "<deployment id>"),
+      ...restGatewayActions("Vercel"),
     ],
   }),
   eventConnector({
@@ -875,6 +897,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       readAction("read_page", "Read page", "Read a bounded plain-text excerpt of an authorized page, including nested blocks.", "<page id or official URL>"),
       writeAction("append", "Append to page", "Append paragraphs to a Notion page.", "<page id> <text>"),
       writeAction("create_page", "Create page", "Create a child page; the first line is the title.", "<parent page id> <title>\n<body>"),
+      ...restGatewayActions("Notion"),
     ],
   }),
   eventConnector({
@@ -897,7 +920,8 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     ],
     defaultFeatures: ["pull_requests", "builds"],
     actions: [readAction("read_pull_request", "Read pull request", "Read one explicit PR and at most 20 comments; no linked files or profiles.", "<workspace/repo!id>"),
-      writeAction("comment", "Comment on pull request", "Write a review comment on one explicit pull request.", "<workspace/repo!id> <text>")],
+      writeAction("comment", "Comment on pull request", "Write a review comment on one explicit pull request.", "<workspace/repo!id> <text>"),
+      ...restGatewayActions("Bitbucket")],
   }),
   eventConnector({
     id: "circleci",
@@ -945,16 +969,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     features: [{ id: "events", label: "Events", description: "Every event for the object." }],
     actions: [
       readAction("accounts", "List connected accounts", "List the Space's active connected Stripe account IDs; no tokens are returned.", "*"),
-      readAction("list_events", "List events", "List recent Stripe events for one connected account. Optional filters: type, limit=1-50 (default 20), starting_after=evt_…, created_gte, created_lte (Unix seconds or RFC-3339).", "<acct_…> [type=…] [limit=1-50] [starting_after=evt_…] [created_gte=…] [created_lte=…]"),
-      readAction("get_event", "Read event", "Read one Stripe event by ID for the selected connected account.", "<acct_…>/<evt_…>"),
-      readAction("list_payment_intents", "List PaymentIntents", "List recent PaymentIntents for one connected account with amount, status and last_payment_error. Optional filters: customer=cus_…, limit=1-50 (default 20), starting_after=pi_…, created_gte, created_lte.", "<acct_…> [customer=cus_…] [limit=1-50] [starting_after=pi_…] [created_gte=…] [created_lte=…]"),
-      readAction("get_payment_intent", "Read PaymentIntent", "Read one PaymentIntent by ID, including status, payment method types, metadata and full last_payment_error details (code, decline_code, payment method type and card summary).", "<acct_…>/<pi_…>"),
-      readAction("list_invoices", "List invoices", "List recent invoices for one connected account. Optional filters: status=draft|open|paid|uncollectible|void, customer=cus_…, subscription=sub_…, limit=1-50 (default 20), starting_after=in_…, created_gte, created_lte.", "<acct_…> [status=…] [customer=cus_…] [subscription=sub_…] [limit=1-50] [starting_after=in_…] [created_gte=…] [created_lte=…]"),
-      readAction("get_invoice", "Read invoice", "Read one invoice by ID, including totals, status, billing reason, subscription, PaymentIntent and line summary.", "<acct_…>/<in_…>"),
-      readAction("list_subscriptions", "List subscriptions", "List recent subscriptions for one connected account. Optional filters: status=active|past_due|unpaid|canceled|incomplete|incomplete_expired|trialing|paused|all, customer=cus_…, limit=1-50 (default 20), starting_after=sub_…, created_gte, created_lte.", "<acct_…> [status=…] [customer=cus_…] [limit=1-50] [starting_after=sub_…] [created_gte=…] [created_lte=…]"),
-      readAction("get_subscription", "Read subscription", "Read one subscription by ID, including status, period dates, items, latest invoice and cancellation details.", "<acct_…>/<sub_…>"),
-      readAction("list_disputes", "List disputes", "List recent disputes for one connected account. Optional filters: payment_intent=pi_…, limit=1-50 (default 20), starting_after=dp_…, created_gte, created_lte.", "<acct_…> [payment_intent=pi_…] [limit=1-50] [starting_after=dp_…] [created_gte=…] [created_lte=…]"),
-      readAction("get_dispute", "Read dispute", "Read one dispute by ID, including amount, status, reason, PaymentIntent, evidence deadline and network reason code.", "<acct_…>/<dp_…>"),
+      ...restGatewayActions("Stripe", { readOnly: true, accountPrefix: "<acct_…>" }),
     ],
   }),
   eventConnector({
@@ -1006,6 +1021,7 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
       { id: "failed", label: "Failed", description: "Deploys that failed." },
     ],
     defaultFeatures: ["failed", "succeeded"],
+    actions: restGatewayActions("Netlify"),
   }),
   eventConnector({
     id: "telegram",

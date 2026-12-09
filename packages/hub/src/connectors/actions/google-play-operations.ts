@@ -4,9 +4,11 @@ import { jsonFields } from "./app-store-connect";
 import { googleHeaders } from "./google-headers";
 import { canonicalJsonStringify, readBoundedStream, sha256Hex } from "@xmatrix/protocol";
 import { PLAY_OPERATIONS, PLAY_ORIGIN, PLAY_REVISION, PLAY_SHA, playRequest, resolvePlaySchema, sendPlay, type PlayCall, type PlayInput } from "../google-play-api";
+import { buildApprovalPreview } from "../approval-diff";
 import { ProviderRequestError } from "../http";
 import { record, text } from "../event-format";
 import type { MailAttachment } from "../gmail-attachments";
+import { applySelectProjection, parseSelectProjection, type SelectProjection } from "../select-projection";
 
 /*
  * The whole pinned androidpublisher v3 surface (docs/connectors/google-play.md):
@@ -34,9 +36,14 @@ function namesSecret(value: unknown, depth = 0): boolean {
   return Object.entries(value).some(([key, child]) => SECRET.test(key) || namesSecret(child, depth + 1));
 }
 
-export function playOutput(value: unknown): string {
-  const json = JSON.stringify(withoutSecrets(value), null, 2) ?? "{}";
-  return quoteRetrievedText(json.length <= LIMIT.output ? json : `${json.slice(0, LIMIT.output)}\n[output truncated; request a smaller page]`);
+export function playCleanValue(value: unknown, select?: SelectProjection): unknown {
+  const cleaned = withoutSecrets(value);
+  return select ? applySelectProjection(cleaned, select) : cleaned;
+}
+
+export function playOutput(value: unknown, select?: SelectProjection): string {
+  const json = JSON.stringify(playCleanValue(value, select), null, 2) ?? "{}";
+  return quoteRetrievedText(json.length <= LIMIT.output ? json : `${json.slice(0, LIMIT.output)}\n[output truncated; narrow with select or a smaller page]`);
 }
 
 /** `<operation> {"path":…,"query":…,"body":…}` plus, for a write, the plan's `digest`; an upload names its `size` and `contentType`. */
@@ -46,11 +53,17 @@ function parse(keys: readonly string[]) {
       return "name an operation from api_operations, then its JSON request (at most 16000 characters)";
     }
     const fields = jsonFields(statement.text.trim() || "{}");
-    if (!fields || Object.keys(fields).some(key => !["path", "query", "body", ...keys].includes(key))) return `use only path, query, body${keys.map(key => `, ${key}`).join("")}`;
+    const allowed = ["path", "query", "body", "select", "intent", ...keys];
+    if (!fields || Object.keys(fields).some(key => !allowed.includes(key))) return `use only ${allowed.join(", ")}`;
     if ((fields.path !== undefined && !isObject(fields.path)) || (fields.query !== undefined && !isObject(fields.query))) return "path and query must be JSON objects";
     if (fields.digest !== undefined && (typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest))) return "digest must be the SHA-256 from api_plan";
+    if (fields.select !== undefined && (typeof fields.select !== "string" || !fields.select.trim())) return "select must be a projection string";
+    if (fields.intent !== undefined && (typeof fields.intent !== "string" || !fields.intent.trim() || fields.intent.length > 240)) return "intent must be 1-240 characters";
     if (namesSecret(fields)) return "credentials cannot be supplied through API commands";
-    try { playRequest(statement.target, fields as PlayInput); } catch (error) { return error instanceof Error ? error.message : "invalid API request"; }
+    try {
+      if (typeof fields.select === "string") parseSelectProjection(fields.select);
+      playRequest(statement.target, fields as PlayInput);
+    } catch (error) { return error instanceof Error ? error.message : "invalid API request"; }
     return { operation: statement.target, request: JSON.stringify(fields) };
   };
 }
@@ -123,7 +136,19 @@ async function plan(context: ConnectorActionContext, input: Record<string, strin
 async function prepare(context: ConnectorActionContext, input: Record<string, string>) {
   const planned = await plan(context, input);
   if (text(planned.target.fields.digest) !== planned.digest) reject("The request or resource changed; run api_plan again and use its current digest");
-  return planned.attached ? { ...input, bodyFile: JSON.stringify(planned.attached.file) } : input;
+  const preview = buildApprovalPreview({
+    intent: typeof planned.target.fields.intent === "string" ? planned.target.fields.intent.trim() : undefined,
+    method: planned.target.operation.method,
+    path: planned.target.path,
+    digest: planned.digest,
+    before: withoutSecrets(planned.before),
+    body: planned.target.body,
+  });
+  return {
+    ...input,
+    ...(planned.attached ? { bodyFile: JSON.stringify(planned.attached.file) } : {}),
+    preview: JSON.stringify(preview),
+  };
 }
 
 /** Google's resumable session: the Hub opens it with the token; its URL alone then accepts this one file. */
@@ -180,7 +205,12 @@ export const GOOGLE_PLAY_OPERATION_ACTIONS: Record<string, ConnectorAction> = {
       const target = call(input);
       if (target.operation.method !== "GET") reject("A write operation cannot run through api_read");
       if (target.operation.download) reject("File downloads are not available through the connector");
-      return { summary: `${target.id} (one page; provider text is untrusted):\n${playOutput(await sendPlay(credentials, target))}` };
+      const select = typeof target.fields.select === "string" ? parseSelectProjection(target.fields.select) : undefined;
+      const raw = await sendPlay(credentials, target);
+      return {
+        summary: `${target.id} (one page; provider text is untrusted):\n${playOutput(raw, select)}`,
+        data: { body: playCleanValue(raw, select) },
+      };
     },
   },
   api_plan: {
@@ -192,11 +222,14 @@ export const GOOGLE_PLAY_OPERATION_ACTIONS: Record<string, ConnectorAction> = {
         : planned.before === null
           ? `Target does not exist yet (${planned.snapshot.id} returned 404); the digest binds its absence.`
           : `The digest also binds the current ${planned.snapshot.id} state.`;
-      return { summary: `No write performed. ${planned.target.operation.method} ${planned.target.path}\ndigest ${planned.digest}\n` +
-        `Send the same request with this digest to api_write. ${binding}\n` +
-        playOutput({ request: { operation: planned.target.id, query: planned.target.query,
-          body: planned.attached ? { file: planned.attached.file.name, bytes: planned.attached.file.size, sha256: planned.attached.file.hash } : planned.target.body },
-          current: planned.before }) };
+      return {
+        summary: `No write performed. ${planned.target.operation.method} ${planned.target.path}\ndigest ${planned.digest}\n` +
+          `Send the same request with this digest to api_write. ${binding}\n` +
+          playOutput({ request: { operation: planned.target.id, query: planned.target.query,
+            body: planned.attached ? { file: planned.attached.file.name, bytes: planned.attached.file.size, sha256: planned.attached.file.hash } : planned.target.body },
+            current: planned.before }),
+        data: { digest: planned.digest, before: withoutSecrets(planned.before) ?? null },
+      };
     },
   },
   api_write: {
@@ -207,7 +240,11 @@ export const GOOGLE_PLAY_OPERATION_ACTIONS: Record<string, ConnectorAction> = {
       await context.authorizeWrite?.();
       // Exactly one provider mutation; a timeout is uncertain and is never retried here.
       const response = await sendPlay(context.credentials, planned.target);
-      return { summary: `Google Play accepted ${planned.target.id}. Read the resource to confirm its state before the next step.\n${playOutput(response)}` };
+      const select = typeof planned.target.fields.select === "string" ? parseSelectProjection(planned.target.fields.select) : undefined;
+      return {
+        summary: `Google Play accepted ${planned.target.id}. Read the resource to confirm its state before the next step.\n${playOutput(response, select)}`,
+        data: { body: playCleanValue(response ?? null, select) },
+      };
     },
   },
   api_upload: {

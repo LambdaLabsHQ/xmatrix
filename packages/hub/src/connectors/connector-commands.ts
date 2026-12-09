@@ -192,7 +192,7 @@ export async function runConnectorAction(providerId: string, input: ConnectorCom
 }
 
 /** How an action a Norn program performed ended, as the program reads it. */
-export type ProgramActionOutcome = { done: { summary: string; url?: string } } | { blocked: string } | { failed: string };
+export type ProgramActionOutcome = { done: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> } } | { blocked: string } | { failed: string };
 type ProgramActionExecutor = (providerId: string, actionId: string) => ConnectorAction | undefined;
 type ProgramActionSettlement = (env: Env, input: { channelId: string; requestRef: string; outcome: ProgramActionOutcome }) => Promise<void>;
 let installedActionExecutors: ProgramActionExecutor | undefined;
@@ -220,12 +220,12 @@ export function actionExecutor(providerId: string, actionId: string): ConnectorA
  * a program that reads it as its answer.
  */
 export async function executeDurableXUpload(env: Env, job: XExecutingUpload): Promise<{
-  status: "completed" | "failed" | "blocked"; receipt: string; result?: { summary: string; url?: string };
+  status: "completed" | "failed" | "blocked"; receipt: string; result?: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> };
 }> {
   const { request, payload } = job;
   const action = request.nornPerformRef ? actionExecutor(request.providerId, request.actionId) : X_ACTIONS[request.actionId];
   if (!action) return { status: "blocked", receipt: `${request.providerId} ${request.actionId}: blocked; the action is no longer available.` };
-  let result: { summary: string; url?: string } | undefined;
+  let result: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> } | undefined;
   const receipt = await runAction(request.providerId, { env, channelId: request.channelId,
     actorUserId: request.requestedBy, messageId: `${payload.messageId}:upload-result`,
     commandMessageId: payload.messageId, body: "", senderKind: payload.senderKind, senderId: payload.senderId },
@@ -259,7 +259,7 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
   action: ConnectorAction, statement: Parameters<ConnectorAction["parse"]>[0],
   approved?: { requestId: string; prepared: Record<string, string>;
     /** Told what the action gave back when it completed, before it is worded as a receipt. */
-    onResult?: (result: { summary: string; url?: string }) => void }): Promise<string> {
+    onResult?: (result: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> }) => void }): Promise<string> {
   const manifest = getAppConnectorProvider(providerId)!;
   const result = (status: "completed" | "failed" | "blocked", summary: string) =>
     commandResult(manifest.name, actionId, { status, summary });
@@ -333,7 +333,10 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
       await authorizeWrite();
       try {
         const result = await action.execute(context, parsed);
-        approved?.onResult?.({ summary: result.summary, ...(result.url ? { url: result.url } : {}) });
+        const boundedData = result.data && utf8ByteLength(JSON.stringify(result.data)) <= 32 * 1024
+          ? result.data
+          : result.data ? { body: null } : undefined;
+        approved?.onResult?.({ summary: result.summary, ...(result.url ? { url: result.url } : {}), ...(boundedData ? { data: boundedData } : {}) });
         const summary = result.url ? `${result.summary} — ${result.url}` : result.summary;
         return { status: "completed", summary: `${summary}${context.x?.billingSummary?.() ? `\n${context.x.billingSummary()}` : ""}` };
       } catch (error) {
@@ -357,8 +360,8 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
 /** What an admin is shown of a request before answering it: the frozen account, recipient and content. */
 function actionPreview(providerId: string, actionId: string, prepared: Record<string, string>,
   statement: Parameters<ConnectorAction["parse"]>[0]): Record<string, string> {
-  return providerId === "googlecalendar" || (providerId === "appstoreconnect" && prepared.preview)
-    ? JSON.parse(prepared.preview!) as Record<string, string>
+  return prepared.preview
+    ? JSON.parse(prepared.preview) as Record<string, string>
     : providerId === "gmail"
     ? gmailPreview(prepared)
     : providerId === "x" && actionId === "accounts" ? { account: "Connected X accounts owned by the requesting member", text: "List handles and account IDs" }
