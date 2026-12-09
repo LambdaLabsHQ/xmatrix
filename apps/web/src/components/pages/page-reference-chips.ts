@@ -45,6 +45,10 @@ export interface PageReferenceTargets {
   instanceStatus?: (conversationId: string, name: string) => string | null;
   /** Promote lone backticked `page:<id>` / `channel:<id>` inline code spans to chips (matches Channel read mode). */
   promoteInlineCodeReferences?: boolean;
+  /** Request batched Hub resolution for a channel missing from `channelName`. */
+  resolveChannel?: (channelId: string) => void;
+  /** Whether a channel missing from `channelName` is still resolving. */
+  isChannelResolving?: (channelId: string) => boolean;
 }
 
 /** The chip of an `@` that called an Agent, which another part of the page draws into. */
@@ -98,7 +102,12 @@ type PageSideReference = Exclude<MessageReferenceSpan, { kind: "request" }>;
 
 /** Missing targets still hide their locator; editing the source remains an explicit caret action. */
 function referenceLabel(span: PageSideReference, targets: PageReferenceTargets): string {
-  if (span.kind === "channel") return targets.channelName(span.channelId) || "Channel";
+  if (span.kind === "channel") {
+    const name = targets.channelName(span.channelId);
+    if (name !== null) return name || "Channel";
+    targets.resolveChannel?.(span.channelId);
+    return targets.isChannelResolving?.(span.channelId) ? "…" : "Channel";
+  }
   const title = targets.pageTitle(span.pageId) || "Page";
   const heading = span.blockId ? `${title} › ${span.blockId}` : title;
   return span.revision === null ? heading : `${heading} · r${span.revision}`;
@@ -192,9 +201,10 @@ function instanceChip(mention: HTMLSpanElement, channelId: string, targets: Page
     mention.prepend(dot);
   }
   const conversation = targets.channelName(channelId);
+  if (conversation === null) targets.resolveChannel?.(channelId);
   const where = document.createElement("span");
   where.className = "app-mention-chip-conversation";
-  where.textContent = `# ${conversation ?? "Conversation"}`;
+  where.textContent = `# ${conversation ?? (targets.isChannelResolving?.(channelId) ? "…" : "Conversation")}`;
   mention.title = `@${name} in # ${conversation ?? "a conversation you can't open"}${status === "busy" ? " · Busy" : ""}`;
   mention.append(where);
   if (conversation === null) return mention;
@@ -241,8 +251,10 @@ function textChips(value: string, targets: PageReferenceTargets): TextChip[] {
         for (let index = chips.length - 1; index >= 0; index--) {
           if (chips[index]!.start >= match.end && chips[index]!.end <= end) chips.splice(index, 1);
         }
+        const instanceChannelName = targets.channelName(channelId);
+        if (instanceChannelName === null) targets.resolveChannel?.(channelId);
         chips.push({ start: match.start, end,
-          key: `instance:${text}:${channelId}:${targets.channelName(channelId) ?? ""}:${status ?? ""}:${mention.imageUrl ?? ""}`,
+          key: `instance:${text}:${channelId}:${instanceChannelName ?? (targets.isChannelResolving?.(channelId) ? "…" : "")}:${status ?? ""}:${mention.imageUrl ?? ""}`,
           draw: () => instanceChip(mentionChip(text, mention, match.token), channelId, targets, name, status), mention: true });
         continue;
       }

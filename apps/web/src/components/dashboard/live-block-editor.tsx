@@ -744,11 +744,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!referenceCatalog && !pageReferenceScope) return undefined;
     const pagesById = new Map((referenceCatalog?.pages ?? []).map((p) => [p.pageId, p.title]));
     const channelsById = new Map((referenceCatalog?.channels ?? []).map((c) => [c.id, channelLabel(c)]));
+    const channelResolutionState = referenceCatalog?.channelResolutionState;
     return {
       pageTitle: (pageId) => pagesById.get(pageId) ?? null,
       channelName: (channelId) => channelsById.get(channelId) ?? null,
       openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
       openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
+      resolveChannel: referenceCatalog?.requestChannel,
+      isChannelResolving: channelResolutionState
+        ? (channelId) => channelResolutionState(channelId) === "resolving"
+        : undefined,
       promoteInlineCodeReferences: true,
     };
   }, [pageReferenceScope, referenceCatalog]);
