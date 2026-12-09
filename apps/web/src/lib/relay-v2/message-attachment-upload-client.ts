@@ -3,17 +3,21 @@ import {
   RELAY_V2_BLOB_REF_PATH,
   RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
   RELAY_V2_BLOB_UPLOAD_INTENT_PATH,
+  RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+  relayV2BlobPartBytes,
   relayV2BlobPartCount,
   relayV2BlobUploadPaths,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
-import { lowercaseHex } from "@xmatrix/protocol";
+import { lowercaseHex, ResumableSha256, SHA256_INITIAL_STATE } from "@xmatrix/protocol";
 import {
   XMatrixApiError, isTransientFailure, shouldRetryXMatrixQuery, xmatrixRawResponse, xmatrixRetryDelayMs,
 } from "../query/api-client";
 import { directHubRequest } from "../query/hub-read";
-const HASH_CHUNK_BYTES = 1024 * 1024;
+const HASH_CHUNK_BYTES = 2 * 1024 * 1024;
 const SUBTLE_HASH_MAX_BYTES = 8 * 1024 * 1024;
 const UPLOAD_INTENT_TTL_MS = 60 * 60 * 1_000;
+/** Parallel part PUTs per multipart upload: saturates mobile & high-RTT links without exhausting browser sockets. */
+const MULTIPART_UPLOAD_CONCURRENCY = 4;
 
 /**
  * The two JSON hops bracketing an upload each queue on Relay authority. Without a
@@ -40,6 +44,12 @@ const MULTIPART_COMPLETE_DEADLINE_MS = 60_000;
 
 /** How often one part is sent again after a transient failure before the upload fails. */
 const PART_ATTEMPTS = 5;
+
+export interface PreparedBlobHash {
+  readonly contentHash: string;
+  readonly partBytes?: number;
+  readonly partStates?: readonly string[];
+}
 
 export interface PreparedMessageAttachmentUpload {
   attachmentId: string;
@@ -200,21 +210,50 @@ async function replayControlJson(input: {
   retryDelayMs?: RetryDelayFn;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
+  let direct = directHubRequest(input.token);
   return withControlDeadline(input.deadlineMs, input.what, (signal) =>
-    retryTransient(async () => jsonResponse(
-      await xmatrixRawResponse(webProxyPath(input.path), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${input.token}`,
-          ...(input.body ? { "content-type": "application/json" } : {}),
-        },
-        ...(input.body ? { body: input.body } : {}),
-        cache: "no-store",
+    retryTransient(async () => {
+      if (direct) {
+        try {
+          const response = await xmatrixRawResponse(`${direct.origin}${input.path}`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${input.token}`,
+              ...(input.body ? { "content-type": "application/json" } : {}),
+              ...direct.headers,
+            },
+            ...(input.body ? { body: input.body } : {}),
+            credentials: "omit",
+            cache: "default",
+            signal,
+          });
+          if (response.status !== 401 && response.status !== 426) {
+            return await jsonResponse(response, input.fallback, signal);
+          }
+          direct = null;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          if (error instanceof XMatrixApiError && error.status !== 0 && error.status !== 401 && error.status !== 426) {
+            throw error;
+          }
+          direct = null;
+        }
+      }
+      return await jsonResponse(
+        await xmatrixRawResponse(webProxyPath(input.path), {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${input.token}`,
+            ...(input.body ? { "content-type": "application/json" } : {}),
+          },
+          ...(input.body ? { body: input.body } : {}),
+          cache: "no-store",
+          signal,
+        }),
+        input.fallback,
         signal,
-      }),
-      input.fallback,
-      signal,
-    ), shouldRetryXMatrixQuery, input.retryDelayMs, signal),
+      );
+    }, shouldRetryXMatrixQuery, input.retryDelayMs, signal),
     input.signal,
   );
 }
@@ -234,13 +273,23 @@ function yieldToEventLoop(signal?: AbortSignal): Promise<void> {
   });
 }
 
-export async function sha256Blob(
+/**
+ * Computes a blob's lowercase SHA-256 digest and — whenever the blob exceeds
+ * one upload part — captures the intermediate 32-byte SHA-256 chaining state
+ * at every canonical part boundary in the exact same pass so parallel part
+ * uploads need zero extra hashing.
+ */
+export async function sha256BlobWithPartStates(
   blob: Blob,
   onProgress?: (progress: number) => void,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<PreparedBlobHash> {
   if (signal?.aborted) throw uploadCancelled();
+  const partBytes = relayV2BlobPartBytes(blob.size);
+  const needsPartStates = blob.size > partBytes;
+
   if (
+    !needsPartStates &&
     blob.size <= SUBTLE_HASH_MAX_BYTES &&
     typeof crypto !== "undefined" &&
     typeof crypto.subtle?.digest === "function"
@@ -250,17 +299,57 @@ export async function sha256Blob(
     const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
     if (signal?.aborted) throw uploadCancelled();
     onProgress?.(100);
-    return lowercaseHex(new Uint8Array(hashBuffer));
+    return { contentHash: lowercaseHex(new Uint8Array(hashBuffer)) };
   }
-  if (blob.size > SUBTLE_HASH_MAX_BYTES && typeof window !== "undefined" && typeof Worker === "function") {
+
+  if (
+    (needsPartStates || blob.size > SUBTLE_HASH_MAX_BYTES) &&
+    typeof window !== "undefined" &&
+    typeof Worker === "function"
+  ) {
     try {
-      const { hashBlobInWorker } = await import("./blob-sha256-worker-client");
-      return await hashBlobInWorker(blob, onProgress, signal);
+      const { hashBlobInWorkerWithParts } = await import("./blob-sha256-worker-client");
+      const result = await hashBlobInWorkerWithParts(
+        blob,
+        needsPartStates ? partBytes : undefined,
+        onProgress,
+        signal,
+      );
+      return {
+        contentHash: result.hash,
+        ...(result.partBytes !== undefined && result.partStates
+          ? { partBytes: result.partBytes, partStates: result.partStates }
+          : {}),
+      };
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") throw error;
       // Fall back to cooperative chunked hashing if Worker startup is blocked.
     }
   }
+
+  if (needsPartStates) {
+    const digest = new ResumableSha256();
+    const partStates: string[] = [];
+    let nextBoundary = partBytes;
+    for (let offset = 0; offset < blob.size; ) {
+      if (signal?.aborted) throw uploadCancelled();
+      const end = Math.min(blob.size, offset + HASH_CHUNK_BYTES, nextBoundary);
+      const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+      if (signal?.aborted) throw uploadCancelled();
+      digest.update(bytes);
+      offset = end;
+      if (offset === nextBoundary && offset < blob.size) {
+        partStates.push(digest.save());
+        nextBoundary += partBytes;
+      }
+      onProgress?.(Math.round((offset / blob.size) * 100));
+      if (offset < blob.size) {
+        await yieldToEventLoop(signal);
+      }
+    }
+    return { contentHash: digest.digest(), partBytes, partStates };
+  }
+
   const digest = sha256.create();
   for (let offset = 0; offset < blob.size; offset += HASH_CHUNK_BYTES) {
     if (signal?.aborted) throw uploadCancelled();
@@ -275,7 +364,16 @@ export async function sha256Blob(
       await yieldToEventLoop(signal);
     }
   }
-  return lowercaseHex(digest.digest());
+  return { contentHash: lowercaseHex(digest.digest()) };
+}
+
+/** @testonly */
+export async function sha256Blob(
+  blob: Blob,
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  return (await sha256BlobWithPartStates(blob, onProgress, signal)).contentHash;
 }
 
 export async function prepareMessageAttachmentUpload(input: {
@@ -283,6 +381,8 @@ export async function prepareMessageAttachmentUpload(input: {
   token: string;
   visibilityScopeId: string;
   mimeType: string;
+  /** Optional precomputed hash + part checkpoints (avoids hashing Page media twice). */
+  precomputedHash?: PreparedBlobHash;
   onProgress?: (progress: number) => void;
   /**
    * Handed the request once it can actually be aborted. Return false to say the
@@ -300,13 +400,14 @@ export async function prepareMessageAttachmentUpload(input: {
   retryDelayMs?: RetryDelayFn;
 }): Promise<PreparedMessageAttachmentUpload> {
   if (input.signal?.aborted) throw uploadCancelled();
-  const contentHash = await sha256Blob(
+  const hashResult = input.precomputedHash ?? await sha256BlobWithPartStates(
     input.file,
     (progress) => {
       input.onProgress?.(Math.max(1, Math.min(8, Math.round(progress * 0.08))));
     },
     input.signal,
   );
+  const contentHash = hashResult.contentHash;
   if (input.signal?.aborted) throw uploadCancelled();
   const intentId = randomId();
   const paths = relayV2BlobUploadPaths(intentId, input.visibilityScopeId);
@@ -330,7 +431,7 @@ export async function prepareMessageAttachmentUpload(input: {
     signal: input.signal,
   });
   const upload = (admitted.upload && typeof admitted.upload === "object" ? admitted.upload : {}) as {
-    finalPath?: unknown; partBytes?: unknown;
+    finalPath?: unknown; partBytes?: unknown; alreadyUploaded?: unknown;
   };
   if (upload.finalPath !== paths.single) {
     throw new Error("Attachment upload authority returned an invalid path");
@@ -339,10 +440,31 @@ export async function prepareMessageAttachmentUpload(input: {
     partBytes = upload.partBytes as number;
   }
 
-  /** One PUT of `body`, which starts `offset` bytes into the file, for progress. */
-  const put = (url: string, headers: Record<string, string>, body: Blob, offset: number) =>
+  if (upload.alreadyUploaded === true) {
+    input.onProgress?.(100);
+    return {
+      attachmentId: randomId(),
+      intentId,
+      visibilityScopeId: input.visibilityScopeId,
+      objectKey: `objects/${contentHash}`,
+      contentHash,
+      encodedBytes: input.file.size,
+      mimeType: input.mimeType,
+      name: input.file.name || "attachment",
+    };
+  }
+
+  /** One PUT of `body`, reporting bytes transferred via `onChunkProgress`. */
+  const put = (
+    url: string,
+    headers: Record<string, string>,
+    body: Blob,
+    onChunkProgress: (loadedBytes: number) => void,
+    requestSignal?: AbortSignal,
+  ) =>
     new Promise<void>((resolve, reject) => {
-    if (input.signal?.aborted) {
+    const activeSignal = requestSignal ?? input.signal;
+    if (activeSignal?.aborted) {
       reject(uploadCancelled());
       return;
     }
@@ -373,7 +495,7 @@ export async function prepareMessageAttachmentUpload(input: {
     };
     const cleanup = () => {
       clearStall();
-      input.signal?.removeEventListener("abort", onCallerAbort);
+      activeSignal?.removeEventListener("abort", onCallerAbort);
     };
     const armStall = () => {
       clearStall();
@@ -389,10 +511,7 @@ export async function prepareMessageAttachmentUpload(input: {
         armStall();
       }
       if (!event.lengthComputable || event.total <= 0) return;
-      const sent = offset + (event.loaded / event.total) * body.size;
-      input.onProgress?.(
-        Math.max(8, Math.min(99, 8 + Math.round((sent / input.file.size) * 91))),
-      );
+      onChunkProgress((event.loaded / event.total) * body.size);
     };
     request.onload = () => {
       cleanup();
@@ -411,20 +530,20 @@ export async function prepareMessageAttachmentUpload(input: {
     };
     request.onerror = () => {
       cleanup();
-      reject(input.signal?.aborted ? uploadCancelled() : transferLost("Failed to upload attachment", "network_error"));
+      reject(activeSignal?.aborted ? uploadCancelled() : transferLost("Failed to upload attachment", "network_error"));
     };
     request.onabort = () => {
       cleanup();
-      reject(stalled && !input.signal?.aborted ? transferLost("Attachment upload stalled", "upload_stalled") : uploadCancelled());
+      reject(stalled && !activeSignal?.aborted ? transferLost("Attachment upload stalled", "upload_stalled") : uploadCancelled());
     };
     // Registered only now: before `open` and the abort handler there is nothing
     // an abort could act on, and the send below would have gone out anyway.
-    if (input.signal?.aborted || input.onRequest?.(request) === false) {
+    if (activeSignal?.aborted || input.onRequest?.(request) === false) {
       cleanup();
       reject(uploadCancelled());
       return;
     }
-    input.signal?.addEventListener("abort", onCallerAbort, { once: true });
+    activeSignal?.addEventListener("abort", onCallerAbort, { once: true });
     // Armed before `send` as well: a connection that never emits a single
     // progress event is exactly the hang this bounds. A synchronous throw from
     // `send` must still disarm it, or the watchdog outlives the request.
@@ -439,27 +558,45 @@ export async function prepareMessageAttachmentUpload(input: {
   // The body goes to the Hub straight when this page may ask it directly: the Web's Worker reads a whole request
   // into memory before answering it, so through the Web the browser sees no progress while the Worker re-sends
   // the file, and a large one stalls out. The Hub streams it into storage as it arrives. A token or client the
-  // Hub does not take from here, or no answer across origins, sends it through the Web, as reads do — and so
-  // does every later part of the same file.
+  // Hub does not take from here, or no answer across origins before direct is confirmed, sends it through the Web.
   let direct = directHubRequest(input.token);
-  const send = async (path: string, body: Blob, offset: number) => {
+  let directConfirmed = false;
+  const send = async (
+    path: string,
+    body: Blob,
+    onChunkProgress: (loadedBytes: number) => void,
+    extraHeaders?: Record<string, string>,
+    requestSignal?: AbortSignal,
+  ) => {
     if (direct) {
       try {
-        await put(`${direct.origin}${path}`, direct.headers, body, offset);
+        await put(
+          `${direct.origin}${path}`,
+          extraHeaders ? { ...direct.headers, ...extraHeaders } : direct.headers,
+          body,
+          onChunkProgress,
+          requestSignal,
+        );
+        directConfirmed = true;
         return;
       } catch (error) {
-        if (!(error instanceof XMatrixApiError) || !(error.status === 401 || error.status === 426 ||
-            error.code === "network_error")) throw error;
+        const isAuthOrUpgrade = error instanceof XMatrixApiError && (error.status === 401 || error.status === 426);
+        const isUnconfirmedCors = !directConfirmed && error instanceof XMatrixApiError && error.code === "network_error";
+        if (!isAuthOrUpgrade && !isUnconfirmedCors) throw error;
         direct = null;
       }
     }
-    await put(webProxyPath(path), {}, body, offset);
+    await put(webProxyPath(path), extraHeaders ?? {}, body, onChunkProgress, requestSignal);
   };
 
   if (partBytes === undefined || input.file.size <= partBytes) {
-    await send(paths.single, input.file, 0);
+    await send(paths.single, input.file, (loadedBytes) => {
+      input.onProgress?.(
+        Math.max(8, Math.min(99, 8 + Math.round((loadedBytes / input.file.size) * 91))),
+      );
+    });
   } else {
-    await uploadInParts({ ...input, paths, partBytes, send });
+    await uploadInParts({ ...input, paths, partBytes, hashResult, send });
   }
 
   input.onProgress?.(100);
@@ -478,18 +615,28 @@ export async function prepareMessageAttachmentUpload(input: {
 /**
  * Sends a file larger than one request in parts, from wherever the Hub says
  * the upload stands: a part it already holds is not sent again, and a part
- * that fails transiently is sent again on its own. The Hub checks the file's
- * SHA-256 across the parts before publishing them.
+ * that fails transiently is sent again on its own. When both the Hub and the
+ * client's single-pass SHA-256 checkpoints agree on `partBytes`, parts upload
+ * concurrently (`MULTIPART_UPLOAD_CONCURRENCY` in flight) and the Hub proves
+ * the full SHA-256 induction chain before publishing.
  */
 async function uploadInParts(input: {
   file: File;
   token: string;
   paths: ReturnType<typeof relayV2BlobUploadPaths>;
   partBytes: number;
+  hashResult: PreparedBlobHash;
+  onProgress?: (progress: number) => void;
   signal?: AbortSignal;
   controlDeadlineMs?: number;
   retryDelayMs?: RetryDelayFn;
-  send: (path: string, body: Blob, offset: number) => Promise<void>;
+  send: (
+    path: string,
+    body: Blob,
+    onChunkProgress: (loadedBytes: number) => void,
+    extraHeaders?: Record<string, string>,
+    requestSignal?: AbortSignal,
+  ) => Promise<void>;
 }): Promise<void> {
   if (input.signal?.aborted) throw uploadCancelled();
   const controlMs = input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS;
@@ -504,22 +651,124 @@ async function uploadInParts(input: {
   });
   if (status.complete === true) return;
   const partBytes = status.partBytes;
-  if (partBytes !== input.partBytes || status.partCount !== relayV2BlobPartCount(input.file.size, partBytes) ||
+  const partCount = relayV2BlobPartCount(input.file.size, input.partBytes);
+  if (partBytes !== input.partBytes || status.partCount !== partCount ||
       !Number.isSafeInteger(status.uploadedParts) || (status.uploadedParts as number) < 0) {
     throw new Error("Attachment upload authority returned an invalid multipart upload");
   }
-  const partCount = status.partCount as number;
-  for (let part = (status.uploadedParts as number) + 1; part <= partCount; part += 1) {
-    if (input.signal?.aborted) throw uploadCancelled();
-    const offset = (part - 1) * partBytes;
-    const body = input.file.slice(offset, Math.min(input.file.size, offset + partBytes));
-    await retryTransient(
-      () => input.send(input.paths.part(part), body, offset),
-      (failures, error) => failures + 1 < PART_ATTEMPTS && isTransientFailure(error),
-      input.retryDelayMs,
-      input.signal,
-    );
+
+  const uploadedSet = new Set<number>();
+  if (Array.isArray(status.uploadedPartNumbers)) {
+    for (const num of status.uploadedPartNumbers) {
+      if (Number.isSafeInteger(num) && num >= 1 && num <= partCount) uploadedSet.add(num);
+    }
+  } else {
+    for (let part = 1; part <= (status.uploadedParts as number); part += 1) uploadedSet.add(part);
   }
+
+  const partSizeOf = (part: number) => {
+    const offset = (part - 1) * partBytes;
+    return Math.min(input.file.size, offset + partBytes) - offset;
+  };
+
+  let completedBytes = 0;
+  for (const part of uploadedSet) completedBytes += partSizeOf(part);
+  const inFlightBytes = new Map<number, number>();
+  let maxReportedPercent = 8;
+  const reportAggregateProgress = () => {
+    let activeBytes = 0;
+    for (const loaded of inFlightBytes.values()) activeBytes += loaded;
+    const totalSent = Math.min(input.file.size, completedBytes + activeBytes);
+    const percent = Math.max(8, Math.min(99, 8 + Math.round((totalSent / input.file.size) * 91)));
+    if (percent > maxReportedPercent) {
+      maxReportedPercent = percent;
+      input.onProgress?.(percent);
+    }
+  };
+
+  const canParallel =
+    status.parallelParts === true &&
+    input.hashResult.partBytes === partBytes &&
+    Array.isArray(input.hashResult.partStates) &&
+    input.hashResult.partStates.length === partCount - 1;
+
+  if (canParallel) {
+    const partStates = input.hashResult.partStates!;
+    const pendingParts: number[] = [];
+    for (let part = 1; part <= partCount; part += 1) {
+      if (!uploadedSet.has(part)) pendingParts.push(part);
+    }
+    const batchController = new AbortController();
+    const onParentAbort = () => batchController.abort(uploadCancelled());
+    if (input.signal?.aborted) {
+      onParentAbort();
+    } else {
+      input.signal?.addEventListener("abort", onParentAbort, { once: true });
+    }
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < pendingParts.length) {
+        if (batchController.signal.aborted) throw uploadCancelled();
+        const part = pendingParts[cursor++]!;
+        const offset = (part - 1) * partBytes;
+        const body = input.file.slice(offset, Math.min(input.file.size, offset + partBytes));
+        const inState = part === 1 ? SHA256_INITIAL_STATE : partStates[part - 2]!;
+        const headers = { [RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER]: inState };
+        await retryTransient(
+          () => {
+            inFlightBytes.set(part, 0);
+            return input.send(
+              input.paths.part(part),
+              body,
+              (loadedBytes) => {
+                inFlightBytes.set(part, loadedBytes);
+                reportAggregateProgress();
+              },
+              headers,
+              batchController.signal,
+            );
+          },
+          (failures, error) => failures + 1 < PART_ATTEMPTS && isTransientFailure(error),
+          input.retryDelayMs,
+          batchController.signal,
+        );
+        inFlightBytes.delete(part);
+        completedBytes += body.size;
+        reportAggregateProgress();
+      }
+    };
+    try {
+      const workerCount = Math.min(MULTIPART_UPLOAD_CONCURRENCY, pendingParts.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    } catch (error) {
+      batchController.abort(error);
+      throw input.signal?.aborted ? uploadCancelled() : error;
+    } finally {
+      input.signal?.removeEventListener("abort", onParentAbort);
+    }
+  } else {
+    for (let part = (status.uploadedParts as number) + 1; part <= partCount; part += 1) {
+      if (input.signal?.aborted) throw uploadCancelled();
+      const offset = (part - 1) * partBytes;
+      const body = input.file.slice(offset, Math.min(input.file.size, offset + partBytes));
+      await retryTransient(
+        () => {
+          inFlightBytes.set(part, 0);
+          return input.send(input.paths.part(part), body, (loadedBytes) => {
+            inFlightBytes.set(part, loadedBytes);
+            reportAggregateProgress();
+          });
+        },
+        (failures, error) => failures + 1 < PART_ATTEMPTS && isTransientFailure(error),
+        input.retryDelayMs,
+        input.signal,
+      );
+      inFlightBytes.delete(part);
+      completedBytes += body.size;
+      reportAggregateProgress();
+    }
+  }
+
   await replayControlJson({
     path: input.paths.complete,
     token: input.token,

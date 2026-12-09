@@ -158,3 +158,48 @@ test('a storage outage while creating an intent is a retryable 503 that names no
   const defect = new Error('relation "content_intents" does not exist');
   await assert.rejects(create(async () => { throw defect; }), (error) => error === defect);
 });
+
+test('upload intent creation advertises 8 MiB fast parts and alreadyUploaded when R2 already holds verified bytes', async () => {
+  const { immutableContentObjectKey } = await import('@xmatrix/protocol');
+  const scope = 'space:space-1';
+  const objectKey = immutableContentObjectKey(scope, HASH);
+  const makeIntent = (bucket) => handleRelayR2UploadIntentCreate({
+    request: new Request('https://internal/intent', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'req-dedup',
+        intentId: 'intent-dedup',
+        visibilityScopeId: scope,
+        contentHash: HASH,
+        encodedSize: 3,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+    }),
+    principal: { kind: 'user', id: 'user' },
+    content: {
+      async createIntent() {
+        return {
+          intentId: 'intent-dedup',
+          scopeId: scope,
+          contentHash: HASH,
+          checksum: HASH,
+          objectKey,
+          encodedBytes: 3,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          state: 'pending',
+          version: 1,
+        };
+      },
+    },
+    bucket,
+  });
+
+  const freshPayload = await (await makeIntent({ async head() { return null; } })).json();
+  assert.equal(freshPayload.upload.partBytes, 8 * 1024 * 1024);
+  assert.equal(freshPayload.upload.parallelParts, true);
+  assert.equal(freshPayload.upload.alreadyUploaded, false);
+
+  const dedupPayload = await (await makeIntent({ async head(key) { assert.equal(key, objectKey); return storedObject(); } })).json();
+  assert.equal(dedupPayload.upload.alreadyUploaded, true);
+});

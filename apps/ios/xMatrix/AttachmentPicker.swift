@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ImageIO
 import PhotosUI
@@ -14,7 +15,7 @@ enum AttachmentStagingError: Error, Equatable {
     case capacityReached
 }
 
-struct StagedAttachment {
+struct StagedAttachment: Sendable {
     let token: String
     let fileURL: URL
     let directoryURL: URL
@@ -61,6 +62,13 @@ final class AttachmentStagingStore: @unchecked Sendable {
         let rawName = suggestedName?.isEmpty == false ? suggestedName! : sourceURL.lastPathComponent
         return try stageFile(rawName: rawName, fallbackExtension: sourceURL.pathExtension) { destination in
             try FileManager.default.copyItem(at: sourceURL, to: destination)
+        }
+    }
+
+    func stage(moving sourceURL: URL, suggestedName: String? = nil) throws -> StagedAttachment {
+        let rawName = suggestedName?.isEmpty == false ? suggestedName! : sourceURL.lastPathComponent
+        return try stageFile(rawName: rawName, fallbackExtension: sourceURL.pathExtension) { destination in
+            try FileManager.default.moveItem(at: sourceURL, to: destination)
         }
     }
 
@@ -193,6 +201,74 @@ final class AttachmentStagingStore: @unchecked Sendable {
             return "\(component).\(ext)"
         }
         return component
+    }
+}
+
+struct VideoExportDecision: Equatable {
+    let shouldExport: Bool
+    let presetName: String?
+}
+
+/// Pure decision policy for hardware-accelerated iOS VideoToolbox export before
+/// handing picked videos to WebKit. Shrinking raw 4K/60fps HDR `.mov` clips
+/// (often 50-150 Mbps) to 720p H.264 faststart `.mp4` (~3-4 Mbps) cuts mobile
+/// upload payload size 8x-15x and moves the `moov` atom to byte 0 for instant
+/// Range streaming playback, while avoiding any WebKit JS/RAM pressure.
+enum VideoCompressionPolicy {
+    static let skipSmallMP4Bytes: Int64 = 8 * 1024 * 1024
+    static let minRemuxMovBytes: Int64 = 2 * 1024 * 1024
+    static let maxPassthroughBitrateBps: Float = 4_000_000
+    static let maxPassthroughDimension: CGFloat = 1280
+    static let exportTimeoutNanoseconds: UInt64 = 45 * 1_000_000_000
+
+    static func isVideo(typeIdentifier: String, fileExtension: String?) -> Bool {
+        if let type = UTType(typeIdentifier), type.conforms(to: .movie) {
+            return true
+        }
+        let ext = fileExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased() ?? ""
+        return ["mov", "mp4", "m4v", "qt", "avi", "mkv", "webm"].contains(ext)
+    }
+
+    static func decide(
+        fileSizeBytes: Int64,
+        fileExtension: String?,
+        width: CGFloat,
+        height: CGFloat,
+        estimatedBitrateBps: Float
+    ) -> VideoExportDecision {
+        guard fileSizeBytes > 0 else {
+            return VideoExportDecision(shouldExport: false, presetName: nil)
+        }
+        let ext = fileExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased() ?? ""
+        let isMP4 = ext == "mp4"
+        let maxDim = max(abs(width), abs(height))
+        if isMP4 && fileSizeBytes <= skipSmallMP4Bytes {
+            return VideoExportDecision(shouldExport: false, presetName: nil)
+        }
+        let highResolution = maxDim > maxPassthroughDimension
+        let highBitrate = estimatedBitrateBps > maxPassthroughBitrateBps
+        if highResolution || highBitrate || fileSizeBytes > skipSmallMP4Bytes {
+            return VideoExportDecision(
+                shouldExport: true,
+                presetName: highResolution ? AVAssetExportPreset1280x720 : AVAssetExportPresetMediumQuality
+            )
+        }
+        if !isMP4 && fileSizeBytes > minRemuxMovBytes {
+            return VideoExportDecision(shouldExport: true, presetName: AVAssetExportPresetPassthrough)
+        }
+        return VideoExportDecision(shouldExport: false, presetName: nil)
+    }
+
+    static func shouldKeepExportedFile(
+        originalBytes: Int64,
+        exportedBytes: Int64,
+        originalExtension: String?,
+        presetName: String
+    ) -> Bool {
+        guard exportedBytes > 0, originalBytes > 0 else { return false }
+        if exportedBytes < originalBytes { return true }
+        let ext = originalExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased() ?? ""
+        return presetName == AVAssetExportPresetPassthrough && ext != "mp4" && exportedBytes <= originalBytes + 64 * 1024
     }
 }
 
@@ -424,6 +500,121 @@ final class NativeAttachmentPicker: NSObject {
             : url.pathExtension
         let name = AttachmentStagingStore.sanitizedFilename(rawName, fallbackExtension: ext)
         return try store.stage(copying: url, suggestedName: name)
+    }
+
+    /// Exports large or high-bitrate videos to faststart H.264 `.mp4` using
+    /// Apple's hardware VideoToolbox encoder (`AVAssetExportSession`), then
+    /// atomically moves the smaller result into `store`. Falls back to the
+    /// original staged copy on timeout, unsupported asset, or zero savings.
+    nonisolated static func optimizeStagedVideoIfNeeded(
+        staged: StagedAttachment,
+        typeIdentifier: String,
+        into store: AttachmentStagingStore
+    ) async -> StagedAttachment {
+        guard VideoCompressionPolicy.isVideo(
+            typeIdentifier: typeIdentifier,
+            fileExtension: staged.fileURL.pathExtension
+        ) else {
+            return staged
+        }
+        let originalSize = (try? FileManager.default.attributesOfItem(atPath: staged.fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard originalSize > 0 else { return staged }
+
+        let asset = AVURLAsset(url: staged.fileURL)
+        guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
+            return staged
+        }
+        let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+        let transform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+        let transformed = naturalSize.applying(transform)
+        let bitrate = (try? await videoTrack.load(.estimatedDataRate)) ?? 0
+
+        let decision = VideoCompressionPolicy.decide(
+            fileSizeBytes: originalSize,
+            fileExtension: staged.fileURL.pathExtension,
+            width: abs(transformed.width),
+            height: abs(transformed.height),
+            estimatedBitrateBps: bitrate
+        )
+        guard decision.shouldExport, let preferredPreset = decision.presetName else {
+            return staged
+        }
+
+        let presetCandidates = preferredPreset == AVAssetExportPreset1280x720
+            ? [AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality]
+            : [preferredPreset]
+
+        var chosenPreset: String?
+        for preset in presetCandidates {
+            if AVAssetExportSession(asset: asset, presetName: preset) != nil {
+                chosenPreset = preset
+                break
+            }
+        }
+        guard let exportPreset = chosenPreset else { return staged }
+
+        let tempOutput = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xmatrix-video-export-\(UUID().uuidString.lowercased()).mp4")
+        defer { try? FileManager.default.removeItem(at: tempOutput) }
+
+        let exported = await exportVideoWithTimeout(
+            sourceURL: staged.fileURL,
+            presetName: exportPreset,
+            outputURL: tempOutput,
+            timeoutNanoseconds: VideoCompressionPolicy.exportTimeoutNanoseconds
+        )
+        guard exported else { return staged }
+
+        let exportedSize = (try? FileManager.default.attributesOfItem(atPath: tempOutput.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard VideoCompressionPolicy.shouldKeepExportedFile(
+            originalBytes: originalSize,
+            exportedBytes: exportedSize,
+            originalExtension: staged.fileURL.pathExtension,
+            presetName: exportPreset
+        ) else {
+            return staged
+        }
+
+        let base = ((staged.name as NSString).lastPathComponent as NSString).deletingPathExtension
+        let mp4Name = AttachmentStagingStore.sanitizedFilename(
+            base.isEmpty ? "video.mp4" : "\(base).mp4",
+            fallbackExtension: "mp4"
+        )
+        guard let optimized = try? store.stage(moving: tempOutput, suggestedName: mp4Name) else {
+            return staged
+        }
+        store.release(token: staged.token)
+        return optimized
+    }
+
+    nonisolated private static func exportVideoWithTimeout(
+        sourceURL: URL,
+        presetName: String,
+        outputURL: URL,
+        timeoutNanoseconds: UInt64
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                let asset = AVURLAsset(url: sourceURL)
+                guard let session = AVAssetExportSession(asset: asset, presetName: presetName) else {
+                    return false
+                }
+                session.shouldOptimizeForNetworkUse = true
+                do {
+                    try await session.export(to: outputURL, as: .mp4)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
     }
 
     func presentOpenPanel(
@@ -711,7 +902,21 @@ extension NativeAttachmentPicker: PHPickerViewControllerDelegate {
                     suggestedName: suggestedName,
                     into: stagingStore
                 )
-                completion(.staged(staged.fileURL))
+                if VideoCompressionPolicy.isVideo(
+                    typeIdentifier: typeIdentifier,
+                    fileExtension: staged.fileURL.pathExtension
+                ) {
+                    Task.detached(priority: .userInitiated) {
+                        let optimized = await optimizeStagedVideoIfNeeded(
+                            staged: staged,
+                            typeIdentifier: typeIdentifier,
+                            into: stagingStore
+                        )
+                        completion(.staged(optimized.fileURL))
+                    }
+                } else {
+                    completion(.staged(staged.fileURL))
+                }
             } catch AttachmentStagingError.capacityReached {
                 completion(.capacityReached)
             } catch {
@@ -750,7 +955,16 @@ extension NativeAttachmentPicker: UIImagePickerControllerDelegate, UINavigationC
             let stagedURL: URL?
             if let mediaURL {
                 let ext = mediaURL.pathExtension.isEmpty ? "mov" : mediaURL.pathExtension
-                stagedURL = (try? stagingStore.stage(copying: mediaURL, suggestedName: "video-\(Self.timestampStem()).\(ext)"))?.fileURL
+                if let copied = try? stagingStore.stage(copying: mediaURL, suggestedName: "video-\(Self.timestampStem()).\(ext)") {
+                    let optimized = await Self.optimizeStagedVideoIfNeeded(
+                        staged: copied,
+                        typeIdentifier: UTType.movie.identifier,
+                        into: stagingStore
+                    )
+                    stagedURL = optimized.fileURL
+                } else {
+                    stagedURL = nil
+                }
             } else if let imageURL {
                 stagedURL = (try? stagingStore.stage(copying: imageURL))?.fileURL
             } else if let originalImage, let data = Self.normalizedImageData(originalImage) {

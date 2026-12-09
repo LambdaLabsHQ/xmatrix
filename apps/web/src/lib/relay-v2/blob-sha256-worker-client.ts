@@ -1,9 +1,16 @@
-export function hashBlobInWorker(
+export interface WorkerBlobHashResult {
+  readonly hash: string;
+  readonly partBytes?: number;
+  readonly partStates?: readonly string[];
+}
+
+export function hashBlobInWorkerWithParts(
   blob: Blob,
+  partBytes?: number,
   onProgress?: (progress: number) => void,
   signal?: AbortSignal,
-): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
+): Promise<WorkerBlobHashResult> {
+  return new Promise<WorkerBlobHashResult>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Upload cancelled", "AbortError"));
       return;
@@ -22,11 +29,11 @@ export function hashBlobInWorker(
       worker.onerror = null;
       worker.terminate();
     };
-    const finishResolve = (hash: string) => {
+    const finishResolve = (result: WorkerBlobHashResult) => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(hash);
+      resolve(result);
     };
     const finishReject = (error: unknown) => {
       if (settled) return;
@@ -37,13 +44,25 @@ export function hashBlobInWorker(
     const onAbort = () => finishReject(new DOMException("Upload cancelled", "AbortError"));
     signal?.addEventListener("abort", onAbort, { once: true });
     worker.onmessage = (
-      event: MessageEvent<{ type?: string; progress?: number; hash?: string; message?: string }>,
+      event: MessageEvent<{
+        type?: string;
+        progress?: number;
+        hash?: string;
+        partBytes?: number;
+        partStates?: readonly string[];
+        message?: string;
+      }>,
     ) => {
       const data = event.data;
       if (data?.type === "progress" && typeof data.progress === "number") {
         onProgress?.(data.progress);
       } else if (data?.type === "done" && typeof data.hash === "string") {
-        finishResolve(data.hash);
+        finishResolve({
+          hash: data.hash,
+          ...(typeof data.partBytes === "number" && Array.isArray(data.partStates)
+            ? { partBytes: data.partBytes, partStates: data.partStates }
+            : {}),
+        });
       } else if (data?.type === "error") {
         finishReject(new Error(data.message || "Failed to hash attachment"));
       }
@@ -51,6 +70,6 @@ export function hashBlobInWorker(
     worker.onerror = (event) => {
       finishReject(new Error(event.message || "Attachment hash worker failed"));
     };
-    worker.postMessage({ blob });
+    worker.postMessage(partBytes === undefined ? { blob } : { blob, partBytes });
   });
 }
