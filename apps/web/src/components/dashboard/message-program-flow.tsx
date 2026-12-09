@@ -1,15 +1,16 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { PageProgramStatus } from "@xmatrix/protocol";
+import type { ConnectorInvocation, PageProgramStatus } from "@xmatrix/protocol";
 
-import { drawProgramBranches, drawProgramFlow, type DrawnProgramFlow } from "@/components/pages/program-flow";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { parseConnectorReplCell } from "@/lib/evaluated-value";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { useNow } from "./agent-work-intent";
+import { ConnectorEvaluationCell } from "./connector-evaluation-cell";
+import { ProgramEvaluationPanel } from "./program-evaluation-panel";
+import type { TimelineItem } from "./workspace-shell-message-model";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 
 interface MessageProgramContextValue {
@@ -19,10 +20,10 @@ interface MessageProgramContextValue {
 }
 
 /**
- * The flow of each program a message carries (program-flow.ts), drawn over its
- * own Norn block: what the program has asked, what it waits for now and what
- * it does next. A block that is only shown, in a message that is no program (or
- * alongside `norn run` blocks), has none.
+ * The live evaluation state of each Norn program a message carries, fused directly
+ * below its code block as an Interpreter Cell (`In → Effects → Next / ⇒ Out`).
+ * A block that is only shown, in a message that is no program (or alongside
+ * `norn run` blocks), has none.
  */
 const MessageProgramContext = createContext<MessageProgramContextValue | null>(null);
 
@@ -32,39 +33,11 @@ export function useMessageProgramFlow(language: string, runBlockIndex: number | 
   const found = ctx.hasRunBlocks
     ? (runBlockIndex === null ? undefined : ctx.programs.find((program) => (program.blockIndex ?? 0) === runBlockIndex))
     : ctx.programs[0];
-  return found ? <ProgramFlowView program={found} render={ctx.render} /> : null;
+  return found ? <ProgramEvaluationPanel program={found} render={ctx.render} /> : null;
 }
 
 /** Whether a message's text has a Norn block of its own: only such a message can be a program. */
 export const carriesNornBlock = (body: string): boolean => /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t][^\n]*)?$/mu.test(body);
-
-function ProgramFlowView({ program, render }: {
-  program: PageProgramStatus;
-  /** Draws what a request asks as the conversation draws a message's words: a Page or Channel it names is a link. */
-  render: (text: string) => ReactNode;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const [texts, setTexts] = useState<DrawnProgramFlow["texts"]>([]);
-  // The time a step has left is told to the minute, so only a running/draining program with an open deadline needs minute ticks.
-  const hasOpenDeadline = (program.state === "running" || program.state === "draining")
-    && program.requests.some((request) => request.outcome === null && Boolean(request.by));
-  const minuteNow = useNow(60_000, hasOpenDeadline);
-  useLayoutEffect(() => {
-    if (!host.current) return;
-    const drawn = drawProgramFlow(program, { richText: true });
-    const nodes: Node[] = [drawn.root];
-    if (program.branches?.length) {
-      nodes.push(drawProgramBranches(program.branches, () => {}));
-    }
-    host.current.replaceChildren(...nodes);
-    setTexts(drawn.texts);
-  }, [program, minuteNow]);
-  return (
-    <div ref={host} className="message-program-flow mt-4 block rounded-t-[10px] border-b border-[color-mix(in_oklch,var(--foreground)_7%,transparent)] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-[1em] pt-[0.55em] pb-[0.6em] text-[0.9em] empty:hidden" data-testid="message-program-flow">
-      {texts.map((place, index) => createPortal(render(place.text), place.at, String(index)))}
-    </div>
-  );
-}
 
 /** Shared live query for a Flow message's `norn run` programs across both read mode and `LiveBlockEditor` edit mode. */
 export function useChannelMessagePrograms({
@@ -97,7 +70,7 @@ export function useChannelMessagePrograms({
   return query.data ?? [];
 }
 
-export function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunBlocks, render, children }: {
+function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunBlocks, render, children }: {
   spaceId: string;
   /** The message: its programs are known by the message that carries them. */
   programId: string;
@@ -115,4 +88,71 @@ export function MessageProgramFlowProvider({ spaceId, programId, token, userId, 
     [programs, hasRunBlocks, render],
   );
   return <MessageProgramContext.Provider value={value}>{children}</MessageProgramContext.Provider>;
+}
+
+/**
+ * Unified executable block surface for Flow messages: renders standalone REPL gateway
+ * invocations as `<ConnectorEvaluationCell />` and Norn program blocks wrapped in
+ * `<MessageProgramFlowProvider />`, falling back to ordinary prose children otherwise.
+ */
+export function ExecutableBlockSurface({
+  displayBody,
+  connectorInvocation,
+  connectorResults,
+  allowReplCell,
+  channelId,
+  programSpaceId,
+  messageId,
+  token,
+  userId,
+  hasRunBlocks,
+  renderProgramText,
+  onOpenInternalAppLink,
+  children,
+}: {
+  displayBody: string;
+  connectorInvocation?: ConnectorInvocation;
+  connectorResults?: readonly TimelineItem[];
+  allowReplCell: boolean;
+  channelId?: string;
+  programSpaceId?: string;
+  messageId?: string;
+  token: string | null;
+  userId: string;
+  hasRunBlocks: boolean;
+  renderProgramText: (text: string) => ReactNode;
+  onOpenInternalAppLink?: (href: string) => boolean;
+  children: ReactNode;
+}) {
+  const connectorReplCell = useMemo(
+    () => (allowReplCell ? parseConnectorReplCell(displayBody, connectorInvocation) : null),
+    [allowReplCell, displayBody, connectorInvocation],
+  );
+  if (connectorReplCell) {
+    return (
+      <ConnectorEvaluationCell
+        cell={connectorReplCell}
+        rawCommand={displayBody}
+        results={connectorResults}
+        {...(channelId ? { channelId } : {})}
+        token={token}
+        onOpenInternalAppLink={onOpenInternalAppLink}
+      />
+    );
+  }
+  if (programSpaceId && token && messageId) {
+    return (
+      <MessageProgramFlowProvider
+        spaceId={programSpaceId}
+        programId={messageId}
+        token={token}
+        userId={userId}
+        hasRunBlocks={hasRunBlocks}
+        render={renderProgramText}
+      >
+        {children}
+      </MessageProgramFlowProvider>
+    );
+  }
+  return <>{children}</>;
 }

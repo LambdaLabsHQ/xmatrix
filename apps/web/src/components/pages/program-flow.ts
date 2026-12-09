@@ -1,4 +1,5 @@
 import { staticFace, type PageProgramBranchStatus, type PageProgramRequest, type PageProgramStatus, type PageProgramStep } from "@xmatrix/protocol";
+import { formatDurationMs, summarizeEvaluatedText } from "@/lib/evaluated-value";
 
 /**
  * A program drawn as its flow (docs/architecture/norn-host.md, "What it does
@@ -37,10 +38,18 @@ const left = (until: string | null, now: number, doing: string): string => {
 
 /** A request as a row of the program's steps, at `now`. */
 export function programStep(request: PageProgramRequest, now: number): ProgramStep {
-  const { holder, text } = request;
-  if (request.outcome === null) return { state: "working", holder, text, note: left(request.by, now, "working") };
-  if (request.outcome === "answered") return { state: "answered", holder, text, note: request.reply ?? "" };
-  return { state: "failed", holder, text, note: [ENDED[request.outcome], request.reply].filter(Boolean).join(" · ") };
+  const { holder, text, effect } = request;
+  const displayText = effect
+    ? `${effect.binding ? `${effect.binding} ← ` : ""}${effect.method ? `${effect.method} ` : ""}${effect.target ?? effect.action}${effect.select ? ` (${effect.select})` : ""}`
+    : text;
+  if (request.outcome === null) return { state: "working", holder, text: displayText, note: left(request.by, now, "working") };
+  if (request.outcome === "answered") {
+    const note = effect
+      ? [effect.shape, formatDurationMs(request.durationMs)].filter(Boolean).join(" · ") || "done"
+      : request.reply ?? "";
+    return { state: "answered", holder, text: displayText, note };
+  }
+  return { state: "failed", holder, text: displayText, note: [ENDED[request.outcome], request.reply].filter(Boolean).join(" · ") };
 }
 
 /** How the program stands below its steps, or null while its steps say it all. */
@@ -48,7 +57,14 @@ export function programFooter(program: PageProgramStatus | undefined): { state: 
   if (program?.problem) return { state: "problem", text: program.problem.split("\n")[0]!.replace(/^\d+:\d+\s+/u, "") };
   if (!program || program.state === "not_started") return { state: "starting", text: "starting…" };
   if (program.state === "draining") return { state: "draining", text: "Stopping after in-flight work finishes" };
-  if (program.state === "completed") return { state: "finished", text: program.result || "finished" };
+  if (program.state === "completed") {
+    if (program.evaluated) {
+      const duration = formatDurationMs(program.durationMs);
+      const summary = summarizeEvaluatedText(program.evaluated);
+      return { state: "finished", text: `⇒ ${summary}${duration ? ` · ${duration}` : ""}` };
+    }
+    return { state: "finished", text: program.result || "finished" };
+  }
   if (program.state === "failed") return { state: "stopped", text: program.result || "stopped" };
   return program.next?.length || program.requests.some((request) => request.outcome === null) ? null : { state: "running", text: "running" };
 }
@@ -88,10 +104,12 @@ function el(className: string, text?: string): HTMLElement {
   return node;
 }
 
-/** An Agent by the harness its request names (`@claude`): its face, or its first letter where it has none. */
-function holderFace(holder: string): HTMLElement {
-  const name = holder.replace(/^@/u, "");
-  const face = staticFace({ kind: "agent", harness: name, name });
+/** An Agent or App face: uses the app icon when `effect` identifies a connected app. */
+function holderFace(holder: string, effect?: PageProgramRequest["effect"]): HTMLElement {
+  const name = effect ? effect.appName : holder.replace(/^@/u, "");
+  const face = effect
+    ? staticFace({ kind: "app", id: effect.appId, name: effect.appName })
+    : staticFace({ kind: "agent", harness: name, name });
   if (!face?.imageUrl) return el("program-flow-mark program-flow-face", face?.initials ?? name.slice(0, 1).toUpperCase());
   const image = document.createElement("img");
   image.className = "program-flow-mark program-flow-face";
@@ -197,7 +215,7 @@ export function drawProgramFlow(program: PageProgramStatus | undefined, options:
     if (request.outcome === null && next.length) continue;
     const past = programStep(request, now);
     // A request that has ended is history: its first line names it.
-    steps.append(step("ask", past.state, holderFace(past.holder), [el("program-flow-title", past.holder.replace(/^@/u, "")),
+    steps.append(step("ask", past.state, holderFace(past.holder, request.effect), [el("program-flow-title", request.effect ? request.effect.appName : past.holder.replace(/^@/u, "")),
       el("program-flow-text", firstLine(past.text)), note(firstLine(past.note))]));
   }
   draw(next, steps, program?.state === "running");
