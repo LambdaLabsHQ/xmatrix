@@ -4176,7 +4176,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
   --app-ask-ink: var(--muted-foreground);
   --app-ask-tint: color-mix(in oklch, var(--foreground) 3.5%, var(--app-panel-paper, oklch(0.976 0.005 85)));
   position: relative;
-  padding: 15px 16px 14px;
+  padding: 14px 16px;
   border-radius: 10px !important;
   background: var(--app-ask-tint);
   box-shadow: none;
@@ -4210,7 +4210,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-
 .xmatrix-app .app-ask-card[data-ask-card="open"],
 .xmatrix-app .app-channel-approvals {
   --app-ask-ink: var(--m-ink-attention, var(--accent));
-  --app-ask-tint: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 14%, var(--app-panel-paper, oklch(0.976 0.005 85)));
+  --app-ask-tint: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 12%, var(--app-panel-paper, oklch(0.976 0.005 85)));
 }
 
 .xmatrix-app .app-ask-card-kicker {
