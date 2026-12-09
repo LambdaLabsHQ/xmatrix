@@ -576,12 +576,12 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   await page.setViewportSize({ width: 1440, height: 900 });
   const updatedPage = { ...PAGE, pageId: "p-updated", title: "Realtime Flow" };
   const legacyUpdatedPage = { ...PAGE, pageId: "p-legacy-updated", title: "Legacy Link Page" };
-  const readPage = { ...PAGE, pageId: "p-read", title: "Design Spec" };
+  const readPage = { ...PAGE, pageId: "55555555-5555-4555-8555-555555555555", title: "Design Spec" };
   const wholeReadPage = { ...PAGE, pageId: "p-whole-read", title: "Workspace Guide", summary: { text: "Current workspace guidelines.", revision: 4, at: E2E_NOW } };
 
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, historyHeadSequence: 1 }] });
   await fixtureJson(page, "activity-history", "**/api/xmatrix/channels/channel-general/history**", {
-    messages: [{ messageId: "m-activity", channelId: E2E_CHANNEL.id, sequence: 1, body: "Shipped the fix and updated Memory.", sentAt: E2E_NOW, from: AGENT }],
+    messages: [{ messageId: "m-activity", channelId: E2E_CHANNEL.id, sequence: 1, body: `Shipped the fix, checked page:${readPage.pageId} and updated Memory.`, sentAt: E2E_NOW, from: AGENT }],
     hasMore: false,
   });
   await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
@@ -592,7 +592,7 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
       { linkId: "l-upd", conversationId: E2E_CHANNEL.id, pageId: updatedPage.pageId, blockId: "itinerary", source: "edit", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
       { linkId: "l-legacy", conversationId: E2E_CHANNEL.id, pageId: legacyUpdatedPage.pageId, blockId: "itinerary", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
       { linkId: "l-read", conversationId: E2E_CHANNEL.id, pageId: readPage.pageId, blockId: "stay", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
-      { linkId: "l-whole", conversationId: E2E_CHANNEL.id, pageId: wholeReadPage.pageId, blockId: "", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      { linkId: "l-whole", conversationId: E2E_CHANNEL.id, pageId: wholeReadPage.pageId, blockId: "", source: "manual", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
     ],
   });
 
@@ -608,10 +608,10 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   await fixtureJson(page, "p-legacy-prev", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-legacy-updated\?revision=3$/u, {
     page: { ...legacyUpdatedPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
   });
-  await fixtureJson(page, "p-read-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-read$/u, {
+  await fixtureJson(page, "p-read-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/55555555-5555-4555-8555-555555555555$/u, {
     page: { ...readPage, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
   });
-  await fixtureJson(page, "p-read-prev", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-read\?revision=3$/u, {
+  await fixtureJson(page, "p-read-prev", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/55555555-5555-4555-8555-555555555555\?revision=3$/u, {
     page: { ...readPage, headRevision: 3, body: BEFORE, revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: ["other-channel"], createdAt: E2E_NOW } },
   });
   await fixtureJson(page, "p-whole-head", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-whole-read$/u, {
@@ -638,15 +638,15 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   await expect(legacyWin.getByTestId("memory-live-window-diff")).toBeVisible();
 
   // 3. Read link from another Flow's revision displays "Memory read" and defaults to the live readable section body.
-  const readWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-read"]');
+  const readWin = page.locator(`[data-testid="memory-live-window"][data-page-id="${readPage.pageId}"]`);
   await expect(readWin.getByTestId("memory-live-window-badge")).toHaveText("Memory read");
   await expect(readWin.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(readWin.getByTestId("memory-live-window-body")).toContainText("Two weeks in Ubud, then Canggu.");
   await expect(readWin.getByTestId("memory-live-window-diff")).toHaveCount(0);
 
-  // 4. Whole-page read slip renders "Memory read" badge cleanly.
+  // 4. Confirmed whole-page linked slip renders "Memory linked" badge cleanly.
   const wholeRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-whole-read"]');
-  await expect(wholeRef.getByTestId("flow-linked-memory-badge")).toHaveText("Memory read");
+  await expect(wholeRef.getByTestId("flow-linked-memory-badge")).toHaveText("Memory linked");
 
   // 5. Clicking Diff on the updated card switches cleanly to the live editable body and back.
   await updatedWin.getByTestId("memory-live-window-diff-toggle").click();
@@ -663,7 +663,7 @@ test("Flow-linked Memory defaults to Diff with Memory updated badge, shows Memor
   await page.screenshot({ path: test.info().outputPath("memory-activity-mobile-390.png") });
 });
 
-test("Flow Memory read slips attribute Agent instances, separate Jev auto-links, and omit human read receipts", async ({ page }) => {
+test("Flow Memory only shows confirmed-relevant reads with Agent attribution, hides exploratory reads, separates Jev auto-links, and omits human read receipts", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const CODEX = {
     kind: "agent",
@@ -677,11 +677,12 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
     channelInstanceId: "2",
     instanceLabel: "codex",
   };
-  const mobilePage = { ...PAGE, pageId: "p-mobile", title: "移动端设计：文档化频道在手机上的形态" };
-  const specPage = { ...PAGE, pageId: "p-spec", title: "Architecture Spec" };
+  const mobilePage = { ...PAGE, pageId: "11111111-1111-4111-8111-111111111111", title: "移动端设计：文档化频道在手机上的形态" };
+  const specPage = { ...PAGE, pageId: "22222222-2222-4222-8222-222222222222", title: "Architecture Spec" };
+  const unrelatedPage = { ...PAGE, pageId: "33333333-3333-4333-8333-333333333333", title: "Unrelated Exploratory Page" };
   const autoPage = {
     ...PAGE,
-    pageId: "p-auto",
+    pageId: "44444444-4444-4444-8444-444444444444",
     title: "Auto Attached Context",
     summary: { text: "Attached automatically when the Flow started.", revision: 4, at: E2E_NOW },
   };
@@ -696,7 +697,7 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
         messageId: "m-claude",
         channelId: E2E_CHANNEL.id,
         sequence: 1,
-        body: "Claude reviewed the mobile design.",
+        body: `Claude reviewed page:${mobilePage.pageId} and summarized conclusions.`,
         sentAt: "2026-07-20T12:00:10.000Z",
         from: AGENT,
       },
@@ -704,7 +705,7 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
         messageId: "m-codex",
         channelId: E2E_CHANNEL.id,
         sequence: 2,
-        body: "Codex checked architecture.",
+        body: `Codex checked page:${specPage.pageId}#stay.`,
         sentAt: "2026-07-20T12:00:12.000Z",
         from: CODEX,
       },
@@ -712,7 +713,7 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
     hasMore: false,
   });
   await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
-    pages: [mobilePage, specPage, autoPage],
+    pages: [mobilePage, specPage, unrelatedPage, autoPage],
   });
   await fixtureJson(page, "conversation-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
     links: [
@@ -725,11 +726,58 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
         createdAt: "2026-07-20T12:00:01.000Z",
         lastSeenAt: "2026-07-20T12:00:01.000Z",
       },
+      {
+        linkId: "l-unrelated-legacy",
+        conversationId: E2E_CHANNEL.id,
+        pageId: unrelatedPage.pageId,
+        blockId: "",
+        source: "read",
+        createdAt: "2026-07-20T12:00:02.000Z",
+        lastSeenAt: "2026-07-20T12:00:02.000Z",
+      },
     ],
   });
   await fixtureJson(page, "cursor-trail", "**/api/xmatrix/channels/channel-general/memory-cursor-trail**", {
     spaceId: E2E_SPACE.id,
     entries: [
+      {
+        eventId: "ev-unrelated",
+        conversationId: E2E_CHANNEL.id,
+        pageId: unrelatedPage.pageId,
+        pageTitle: unrelatedPage.title,
+        headRevision: 4,
+        blockId: "",
+        actorKind: "agent",
+        actorId: "channel-general:1",
+        actorName: "claude",
+        verb: "reading",
+        scope: "full",
+        revision: 4,
+        baseRevision: null,
+        charOffset: null,
+        charEnd: null,
+        focusText: null,
+        createdAt: "2026-07-20T12:00:03.000Z",
+      },
+      {
+        eventId: "ev-outline",
+        conversationId: E2E_CHANNEL.id,
+        pageId: unrelatedPage.pageId,
+        pageTitle: unrelatedPage.title,
+        headRevision: 4,
+        blockId: "",
+        actorKind: "agent",
+        actorId: "channel-general:1",
+        actorName: "claude",
+        verb: "reading",
+        scope: "outline",
+        revision: 4,
+        baseRevision: null,
+        charOffset: null,
+        charEnd: null,
+        focusText: null,
+        createdAt: "2026-07-20T12:00:03.500Z",
+      },
       {
         eventId: "ev-codex",
         conversationId: E2E_CHANNEL.id,
@@ -789,7 +837,7 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
       },
     ],
   });
-  for (const doc of [mobilePage, specPage, autoPage]) {
+  for (const doc of [mobilePage, specPage, unrelatedPage, autoPage]) {
     await fixtureJson(page, `doc-${doc.pageId}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${doc.pageId}$`, "u"), {
       page: { ...doc, body: AFTER, revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: ["other"], createdAt: E2E_NOW } },
     });
@@ -797,8 +845,8 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
-  // 1. Whole-page read slip shows "Memory read · claude:1" and never leaks human reader "Daniel".
-  const mobileRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-mobile"]');
+  // 1. Confirmed whole-page read (cited in Claude's reply) shows "Memory read · claude:1" and never leaks human reader "Daniel".
+  const mobileRef = page.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${mobilePage.pageId}"]`);
   await expect(mobileRef).toBeVisible();
   const mobileBadge = mobileRef.getByTestId("flow-linked-memory-badge");
   await expect(mobileBadge).toHaveAttribute("data-memory-activity", "read");
@@ -806,21 +854,26 @@ test("Flow Memory read slips attribute Agent instances, separate Jev auto-links,
   await expect(mobileBadge.getByTestId("memory-activity-readers")).toHaveText("· claude:1");
   await expect(mobileBadge).not.toContainText("Daniel");
 
-  // 2. Section-scoped read window shows "Memory read · codex:2".
-  const specWin = page.locator('[data-testid="memory-live-window"][data-page-id="p-spec"]');
+  // 2. Confirmed section-scoped citation renders once inline with "Memory read · codex:2" (no duplicate trail window).
+  const specWin = page.locator(`[data-testid="memory-live-window"][data-page-id="${specPage.pageId}"]`);
+  await expect(specWin).toHaveCount(1);
   await expect(specWin).toBeVisible();
   const specBadge = specWin.getByTestId("memory-live-window-badge");
   await expect(specBadge).toHaveAttribute("data-memory-activity", "read");
   await expect(specBadge).toHaveAttribute("data-memory-readers", "codex:2");
   await expect(specBadge.getByTestId("memory-activity-readers")).toHaveText("· codex:2");
 
-  // 3. Jev auto-attached link renders neutral "Auto-linked" instead of claiming "Memory read".
-  const autoRef = page.locator('[data-testid="flow-linked-memory-ref"][data-page-id="p-auto"]');
+  // 3. Unconfirmed exploratory read (and outline scan) stay completely out of the Flow stream.
+  await expect(page.locator(`[data-page-id="${unrelatedPage.pageId}"]`)).toHaveCount(0);
+  await expect(page.getByTestId("flow-memory-context-chip")).toHaveCount(0);
+
+  // 4. Jev auto-attached link renders neutral "Auto-linked" instead of claiming "Memory read".
+  const autoRef = page.locator(`[data-testid="flow-linked-memory-ref"][data-page-id="${autoPage.pageId}"]`);
   await expect(autoRef).toBeVisible();
   await expect(autoRef.getByTestId("flow-linked-memory-badge")).toHaveText("Auto-linked");
   await expect(autoRef.getByTestId("flow-linked-memory-badge")).toHaveAttribute("data-memory-activity", "auto_linked");
 
-  // 4. Mobile 390px viewport stays overflow-free.
+  // 5. Mobile 390px viewport stays overflow-free.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(mobileRef).toBeVisible();
   const mobileRefOverflow = await mobileRef.evaluate((el) => el.scrollWidth > el.clientWidth + 1);

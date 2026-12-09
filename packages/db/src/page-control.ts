@@ -1097,13 +1097,9 @@ export class PostgresPageRepository {
       if (input.conversationId) {
         const normalizedBlockId = blockId(input.blockId);
         const normalizedConversationId = bounded(input.conversationId, "conversationId");
-        if (!input.skipImplicitLink) {
-          await this.implicitLink(tx, spaceId, actor, input.principal, {
-            conversationId: normalizedConversationId, pageId, blockId: normalizedBlockId, source: "read",
-          });
-        } else {
-          await this.requireConversationReaders(tx, spaceId, normalizedConversationId, actor, input.principal);
-        }
+        // Reading a page is exploratory until the page is edited, cited in the conversation,
+        // or explicitly linked — never implicitly attach unconfirmed reads into `data.page_links`.
+        await this.requireConversationReaders(tx, spaceId, normalizedConversationId, actor, input.principal);
         const scope: PageCursorTrailScope = input.cursorScope ?? (normalizedBlockId ? "section" : "full");
         await insertPageCursorTrailInTx(tx, [{
           spaceId,
