@@ -10,6 +10,7 @@ import { ArrowUp, Check, ChevronRight, CircleCheck, Clock, Flag, LayoutDashboard
 import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
+import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { nornRequestMetadata, nornRequestWords, postNornRequest, takesWords,
   type NornRequestMetadata } from "@/components/dashboard/norn-request-card";
@@ -23,11 +24,13 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
-import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, OverviewBriefings, formatBriefingAsOf,
-  useBriefingStretch } from "./page-overview-briefing";
-import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewChanges, overviewDigestSignals, overviewKept,
-  overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows,
-  resultAgent, resultKey, type OverviewHandled, type OverviewNeed } from "./page-overview-model";
+import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, BriefingSelectionPopover, OVERVIEW_SUGGESTED_ACTIONS_TITLE,
+  OverviewBriefings, OverviewSuggestedActionsCard, formatBriefingAsOf, useBriefingStretch,
+  useOverviewBriefingStretches, type BriefingSelection } from "./page-overview-briefing";
+import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges,
+  overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough,
+  overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey, type OverviewHandled, type OverviewNeed,
+  type OverviewSystemStatus } from "./page-overview-model";
 
 /**
  * The Overview (docs/design/pages-overview.md): what changed in this Space
@@ -57,9 +60,11 @@ export interface PageOverviewProps {
   onSend: (channel: ChannelSnapshot, body: string) => Promise<string | null>;
   conversation: (conversationId: string) => ChannelSnapshot | null;
   onResolveConversation: (conversationId: string) => Promise<ChannelSnapshot | null>;
-  onDiscuss: (input: { spaceId: string; pageId: string; blockId: string; name: string; restricted: boolean;
-    anchor?: PageLinkAnchor; firstMessage?: string; open?: boolean; planned?: (conversationId: string) => void;
-    existing?: ChannelSnapshot }) => Promise<unknown>;
+  /** Live machines and working Agents in this Space, shown in the right-hand rail when present. */
+  systemStatus?: OverviewSystemStatus | null;
+  onDiscuss: (input: { spaceId: string; pageId?: string; pageIds?: readonly string[]; blockId?: string; name: string;
+    restricted: boolean; anchor?: PageLinkAnchor; firstMessage?: string; quote?: DiscussionQuote; open?: boolean;
+    autoName?: boolean; planned?: (conversationId: string) => void; existing?: ChannelSnapshot }) => Promise<unknown>;
 }
 
 const NO_REQUESTS: WaitingRequest[] = [];
@@ -229,7 +234,7 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
                 ) : null}
                 {topCall && (
                   <div className="mt-2 flex min-w-0 items-center gap-1.5 text-[13px] leading-snug" data-testid="phone-overview-call">
-                    <span className={cn("shrink-0 font-bold", statusInkClass("attention"))}>Your call</span>
+                    <span className={cn("shrink-0 font-bold", statusInkClass("attention"))}>{OVERVIEW_SUGGESTED_ACTIONS_TITLE}</span>
                     <span className="min-w-0 flex-1 truncate font-medium">{topCall.title}</span>
                   </div>
                 )}
@@ -541,7 +546,7 @@ function ProblemRow({ result, onOpen, onReply, onGotIt }: { result: PageResult; 
 
 export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages, harnesses, channels, restricted, onOpenSection,
   onOpenConversation, openConversationId = null, onMarkDone, onSend, conversation, onResolveConversation,
-  onDiscuss }: PageOverviewProps) {
+  systemStatus = null, onDiscuss }: PageOverviewProps) {
   const { user } = useAuth();
   const userId = user?.id ?? "";
   const phone = layout === "phone";
@@ -668,11 +673,121 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   };
   const loading = overviewQuery.isLoading || requestsQuery.isLoading;
   const skeleton = useEmptySurfaceSkeleton(loading);
+  const briefingState = useOverviewBriefingStretches({ spaceId, token, now, pages });
+  const titles = useMemo(() => new Map(pages.map((page) => [page.pageId, page.title])), [pages]);
+  const readablePageIds = useMemo(() => new Set(pages.map((page) => page.pageId)), [pages]);
+  const titleOf = (pageId: string) => titles.get(pageId) ?? null;
+  const discussBriefingSelection = (selection: BriefingSelection) => {
+    const target = overviewBriefingDiscussion({
+      quote: selection.quote,
+      windowLabel: selection.windowLabel,
+      partLabel: selection.partLabel,
+      pageIds: selection.pageIds,
+      readablePageIds,
+      restricted,
+      overviewUrl: typeof window === "undefined" ? "/pages?page=overview" : window.location.href,
+    });
+    void onDiscuss({
+      spaceId,
+      ...(target.pageId ? { pageId: target.pageId } : {}),
+      ...(target.pageIds.length > 0 ? { pageIds: target.pageIds } : {}),
+      blockId: "",
+      name: target.name,
+      restricted: target.restricted,
+      quote: target.quote,
+      autoName: target.autoName,
+    });
+  };
   // A problem answered on this visit stands as its receipt above; it is in motion from the next visit on.
   const moving = lists.moving.filter(({ result }) => !problems.handled.has(resultKey(result)));
+  const hasSystemStatus = Boolean(systemStatus && (systemStatus.totalMachines > 0 || systemStatus.workingAgents > 0));
   const todo = (
     <div className="min-w-0" data-testid="overview-todo">
       {skeleton && <ContentSkeleton label="Loading overview" lines={5} className="mt-4" />}
+      {briefingState.suggestedActions && (
+        <section>
+          <Heading title={OVERVIEW_SUGGESTED_ACTIONS_TITLE} count={briefingState.suggestedActions.calls.length}
+            tone="attention" note={briefingState.suggestedActions.windowLabel} />
+          <OverviewSuggestedActionsCard
+            suggestedActions={briefingState.suggestedActions}
+            title={titleOf}
+            onOpen={(pageId) => onOpenSection(pageId, null)}
+          />
+        </section>
+      )}
+      {hasSystemStatus && systemStatus && (
+        <section data-testid="overview-system-status">
+          <Heading title="System status" count={systemStatus.onlineMachines}>
+            {systemStatus.onOpenFleet ? (
+              <button type="button" onClick={systemStatus.onOpenFleet}
+                className="inline-flex items-center gap-0.5 text-[13px] text-muted-foreground hover:text-foreground">
+                <span>Agents</span>
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="truncate text-[13px] text-muted-foreground tabular-nums">
+                {systemStatus.onlineMachines}/{systemStatus.totalMachines} online
+              </span>
+            )}
+          </Heading>
+          <div className="w-full rounded-2xl bg-foreground/[0.035] px-4 py-3">
+            <div className="flex min-w-0 items-center justify-between gap-2 text-[14px]">
+              <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
+                <span className={cn("size-2 shrink-0 rounded-full",
+                  systemStatus.workingAgents > 0 ? "animate-pulse bg-[oklch(0.6_0.16_150)]"
+                    : systemStatus.onlineMachines > 0 ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")}
+                  aria-hidden="true" />
+                <span className="truncate">
+                  {systemStatus.workingAgents > 0
+                    ? `${systemStatus.workingAgents} ${systemStatus.workingAgents === 1 ? "agent" : "agents"} working`
+                    : systemStatus.onlineMachines > 0 ? "All agents idle" : "No machine online"}
+                </span>
+              </span>
+              <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
+                {systemStatus.onlineMachines}/{systemStatus.totalMachines} online
+              </span>
+            </div>
+            {systemStatus.machines.length > 0 && (
+              <ul className="mt-2 min-w-0 divide-y divide-foreground/10">
+                {systemStatus.machines.slice(0, 4).map((machine) => {
+                  const rowContent = (
+                    <>
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span className={cn("size-1.5 shrink-0 rounded-full",
+                          machine.online ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")} aria-hidden="true" />
+                        <span className={cn("truncate font-medium", !machine.online && "text-muted-foreground")}>{machine.name}</span>
+                      </span>
+                      <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
+                        {machine.working > 0 ? `${machine.working} working` : machine.online ? "online" : "offline"}
+                      </span>
+                    </>
+                  );
+                  return (
+                    <li key={machine.id} className="min-w-0">
+                      {systemStatus.onOpenMachine ? (
+                        <button type="button" onClick={() => systemStatus.onOpenMachine?.(machine.id)}
+                          className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-left text-[13.5px] hover:bg-foreground/[0.045]">
+                          {rowContent}
+                        </button>
+                      ) : (
+                        <div className="flex min-w-0 items-center justify-between gap-2 py-1.5 text-[13.5px]">
+                          {rowContent}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {systemStatus.machines.length > 4 && systemStatus.onOpenFleet && (
+              <button type="button" onClick={systemStatus.onOpenFleet}
+                className="mt-1 text-[12.5px] text-muted-foreground hover:text-foreground">
+                +{systemStatus.machines.length - 4} more machines
+              </button>
+            )}
+          </div>
+        </section>
+      )}
       {needed.rows.length > 0 && (
         <section>
           <Heading title="Needs you" count={needs} tone={needs > 0 ? "attention" : undefined} note="asked this week" />
@@ -702,7 +817,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
           </div>
         </section>
       )}
-      {!loading && left === 0 && (
+      {!loading && left === 0 && !briefingState.suggestedActions && !hasSystemStatus && (
         <div className="mt-3 flex items-start gap-3 rounded-2xl bg-foreground/[0.04] px-5 py-4 text-sm text-muted-foreground"
           data-testid="overview-clear">
           <CircleCheck className="size-6 shrink-0 text-[oklch(0.5_0.12_155)]" aria-hidden="true" />
@@ -778,11 +893,12 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
               reader is working through what waits. */}
           {openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
           <div className="min-w-0 @[760px]:col-start-1">
-            <OverviewBriefings spaceId={spaceId} token={token} now={now} pages={pages} onOpenSection={onOpenSection}
-              scrollerRef={scrollerRef} />
+            <OverviewBriefings windows={briefingState.windows} opened={briefingState.opened} onToggle={briefingState.toggle}
+              reads={briefingState.reads} title={titleOf} onOpenSection={onOpenSection} scrollerRef={scrollerRef} />
           </div>
           {!openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>
+        <BriefingSelectionPopover containerRef={scrollerRef} onDiscuss={discussBriefingSelection} />
       </div>
     </div>
   );

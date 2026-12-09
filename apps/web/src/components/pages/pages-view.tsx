@@ -235,8 +235,9 @@ function PagesView({
   onConversationIntent?: (conversationId: string) => void;
   onResolveConversation: (conversationId: string) => Promise<ChannelSnapshot | null>;
   onDiscuss: (input: {
-    spaceId: string; pageId: string; blockId: string; name: string; restricted: boolean;
+    spaceId: string; pageId?: string; pageIds?: readonly string[]; blockId?: string; name: string; restricted: boolean;
     anchor?: PageLinkAnchor; firstMessage?: string; quote?: DiscussionQuote; open?: boolean; coWrite?: boolean;
+    autoName?: boolean;
     firstSelections?: AgentInvocationSelection[];
     planned?: (conversationId: string) => void;
     sent?: (messageId: string | null) => void;
@@ -1804,7 +1805,7 @@ function PagesView({
 }
 
 type PagesViewProps = Parameters<typeof PagesView>[0];
-type PagesOverviewActions = Pick<PageOverviewProps, "channels" | "onMarkDone" | "onOpenSection"> & { onLand: () => void };
+type PagesOverviewActions = Pick<PageOverviewProps, "channels" | "onMarkDone" | "onOpenSection" | "systemStatus"> & { onLand: () => void };
 
 export function PagesSurface({ overview, ...page }: PagesViewProps & { overview: PagesOverviewActions }) {
   const tree = usePageTree(page.spaceId, page.token);

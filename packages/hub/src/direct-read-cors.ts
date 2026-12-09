@@ -16,7 +16,7 @@ import type { Env } from "./types";
  * never a cookie, so this widens no access: each route still authorizes the
  * bearer exactly as it does through the Web.
  */
-const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; path: RegExp }> = [
+const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH"; path: RegExp }> = [
   // Startup & navigation bootstrap reads (skip Web Worker proxy hop).
   { method: "GET", path: /^\/api\/auth\/me$/u },
   { method: "GET", path: /^\/api\/spaces$/u },
@@ -59,6 +59,9 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
   { method: "POST", path: /^\/api\/channels\/[^/]+\/connector-results\/query$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/messages$/u },
   { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media$/u },
+  { method: "POST", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream-ticket$/u },
+  { method: "GET", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream$/u },
+  { method: "HEAD", path: /^\/api\/relay-v2\/message-attachments\/product-media\/stream$/u },
   // The edge must see the person's own connection to tell the regime of where they are.
   { method: "GET", path: /^\/api\/me\/diagnostics$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/page-edits\/query$/u },
@@ -74,8 +77,14 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; p
 /** A browser may keep the answer to a preflight this long; Chrome keeps it two hours at most. */
 const PREFLIGHT_MAX_AGE_SECONDS = 7200;
 
-const ALLOWED_HEADERS = ["authorization", "content-type", "x-request-id", CHANNEL_CREATE_KEY_HEADER,
+const ALLOWED_HEADERS = ["authorization", "content-type", "range", "x-request-id", CHANNEL_CREATE_KEY_HEADER,
   RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER, ...Object.values(CLIENT_COMPATIBILITY_HEADERS)].join(", ");
+
+const EXPOSED_HEADERS = [
+  "content-length", "content-range", "accept-ranges", "content-disposition",
+  "x-xmatrix-attachment-id", "x-xmatrix-attachment-name",
+  "x-xmatrix-attachment-version", "x-xmatrix-attachment-size", "x-xmatrix-content-hash",
+].join(", ");
 
 /** The app's origin and the route's method when `request` is one of its direct requests or their preflight. */
 function directRequest(request: Request, env: Env): { origin: string; method: string } | null {
@@ -114,6 +123,7 @@ export function registerDirectReadCors(app: Hono<{ Bindings: Env }>): void {
     // A route may answer with a response whose headers cannot change.
     const response = new Response(context.res.body, context.res);
     response.headers.set("access-control-allow-origin", origin);
+    response.headers.set("access-control-expose-headers", EXPOSED_HEADERS);
     appendVary(response.headers, "Origin");
     // The app asks with the browser's default cache mode, which keeps the preflight's answer (a mode that skips
     // the cache makes Chrome repeat the preflight for every request): no direct answer may be kept instead.
