@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@d26288c6fba5659768f1c9938d03a0054ad0f874; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@b47d4af28d6913557444e0cdb959fe6b6bd773d6; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
@@ -425,6 +425,8 @@ export interface PassOptions {
   commit?: boolean;
   /** How long a pass may compute without reaching a wait. */
   steps?: number;
+  /** Optional per-slice VM step quantum (defaults to 10_000); useful for slice-invariance testing. */
+  sliceSteps?: number;
   /**
    * The author's current authority for an effect the ledger does not hold yet
    * (spec §10). Without it, a waited request ends `Revoked` and anything else
