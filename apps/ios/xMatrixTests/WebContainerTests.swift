@@ -1073,4 +1073,44 @@ final class WebContainerTests: XCTestCase {
             presetName: AVAssetExportPresetPassthrough
         ))
     }
+
+    func testBackgroundDispatchesNativeSuspendAndForegroundPublishesThermalState() {
+        var scripts: [String] = []
+        let (coordinator, container) = makeCoordinator { _, script in scripts.append(script) }
+        defer { withExtendedLifetime(container) {} }
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(scripts.contains("window.dispatchEvent(new Event('xmatrix:native-suspend'));"))
+
+        scripts.removeAll()
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        XCTAssertTrue(scripts.contains("window.dispatchEvent(new Event('xmatrix:native-resume'));"))
+        XCTAssertTrue(scripts.contains { $0.contains("window.__xmatrixThermalState=") && $0.contains("xmatrix:thermal-state") })
+    }
+
+    func testStatusPulseRespectsLowPowerAndThermalStateGuards() {
+        XCTAssertTrue(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: false, thermalState: .nominal
+        ))
+        XCTAssertFalse(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: true, thermalState: .nominal
+        ))
+        XCTAssertFalse(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: false, thermalState: .fair
+        ))
+        XCTAssertFalse(NativeMobileTabBarController.shouldAnimateStatusPulse(
+            appActive: true, visible: true, statusLive: true, reduceMotion: false,
+            lowPowerMode: false, thermalState: .serious
+        ))
+    }
+
+    func testBridgeInjectionUsesOneWayPostForHighFrequencyStateMethods() {
+        let script = NativeBridge.injectionScript
+        XCTAssertTrue(script.contains("setMobileTabState: (state) => post(\"setMobileTabState\", state)"))
+        XCTAssertTrue(script.contains("setBadge: (state) => post(\"setBadge\""))
+    }
 }
