@@ -620,6 +620,22 @@ export class HumanRuntimeTransport {
         message: "order must be sequence or position",
       });
     }
+    if (message.knownContentRevision !== undefined &&
+        (!Number.isSafeInteger(message.knownContentRevision) || message.knownContentRevision < 0)) {
+      return this.sockets.send(ws, {
+        type: "error",
+        requestId: message.requestId,
+        message: "knownContentRevision must be a non-negative safe integer",
+      });
+    }
+    if (message.knownHeadSequence !== undefined &&
+        (!Number.isSafeInteger(message.knownHeadSequence) || message.knownHeadSequence < 0)) {
+      return this.sockets.send(ws, {
+        type: "error",
+        requestId: message.requestId,
+        message: "knownHeadSequence must be a non-negative safe integer",
+      });
+    }
     const nextFocusedChannelId = message.channelId;
     const focus = {};
     this.focuses.set(ws, focus);
