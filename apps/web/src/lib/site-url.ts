@@ -9,6 +9,20 @@ export const appUrl = new URL(process.env.NEXT_PUBLIC_APP_URL || "https://xmatri
 export const siteUrl = new URL(process.env.NEXT_PUBLIC_SITE_URL || appUrl.href);
 
 /**
+ * Public site origin for user-facing links and copy: configured `NEXT_PUBLIC_SITE_URL` (`web.siteOrigin` /
+ * `web.beta.siteOrigin`), or `NEXT_PUBLIC_APP_URL` on a single-origin self-hosted deployment, defaulting to
+ * `https://xmatrix.page` when neither is set.
+ */
+export const publicSiteUrl = new URL(
+  process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || "https://xmatrix.page",
+);
+
+/** Resolve a public site path against the configured public site origin. */
+export function siteHref(path: `/${string}` = "/"): string {
+  return new URL(path, publicSiteUrl).href;
+}
+
+/**
  * A link from a public site page into the Web app (/app, /login, /console…). Where the site has its own origin, that
  * origin forwards app addresses to the app with a 302, so the link names the app origin itself instead.
  */

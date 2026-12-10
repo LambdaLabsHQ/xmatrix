@@ -1,4 +1,7 @@
 import { harnessDisplayVersion, harnessTooOldSentence, type HarnessTooOld, type OnboardingLocale } from "@xmatrix/protocol";
+import { publicSiteUrl } from "./site-url";
+
+const SITE_HOST = publicSiteUrl.host;
 
 /* The words of a new person's first ten minutes, in English and Chinese
    (onboarding-locale.ts picks one): the welcome conversation, the reply to
@@ -32,7 +35,7 @@ const en = {
   /** Inside the App, which connects its own computer. */
   settingUpHere: "Setting up this computer",
   settingUpHereDoes: "xMatrix is connecting this computer and looking for your agents…",
-  signInOnComputer: "On your computer, open xmatrix.sh and sign in with this same email",
+  signInOnComputer: `On your computer, open ${SITE_HOST} and sign in with this same email`,
   otherPlatform: (windows: boolean): string => windows ? "macOS or Linux?" : "Windows?",
   waitingForComputer: "Waiting for your computer…",
   checkTerminal: "Nothing yet? The terminal says what went wrong.",
@@ -73,7 +76,7 @@ const en = {
   commandExpired: "This setup command expired.",
   tryAgain: "Try again",
   noTerminal: "No terminal?",
-  phoneDownload: ["Download the desktop app on that computer from ", "xmatrix.sh/download", "."],
+  phoneDownload: ["Download the desktop app on that computer from ", `${SITE_HOST}/download`, "."],
   download: ["Download the desktop app", ". It finds the agents installed there."],
   server: (copied: boolean) => ["Setting up a server? ", copied ? "Copied" : "Copy a setup prompt",
     " for an agent already running there, or ", "read the steps", "."],
@@ -184,7 +187,7 @@ const zh: OnboardingCopy = {
   useTerminal: "改用终端",
   settingUpHere: "正在接上这台电脑",
   settingUpHereDoes: "xMatrix 正在接上这台电脑，并查找你的 Agent…",
-  signInOnComputer: "在电脑上打开 xmatrix.sh，用同一个邮箱登录",
+  signInOnComputer: `在电脑上打开 ${SITE_HOST}，用同一个邮箱登录`,
   otherPlatform: (windows) => windows ? "用 macOS 或 Linux？" : "用 Windows？",
   waitingForComputer: "正在等你的电脑连上…",
   checkTerminal: "还没反应？终端里会写哪里出了错。",
@@ -219,7 +222,7 @@ const zh: OnboardingCopy = {
   commandExpired: "这条设置命令已过期。",
   tryAgain: "重试",
   noTerminal: "没有终端？",
-  phoneDownload: ["在那台电脑上打开 ", "xmatrix.sh/download", " 下载桌面 App。"],
+  phoneDownload: ["在那台电脑上打开 ", `${SITE_HOST}/download`, " 下载桌面 App。"],
   download: ["下载桌面 App", "，它会找到电脑上装好的 Agent。"],
   server: (copied) => ["要接一台服务器？", copied ? "已复制" : "复制一段设置提示",
     "发给已经在那里运行的 Agent，或者", "看操作步骤", "。"],

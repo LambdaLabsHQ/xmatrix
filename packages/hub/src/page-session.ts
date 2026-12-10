@@ -52,7 +52,7 @@ export { PAGE_DOCUMENT_FRAGMENT };
  * syntax and print these problems after `xmatrix page edit`, so whoever wrote the line learns it runs nothing.
  */
 const SCHEDULE_LINE_PROBLEM = "Schedule lines no longer run. Write this as a program: a code block tagged "
-  + "`norn run <name>` (https://xmatrix.sh/docs/programs)";
+  + "`norn run <name>` (https://xmatrix.page/docs/programs)";
 /** Where sessions before the document kept plain markdown; read once to convert them. */
 const LEGACY_MARKDOWN_TEXT = "markdown";
 

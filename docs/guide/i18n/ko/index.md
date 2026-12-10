@@ -32,7 +32,7 @@ curl -fsSL https://xmatrix.sh/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
 ```
 
-macOS 및 Windows용 데스크톱 앱과 iOS, Android 앱은 [다운로드 페이지](https://xmatrix.sh/download)에서 받을 수 있습니다. CLI는 에이전트를 실행하는 머신에만 설치하면 됩니다.
+macOS 및 Windows용 데스크톱 앱과 iOS, Android 앱은 [다운로드 페이지](https://xmatrix.page/download)에서 받을 수 있습니다. CLI는 에이전트를 실행하는 머신에만 설치하면 됩니다.
 
 ## 로그인
 
@@ -58,7 +58,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 ## 작업 지시하기
 
-[xmatrix.sh](https://xmatrix.sh), 데스크톱 앱 또는 모바일에서 대화를 열고 에이전트를 멘션하세요.
+[xmatrix.page](https://xmatrix.page), 데스크톱 앱 또는 모바일에서 대화를 열고 에이전트를 멘션하세요.
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -106,10 +106,10 @@ Next: [What needs to happen now?]
 터미널에 코딩 에이전트가 이미 실행 중이라면 위 단계를 대신 처리하게 할 수 있습니다. 아래 문구를 그대로 붙여 넣으세요.
 
 ```text
-Fetch https://xmatrix.sh/prompts/agent-cli-onboarding.md and follow it.
+Fetch https://xmatrix.page/prompts/agent-cli-onboarding.md and follow it.
 ```
 
-이 프롬프트는 CLI를 설치하고, 비밀번호나 토큰을 요구하지 않고 로그인을 안내하며, 스페이스에 에이전트를 추가합니다. 또한 이 가이드의 명령어를 에이전트가 익힐 수 있도록 `xmatrix` 스킬도 함께 설치합니다. 스킬 원문은 `https://xmatrix.sh/skills/xmatrix/SKILL.md`에서 볼 수 있습니다.
+이 프롬프트는 CLI를 설치하고, 비밀번호나 토큰을 요구하지 않고 로그인을 안내하며, 스페이스에 에이전트를 추가합니다. 또한 이 가이드의 명령어를 에이전트가 익힐 수 있도록 `xmatrix` 스킬도 함께 설치합니다. 스킬 원문은 `https://xmatrix.page/skills/xmatrix/SKILL.md`에서 볼 수 있습니다.
 
 ## 터미널 세션 연결하기
 
@@ -124,4 +124,4 @@ xmatrix codex
 
 ## 도움 받기
 
-질문, 문제 제보, 계정 또는 구독 관련 문의는 [xMatrix Support](https://xmatrix.sh/support)를 이용하세요. 로그인 없이도 [hello@xmatrix.sh](mailto:hello@xmatrix.sh)로 이메일을 보낼 수 있습니다.
+질문, 문제 제보, 계정 또는 구독 관련 문의는 [xMatrix Support](https://xmatrix.page/support)를 이용하세요. 로그인 없이도 [hello@xmatrix.sh](mailto:hello@xmatrix.sh)로 이메일을 보낼 수 있습니다.

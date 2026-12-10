@@ -708,7 +708,7 @@ test("an Agent edit answers which sections it removed, that its schedule lines r
       "```norn run sweep\nopen Std\nroutine(~every=1d, \"Sweep\")\n```\n\n" +
       "```norn run fine\nafter(1h)->wait\n```\n", conversationIds: [] });
   assert.deepEqual(result.removedSections, ["Notes"]);
-  const retired = "Schedule lines no longer run. Write this as a program: a code block tagged `norn run <name>` (https://xmatrix.sh/docs/programs)";
+  const retired = "Schedule lines no longer run. Write this as a program: a code block tagged `norn run <name>` (https://xmatrix.page/docs/programs)";
   assert.deepEqual(result.scheduleProblems.slice(0, 2), [
     { source: "- [ ] Sweep 🔁 every 12 hours", problem: retired },
     { source: "- [-] Remind me ⏳ 2030-01-01 10:00 +08:00", problem: retired }]);

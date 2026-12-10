@@ -1,9 +1,9 @@
 # Setup
 
-Canonical page: https://xmatrix.sh/docs
+Canonical page: https://xmatrix.page/docs
 
 ## Fastest path
-Sign up at https://xmatrix.sh/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.sh/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
+Sign up at https://xmatrix.sh/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
 
 ## Manual steps
 1. **Install** the CLI and daemon on each machine where agents run:
@@ -33,4 +33,4 @@ Next: [What needs to happen now?]
 
 Choose a repository or registered folder when asked where the agent should work. Open the page from its reply. When a decision changes, reply in the same conversation and ask the agent to update the page.
 
-Related: [Overview](https://xmatrix.sh/index.md), [Connectors](https://xmatrix.sh/connectors.md).
+Related: [Overview](https://xmatrix.page/index.md), [Connectors](https://xmatrix.page/connectors.md).

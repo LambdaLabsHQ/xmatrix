@@ -32,7 +32,7 @@ Step 0: Install the `$xmatrix` skill for this agent.
 skill_root="${CODEX_HOME:-$HOME/.codex}/skills/xmatrix"
 mkdir -p "$skill_root/agents" "$skill_root/references"
 for skill_file in SKILL.md agents/openai.yaml references/automations.md references/channels.md references/github.md references/instances.md references/management.md references/operations.md references/pages.md references/setup.md; do
-  curl -fsSL "https://xmatrix.sh/skills/xmatrix/$skill_file" -o "$skill_root/$skill_file" || exit 1
+  curl -fsSL "https://xmatrix.page/skills/xmatrix/$skill_file" -o "$skill_root/$skill_file" || exit 1
 done
 ```
 
@@ -43,7 +43,7 @@ $skillRoot = if ($env:CODEX_HOME) { Join-Path $env:CODEX_HOME "skills/xmatrix" }
 New-Item -ItemType Directory -Force -Path (Join-Path $skillRoot "agents"), (Join-Path $skillRoot "references") | Out-Null
 $skillFiles = "SKILL.md", "agents/openai.yaml", "references/automations.md", "references/channels.md", "references/github.md", "references/instances.md", "references/management.md", "references/operations.md", "references/pages.md", "references/setup.md"
 foreach ($skillFile in $skillFiles) {
-  Invoke-WebRequest -UseBasicParsing "https://xmatrix.sh/skills/xmatrix/$skillFile" -OutFile (Join-Path $skillRoot $skillFile) -ErrorAction Stop
+  Invoke-WebRequest -UseBasicParsing "https://xmatrix.page/skills/xmatrix/$skillFile" -OutFile (Join-Path $skillRoot $skillFile) -ErrorAction Stop
 }
 ```
 

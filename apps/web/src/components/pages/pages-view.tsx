@@ -99,7 +99,7 @@ import { usePageSummons, type PageSummon } from "./page-summon-store";
 import { PageFind } from "./page-find";
 import { avatarImageSrc } from "@/components/dashboard/identity-avatar";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
-import { appAddressOrigin } from "@/lib/app-address";
+import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
 import {
   initialPageSession, isPageSessionDrawn, projectPageViewport, stepPageSession, type PageSessionView,
 } from "./page-session-state";
@@ -1687,7 +1687,8 @@ function PagesView({
                 readers={spaceId && publicUrl && (
                   <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId} token={token}
                     admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
-                    publicLink={`${appAddressOrigin()}${publicUrl}`} published={Boolean(page.publishedAt)}
+                    guestLink={`${appAddressOrigin()}${publicUrl}`}
+                    publicLink={`${siteAddressOrigin()}${publicUrl}`} published={Boolean(page.publishedAt)}
                     onChanged={invalidateTree} />
                 )} />
               <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>

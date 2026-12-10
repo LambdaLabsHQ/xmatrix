@@ -1,3 +1,5 @@
+import { publicSiteUrl } from "./site-url";
+
 // Markdown guides for AI agents, served from public/ and listed in the site
 // footer. public/llms-full.txt joins them; agent-docs.test.cjs keeps it current.
 export const agentDocFiles = [
@@ -11,10 +13,12 @@ export const agentDocFiles = [
   "about.md",
 ];
 
+const SITE_ORIGIN = publicSiteUrl.origin;
+
 const askPrompt =
-  "What is xMatrix (https://xmatrix.sh) and is it a good fit for coordinating AI coding agents such as Claude Code and Codex with my team? " +
+  `What is xMatrix (${SITE_ORIGIN}) and is it a good fit for coordinating AI coding agents such as Claude Code and Codex with my team? ` +
   "Explain how it works, how to set it up, which services it connects to and what it costs. " +
-  "Use https://xmatrix.sh/llms.txt and https://xmatrix.sh/llms-full.txt as starting sources, cite relevant xMatrix pages, " +
+  `Use ${SITE_ORIGIN}/llms.txt and ${SITE_ORIGIN}/llms-full.txt as starting sources, cite relevant xMatrix pages, ` +
   "and clearly distinguish verified facts from unknowns.";
 
 const askBases = [

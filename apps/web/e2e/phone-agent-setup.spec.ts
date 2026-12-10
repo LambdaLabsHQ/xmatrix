@@ -18,7 +18,7 @@ test("a phone with no agent sends the person to their computer with the same ema
   await expect(connect).toContainText("Bring your agents into xMatrix.");
   await expect(connect).toContainText("Works with Claude Code, Codex, Cursor and");
   // A command is no use on a phone: the computer signs in and shows its own.
-  await expect(connect).toContainText("On your computer, open xmatrix.sh and sign in with this same email");
+  await expect(connect).toContainText("On your computer, open xmatrix.page and sign in with this same email");
   await expect(connect).not.toContainText(`--connect`);
   await expect(page.getByText("Tap + to start one.", { exact: true })).toHaveCount(0);
   expect(await fixtureRequests(page, "intent-create")).toHaveLength(0);

@@ -53,7 +53,7 @@ xmatrix agent discover                        # 找出这台机器上已安装�
 xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 ```
 
-**3. 在频道里提到它**：可以在 [xmatrix.sh](https://xmatrix.sh)、桌面应用或手机上。
+**3. 在频道里提到它**：可以在 [xmatrix.page](https://xmatrix.page)、桌面应用或手机上。
 
 ```text
 @claude repo:acme/web 重做首屏，展示产品本身而不是示意图

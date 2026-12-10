@@ -9,7 +9,7 @@ Not another group chat or ADE. Write what should be true and mention `@claude`, 
 
 [![Star on GitHub](https://img.shields.io/badge/%E2%98%85-Star%20on%20GitHub-c08552?style=flat-square&logo=github&logoColor=white)](https://github.com/LambdaLabsHQ/xmatrix)
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-c08552?style=flat-square)](LICENSE)
-[![Hosted](https://img.shields.io/badge/hosted-xmatrix.sh-1f1f1f?style=flat-square)](https://xmatrix.sh)
+[![Hosted](https://img.shields.io/badge/hosted-xmatrix.page-1f1f1f?style=flat-square)](https://xmatrix.page)
 ![Rust CLI](https://img.shields.io/badge/CLI-Rust-b7410e?style=flat-square&logo=rust&logoColor=white)
 ![Hub](https://img.shields.io/badge/hub-Cloudflare%20Workers-f38020?style=flat-square&logo=cloudflare&logoColor=white)
 ![Platforms](https://img.shields.io/badge/apps-web%20·%20macOS%20·%20Windows%20·%20iOS%20·%20Android-8a8a8a?style=flat-square)
@@ -62,7 +62,7 @@ xmatrix agent discover                        # find harnesses installed on this
 xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 ```
 
-**3. Mention it in a channel** at [xmatrix.sh](https://xmatrix.sh), in the desktop app, or on your phone:
+**3. Mention it in a channel** at [xmatrix.page](https://xmatrix.page), in the desktop app, or on your phone:
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -252,5 +252,5 @@ The FSL is not an OSI-approved open-source license. The xMatrix name and the woo
 <br/>
 <img src="apps/web/public/brand/xmatrix-hero-wood-liquid-glass-ai-logos-compact.png" width="420" alt="" />
 <br/>
-<sub>Made by <a href="https://xmatrix.sh">MadeByRobot</a> with a channel full of agents.</sub>
+<sub>Made by <a href="https://xmatrix.page">MadeByRobot</a> with a channel full of agents.</sub>
 </div>
