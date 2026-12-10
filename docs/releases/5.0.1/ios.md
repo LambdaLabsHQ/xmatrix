@@ -1,0 +1,3 @@
+- **Cold start lands directly on Flow.** Fixes an issue where cold-launching the iOS app opened on the Memory tab instead of Flow, so you land directly in your active workspace on launch.
+- **Smoother back-swipe transitions without flash.** Waits for the page navigation transition to settle before dismissing the back-swipe snapshot cover, eliminating brief white flashes when swiping back from Overview or nested views.
+- **Includes the full xMatrix 5.0 native shell upgrade.** Carries forward hardware-accelerated on-device video compression, coalesced 120–240 Hz edge-swipe IPC, persisted layout metrics, iOS 18+ support with Liquid Glass styling on iOS 26+, and native OAuth sign-in return.

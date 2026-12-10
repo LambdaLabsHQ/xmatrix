@@ -1,0 +1,1 @@
+- **Aligned 5.0.1 full-platform release.** Matches Web, Desktop, and CLI on `5.0.1` while carrying forward the 5.0 native Android shell overhaul: local hashed `/_next/static/*` bundle caching, reduced bridge overhead, background/resume and renderer crash recovery, smoother mobile navigation, and native OAuth sign-in return.

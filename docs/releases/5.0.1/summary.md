@@ -1,0 +1,1 @@
+xMatrix 5.0.1 aligns all clients—iOS, Android, Web, Desktop, and CLI/daemon—on a single full-platform 5.0 release, bringing two iOS native shell fixes for cold-start navigation and back-swipe transitions alongside the unified Flow and Memory workspace.
