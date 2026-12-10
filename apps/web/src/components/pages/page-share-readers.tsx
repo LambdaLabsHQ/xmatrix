@@ -64,6 +64,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   if (!admin) return space;
   const state = sharing.data;
   const ownRestriction = state?.accessMode === "restricted";
+  const resolvedPublished = state?.published ?? published;
   const resolvedPublicId = state?.publicId ?? publicId ?? null;
   const resolvedPublicSlug = state?.publicSlug !== undefined ? state.publicSlug : (publicSlug ?? null);
   const canonicalPublicLink = resolvedPublicId
@@ -76,12 +77,25 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
   const setAccess = (access: PageSharing["people"]) =>
     pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
       .then(() => settle());
+  const settlePublication = (updated: { publishedAt: string | null; publicId?: string | null; publicSlug?: string | null }) => {
+    queryClient.setQueryData<PageSharing | undefined>(key, (prev) => (
+      prev
+        ? {
+            ...prev,
+            published: updated.publishedAt !== null,
+            publicId: updated.publicId ?? prev.publicId ?? null,
+            publicSlug: updated.publicSlug !== undefined ? updated.publicSlug : (prev.publicSlug ?? null),
+          }
+        : prev
+    ));
+    void onChanged();
+  };
   return (
     <>
       {space}
       <ShareRow icon={Lock} title="Restrict to people you choose"
         detail={state?.restrictedBy ? `Restricted by “${state.restrictedBy.title}”.`
-          : published && !ownRestriction ? "Also takes the public link down." : "Others in the Space stop reading it."}>
+          : resolvedPublished && !ownRestriction ? "Also takes the public link down." : "Others in the Space stop reading it."}>
         <ShareSwitch label="Only people given access read this page" checked={ownRestriction}
           disabled={!state || Boolean(state.restrictedBy)}
           failure="Couldn't change who can read this page"
@@ -102,7 +116,7 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         removeErrorAction="Couldn't stop sharing this page"
       />
       <SharePublicSection
-        published={published}
+        published={resolvedPublished}
         restricted={restricted}
         restrictedDetail="A restricted page stays in the Space."
         toggleLabel="Anyone with the link can read this page"
@@ -112,8 +126,8 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
         publicSlug={resolvedPublicSlug}
         openTitle="Open the public page"
         warningText="Public: anyone with the link sees this page and every change to it."
-        onToggle={() => pageApi.publish(spaceId, pageId, token, !published).then(() => settle())}
-        onSaveSlug={(slug) => pageApi.setPublicSlug(spaceId, pageId, token, slug).then(() => settle())}
+        onToggle={() => pageApi.publish(spaceId, pageId, token, !resolvedPublished).then((result) => settlePublication(result.page))}
+        onSaveSlug={(slug) => pageApi.setPublicSlug(spaceId, pageId, token, slug).then((result) => settlePublication(result.page))}
       />
     </>
   );

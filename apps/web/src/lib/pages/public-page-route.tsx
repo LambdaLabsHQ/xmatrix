@@ -5,7 +5,6 @@ import {
   canonicalPublicShareSegment,
   parsePublicShareSegment,
   publicSharePath,
-  type PublicPage,
   type PublicShareKind,
 } from "@xmatrix/protocol";
 import {
@@ -13,14 +12,14 @@ import {
   buildPublicPageMetadata,
   nonPublicReaderAppRedirect,
   requestHost,
-  type PublicPagePresent,
+  type PublicPageLoaded,
 } from "@/lib/pages/public-page";
 import { appUrl, siteUrl } from "@/lib/site-url";
 import { PublicPageRefresh } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-live";
 import { PublicPageDocument } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-view";
 import { SharedPageGate } from "@/app/(en)/p/[spaceId]/[pageId]/shared-page-gate";
 
-type LoadedPublicDocument = { page: PublicPage; present: PublicPagePresent[] } | null;
+type LoadedPublicDocument = PublicPageLoaded | null;
 
 function sharePrefix(kind: PublicShareKind): "p" | "f" {
   return kind === "channel" ? "f" : "p";
@@ -70,6 +69,8 @@ export async function renderCanonicalPublicRoute(
       present={loaded.present}
       live={<PublicPageRefresh />}
       jsonLd={buildPublicPageJsonLd(loaded.page, kind)}
+      publicEtag={loaded.etag ?? undefined}
+      canonicalSegment={canonicalSegment}
     />
   );
 }
