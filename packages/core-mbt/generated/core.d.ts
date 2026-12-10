@@ -263,11 +263,6 @@ export function css_edit_override_beats_prosemirror(pm_spec: MoonBit.Int,
                                                     override_spec: MoonBit.Int,
                                                     override_order: MoonBit.Int): MoonBit.Bool;
 
-export function css_cascade_priority(layer: MoonBit.Int,
-                                     important: MoonBit.Bool,
-                                     spec: MoonBit.Int,
-                                     order: MoonBit.Int): MoonBit.Int;
-
 export function channel_edit_seed_from_display(has_live_display_override: MoonBit.Bool,
                                                display_differs_from_committed: MoonBit.Bool): MoonBit.Bool;
 
@@ -959,6 +954,38 @@ export function position_base62_rank(code: MoonBit.Int): MoonBit.Int;
 
 export function position_clamp_max_len(requested: MoonBit.Int,
                                        hard_max: MoonBit.Int): MoonBit.Int;
+
+export function mobile_dock_tab_switch_policy(tab_root_showing: MoonBit.Bool,
+                                              same_slot: MoonBit.Bool,
+                                              reduced_motion: MoonBit.Bool,
+                                              target_mounted: MoonBit.Bool): any;
+
+export function mobile_dock_transition_is_exclusive(shell_kind: MoonBit.Int,
+                                                    phase_from: MoonBit.Int,
+                                                    companion_from: MoonBit.Bool,
+                                                    signed_in_from: MoonBit.Bool,
+                                                    phase_to: MoonBit.Int,
+                                                    companion_to: MoonBit.Bool,
+                                                    signed_in_to: MoonBit.Bool,
+                                                    ios_css_hides_web_dock: MoonBit.Bool): MoonBit.Bool;
+
+export function mobile_dock_ios_css_beats_web_rule(web_layer: MoonBit.Int,
+                                                   web_important: MoonBit.Bool,
+                                                   web_spec: MoonBit.Int,
+                                                   web_order: MoonBit.Int,
+                                                   ios_spec: MoonBit.Int,
+                                                   ios_order: MoonBit.Int): MoonBit.Bool;
+
+export function css_cascade_priority(layer: MoonBit.Int,
+                                     important: MoonBit.Bool,
+                                     spec: MoonBit.Int,
+                                     order: MoonBit.Int): MoonBit.Int;
+
+export function mobile_dock_resolve(shell_kind: MoonBit.Int,
+                                    phase: MoonBit.Int,
+                                    companion: MoonBit.Bool,
+                                    signed_in: MoonBit.Bool,
+                                    ios_css_hides_web_dock: MoonBit.Bool): any;
 
 export function norn_broke_handoff_gate(prior_handoffs: MoonBit.Int,
                                         killed_by_user: MoonBit.Bool): MoonBit.Int;
