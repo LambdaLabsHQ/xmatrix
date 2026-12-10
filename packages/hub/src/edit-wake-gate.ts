@@ -24,8 +24,21 @@ export type EditWakeGateEvaluate = (input: {
 }) => Promise<{ answers: Record<string, { choice?: string } | undefined> }>;
 
 const SUBSTANTIAL_EDIT_CHAR_THRESHOLD = 120;
+const CJK_IDEOGRAPH_RE = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/gu;
 const JEV_SNIPPET_CONTEXT_CHARS = 180;
 const JEV_EDIT_GATE_TIMEOUT_MS = 1_500;
+
+/**
+ * Estimates semantic text length across scripts: each CJK ideograph / syllable
+ * carries roughly 3 Latin characters of meaning so a complete multi-sentence
+ * CJK addition (~40+ CJK chars) deterministically wakes without consulting Jev.
+ */
+function semanticDeltaLength(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  const cjkCount = trimmed.match(CJK_IDEOGRAPH_RE)?.length ?? 0;
+  return trimmed.length + cjkCount * 2;
+}
 
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
@@ -89,7 +102,7 @@ export function classifyDeterministicEditWake(
     return { wake: false, reason: "formatting_only" };
   }
   const { removed, added } = extractCompactEditSlice(previousBody, editedBody);
-  const deltaLen = Math.max(removed.trim().length, added.trim().length);
+  const deltaLen = Math.max(semanticDeltaLength(removed), semanticDeltaLength(added));
   if (deltaLen >= SUBSTANTIAL_EDIT_CHAR_THRESHOLD) {
     return { wake: true, reason: "substantial_change" };
   }

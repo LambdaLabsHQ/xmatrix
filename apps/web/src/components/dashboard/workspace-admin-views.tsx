@@ -813,7 +813,7 @@ export async function updateChannelMessage(
   channelId: string,
   messageId: string,
   body: string,
-  options?: { notifyAgents?: boolean; baseBody?: string; invocationSelections?: unknown },
+  options?: { notifyAgents?: boolean; baseBody?: string; diffPreviousBody?: string; invocationSelections?: unknown },
 ): Promise<ChannelMessage> {
   const res = await hubReadResponse({
     hubPath: HUB_ROUTES.channel_message(channelId, messageId),
@@ -823,6 +823,7 @@ export async function updateChannelMessage(
     body: {
       body,
       ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
+      ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
       ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
     },
