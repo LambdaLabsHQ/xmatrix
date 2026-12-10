@@ -1730,6 +1730,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         isZeroAgentChannel: zeroAgentChannel,
         isAutoSummonCandidate: isAutoSummonCandidateBody(rawMd),
         canDeleteEmpty,
+        startsConversation: Boolean(propsRef.current.startsConversation),
       });
 
       if (decision.kind === "reject_incomplete") {

@@ -268,6 +268,55 @@ test("an open draft gives way to every other rail destination and does not come 
   await rail.getByRole("button", { name: "Workspace", exact: true }).click();
   await expect(composer).toBeHidden();
 });
+
+test("clicking blank paper or header chrome on an empty new flow never drops back into the previous channel", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  const created = { ...E2E_CHANNEL, name: "fresh flow after canvas click" };
+  await fixtureConversationCreate(page, created);
+  await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**",
+    { messages: channelHistoryFixture(1, "general"), hasMore: false });
+  await fixtureJson(page, "general-messages-post", "**/api/xmatrix/channels/channel-general/messages",
+    { message: { messageId: "m-unexpected" } }, { method: "POST" });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const previousMessage = page.locator(".app-message-timeline .rich-message").filter({ hasText: "Message 1." }).first();
+  await expect(previousMessage).toBeVisible();
+
+  await page.locator(".app-sidebar .app-list-create").click();
+  const composer = page.getByTestId("new-conversation");
+  const editor = composer.getByLabel("What should happen");
+  await expect(composer).toBeVisible();
+  await expect(previousMessage).toBeHidden();
+  await expect(editor).toBeFocused();
+
+  // Click the blank paper well below the 1-line editor: must stay in New flow and refocus the editor.
+  const timeline = composer.locator(".app-message-timeline");
+  const timelineBox = (await timeline.boundingBox())!;
+  await page.mouse.click(timelineBox.x + timelineBox.width / 2, timelineBox.y + timelineBox.height - 80);
+  await expect(composer).toBeVisible();
+  await expect(previousMessage).toBeHidden();
+  await expect(editor).toBeFocused();
+
+  // Click outside the editor onto the draft header title: must stay in New flow and never leak keystrokes to the previous channel.
+  await composer.locator(".app-panel-header").getByText("New flow", { exact: true }).click();
+  await expect(composer).toBeVisible();
+  await expect(previousMessage).toBeHidden();
+
+  // Refocus by clicking blank paper, type, and send: must create a brand-new channel, never post to general.
+  await page.mouse.click(timelineBox.x + timelineBox.width / 2, timelineBox.y + timelineBox.height - 80);
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("fresh flow after canvas click");
+  await page.keyboard.press("ControlOrMeta+Enter");
+
+  await expect(composer).toBeHidden();
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-create")).toEqual([expect.objectContaining({
+    spaceId: E2E_SPACE.id,
+    name: "fresh flow after canvas click",
+  })]);
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
+    .toEqual([expect.objectContaining({ body: "fresh flow after canvas click" })]);
+  expect(await fixtureRequestBodies(page, "general-messages-post")).toEqual([]);
+});
 });
 
 test.describe("on a phone", () => {
