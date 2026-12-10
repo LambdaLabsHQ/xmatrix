@@ -102,47 +102,46 @@ function move(from, to) {
   }
 }
 
+function forEachWebpackTargetFile(webpackDir, visit) {
+  if (!existsSync(webpackDir)) return;
+  for (const target of readdirSync(webpackDir, { withFileTypes: true })) {
+    if (!target.isDirectory()) continue;
+    const targetDir = path.join(webpackDir, target.name);
+    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      visit(path.join(targetDir, entry.name), entry.name);
+    }
+  }
+}
+
 /**
  * Webpack's PackFileCacheStrategy renames `index.pack` to `index.pack.old`
  * before committing a new pack and never removes the `.old` backup. Removing
  * those dead backups after a completed build keeps the saved cache compact.
  */
 export function pruneWebpackOldPacks(appCacheDir) {
-  const webpackDir = path.join(appCacheDir, "webpack");
-  if (!existsSync(webpackDir)) return 0;
   let removed = 0;
-  for (const target of readdirSync(webpackDir, { withFileTypes: true })) {
-    if (!target.isDirectory()) continue;
-    const targetDir = path.join(webpackDir, target.name);
-    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith(".old")) {
-        rmSync(path.join(targetDir, entry.name), { force: true });
-        removed += 1;
-      }
-    }
-  }
+  forEachWebpackTargetFile(path.join(appCacheDir, "webpack"), (filePath, name) => {
+    if (!name.endsWith(".old")) return;
+    rmSync(filePath, { force: true });
+    removed += 1;
+  });
   return removed;
 }
 
 function listWebpackPackFiles(webpackDir) {
   const files = [];
-  if (!existsSync(webpackDir)) return files;
-  for (const target of readdirSync(webpackDir, { withFileTypes: true })) {
-    if (!target.isDirectory()) continue;
-    const targetDir = path.join(webpackDir, target.name);
-    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(".pack") || entry.name.endsWith(".pack.old")) continue;
-      const filePath = path.join(targetDir, entry.name);
-      const stat = lstatSync(filePath);
-      files.push({
-        filePath,
-        bytes: stat.size,
-        mtimeMs: stat.mtimeMs,
-        // Keep the pack catalog until numbered delta packs are gone.
-        protect: entry.name === "index.pack",
-      });
-    }
-  }
+  forEachWebpackTargetFile(webpackDir, (filePath, name) => {
+    if (!name.endsWith(".pack") || name.endsWith(".pack.old")) return;
+    const stat = lstatSync(filePath);
+    files.push({
+      filePath,
+      bytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      // Keep the pack catalog until numbered delta packs are gone.
+      protect: name === "index.pack",
+    });
+  });
   return files;
 }
 

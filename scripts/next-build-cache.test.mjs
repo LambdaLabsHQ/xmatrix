@@ -18,6 +18,29 @@ function layout() {
   return { cacheDir: path.join(root, "home/next-cache/runner-1"), appCacheDir: path.join(root, "app/.next/cache") };
 }
 
+function seedClientPacks(appCacheDir, packs) {
+  const clientDir = path.join(appCacheDir, "webpack", "client-production");
+  mkdirSync(clientDir, { recursive: true });
+  for (const [name, contents] of Object.entries(packs)) {
+    writeFileSync(path.join(clientDir, name), contents);
+  }
+  return clientDir;
+}
+
+function measureNamedPacks(clientDir, names) {
+  return names.reduce((total, name) => {
+    const file = path.join(clientDir, name);
+    return total + (existsSync(file) ? readFileSync(file).length : 0);
+  }, 0);
+}
+
+function assertClientPacks(rootDir, expected) {
+  const clientDir = path.join(rootDir, "webpack", "client-production");
+  for (const [name, present] of Object.entries(expected)) {
+    assert.equal(existsSync(path.join(clientDir, name)), present, name);
+  }
+}
+
 test("the Next build cache is carried per runner only in CI", () => {
   assert.equal(nextBuildCacheDir({ CI: "true", RUNNER_NAME: "local-linux-x64-2" }, "/home/u"),
     "/home/u/.cache/xmatrix/next-cache/local-linux-x64-2");
@@ -70,49 +93,39 @@ test("a first build seeds the cache, and a single oversized non-pack tree is dro
 
 test("oversized webpack packs are trimmed to budget instead of nuclear-dropped", () => {
   const { cacheDir, appCacheDir } = layout();
-  const clientDir = path.join(appCacheDir, "webpack", "client-production");
-  const packBytes = (name) => {
-    const file = path.join(clientDir, name);
-    return existsSync(file) ? readFileSync(file).length : 0;
-  };
+  let clientDir = "";
+  const names = ["0.pack", "1.pack", "index.pack"];
   const code = runWithNextBuildCache("build", [], {
     cacheDir,
     appCacheDir,
     // Any single numbered pack keeps the tree over budget until both are gone.
     maxBytes: 6 * 1024,
     // Avoid `du` block-size noise so the test asserts pack eviction, not FS rounding.
-    measureBytes: () => packBytes("0.pack") + packBytes("1.pack") + packBytes("index.pack"),
+    measureBytes: () => measureNamedPacks(clientDir, names),
     run: () => {
-      mkdirSync(clientDir, { recursive: true });
-      writeFileSync(path.join(clientDir, "0.pack"), "x".repeat(5 * 1024));
-      writeFileSync(path.join(clientDir, "1.pack"), "y".repeat(5 * 1024));
-      writeFileSync(path.join(clientDir, "index.pack"), "z".repeat(4 * 1024));
+      clientDir = seedClientPacks(appCacheDir, {
+        "0.pack": "x".repeat(5 * 1024),
+        "1.pack": "y".repeat(5 * 1024),
+        "index.pack": "z".repeat(4 * 1024),
+      });
       return { status: 0 };
     },
   });
   assert.equal(code, 0);
-  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack")), true);
-  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "0.pack")), false);
-  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "1.pack")), false);
+  assertClientPacks(cacheDir, { "index.pack": true, "0.pack": false, "1.pack": false });
 });
 
 test("trimNextBuildCacheToBudget evicts oldest numbered packs before index.pack", () => {
   const { appCacheDir } = layout();
-  const clientDir = path.join(appCacheDir, "webpack", "client-production");
-  mkdirSync(clientDir, { recursive: true });
-  writeFileSync(path.join(clientDir, "0.pack"), "x".repeat(4 * 1024));
-  writeFileSync(path.join(clientDir, "1.pack"), "y".repeat(4 * 1024));
-  writeFileSync(path.join(clientDir, "index.pack"), "z".repeat(4 * 1024));
+  const names = ["0.pack", "1.pack", "index.pack"];
+  const clientDir = seedClientPacks(appCacheDir, {
+    "0.pack": "x".repeat(4 * 1024),
+    "1.pack": "y".repeat(4 * 1024),
+    "index.pack": "z".repeat(4 * 1024),
+  });
   const result = trimNextBuildCacheToBudget(appCacheDir, {
     maxBytes: 5 * 1024,
-    measureBytes: () => {
-      let total = 0;
-      for (const name of ["0.pack", "1.pack", "index.pack"]) {
-        const file = path.join(clientDir, name);
-        if (existsSync(file)) total += readFileSync(file).length;
-      }
-      return total;
-    },
+    measureBytes: () => measureNamedPacks(clientDir, names),
   });
   assert.equal(result.dropped, false);
   assert.ok(result.removedFiles >= 2);
@@ -131,19 +144,17 @@ test("stale webpack .old backup packs are pruned after a successful build before
     appCacheDir,
     maxBytes: 64 * 1024,
     run: () => {
-      const clientDir = path.join(appCacheDir, "webpack", "client-production");
-      mkdirSync(clientDir, { recursive: true });
-      writeFileSync(path.join(clientDir, "index.pack"), "live-index");
-      writeFileSync(path.join(clientDir, "0.pack"), "live-pack");
       // Without pruning, this dead .old backup pushes the directory over maxBytes.
-      writeFileSync(path.join(clientDir, "index.pack.old"), "x".repeat(128 * 1024));
+      seedClientPacks(appCacheDir, {
+        "index.pack": "live-index",
+        "0.pack": "live-pack",
+        "index.pack.old": "x".repeat(128 * 1024),
+      });
       return { status: 0 };
     },
   });
   assert.equal(code, 0);
-  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack")), true);
-  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "0.pack")), true);
-  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack.old")), false);
+  assertClientPacks(cacheDir, { "index.pack": true, "0.pack": true, "index.pack.old": false });
 });
 
 test("a stamped lockfile mismatch drops the restored Next build cache before the compile", () => {
