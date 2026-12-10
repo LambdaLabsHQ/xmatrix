@@ -102,3 +102,42 @@ test("the preview line keeps the author in front of the body", () => {
     },
   }), { kind: "rich", label: "Daniel", body: "批注正文" });
 });
+
+test("flow list previews render headings, nested inline marks, code fences, and lists as rich text", () => {
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "### 问题定位：为什么...",
+      },
+    }),
+    "antigravity:1: <strong>问题定位：为什么...</strong>",
+  );
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "### 修复 `edit:self` 更新丢失",
+      },
+    }),
+    "antigravity:1: <strong>修复 </strong><code>edit:self</code><strong> 更新丢失</strong>",
+  );
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "```ts const ok = true; ```",
+      },
+    }),
+    "antigravity:1: <code>const ok = true;</code>",
+  );
+  assert.equal(
+    renderPreview({
+      lastMessage: {
+        from: { label: "antigravity:1" },
+        bodyPreview: "- [x] **已修复** `preview`",
+      },
+    }),
+    "antigravity:1: ☑ <strong>已修复</strong> <code>preview</code>",
+  );
+});

@@ -9,6 +9,7 @@ import { ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, Clock, Flag, La
 
 import { SkeletonBar, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
+import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
@@ -275,7 +276,7 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
                           : signal.kind === "need" ? statusInkClass("attention")
                           : "text-[var(--app-panel-ink-faint,var(--muted-foreground))]")}
                         aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate font-medium">{signal.text}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium"><InlineRowPreview text={signal.text} /></span>
                     </li>
                   ))}
                 </ul>
@@ -521,7 +522,7 @@ function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: Chan
       <div className="min-w-0">
         <button type="button" onClick={onOpen} aria-expanded={open}
           className="line-clamp-2 text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">
-          {waiting?.bodyPreview || channel.name}
+          {waiting?.bodyPreview ? <InlineRowPreview text={waiting.bodyPreview} /> : channel.name}
         </button>
         <NeedMeta where={channel.name ?? null} who={waiting?.from.label ?? null} agent={waiting?.from.kind === "agent"} at={at} />
         {writing ? (

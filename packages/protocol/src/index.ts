@@ -13,6 +13,7 @@ export * from "./codex-voice.js";
 export * from "./page-co-writing.js";
 export * from "./public-share-url.js";
 export * from "./discussion-head.js";
+export * from "./message-preview.js";
 export * from "./browser-page.js";
 export * from "./conversation-name.js";
 export * from "./app-connector-manifests.js";
