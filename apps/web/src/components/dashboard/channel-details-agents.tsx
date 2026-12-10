@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
@@ -174,6 +174,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     [agentItems, channel, currentUserId],
   );
   const ownerDaemons = useOwnerMachineDaemons(hasOwnAgent, token, currentUserId);
+  const rowActionsRef = useRef<Map<string, RailAgentRowActions>>(new Map());
+  rowActionsRef.current.clear();
 
   if (
     humanCollaborators.length === 0
@@ -254,6 +256,26 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
           const controlLabel = instance.label || displayLabel;
           const stopping = stoppingAgentInstanceIds.has(instance.id);
           const reborning = reborningAgentInstanceIds.has(instance.id);
+          const rowIntentSince = workItem ? intentSince.get(workItem.key) : undefined;
+          const rowIntentStale = displayStatus === "busy" && Boolean(workItem?.intent)
+            && rowIntentSince !== undefined && Math.max(0, now - rowIntentSince) >= INTENT_STALE_MS;
+          const rowNow = waiting || issue || notice || rowIntentStale ? now : 0;
+
+          rowActionsRef.current.set(instance.id, {
+            renderChips: (onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill }),
+            onOpenTrace: () => onOpenAgentTrace(traceTarget),
+            onInterrupt:
+              onInterruptAgentInstance && mention
+                ? () => {
+                    const rawOrd = instance.channelInstanceId?.trim();
+                    const ordinal = rawOrd && /^[1-9]\d*$/u.test(rawOrd) ? Number(rawOrd) : undefined;
+                    onInterruptAgentInstance(mention, instance.id, ordinal);
+                  }
+                : undefined,
+            onStop: onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined,
+            onReborn: onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined,
+            onHandoff: onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined,
+          });
 
           return (
             <RailAgentRow
@@ -272,8 +294,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               notice={notice}
               wakeFailureReason={wakeFailureReason}
               intent={workItem?.intent}
-              intentSince={workItem ? intentSince.get(workItem.key) : undefined}
-              now={now}
+              intentSince={rowIntentSince}
+              now={rowNow}
               usageLimit={usageLimit}
               ownerLabel={ownerLabel}
               accountLabel={accountLabel}
@@ -282,28 +304,19 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               machineTarget={machineTarget}
               workspaceTag={workspaceTag}
               mention={mention}
-              renderChips={(onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill })}
+              rowActionsRef={rowActionsRef}
               anchorMessageId={anchorMessageId}
               currentUserId={currentUserId}
               canStop={workItem ? workItem.canStop !== false : true}
               canReborn={canReborn}
               stopping={stopping}
               reborning={reborning}
-              onOpenTrace={() => onOpenAgentTrace(traceTarget)}
+              hasInterrupt={Boolean(onInterruptAgentInstance && mention)}
+              hasStop={Boolean(onStopAgentInstance)}
+              hasReborn={Boolean(onRebornAgentInstance)}
+              hasHandoff={Boolean(onHandoffAgentInstance)}
               onJumpToMessage={onJumpToMessage}
               onRunCommand={onRunChannelCommand}
-              onInterrupt={
-                onInterruptAgentInstance && mention
-                  ? () => {
-                      const rawOrd = instance.channelInstanceId?.trim();
-                      const ordinal = rawOrd && /^[1-9]\d*$/u.test(rawOrd) ? Number(rawOrd) : undefined;
-                      onInterruptAgentInstance(mention, instance.id, ordinal);
-                    }
-                  : undefined
-              }
-              onStop={onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined}
-              onReborn={onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined}
-              onHandoff={onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined}
             />
           );
         })}
@@ -441,6 +454,127 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
   );
 });
 
+type RailAgentRowActions = {
+  renderChips: (onAfterPrefill: () => void) => ReactNode;
+  onOpenTrace: () => void;
+  onInterrupt?: () => void;
+  onStop?: () => void;
+  onReborn?: () => void;
+  onHandoff?: () => void;
+};
+
+type RailAgentRowProps = {
+  face: FaceOf;
+  instance: SerializedAgentInstance;
+  displayLabel: string;
+  controlLabel: string;
+  presenceLabel: string;
+  presenceTitle: string;
+  displayStatus: string;
+  waiting?: AgentRuntimeWaiting;
+  issue?: AgentRuntimeIssue;
+  notice?: RuntimeNotice;
+  wakeFailureReason?: OpaqueFailureReason;
+  intent?: string;
+  intentSince?: number;
+  now: number;
+  usageLimit?: UsageLimitSummary;
+  ownerLabel?: string;
+  accountLabel?: string;
+  machineLabel: string;
+  machineBusy?: ReturnType<typeof registrationMachineBusy>;
+  machineTarget?: { machineId: string; ownerUserId?: string };
+  workspaceTag?: ReturnType<typeof channelAgentInstanceWorkspaceTag>;
+  mention?: string;
+  rowActionsRef: RefObject<Map<string, RailAgentRowActions>>;
+  anchorMessageId?: string;
+  currentUserId?: string;
+  canStop: boolean;
+  canReborn: boolean;
+  stopping: boolean;
+  reborning: boolean;
+  hasInterrupt: boolean;
+  hasStop: boolean;
+  hasReborn: boolean;
+  hasHandoff: boolean;
+  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
+  onRunCommand?: (body: string) => void;
+};
+
+function shallowEqualObject(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const aRec = a as Record<string, unknown>;
+  const bRec = b as Record<string, unknown>;
+  const keys = Object.keys(aRec);
+  if (keys.length !== Object.keys(bRec).length) return false;
+  for (const key of keys) {
+    if (!Object.is(aRec[key], bRec[key])) return false;
+  }
+  return true;
+}
+
+function sameOptionalJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function areRailAgentRowPropsEqual(prev: RailAgentRowProps, next: RailAgentRowProps): boolean {
+  if (
+    prev.displayLabel !== next.displayLabel
+    || prev.controlLabel !== next.controlLabel
+    || prev.presenceLabel !== next.presenceLabel
+    || prev.presenceTitle !== next.presenceTitle
+    || prev.displayStatus !== next.displayStatus
+    || prev.intent !== next.intent
+    || prev.intentSince !== next.intentSince
+    || prev.now !== next.now
+    || prev.ownerLabel !== next.ownerLabel
+    || prev.accountLabel !== next.accountLabel
+    || prev.machineLabel !== next.machineLabel
+    || prev.mention !== next.mention
+    || prev.anchorMessageId !== next.anchorMessageId
+    || prev.currentUserId !== next.currentUserId
+    || prev.canStop !== next.canStop
+    || prev.canReborn !== next.canReborn
+    || prev.stopping !== next.stopping
+    || prev.reborning !== next.reborning
+    || prev.hasInterrupt !== next.hasInterrupt
+    || prev.hasStop !== next.hasStop
+    || prev.hasReborn !== next.hasReborn
+    || prev.hasHandoff !== next.hasHandoff
+    || prev.onJumpToMessage !== next.onJumpToMessage
+    || prev.onRunCommand !== next.onRunCommand
+    || prev.rowActionsRef !== next.rowActionsRef
+  ) return false;
+  if (
+    prev.instance.id !== next.instance.id
+    || prev.instance.status !== next.instance.status
+    || prev.instance.model !== next.instance.model
+    || prev.instance.pendingModel !== next.instance.pendingModel
+    || prev.instance.effort !== next.instance.effort
+    || prev.instance.gitBranch !== next.instance.gitBranch
+    || prev.instance.machineId !== next.instance.machineId
+    || prev.instance.rest !== next.instance.rest
+    || prev.instance.restReason !== next.instance.restReason
+    || (prev.instance.capabilities?.length ?? -1) !== (next.instance.capabilities?.length ?? -1)
+    || Boolean(prev.instance.capabilities?.includes(AGENT_RUNTIME_TURN_INTERRUPT))
+      !== Boolean(next.instance.capabilities?.includes(AGENT_RUNTIME_TURN_INTERRUPT))
+  ) return false;
+  return (
+    shallowEqualObject(prev.face, next.face)
+    && shallowEqualObject(prev.machineTarget, next.machineTarget)
+    && shallowEqualObject(prev.machineBusy, next.machineBusy)
+    && shallowEqualObject(prev.workspaceTag, next.workspaceTag)
+    && shallowEqualObject(prev.usageLimit, next.usageLimit)
+    && sameOptionalJson(prev.waiting, next.waiting)
+    && sameOptionalJson(prev.issue, next.issue)
+    && sameOptionalJson(prev.notice, next.notice)
+    && sameOptionalJson(prev.wakeFailureReason, next.wakeFailureReason)
+  );
+}
+
 const RailAgentRow = memo(function RailAgentRow({
   face,
   instance,
@@ -464,58 +598,27 @@ const RailAgentRow = memo(function RailAgentRow({
   machineTarget,
   workspaceTag,
   mention,
-  renderChips,
+  rowActionsRef,
   anchorMessageId,
   currentUserId,
   canStop,
   canReborn,
   stopping,
   reborning,
-  onOpenTrace,
+  hasInterrupt,
+  hasStop,
+  hasReborn,
+  hasHandoff,
   onJumpToMessage,
   onRunCommand,
-  onInterrupt,
-  onStop,
-  onReborn,
-  onHandoff,
-}: {
-  face: FaceOf;
-  instance: SerializedAgentInstance;
-  displayLabel: string;
-  controlLabel: string;
-  presenceLabel: string;
-  presenceTitle: string;
-  displayStatus: string;
-  waiting?: AgentRuntimeWaiting;
-  issue?: AgentRuntimeIssue;
-  notice?: RuntimeNotice;
-  wakeFailureReason?: OpaqueFailureReason;
-  intent?: string;
-  intentSince?: number;
-  now: number;
-  usageLimit?: UsageLimitSummary;
-  ownerLabel?: string;
-  accountLabel?: string;
-  machineLabel: string;
-  machineBusy?: ReturnType<typeof registrationMachineBusy>;
-  machineTarget?: { machineId: string; ownerUserId?: string };
-  workspaceTag?: ReturnType<typeof channelAgentInstanceWorkspaceTag>;
-  mention?: string;
-  renderChips: (onAfterPrefill: () => void) => ReactNode;
-  anchorMessageId?: string;
-  currentUserId?: string;
-  canStop: boolean;
-  canReborn: boolean;
-  stopping: boolean;
-  reborning: boolean;
-  onOpenTrace: () => void;
-  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
-  onRunCommand?: (body: string) => void;
-  onInterrupt?: () => void;
-  onStop?: () => void;
-  onReborn?: () => void;
-  onHandoff?: () => void;
-}) {
+}: RailAgentRowProps) {
+  const onOpenTrace = () => rowActionsRef.current.get(instance.id)?.onOpenTrace();
+  const onInterrupt = hasInterrupt ? () => rowActionsRef.current.get(instance.id)?.onInterrupt?.() : undefined;
+  const onStop = hasStop ? () => rowActionsRef.current.get(instance.id)?.onStop?.() : undefined;
+  const onReborn = hasReborn ? () => rowActionsRef.current.get(instance.id)?.onReborn?.() : undefined;
+  const onHandoff = hasHandoff ? () => rowActionsRef.current.get(instance.id)?.onHandoff?.() : undefined;
+  const renderChips = (onAfterPrefill: () => void) =>
+    rowActionsRef.current.get(instance.id)?.renderChips(onAfterPrefill) ?? null;
   const locale = useReaderLocale();
   const wakeFailure = wakeFailureReason ? failureReasonCopy(wakeFailureReason, locale) : undefined;
   const problemCopy = PROBLEM_COPY[locale];
@@ -998,4 +1101,4 @@ const RailAgentRow = memo(function RailAgentRow({
       )}
     </div>
   );
-});
+}, areRailAgentRowPropsEqual);
