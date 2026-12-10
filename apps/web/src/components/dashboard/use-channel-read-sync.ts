@@ -106,7 +106,13 @@ export function useChannelReadSync({
       () => syncChannelReadCursor(accessToken, channelId, sequence, true),
       (readState) => {
         // The Hub omits a cleared attention summary, and that absence is the answer.
-        if (readState) applyReadState(channelId, { attention: readState.attention, readSequence: readState.readSequence });
+        if (readState) {
+          applyReadState(channelId, {
+            attention: readState.attention,
+            readSequence: readState.readSequence,
+            ...(readState.freshInkReadState ? { freshInkReadState: readState.freshInkReadState } : {}),
+          });
+        }
         updateChannelReadCounts((current) => (current[channelId] || 0) >= sequence
           ? current : { ...current, [channelId]: sequence });
       });

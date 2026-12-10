@@ -1956,13 +1956,18 @@ export async function publishChannelMemberRead(
     readSequence: number;
     actorUserId: string;
     attention?: import("@xmatrix/protocol").ChannelAttentionSummary;
+    freshInkReadState?: import("@xmatrix/protocol").ChannelFreshInkReadState;
+    /** When true, only notify the reader's own devices (e.g., Fresh Ink mark-seen without cursor sequence change). */
+    viewerOnly?: boolean;
   },
 ): Promise<boolean> {
 
-  const recipientUserIds = (await withPostgresMessageRequestScope(
-    env,
-    (scope) => postgresMessageLiveRecipientUserIds(env, input.channelId, scope),
-  )).filter((userId) => userId !== input.actorUserId);
+  const recipientUserIds = input.viewerOnly
+    ? []
+    : (await withPostgresMessageRequestScope(
+        env,
+        (scope) => postgresMessageLiveRecipientUserIds(env, input.channelId, scope),
+      )).filter((userId) => userId !== input.actorUserId);
   const readEvent = channelMemberReadEvent(input);
   const attentionEvent = channelAttentionUpdatedEvent(input);
   // The reader is told what now waits on them; everyone else, where they have read to.

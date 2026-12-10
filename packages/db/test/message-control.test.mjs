@@ -220,7 +220,7 @@ function historyPage(rows = [], meta = {}) {
 
 test("Message history reads the fenced page in one statement of the request session", async () => {
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_sequence_tail_v6"
+    query.name === "message_history_sequence_tail_v7"
       ? historyPage([], { acknowledged_sequence: 4, content_revision: 9, history_head_sequence: 17 })
       : []
   ));
@@ -239,13 +239,13 @@ test("Message history reads the fenced page in one statement of the request sess
   assert.equal(db.sessionOpens, 1);
   assert.equal(db.sessionCloses, 1);
   assert.deepEqual(db.calls.filter((call) => call.name).map((call) => call.name),
-    ["space_placement_resolve_v1", "message_history_sequence_tail_v6"],
+    ["space_placement_resolve_v1", "message_history_sequence_tail_v7"],
     "capability, page, Thread summaries and head counters share one statement");
-  const pageContext = db.calls[db.calls.findIndex((call) => call.name === "message_history_sequence_tail_v6") - 1].context;
+  const pageContext = db.calls[db.calls.findIndex((call) => call.name === "message_history_sequence_tail_v7") - 1].context;
   assert.equal(pageContext.statement, "single_read");
   assert.deepEqual(pageContext.placement, { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
     "the single read carries the placement it must fence");
-  const page = db.calls.find((call) => call.name === "message_history_sequence_tail_v6");
+  const page = db.calls.find((call) => call.name === "message_history_sequence_tail_v7");
   assert.match(page.text, /authorized_channel AS MATERIALIZED/u);
   assert.match(page.text, /thread_summaries AS MATERIALIZED/u,
     "each Thread's reply count runs once, not once per history row");
@@ -257,7 +257,7 @@ test("Message history reads the fenced page in one statement of the request sess
 
 test("Message history refuses a reader without the Channel capability and reads nothing further", async () => {
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_sequence_tail_v6"
+    query.name === "message_history_sequence_tail_v7"
       ? [{ history_authorized: false, acknowledged_sequence: null, content_revision: null,
           history_head_sequence: null, message_id: null }]
       : []
@@ -267,7 +267,7 @@ test("Message history refuses a reader without the Channel capability and reads 
     principal: { kind: "user", id: "stranger" },
   }), (error) => error instanceof MessageAuthorityError && error.code === "channel_not_found");
   assert.deepEqual(db.calls.filter((call) => call.name).map((call) => call.name),
-    ["space_placement_resolve_v1", "message_history_sequence_tail_v6"]);
+    ["space_placement_resolve_v1", "message_history_sequence_tail_v7"]);
   const empty = database((query) => placement(query) ?? []);
   await assert.rejects(new PostgresMessageRepository(empty).history({
     requestId: "history-no-row", spaceId: "space-1", channelId: "channel-1",
@@ -278,7 +278,7 @@ test("Message history refuses a reader without the Channel capability and reads 
 test("Message history uses a caller-resolved placement only while it is active", async () => {
   const resolvedPlacement = { spaceId: "space-1", shardId: "shard-2", placementEpoch: 5,
     state: "active", targetShardId: null, planClass: "shared" };
-  const db = database((query) => query.name === "message_history_sequence_tail_v6" ? historyPage() : []);
+  const db = database((query) => query.name === "message_history_sequence_tail_v7" ? historyPage() : []);
   const input = { requestId: "history-placed", spaceId: "space-1", channelId: "channel-1",
     principal: { kind: "user", id: "user-1" }, resolvedPlacement };
   await new PostgresMessageRepository(db).history(input);
@@ -304,7 +304,7 @@ test("Message history accepts the protocol's initial afterSequence zero cursor",
     afterSequence: 0,
   });
 
-  const historyQuery = db.calls.find((call) => call.name === "message_history_sequence_after_v6");
+  const historyQuery = db.calls.find((call) => call.name === "message_history_sequence_after_v7");
   assert.deepEqual(historyQuery.values,
     ["space-1", "channel-1", "agent", "instance-1", 50, 51, "agent:instance-1", 0]);
   assert.match(historyQuery.text, /timeline_sequence > \$8::bigint/u);
@@ -315,7 +315,7 @@ test("Message history is a pure read, so an owner-scoped cross-Space read moves 
   // docs/cross-space-read-grants.md: a granted Agent reads history as its owner.
   // That is safe only while this read writes nothing a Human's own read would.
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_sequence_tail_v6"
+    query.name === "message_history_sequence_tail_v7"
       ? historyPage([], { acknowledged_sequence: 3, content_revision: 1 })
       : []
   ));
@@ -341,7 +341,7 @@ test("Message history applies the protocol's before timestamp bound", async () =
     before: "2026-09-10T00:00:00.000Z",
   });
 
-  const historyQuery = db.calls.find((call) => call.name === "message_history_sequence_before_time_v6");
+  const historyQuery = db.calls.find((call) => call.name === "message_history_sequence_before_time_v7");
   assert.deepEqual(historyQuery.values, [
     "space-1", "channel-1", "agent", "instance-1", 50, 51, "agent:instance-1",
     "2026-09-10T00:00:00.000Z",
@@ -362,7 +362,7 @@ test("Message history projects an authorized Thread summary without counting its
     ...overrides,
   });
   const db = database((query) => placement(query) ?? (
-    query.name === "message_history_sequence_tail_v6"
+    query.name === "message_history_sequence_tail_v7"
       ? historyPage([row({
           attachments_json: [{ id: "image-1", contentHash: "a".repeat(64) }],
           thread_channel_id: "thread-1", thread_updated_at: "2026-09-02T01:00:00.000Z", reply_count: 1,
@@ -383,7 +383,7 @@ test("Message history projects an authorized Thread summary without counting its
   assert.equal(result.messages[0].attachments[0].version, 5);
   assert.equal(result.messages[0].threadSummary.replyCount, 1);
   assert.deepEqual(result.messages[0].threadSummary.replies.map((reply) => reply.messageId), ["reply-1"]);
-  const page = db.calls.find((call) => call.name === "message_history_sequence_tail_v6");
+  const page = db.calls.find((call) => call.name === "message_history_sequence_tail_v7");
   assert.match(page.text, /root_copy_message_id/u);
   assert.match(page.text, /ORDER BY reply.timeline_sequence DESC LIMIT 2/u);
   assert.match(page.text, /jsonb_agg\(to_jsonb\(reply_row\) ORDER BY reply_row.timeline_sequence\)/u);
@@ -392,7 +392,7 @@ test("Message history projects an authorized Thread summary without counting its
   assert.doesNotMatch(page.text, /author_kind NOT IN \('agent','app'\)/u);
   // Only the legacy attachment edge needed a further read; it is fenced like the page.
   assert.deepEqual(db.calls.filter((call) => call.name).map((call) => call.name),
-    ["space_placement_resolve_v1", "message_history_sequence_tail_v6", "message_history_attachment_versions_v1"]);
+    ["space_placement_resolve_v1", "message_history_sequence_tail_v7", "message_history_attachment_versions_v1"]);
   const followUp = db.calls[db.calls.findIndex((call) => call.name === "message_history_attachment_versions_v1") - 1];
   assert.equal(followUp.context.statement, "single_read");
   assert.equal(followUp.context.placement.shardId, "shard-0");
@@ -711,7 +711,7 @@ test("Message acknowledge serializes an exact command before its idempotency rea
         ? []
         : query.name === "message_ack_head_v1"
           ? [{ sequence: 7 }]
-          : query.name === "message_ack_cursor_lock_v1"
+          : query.name === "message_ack_cursor_lock_v2"
             ? [{
                 acknowledged_sequence: 6,
                 version: 2,
@@ -1148,7 +1148,7 @@ test("Message-id ACK parks at the addressed message without consuming newer mess
   const target = db.calls.find((call) => call.name === "message_ack_target_v1");
   assert.deepEqual(target.values, ["space-1", "channel-1", "summon-message"]);
   assert.match(target.text, /space_id = \$1 AND channel_id = \$2 AND message_id = \$3/u);
-  const write = db.calls.find((call) => call.name === "message_ack_cursor_write_v1");
+  const write = db.calls.find((call) => call.name === "message_ack_cursor_write_v2");
   assert.equal(write.values[1], "agent:instance-1");
   assert.equal(write.values[3], 4);
 });
@@ -1160,7 +1160,7 @@ test("Message-id ACK rejects an absent target and conflicting coordinates before
     const db = cursorDatabase({ target });
     await assert.rejects(new PostgresMessageRepository(db).acknowledge({ ...cursorInput, ...extra }),
       (error) => error.code === code);
-    assert.equal(db.calls.some((call) => call.name === "message_ack_cursor_write_v1"), false);
+    assert.equal(db.calls.some((call) => call.name === "message_ack_cursor_write_v2"), false);
   }
 });
 
@@ -1459,4 +1459,71 @@ test("applyDocumentPatchBatch locks targets in sorted messageId order inside one
     ])),
     (err) => err instanceof MessageAuthorityError && err.code === "invalid_command",
   );
+});
+
+test("Message acknowledge persists multi-device Fresh Ink watermarks without advancing unread sequence", async () => {
+  const makeAckDb = (cursorRow) => database((query) => placement(query) ?? (
+    query.name?.startsWith("channel_capability_message_")
+      ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }]
+      : query.name === "message_ack_idempotency_read_v1" ? []
+      : query.name === "message_ack_head_v1" ? [{ sequence: 12 }]
+      : query.name === "message_ack_cursor_lock_v2" ? [cursorRow]
+      : []
+  ));
+  const ackArgs = (suffix, extra) => ({
+    requestId: `fi-ack-${suffix}`,
+    commandId: `fi-cmd-${suffix}`,
+    requestDigest: suffix.repeat(64),
+    spaceId: "space-1",
+    channelId: "channel-1",
+    principal: { kind: "user", id: "user-1" },
+    ...extra,
+  });
+
+  // 1. Sequence-only advance on a legacy cursor row (fresh_ink_seen_at = null)
+  //    preserves the prior updated_at as seenAt so in-place edits above the fold stay visible.
+  const seqAck = await new PostgresMessageRepository(makeAckDb({
+    acknowledged_sequence: 10,
+    version: 3,
+    updated_at: "2026-12-10T18:00:00.000Z",
+    fresh_ink_seen_at: null,
+    fresh_ink_seen_blocks: {},
+  })).acknowledge(ackArgs("3", { sequence: 11 }));
+  assert.equal(seqAck.ackedSequence, 11);
+  assert.equal(seqAck.freshInkReadState.seenAt, "2026-12-10T18:00:00.000Z");
+  assert.ok(Date.parse(seqAck.freshInkReadState.readAt) > Date.parse("2026-12-10T18:00:00.000Z"));
+
+  // 2. Fresh-ink-only single-block mark-seen does NOT jump acknowledged_sequence to committed head (12).
+  const blockAckDb = makeAckDb({
+    acknowledged_sequence: 10,
+    version: 4,
+    updated_at: "2026-12-10T18:00:00.000Z",
+    fresh_ink_seen_at: "2026-12-10T18:00:00.000Z",
+    fresh_ink_seen_blocks: { "m-3": "2026-12-10T18:05:00.000Z" },
+  });
+  const blockAck = await new PostgresMessageRepository(blockAckDb).acknowledge(ackArgs("4", {
+    freshInkSeenBlocks: { "m-4": "2026-12-10T18:06:00.000Z" },
+  }));
+  assert.equal(blockAck.ackedSequence, 10);
+  assert.equal(blockAck.advanced, false);
+  assert.equal(blockAck.freshInkUpdated, true);
+  assert.deepEqual(blockAck.freshInkReadState, {
+    seenAt: "2026-12-10T18:00:00.000Z",
+    readAt: "2026-12-10T18:00:00.000Z",
+    seenBlocks: {
+      "m-4": "2026-12-10T18:06:00.000Z",
+      "m-3": "2026-12-10T18:05:00.000Z",
+    },
+  });
+
+  // 3. Advancing freshInkSeenAt prunes seenBlocks at or below the new watermark.
+  const dismissAck = await new PostgresMessageRepository(blockAckDb).acknowledge(ackArgs("5", {
+    freshInkSeenAt: "2026-12-10T18:06:00.000Z",
+  }));
+  assert.equal(dismissAck.ackedSequence, 10);
+  assert.equal(dismissAck.freshInkUpdated, true);
+  assert.deepEqual(dismissAck.freshInkReadState, {
+    seenAt: "2026-12-10T18:06:00.000Z",
+    readAt: "2026-12-10T18:00:00.000Z",
+  });
 });

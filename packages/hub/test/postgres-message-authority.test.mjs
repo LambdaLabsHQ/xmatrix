@@ -41,7 +41,7 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
           placement_shard_id: "shard-0", placement_placement_epoch: 1, placement_state: "active",
           placement_target_shard_id: null, placement_plan_class: "shared",
         }];
-        if (query.name === "message_history_sequence_tail_v6") return [{
+        if (query.name === "message_history_sequence_tail_v7") return [{
           history_authorized: true, acknowledged_sequence: 0, content_revision: 3,
           history_head_sequence: 30, message_id: null,
         }];
@@ -55,7 +55,7 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
   // A warm history request is two statements: the directory read that selects
   // the shard, then the fenced page read that authorizes the reader.
   assert.deepEqual(statements.map((statement) => statement.name),
-    ["channel_space_directory_resolve_placed_v1", "message_history_sequence_tail_v6"]);
+    ["channel_space_directory_resolve_placed_v1", "message_history_sequence_tail_v7"]);
   assert.equal(statements[0].context.placement, undefined);
   assert.deepEqual(statements[1].context.placement,
     { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 });
