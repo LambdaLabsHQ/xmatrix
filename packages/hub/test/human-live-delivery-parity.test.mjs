@@ -329,3 +329,97 @@ test("HumanRuntimeTransport drops unfocused presence, activity, non-attention ev
   await port.handleClose(mobileWs);
   await port.handleClose(desktopWs);
 });
+
+test("PostgresHumanPort.focusChannel returns unchanged 304 / delta frames when knownContentRevision matches and full window when contentRevision moves", async () => {
+  const { PostgresHumanPort } = await import("../src/runtime-transport/postgres-human-port.ts");
+  const reads = [];
+  let serverRevision = 7;
+  let serverDeltaMessages = [];
+  const fullMessages = [
+    {
+      channelId: "ch-1",
+      messageId: "m-1",
+      sequence: 1,
+      body: "edited block",
+      sentAt: "2026-12-10T00:00:00.000Z",
+      from: { kind: "agent", id: "ch-1:1", label: "antigravity" },
+    },
+  ];
+  const backend = new PostgresHumanPort({
+    authenticate: async () => ({ id: "user-1", name: "Daniel", email: "daniel@example.com" }),
+    readHistory: async (input) => {
+      reads.push(input);
+      if (input.afterSequence !== undefined) {
+        return {
+          messages: serverDeltaMessages,
+          hasMore: false,
+          contentAuthority: { protocolVersion: 1, contentRevision: serverRevision },
+          historyHeadSequence: 10,
+        };
+      }
+      return {
+        messages: fullMessages,
+        hasMore: false,
+        contentAuthority: { protocolVersion: 1, contentRevision: serverRevision },
+        historyHeadSequence: 10,
+      };
+    },
+  });
+  const session = { user: { id: "user-1", name: "Daniel", email: "daniel@example.com" } };
+
+  // 1. Exact cache hit: 0 messages re-sent, unchanged=true, single delta query only.
+  const hit = await backend.focusChannel(session, {
+    channelId: "ch-1",
+    historyLimit: 50,
+    order: "position",
+    knownContentRevision: 7,
+    knownHeadSequence: 10,
+    requestId: "r-1",
+  });
+  assert.equal(hit.unchanged, true);
+  assert.deepEqual(hit.messages, []);
+  assert.equal(hit.historyHeadSequence, 10);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].afterSequence, 10);
+
+  // 2. Unchanged contentRevision with 1 new tail message: sends only the 1 delta message.
+  reads.length = 0;
+  serverDeltaMessages = [{
+    channelId: "ch-1",
+    messageId: "m-11",
+    sequence: 11,
+    body: "tail delta",
+    sentAt: "2026-12-10T00:01:00.000Z",
+    from: { kind: "user", id: "user-1", label: "Daniel" },
+  }];
+  const delta = await backend.focusChannel(session, {
+    channelId: "ch-1",
+    historyLimit: 50,
+    order: "position",
+    knownContentRevision: 7,
+    knownHeadSequence: 10,
+    requestId: "r-2",
+  });
+  assert.equal(delta.unchanged, true);
+  assert.equal(delta.messages.length, 1);
+  assert.equal(delta.messages[0].messageId, "m-11");
+  assert.equal(reads.length, 1);
+
+  // 3. Moved contentRevision (e.g. unfocused edit skipped on mobile): falls back to authoritative full window.
+  reads.length = 0;
+  serverRevision = 8;
+  serverDeltaMessages = [];
+  const resync = await backend.focusChannel(session, {
+    channelId: "ch-1",
+    historyLimit: 50,
+    order: "position",
+    knownContentRevision: 7,
+    knownHeadSequence: 10,
+    requestId: "r-3",
+  });
+  assert.equal(resync.unchanged, undefined);
+  assert.equal(resync.messages.length, 1);
+  assert.equal(resync.messages[0].body, "edited block");
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].order, "position");
+});

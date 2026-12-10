@@ -1585,6 +1585,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       historyChannelIdRef: s.historyChannelIdRef,
       lastHumanFocusRequestRef: s.lastHumanFocusRequestRef,
       channelLive: s.channelLive,
+      historyBook: s.historyBook,
+      getAuthoritativeHistoryHead: s.getAuthoritativeHistoryHead,
     });
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;
 

@@ -34,11 +34,35 @@ export function directHubRequest(token: string): { origin: string; headers: Reco
   return identity ? { origin: xmatrixHubOrigin(), headers: clientCompatibilityHeaders(identity) } : null;
 }
 
+const EDGE_HUB_PROXY_PREFIX = "/_hub";
+const EDGE_HUB_PROXY_HEADER = "x-xmatrix-edge-hub-proxy";
+
 /**
- * A request the Hub answers straight to this page, skipping the Web's Worker: a read, or the ticket a page's live
- * session opens with. The Web answers it when the Hub will not from here: no admitted client identity yet, no answer
- * across origins, a token the Hub no longer takes (the Web renews it from the session), or a client identity it
- * refuses (the Web carries the admitted one). Either way the Hub authorizes the same bearer on the same route.
+ * Remembered per `window` (page load) when running without the Cloudflare Edge
+ * Worker (e.g. local `next dev` or rolling deploys before `worker.mjs` mounts `/_hub`).
+ */
+const unavailableEdgeHubProxyWindows = new WeakSet<object>();
+
+/**
+ * Routes that can travel through the zero-OpenNext same-origin Edge passthrough
+ * (`/_hub/api/*` in `worker.mjs`), eliminating 100% of cross-origin CORS `OPTIONS`
+ * preflights and second-origin TLS handshakes. `/api/me/diagnostics` stays on the
+ * direct Hub origin so the Hub sees the client's own edge connection directly.
+ */
+function canUseEdgeHubProxy(hubPath: string): boolean {
+  if (typeof window === "undefined" || unavailableEdgeHubProxyWindows.has(window)) return false;
+  if (extensionEmbedParent() !== null) return false;
+  if (window.location.origin !== appUrl.origin) return false;
+  return hubPath.startsWith("/api/") && !hubPath.startsWith("/api/me/diagnostics");
+}
+
+/**
+ * A request the Hub answers straight to this page, skipping the Web's Next.js
+ * App Router: on the app's own Cloudflare origin it travels over the zero-OpenNext
+ * same-origin `/_hub/api/*` edge passthrough (0 CORS `OPTIONS` preflights, 0 extra
+ * TLS handshake, zero Cookies), with automatic fallback to cross-origin direct Hub
+ * (and in the Chrome extension, straight to the Hub origin), and finally to the
+ * Next.js Web proxy when a token or client identity must be renewed from session cookies.
  */
 export async function hubReadResponse(input: { hubPath: string; webUrl: string; token: string;
   signal?: AbortSignal; method?: "GET" | "POST" | "PUT" | "PATCH"; body?: unknown; headers?: Record<string, string> }): Promise<Response> {
@@ -48,10 +72,36 @@ export async function hubReadResponse(input: { hubPath: string; webUrl: string; 
     ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }) };
   const direct = directHubRequest(input.token);
   if (direct) {
+    const requestHeaders = { ...extra, Authorization: `Bearer ${input.token}`, ...json, ...direct.headers };
+    if (canUseEdgeHubProxy(input.hubPath)) {
+      try {
+        const response = await xmatrixRawResponse(`${EDGE_HUB_PROXY_PREFIX}${input.hubPath}`, {
+          ...init,
+          headers: requestHeaders,
+          credentials: "omit",
+          cache: "default",
+        });
+        if (response.headers.get(EDGE_HUB_PROXY_HEADER) === "1") {
+          if (response.status !== 401 && response.status !== 426) return response;
+          // 401/426: fall straight through to Web proxy for session/compatibility renewal.
+          return xmatrixRawResponse(input.webUrl, {
+            ...init,
+            headers: { ...extra, ...json, ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}) },
+          });
+        }
+        if (response.status === 404 || response.status === 405) {
+          if (typeof window !== "undefined") unavailableEdgeHubProxyWindows.add(window);
+        } else if (response.status !== 401 && response.status !== 426) {
+          return response;
+        }
+      } catch (cause) {
+        if (input.signal?.aborted) throw cause;
+      }
+    }
     try {
       const response = await xmatrixRawResponse(`${direct.origin}${input.hubPath}`, {
         ...init,
-        headers: { ...extra, Authorization: `Bearer ${input.token}`, ...json, ...direct.headers },
+        headers: requestHeaders,
         credentials: "omit",
         // A mode that skips the HTTP cache makes Chrome skip its preflight cache too and ask again before every
         // request, a second trip to the Hub. The Hub marks every direct answer no-store, so none is kept.
