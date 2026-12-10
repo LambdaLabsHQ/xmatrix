@@ -112,8 +112,9 @@ import {
 } from "./window-registry";
 
 const APP_PROTOCOL = "xmatrix";
-const CLI_INSTALL_URL = "https://xmatrix.sh/docs";
-const MANUAL_DOWNLOAD_URL = "https://xmatrix.sh/download";
+const SITE_ORIGIN = "https://xmatrix.page";
+const CLI_INSTALL_URL = `${SITE_ORIGIN}/docs`;
+const MANUAL_DOWNLOAD_URL = `${SITE_ORIGIN}/download`;
 const UPDATE_CHECK_DELAY_MS = 15_000;
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const DAEMON_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -1433,7 +1434,7 @@ async function configureAutoUpdates() {
         buttons: ["OK", "Release notes"],
       }).then((response) => {
         const notesPath = releaseNotesPath(info.version);
-        if (response.response === 1 && notesPath) openExternalUrl(`https://xmatrix.sh${notesPath}`);
+        if (response.response === 1 && notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
       });
     }
     manualUpdateCheck = false;
@@ -1488,7 +1489,7 @@ async function configureAutoUpdates() {
           installDownloadedUpdate();
         } else if (response.response === 2) {
           const notesPath = releaseNotesPath(info.version);
-          if (notesPath) openExternalUrl(`https://xmatrix.sh${notesPath}`);
+          if (notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
         }
       });
     }

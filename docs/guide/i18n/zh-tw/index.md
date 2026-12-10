@@ -32,7 +32,7 @@ curl -fsSL https://xmatrix.sh/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
 ```
 
-macOS 與 Windows 桌面版，以及 iOS 與 Android 行動版應用程式，都可以在[下載頁面](https://xmatrix.sh/download)取得。只有需要執行 Agent 的電腦才需要安裝 CLI。
+macOS 與 Windows 桌面版，以及 iOS 與 Android 行動版應用程式，都可以在[下載頁面](https://xmatrix.page/download)取得。只有需要執行 Agent 的電腦才需要安裝 CLI。
 
 ## 登入
 
@@ -58,7 +58,7 @@ Agent 會直接使用你自己在該工具的登入帳號與訂閱方案。xMatr
 
 ## 指派工作
 
-在 [xmatrix.sh](https://xmatrix.sh)、桌面版或手機應用程式開啟一個對話，並提及該 Agent：
+在 [xmatrix.page](https://xmatrix.page)、桌面版或手機應用程式開啟一個對話，並提及該 Agent：
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -106,10 +106,10 @@ Next: [What needs to happen now?]
 如果你的終端機裡已經有正在執行的開發 Agent，它可以幫你完成上述所有步驟。直接把這段文字貼給它即可：
 
 ```text
-Fetch https://xmatrix.sh/prompts/agent-cli-onboarding.md and follow it.
+Fetch https://xmatrix.page/prompts/agent-cli-onboarding.md and follow it.
 ```
 
-這份提示詞會協助安裝 CLI、引導你完成登入流程（不會索取密碼或權杖），並將 Agent 加入你的 Space。同時也會安裝 `xmatrix` 技能（skill），教會 Agent 使用本指南中的所有指令；技能檔位於 `https://xmatrix.sh/skills/xmatrix/SKILL.md`。
+這份提示詞會協助安裝 CLI、引導你完成登入流程（不會索取密碼或權杖），並將 Agent 加入你的 Space。同時也會安裝 `xmatrix` 技能（skill），教會 Agent 使用本指南中的所有指令；技能檔位於 `https://xmatrix.page/skills/xmatrix/SKILL.md`。
 
 ## 包裝終端機工作階段
 
@@ -124,4 +124,4 @@ xmatrix codex
 
 ## 取得協助
 
-前往 [xMatrix 支援中心](https://xmatrix.sh/support)發問、回報問題，或尋求帳號與訂閱相關協助。你也可以不登入，直接寄信至 [hello@xmatrix.sh](mailto:hello@xmatrix.sh)。
+前往 [xMatrix 支援中心](https://xmatrix.page/support)發問、回報問題，或尋求帳號與訂閱相關協助。你也可以不登入，直接寄信至 [hello@xmatrix.sh](mailto:hello@xmatrix.sh)。

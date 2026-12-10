@@ -1,6 +1,8 @@
 import { cache } from "react";
 import type { Metadata } from "next";
-import { loadPublicPage } from "@/lib/pages/public-page";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { loadPublicPage, nonPublicReaderAppRedirect, publicReaderMetadata } from "@/lib/pages/public-page";
 import { PublicPageRefresh } from "./public-page-live";
 import { PublicPageDocument, publicPageSummary } from "./public-page-view";
 import { SharedPageGate } from "./shared-page-gate";
@@ -17,17 +19,21 @@ type Params = { params: Promise<{ spaceId: string; pageId: string }> };
 
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { spaceId, pageId } = await params;
-  const loaded = await load(spaceId, pageId);
-  // A page that is not public has nothing to say before its reader signs in, and is never listed.
-  if (!loaded) return { title: "Shared page · xMatrix", robots: { index: false, follow: false } };
-  const title = `${loaded.page.title} · ${loaded.page.spaceName}`;
-  const description = publicPageSummary(loaded.page.body);
-  return { title, description, openGraph: { title, description, type: "article" } };
+  const path = `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}` as const;
+  return publicReaderMetadata(path, await load(spaceId, pageId), publicPageSummary, "Shared page · xMatrix");
 }
 
 export default async function PublicPageView({ params }: Params) {
   const { spaceId, pageId } = await params;
   const loaded = await load(spaceId, pageId);
-  if (!loaded) return <SharedPageGate spaceId={spaceId} pageId={pageId} />;
+  if (!loaded) {
+    const reqHeaders = await headers();
+    const toApp = nonPublicReaderAppRedirect(
+      reqHeaders.get("x-forwarded-host") ?? reqHeaders.get("host"),
+      `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`,
+    );
+    if (toApp) redirect(toApp);
+    return <SharedPageGate spaceId={spaceId} pageId={pageId} />;
+  }
   return <PublicPageDocument page={loaded.page} present={loaded.present} live={<PublicPageRefresh />} />;
 }

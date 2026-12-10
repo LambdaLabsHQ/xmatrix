@@ -24,7 +24,7 @@ const CHANGES = [
   ["POST", `${page}/a1/pause`], ["POST", `${page}/a1/resume`], ["POST", `${page}/a1/run`], ["DELETE", `${page}/a1`],
 ];
 const RETIRED = { error: "Schedule lines are retired: write the work as a `norn run` program on its page "
-  + "(https://xmatrix.sh/docs/programs)", code: "automations_retired" };
+  + "(https://xmatrix.page/docs/programs)", code: "automations_retired" };
 
 test("a list of schedules is empty, and one schedule is not found", async () => {
   const space = await call("GET", "/api/automations?spaceId=space");

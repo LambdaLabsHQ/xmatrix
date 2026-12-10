@@ -5,9 +5,9 @@
   "author": {
     "name": "MadeByRobot, LLC",
     "email": "contact@madebyrobot.net",
-    "url": "https://xmatrix.sh"
+    "url": "https://xmatrix.page"
   },
-  "homepage": "https://xmatrix.sh",
+  "homepage": "https://xmatrix.page",
   "repository": "https://github.com/LambdaLabsHQ/xmatrix",
   "license": "FSL-1.1-ALv2",
   "keywords": [
@@ -93,10 +93,10 @@
       "Create and edit pages",
       "Post messages"
     ],
-    "websiteURL": "https://xmatrix.sh",
-    "supportURL": "https://xmatrix.sh/terms#contact",
-    "privacyPolicyURL": "https://xmatrix.sh/privacy",
-    "termsOfServiceURL": "https://xmatrix.sh/terms",
+    "websiteURL": "https://xmatrix.page",
+    "supportURL": "https://xmatrix.page/terms#contact",
+    "privacyPolicyURL": "https://xmatrix.page/privacy",
+    "termsOfServiceURL": "https://xmatrix.page/terms",
     "defaultPrompt": [
       "Summarize the decisions in my roadmap.",
       "Show my project wiki.",

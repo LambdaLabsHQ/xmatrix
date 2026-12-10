@@ -1,7 +1,43 @@
+import type { Metadata } from "next";
 import { withRoute, type PublicPage } from "@xmatrix/protocol";
+import { appUrl, siteUrl } from "../site-url";
 import { getXMatrixHubUrl } from "../xmatrix";
 
 export type PublicPagePresent = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
+
+/**
+ * Canonical and OpenGraph metadata for a public reader document (`/p/…` or `/f/…`).
+ * Resolves against `metadataBase` (`siteUrl`, i.e. `https://xmatrix.page`).
+ */
+export function publicReaderMetadata(
+  path: `/${string}`,
+  loaded: { page: PublicPage } | null,
+  summary: (body: string) => string,
+  privateTitle: string,
+): Metadata {
+  // A document that is not public has nothing to say before its reader signs in, and is never listed.
+  if (!loaded) return { title: privateTitle, robots: { index: false, follow: false } };
+  const title = `${loaded.page.title} · ${loaded.page.spaceName}`;
+  const description = summary(loaded.page.body);
+  return {
+    title,
+    description,
+    alternates: { canonical: path },
+    openGraph: { title, description, url: path, siteName: "xMatrix", type: "article" },
+  };
+}
+
+/**
+ * A non-public reader URL (`/p/…` or `/f/…`) opened at the site-only origin
+ * (`xmatrix.page` / `beta.xmatrix.page`) cannot read the app's session cookie
+ * or call the Hub's authenticated reader endpoint, so redirect it to the paired
+ * app origin where `<SharedPageGate>` signs the reader in.
+ */
+export function nonPublicReaderAppRedirect(requestHost: string | null | undefined, path: `/${string}`): string | null {
+  if (siteUrl.origin === appUrl.origin || !requestHost) return null;
+  const host = requestHost.split(",")[0]?.trim().toLowerCase();
+  return host === siteUrl.host.toLowerCase() ? new URL(path, appUrl).href : null;
+}
 
 async function loadPublicDocument(route: string, label: string):
   Promise<{ page: PublicPage; present: PublicPagePresent[] } | null> {

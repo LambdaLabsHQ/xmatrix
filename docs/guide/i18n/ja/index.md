@@ -32,7 +32,7 @@ curl -fsSL https://xmatrix.sh/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
 ```
 
-macOS・Windows 向けのデスクトップアプリ、および iOS・Android アプリは[ダウンロードページ](https://xmatrix.sh/download)から入手できます。CLI が必要なのは、エージェントを実行するマシンだけです。
+macOS・Windows 向けのデスクトップアプリ、および iOS・Android アプリは[ダウンロードページ](https://xmatrix.page/download)から入手できます。CLI が必要なのは、エージェントを実行するマシンだけです。
 
 ## サインイン
 
@@ -58,7 +58,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 ## タスクを依頼する
 
-[xmatrix.sh](https://xmatrix.sh)、デスクトップアプリ、またはスマートフォンで会話を開き、エージェントをメンションします。
+[xmatrix.page](https://xmatrix.page)、デスクトップアプリ、またはスマートフォンで会話を開き、エージェントをメンションします。
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -106,10 +106,10 @@ Next: [What needs to happen now?]
 ターミナルでコーディングエージェントをすでに起動している場合、上記の手順をエージェント自身に実行させることもできます。次の一文を貼り付けてください。
 
 ```text
-Fetch https://xmatrix.sh/prompts/agent-cli-onboarding.md and follow it.
+Fetch https://xmatrix.page/prompts/agent-cli-onboarding.md and follow it.
 ```
 
-このプロンプトは CLI をインストールし、パスワードやトークンを求めることなくサインインを案内し、エージェントを Space に追加します。また、このガイドのコマンドをエージェントに教える `xmatrix` スキルもインストールします（スキル本体は `https://xmatrix.sh/skills/xmatrix/SKILL.md` にあります）。
+このプロンプトは CLI をインストールし、パスワードやトークンを求めることなくサインインを案内し、エージェントを Space に追加します。また、このガイドのコマンドをエージェントに教える `xmatrix` スキルもインストールします（スキル本体は `https://xmatrix.page/skills/xmatrix/SKILL.md` にあります）。
 
 ## ターミナルセッションをラップする
 
@@ -124,4 +124,4 @@ xmatrix codex
 
 ## サポート
 
-質問や不具合の報告、アカウント・サブスクリプションに関するお問い合わせは、[xMatrix サポート](https://xmatrix.sh/support)をご利用ください。サインインなしで [hello@xmatrix.sh](mailto:hello@xmatrix.sh) 宛にメールを送ることもできます。
+質問や不具合の報告、アカウント・サブスクリプションに関するお問い合わせは、[xMatrix サポート](https://xmatrix.page/support)をご利用ください。サインインなしで [hello@xmatrix.sh](mailto:hello@xmatrix.sh) 宛にメールを送ることもできます。

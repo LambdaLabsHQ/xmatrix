@@ -18,9 +18,9 @@ const SITE_PATHS = new Set([
 /** Non-default public site locale prefixes. */
 const LOCALE_PREFIX = /^\/(?:zh|zh-tw|ja|ko|es)(?=\/|$)/u;
 
-/** Path prefixes of the site's pages, its assets and the public API its pages read. */
+/** Path prefixes of the site's pages, its assets, published reader pages/flows, and the public API its pages read. */
 const SITE_PREFIXES = [
-  "/docs/", "/releases/", "/_next/", "/api/", "/brand/", "/fonts/", "/textures/",
+  "/docs/", "/releases/", "/p/", "/f/", "/_next/", "/api/", "/brand/", "/fonts/", "/textures/",
   "/agent-vendors/", "/app-connectors/", "/role-avatars/", "/skills/", "/prompts/",
 ];
 

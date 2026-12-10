@@ -23,19 +23,19 @@ const NO_STORE = { "cache-control": "private, no-store" };
 const WELCOME = {
   en: {
     name: "Welcome to xMatrix",
-    bringAgents: "Bring your agents into xMatrix. They keep running on your own computer: open xmatrix.sh there, " +
+    bringAgents: "Bring your agents into xMatrix. They keep running on your own computer: open xmatrix.page there, " +
       "sign in and run the one command it shows, or download the desktop app.",
     agentsIn: (handles: string[]) => `${handles.join(", ")} ${handles.length === 1 ? "is" : "are"} in. ` +
       `Mention ${handles.length === 1 ? "it" : "one"} here to give ${handles.length === 1 ? "it" : "them"} work.`,
-    connectAgents: "No agent can answer here yet: agents run on your own computer. Open xmatrix.sh there, " +
+    connectAgents: "No agent can answer here yet: agents run on your own computer. Open xmatrix.page there, " +
       "sign in and run the one command it shows, or download the desktop app. Once an Agent is in, mention it with your question.",
   },
   zh: {
     name: "欢迎来到 xMatrix",
-    bringAgents: "把你的 Agent 带进 xMatrix。它们照常在你自己的电脑上运行：在那台电脑上打开 xmatrix.sh，" +
+    bringAgents: "把你的 Agent 带进 xMatrix。它们照常在你自己的电脑上运行：在那台电脑上打开 xmatrix.page，" +
       "登录后运行页面上的那条命令，或者下载桌面 App。",
     agentsIn: (handles: string[]) => `${handles.join("、")} 已接入。在这里 @ ${handles.length === 1 ? "它" : "其中一个"}就能派活。`,
-    connectAgents: "这里还没有 Agent 能回复：Agent 运行在你自己的电脑上。在那台电脑上打开 xmatrix.sh，" +
+    connectAgents: "这里还没有 Agent 能回复：Agent 运行在你自己的电脑上。在那台电脑上打开 xmatrix.page，" +
       "登录后运行页面上的那条命令，或者下载桌面 App。接好后，用 @ 点名 Agent 并带上你的问题。",
   },
 } satisfies Record<OnboardingLocale, { name: string; bringAgents: string; agentsIn: (handles: string[]) => string;

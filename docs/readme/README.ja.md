@@ -53,7 +53,7 @@ xmatrix agent discover                        # このマシンにインスト�
 xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 ```
 
-**3. チャンネルでメンションします。** [xmatrix.sh](https://xmatrix.sh)、デスクトップアプリ、スマートフォンのいずれからでも。
+**3. チャンネルでメンションします。** [xmatrix.page](https://xmatrix.page)、デスクトップアプリ、スマートフォンのいずれからでも。
 
 ```text
 @claude repo:acme/web ヒーローを図ではなく製品そのものを見せるように作り直して

@@ -13,7 +13,7 @@ import { Footer, X_ACCOUNT_URL } from "@/components/landing/footer";
 import { landingCopy, type Locale } from "@/lib/landing-copy";
 import { SITE_LOCALES, localizedAlternates } from "@/lib/site-locales";
 import { smartAppBanner } from "@/lib/site-metadata";
-import { shareImage, siteUrl } from "@/lib/site-url";
+import { publicSiteUrl, shareImage, siteUrl } from "@/lib/site-url";
 import { REPOSITORY_URL } from "@/lib/star-prompt";
 
 /** Each homepage names itself canonical and points search engines at every locale. */
@@ -53,7 +53,7 @@ function homeStructuredData(locale: Locale): string {
     logo: url("/brand/xmatrix-icon.png"), sameAs: [REPOSITORY_URL, X_ACCOUNT_URL] };
   return JSON.stringify({ "@context": "https://schema.org", "@graph": [
     organization,
-    { "@type": "WebSite", "@id": url("/#website"), name: "xMatrix", alternateName: "xmatrix.sh", url: url("/"),
+    { "@type": "WebSite", "@id": url("/#website"), name: "xMatrix", alternateName: publicSiteUrl.hostname, url: url("/"),
       publisher: { "@id": organization["@id"] } },
     { "@type": "WebPage", "@id": url(`${home}#webpage`), name: meta.title, url: url(home), inLanguage: lang,
       description: meta.description, primaryImageOfPage: url(shareImage.url), isPartOf: { "@id": url("/#website") } },

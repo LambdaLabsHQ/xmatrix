@@ -130,18 +130,23 @@ test("skill installation includes every distributed file and resolves workflow l
 
 const { agentDocFiles, aiAskLinks } = require("./agent-docs.ts");
 
+const productionSiteOrigin = new URL(
+  JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "..", "deploy", "profiles", "production.json"), "utf8")).web.siteOrigin,
+).origin;
+const escapedSiteOrigin = productionSiteOrigin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const agentDocsDir = path.join(__dirname, "..", "..", "public");
 const read = (file) => fs.readFileSync(path.join(agentDocsDir, file), "utf8");
 const agentGuideFiles = agentDocFiles.filter((file) => file.endsWith(".md"));
 const joinAgentGuides = (files) =>
-  files.map((file) => `<!-- https://xmatrix.sh/${file} -->\n${read(file).trim()}\n`).join("\n---\n\n");
+  files.map((file) => `<!-- ${productionSiteOrigin}/${file} -->\n${read(file).trim()}\n`).join("\n---\n\n");
 
 test("every agent doc the footer lists is published", () => {
   for (const file of agentDocFiles) assert.ok(fs.existsSync(path.join(agentDocsDir, file)), file);
 });
 
 test("llms.txt links every guide and only published guides", () => {
-  const linked = [...read("llms.txt").matchAll(/\(https:\/\/xmatrix\.sh\/([a-z0-9-]+\.md)\)/g)].map((m) => m[1]);
+  const linked = [...read("llms.txt").matchAll(new RegExp(`\\(${escapedSiteOrigin}/([a-z0-9-]+\\.md)\\)`, "g"))].map((m) => m[1]);
   for (const file of agentGuideFiles) assert.ok(linked.includes(file), `llms.txt does not link ${file}`);
   for (const file of linked) assert.ok(fs.existsSync(path.join(agentDocsDir, file)), `llms.txt links missing ${file}`);
 });
@@ -155,6 +160,6 @@ test("llms-full.txt joins the current guides", () => {
 test("ask-AI links prefill a question that cites llms.txt", () => {
   assert.deepEqual(aiAskLinks.map((link) => link.label), ["ChatGPT", "Claude", "Perplexity", "Gemini", "Grok"]);
   for (const { href } of aiAskLinks) {
-    assert.match(new URL(href).searchParams.get("q"), /https:\/\/xmatrix\.sh\/llms\.txt/);
+    assert.match(new URL(href).searchParams.get("q"), new RegExp(`${escapedSiteOrigin}/llms\\.txt`));
   }
 });

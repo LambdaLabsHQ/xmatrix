@@ -296,7 +296,7 @@ export async function installWorkspaceStubs(
     compatible: true,
     code: "compatible",
     protocolVersion: 2,
-    upgradeUrl: "https://xmatrix.sh/download",
+    upgradeUrl: "https://xmatrix.page/download",
   });
   await fixtureJson(page, "workspaces", /\/api\/xmatrix\/workspaces(?:\?.*)?$/, {
     workspaces: fixtures.workspaces ?? [],

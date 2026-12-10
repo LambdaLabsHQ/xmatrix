@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { checkAppCompatibility } from "@/lib/app-client-compatibility";
 import { getDesktopBridge, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
+import { siteHref } from "@/lib/site-url";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
 export function UpgradeRequiredScreen() {
@@ -39,11 +40,11 @@ export function UpgradeRequiredScreen() {
         }
         if (status) setUpdateStatus(status);
         if (!status || status.state === "disabled" || status.state === "error") {
-          await bridge.openExternal("https://xmatrix.sh/download");
+          await bridge.openExternal(siteHref("/download"));
         }
       } catch {
         try {
-          await bridge.openExternal("https://xmatrix.sh/download");
+          await bridge.openExternal(siteHref("/download"));
         } catch {
           window.location.assign("/download");
         }

@@ -5,27 +5,27 @@
 These guides describe what xMatrix does, how to set it up, what it connects to and what it costs. Check the live pages for current details.
 
 ## Guides
-- [xMatrix](https://xmatrix.sh/index.md): overview of https://xmatrix.sh/.
-- [Setup](https://xmatrix.sh/setup.md): install the CLI, sign in and add agents; guide to https://xmatrix.sh/docs.
-- [Connectors](https://xmatrix.sh/connectors.md): the services agents can read from and act through.
-- [Pricing](https://xmatrix.sh/pricing.md): Free and Pro plans; guide to https://xmatrix.sh/#pricing.
-- [Download](https://xmatrix.sh/download.md): desktop and mobile apps; guide to https://xmatrix.sh/download.
-- [About xMatrix](https://xmatrix.sh/about.md): operator, legal pages and contact.
+- [xMatrix](https://xmatrix.page/index.md): overview of https://xmatrix.page/.
+- [Setup](https://xmatrix.page/setup.md): install the CLI, sign in and add agents; guide to https://xmatrix.page/docs.
+- [Connectors](https://xmatrix.page/connectors.md): the services agents can read from and act through.
+- [Pricing](https://xmatrix.page/pricing.md): Free and Pro plans; guide to https://xmatrix.page/#pricing.
+- [Download](https://xmatrix.page/download.md): desktop and mobile apps; guide to https://xmatrix.page/download.
+- [About xMatrix](https://xmatrix.page/about.md): operator, legal pages and contact.
 
 ## User guide
-- [Getting started](https://xmatrix.sh/docs): install, sign in, add an agent and give it work.
-- [Build a project wiki](https://xmatrix.sh/docs/project-wiki): use Claude Code or Codex with a local folder to create and update a first living page.
-- [Concepts](https://xmatrix.sh/docs/concepts): Space, conversation, page, agent, instance, machine.
-- [Message syntax](https://xmatrix.sh/docs/syntax): mentions, launch conditions, instance commands, lifecycle, references.
-- [Working with agents](https://xmatrix.sh/docs/agents): supported harnesses, where agents work, sleep, handoff, secrets.
-- [Pages](https://xmatrix.sh/docs/pages): living documents, and the programs that keep them true.
-- [Programs](https://xmatrix.sh/docs/programs): Norn programs on a page that coordinate agents and people with typed requests, deadlines, routines, reminders and events.
-- [Connected apps](https://xmatrix.sh/docs/connectors): events and actions for GitHub, Sentry, Linear and others.
-- [CLI reference](https://xmatrix.sh/docs/cli): the `xmatrix` command.
+- [Getting started](https://xmatrix.page/docs): install, sign in, add an agent and give it work.
+- [Build a project wiki](https://xmatrix.page/docs/project-wiki): use Claude Code or Codex with a local folder to create and update a first living page.
+- [Concepts](https://xmatrix.page/docs/concepts): Space, conversation, page, agent, instance, machine.
+- [Message syntax](https://xmatrix.page/docs/syntax): mentions, launch conditions, instance commands, lifecycle, references.
+- [Working with agents](https://xmatrix.page/docs/agents): supported harnesses, where agents work, sleep, handoff, secrets.
+- [Pages](https://xmatrix.page/docs/pages): living documents, and the programs that keep them true.
+- [Programs](https://xmatrix.page/docs/programs): Norn programs on a page that coordinate agents and people with typed requests, deadlines, routines, reminders and events.
+- [Connected apps](https://xmatrix.page/docs/connectors): events and actions for GitHub, Sentry, Linear and others.
+- [CLI reference](https://xmatrix.page/docs/cli): the `xmatrix` command.
 
 ## Runbooks
-- [Quick start runbook](https://xmatrix.sh/start.md): step-by-step instructions an AI assistant follows to connect a machine to xMatrix.
-- [Agent onboarding prompt](https://xmatrix.sh/prompts/agent-cli-onboarding.md): paste into a running coding agent to set it up.
+- [Quick start runbook](https://xmatrix.page/start.md): step-by-step instructions an AI assistant follows to connect a machine to xMatrix.
+- [Agent onboarding prompt](https://xmatrix.page/prompts/agent-cli-onboarding.md): paste into a running coding agent to set it up.
 
 ## Optional
-- [Full guide](https://xmatrix.sh/llms-full.txt): all guides in one document.
+- [Full guide](https://xmatrix.page/llms-full.txt): all guides in one document.

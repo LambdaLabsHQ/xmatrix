@@ -5,6 +5,7 @@ import { Lock, Users } from "lucide-react";
 import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
 import { CopyButton, ShareDialog, ShareRow } from "@/components/pages/page-chrome";
 import { ShareGuestSection, SharePublicSection } from "@/components/pages/page-share-readers";
+import { appAddressOrigin, siteAddressOrigin } from "@/lib/app-address";
 import { pageApi, type ChannelSharingState } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { absoluteChannelUrl } from "./channel-links";
@@ -53,8 +54,9 @@ export function FlowShareDialog({
   const space = spaces.find((item) => item.id === channel.spaceId);
   const memberCount = space?.members.length ?? 0;
   const appLink = absoluteChannelUrl(channel, spaces);
-  const origin = typeof window === "undefined" ? "https://xmatrix.sh" : window.location.origin;
-  const publicLink = `${origin}/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
+  const readerPath = `/f/${encodeURIComponent(channel.spaceId)}/${encodeURIComponent(channel.id)}`;
+  const guestLink = `${appAddressOrigin()}${readerPath}`;
+  const publicLink = `${siteAddressOrigin()}${readerPath}`;
   const restricted = (state?.mode ?? channel.mode) === "closed";
   const published = Boolean(state?.published);
 
@@ -74,7 +76,7 @@ export function FlowShareDialog({
           <ShareGuestSection
             guests={state?.guests ?? []}
             ready={Boolean(state)}
-            publicLink={publicLink}
+            publicLink={guestLink}
             onAdd={(emails) => pageApi.channelAddGuests(channel.id, token, emails).then((result) => {
               settle(result.sharing);
               return result;

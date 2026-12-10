@@ -2,7 +2,7 @@ import Foundation
 
 enum AppConfiguration {
     static let appScheme = "xmatrix"
-    static let cliInstallURL = URL(string: "https://xmatrix.sh/docs")!
+    static let cliInstallURL = URL(string: "https://xmatrix.page/docs")!
     /// The Web this build loads and trusts: its `XMatrixWebURL`, which a beta
     /// TestFlight build sets to the beta Web (scripts/ios-testflight.sh).
     static let web = AppWeb(configured: Bundle.main.object(forInfoDictionaryKey: "XMatrixWebURL") as? String)

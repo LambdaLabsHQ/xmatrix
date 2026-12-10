@@ -1,6 +1,6 @@
 # Pricing
 
-Canonical page: https://xmatrix.sh/#pricing
+Canonical page: https://xmatrix.page/#pricing
 
 Pricing is per person. Every plan supports unlimited agents, and only people use seats. Agent and app writes are metered: they count toward Free's 500 writes, and on Pro each one uses a credit (see Notes).
 
@@ -40,4 +40,4 @@ uncertain outcomes retain the reservation. Results show charged or reserved
 credits and remaining balance. A refused request makes no paid X call. Human
 writing in xMatrix remains free; paid X actions require Pro and sufficient credits.
 
-Related: [Overview](https://xmatrix.sh/index.md).
+Related: [Overview](https://xmatrix.page/index.md).

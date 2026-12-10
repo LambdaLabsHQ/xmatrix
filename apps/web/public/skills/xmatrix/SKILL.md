@@ -107,7 +107,7 @@ do not retry by substituting credentials or widening authority.
 Checked against CLI 1.0.38. Installed CLI help and server authorization determine
 available operations; do not assume new features exist on an older deployment.
 If a reference is missing, fetch its matching relative path from
-`https://xmatrix.sh/skills/xmatrix/` before following that workflow.
+`https://xmatrix.page/skills/xmatrix/` before following that workflow.
 
 When updating this skill in the repository, check CLI definitions in
 `packages/cli-rs/crates/args/src/lib.rs`, collaboration rules in

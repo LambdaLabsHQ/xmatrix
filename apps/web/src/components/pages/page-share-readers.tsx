@@ -21,7 +21,7 @@ import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
  * shared with, and anyone with the public link. A Space owner or admin changes each in place; everyone else
  * sees where the page stands.
  */
-export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted, members, pageLink, publicLink,
+export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted, members, pageLink, guestLink, publicLink,
   published, onChanged }: {
   userId: string; spaceId: string; pageId: string; token: string;
   /** A Space owner or admin, who decides who reads it. */
@@ -31,7 +31,9 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
   members: readonly SpaceMember[];
   /** The page in the app, for the people in the Space. */
   pageLink: string;
-  /** Its reader address: what a guest and the public open. */
+  /** Its signed-in reader address on the app origin, for invited email guests (avoids a site→app redirect). */
+  guestLink: string;
+  /** Its public reader address on the site origin (`xmatrix.page`), for anyone with the link. */
   publicLink: string;
   published: boolean;
   /** The page tree has changed (restricted, published): read it again. */
@@ -76,7 +78,7 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
       <ShareGuestSection
         guests={state?.guests ?? []}
         ready={Boolean(state)}
-        publicLink={publicLink}
+        publicLink={guestLink}
         onAdd={(emails) => pageApi.addGuests(spaceId, pageId, token, emails).then(async (result) => {
           await settle(result.sharing);
           return result;

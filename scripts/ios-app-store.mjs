@@ -8,9 +8,13 @@ export const IOS_RELEASE_TYPES = Object.freeze(["AFTER_APPROVAL", "MANUAL"]);
 const query = (values) => new URLSearchParams(values).toString();
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const PRODUCTION_SITE_ORIGIN = new URL(
+  JSON.parse(readFileSync(new URL("../deploy/profiles/production.json", import.meta.url), "utf8")).web.siteOrigin,
+);
+
 export const REQUIRED_DESCRIPTION_LINKS = Object.freeze([
   "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
-  "https://xmatrix.sh/privacy",
+  `${PRODUCTION_SITE_ORIGIN.origin}/privacy`,
 ]);
 
 export function validateMetadata(metadata) {
@@ -36,7 +40,7 @@ export function validateMetadata(metadata) {
     for (const key of ["supportUrl", "marketingUrl"]) {
       let url;
       try { url = new URL(entry[key]); } catch { throw new Error("Invalid public metadata URL."); }
-      if (url.protocol !== "https:" || url.hostname !== "xmatrix.sh" || url.username || url.password || url.search) throw new Error("Invalid public metadata URL.");
+      if (url.protocol !== "https:" || url.hostname !== PRODUCTION_SITE_ORIGIN.hostname || url.username || url.password || url.search) throw new Error("Invalid public metadata URL.");
     }
   }
   return metadata;

@@ -8,6 +8,7 @@ import { suggestedSpaceFolderName } from "./space-first-task";
 import { SetupCardHeader, SetupCardShell } from "./space-setup-card-chrome";
 import type { ChosenWorkspace } from "./space-first-task-choose-workspace";
 import type { SpaceFirstTaskState } from "./space-first-task";
+import { siteHref } from "@/lib/site-url";
 
 /* The step after an agent is bound: give it somewhere to work, then send it
    something. The channel is a side effect of the message, not a prerequisite the
@@ -19,7 +20,7 @@ import type { SpaceFirstTaskState } from "./space-first-task";
    instead: a file the human can open. It names the canonical runbook on
    purpose — an agent asked to explain xMatrix from memory invents an answer. */
 const DEFAULT_FIRST_MESSAGE =
-  "Read https://xmatrix.sh/start.md and write a notes.md in this folder with three sentences on how I should hand you work through xMatrix.";
+  `Read ${siteHref("/start.md")} and write a notes.md in this folder with three sentences on how I should hand you work through xMatrix.`;
 
 export function SpaceFirstTaskCard({
   state,

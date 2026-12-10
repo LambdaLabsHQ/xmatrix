@@ -37,7 +37,7 @@ test("public metadata has only publishable fields and respects Apple limits", ()
   assert.throws(() => validateMetadata({ ...metadata, demoAccountPassword: "SENSITIVE_TEST_SENTINEL" }), /schema/);
   assert.throws(() => validateMetadata({ ...metadata, localizations: [{ ...metadata.localizations[0], description: "x".repeat(4001) }] }), /description/);
   assert.throws(() => validateMetadata({ ...metadata, localizations: [{ ...metadata.localizations[0], supportUrl: "https://other.invalid" }] }), /URL/);
-  for (const link of ["https://www.apple.com/legal/internet-services/itunes/dev/stdeula/", "https://xmatrix.sh/privacy"]) {
+  for (const link of ["https://www.apple.com/legal/internet-services/itunes/dev/stdeula/", "https://xmatrix.page/privacy"]) {
     const description = metadata.localizations[0].description.split(link).join("");
     assert.throws(() => validateMetadata({ ...metadata, localizations: [{ ...metadata.localizations[0], description }] }), /must link/);
   }
