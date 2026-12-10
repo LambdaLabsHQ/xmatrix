@@ -1864,6 +1864,51 @@ impl AcpRun<'_> {
         }
     }
 
+    async fn emit_recovery_trace(
+        &self,
+        channel_id: Option<&str>,
+        summary: String,
+        details: Value,
+    ) {
+        let Some(channel_id) = channel_id else {
+            return;
+        };
+        let trace = TurnTrace {
+            relay: Some(self.relay),
+            channel_id: Some(channel_id),
+            source: &self.config.trace_source,
+            agent: self.agent,
+        };
+        trace
+            .send(
+                "runtime_event",
+                self.latest_usage.clone(),
+                self.latest_model.clone(),
+                serde_json::json!({
+                    "category": "recovery",
+                    "status": "info",
+                    "summary": summary,
+                    "details": details,
+                }),
+            )
+            .await;
+    }
+
+    fn queue_in_turn_continuation(
+        &self,
+        continuation: String,
+        message_id: Option<&str>,
+        active_prompt: &mut String,
+        active_blocks: &mut Vec<Value>,
+        active_goal: &mut Option<GoalCommand>,
+    ) {
+        *active_blocks = vec![acp_text_block(&continuation)];
+        *active_prompt = continuation;
+        *active_goal = None;
+        write_current_run_status("turn_running", false, message_id);
+        send_presence(self.relay, Some("busy"), self.presence());
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn execute_turn_with_recovery(
         &mut self,
@@ -1889,7 +1934,7 @@ impl AcpRun<'_> {
                 &mut events.rx,
                 &mut events.pending,
                 &active_prompt,
-                active_blocks,
+                std::mem::take(&mut active_blocks),
                 self.latest_model.as_deref(),
                 active_goal.as_ref(),
                 interrupt_history_replay,
@@ -1931,43 +1976,32 @@ impl AcpRun<'_> {
                         non_final_continuations,
                         ACP_MAX_NON_FINAL_CONTINUATIONS
                     );
-                    let trace = TurnTrace {
-                        relay: Some(self.relay),
-                        channel_id: Some(channel_id),
-                        source: &self.config.trace_source,
-                        agent: self.agent,
-                    };
-                    trace
-                        .send(
-                            "runtime_event",
-                            self.latest_usage.clone(),
-                            self.latest_model.clone(),
-                            serde_json::json!({
-                                "category": "recovery",
-                                "status": "info",
-                                "summary": format!(
-                                    "{} continuing unfinished non-final turn ({}/{})",
-                                    self.config.display_name,
-                                    non_final_continuations,
-                                    ACP_MAX_NON_FINAL_CONTINUATIONS
-                                ),
-                                "details": {
-                                    "attempt": non_final_continuations,
-                                    "maxAttempts": ACP_MAX_NON_FINAL_CONTINUATIONS,
-                                    "reason": "non_final_doc_turn_ended",
-                                },
-                            }),
-                        )
-                        .await;
+                    self.emit_recovery_trace(
+                        Some(channel_id),
+                        format!(
+                            "{} continuing unfinished non-final turn ({}/{})",
+                            self.config.display_name,
+                            non_final_continuations,
+                            ACP_MAX_NON_FINAL_CONTINUATIONS
+                        ),
+                        serde_json::json!({
+                            "attempt": non_final_continuations,
+                            "maxAttempts": ACP_MAX_NON_FINAL_CONTINUATIONS,
+                            "reason": "non_final_doc_turn_ended",
+                        }),
+                    )
+                    .await;
                     let continuation = acp_non_final_continuation_prompt(
                         &self.config.display_name,
                         receipts.as_deref(),
                     );
-                    active_prompt = continuation.clone();
-                    active_blocks = vec![acp_text_block(&continuation)];
-                    active_goal = None;
-                    write_current_run_status("turn_running", false, message_id);
-                    send_presence(self.relay, Some("busy"), self.presence());
+                    self.queue_in_turn_continuation(
+                        continuation,
+                        message_id,
+                        &mut active_prompt,
+                        &mut active_blocks,
+                        &mut active_goal,
+                    );
                     continue;
                 }
             }
@@ -2006,38 +2040,23 @@ impl AcpRun<'_> {
                         recovery_attempts,
                         ACP_MAX_AUTO_RECOVERY_ATTEMPTS
                     );
-                    if let Some(channel_id) = channel_id {
-                        let trace = TurnTrace {
-                            relay: Some(self.relay),
-                            channel_id: Some(channel_id),
-                            source: &self.config.trace_source,
-                            agent: self.agent,
-                        };
-                        trace
-                            .send(
-                                "runtime_event",
-                                self.latest_usage.clone(),
-                                self.latest_model.clone(),
-                                serde_json::json!({
-                                    "category": "recovery",
-                                    "status": "info",
-                                    "summary": format!(
-                                        "{} recovering interrupted ACP turn ({}/{})",
-                                        self.config.display_name,
-                                        recovery_attempts,
-                                        ACP_MAX_AUTO_RECOVERY_ATTEMPTS
-                                    ),
-                                    "details": {
-                                        "attempt": recovery_attempts,
-                                        "maxAttempts": ACP_MAX_AUTO_RECOVERY_ATTEMPTS,
-                                        "restartingProcess": result.restart_after_turn,
-                                        "verifySideEffects": verify_side_effects,
-                                        "cause": cause_detail,
-                                    },
-                                }),
-                            )
-                            .await;
-                    }
+                    self.emit_recovery_trace(
+                        channel_id,
+                        format!(
+                            "{} recovering interrupted ACP turn ({}/{})",
+                            self.config.display_name,
+                            recovery_attempts,
+                            ACP_MAX_AUTO_RECOVERY_ATTEMPTS
+                        ),
+                        serde_json::json!({
+                            "attempt": recovery_attempts,
+                            "maxAttempts": ACP_MAX_AUTO_RECOVERY_ATTEMPTS,
+                            "restartingProcess": result.restart_after_turn,
+                            "verifySideEffects": verify_side_effects,
+                            "cause": cause_detail,
+                        }),
+                    )
+                    .await;
                     if result.restart_after_turn
                         && let Err(restart_err) = self.restart().await
                     {
@@ -2063,11 +2082,13 @@ impl AcpRun<'_> {
                         verify_side_effects,
                         self.app.presentation.session_resumed || !result.restart_after_turn,
                     );
-                    active_prompt = continuation.clone();
-                    active_blocks = vec![acp_text_block(&continuation)];
-                    active_goal = None;
-                    write_current_run_status("turn_running", false, message_id);
-                    send_presence(self.relay, Some("busy"), self.presence());
+                    self.queue_in_turn_continuation(
+                        continuation,
+                        message_id,
+                        &mut active_prompt,
+                        &mut active_blocks,
+                        &mut active_goal,
+                    );
                     continue;
                 }
             }

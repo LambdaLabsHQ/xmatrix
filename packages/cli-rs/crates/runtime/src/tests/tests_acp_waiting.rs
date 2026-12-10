@@ -759,6 +759,31 @@ async fn antigravity_turn_with_recent_undelivered_wakeup_outlives_turn_timeout()
     .expect("undelivered wakeup fixture must not hang");
 }
 
+async fn execute_test_acp_turn(
+    run: &mut super::AcpRun<'_>,
+    events: &mut crate::RunLoopEvents<'_>,
+    runtime_state: &AgentRuntimeStateTracker,
+    prompt: &str,
+) {
+    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+    let mut images = Vec::new();
+    let cancelled = run
+        .execute_turn_with_recovery(
+            events,
+            Some("channel-1"),
+            None,
+            prompt,
+            vec![serde_json::json!({"type":"text","text":prompt})],
+            None,
+            true,
+            Some(&mut runtime_turn),
+            &mut images,
+        )
+        .await
+        .expect("ACP test turn should complete");
+    assert!(!cancelled);
+}
+
 async fn run_antigravity_recovery_fixture(
     name: &str,
     queued_events: Vec<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -787,23 +812,7 @@ async fn run_antigravity_recovery_fixture(
         expect_interactive_queued
     );
     let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
-    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
-    let mut images = Vec::new();
-    let cancelled = run
-        .execute_turn_with_recovery(
-            &mut events,
-            Some("channel-1"),
-            None,
-            "do long task",
-            vec![serde_json::json!({"type":"text","text":"do long task"})],
-            None,
-            true,
-            Some(&mut runtime_turn),
-            &mut images,
-        )
-        .await
-        .expect("recovered turn should complete");
-    assert!(!cancelled);
+    execute_test_acp_turn(&mut run, &mut events, &runtime_state, "do long task").await;
 
     wait_for_frame(&traces, 0, |frame| {
         frame["metadata"]["payload"]["payload"]["category"] == "recovery"
@@ -945,23 +954,13 @@ async fn acp_execute_turn_with_recovery_continues_after_non_final_doc_turn_witho
         let mut events =
             crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
         let mut run = build_test_acp_run(app, &config, &relay, &agent, &runtime_state);
-        let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
-        let mut images = Vec::new();
-        let cancelled = run
-            .execute_turn_with_recovery(
-                &mut events,
-                Some("channel-1"),
-                None,
-                "implement the approved plan",
-                vec![serde_json::json!({"type":"text","text":"implement the approved plan"})],
-                None,
-                true,
-                Some(&mut runtime_turn),
-                &mut images,
-            )
-            .await
-            .expect("non-final continuation turn should complete");
-        assert!(!cancelled);
+        execute_test_acp_turn(
+            &mut run,
+            &mut events,
+            &runtime_state,
+            "implement the approved plan",
+        )
+        .await;
 
         wait_for_frame(&traces, 0, |frame| {
             frame["metadata"]["payload"]["payload"]["details"]["reason"]

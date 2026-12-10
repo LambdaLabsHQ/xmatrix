@@ -2239,17 +2239,14 @@ pub(crate) fn observe_trace(
                 .get("deferNonFinalContinuation")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let can_recover_unmarked = completed
-                && !writes_a_page(channel_id)
+            let can_recover_base = completed && !writes_a_page(channel_id) && !background_work;
+            let recover_unmarked = can_recover_base
                 && xmatrix_cli_core::bootstrap::marked_replies_enabled()
-                && !background_work;
-            let pending_non_final = completed
-                && !writes_a_page(channel_id)
-                && !background_work
-                && !(can_recover_unmarked && summary.needs_recovery())
-                && summary.needs_non_final_continuation();
+                && summary.needs_recovery();
+            let pending_non_final =
+                can_recover_base && !recover_unmarked && summary.needs_non_final_continuation();
             set_pending_non_final_continuation(channel_id, pending_non_final && defer_non_final);
-            if can_recover_unmarked && summary.needs_recovery() {
+            if recover_unmarked {
                 crate::runtime_marked_reply::maybe_notify_unmarked_turn(relay, channel_id);
             } else if pending_non_final && !defer_non_final {
                 crate::runtime_marked_reply::maybe_notify_non_final_turn(relay, channel_id);
