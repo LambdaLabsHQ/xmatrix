@@ -14,7 +14,6 @@ import {
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import {
   workingPresenceActorKey,
-  type FaceOf,
   type LiveBlockDraftInput,
   type LiveBlockDraftRecord,
   type WorkingPresenceInput,
@@ -26,8 +25,10 @@ import {
   AUTO_FOLLOW_WORKING_CURSOR,
   isOffscreenNotablePresence,
   partitionWorkingCursorsByViewport,
+  resolveRecentOffscreenUpdateActor,
   type BlockVerticalBounds,
   type RecentOffscreenUpdate,
+  type RecentOffscreenUpdateRowInput,
   type WorkingCursorStore,
   type WorkingCursorViewportPartition,
 } from "./working-cursor-state";
@@ -432,33 +433,18 @@ export function useWorkingCursorViewportPartition(
   return partition;
 }
 
-export interface RecentOffscreenRowSnapshot {
+export interface RecentOffscreenRowSnapshot extends RecentOffscreenUpdateRowInput {
   readonly id: string;
   readonly messageId?: string;
   readonly body: string;
   readonly editedAt?: string;
   readonly recalledAt?: string;
-  readonly own?: boolean;
   readonly isEvent?: boolean;
   readonly folded?: unknown;
-  readonly senderKind?: "user" | "agent" | "system" | "app";
-  readonly senderId?: string;
-  readonly senderInstanceId?: string;
-  readonly author: string;
-  readonly face: FaceOf;
   readonly isLiveWork?: boolean;
 }
 
-interface PendingOffscreenPulse {
-  readonly actorKey: string;
-  readonly actorKind: "agent" | "user";
-  readonly actorId: string;
-  readonly name: string;
-  readonly face: FaceOf;
-  readonly blockId: string;
-  readonly kind: "sent" | "edited";
-  readonly updatedAt: number;
-}
+type PendingOffscreenPulse = Omit<RecentOffscreenUpdate, "direction" | "anchorX">;
 
 /**
  * Tracks brief off-viewport new messages and in-place edits from other Humans or AI Agents
@@ -548,7 +534,6 @@ export function useRecentOffscreenUpdates(params: {
     const oldFirstIdx = seen.firstRowId ? rows.findIndex((row) => row.id === seen.firstRowId) : -1;
     const prependedOlderCount = oldFirstIdx > 0 ? oldFirstIdx : 0;
     const now = Date.now();
-    const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
@@ -558,30 +543,19 @@ export function useRecentOffscreenUpdates(params: {
 
       // Skip rows prepended by older-history paging.
       if (!prev && i < prependedOlderCount) continue;
-      if (row.folded || row.isEvent || row.recalledAt || row.isLiveWork || row.own) continue;
-      if (row.senderKind !== "user" && row.senderKind !== "agent") continue;
-      if (row.senderKind === "user") {
-        const senderId = row.senderId?.replace(/^user:/, "");
-        if (senderId && senderId === viewerUserId) continue;
-      }
+      if (row.folded || row.isEvent || row.recalledAt || row.isLiveWork) continue;
 
       const isNew = !prev;
       const isEdited = Boolean(prev && (prev.editedAt !== row.editedAt || prev.body !== row.body));
       if (!isNew && !isEdited) continue;
 
-      const actorKind: "agent" | "user" = row.senderKind;
-      const actorId = actorKind === "agent"
-        ? (row.senderInstanceId || row.senderId || row.author)
-        : (row.senderId?.replace(/^user:/, "") || row.author);
-      const actorKey = `${actorKind}:${actorId}`;
-      pulsesRef.current.set(actorKey, {
-        actorKey,
-        actorKind,
-        actorId,
-        name: row.author,
-        face: row.face,
+      const kind: "sent" | "edited" = isEdited ? "edited" : "sent";
+      const actor = resolveRecentOffscreenUpdateActor(row, kind, currentUserIdentityId);
+      if (!actor) continue;
+      pulsesRef.current.set(actor.actorKey, {
+        ...actor,
         blockId,
-        kind: isEdited ? "edited" : "sent",
+        kind,
         updatedAt: now,
       });
     }

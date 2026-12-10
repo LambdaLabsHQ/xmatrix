@@ -184,8 +184,8 @@ import {
 collaborativeInkRange,resolveWorkingCursorColor
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges,isPendingHumanCoEdit } from "./coedit-inline-trace";
-import { FreshInkDiffBar, SupersededBlockFold } from "./fresh-ink-controls";
-import { evaluateSwipeCommentGesture, type FreshInkEntry } from "./fresh-ink-state";
+import { SupersededBlockFold } from "./superseded-block-fold";
+import { evaluateSwipeCommentGesture } from "./swipe-comment-gesture";
 import {
 extractReadingFocusRange,REDUCTION_ANCHOR_COLOR,
 type CollaborativeSelectionRange
@@ -348,8 +348,6 @@ export const MessageRow = memo(function MessageRow({
   collaborativeSelections,
   coEditEditorColor,
   coEditBaselineCache,
-  freshInk,
-  onMarkFreshInkSeen,
   onQuickCommentBlock,
   openReductionAnchors,
   renderInlineCommentSlot,
@@ -429,8 +427,6 @@ export const MessageRow = memo(function MessageRow({
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
-  freshInk?: FreshInkEntry | null;
-  onMarkFreshInkSeen?: (blockId: string) => void;
   onQuickCommentBlock?: (message: TimelineItem) => void;
   openReductionAnchors?: readonly ReductionAnchorReference[];
   renderInlineCommentSlot?: InlineCommentSlotRenderFn;
@@ -1455,22 +1451,6 @@ export const MessageRow = memo(function MessageRow({
     () => (!recalled && !editing && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
     [displayBody, editing, hasCardBody, parsedReductionRequest, recalled],
   );
-  const freshInkSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
-    if (!freshInk || editing || recalled || hasCardBody || parsedSupersededBlock || parsedReductionRequest) {
-      return undefined;
-    }
-    const spans = freshInk.previousBody.trim().length > 0
-      ? extractCoEditInsertedRanges(freshInk.previousBody, displayBody)
-      : (displayBody.length > 0 ? [{ start: 0, end: displayBody.length }] : []);
-    if (spans.length === 0) return undefined;
-    return spans.map((span) => ({
-      start: span.start,
-      end: span.end,
-      color: "#2f7d4b",
-      label: freshInk.actorLabel,
-      kind: "fresh_ink" as const,
-    }));
-  }, [displayBody, editing, freshInk, hasCardBody, parsedReductionRequest, parsedSupersededBlock, recalled]);
   const { anchorSelections, matchedAnchors, unmatchedAnchorIds } = useMemo(() => {
     if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
       return {
@@ -1517,11 +1497,10 @@ export const MessageRow = memo(function MessageRow({
     const out: CollaborativeSelectionRange[] = [];
     if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
     if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
-    if (freshInkSelections && freshInkSelections.length > 0) out.push(...freshInkSelections);
     if (activeReadingSelection) out.push(activeReadingSelection);
     if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
     return out.length > 0 ? out : undefined;
-  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections, freshInkSelections]);
+  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
@@ -2084,15 +2063,6 @@ export const MessageRow = memo(function MessageRow({
               </span>
             )}
             {presentedBody}
-            {freshInk && !editing && !recalled && !hasCardBody && onMarkFreshInkSeen && (
-              <FreshInkDiffBar
-                entry={freshInk}
-                channelId={channel?.id ?? null}
-                token={token}
-                seenAtIso={freshInk.seenAtIso}
-                onMarkSeen={() => onMarkFreshInkSeen(freshInk.blockId)}
-              />
-            )}
             {unmatchedAnchorIds.length > 0 && renderInlineCommentSlot && (
               <div
                 data-inline-comment-slot="true"
