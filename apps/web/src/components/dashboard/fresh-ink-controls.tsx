@@ -1,12 +1,15 @@
 "use client";
 
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDown, Check, ChevronDown, ChevronRight, Diff, Loader2, Undo2, X } from "lucide-react";
-import type { SupersededBlock } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES, type SupersededBlock } from "@xmatrix/protocol";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { cn } from "@/lib/utils";
+import type { ChannelBlockRevisionsPayload } from "./coedit-inline-trace";
 import { MEMORY_DIFF_LINE_CLASS } from "./memory-diff-lines";
 import {
   extractFreshInkDiffLines,
+  resolveFreshInkRevisionBaselineBody,
   type FreshInkEntry,
   type RippleReceiptSummary,
 } from "./fresh-ink-state";
@@ -105,17 +108,63 @@ export const RippleReceiptPill = memo(function RippleReceiptPill({
  */
 export const FreshInkDiffBar = memo(function FreshInkDiffBar({
   entry,
+  channelId,
+  token,
+  seenAtIso,
   onMarkSeen,
 }: {
   readonly entry: FreshInkEntry;
+  readonly channelId?: string | null;
+  readonly token?: string | null;
+  readonly seenAtIso?: string;
   readonly onMarkSeen: () => void;
 }) {
   const [diffOpen, setDiffOpen] = useState(false);
+  const [loadedRevision, setLoadedRevision] = useState<{
+    readonly key: string;
+    readonly body: string | null;
+  } | null>(null);
+  const [loadingRevision, setLoadingRevision] = useState(false);
+
+  const inlinePrevious = entry.previousBody.trim().length > 0 ? entry.previousBody : null;
+  const revisionKey = `${channelId ?? ""}:${entry.blockId}:${entry.entityVersion ?? entry.changeAtIso}`;
+  const fetchedPrevious = loadedRevision?.key === revisionKey ? loadedRevision.body : null;
+  const effectivePreviousBody = inlinePrevious ?? fetchedPrevious ?? "";
+
+  useEffect(() => {
+    if (!diffOpen || inlinePrevious || entry.kind !== "edited" || !channelId || !token) return;
+    if (loadedRevision?.key === revisionKey) return;
+    let cancelled = false;
+    setLoadingRevision(true);
+    void xmatrixHubRead<ChannelBlockRevisionsPayload>({
+      hubPath: `${HUB_ROUTES.channel_message_revisions(channelId, entry.blockId)}?limit=10`,
+      webUrl: `${WEB_PROXY_ROUTES.channel_message_revisions(channelId, entry.blockId)}?limit=10`,
+      token,
+    })
+      .then((payload) => {
+        if (cancelled) return;
+        const resolved = resolveFreshInkRevisionBaselineBody(payload, entry.currentBody, seenAtIso);
+        setLoadedRevision({ key: revisionKey, body: resolved });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoadedRevision({ key: revisionKey, body: null });
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRevision(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [channelId, diffOpen, entry.blockId, entry.currentBody, entry.kind, inlinePrevious, loadedRevision?.key, revisionKey, seenAtIso, token]);
+
   const diffLines = useMemo(
-    () => (diffOpen ? extractFreshInkDiffLines(entry.previousBody, entry.currentBody) : []),
-    [diffOpen, entry.currentBody, entry.previousBody],
+    () => (diffOpen && effectivePreviousBody.trim().length > 0
+      ? extractFreshInkDiffLines(effectivePreviousBody, entry.currentBody)
+      : []),
+    [diffOpen, effectivePreviousBody, entry.currentBody],
   );
-  const hasPrevious = entry.previousBody.trim().length > 0;
+  const canToggleDiff = Boolean(inlinePrevious || (entry.kind === "edited" && channelId && token));
 
   return (
     <div
@@ -131,7 +180,7 @@ export const FreshInkDiffBar = memo(function FreshInkDiffBar({
         <span className="font-medium">
           {entry.actorLabel} {entry.kind === "added" ? "刚刚新增" : "刚刚更新"}
         </span>
-        {hasPrevious && (
+        {canToggleDiff && (
           <button
             type="button"
             data-testid="fresh-ink-diff-toggle"
@@ -144,7 +193,11 @@ export const FreshInkDiffBar = memo(function FreshInkDiffBar({
                 : "bg-[oklch(0.62_0.14_148/0.07)] hover:bg-[oklch(0.62_0.14_148/0.14)]",
             )}
           >
-            <Diff className="size-3" aria-hidden="true" />
+            {loadingRevision ? (
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Diff className="size-3" aria-hidden="true" />
+            )}
             <span>{diffOpen ? "收起对比" : "± 对比"}</span>
           </button>
         )}

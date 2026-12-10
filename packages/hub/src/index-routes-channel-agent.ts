@@ -737,22 +737,58 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
     // `responded`: the reader has dealt with the mentions waiting on them here without replying.
-    const body = (await c.req.json().catch(() => ({}))) as { sequence?: number; responded?: boolean };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      sequence?: number;
+      responded?: boolean;
+      freshInkSeenAt?: unknown;
+      freshInkSeenBlocks?: unknown;
+    };
     if (body.sequence !== undefined && (!Number.isSafeInteger(body.sequence) || body.sequence < 0)) {
       return c.json({ error: "sequence must be a non-negative safe integer" }, 400);
     }
+    let freshInkSeenAt: string | undefined;
+    if (body.freshInkSeenAt !== undefined) {
+      if (typeof body.freshInkSeenAt !== "string" || !Number.isFinite(Date.parse(body.freshInkSeenAt))) {
+        return c.json({ error: "freshInkSeenAt must be a valid ISO timestamp" }, 400);
+      }
+      freshInkSeenAt = new Date(Date.parse(body.freshInkSeenAt)).toISOString();
+    }
+    let freshInkSeenBlocks: Record<string, string> | undefined;
+    if (body.freshInkSeenBlocks !== undefined) {
+      if (!body.freshInkSeenBlocks || typeof body.freshInkSeenBlocks !== "object" || Array.isArray(body.freshInkSeenBlocks)) {
+        return c.json({ error: "freshInkSeenBlocks must be an object" }, 400);
+      }
+      const entries = Object.entries(body.freshInkSeenBlocks as Record<string, unknown>);
+      if (entries.length > 64) {
+        return c.json({ error: "freshInkSeenBlocks cannot exceed 64 entries" }, 400);
+      }
+      freshInkSeenBlocks = {};
+      for (const [blockId, rawSeenAt] of entries) {
+        const key = blockId.trim();
+        if (!key || key.length > 300 || typeof rawSeenAt !== "string" || !Number.isFinite(Date.parse(rawSeenAt))) {
+          return c.json({ error: "freshInkSeenBlocks entries must map blockId to valid ISO timestamps" }, 400);
+        }
+        freshInkSeenBlocks[key] = new Date(Date.parse(rawSeenAt)).toISOString();
+      }
+    }
+    const hasFreshInkUpdate = freshInkSeenAt !== undefined ||
+      (freshInkSeenBlocks !== undefined && Object.keys(freshInkSeenBlocks).length > 0);
     const acknowledgeCommand = {
         commandId: productCommandId(
           c.req.raw,
           "acknowledge-message",
           body.responded === true
             ? `${channelId}:${authUser.id}:responded:${crypto.randomUUID()}`
-            : `${channelId}:${authUser.id}:${body.sequence ?? "tail"}`,
+            : hasFreshInkUpdate
+              ? `${channelId}:${authUser.id}:fresh-ink:${crypto.randomUUID()}`
+              : `${channelId}:${authUser.id}:${body.sequence ?? "tail"}`,
         ),
         channelId,
         sequence: body.sequence,
         principal: { kind: "user", id: authUser.id },
         ...(body.responded === true ? { responded: true } : {}),
+        ...(freshInkSeenAt !== undefined ? { freshInkSeenAt } : {}),
+        ...(freshInkSeenBlocks !== undefined ? { freshInkSeenBlocks } : {}),
       };
     const result = await channelMessageResult(() => acknowledgeChannelMessage(c.env, channelId, acknowledgeCommand));
     if (!result.ok) return result.response;
@@ -763,13 +799,21 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
         !Array.isArray(result.payload.attention)
       ? result.payload.attention as import("@xmatrix/protocol").ChannelAttentionSummary
       : undefined;
-    if (result.payload.advanced === true || result.payload.responded === true) {
+    const freshInkReadState = result.payload.freshInkReadState && typeof result.payload.freshInkReadState === "object" &&
+        !Array.isArray(result.payload.freshInkReadState)
+      ? result.payload.freshInkReadState as import("@xmatrix/protocol").ChannelFreshInkReadState
+      : undefined;
+    const notifyOthers = result.payload.advanced === true || result.payload.responded === true;
+    const notifyViewer = notifyOthers || result.payload.freshInkUpdated === true;
+    if (notifyViewer) {
       const memberRead = {
         channelId,
         subjectId: `user:${authUser.id}`,
         readSequence: ackedSequence,
         actorUserId: authUser.id,
         ...(attention ? { attention } : {}),
+        ...(freshInkReadState ? { freshInkReadState } : {}),
+        ...(!notifyOthers ? { viewerOnly: true } : {}),
       };
       c.executionCtx.waitUntil(publishChannelMemberRead(c.env, memberRead).catch((error: unknown) => {
         console.error("Channel family member-read delivery failed", {
@@ -782,6 +826,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       ok: true,
       readSequence: ackedSequence,
       ...(attention ? { attention } : {}),
+      ...(freshInkReadState ? { freshInkReadState } : {}),
     });
   }));
   app.get("/api/channels/:channelId/annotations", (c) => jsonErrors(c, async () => {

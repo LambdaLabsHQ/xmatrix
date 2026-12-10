@@ -344,6 +344,11 @@ export interface SerializedChannel {
    */
   readSequence?: number;
   /**
+   * Server-authoritative Fresh Ink read watermark for the currently
+   * authenticated human, synced across all devices via `data.delivery_cursors`.
+   */
+  freshInkReadState?: import("./fresh-ink-read-state.js").ChannelFreshInkReadState;
+  /**
    * Highest message sequence each Channel member has read, keyed by the
    * durable subject identity (`user:<userId>` / `agent:<instanceId>`).
    * This is the same delivery cursor `readSequence` reports for the caller,

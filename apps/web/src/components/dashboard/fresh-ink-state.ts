@@ -1,9 +1,23 @@
 /**
- * Pure functional state model for Fresh Ink (新墨迹), inline before/after diffs,
- * single-column Ripple Receipts (轻波纹回执), and touch swipe-to-comment geometry.
+ * Pure functional server-authoritative state model for Fresh Ink (新墨迹),
+ * inline before/after diffs, single-column Ripple Receipts (轻波纹回执),
+ * and touch swipe-to-comment geometry.
+ *
+ * All Fresh Ink visibility is derived strictly from server-authoritative block
+ * coordinates (`sequence`, `sentAt`, `editedAt`) and the user's server-synced
+ * `ChannelFreshInkReadState` (`seenAt`, `readAt`, `seenBlocks`) + `readSequence`
+ * from `data.delivery_cursors` — never from client-local memory diffs or client
+ * wall-clock `Date.now()`.
  */
 
-import { normalizeUserActorId } from "./coedit-inline-trace";
+import {
+  parseFreshInkIsoMs,
+  type ChannelFreshInkReadState,
+} from "@xmatrix/protocol";
+import {
+  normalizeUserActorId,
+  type ChannelBlockRevisionsPayload,
+} from "./coedit-inline-trace";
 
 export interface FreshInkMessageSnapshot {
   readonly id: string;
@@ -16,6 +30,7 @@ export interface FreshInkMessageSnapshot {
   readonly senderKind?: "agent" | "app" | "user" | "system";
   readonly senderId?: string;
   readonly author?: string;
+  readonly sentAt?: string;
   readonly editedAt?: string;
   readonly editedBy?: {
     readonly kind?: string;
@@ -36,7 +51,12 @@ export interface FreshInkEntry {
   readonly entityVersion?: number;
   readonly actorLabel: string;
   readonly sourceExecutionId?: string;
+  /** Authoritative server epoch ms (`editedAt` for edits, `sentAt` for additions). */
   readonly updatedAt: number;
+  /** Canonical server ISO UTC timestamp sent back to Hub when marked seen. */
+  readonly changeAtIso: string;
+  /** Viewer's server `seenAt` ISO watermark used when lazily resolving `/revisions` diff baseline. */
+  readonly seenAtIso?: string;
   readonly kind: "edited" | "added";
 }
 
@@ -58,6 +78,8 @@ export interface RippleReceiptSummary {
   readonly actorLabel: string;
   readonly items: readonly RippleReceiptItem[];
   readonly undoableBlockIds: readonly string[];
+  /** Newest server ISO UTC timestamp covered by this receipt (persisted on dismiss). */
+  readonly latestChangeAtIso: string;
 }
 
 const RIPPLE_WAVE_WINDOW_MS = 20_000;
@@ -98,141 +120,205 @@ function isTrackableBlock(message: FreshInkMessageSnapshot): boolean {
 }
 
 /**
- * Purely reconciles live message snapshots into the active Fresh Ink map.
- * - Initial channel load seeds `baselineBodies` without flagging historical blocks.
- * - Subsequent edits or additions from Agents / other collaborators record Fresh Ink
- *   while preserving the earliest unseen `previousBody` across consecutive updates.
- * - Edits made by the current human viewer clear stale Fresh Ink on that block.
+ * Purely projects unseen Fresh Ink entries from server-authoritative message
+ * snapshots and the viewer's multi-device `ChannelFreshInkReadState` + `readSequence`.
+ *
+ * Guarantees:
+ * - Without a server read baseline (first-ever visit or not yet hydrated), returns
+ *   empty instead of guessing from client cache or pagination deltas.
+ * - Immune to cache-to-server catch-up, scroll-up pagination, page reloads, and
+ *   client clock skew.
+ * - Newly created blocks that were edited during their turn and subsequently read
+ *   on screen (`sequence <= readSequence`, `sentAt > seenAt`, `editedAt <= readAt`)
+ *   are treated as read across all devices, while older blocks edited in place
+ *   (`sentAt <= seenAt`, `editedAt > seenAt`) stay highlighted until explicitly
+ *   marked seen or dismissed.
  */
-export function reconcileFreshInkState(input: {
-  readonly previousEntries: ReadonlyMap<string, FreshInkEntry>;
-  readonly previousBodies: ReadonlyMap<string, { readonly body: string; readonly entityVersion?: number }>;
+export function projectFreshInkState(input: {
   readonly messages: readonly FreshInkMessageSnapshot[];
+  readonly readState: ChannelFreshInkReadState | undefined;
+  readonly readSequence: number | undefined;
   readonly viewerUserId?: string;
-  readonly nowMs: number;
-  readonly initialized: boolean;
-}): {
-  readonly entries: Map<string, FreshInkEntry>;
-  readonly bodies: Map<string, { readonly body: string; readonly entityVersion?: number }>;
-} {
-  const nextBodies = new Map<string, { readonly body: string; readonly entityVersion?: number }>();
-  const nextEntries = new Map<string, FreshInkEntry>(input.previousEntries);
+  readonly livePreviousBodies?: ReadonlyMap<string, string>;
+}): Map<string, FreshInkEntry> {
+  const entries = new Map<string, FreshInkEntry>();
+  if (!input.readState) return entries;
+
+  const seenAtMs = parseFreshInkIsoMs(input.readState.seenAt) ?? parseFreshInkIsoMs(input.readState.readAt);
+  if (seenAtMs === null) return entries;
+  const readAtMs = parseFreshInkIsoMs(input.readState.readAt) ?? seenAtMs;
+  const seenBlocks = input.readState.seenBlocks;
+  const hasReadSequence = typeof input.readSequence === "number" &&
+    Number.isFinite(input.readSequence) &&
+    input.readSequence > 0;
 
   for (const message of input.messages) {
+    if (!isTrackableBlock(message)) continue;
     const blockId = (message.messageId ?? message.id).trim();
     if (!blockId) continue;
-    nextBodies.set(blockId, { body: message.body, entityVersion: message.entityVersion });
 
-    if (!input.initialized || !isTrackableBlock(message)) {
-      if (message.recalled) nextEntries.delete(blockId);
-      continue;
-    }
+    const blockSeenMs = seenBlocks ? parseFreshInkIsoMs(seenBlocks[blockId]) : null;
+    const effectiveSeenMs = blockSeenMs !== null ? Math.max(seenAtMs, blockSeenMs) : seenAtMs;
+    const sentMs = parseFreshInkIsoMs(message.sentAt);
+    const editedMs = parseFreshInkIsoMs(message.editedAt);
 
-    const prior = input.previousBodies.get(blockId);
-    if (!prior) {
-      // Newly appeared block while the channel is already open.
-      if (!isSelfAuthoredChange(message, input.viewerUserId, false)) {
-        nextEntries.set(blockId, {
-          blockId,
-          sequence: message.sequence,
-          previousBody: "",
-          currentBody: message.body,
-          entityVersion: message.entityVersion,
-          actorLabel: resolveChangeActorLabel(message, false),
-          sourceExecutionId: message.sourceExecutionId,
-          updatedAt: input.nowMs,
-          kind: "added",
-        });
-      }
-      continue;
-    }
+    if (editedMs !== null) {
+      const alreadyReadNewBlockEdit = hasReadSequence &&
+        typeof message.sequence === "number" &&
+        message.sequence <= input.readSequence! &&
+        sentMs !== null &&
+        sentMs > seenAtMs &&
+        editedMs <= readAtMs;
 
-    if (prior.body !== message.body) {
-      if (isSelfAuthoredChange(message, input.viewerUserId, true)) {
-        nextEntries.delete(blockId);
+      if (!alreadyReadNewBlockEdit && editedMs > effectiveSeenMs) {
+        if (!isSelfAuthoredChange(message, input.viewerUserId, true)) {
+          const livePrev = input.livePreviousBodies?.get(blockId);
+          const previousBody = typeof livePrev === "string" && livePrev !== message.body
+            ? livePrev
+            : typeof message.previousBody === "string" && message.previousBody !== message.body
+              ? message.previousBody
+              : "";
+          entries.set(blockId, {
+            blockId,
+            sequence: message.sequence,
+            previousBody,
+            currentBody: message.body,
+            entityVersion: message.entityVersion,
+            actorLabel: resolveChangeActorLabel(message, true),
+            sourceExecutionId: message.sourceExecutionId,
+            updatedAt: editedMs,
+            changeAtIso: new Date(editedMs).toISOString(),
+            seenAtIso: new Date(seenAtMs).toISOString(),
+            kind: "edited",
+          });
+        }
         continue;
       }
-      const existing = nextEntries.get(blockId);
-      const baseline = existing
-        ? existing.previousBody
-        : (typeof message.previousBody === "string" && message.previousBody !== message.body
-          ? message.previousBody
-          : prior.body);
-      if (baseline === message.body) {
-        nextEntries.delete(blockId);
-        continue;
-      }
-      nextEntries.set(blockId, {
+    }
+
+    if (
+      hasReadSequence &&
+      typeof message.sequence === "number" &&
+      message.sequence > input.readSequence! &&
+      sentMs !== null &&
+      sentMs > effectiveSeenMs &&
+      !isSelfAuthoredChange(message, input.viewerUserId, false)
+    ) {
+      entries.set(blockId, {
         blockId,
         sequence: message.sequence,
-        previousBody: baseline,
+        previousBody: "",
         currentBody: message.body,
         entityVersion: message.entityVersion,
-        actorLabel: resolveChangeActorLabel(message, true),
-        sourceExecutionId: message.sourceExecutionId ?? existing?.sourceExecutionId,
-        updatedAt: input.nowMs,
-        kind: existing?.kind === "added" ? "added" : "edited",
+        actorLabel: resolveChangeActorLabel(message, false),
+        sourceExecutionId: message.sourceExecutionId,
+        updatedAt: sentMs,
+        changeAtIso: new Date(sentMs).toISOString(),
+        kind: "added",
       });
     }
   }
 
-  // Bound total entries to keep memory and rendering strictly O(1).
-  if (nextEntries.size > MAX_FRESH_INK_ENTRIES) {
-    const sorted = [...nextEntries.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-    nextEntries.clear();
+  if (entries.size > MAX_FRESH_INK_ENTRIES) {
+    const sorted = [...entries.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    entries.clear();
     for (const entry of sorted.slice(0, MAX_FRESH_INK_ENTRIES)) {
-      nextEntries.set(entry.blockId, entry);
+      entries.set(entry.blockId, entry);
     }
   }
 
-  return { entries: nextEntries, bodies: nextBodies };
+  return entries;
 }
 
 /**
- * Projects active Fresh Ink entries into a single-column Ripple Receipt pill
- * covering the most recent reactive propagation wave (same execution or within
- * `RIPPLE_WAVE_WINDOW_MS`). Prioritizes edited blocks so readers immediately see
- * downstream refreshes before tail additions.
+ * Projects active Fresh Ink entries into a single-column Ripple Receipt pill.
+ * - `items` covers every active unseen Fresh Ink entry in top-to-bottom document
+ *   order so stepping (`1/N ↓`) reaches every update and dismissing (`×`)
+ *   persists `latestChangeAtIso` across all devices.
+ * - `undoableBlockIds` is scoped to edited blocks in the newest propagation wave
+ *   (same `sourceExecutionId` or within `RIPPLE_WAVE_WINDOW_MS`) so 1-click Undo
+ *   only reverts the latest reactive wave.
  */
 export function buildRippleReceipt(
   entries: ReadonlyMap<string, FreshInkEntry>,
 ): RippleReceiptSummary | null {
   if (entries.size === 0) return null;
-  const all = [...entries.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-  const newest = all[0]!;
+  const byRecency = [...entries.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  const newest = byRecency[0]!;
 
-  const wave = all.filter((entry) => {
-    if (newest.sourceExecutionId && entry.sourceExecutionId) {
-      return entry.sourceExecutionId === newest.sourceExecutionId;
-    }
-    return newest.updatedAt - entry.updatedAt <= RIPPLE_WAVE_WINDOW_MS;
-  });
-
-  // Sort wave in top-to-bottom document reading order by sequence (unknowns last).
-  wave.sort((a, b) => {
+  const ordered = [...entries.values()].sort((a, b) => {
     const seqA = a.sequence ?? Number.MAX_SAFE_INTEGER;
     const seqB = b.sequence ?? Number.MAX_SAFE_INTEGER;
     if (seqA !== seqB) return seqA - seqB;
     return a.updatedAt - b.updatedAt;
   });
 
-  const items: RippleReceiptItem[] = wave.map((entry) => ({
+  const items: RippleReceiptItem[] = ordered.map((entry) => ({
     blockId: entry.blockId,
     sequence: entry.sequence,
     label: entry.sequence ? `#${entry.sequence}` : entry.kind === "edited" ? "已改块" : "新块",
     kind: entry.kind,
     entityVersion: entry.entityVersion,
   }));
-  const undoableBlockIds = wave
-    .filter((entry) => entry.kind === "edited")
-    .map((entry) => entry.blockId);
+
+  const editedByRecency = byRecency.filter((entry) => entry.kind === "edited");
+  const newestEdited = editedByRecency[0];
+  const undoableWave = newestEdited
+    ? editedByRecency
+        .filter((entry) => {
+          if (newestEdited.sourceExecutionId && entry.sourceExecutionId) {
+            return entry.sourceExecutionId === newestEdited.sourceExecutionId;
+          }
+          return newestEdited.updatedAt - entry.updatedAt <= RIPPLE_WAVE_WINDOW_MS;
+        })
+        .sort((a, b) => {
+          const seqA = a.sequence ?? Number.MAX_SAFE_INTEGER;
+          const seqB = b.sequence ?? Number.MAX_SAFE_INTEGER;
+          if (seqA !== seqB) return seqA - seqB;
+          return a.updatedAt - b.updatedAt;
+        })
+    : [];
 
   return {
-    waveKey: `${newest.sourceExecutionId ?? "wave"}:${wave.map((e) => `${e.blockId}@${e.entityVersion ?? 0}`).join(",")}`,
+    waveKey: ordered.map((e) => `${e.blockId}@${e.entityVersion ?? 0}:${e.updatedAt}`).join(","),
     actorLabel: newest.actorLabel,
     items,
-    undoableBlockIds,
+    undoableBlockIds: undoableWave.map((entry) => entry.blockId),
+    latestChangeAtIso: newest.changeAtIso,
   };
+}
+
+/**
+ * Resolves the pre-edit baseline body from `/revisions` for a Fresh Ink edited
+ * block when live WS `previousBody` is no longer in memory (e.g., after a page
+ * refresh or when opening the channel on another device).
+ */
+export function resolveFreshInkRevisionBaselineBody(
+  payload: Pick<ChannelBlockRevisionsPayload, "revisions"> | null | undefined,
+  currentBody: string,
+  seenAtIso?: string,
+): string | null {
+  if (!payload || !Array.isArray(payload.revisions) || payload.revisions.length === 0) {
+    return null;
+  }
+  const sorted = [...payload.revisions].sort((a, b) => b.revision - a.revision);
+  const seenAtMs = parseFreshInkIsoMs(seenAtIso);
+
+  if (seenAtMs !== null) {
+    for (const rev of sorted.slice(1)) {
+      const revMs = parseFreshInkIsoMs(rev.updatedAt) ?? parseFreshInkIsoMs(rev.createdAt);
+      if (revMs !== null && revMs <= seenAtMs && typeof rev.body === "string" && rev.body !== currentBody) {
+        return rev.body;
+      }
+    }
+  }
+
+  for (const rev of sorted.slice(1)) {
+    if (typeof rev.body === "string" && rev.body !== currentBody) {
+      return rev.body;
+    }
+  }
+  return null;
 }
 
 /**

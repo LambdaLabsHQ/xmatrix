@@ -193,6 +193,7 @@ import {
   selectedChannelIdAfterRouteChange,
   sortChannels,
   timestampMs,
+  updateChannelFreshInkReadState,
   useIsMobileViewport,
   writeWorkingSpaceCache,
 } from "./workspace-shell-modules";
@@ -299,6 +300,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const historyPreloadRef = useRef(new ChannelHistoryPreload<Awaited<ReturnType<typeof fetchChannelHistory>>>());
+  const setChannelsRef = useRef<((updater: (current: LiveChannel[]) => LiveChannel[]) => void) | null>(null);
   const historyPreloadKey = useCallback((accessToken: string, channelId: string) =>
     JSON.stringify([authenticatedUserId, accessToken, channelId]), [authenticatedUserId]);
 
@@ -455,6 +457,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     ) {
       noteAuthoritativeHistoryHead(channelId, page.historyHeadSequence);
     }
+    if (page.principalFreshInkReadState || page.principalAckedSequence !== undefined) {
+      setChannelsRef.current?.((current) => updateChannelFreshInkReadState(
+        current,
+        channelId,
+        page.principalFreshInkReadState,
+        page.principalAckedSequence,
+      ));
+    }
     return page;
   }, [authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
 
@@ -510,6 +520,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     realtimeChannels.getCatalogSnapshot,
   );
   const setChannels = realtimeChannels.set;
+  setChannelsRef.current = setChannels;
   const [spaces, setSpaces] = useState<SerializedSpace[]>(() => mobileListFixture?.spaces ?? []);
 
   // Who `spaces` is the answer for. An authoritative empty list is still an

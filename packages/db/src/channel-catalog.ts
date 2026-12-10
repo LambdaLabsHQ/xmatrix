@@ -16,6 +16,7 @@ import {
   type ChannelCatalogPageFilter,
   type ChannelCatalogPageView,
 } from "@xmatrix/protocol";
+import { serializeFreshInkCursorRow } from "./fresh-ink-cursor.js";
 import { commandFields } from "./command-fields.js";
 import { DatabaseContractError } from "./errors.js";
 import { ControlError } from "./control-error.js";
@@ -111,6 +112,9 @@ interface CatalogRow extends ChannelPresentationRow, CatalogAttentionRow {
   history_head_sequence: string | number;
   content_revision: string | number;
   read_sequence: string | number;
+  cursor_updated_at?: string | Date | null;
+  fresh_ink_seen_at?: string | Date | null;
+  fresh_ink_seen_blocks?: unknown;
   visible_human_ids: string[] | null;
   head_message_id: string | null;
   head_sent_at: string | Date | null;
@@ -305,6 +309,7 @@ function serialize(
   const { metadata, createdBy } = channelPresentation(row);
   const historyHeadSequence = safeCount(row.history_head_sequence);
   const readSequence = safeCount(row.read_sequence);
+  const freshInkReadState = serializeFreshInkCursorRow(row);
   const attentionCount = safeCount(row.attention_count);
   // Chat-list clients (desktop/mobile flat views) rank and render from the
   // serialized Channel's updatedAt. Message appends advance activity_at but not
@@ -323,6 +328,7 @@ function serialize(
     messageCount: historyHeadSequence,
     historyHeadSequence,
     readSequence,
+    ...(freshInkReadState ? { freshInkReadState } : {}),
     contentAuthority: { protocolVersion: 1, contentRevision: safeCount(row.content_revision) },
     projectionCacheScopeId: channelVisibilityScope({ mode: row.mode, channelId: row.channel_id, spaceId: row.space_id }),
     ...(metadata ? { metadata } : {}),
@@ -538,7 +544,11 @@ function effectiveReadSequenceSql(head: string): string {
  */
 function targetAttentionCte(targetCteName: string): string {
   return `target_cursors AS MATERIALIZED (
-    SELECT t.channel_id, COALESCE(cursor_row.acknowledged_sequence,0) AS acknowledged_sequence
+    SELECT t.channel_id,
+      COALESCE(cursor_row.acknowledged_sequence,0) AS acknowledged_sequence,
+      cursor_row.updated_at AS cursor_updated_at,
+      cursor_row.fresh_ink_seen_at,
+      cursor_row.fresh_ink_seen_blocks
     FROM (SELECT DISTINCT channel_id FROM ${targetCteName}) t
     LEFT JOIN data.delivery_cursors cursor_row
       ON cursor_row.space_id=$1::text AND cursor_row.channel_id=t.channel_id
@@ -712,7 +722,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v22`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v23`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -737,6 +747,9 @@ export class PostgresChannelCatalogRepository {
             GREATEST(selected.activity_at,COALESCE(head.sent_at,selected.activity_at)) AS activity_at,
             COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
             ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
+            cursor_row.cursor_updated_at,
+            cursor_row.fresh_ink_seen_at,
+            cursor_row.fresh_ink_seen_blocks,
             COALESCE(attention.attention_count,0) AS attention_count,
             attention.last_attention_at,attention.last_attention_message_id,
             attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}
@@ -938,7 +951,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v21",
+        name: "channel_catalog_resolve_v22",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
@@ -974,6 +987,9 @@ export class PostgresChannelCatalogRepository {
               GREATEST(channel.activity_at,COALESCE(head.sent_at,channel.activity_at)) AS activity_at,
               COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
               ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
+              cursor_row.cursor_updated_at,
+              cursor_row.fresh_ink_seen_at,
+              cursor_row.fresh_ink_seen_blocks,
               COALESCE(attention.attention_count,0) AS attention_count,
               attention.last_attention_at,attention.last_attention_message_id,
               attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}

@@ -14,13 +14,15 @@ import {
   createElement, Fragment, useCallback, useEffect, useMemo, useReducer, useRef,
   type Dispatch, type ReactNode, type SetStateAction,
 } from "react";
-import type {
-  ChannelSnapshotCatalogPage,
-  ChannelCatalogPageFilter,
-  ChannelSnapshotCatalogPageRow,
-  ChannelCatalogPageView,
-  ChannelSnapshotCatalogResolveResult,
-  ChannelSnapshot,
+import {
+  mergeChannelFreshInkReadState,
+  sameChannelFreshInkReadState,
+  type ChannelSnapshotCatalogPage,
+  type ChannelCatalogPageFilter,
+  type ChannelSnapshotCatalogPageRow,
+  type ChannelCatalogPageView,
+  type ChannelSnapshotCatalogResolveResult,
+  type ChannelSnapshot,
 } from "@xmatrix/protocol";
 
 import { useAuth } from "@/lib/auth-context";
@@ -148,8 +150,10 @@ function aheadOfRead(live: ChannelSnapshot, read: ChannelSnapshot, outdated = fa
   const readSequence = behind && (live.readSequence ?? 0) > (read.readSequence ?? 0) ? live.readSequence : read.readSequence;
   const attention = behind && (read.attention?.lastMessageSequence ?? 0) <= (live.readSequence ?? 0)
     ? live.attention : read.attention;
+  const freshInkReadState = mergeChannelFreshInkReadState(live.freshInkReadState, read.freshInkReadState);
   if (messageCount === read.messageCount && historyHeadSequence === read.historyHeadSequence &&
-      updatedAt === read.updatedAt && readSequence === read.readSequence && attention === read.attention) {
+      updatedAt === read.updatedAt && readSequence === read.readSequence && attention === read.attention &&
+      sameChannelFreshInkReadState(freshInkReadState, read.freshInkReadState)) {
     return read;
   }
   return {
@@ -157,6 +161,7 @@ function aheadOfRead(live: ChannelSnapshot, read: ChannelSnapshot, outdated = fa
     ...(messageCount !== undefined ? { messageCount } : {}),
     ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
     ...(readSequence !== undefined ? { readSequence } : {}),
+    ...(freshInkReadState ? { freshInkReadState } : {}),
     attention,
     updatedAt,
   };

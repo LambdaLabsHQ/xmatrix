@@ -1035,6 +1035,9 @@ export async function postgresMessageHistory(
     historyHeadSequence: result.historyHeadSequence,
     contentAuthority: { protocolVersion: 1, contentRevision: result.contentRevision },
     principalAckedSequence: result.principalAckedSequence,
+    ...(result.principalFreshInkReadState
+      ? { principalFreshInkReadState: result.principalFreshInkReadState }
+      : {}),
     fullHistory: {
       sources: ["postgres-authority", "immutable-payload-objects"],
       independentOfLongLivedProjection: true,
@@ -1270,17 +1273,25 @@ export async function postgresMessageAcknowledge(
     );
   const sequence = input.sequence === undefined ? undefined : Number(input.sequence);
   const messageId = input.messageId === undefined ? undefined : bounded(input.messageId, "messageId");
+  const freshInkSeenAt = typeof input.freshInkSeenAt === "string" ? input.freshInkSeenAt : undefined;
+  const freshInkSeenBlocks = input.freshInkSeenBlocks && typeof input.freshInkSeenBlocks === "object" && !Array.isArray(input.freshInkSeenBlocks)
+    ? input.freshInkSeenBlocks as Record<string, string>
+    : undefined;
+  const optionalAckFields = {
+    ...(input.responded === true ? { responded: true } : {}),
+    ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
+    ...(freshInkSeenAt === undefined ? {} : { freshInkSeenAt }),
+    ...(freshInkSeenBlocks === undefined ? {} : { freshInkSeenBlocks }),
+  };
   const requestDigest = await sha256Hex(canonicalJson({
     channelId, principal: actor,
     ...(sequence === undefined ? {} : { sequence }),
     ...(messageId === undefined ? {} : { messageId }),
-    ...(input.responded === true ? { responded: true } : {}),
-    ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
+    ...optionalAckFields,
   }));
   return messages.acknowledge({
     requestId, commandId, requestDigest, spaceId, channelId, principal: actor, sequence, messageId,
-    ...(input.responded === true ? { responded: true } : {}),
-    ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
+    ...optionalAckFields,
   });
 }
 

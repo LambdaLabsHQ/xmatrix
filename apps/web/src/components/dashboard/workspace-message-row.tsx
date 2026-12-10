@@ -2073,6 +2073,9 @@ export const MessageRow = memo(function MessageRow({
             {freshInk && !editing && !recalled && !hasCardBody && onMarkFreshInkSeen && (
               <FreshInkDiffBar
                 entry={freshInk}
+                channelId={channel?.id ?? null}
+                token={token}
+                seenAtIso={freshInk.seenAtIso}
                 onMarkSeen={() => onMarkFreshInkSeen(freshInk.blockId)}
               />
             )}
