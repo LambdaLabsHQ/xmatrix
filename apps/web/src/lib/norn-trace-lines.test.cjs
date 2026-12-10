@@ -3,9 +3,12 @@ const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 const {
   buildTracedLineRows,
+  extractOwnedCardCandidates,
   formatInlineTraceSummary,
   lineRangeOffsets,
+  matchOwnedCardForRequest,
   splitHighlightedHtmlLines,
+  summarizeTraceHeader,
 } = require("./norn-trace-lines.ts");
 
 test("splitHighlightedHtmlLines keeps nested spans balanced across newlines", () => {
@@ -111,4 +114,75 @@ test("formatInlineTraceSummary formats app effects, private tainted shapes, loop
     requests,
   );
   assert.equal(failedSummary?.primary, "403 Forbidden");
+});
+
+test("summarizeTraceHeader and matchOwnedCardForRequest support editorial header stamps and inline card pairing", () => {
+  assert.deepEqual(
+    summarizeTraceHeader({
+      name: "demo",
+      state: "running",
+      requests: [{ holder: "@Daniel", text: "Approve?", askedAt: "2026-12-10T10:00:00Z", by: null, outcome: null, reply: null, settledAt: null }],
+      next: [],
+      trace: [
+        { startLine: 1, endLine: 1, anchorLine: 1, kind: "binding", status: "done", inlineText: "1" },
+        { startLine: 2, endLine: 2, anchorLine: 2, kind: "binding", status: "waiting", requestIndex: 0 },
+      ],
+    }),
+    { tone: "waiting", label: "Waiting · @Daniel" },
+  );
+
+  assert.deepEqual(
+    summarizeTraceHeader({
+      name: "demo",
+      state: "completed",
+      durationMs: 1200,
+      requests: [],
+      next: [],
+      trace: [
+        { startLine: 1, endLine: 1, anchorLine: 1, kind: "binding", status: "done" },
+        { startLine: 2, endLine: 2, anchorLine: 2, kind: "return", status: "done" },
+      ],
+    }),
+    { tone: "done", label: "2 steps · 1.2s" },
+  );
+
+  const candidates = extractOwnedCardCandidates([
+    {
+      id: "m-card-1",
+      metadata: {
+        nornRequest: {
+          ref: "abc123",
+          verb: "confirm",
+          holder: "@Daniel",
+          holderUserId: "user-daniel",
+          text: "Approve?",
+          options: ["Yes", "No"],
+        },
+      },
+    },
+    {
+      id: "m-card-2",
+      metadata: {
+        nornRequest: {
+          ref: "def456",
+          verb: "choose",
+          holder: "@Daniel",
+          holderUserId: "user-daniel",
+          text: "Pick one",
+          options: ["Fast", "Thorough"],
+        },
+      },
+      commandNotices: [{ body: "You answered: Fast" }],
+    },
+  ]);
+  assert.equal(candidates.length, 2);
+  assert.equal(candidates[0].settled, false);
+  assert.equal(candidates[1].settled, true);
+
+  const matchedOpen = matchOwnedCardForRequest(
+    { holder: "@Daniel", text: "Approve?", askedAt: "2026-12-10T10:00:00Z", by: null, outcome: null, reply: null, settledAt: null },
+    "waiting",
+    candidates,
+  );
+  assert.equal(matchedOpen?.item.id, "m-card-1");
 });

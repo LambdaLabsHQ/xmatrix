@@ -1,7 +1,7 @@
 "use client";
 
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ConnectorInvocation, PageProgramStatus } from "@xmatrix/protocol";
 
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
@@ -13,11 +13,26 @@ import { ProgramEvaluationPanel } from "./program-evaluation-panel";
 import type { TimelineItem } from "./workspace-shell-message-model";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 
+export interface MessageProgramExecutionContext {
+  readonly program: PageProgramStatus;
+  readonly channelId?: string;
+  readonly token: string;
+  readonly userId: string;
+  readonly ownedNornCards: readonly TimelineItem[];
+  readonly render: (text: string) => ReactNode;
+  readonly onProgramMutated: () => void;
+}
+
 interface MessageProgramContextValue {
   programs: PageProgramStatus[];
   hasRunBlocks: boolean;
   startRefusal?: string;
+  channelId?: string;
+  token: string;
+  userId: string;
+  ownedNornCards: readonly TimelineItem[];
   render: (text: string) => ReactNode;
+  onProgramMutated: () => void;
 }
 
 function NornStartRefusalPanel({ text }: { text: string }) {
@@ -59,16 +74,38 @@ function resolveMessageProgramStatus(
   return found ?? null;
 }
 
-export function useMessageProgramStatus(language: string, runBlockIndex: number | null): PageProgramStatus | null {
+export function useMessageProgramExecution(language: string, runBlockIndex: number | null): MessageProgramExecutionContext | null {
   const ctx = useContext(MessageProgramContext);
-  return resolveMessageProgramStatus(ctx, language, runBlockIndex);
+  const program = resolveMessageProgramStatus(ctx, language, runBlockIndex);
+  if (!ctx || !program) return null;
+  return {
+    program,
+    channelId: ctx.channelId,
+    token: ctx.token,
+    userId: ctx.userId,
+    ownedNornCards: ctx.ownedNornCards,
+    render: ctx.render,
+    onProgramMutated: ctx.onProgramMutated,
+  };
 }
 
 export function useMessageProgramFlow(language: string, runBlockIndex: number | null): ReactNode {
   const ctx = useContext(MessageProgramContext);
   const found = resolveMessageProgramStatus(ctx, language, runBlockIndex);
   if (language !== "norn" || !ctx) return null;
-  if (found) return <ProgramEvaluationPanel program={found} render={ctx.render} />;
+  if (found) {
+    return (
+      <ProgramEvaluationPanel
+        program={found}
+        render={ctx.render}
+        channelId={ctx.channelId}
+        token={ctx.token}
+        userId={ctx.userId}
+        ownedNornCards={ctx.ownedNornCards}
+        onProgramMutated={ctx.onProgramMutated}
+      />
+    );
+  }
   if (ctx.startRefusal && (ctx.hasRunBlocks ? runBlockIndex !== null : runBlockIndex === null)) {
     return <NornStartRefusalPanel text={ctx.startRefusal} />;
   }
@@ -109,24 +146,46 @@ export function useChannelMessagePrograms({
   return query.data ?? [];
 }
 
-function MessageProgramFlowProvider({ spaceId, programId, token, userId, hasRunBlocks, startRefusal, render, children }: {
+const EMPTY_OWNED_NORN_CARDS: readonly TimelineItem[] = [];
+
+function MessageProgramFlowProvider({ spaceId, programId, channelId, token, userId, hasRunBlocks, startRefusal, ownedNornCards, render, children }: {
   spaceId: string;
   /** The message: its programs are known by the message that carries them. */
   programId: string;
+  channelId?: string;
   token: string;
   userId: string;
   /** True when the message contains top-level `norn run` blocks; false for Page run display messages (`norn`). */
   hasRunBlocks: boolean;
   /** Owned compile/start refusal recorded on the source message when a block could not start. */
   startRefusal?: string;
+  /** Same-channel `norn:<ref>:0` request cards absorbed onto this source message to render inline inside its code block. */
+  ownedNornCards?: readonly TimelineItem[];
   /** Draws what a request asks as the conversation draws a message's words: a Page or Channel it names is a link. */
   render: (text: string) => ReactNode;
   children: ReactNode;
 }) {
+  const queryClient = useQueryClient();
   const programs = useChannelMessagePrograms({ spaceId, programId, token, userId });
+  const cards = ownedNornCards ?? EMPTY_OWNED_NORN_CARDS;
+  const onProgramMutated = useCallback(() => {
+    void queryClient.invalidateQueries({
+      queryKey: xmatrixQueryKeys.domain({ userId }, "norn-program", [spaceId, programId]),
+    });
+  }, [queryClient, userId, spaceId, programId]);
   const value = useMemo<MessageProgramContextValue>(
-    () => ({ programs, hasRunBlocks, ...(startRefusal ? { startRefusal } : {}), render }),
-    [programs, hasRunBlocks, startRefusal, render],
+    () => ({
+      programs,
+      hasRunBlocks,
+      ...(startRefusal ? { startRefusal } : {}),
+      ...(channelId ? { channelId } : {}),
+      token,
+      userId,
+      ownedNornCards: cards,
+      render,
+      onProgramMutated,
+    }),
+    [programs, hasRunBlocks, startRefusal, channelId, token, userId, cards, render, onProgramMutated],
   );
   return <MessageProgramContext.Provider value={value}>{children}</MessageProgramContext.Provider>;
 }
@@ -140,6 +199,7 @@ export function ExecutableBlockSurface({
   displayBody,
   connectorInvocation,
   connectorResults,
+  ownedNornCards,
   allowReplCell,
   channelId,
   programSpaceId,
@@ -155,6 +215,7 @@ export function ExecutableBlockSurface({
   displayBody: string;
   connectorInvocation?: ConnectorInvocation;
   connectorResults?: readonly TimelineItem[];
+  ownedNornCards?: readonly TimelineItem[];
   allowReplCell: boolean;
   channelId?: string;
   programSpaceId?: string;
@@ -188,10 +249,12 @@ export function ExecutableBlockSurface({
       <MessageProgramFlowProvider
         spaceId={programSpaceId}
         programId={messageId}
+        channelId={channelId}
         token={token}
         userId={userId}
         hasRunBlocks={hasRunBlocks}
         startRefusal={nornStartRefusal}
+        ownedNornCards={ownedNornCards}
         render={renderProgramText}
       >
         {children}

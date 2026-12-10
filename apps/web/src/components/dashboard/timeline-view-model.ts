@@ -225,6 +225,7 @@ export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
   autoFold?: { items: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[] };
   connectorCalls?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
   connectorResults?: readonly Pick<TimelineItem, "id" | "messageId">[];
+  ownedNornCards?: readonly Pick<TimelineItem, "id" | "messageId">[];
   attachedWorkTraces?: readonly Pick<TimelineItem, "id" | "messageId">[];
   attachedConnectorTraces?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
 };
@@ -253,6 +254,10 @@ export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
   for (const receipt of row.connectorResults ?? []) {
     add(receipt.id);
     add(receipt.messageId);
+  }
+  for (const card of row.ownedNornCards ?? []) {
+    add(card.id);
+    add(card.messageId);
   }
   return Array.from(keys);
 }

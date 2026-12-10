@@ -37,8 +37,9 @@ import { MediaLink } from "./media-player";
 import { MentionRichText, NonOperationalMentions, useMarkdownSourceBaseOffset } from "./mention-read-chip";
 import { commentPassageAttribute } from "./mention-source-offsets";
 import { MessageMarkdownImage } from "./message-markdown-image";
-import { useMessageProgramFlow, useMessageProgramStatus } from "./message-program-flow";
+import { useMessageProgramExecution, useMessageProgramFlow } from "./message-program-flow";
 import { NornTracedCodeBlock } from "./norn-traced-code-block";
+import { summarizeTraceHeader } from "@/lib/norn-trace-lines";
 import { attachmentPlaceFromSrc } from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
@@ -75,11 +76,11 @@ function CommentPassage<T extends CommentPassageTag>({
   return <Tag {...useCommentPassageProps(node)} {...rest}>{children}</Tag>;
 }
 
-function MarkdownCodeLanguage({ language }: { readonly language: string }) {
+function MarkdownCodeLanguage({ language, compact = false }: { readonly language: string; readonly compact?: boolean }) {
   const label = codeLanguageLabel(language);
   const Icon = CODE_LANGUAGE_ICONS[label.kind];
   return (
-    <div className="message-code-language flex min-w-0 items-center gap-1.5 pt-2.5 pr-12 pb-0 pl-3.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground">
+    <div className={`message-code-language flex min-w-0 items-center gap-1.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground ${compact ? "p-0" : "pt-2.5 pr-12 pb-0 pl-3.5"}`}>
       <Icon aria-hidden className="size-3.5 shrink-0" />
       <span className="truncate">{label.name}</span>
     </div>
@@ -112,32 +113,84 @@ function MarkdownCodeBlock({
   }
 
   const highlighted = useHighlightedCode(text, language);
-  const programStatus = useMessageProgramStatus(language, runBlockIndex);
+  const programExec = useMessageProgramExecution(language, runBlockIndex);
   const programFlow = useMessageProgramFlow(language, runBlockIndex);
-  const hasTrace = Boolean(programStatus?.trace?.length);
+  const hasTrace = Boolean(programExec?.program.trace?.length);
+  const traceStamp = hasTrace && programExec ? summarizeTraceHeader(programExec.program) : null;
+  const stampClass = traceStamp?.tone === "failed"
+    ? "border-destructive/25 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive"
+    : traceStamp?.tone === "waiting"
+      ? "border-primary/25 bg-[color-mix(in_oklch,var(--primary)_9%,var(--app-panel-paper,var(--background)))] text-primary"
+      : "border-foreground/[0.08] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,var(--background)))] text-muted-foreground";
   return (
     <>
       <div
         {...passageProps}
-        className={`message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0`}
+        className={hasTrace
+          ? `message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border border-foreground/[0.09]! ${programFlow ? "rounded-t-[10px]! rounded-b-none! border-b-0!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,var(--app-panel-paper,var(--background)))]! shadow-[0_1px_2px_oklch(0.3_0.04_60/0.05)]! first:mt-0`
+          : `message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! ${programFlow ? "rounded-t-[10px]! rounded-b-none!" : "rounded-[10px]!"} bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0`}
         data-language={language || undefined}
       >
-        {language ? <MarkdownCodeLanguage language={language} /> : null}
-        <button
-          type="button"
-          title={codeCopied ? "Copied" : "Copy code"}
-          aria-label={codeCopied ? "Copied" : "Copy code"}
-          onClick={() => void copyCodeBlock()}
-          className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
-        >
-          {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
-        </button>
+        {hasTrace ? (
+          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-foreground/[0.07] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_11%,var(--app-panel-paper,var(--background)))] px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {language ? <MarkdownCodeLanguage language={language} compact /> : null}
+              {traceStamp && (
+                <span
+                  data-testid="norn-trace-header-stamp"
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${stampClass}`}
+                >
+                  {traceStamp.tone === "waiting" ? (
+                    <span className="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+                  ) : traceStamp.tone === "failed" ? (
+                    <span aria-hidden="true">✗</span>
+                  ) : (
+                    <span className="text-[oklch(0.45_0.1_145)] dark:text-[oklch(0.68_0.12_145)]" aria-hidden="true">✓</span>
+                  )}
+                  <span className="truncate">{traceStamp.label}</span>
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              title={codeCopied ? "Copied" : "Copy code"}
+              aria-label={codeCopied ? "Copied" : "Copy code"}
+              onClick={() => void copyCodeBlock()}
+              className="message-code-copy inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px]! text-muted-foreground/80 transition hover:bg-foreground/[0.07] hover:text-foreground"
+            >
+              {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+            </button>
+          </div>
+        ) : (
+          <>
+            {language ? <MarkdownCodeLanguage language={language} /> : null}
+            <button
+              type="button"
+              title={codeCopied ? "Copied" : "Copy code"}
+              aria-label={codeCopied ? "Copied" : "Copy code"}
+              onClick={() => void copyCodeBlock()}
+              className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
+            >
+              {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+            </button>
+          </>
+        )}
         <pre
-          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0" : "px-3.5"} pb-[11px] ${language ? "pt-2" : "pt-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
+          className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! ${hasTrace ? "px-0 py-1.5" : `px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"}`} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`}
           tabIndex={0}
         >
-          {hasTrace && programStatus ? (
-            <NornTracedCodeBlock text={text} highlighted={highlighted} program={programStatus} />
+          {hasTrace && programExec ? (
+            <NornTracedCodeBlock
+              text={text}
+              highlighted={highlighted}
+              program={programExec.program}
+              channelId={programExec.channelId}
+              token={programExec.token}
+              userId={programExec.userId}
+              ownedNornCards={programExec.ownedNornCards}
+              renderProgramText={programExec.render}
+              onProgramMutated={programExec.onProgramMutated}
+            />
           ) : highlighted === null ? (
             <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
           ) : (

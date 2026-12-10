@@ -1,4 +1,11 @@
-import type { PageProgramLineTrace, PageProgramRequest, PageProgramTraceStatus } from "@xmatrix/protocol";
+import {
+  parseNornRequestCardMetadata,
+  type NornRequestCardMetadata,
+  type PageProgramLineTrace,
+  type PageProgramRequest,
+  type PageProgramStatus,
+  type PageProgramTraceStatus,
+} from "@xmatrix/protocol";
 import { formatDurationMs } from "./evaluated-value";
 
 export interface TracedLineRow {
@@ -254,4 +261,90 @@ export function formatInlineTraceSummary(
   }
 
   return null;
+}
+
+export interface TraceHeaderStamp {
+  readonly tone: "done" | "waiting" | "failed";
+  readonly label: string;
+}
+
+/** Concise editorial header stamp for a traced Norn manuscript sheet. */
+export function summarizeTraceHeader(program: PageProgramStatus): TraceHeaderStamp | null {
+  const trace = program.trace;
+  if (!trace || trace.length === 0) return null;
+  const duration = formatDurationMs(program.durationMs);
+  const failed = trace.find((t) => t.status === "failed");
+  if (failed || program.state === "failed") {
+    return {
+      tone: "failed",
+      label: failed ? `Failed · L${failed.anchorLine}` : "Failed",
+    };
+  }
+  const waiting = trace.find((t) => t.status === "waiting" || t.status === "active");
+  if (waiting || program.state === "running" || program.state === "draining") {
+    const req = waiting?.requestIndex !== undefined ? program.requests[waiting.requestIndex] : undefined;
+    const who = req?.effect
+      ? req.effect.appName
+      : req
+        ? req.holder
+        : waiting
+          ? `L${waiting.anchorLine}`
+          : undefined;
+    return {
+      tone: "waiting",
+      label: who ? `Waiting · ${who}` : "Running…",
+    };
+  }
+  const executedCount = trace.filter((t) => t.status === "done").length;
+  const parts: string[] = [];
+  if (executedCount > 0) parts.push(`${executedCount} ${executedCount === 1 ? "step" : "steps"}`);
+  if (duration) parts.push(duration);
+  return {
+    tone: "done",
+    label: parts.join(" · ") || "Done",
+  };
+}
+
+export interface OwnedCardCandidate<T> {
+  readonly item: T;
+  readonly card: NornRequestCardMetadata;
+  readonly settled: boolean;
+}
+
+/** Parses absorbed timeline items into typed `OwnedCardCandidate`s with settled state. */
+export function extractOwnedCardCandidates<
+  T extends { metadata?: Record<string, unknown>; commandNotices?: readonly { body?: string; nornResolution?: unknown }[] },
+>(items: readonly T[]): OwnedCardCandidate<T>[] {
+  const out: OwnedCardCandidate<T>[] = [];
+  for (const item of items) {
+    const card = parseNornRequestCardMetadata(item.metadata);
+    if (!card) continue;
+    const notice = item.commandNotices?.[0];
+    const settled = Boolean(notice?.body || notice?.nornResolution);
+    out.push({ item, card, settled });
+  }
+  return out;
+}
+
+/**
+ * Matches one `PageProgramRequest` from `program.requests` to its absorbed same-channel
+ * `norn:<ref>:0` card message, preferring open cards for waiting lines and settled cards
+ * for completed lines, using exact `(holder, text)` parity.
+ */
+export function matchOwnedCardForRequest<T>(
+  request: PageProgramRequest | undefined,
+  status: PageProgramTraceStatus,
+  candidates: readonly OwnedCardCandidate<T>[],
+): OwnedCardCandidate<T> | undefined {
+  if (!request || candidates.length === 0) return undefined;
+  const wantText = request.text.trim();
+  const wantHolder = request.holder.trim().toLowerCase();
+  const matching = candidates.filter((candidate) => (
+    candidate.card.text.trim() === wantText
+    && candidate.card.holder.trim().toLowerCase() === wantHolder
+  ));
+  if (matching.length === 0) return undefined;
+  if (matching.length === 1) return matching[0];
+  const wantSettled = status !== "waiting" && status !== "active";
+  return matching.find((c) => c.settled === wantSettled) ?? matching[matching.length - 1];
 }

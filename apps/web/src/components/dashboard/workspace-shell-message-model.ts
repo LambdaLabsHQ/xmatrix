@@ -291,6 +291,8 @@ export type TimelineItem = {
    * command draws them after its `@` instead of each taking a row (conversation-activity-rows.ts).
    */
   connectorResults?: TimelineItem[];
+  /** Same-channel Norn request cards (`norn:<ref>:0`) owned by this message's `norn run` blocks and rendered inline at their waiting/traced line. */
+  ownedNornCards?: TimelineItem[];
   /**
    * Two or more consecutive connector calls by the same sender in one turn, collapsed into a
    * single expandable row (conversation-activity-rows.ts).

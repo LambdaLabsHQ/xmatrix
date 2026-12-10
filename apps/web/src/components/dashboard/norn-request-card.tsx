@@ -194,6 +194,7 @@ export function NornRequestCard({
   render = (text) => text,
   onHandleInSidePanel,
   onJumpToMessage,
+  onSettled,
 }: {
   request: NornRequestMetadata;
   /** Draws the program's words as the conversation draws a message's: a Page or Channel it names is a link. */
@@ -213,6 +214,8 @@ export function NornRequestCard({
   onHandleInSidePanel?: () => void;
   /** Optional jump handler for opening the Agent's proof-term reply message. */
   onJumpToMessage?: (messageId: string) => void;
+  /** Optional callback fired right after the user settles this card so enclosing Norn code traces refresh immediately. */
+  onSettled?: () => void;
 }) {
   const fetch = useXMatrixQueryFetch(userId);
   const [words, setWords] = useState("");
@@ -244,6 +247,7 @@ export function NornRequestCard({
         setSent({ note: answered.note, resolution: answered.resolution });
         setRevising(false);
         setReviseReason("");
+        onSettled?.();
       }
     },
   });

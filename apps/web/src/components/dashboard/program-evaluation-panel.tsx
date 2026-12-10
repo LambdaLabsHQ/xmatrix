@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,9 +25,12 @@ import {
   waitText,
 } from "@/components/pages/program-flow";
 import { formatDurationMs, jsonToEvaluatedValue } from "@/lib/evaluated-value";
+import { extractOwnedCardCandidates, matchOwnedCardForRequest, type OwnedCardCandidate } from "@/lib/norn-trace-lines";
 import { useNow } from "./agent-work-intent";
 import { Face, type FaceOf } from "./face";
+import { NornRequestCard } from "./norn-request-card";
 import { ValueInspector } from "./value-inspector";
+import type { TimelineItem } from "./workspace-shell-message-model";
 
 const localTime = (at: string): string =>
   new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -282,12 +285,24 @@ function parseProblemLocation(problem: string): { place?: string; message: strin
  * - `Next`: symbolic future steps & branch fan-out while running/waiting
  * - `⇒ Out`: typed `<ValueInspector />` output or line-pinned diagnostic once settled
  */
+const EMPTY_OWNED_CARDS: readonly TimelineItem[] = [];
+
 export function ProgramEvaluationPanel({
   program,
   render,
+  channelId,
+  token,
+  userId,
+  ownedNornCards,
+  onProgramMutated,
 }: {
   program: PageProgramStatus;
   render: (text: string) => ReactNode;
+  channelId?: string;
+  token?: string;
+  userId?: string;
+  ownedNornCards?: readonly TimelineItem[];
+  onProgramMutated?: () => void;
 }) {
   const hasOpenDeadline = (program.state === "running" || program.state === "draining")
     && program.requests.some((request) => request.outcome === null && Boolean(request.by));
@@ -303,19 +318,75 @@ export function ProgramEvaluationPanel({
   const isFailed = program.state === "failed";
   const isProblem = Boolean(program.problem);
   const isTerminal = isCompleted || isFailed || isProblem;
+  const hasTrace = Boolean(program.trace?.length);
   const durationLabel = formatDurationMs(program.durationMs);
   const branchSummary = program.branches?.length ? summarizeProgramBranches(program.branches, now) : null;
   const firstSettled = settledRequests[0];
 
+  const rawOwnedCards = ownedNornCards ?? EMPTY_OWNED_CARDS;
+  const { fallbackOpenCards, inlineHandledOpenRequestCount } = useMemo(() => {
+    const candidates = extractOwnedCardCandidates(rawOwnedCards);
+    const inlineHandledIds = new Set<string>();
+    let handledOpen = 0;
+    if (program.trace?.length && channelId && userId) {
+      for (const entry of program.trace) {
+        if (entry.requestIndex === undefined) continue;
+        if (entry.status !== "waiting" && entry.status !== "active") continue;
+        const req = program.requests[entry.requestIndex];
+        const matched = matchOwnedCardForRequest(req, entry.status, candidates);
+        if (matched && !matched.settled) {
+          inlineHandledIds.add(matched.item.id);
+          handledOpen += 1;
+        }
+      }
+    }
+    // Zero-loss fallback: any open absorbed card that matches one of this program's open requests
+    // (when trace hasn't matched it inline) renders directly inside this program's footer.
+    const fallback: OwnedCardCandidate<TimelineItem>[] = [];
+    for (const req of openRequests) {
+      const matched = matchOwnedCardForRequest(req, "waiting", candidates);
+      if (matched && !matched.settled && !inlineHandledIds.has(matched.item.id)) {
+        fallback.push(matched);
+      }
+    }
+    return { fallbackOpenCards: fallback, inlineHandledOpenRequestCount: handledOpen };
+  }, [rawOwnedCards, program.trace, program.requests, openRequests, channelId, userId]);
+
   const evaluatedOutput = program.evaluated
     ?? (isCompleted ? jsonToEvaluatedValue(program.result ? program.result : null) : undefined);
 
+  const showOpenRequestRows = !isTerminal
+    && openRequests.length > 0
+    && inlineHandledOpenRequestCount < openRequests.length
+    && fallbackOpenCards.length === 0;
+
   return (
     <div
-      className="message-program-flow block rounded-b-[10px] border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)] bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)] text-[12.5px]"
+      className={hasTrace
+        ? "message-program-flow block rounded-b-[10px] border border-t border-foreground/[0.09] border-t-foreground/[0.07] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_13%,var(--app-panel-paper,var(--background)))] text-[12.5px] shadow-[0_1px_2px_oklch(0.3_0.04_60/0.05)]"
+        : "message-program-flow block rounded-b-[10px] border-t border-[color-mix(in_oklch,var(--foreground)_8%,transparent)] bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)] text-[12.5px]"}
       data-testid="message-program-flow"
       data-program-state={isProblem ? "problem" : program.state}
     >
+      {/* Fallback open request cards when trace did not already render them inline under their waiting line */}
+      {!isTerminal && fallbackOpenCards.length > 0 && channelId && userId && (
+        <div className="flex flex-col gap-2 border-b border-[color-mix(in_oklch,var(--foreground)_6%,transparent)] px-3.5 py-2.5">
+          {fallbackOpenCards.map((entry) => (
+            <NornRequestCard
+              key={entry.item.id}
+              request={entry.card}
+              channelId={channelId}
+              token={token}
+              userId={userId}
+              render={render}
+              outcome={entry.item.commandNotices?.[0]?.body}
+              resolution={entry.item.commandNotices?.[0]?.nornResolution}
+              onSettled={onProgramMutated}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Time slice 1: Settled & Open I/O Effects */}
       {settledRequests.length > 0 && (
         <div className="border-b border-[color-mix(in_oklch,var(--foreground)_6%,transparent)] px-3.5 py-1.5">
@@ -361,7 +432,7 @@ export function ProgramEvaluationPanel({
         </div>
       )}
 
-      {!isTerminal && openRequests.length > 0 && (
+      {showOpenRequestRows && (
         <div className="border-b border-[color-mix(in_oklch,var(--foreground)_6%,transparent)] px-3.5 py-2">
           {openRequests.map((request, idx) => (
             <RequestEffectRow key={`open-${request.askedAt}-${idx}`} request={request} now={now} />
