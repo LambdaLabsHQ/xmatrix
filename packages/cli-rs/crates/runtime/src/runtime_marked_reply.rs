@@ -190,6 +190,70 @@ pub(crate) fn known_block_body(channel_id: &str, message_id: &str) -> Option<Str
         .and_then(|entry| entry.bodies.get(message_id).cloned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexedDownstreamBlock {
+    pub(crate) sequence: Option<u64>,
+    pub(crate) message_id: String,
+    pub(crate) preview: String,
+}
+
+fn compact_block_preview(body: &str, max_chars: usize) -> String {
+    let collapsed = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let truncated: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{truncated}…")
+}
+
+/// Lists indexed blocks that appear strictly after `anchor_message_id` in
+/// `channel_id` so reactive downstream propagation sees what lies below an
+/// edited block without extra Hub round-trips.
+pub(crate) fn downstream_channel_blocks(
+    channel_id: &str,
+    anchor_message_id: &str,
+    max_blocks: usize,
+) -> Vec<IndexedDownstreamBlock> {
+    if channel_id.is_empty() || anchor_message_id.is_empty() || max_blocks == 0 {
+        return Vec::new();
+    }
+    let index = locked(&BLOCK_INDEX);
+    let Some(entry) = index.get(channel_id) else {
+        return Vec::new();
+    };
+    let Some(anchor_pos) = entry.order.iter().position(|id| id == anchor_message_id) else {
+        return Vec::new();
+    };
+    let mut id_to_seq: HashMap<&str, u64> = HashMap::with_capacity(entry.seq_to_id.len());
+    for (seq, id) in &entry.seq_to_id {
+        id_to_seq.insert(id.as_str(), *seq);
+    }
+    let mut out = Vec::new();
+    for id in entry.order.iter().skip(anchor_pos + 1) {
+        if id.starts_with("xmatrix-summon:") {
+            continue;
+        }
+        let Some(body) = entry.bodies.get(id) else {
+            continue;
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        out.push(IndexedDownstreamBlock {
+            sequence: id_to_seq.get(id.as_str()).copied(),
+            message_id: id.clone(),
+            preview: compact_block_preview(body, 160),
+        });
+        if out.len() >= max_blocks {
+            break;
+        }
+    }
+    out
+}
+
 fn is_patch_open(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed == "<<<"
@@ -2073,5 +2137,25 @@ Summary: new
         assert!(should_notify_agents_on_edit(false, true, "final collaborative edit"));
         assert!(should_notify_agents_on_edit(false, false, "ping @claude:1 please review"));
         assert!(should_notify_agents_on_edit(true, false, "summon @codex"));
+    }
+
+    #[test]
+    fn downstream_channel_blocks_lists_only_blocks_strictly_after_anchor() {
+        let channel = "ch-downstream-test";
+        remember_channel_block(channel, "msg-1", Some(1), Some("Initial goal"));
+        remember_channel_block(channel, "xmatrix-summon:msg-1", Some(2), Some("@agent"));
+        remember_channel_block(channel, "msg-2", Some(3), Some("Plan A\nwith details"));
+        remember_channel_block(channel, "msg-3", Some(4), Some("Schedule depends on Plan A"));
+
+        let downstream = downstream_channel_blocks(channel, "msg-1", 12);
+        assert_eq!(downstream.len(), 2);
+        assert_eq!(downstream[0].message_id, "msg-2");
+        assert_eq!(downstream[0].sequence, Some(3));
+        assert_eq!(downstream[0].preview, "Plan A with details");
+        assert_eq!(downstream[1].message_id, "msg-3");
+        assert_eq!(downstream[1].sequence, Some(4));
+
+        assert!(downstream_channel_blocks(channel, "msg-3", 12).is_empty());
+        assert!(downstream_channel_blocks(channel, "unknown", 12).is_empty());
     }
 }

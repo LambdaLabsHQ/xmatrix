@@ -1919,6 +1919,7 @@ export const MessageRow = memo(function MessageRow({
                   const editResult = onEdit(message, effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
+                    ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
                   });

@@ -115,6 +115,87 @@ test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter lan
   assert.equal(pauseZeroAgent.notifyAgents, false);
 });
 
+test("planLiveBlockCommit defers Agent wake on existing-block pause and notifies on calm settle or blur/shortcut", () => {
+  // 450ms pause while focused inside an edited block persists silently (`notifyAgents: false`)
+  // and arms the calm edit-notify settle timer.
+  const silentPause = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "pause",
+    rawMd: "Updated prose with mid-sentence",
+    baselineMarkdown: "Initial prose",
+    landedMarkdown: "Initial prose",
+    hasUserDocChange: true,
+    pendingEditNotifySettle: false,
+  }));
+  assert.equal(silentPause.kind, "commit");
+  assert.equal(silentPause.deferEditNotify, true);
+  assert.equal(silentPause.nextPendingEditNotifySettle, true);
+  assert.equal(silentPause.notifyAgents, false);
+  assert.equal(silentPause.settleFlush, false);
+
+  // Calm settle flush after 3.5s with no further text changes wakes Agents once.
+  const calmSettle = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "pause",
+    settleEditNotify: true,
+    rawMd: "Updated prose with complete sentence.",
+    baselineMarkdown: "Updated prose with complete sentence.",
+    landedMarkdown: "Updated prose with complete sentence.",
+    hasUserDocChange: false,
+    pendingEditNotifySettle: true,
+  }));
+  assert.equal(calmSettle.kind, "commit");
+  assert.equal(calmSettle.deferEditNotify, false);
+  assert.equal(calmSettle.nextPendingEditNotifySettle, false);
+  assert.equal(calmSettle.notifyAgents, true);
+  assert.equal(calmSettle.settleFlush, true);
+
+  // Blurring out of the edited block before the 3.5s settle fires wakes Agents immediately.
+  const blurNotify = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "blur",
+    closeAfter: true,
+    rawMd: "Updated prose with complete sentence.",
+    baselineMarkdown: "Updated prose with complete sentence.",
+    landedMarkdown: "Updated prose with complete sentence.",
+    hasUserDocChange: false,
+    pendingEditNotifySettle: true,
+  }));
+  assert.equal(blurNotify.kind, "commit");
+  assert.equal(blurNotify.deferEditNotify, false);
+  assert.equal(blurNotify.nextPendingEditNotifySettle, false);
+  assert.equal(blurNotify.notifyAgents, true);
+  assert.equal(blurNotify.settleFlush, true);
+
+  // Explicit Cmd+Enter shortcut inside an edited block wakes Agents immediately without waiting.
+  const shortcutNotify = planLiveBlockCommit(basePlanInput({
+    mode: "edit",
+    reason: "shortcut",
+    closeAfter: false,
+    rawMd: "Updated prose immediately",
+    baselineMarkdown: "Initial prose",
+    landedMarkdown: "Initial prose",
+    hasUserDocChange: true,
+    pendingEditNotifySettle: false,
+  }));
+  assert.equal(shortcutNotify.kind, "commit");
+  assert.equal(shortcutNotify.deferEditNotify, false);
+  assert.equal(shortcutNotify.notifyAgents, true);
+
+  // New-block insert mode is unaffected by edit-notify deferral.
+  const insertPause = planLiveBlockCommit(basePlanInput({
+    mode: "insert",
+    reason: "pause",
+    rawMd: "Brand new message",
+    baselineMarkdown: "",
+    landedMarkdown: "",
+    hasUserDocChange: true,
+  }));
+  assert.equal(insertPause.kind, "commit");
+  assert.equal(insertPause.deferEditNotify, false);
+  assert.equal(insertPause.notifyAgents, true);
+});
+
 test("createLiveBlockWriteLoop serializes async commits, drains coalesced requests, and runs onIdle strictly after inFlight clears", async () => {
   const events = [];
   let resolveFirst;

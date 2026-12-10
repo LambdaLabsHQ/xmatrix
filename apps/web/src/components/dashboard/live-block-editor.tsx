@@ -143,6 +143,7 @@ import {
   isLiveBlockCodeSelection,
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS,
+  LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
   LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
@@ -231,6 +232,8 @@ export interface LiveBlockCommitMeta {
   readonly reason: "pause" | "keepup" | "blur" | "shortcut" | "navigate";
   readonly notifyAgents: boolean;
   readonly baseBody?: string;
+  /** Pre-edit baseline from the last notifying commit, preserved across silent saves. */
+  readonly diffPreviousBody?: string;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
   /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
@@ -1262,6 +1265,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
     };
     let lastConfirmedServerBody = baselineMarkdown;
+    let lastNotifiedServerBody = baselineMarkdown;
     // Commands compare against what has landed; a fresh insert has landed nothing until
     // its first commit, even while that POST is still on its way to binding the block.
     const landedMarkdown = (): string =>
@@ -1287,6 +1291,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null || committedOnce);
     canPublishDraftRef.current = canPublishDraft;
     let pendingAutoSummonSettle = false;
+    let pendingEditNotifySettle = false;
     let crdtAttachTimer: number | null = null;
     let crdtSyncWaitTimer: number | null = null;
     let broadcastTimer: number | null = null;
@@ -1537,8 +1542,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const scheduleAutoSummonSettle = () => {
       if (!pendingAutoSummonSettle || dismissed || !isZeroAgentChannel()) return;
       writeLoop.scheduleSettle(LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, () => {
-        if (!pendingAutoSummonSettle || !canAutoCommitNow(true)) return;
+        if (!pendingAutoSummonSettle || !canAutoCommitNow("auto_summon")) return;
         commitIfDirty("pause", false, true);
+      });
+    };
+
+    const scheduleEditNotifySettle = () => {
+      if (!pendingEditNotifySettle || dismissed || propsRef.current.mode !== "edit") return;
+      writeLoop.scheduleSettle(LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS, () => {
+        if (!pendingEditNotifySettle || dismissed) return;
+        if (!canAutoCommitNow("edit_notify")) {
+          if (isImeBusy() || writeLoop.isInFlight()) scheduleEditNotifySettle();
+          return;
+        }
+        commitIfDirty("pause", false, false, true);
       });
     };
 
@@ -1703,7 +1720,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const executeCommitRequest = (request: LiveBlockCommitRequest): boolean | Promise<void> => {
-      const { reason, closeAfter, settleAutoSummon = false } = request;
+      const { reason, closeAfter, settleAutoSummon = false, settleEditNotify = false } = request;
       if (dismissed || uploadingCountRef.current > 0 || view.isDestroyed) return false;
       const isBoundInsert = propsRef.current.mode === "insert" && boundBlockId !== null;
       const rawMd = currentMarkdown();
@@ -1727,6 +1744,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         reason,
         closeAfter,
         settleAutoSummon,
+        settleEditNotify,
         rawMd,
         baselineMarkdown,
         landedMarkdown: landedMarkdown(),
@@ -1736,6 +1754,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         totalAttachmentCount: allAttachments.length + remainingExistingFileAttachments,
         pendingAttachmentCount: attachments.length,
         pendingAutoSummonSettle,
+        pendingEditNotifySettle,
         isZeroAgentChannel: zeroAgentChannel,
         isAutoSummonCandidate: isAutoSummonCandidateBody(rawMd),
         canDeleteEmpty,
@@ -1799,11 +1818,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         landsInPlace,
         suppressAutoSummon,
         deferAutoSummon,
+        deferEditNotify,
         notifyAgents,
         hasPendingShortcutCommands,
         settleFlush,
       } = decision;
       pendingAutoSummonSettle = decision.nextPendingAutoSummonSettle;
+      pendingEditNotifySettle = decision.nextPendingEditNotifySettle;
       if (reason === "shortcut" && propsRef.current.completion?.enabled) {
         completionRef.current.dismissCompletion();
       }
@@ -1842,6 +1863,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           // arrives (preventing a flash or apparent loss back to the previous PG snapshot).
           propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true, keepOpen: true });
           if (deferAutoSummon) scheduleAutoSummonSettle();
+          else if (deferEditNotify) scheduleEditNotifySettle();
           return undefined;
         };
         if (attachments.length === 0 && !hasExplicitSelections) {
@@ -1925,7 +1947,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ...((deferAutoSummon || suppressAutoSummon) && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
       };
       const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit" || isBoundInsert
-        ? { ...effectiveMeta, baseBody: httpBaseBody }
+        ? {
+            ...effectiveMeta,
+            baseBody: httpBaseBody,
+            ...(notifyAgents && lastNotifiedServerBody !== wireBody
+              ? { diffPreviousBody: lastNotifiedServerBody }
+              : {}),
+          }
         : effectiveMeta;
       const committedIds = new Set(attachments.map((item) => item.id));
       // Z3-proved media buffer invariant: NEVER clear `attachedFiles` while the
@@ -1949,6 +1977,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, attachments);
+          if (notifyAgents) {
+            lastNotifiedServerBody = lastConfirmedServerBody;
+          }
           recordCommittedAttachments(
             attachments,
             (propsRef.current.mode === "edit" || isBoundInsert) ? attachmentPlaceMap : null,
@@ -1956,6 +1987,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           );
           if (deferAutoSummon && !shouldCloseAfter) {
             scheduleAutoSummonSettle();
+          } else if (deferEditNotify && !shouldCloseAfter) {
+            scheduleEditNotifySettle();
           }
           if (propsRef.current.mode === "edit") {
             hasLocalHttpCommit = true;
@@ -2074,7 +2107,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       onSettled: reconcilePostCommit,
     });
 
-    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean, settleAutoSummon = false): boolean => {
+    const commitIfDirty = (
+      reason: LiveBlockCommitMeta["reason"],
+      closeAfter: boolean,
+      settleAutoSummon = false,
+      settleEditNotify = false,
+    ): boolean => {
       if (dismissed || uploadingCountRef.current > 0) return false;
       // Never flush uncommitted IME pinyin/pre-edit text to PostgreSQL or wake Agents.
       // Auto-commit pause/keepup ticks are simply skipped (re-scheduled after compositionend);
@@ -2092,11 +2130,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         reason,
         closeAfter,
         ...(settleAutoSummon ? { settleAutoSummon: true } : {}),
+        ...(settleEditNotify ? { settleEditNotify: true } : {}),
         ...(reason === "shortcut" ? { shortcutBody: currentMarkdown().trim() } : {}),
       });
     };
 
-    const canAutoCommitNow = (forAutoSummonSettle = false, targetView: EditorView = view): boolean => {
+    const canAutoCommitNow = (
+      settleMode: "none" | "auto_summon" | "edit_notify" = "none",
+      targetView: EditorView = view,
+    ): boolean => {
       if (
         dismissed
         || writeLoop.isInFlight()
@@ -2108,9 +2150,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         return false;
       }
       const raw = currentMarkdown(targetView);
-      if (forAutoSummonSettle) {
+      if (settleMode === "auto_summon") {
         const plan = resolveBlockFlushPlan("pause", landedMarkdown(), raw);
         return plan.action === "commit" && plan.allowAutoSummon;
+      }
+      if (settleMode === "edit_notify") {
+        const plan = resolveBlockFlushPlan("pause", landedMarkdown(), raw);
+        return plan.action === "commit" && !plan.diff.hasIncomplete && !plan.holdsCommands;
       }
       return (
         !shouldBufferLiveBlockAutoCommit("edit", landedMarkdown(), raw)

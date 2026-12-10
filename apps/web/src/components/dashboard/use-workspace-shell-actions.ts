@@ -375,6 +375,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   type EditMessageOptions = {
     notifyAgents?: boolean;
     baseBody?: string;
+    diffPreviousBody?: string;
     attachments?: readonly ChannelAttachment[];
     selections?: readonly AgentInvocationSelection[];
     attachmentsOnly?: boolean;
@@ -3559,6 +3560,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
             notifyAgents: options?.notifyAgents,
             ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
+            ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
             ...(invocationSelections ? { invocationSelections } : {}),
           });
           const mergedAttachments = updated.attachments && updated.attachments.length > 0

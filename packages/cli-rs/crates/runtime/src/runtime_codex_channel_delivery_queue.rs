@@ -150,7 +150,34 @@ impl InboundChannelMessage {
             text.push_str("\n\n[Edit diff]\n");
             text.push_str(&diff);
         }
-        if let Some(anchor) = self.reply_anchor() {
+        let downstream = if self.entity_version.is_some_and(|version| version > 1) {
+            crate::runtime_marked_reply::downstream_channel_blocks(
+                &self.channel_id,
+                &self.message_id,
+                12,
+            )
+        } else {
+            Vec::new()
+        };
+        if !downstream.is_empty() {
+            text.push_str("\n\n[xMatrix downstream blocks]");
+            for item in &downstream {
+                match item.sequence {
+                    Some(seq) => text.push_str(&format!(
+                        "\n- #{seq} [id={}]: {}",
+                        item.message_id, item.preview
+                    )),
+                    None => text.push_str(&format!(
+                        "\n- [id={}]: {}",
+                        item.message_id, item.preview
+                    )),
+                }
+            }
+            let anchor = self.message_id.trim();
+            text.push_str(&format!(
+                "\n\n[xMatrix document placement] Block {anchor} was edited while downstream blocks exist below it. Do NOT insert mid-doc chronological prose via `under:{anchor}` / `after:{anchor}` above later blocks. Perform reactive minimal-impact propagation instead: (1) reconcile or absorb the edit on `{anchor}` via `⟦doc patch:{anchor}⟧` when needed; (2) inspect `[xMatrix downstream blocks]` below `{anchor}` — leave unaffected blocks untouched, minimally `⟦doc patch:<id>⟧` ONLY blocks made stale or contradictory by this change, and fold completely invalidated blocks by prepending a fenced ```` ```superseded\\nby: {anchor}\\nreason: <one-line reason>\\n``` ```` header (keeping the original body below); (3) put genuinely new forward progression at the tail via `⟦doc append⟧`."
+            ));
+        } else if let Some(anchor) = self.reply_anchor() {
             let (placement, anchor) = anchor.marker();
             text.push_str(&format!(
                 "\n\n[xMatrix document placement] Address this input at block {anchor}. Write an explanation with `⟦doc {placement}:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `{placement}:{anchor}`."
@@ -470,6 +497,7 @@ fn drain_ready_inbound_channel_messages(
         messages,
         passthrough_agent,
     ) {
+        coalesce_same_block_edits(messages);
         return;
     }
 
@@ -492,6 +520,33 @@ fn drain_ready_inbound_channel_messages(
             }
         }
     }
+    coalesce_same_block_edits(messages);
+}
+
+/// Coalesces multiple queued deliveries for the same `message_id` inside one
+/// turn batch so rapid edits merge into a single combined diff (earliest
+/// baseline -> latest body/version) instead of replaying stale intermediates.
+fn coalesce_same_block_edits(messages: &mut Vec<InboundChannelMessage>) {
+    if messages.len() < 2 {
+        return;
+    }
+    let mut merged: Vec<InboundChannelMessage> = Vec::with_capacity(messages.len());
+    for incoming in messages.drain(..) {
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|item| !item.message_id.is_empty() && item.message_id == incoming.message_id)
+        {
+            let baseline = existing
+                .previous_body
+                .take()
+                .unwrap_or_else(|| existing.body.clone());
+            *existing = incoming;
+            existing.previous_body = Some(baseline);
+        } else {
+            merged.push(incoming);
+        }
+    }
+    *messages = merged;
 }
 
 fn inbound_delivery_batch_max_messages() -> usize {

@@ -244,4 +244,22 @@ test("pageDocToMarkdown fast path and per-block WeakMap cache stay identical acr
   const secondEscaped = pageDocToMarkdown(escapedDoc);
   assert.equal(firstEscaped, secondEscaped);
   assert.ok(markdownToPageDoc(firstEscaped).eq(escapedDoc));
+
+  // Nested strong inside emphasis must keep the continuing outer emphasis mark open
+  // across siblings rather than splitting into quadruple stars / HTML space entities.
+  for (const nestedSample of [
+    "*只对**确实受此变更影响**的块*\n",
+    "*a **text** b*\n",
+    "*a **text***\n",
+    "***text** b*\n",
+    "**a *text* b**\n",
+  ]) {
+    const firstDoc = markdownToPageDoc(nestedSample);
+    const once = pageDocToMarkdown(firstDoc);
+    const twice = pageDocToMarkdown(markdownToPageDoc(once));
+    assert.equal(once, nestedSample);
+    assert.equal(twice, nestedSample);
+    assert.ok(!once.includes("****"));
+    assert.ok(!once.includes("&#x20;"));
+  }
 });
