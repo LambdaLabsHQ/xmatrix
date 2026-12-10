@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { createDocumentImeGuard, flushViewDomObserver } = require("./document-ime-guard.ts");
+const { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } = require("./document-ime-guard.ts");
 
 function fakeTransaction(metas = {}, docChanged = false, selectionSet = false) {
   return {
@@ -136,7 +136,7 @@ test("createDocumentImeGuard defers composition settle until an overlapping bare
     busyRef,
     settleMs: 20,
     onSettled: (activeView, metas) => {
-      settledStates.push({ busy: guard.isBusy(activeView), size: metas.size });
+      settledStates.push({ busy: guard.isBusy(activeView), size: metas.length });
     },
   });
 
@@ -213,7 +213,7 @@ test("createDocumentImeGuard.settleNow synchronously flushes DOMObserver and rel
     busyRef,
     settleMs: 50,
     onSettled: (activeView, metas) => {
-      settled.push([guard.isBusy(activeView), metas.size]);
+      settled.push([guard.isBusy(activeView), metas.length]);
     },
   });
 
@@ -228,5 +228,44 @@ test("createDocumentImeGuard.settleNow synchronously flushes DOMObserver and rel
 
   flushViewDomObserver(null);
   flushViewDomObserver({ isDestroyed: true, domObserver: { forceFlush() { throw new Error("should not flush destroyed"); } } });
+  guard.destroy();
+});
+
+test("dispatchDeferredImeMetas preserves distinct payloads for the same PluginKey in arrival order without clobbering", () => {
+  const dispatched = [];
+  const view = {
+    isDestroyed: false,
+    state: {
+      get tr() {
+        const metas = new Map();
+        const tr = {
+          metas,
+          setMeta(key, value) {
+            metas.set(key, value);
+            return tr;
+          },
+        };
+        return tr;
+      },
+    },
+    dispatch(tr) {
+      dispatched.push(Array.from(tr.metas.entries()));
+    },
+  };
+  const guard = createDocumentImeGuard({
+    getView: () => view,
+    settleMs: 10,
+    onSettled: (activeView, metas) => dispatchDeferredImeMetas(activeView, metas),
+  });
+
+  guard.domEvents.compositionstart();
+  guard.deferTransaction(fakeTransaction({ discussionsKey: { discussions: ["d1"] }, cursorKey: { x: 1 } }), view, ["discussionsKey", "cursorKey"]);
+  guard.deferTransaction(fakeTransaction({ discussionsKey: { focused: "d1", read: true } }), view, ["discussionsKey", "cursorKey"]);
+  guard.settleNow(view);
+
+  assert.deepEqual(dispatched, [
+    [["discussionsKey", { discussions: ["d1"] }], ["cursorKey", { x: 1 }]],
+    [["discussionsKey", { focused: "d1", read: true }]],
+  ]);
   guard.destroy();
 });

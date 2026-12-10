@@ -17,10 +17,23 @@ export interface ChannelBlockYjsPoolAcquireInput {
 
 export type ChannelBlockYjsSessionFactory = (input: ChannelBlockYjsSessionInput) => ChannelBlockYjsSession;
 
+export interface ChannelBlockYjsPoolCommittedEvent {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly body: string;
+  readonly entityVersion: number;
+}
+
 export interface ChannelBlockYjsPoolOptions {
   readonly maxParked?: number;
   readonly idleTtlMs?: number;
   readonly createSession?: ChannelBlockYjsSessionFactory;
+  /**
+   * Optional channel-level commit observer attached persistently to every
+   * pooled session (survives `park()` and `destroy({ drainFlush: true })`) so
+   * Read mode projects committed CRDT checkpoints directly from one store.
+   */
+  readonly onSessionCommitted?: (event: ChannelBlockYjsPoolCommittedEvent) => void;
 }
 
 /**
@@ -37,26 +50,35 @@ export interface ChannelBlockYjsPoolOptions {
  */
 export class ChannelBlockYjsPool {
   private readonly sessionFactory: LazyFactorySlot<ChannelBlockYjsSessionFactory>;
+  private readonly onSessionCommitted?: (event: ChannelBlockYjsPoolCommittedEvent) => void;
   private scope: { readonly channelId: string; readonly token: string } | null = null;
-  private readonly store: WarmSessionLruPool<ChannelBlockYjsSession, { readonly token: string }>;
-  private pendingDrainFlush = false;
+  private readonly store: WarmSessionLruPool<
+    ChannelBlockYjsSession,
+    { readonly token: string },
+    { readonly drainFlush?: boolean }
+  >;
 
   constructor(options: ChannelBlockYjsPoolOptions = {}) {
+    this.onSessionCommitted = options.onSessionCommitted;
     this.sessionFactory = new LazyFactorySlot(
       options.createSession,
       () => import("./channel-block-yjs-client").then(({ ChannelBlockYjsSession }) => (input) => new ChannelBlockYjsSession(input)),
     );
-    this.store = new WarmSessionLruPool<ChannelBlockYjsSession, { readonly token: string }>({
+    this.store = new WarmSessionLruPool<
+      ChannelBlockYjsSession,
+      { readonly token: string },
+      { readonly drainFlush?: boolean }
+    >({
       maxParked: options.maxParked ?? DEFAULT_MAX_PARKED_SESSIONS,
       idleTtlMs: options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS,
       subscribeEvict: (session, onEvict) => session.onEvict(onEvict),
-      onDestroy: (session, _meta, reason) => {
+      onDestroy: (session, _meta, reason, destroyOptions) => {
         const drainFlush = reason === "lru" || reason === "ttl"
           ? session.hasPendingFlush
           : reason === "clear"
-            ? this.pendingDrainFlush && session.hasPendingFlush
+            ? Boolean(destroyOptions?.drainFlush) && session.hasPendingFlush
             : reason === "evict"
-              ? this.pendingDrainFlush
+              ? Boolean(destroyOptions?.drainFlush)
               : false;
         session.destroy({ drainFlush });
       },
@@ -66,15 +88,30 @@ export class ChannelBlockYjsPool {
   get parkedSize(): number { return this.store.parkedSize; }
   get activeSize(): number { return this.store.activeSize; }
 
+  private attachCommitForwarder(channelId: string, blockId: string, session: ChannelBlockYjsSession): void {
+    const forward = this.onSessionCommitted;
+    if (!forward || typeof session.onPersistent !== "function") return;
+    session.onPersistent((event) => {
+      if (event.type === "committed") {
+        forward({
+          channelId,
+          blockId,
+          body: event.body,
+          entityVersion: event.entityVersion,
+        });
+      }
+    });
+  }
+
   setScope(channelId: string | null, token: string | null): void {
     if (!channelId || !token) {
       this.scope = null;
-      this.clearParked(true);
+      this.store.clearParked({ drainFlush: true });
       return;
     }
     if (this.scope?.channelId === channelId && this.scope.token === token) return;
     this.scope = { channelId, token };
-    this.clearParked(true);
+    this.store.clearParked({ drainFlush: true });
   }
 
   prewarm(input: ChannelBlockYjsPoolAcquireInput): void {
@@ -84,7 +121,7 @@ export class ChannelBlockYjsPool {
         const key = `${input.channelId}:${input.blockId}`;
         this.store.prewarmIfIdle(key, {
           canReuse: (session, meta) => meta.token === input.token && session.canPark(),
-          onEvictStale: () => this.evictParked(key, false),
+          onEvictStale: () => this.store.evict(key, "evict", { drainFlush: false }),
           createParked: () => {
             const session = createSession({
               channelId: input.channelId,
@@ -93,6 +130,7 @@ export class ChannelBlockYjsPool {
               user: input.user,
               startParked: true,
             });
+            this.attachCommitForwarder(input.channelId, input.blockId, session);
             session.start();
             return { session, meta: { token: input.token } };
           },
@@ -122,6 +160,7 @@ export class ChannelBlockYjsPool {
           token: input.token,
           user: input.user,
         });
+        this.attachCommitForwarder(input.channelId, input.blockId, session);
         session.start();
         return session;
       },
@@ -147,30 +186,12 @@ export class ChannelBlockYjsPool {
   }
 
   evict(channelId: string, blockId: string, options?: { readonly drainFlush?: boolean }): void {
-    this.evictParked(`${channelId}:${blockId}`, Boolean(options?.drainFlush));
+    this.store.evict(`${channelId}:${blockId}`, "evict", { drainFlush: Boolean(options?.drainFlush) });
   }
 
   destroyAll(options?: { readonly drainFlush?: boolean }): void {
     this.scope = null;
-    this.clearParked(Boolean(options?.drainFlush));
+    this.store.clearParked({ drainFlush: Boolean(options?.drainFlush) });
     this.store.clearActive();
-  }
-
-  private clearParked(drainFlush: boolean): void {
-    this.pendingDrainFlush = drainFlush;
-    try {
-      this.store.clearParked();
-    } finally {
-      this.pendingDrainFlush = false;
-    }
-  }
-
-  private evictParked(key: string, drainFlush: boolean): void {
-    this.pendingDrainFlush = drainFlush;
-    try {
-      this.store.evict(key, "evict");
-    } finally {
-      this.pendingDrainFlush = false;
-    }
   }
 }
