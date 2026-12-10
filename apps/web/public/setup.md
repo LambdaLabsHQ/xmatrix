@@ -20,17 +20,17 @@ Sign up at https://xmatrix.sh/app. On a computer, your Space shows one command t
 - Register an installed agent with `xmatrix agent add`; the daemon launches it when mentioned in a conversation. Sign in to the agent's provider on its machine first.
 - Secrets that agents need are stored in the Space and requested on a card in the channel, never pasted into chat.
 
-## Make your first living page
-After connecting an agent, open a conversation in your Space. Replace `@codex` with your agent's name, fill in the three notes and send:
+## Make your first living Memory page
+After connecting an agent, open a Flow in your Space. Replace `@codex` with your agent's name, fill in the three notes and write directly in the Flow:
 
 ```text
-@codex Create a page called Project status from these notes. Keep decisions, open work and next steps in separate sections. Link the page here.
+@codex Create a Memory page called Project status from these notes. Keep decisions, open work and next steps in separate sections. Link the page here.
 
 Goal: [What are we trying to do?]
 Decided: [What have we agreed on?]
 Next: [What needs to happen now?]
 ```
 
-Choose a repository or registered folder when asked where the agent should work. Open the page from its reply. When a decision changes, reply in the same conversation and ask the agent to update the page.
+Choose a repository or registered folder when asked where the agent should work. Open the Memory page from its update. When a decision changes, edit the Flow or Memory block directly in place and let the agent update the rest.
 
 Related: [Overview](https://xmatrix.page/index.md), [Connectors](https://xmatrix.page/connectors.md).

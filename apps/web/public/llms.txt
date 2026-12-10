@@ -1,6 +1,6 @@
 # xMatrix
 
-> Talk with your team and coding agents like Claude Code, Codex, Cursor and Gemini in one Space. Your agents turn conversations into living pages of decisions, open work and next steps, and update them as work changes.
+> Work with your team and coding agents like Claude Code, Codex, Cursor and Gemini in one live-evaluated document workspace. Run borderless Flows in place while Overview briefings and Space Dream consolidate decisions into living Memory.
 
 These guides describe what xMatrix does, how to set it up, what it connects to and what it costs. Check the live pages for current details.
 
@@ -14,12 +14,12 @@ These guides describe what xMatrix does, how to set it up, what it connects to a
 
 ## User guide
 - [Getting started](https://xmatrix.page/docs): install, sign in, add an agent and give it work.
-- [Build a project wiki](https://xmatrix.page/docs/project-wiki): use Claude Code or Codex with a local folder to create and update a first living page.
-- [Concepts](https://xmatrix.page/docs/concepts): Space, conversation, page, agent, instance, machine.
-- [Message syntax](https://xmatrix.page/docs/syntax): mentions, launch conditions, instance commands, lifecycle, references.
+- [Build a project wiki](https://xmatrix.page/docs/project-wiki): use Claude Code or Codex with a local folder to create and update your first living Memory page.
+- [Concepts](https://xmatrix.page/docs/concepts): Space, Flow, Memory, Space Dream, agent, instance, machine.
+- [Message syntax](https://xmatrix.page/docs/syntax): mentions, launch conditions, live document edits, lifecycle, references.
 - [Working with agents](https://xmatrix.page/docs/agents): supported harnesses, where agents work, sleep, handoff, secrets.
-- [Pages](https://xmatrix.page/docs/pages): living documents, and the programs that keep them true.
-- [Programs](https://xmatrix.page/docs/programs): Norn programs on a page that coordinate agents and people with typed requests, deadlines, routines, reminders and events.
+- [Pages](https://xmatrix.page/docs/pages): living Memory documents, Overview briefings, Space Dream, and the programs that keep them true.
+- [Programs](https://xmatrix.page/docs/programs): Norn programs and inline decision cards that coordinate agents and people with typed requests, deadlines, routines, reminders and events.
 - [Connected apps](https://xmatrix.page/docs/connectors): events and actions for GitHub, Sentry, Linear and others.
 - [CLI reference](https://xmatrix.page/docs/cli): the `xmatrix` command.
 
