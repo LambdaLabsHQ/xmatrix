@@ -172,7 +172,25 @@ import {
   planLiveBlockCommit,
   type LiveBlockCommitRequest,
 } from "./live-block-write-pipeline";
-import { useMentionReadIndex } from "./mention-read-chip";
+import {
+  buildMentionReadMessageScope,
+  useChannelBlockInvocationScope,
+  useMentionReadIndex,
+  type MentionReadMessageScope,
+} from "./mention-read-chip";
+import {
+  buildLiveBlockInvocationDecorations,
+  collectLiveBlockInvocationSegments,
+  computeLiveBlockInvocationSpans,
+  liveBlockInvocationSpanSignature,
+  stepIntoInvocationSpan,
+  type LiveBlockInvocationSpan,
+} from "./live-block-invocation-spans";
+import {
+  createLiveBlockInvocationPortals,
+  LiveBlockInvocationPortals,
+  LiveBlockPortalRegistry,
+} from "./live-block-invocation-widgets";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
@@ -578,55 +596,10 @@ function isInsideCompletionSurface(node: Node | null): boolean {
   );
 }
 
-interface InlineMediaPortalEntry {
-  readonly key: string;
-  readonly element: HTMLElement;
-  readonly target: LiveBlockMediaPortalTarget;
-  readonly targetKey: string;
-}
-
 function mediaPortalTargetKey(target: LiveBlockMediaPortalTarget): string {
   return target.kind === "attachment"
     ? `attachment:${target.refId}`
     : `markdown_image:${target.src}\u0000${target.alt}`;
-}
-
-class InlineMediaPortalRegistry {
-  private entries = new Map<HTMLElement, InlineMediaPortalEntry>();
-  private listeners = new Set<() => void>();
-  private current: InlineMediaPortalEntry[] = [];
-  private nextKey = 0;
-  private notifyScheduled = false;
-
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  };
-
-  snapshot = () => this.current;
-
-  mount(element: HTMLElement, target: LiveBlockMediaPortalTarget): void {
-    const nextTargetKey = mediaPortalTargetKey(target);
-    const existing = this.entries.get(element);
-    if (existing && existing.targetKey === nextTargetKey) return;
-    const key = existing?.key ?? `media-portal-${++this.nextKey}`;
-    this.entries.set(element, { key, element, target, targetKey: nextTargetKey });
-    this.changed();
-  }
-
-  unmount(element: HTMLElement): void {
-    if (this.entries.delete(element)) this.changed();
-  }
-
-  private changed(): void {
-    this.current = [...this.entries.values()];
-    if (this.notifyScheduled) return;
-    this.notifyScheduled = true;
-    queueMicrotask(() => {
-      this.notifyScheduled = false;
-      for (const listener of this.listeners) listener();
-    });
-  }
 }
 
 // Prose typography (`h1..h6`, `p`, `ul`, `ol`, `li`, `blockquote`, `a`, `s`, `hr`, inline `code`, `table`/`th`/`td`,
@@ -852,12 +825,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
   const removeInlineImageBySrcRef = useRef<(src: string) => void>(() => {});
   const imageViewsRef = useRef<Set<LiveBlockImageViewHandle>>(new Set());
-  const [attachmentPortals] = useState(() => new InlineMediaPortalRegistry());
+  const [attachmentPortals] = useState(
+    () => new LiveBlockPortalRegistry<LiveBlockMediaPortalTarget>("media-portal", mediaPortalTargetKey),
+  );
   const attachmentPortalEntries = useSyncExternalStore(
     attachmentPortals.subscribe,
     attachmentPortals.snapshot,
     attachmentPortals.snapshot,
   );
+  const [invocationPortals] = useState(() => createLiveBlockInvocationPortals());
+  const [boundBlockIdState, setBoundBlockIdState] = useState<string | null>(() => (
+    props.mode === "edit" ? (props.blockId ?? null) : null
+  ));
+  const [localLandedAt, setLocalLandedAt] = useState<string | undefined>(undefined);
+  const localLandedAtRef = useRef<string | undefined>(undefined);
+  localLandedAtRef.current = localLandedAt;
   const refreshImageViews = () => {
     for (const handle of imageViewsRef.current) handle.refresh();
   };
@@ -1179,6 +1161,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     references: referenceRanges,
   };
   const decorationInputsRef = useRef<MentionDecorationInputs>(latestDecorationInputsRef.current);
+  const activeInvocationBlockId = boundBlockIdState ?? (props.mode === "edit" ? (props.blockId ?? null) : null);
+  const invocationScope = useChannelBlockInvocationScope(activeInvocationBlockId, draftText, localLandedAt);
+  const invocationScopeRef = useRef<MentionReadMessageScope | null>(invocationScope);
+  invocationScopeRef.current = invocationScope;
+  const invocationCandidateSignature = useMemo(() => {
+    if (!hasMentionToken || !invocationScope) return "";
+    return liveBlockInvocationSpanSignature(collectLiveBlockInvocationSegments(draftText, invocationScope));
+  }, [hasMentionToken, draftText, invocationScope]);
   const completion = useComposerCompletion({
     draft: draftText,
     landedDraft,
@@ -1277,6 +1267,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let deferredCommitAfterIme: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let dismissed = false;
     let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
+    setBoundBlockIdState(boundBlockId);
+    localLandedAtRef.current = undefined;
+    setLocalLandedAt(undefined);
     let latestResolvedBlockId: string | null = boundBlockId;
     let unmountFlushSnapshot: {
       readonly markdown: string;
@@ -1360,7 +1353,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         || menuRef.current?.contains(node)
         || isInsideCompletionSurface(node)
         || isAttachTriggerNode(node)
-        || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox"))
+        || Boolean((node instanceof Element ? node : node.parentElement)?.closest(".app-attachment-lightbox, .app-invocation-popup"))
       ),
     );
 
@@ -1629,6 +1622,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (propsRef.current.mode === "insert" && boundBlockId) {
         const released = boundBlockId;
         boundBlockId = null;
+        setBoundBlockIdState(null);
         if (!view.isDestroyed) {
           view.dom.setAttribute("data-live-block-editor", propsRef.current.mode);
           if (propsRef.current.blockId) {
@@ -1703,9 +1697,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       prevDirty: boolean,
       restoreAttachments?: readonly ChannelAttachment[],
       restorePicks?: ComposerInvocationDraft,
+      prevLocalLandedAt?: string,
     ) => {
       if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
       writeLoop.clearQueued();
+      localLandedAtRef.current = prevLocalLandedAt;
+      setLocalLandedAt(prevLocalLandedAt);
       landBaseline(prevBaseline);
       hasUserDocChange = prevDirty || true;
       dismissed = false;
@@ -1829,6 +1826,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         completionRef.current.dismissCompletion();
       }
 
+      const prevLocalLandedAt = localLandedAtRef.current;
+      const recordCommandLanding = (landedBody: string) => {
+        if (!notifyAgents || holdsCommands) return;
+        if (!hasPendingShortcutCommands && !/[@＠]/u.test(landedBody)) return;
+        const landedAt = new Date().toISOString();
+        localLandedAtRef.current = landedAt;
+        setLocalLandedAt(landedAt);
+      };
+
       // Single-writer per-block Y.Doc CRDT flush path: once CRDT is active, ALL edits
       // (prose, #channel/[[page]] references, attachments, and @agent selections) flow
       // strictly through Y.Doc + FLUSH — never a racing HTTP body PATCH.
@@ -1869,6 +1875,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (attachments.length === 0 && !hasExplicitSelections) {
           const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
           if (sent) {
+            recordCommandLanding(flushMd);
             landBaseline(flushMd);
             hasUserDocChange = holdsCommands;
             setCommitError(null);
@@ -1884,6 +1891,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const { body: builtBody, meta } = buildCommitPayload(flushMd, reason, attachments, notifyAgents, landsInPlace);
           const wireBody = attachments.length > 0 ? normalizeAttachmentRefs(builtBody, attachments) : builtBody;
           const selectedTargets = meta.selections ?? [];
+          recordCommandLanding(flushMd);
           landBaseline(flushMd);
           hasUserDocChange = holdsCommands;
           setCommitError(null);
@@ -1913,7 +1921,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               }
               throw new Error("Live editing connection dropped before saving");
             } catch (error: unknown) {
-              rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks);
+              rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks, prevLocalLandedAt);
             }
           })();
         }
@@ -1927,6 +1935,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         hasReceivedPostCommitSync = false;
       }
       if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
+      recordCommandLanding(md);
       landBaseline(md);
       hasUserDocChange = holdsCommands;
       setCommitError(null);
@@ -2008,6 +2017,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           });
           if (resolvedAction === "bind_in_place" && hasBlockId) {
             boundBlockId = committedId;
+            setBoundBlockIdState(committedId);
             syncLandedDraft();
             if (!view.isDestroyed) {
               view.dom.setAttribute("data-live-block-editor", "edit");
@@ -2018,7 +2028,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             dismissAndClose();
           }
         } catch (error: unknown) {
-          rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks);
+          rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks, prevLocalLandedAt);
         }
       })();
     };
@@ -2610,9 +2620,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const handleHorizontalNav = (direction: "left" | "right"): boolean => {
-      if (isImeBusy() || mentionOpenRef.current || !propsRef.current.onNavigateAdjacent) return false;
+      if (isImeBusy() || mentionOpenRef.current) return false;
       const { selection, doc } = view.state;
       if (!selection.empty) return false;
+      if (decoCache && decoCache.doc === doc && decoCache.invocationSpans.length > 0) {
+        const stepped = stepIntoInvocationSpan(decoCache.invocationSpans, selection.from, direction);
+        if (stepped !== null) {
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, stepped)));
+          return true;
+        }
+      }
+      if (!propsRef.current.onNavigateAdjacent) return false;
       if (direction === "left") {
         if (selection.from !== TextSelection.atStart(doc).from) return false;
         return navigateAcrossBoundary("up", Number.MAX_SAFE_INTEGER);
@@ -2625,7 +2643,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       doc: DocNode;
       inputs: MentionDecorationInputs;
       landed: string;
+      invocationScopeKey: string;
+      selectionFrom: number;
+      selectionTo: number;
       commands: LiveBlockCommandState;
+      invocationSpans: readonly LiveBlockInvocationSpan[];
       set: DecorationSet;
     } | null = null;
     const commandStateOf = (state: EditorState): LiveBlockCommandState => {
@@ -2646,12 +2668,31 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const mentionDecorations = (state: EditorState): DecorationSet => {
       const inputs = decorationInputsRef.current;
       const landed = landedMarkdown();
+      const currentView = viewRef.current;
+      const editable = currentView ? currentView.editable : true;
+      const docText = editableMarkdownOf(state.doc);
+      const hasAt = /[@＠]/u.test(docText);
+      const scopeNow = invocationScopeRef.current;
+      const effectiveScope = hasAt
+        ? (scopeNow
+          ?? (localLandedAtRef.current
+            ? buildMentionReadMessageScope({ displayBody: docText, localLandedAt: localLandedAtRef.current })
+            : null))
+        : null;
+      const invocationScopeKey = effectiveScope
+        ? `${effectiveScope.launches?.length ?? 0}:${effectiveScope.rejections?.length ?? 0}:${effectiveScope.continuations?.length ?? 0}:${effectiveScope.stops?.length ?? 0}:${effectiveScope.controls?.length ?? 0}:${effectiveScope.notices?.length ?? 0}:${effectiveScope.launchStatusUnavailable ? 1 : 0}:${editable ? 1 : 0}`
+        : "";
+      const selFrom = effectiveScope ? state.selection.from : -1;
+      const selTo = effectiveScope ? state.selection.to : -1;
       let set: DecorationSet;
       let commands: LiveBlockCommandState;
       if (
         decoCache &&
         decoCache.doc === state.doc &&
         decoCache.landed === landed &&
+        decoCache.invocationScopeKey === invocationScopeKey &&
+        decoCache.selectionFrom === selFrom &&
+        decoCache.selectionTo === selTo &&
         decoCache.inputs.mentionIndex === inputs.mentionIndex &&
         decoCache.inputs.busyInstances === inputs.busyInstances &&
         decoCache.inputs.currentUserIdentityId === inputs.currentUserIdentityId &&
@@ -2660,16 +2701,42 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         set = decoCache.set;
         commands = decoCache.commands;
       } else {
-        const text = editableMarkdownOf(state.doc);
+        const text = docText;
         commands = liveBlockCommandState(landed, text);
         const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text);
+        const invocationSpans = text && effectiveScope
+          ? computeLiveBlockInvocationSpans({
+              doc: state.doc,
+              text,
+              posOf,
+              scope: effectiveScope,
+              editingCommands: commands.inline,
+              selection: state.selection,
+              editable,
+            })
+          : [];
+        const invocationDecorations = invocationSpans.length > 0
+          ? buildLiveBlockInvocationDecorations(invocationSpans, invocationPortals)
+          : [];
         set = text
-          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline)
-            .add(state.doc, commandFenceDecorations(state.doc, text, commands.fences))
+          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline, invocationSpans)
+            .add(state.doc, [
+              ...commandFenceDecorations(state.doc, text, commands.fences),
+              ...invocationDecorations,
+            ])
           : DecorationSet.empty;
-        decoCache = { doc: state.doc, inputs, landed, commands, set };
+        decoCache = {
+          doc: state.doc,
+          inputs,
+          landed,
+          invocationScopeKey,
+          selectionFrom: selFrom,
+          selectionTo: selTo,
+          commands,
+          invocationSpans,
+          set,
+        };
       }
-      const currentView = viewRef.current;
       if (
         (commands.inline.length === 0 && commands.fences.length === 0 && !commands.hasDeletedCommand)
         || !currentView
@@ -3668,7 +3735,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         crdtSession = null;
       }
     };
-  }, [attachmentPortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
+  }, [attachmentPortals, invocationPortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useEffect(() => {
     const current = viewRef.current;
@@ -3688,7 +3755,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
     decorationInputsRef.current = latestDecorationInputsRef.current;
     view.setProps({});
-  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken]);
+  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken, invocationCandidateSignature]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -3984,6 +4051,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           entry.key,
         ),
       )}
+      <LiveBlockInvocationPortals
+        portals={invocationPortals}
+        text={draftText}
+        scope={invocationScope}
+      />
       {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (() => {
         const popover = (
           <div

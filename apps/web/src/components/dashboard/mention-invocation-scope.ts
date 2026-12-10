@@ -1,0 +1,168 @@
+import {
+  nonOperationalMentionRanges,
+  parseAgentControlInvocations,
+  parseAgentInterruptInvocation,
+  parseAgentStopInvocation,
+  type ChannelMentionReadStatus,
+  type CommandResultInterrupt,
+  type NonOperationalMentionRange,
+  type SerializedAgentContinuation,
+  type SerializedAgentInvocationRejection,
+  type SerializedAgentLaunch,
+  type SerializedAgentMessageExecution,
+  type SerializedAgentStop,
+} from "@xmatrix/protocol";
+import type { CommandNotice } from "./command-notices";
+import type { InteractionRecords, MessageLaunchMatches } from "./mention-invocation-state";
+import type { NornInstanceDelivery } from "./norn-instance-invocation-chip";
+
+export type MentionReadMessageScope = {
+  sequence?: number;
+  launches?: readonly SerializedAgentLaunch[];
+  /** Receipts for this message's stop command. Present only when this message is allowed to show one. */
+  stops?: readonly SerializedAgentStop[];
+  /** False while the invocation query has not answered. Absent hides the stop chip. */
+  stopReceiptsLoaded?: boolean;
+  rejections?: readonly SerializedAgentInvocationRejection[];
+  /** The model and effort statements this message is. Absent on a quote of it. */
+  controls?: readonly import("@xmatrix/protocol").AgentControlInvocation[];
+  /** Hub receipts for this message's command, drawn on it instead of as rows. */
+  notices?: readonly CommandNotice[];
+  /** Live Instances whose running turn this message's `@` interrupted. */
+  interrupts?: readonly CommandResultInterrupt[];
+  continuations?: readonly SerializedAgentContinuation[];
+  executions?: readonly SerializedAgentMessageExecution[];
+  nornDelivery?: NornInstanceDelivery;
+  sourceBody?: string;
+  nonOperationalRanges?: readonly NonOperationalMentionRange[];
+  launchStatusUnavailable?: boolean;
+  onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
+  /** Present only for the message's author: start a summon its send only mentioned. */
+  onLaunchAnyway?: (sourceMention: string) => Promise<void>;
+  /** Present only for the message's author: send the next step of a refused command. */
+  onRunCommand?: (body: string) => Promise<void>;
+  /** When an unedited message was sent (controls/stops/handoffs/interrupts). */
+  sentAt?: string;
+  /**
+   * When the latest summon in this block was sent or landed (local Enter landing,
+   * edited block commit, or initial send), so fresh summons show `Starting`
+   * uniformly across Read mode, Edit mode, and AI auto-summon.
+   */
+  summonSentAt?: string;
+  statuses?: readonly ChannelMentionReadStatus[];
+};
+
+export interface BuildMentionReadMessageScopeInput {
+  readonly contextOnly?: boolean;
+  readonly displayBody: string;
+  readonly rawBody?: string;
+  readonly nonOperationalRanges?: readonly NonOperationalMentionRange[];
+  readonly messageId?: string;
+  readonly own?: boolean;
+  readonly sentAt?: string;
+  readonly editedAt?: string;
+  /** Local ISO timestamp recorded when a live block editor just landed a command via Enter. */
+  readonly localLandedAt?: string;
+  readonly sequence?: number;
+  readonly mentionReadStatuses?: readonly ChannelMentionReadStatus[];
+  readonly commandNotices?: readonly CommandNotice[];
+  readonly interruptedInstances?: readonly CommandResultInterrupt[];
+  readonly nornDelivery?: NornInstanceDelivery;
+  readonly launches?: readonly SerializedAgentLaunch[];
+  readonly stops?: readonly SerializedAgentStop[];
+  readonly stopReceiptsLoaded?: boolean;
+  readonly rejections?: readonly SerializedAgentInvocationRejection[];
+  readonly continuations?: readonly SerializedAgentContinuation[];
+  readonly executions?: readonly SerializedAgentMessageExecution[];
+  readonly launchStatusUnavailable?: boolean;
+  readonly onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
+  readonly onLaunchAnyway?: (messageId: string, body: string, sourceMention: string) => Promise<void>;
+  readonly onRunCommand?: (body: string) => Promise<void>;
+}
+
+/**
+ * Single authoritative builder for `MentionReadMessageScope` shared across
+ * Channel Read mode (`MessageRow`) and Channel Edit mode (`LiveBlockEditor`).
+ */
+export function buildMentionReadMessageScope(input: BuildMentionReadMessageScopeInput): MentionReadMessageScope {
+  const contextOnly = Boolean(input.contextOnly);
+  const edited = Boolean(input.editedAt);
+  const displayBody = input.displayBody;
+  const nonOperationalRanges = input.nonOperationalRanges
+    ?? (/[@＠]/u.test(displayBody) ? nonOperationalMentionRanges(displayBody) : []);
+  const controlInvocations = contextOnly || edited ? [] : parseAgentControlInvocations(displayBody);
+  const rawBody = input.rawBody ?? displayBody;
+  const summonSentAt = contextOnly ? undefined : (input.localLandedAt ?? input.editedAt ?? input.sentAt);
+  return {
+    ...(input.nornDelivery ? { nornDelivery: input.nornDelivery } : {}),
+    launches: contextOnly ? [] : (input.launches ?? []),
+    ...(contextOnly || edited ? {} : {
+      stops: input.stops ?? [],
+      ...(input.stopReceiptsLoaded !== undefined ? { stopReceiptsLoaded: input.stopReceiptsLoaded } : {}),
+    }),
+    rejections: contextOnly ? [] : (input.rejections ?? []),
+    ...(controlInvocations.length ? { controls: controlInvocations } : {}),
+    ...(!contextOnly && input.commandNotices ? { notices: input.commandNotices } : {}),
+    ...(!contextOnly && !edited && input.interruptedInstances?.length ? { interrupts: input.interruptedInstances } : {}),
+    continuations: contextOnly || edited ? [] : (input.continuations ?? []),
+    ...(contextOnly || !input.executions ? {} : { executions: input.executions }),
+    sourceBody: displayBody,
+    nonOperationalRanges,
+    ...(input.launchStatusUnavailable !== undefined ? { launchStatusUnavailable: input.launchStatusUnavailable } : {}),
+    ...(input.onRetryLaunch ? { onRetryLaunch: input.onRetryLaunch } : {}),
+    ...(!contextOnly && input.own && input.messageId && input.onLaunchAnyway
+      ? { onLaunchAnyway: (mention: string) => input.onLaunchAnyway!(input.messageId!, rawBody, mention) }
+      : {}),
+    ...(!contextOnly && input.own && input.onRunCommand ? { onRunCommand: input.onRunCommand } : {}),
+    ...(!contextOnly && !edited && input.sentAt ? { sentAt: input.sentAt } : {}),
+    ...(summonSentAt ? { summonSentAt } : {}),
+    ...(input.sequence ? { sequence: input.sequence } : {}),
+    ...(input.mentionReadStatuses?.length ? { statuses: input.mentionReadStatuses } : {}),
+  };
+}
+
+/**
+ * Projects a `MentionReadMessageScope` into the `InteractionRecords` passed to
+ * `segmentMessageInteraction`. Shared by both Read mode (`MentionRichText`)
+ * and Edit mode (`LiveBlockEditor`) so every invocation contract resolves
+ * identically.
+ */
+export function buildMessageInteractionRecords<Target>(
+  scope: MentionReadMessageScope | null | undefined,
+  options: {
+    readonly launchMatches?: MessageLaunchMatches;
+    readonly sourceOffset?: (start: number) => number | undefined;
+    readonly mentions?: InteractionRecords<Target>["mentions"];
+  } = {},
+): InteractionRecords<Target> {
+  const launches = scope?.launches ?? [];
+  const stopInvocation = scope?.stopReceiptsLoaded !== undefined && scope.sourceBody
+    ? parseAgentStopInvocation(scope.sourceBody)
+    : undefined;
+  // Imperative :stop / /stop commands are retired; only render historical stop chips
+  // when recorded receipts or a settled stop outcome notice exist for that message.
+  const hasStopEvidence = (scope?.stops?.length ?? 0) > 0 || Boolean(scope?.notices?.some((n) => n.stopOutcome));
+  const stop = stopInvocation && hasStopEvidence ? { invocation: stopInvocation, receipts: scope?.stops ?? [] } : undefined;
+  const rawTurnInterrupt = scope?.sentAt && scope.sourceBody
+    ? parseAgentInterruptInvocation(scope.sourceBody)
+    : undefined;
+  const hasInterruptEvidence = Boolean(scope?.notices?.some((n) => n.turnInterruptOutcomes?.length || n.body));
+  const turnInterrupt = rawTurnInterrupt && hasInterruptEvidence ? rawTurnInterrupt : undefined;
+  return {
+    continuations: scope?.continuations,
+    rejections: scope?.rejections,
+    launches,
+    ...(options.launchMatches && options.sourceOffset
+      ? { launchMatches: options.launchMatches, sourceOffset: options.sourceOffset }
+      : {}),
+    ...(stop ? { stop } : {}),
+    ...(turnInterrupt ? { turnInterrupt } : {}),
+    ...(scope?.controls ? { controls: scope.controls } : {}),
+    ...(scope?.notices ? { notices: scope.notices } : {}),
+    ...(scope?.interrupts?.length ? { interrupts: scope.interrupts } : {}),
+    launchStatusUnavailable: scope?.launchStatusUnavailable,
+    nornInstanceAddress: scope?.nornDelivery?.address,
+    ...(options.mentions ? { mentions: options.mentions } : {}),
+  };
+}
+

@@ -1258,3 +1258,140 @@ test("multi-paragraph split blocks preserve summon highlights and document-absol
     `${thirdStart}:${repeatedBody.length}`,
   ]);
 });
+
+test("typing @agent in LiveBlockEditor and pressing Enter shows unified live startup/connection status in place", async ({ page }) => {
+  const push = await routeInvocationPush(page);
+  const committedId = "message-live-enter-summon";
+  const nowIso = new Date().toISOString();
+  const baseMessage = {
+    messageId: "message-existing-1",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    body: "Existing context",
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+  };
+  const committedMessage = {
+    messageId: committedId,
+    channelId: E2E_CHANNEL.id,
+    sequence: 2,
+    entityVersion: 1,
+    body: "修一下状态同步 @codex",
+    sentAt: nowIso,
+    from: E2E_USER_SENDER,
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1 }],
+  });
+  await fixtureJson(page, "live-enter-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [baseMessage],
+    hasMore: false,
+  });
+  await fixtureJson(page, "live-enter-post", "**/api/xmatrix/channels/channel-general/messages", {
+    message: committedMessage,
+  }, { method: "POST", status: 201 });
+  await fixtureJson(page, "live-enter-patch", `**/api/xmatrix/channels/channel-general/messages/${committedId}`, {
+    message: { ...committedMessage, entityVersion: 2, editedAt: nowIso },
+  }, { method: "PATCH", status: 200 });
+  await fixtureJson(page, "live-enter-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [],
+    rejections: [],
+    continuations: [],
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Write in document" }).click();
+  const tailEditor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]');
+  await expect(tailEditor).toBeVisible();
+  await tailEditor.click();
+  await page.keyboard.type("修一下状态同步 @codex");
+
+  // Dismiss autocomplete menu if open so Enter lands the typed @codex command.
+  await page.keyboard.press("Escape");
+  await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
+  await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveText("↵");
+  await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
+
+  // Press Enter: command lands in place, editor stays open, and Starting appears immediately.
+  await page.keyboard.press("Enter");
+  await expect(tailEditor.locator(".app-command-editing")).toHaveCount(0);
+  await expect(tailEditor.locator(".app-mention-summon-written")).toContainText("Starting");
+  await expect(tailEditor).toHaveAttribute("data-live-block-id", committedId);
+
+  // Hub transitions launch to Connecting -> live chip updates in place inside LiveBlockEditor.
+  const connectingLaunch = {
+    launchId: "launch:live:codex",
+    channelId: E2E_CHANNEL.id,
+    sourceMessageId: committedId,
+    sourceMention: "@codex",
+    targetName: "codex",
+    runId: "run:live:codex",
+    instanceId: "instance:live:codex",
+    launchKind: "registration",
+    state: "connected",
+    attempt: 0,
+    retryable: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    preparedAt: nowIso,
+    commandDurableAt: nowIso,
+    admittedAt: nowIso,
+    spawnedAt: nowIso,
+    activity: {
+      runStatus: "running",
+      phase: "relay_register_retrying",
+      updatedAt: nowIso,
+      hostName: "Workstation",
+      connectionRetry: { attempt: 2 },
+    },
+  };
+  await fixtureJson(page, "live-enter-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [connectingLaunch],
+    rejections: [],
+    continuations: [],
+  });
+  await push();
+
+  const liveChip = tailEditor.locator(".app-mention-invocation");
+  await expect(liveChip).toContainText("@codex");
+  await expect(liveChip).toContainText("Connecting");
+
+  // Clicking the chip opens the shared invocation details popover without dismissing LiveBlockEditor.
+  await openChip(liveChip);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("@codex");
+  await expect(dialog).toContainText("Workstation");
+  await expect(tailEditor).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Hub transitions launch to Started -> same chip updates in place.
+  await fixtureJson(page, "live-enter-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [{
+      ...connectingLaunch,
+      connectedAt: nowIso,
+      firstReplyAt: nowIso,
+      activity: {
+        runStatus: "running",
+        phase: "turn_running",
+        updatedAt: nowIso,
+        hostName: "Workstation",
+      },
+    }],
+    rejections: [],
+    continuations: [],
+  });
+  await push();
+  await expect(liveChip).toContainText("Started");
+
+  // From the end of the line (span.to), ArrowLeft steps 1 char inside @codex to edit raw text;
+  // ArrowRight steps back out to span.to and restores the chip.
+  await tailEditor.focus();
+  await page.keyboard.press("End");
+  await expect(liveChip).toContainText("Started");
+  await page.keyboard.press("ArrowLeft");
+  await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
+  await page.keyboard.press("ArrowRight");
+  await expect(liveChip).toContainText("Started");
+});

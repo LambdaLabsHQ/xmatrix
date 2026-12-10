@@ -1,0 +1,204 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
+const {
+  editableMarkdownOf,
+  proseMirrorPosOfMarkdownOffset,
+} = require("./live-block-editor-helpers.ts");
+const { liveBlockCommandState } = require("./live-block-command-state.ts");
+const {
+  buildMentionReadMessageScope,
+  buildMessageInteractionRecords,
+} = require("./mention-invocation-scope.ts");
+const {
+  computeLiveBlockInvocationSpans,
+  liveBlockInvocationSpanSignature,
+  selectionEntersInvocationSpan,
+  stepIntoInvocationSpan,
+} = require("./live-block-invocation-spans.ts");
+
+function makeLaunch(overrides = {}) {
+  return {
+    launchId: "launch:1",
+    runId: "run:1",
+    channelId: "ch:1",
+    sourceMessageId: "msg:1",
+    sourceMention: "@antigravity",
+    targetName: "antigravity",
+    state: "dispatched",
+    attempt: 0,
+    retryable: false,
+    createdAt: "2026-12-10T19:40:00.000Z",
+    updatedAt: "2026-12-10T19:40:01.000Z",
+    activity: {
+      runStatus: "starting",
+      phase: "spawning",
+      updatedAt: "2026-12-10T19:40:01.000Z",
+      hostName: "build-box",
+    },
+    ...overrides,
+  };
+}
+
+test("unlanded @agent stays editable dashed command; landed @agent renders live invocation span even with caret at span.to", () => {
+  const md = "帮我查一下 @antigravity";
+  const doc = markdownToPageDoc(md);
+  const text = editableMarkdownOf(doc);
+  const posOf = (offset) => proseMirrorPosOfMarkdownOffset(doc, offset, text);
+
+  // Before Enter: landed="" -> @antigravity is still in commands.inline (unlanded)
+  const unlandedCmds = liveBlockCommandState("", text);
+  assert.equal(unlandedCmds.inline.length, 1);
+  const beforeScope = buildMentionReadMessageScope({
+    displayBody: text,
+    localLandedAt: "2026-12-10T19:40:00.000Z",
+  });
+  const beforeSpans = computeLiveBlockInvocationSpans({
+    doc,
+    text,
+    posOf,
+    scope: beforeScope,
+    editingCommands: unlandedCmds.inline,
+    selection: { from: posOf(text.length), to: posOf(text.length) },
+    editable: true,
+  });
+  assert.equal(beforeSpans.length, 0, "unlanded command must keep editing outline instead of mounting invocation chip");
+
+  // After Enter: landed=text -> commands.inline is empty; caret still rests at span.to!
+  const landedCmds = liveBlockCommandState(text, text);
+  assert.equal(landedCmds.inline.length, 0);
+  const caretAtEnd = posOf(text.length);
+  const afterSpans = computeLiveBlockInvocationSpans({
+    doc,
+    text,
+    posOf,
+    scope: beforeScope,
+    editingCommands: landedCmds.inline,
+    selection: { from: caretAtEnd, to: caretAtEnd },
+    editable: true,
+  });
+  assert.equal(afterSpans.length, 1, "landed @agent must show invocation status immediately with caret at right edge");
+  assert.equal(afterSpans[0].segment.presentationRef, "launch.v1");
+  assert.equal(afterSpans[0].segment.text, "@antigravity");
+  assert.equal(afterSpans[0].to, caretAtEnd);
+
+  // ArrowLeft into (from, to) reveals raw text for editing
+  const insidePos = afterSpans[0].to - 1;
+  assert.equal(selectionEntersInvocationSpan({ from: insidePos, to: insidePos }, afterSpans[0].from, afterSpans[0].to), true);
+  const insideSpans = computeLiveBlockInvocationSpans({
+    doc,
+    text,
+    posOf,
+    scope: beforeScope,
+    editingCommands: landedCmds.inline,
+    selection: { from: insidePos, to: insidePos },
+    editable: true,
+  });
+  assert.equal(insideSpans.length, 0, "stepping caret strictly inside @agent reveals editable raw text");
+
+  // Caret on left edge `from` keeps chip visible; stepIntoInvocationSpan steps 1 char inside on ArrowLeft/ArrowRight
+  assert.equal(selectionEntersInvocationSpan({ from: afterSpans[0].from, to: afterSpans[0].from }, afterSpans[0].from, afterSpans[0].to), false);
+  assert.equal(stepIntoInvocationSpan(afterSpans, afterSpans[0].to, "left"), afterSpans[0].to - 1);
+  assert.equal(stepIntoInvocationSpan(afterSpans, afterSpans[0].from, "right"), afterSpans[0].from + 1);
+  assert.equal(stepIntoInvocationSpan(afterSpans, afterSpans[0].from, "left"), null);
+  assert.equal(selectionEntersInvocationSpan({ from: 1, to: afterSpans[0].from + 3 }, afterSpans[0].from, afterSpans[0].to), true);
+});
+
+test("widget signature stays stable across Starting -> Dispatching -> Spawning -> Connecting -> Started", () => {
+  const md = "排查状态同步 @antigravity";
+  const doc = markdownToPageDoc(md);
+  const text = editableMarkdownOf(doc);
+  const posOf = (offset) => proseMirrorPosOfMarkdownOffset(doc, offset, text);
+  const caretAtEnd = posOf(text.length);
+
+  const pendingScope = buildMentionReadMessageScope({
+    displayBody: text,
+    localLandedAt: "2026-12-10T19:40:00.000Z",
+  });
+  const dispatchingScope = buildMentionReadMessageScope({
+    displayBody: text,
+    sentAt: "2026-12-10T19:40:00.000Z",
+    launches: [makeLaunch({ state: "dispatched", activity: { runStatus: "starting", phase: "dispatched", updatedAt: "2026-12-10T19:40:01.000Z" } })],
+  });
+  const connectingScope = buildMentionReadMessageScope({
+    displayBody: text,
+    sentAt: "2026-12-10T19:40:00.000Z",
+    launches: [makeLaunch({ state: "spawned", activity: { runStatus: "starting", phase: "connecting", updatedAt: "2026-12-10T19:40:02.000Z" } })],
+  });
+  const startedScope = buildMentionReadMessageScope({
+    displayBody: text,
+    sentAt: "2026-12-10T19:40:00.000Z",
+    launches: [makeLaunch({ state: "spawned", activity: { runStatus: "running", phase: "turn_running", updatedAt: "2026-12-10T19:40:04.000Z" } })],
+  });
+
+  const sigs = [pendingScope, dispatchingScope, connectingScope, startedScope].map((scope) => {
+    const spans = computeLiveBlockInvocationSpans({
+      doc,
+      text,
+      posOf,
+      scope,
+      editingCommands: [],
+      selection: { from: caretAtEnd, to: caretAtEnd },
+      editable: true,
+    });
+    assert.equal(spans.length, 1);
+    return liveBlockInvocationSpanSignature(spans);
+  });
+  assert.equal(new Set(sigs).size, 1, "widget key/signature must stay identical across live launch state transitions");
+});
+
+test("mixed landed + unlanded summons, non-operational code spans, and multi-paragraph offsets", () => {
+  const md = "先看 `@ignored` 和第一段 @claude\n\n再加一个 @codex";
+  const doc = markdownToPageDoc(md);
+  const text = editableMarkdownOf(doc);
+  const posOf = (offset) => proseMirrorPosOfMarkdownOffset(doc, offset, text);
+
+  // @claude already landed; @codex is newly typed and still editing
+  const landed = "先看 `@ignored` 和第一段 @claude\n\n再加一个";
+  const cmds = liveBlockCommandState(landed, text);
+  assert.equal(cmds.inline.length, 1);
+  assert.equal(text.slice(cmds.inline[0].start, cmds.inline[0].end), "@codex");
+
+  const scope = buildMentionReadMessageScope({
+    displayBody: text,
+    sentAt: "2026-12-10T19:40:00.000Z",
+    launches: [makeLaunch({ sourceMention: "@claude", targetName: "claude" })],
+  });
+  const spans = computeLiveBlockInvocationSpans({
+    doc,
+    text,
+    posOf,
+    scope,
+    editingCommands: cmds.inline,
+    selection: { from: posOf(text.length), to: posOf(text.length) },
+    editable: true,
+  });
+  assert.equal(spans.length, 1);
+  assert.equal(spans[0].segment.text, "@claude");
+  assert.equal(spans[0].segment.launch?.targetName, "claude");
+});
+
+test("buildMentionReadMessageScope preserves editedAt guards while supplying summonSentAt for edited/landed summons", () => {
+  const editedScope = buildMentionReadMessageScope({
+    displayBody: "先写完文字再加 @antigravity",
+    sentAt: "2026-12-10T19:00:00.000Z",
+    editedAt: "2026-12-10T19:40:00.000Z",
+    stops: [{ stopId: "stop:1" }],
+    stopReceiptsLoaded: true,
+  });
+  assert.equal(editedScope.sentAt, undefined, "edited message keeps legacy sentAt guard for stops/controls");
+  assert.equal(editedScope.stops, undefined, "edited message keeps legacy stops guard");
+  assert.equal(editedScope.summonSentAt, "2026-12-10T19:40:00.000Z", "edited message supplies summonSentAt from editedAt");
+
+  const localLandedScope = buildMentionReadMessageScope({
+    displayBody: "先写完文字再加 @antigravity",
+    sentAt: "2026-12-10T19:00:00.000Z",
+    editedAt: "2026-12-10T19:35:00.000Z",
+    localLandedAt: "2026-12-10T19:40:05.000Z",
+  });
+  assert.equal(localLandedScope.summonSentAt, "2026-12-10T19:40:05.000Z", "localLandedAt takes precedence for instant Starting feedback");
+
+  const records = buildMessageInteractionRecords(localLandedScope);
+  assert.deepEqual(records.launches, []);
+});

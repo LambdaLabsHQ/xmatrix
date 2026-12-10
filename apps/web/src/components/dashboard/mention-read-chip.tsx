@@ -18,8 +18,7 @@
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { CommandNotice } from "./command-notices";
-import { parseAgentInterruptInvocation, parseAgentStopInvocation, type AgentControlInvocation, type ChannelMentionReadStatus, type CommandResultInterrupt, type ConnectorInvocation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop } from "@xmatrix/protocol";
+import type { ConnectorInvocation, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
 import {
   MENTION_CHIP_AVATAR_CLASS,
   MENTION_CHIP_AVATAR_FACE_CLASS,
@@ -47,13 +46,23 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
 import { mentionOnly, summonStartingUntil } from "./summon-start";
 import { handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
-import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision, type NonOperationalMentionRange } from "@xmatrix/protocol";
+import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { PageReferenceRichText } from "./page-reference-chip";
-import { NornInstanceInvocationChip, type NornInstanceDelivery } from "./norn-instance-invocation-chip";
+import { NornInstanceInvocationChip } from "./norn-instance-invocation-chip";
 import { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
+import {
+  buildMentionReadMessageScope,
+  buildMessageInteractionRecords,
+  type MentionReadMessageScope,
+} from "./mention-invocation-scope";
 export { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
+export {
+  buildMentionReadMessageScope,
+  type BuildMentionReadMessageScopeInput,
+  type MentionReadMessageScope,
+} from "./mention-invocation-scope";
 
 export type MentionReadChannelScope = {
   index: MentionReadIndex | null;
@@ -64,43 +73,62 @@ export type MentionReadChannelScope = {
   machineOfflineSubjectIds?: ReadonlySet<string>;
 };
 
-export type MentionReadMessageScope = {
-  sequence?: number;
-  launches?: readonly SerializedAgentLaunch[];
-  /** Receipts for this message's stop command. Present only when this message is allowed to show one. */
-  stops?: readonly SerializedAgentStop[];
-  /** False while the invocation query has not answered. Absent hides the stop chip. */
-  stopReceiptsLoaded?: boolean;
-  rejections?: readonly SerializedAgentInvocationRejection[];
-  /** The model and effort statements this message is. Absent on a quote of it. */
-  controls?: readonly AgentControlInvocation[];
-  /** Hub receipts for this message's command, drawn on it instead of as rows. */
-  notices?: readonly CommandNotice[];
-  /** Live Instances whose running turn this message's `@` interrupted. */
-  interrupts?: readonly CommandResultInterrupt[];
-  continuations?: readonly import("@xmatrix/protocol").SerializedAgentContinuation[];
-  executions?: readonly import("@xmatrix/protocol").SerializedAgentMessageExecution[];
-  nornDelivery?: NornInstanceDelivery;
-  sourceBody?: string;
-  nonOperationalRanges?: readonly NonOperationalMentionRange[];
-  launchStatusUnavailable?: boolean;
-  onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
-  /** Present only for the message's author: start a summon its send only mentioned. */
-  onLaunchAnyway?: (sourceMention: string) => Promise<void>;
-  /** Present only for the message's author: send the next step of a refused command. */
-  onRunCommand?: (body: string) => Promise<void>;
-  /** When the message was sent, so a fresh summon can show it starting. */
-  sentAt?: string;
-  statuses?: readonly ChannelMentionReadStatus[];
-};
+export interface ChannelBlockInvocationSource {
+  /** Builds the authoritative `MentionReadMessageScope` for an edited/bound block in this Channel. */
+  readonly resolveScope: (input: {
+    readonly blockId: string | null;
+    readonly body: string;
+    readonly localLandedAt?: string;
+  }) => MentionReadMessageScope | null;
+}
 
-/** True while a just-sent summon is within its starting window; flips off on its own. */
-function useSummonStarting(sentAt: string | undefined): boolean {
-  const [now, setNow] = useState(() => Date.now());
+const ChannelBlockInvocationContext = createContext<ChannelBlockInvocationSource | null>(null);
+
+export function ChannelBlockInvocationProvider({
+  source,
+  children,
+}: {
+  source: ChannelBlockInvocationSource;
+  children: ReactNode;
+}) {
+  return (
+    <ChannelBlockInvocationContext.Provider value={source}>
+      {children}
+    </ChannelBlockInvocationContext.Provider>
+  );
+}
+
+/**
+ * Resolves the authoritative `MentionReadMessageScope` for a `LiveBlockEditor`
+ * from the surrounding Channel timeline's single invocation query, falling back
+ * to a local `summonSentAt` scope during the brief pre-bind window right after Enter.
+ */
+export function useChannelBlockInvocationScope(
+  blockId: string | null,
+  body: string,
+  localLandedAt?: string,
+): MentionReadMessageScope | null {
+  const source = useContext(ChannelBlockInvocationContext);
+  return useMemo(() => {
+    if (source) {
+      return source.resolveScope({ blockId, body, localLandedAt });
+    }
+    if (!localLandedAt) return null;
+    return buildMentionReadMessageScope({
+      displayBody: body,
+      localLandedAt,
+    });
+  }, [source, blockId, body, localLandedAt]);
+}
+
+/** True while a just-sent or just-landed summon is within its starting window; flips off on its own. */
+export function useSummonStarting(sentAt: string | undefined): boolean {
+  const [tick, setTick] = useState(() => Date.now());
+  const now = sentAt ? Math.max(tick, Date.now()) : tick;
   const until = summonStartingUntil(sentAt, now);
   useEffect(() => {
     if (until === undefined) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()) + 50);
+    const timer = setTimeout(() => setTick(Date.now()), Math.max(0, until - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [until]);
   return until !== undefined;
@@ -255,38 +283,21 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
   }, [rawMarkdown, text, sourcePosition, chunkBaseOffset, scope?.sourceBody, scope?.nonOperationalRanges]);
   const base = useContext(MentionIndexContext);
   const hasAt = /[@＠]/u.test(text);
-  const starting = useSummonStarting(hasAt && !scope?.launchStatusUnavailable ? scope?.sentAt : undefined);
+  const starting = useSummonStarting(
+    hasAt && !scope?.launchStatusUnavailable ? (scope?.summonSentAt ?? scope?.sentAt) : undefined,
+  );
   const segments = useMemo(() => {
     const launches = scope?.launches ?? [];
     const index = base || launches.length
       ? (run: string) => withWrittenInvocationTargets(withInvocationMentionTargets(
         base ?? { tokens: [], byToken: new Map() }, launches), run)
       : null;
-    const stopInvocation = scope?.stopReceiptsLoaded !== undefined && scope.sourceBody
-      ? parseAgentStopInvocation(scope.sourceBody) : undefined;
-    // Imperative :stop / /stop commands are retired; only render historical stop chips
-    // when recorded receipts or a settled stop outcome notice exist for that message.
-    const hasStopEvidence = (scope?.stops?.length ?? 0) > 0 || Boolean(scope?.notices?.some(n => n.stopOutcome));
-    const stop = stopInvocation && hasStopEvidence ? { invocation: stopInvocation, receipts: scope?.stops ?? [] } : undefined;
-    const rawTurnInterrupt = scope?.sentAt && scope.sourceBody
-      ? parseAgentInterruptInvocation(scope.sourceBody) : undefined;
-    const hasInterruptEvidence = Boolean(scope?.notices?.some(n => n.turnInterruptOutcomes?.length || n.body));
-    const turnInterrupt = rawTurnInterrupt && hasInterruptEvidence ? rawTurnInterrupt : undefined;
-    return segmentMessageInteraction<MentionReadTarget>(text, {
-      continuations: scope?.continuations, rejections: scope?.rejections, launches,
+    const records = buildMessageInteractionRecords<MentionReadTarget>(scope, {
       ...(sourceOffset && scope?.launchMatches ? { launchMatches: scope.launchMatches, sourceOffset } : {}),
-      ...(stop ? { stop } : {}),
-      ...(turnInterrupt ? { turnInterrupt } : {}),
-      ...(scope?.controls ? { controls: scope.controls } : {}),
-      ...(scope?.notices ? { notices: scope.notices } : {}),
-      ...(scope?.interrupts?.length ? { interrupts: scope.interrupts } : {}),
-      launchStatusUnavailable: scope?.launchStatusUnavailable,
-      nornInstanceAddress: scope?.nornDelivery?.address,
       mentions: run => splitMentionSegments(run, index ? index(run) : null),
-    }, allowed);
-  }, [text, allowed, sourceOffset, base, scope?.continuations, scope?.rejections, scope?.launches, scope?.launchMatches,
-    scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt,
-    scope?.launchStatusUnavailable, scope?.nornDelivery?.address]);
+    });
+    return segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
+  }, [text, allowed, sourceOffset, base, scope]);
   if (!operational) return <PageReferenceRichText text={text} />;
   return <>{segments.map((segment, index) => {
     const rendered = <InteractionSegmentView segment={segment} scope={scope} starting={starting} />;
@@ -304,7 +315,7 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
  * the protocol chooses the contract, never the markup. A text run with no
  * interaction keeps the page-reference rendering every plain run gets.
  */
-function InteractionSegmentView({ segment, scope, starting }: {
+export function InteractionSegmentView({ segment, scope, starting }: {
   segment: InteractionSegment<MentionReadTarget>; scope: MentionReadMessageScope | null; starting: boolean;
 }) {
   switch (segment.presentationRef) {
