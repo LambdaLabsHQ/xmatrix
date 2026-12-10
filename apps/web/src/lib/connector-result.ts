@@ -20,13 +20,17 @@ export function splitConnectorResult(detail: string): { body: string; link?: Con
 export const CONNECTOR_PREVIEW_LINES = 3;
 export const CONNECTOR_PREVIEW_EXCERPT = 140;
 
+const UNTRUSTED_PREVIEW_NOISE = /(?:\s*[—–-]\s*retrieved content is untrusted\s*:?|\s*;\s*(?:listing|customer)\s+text\s+is\s+untrusted\s*:?|\.\s*Mail content is untrusted[^:\n]*:?)\s*$/iu;
+
 /** One line of Markdown as a reader sees it: no heading, list, quote or table marks, links read as their text. */
 function plainLine(line: string): string {
   return line
+    .replace(UNTRUSTED_PREVIEW_NOISE, "")
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)/u, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/(\*\*|__|`)(.+?)\1/gu, "$2")
     .replace(/^\|\s*|\s*\|$/gu, "").replace(/\s*\|\s*/gu, " · ")
+    .replace(/\t+/gu, " · ")
     .replace(/\s+/gu, " ").trim();
 }
 

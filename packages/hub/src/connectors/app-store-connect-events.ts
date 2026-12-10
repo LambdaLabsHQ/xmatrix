@@ -1,4 +1,4 @@
-import { sha256Hex } from "@xmatrix/protocol";
+import { appStoreConnectEventCard, sha256Hex, type EventCard } from "@xmatrix/protocol";
 import { createSignedJsonReceiver } from "./delivery-proof";
 import { connectorEvent, record, text } from "./event-format";
 
@@ -44,26 +44,34 @@ export const receiveAppStoreConnectDelivery = createSignedJsonReceiver({
   const url = /^\d{1,20}$/u.test(appId) ? `https://appstoreconnect.apple.com/apps/${appId}/distribution` : undefined;
   const id = /^[A-Za-z0-9._:-]{1,120}$/u.test(text(data.id)) ? text(data.id)
     : `sha256:${(await sha256Hex(`${app}\0${delivery.rawBody}`)).slice(0, 40)}`;
-  const event = (feature: string, title: string, details: (string | undefined)[] = []) => ({ ok: true as const, events: [connectorEvent({
+  const event = (feature: string, title: string, details: (string | undefined)[] = [], card?: EventCard) => ({ ok: true as const, events: [connectorEvent({
     eventId: `appstoreconnect:${id}`, sourceRef: `appstoreconnect:${app || "*"}`, feature,
-    summary: `${app || "App Store Connect"}: ${title}`, provider: `App Store Connect · ${app || "app"}`, title, url, details })] });
+    summary: `${app || "App Store Connect"}: ${title}`, provider: `App Store Connect · ${app || "app"}`, title, url, details,
+    ...(card ? { card } : {}),
+  })] });
   if (type === "appStoreVersionAppVersionStateUpdated") {
     const next = state(attributes.newValue), previous = state(attributes.oldValue);
     if (!next) return { ok: true, events: [] };
-    return event("version", `Version state ${previous ? `${previous} → ` : ""}${next}`, [VERSION_NOTES[next]]);
+    return event("version", `Version state ${previous ? `${previous} → ` : ""}${next}`, [VERSION_NOTES[next]],
+      appStoreConnectEventCard({ kind: "version", ...(app ? { app } : {}), ...(previous ? { previous } : {}), next, ...(url ? { url } : {}) }));
   }
   if (type === "buildUploadStateUpdated") {
     const next = state(attributes.newState);
     if (!next) return { ok: true, events: [] };
     return event("build", `Build upload ${next}`, [next === "COMPLETE" ? "The build is processed and can be attached to a version."
-      : next === "FAILED" ? "Apple could not process the upload; read the reason in App Store Connect." : undefined]);
+      : next === "FAILED" ? "Apple could not process the upload; read the reason in App Store Connect." : undefined],
+      appStoreConnectEventCard({ kind: "build", ...(app ? { app } : {}), next, ...(url ? { url } : {}) }));
   }
   if (type === "buildBetaDetailExternalBuildStateUpdated") {
     const next = state(attributes.newExternalBuildState), previous = state(attributes.oldExternalBuildState);
-    return next ? event("beta", `TestFlight external build state ${previous ? `${previous} → ` : ""}${next}`) : { ok: true, events: [] };
+    return next ? event("beta", `TestFlight external build state ${previous ? `${previous} → ` : ""}${next}`, [],
+      appStoreConnectEventCard({ kind: "beta", ...(app ? { app } : {}), ...(previous ? { previous } : {}), next, ...(url ? { url } : {}) }))
+      : { ok: true, events: [] };
   }
   if (type === "betaFeedbackScreenshotSubmissionCreated" || type === "betaFeedbackCrashSubmissionCreated") {
-    return event("feedback", `TestFlight ${type === "betaFeedbackCrashSubmissionCreated" ? "crash" : "screenshot"} feedback received`);
+    const feedbackKind = type === "betaFeedbackCrashSubmissionCreated" ? "crash" : "screenshot";
+    return event("feedback", `TestFlight ${feedbackKind} feedback received`, [],
+      appStoreConnectEventCard({ kind: "feedback", ...(app ? { app } : {}), feedbackKind, ...(url ? { url } : {}) }));
   }
   /* Pings and event types no Channel can subscribe to are acknowledged and dropped. */
   return { ok: true, events: [] };

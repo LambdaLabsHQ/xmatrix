@@ -26,6 +26,7 @@ import {
   browserPageOf,
   connectorReceiptFixesOf,
   eventCardOf,
+  legacyConnectorEventCard,
   existingInstanceMentionScanner,
   harnessSignedOutNoticeOf,
   launchRejectionNoticeOf,
@@ -605,10 +606,15 @@ export const MessageRow = memo(function MessageRow({
   const privateEventOwner = message.senderKind === "app" && message.provenance !== "system_fact"
     && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string";
   const eventCard = useMemo(() => {
-    if (message.senderKind !== "app") return undefined;
-    const legacy = message.senderId === "app:stripe" ? legacyStripeEventFacts(message.body) : undefined;
-    return eventCardOf(message.metadata) ?? (legacy ? stripeEventWords(legacy).card : undefined);
-  }, [message.senderKind, message.senderId, message.metadata, message.body]);
+    if (message.senderKind !== "app" || message.provenance === "system_fact" || privateEventOwner) return undefined;
+    const stored = eventCardOf(message.metadata);
+    if (stored) return stored;
+    if (message.senderId === "app:stripe") {
+      const legacy = legacyStripeEventFacts(message.body);
+      return legacy ? stripeEventWords(legacy).card : undefined;
+    }
+    return legacyConnectorEventCard(message.senderId, message.body);
+  }, [message.senderKind, message.provenance, privateEventOwner, message.senderId, message.metadata, message.body]);
   const githubFact = useMemo(() => {
     const fact = timelineItemGitHubFact(message);
     return fact?.event === "reviewed" || fact?.event === "commented" ? fact : undefined;
@@ -1130,7 +1136,15 @@ export const MessageRow = memo(function MessageRow({
         {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })} />
     );
   } else if (eventCard) {
-    baseCardBody = <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
+    baseCardBody = (
+      <EventCard
+        card={eventCard}
+        providerId={message.face.kind === "app" ? message.face.id : undefined}
+        spaceId={channel?.spaceId ?? null}
+        token={token}
+        userId={viewerUserId}
+      />
+    );
   } else if (message.githubSlip) {
     baseCardBody = <PullRequestSlip entries={message.githubSlip} reviewStatesByPr={prReviewStates} />;
   } else if (githubFact) {

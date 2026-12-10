@@ -5,6 +5,7 @@
  * outlives its line or fence.
  */
 
+import { genericConnectorEventCard, type EventCard } from "@xmatrix/protocol";
 import type { ConnectorEvent } from "./provider";
 
 export type JsonRecord = Record<string, unknown>;
@@ -79,16 +80,27 @@ export function eventMessage(input: { provider: string; title: string; url?: str
 
 /**
  * One provider event: its routing fields, a summary bounded to 200
- * characters, and its Channel message built by `eventMessage`, linking `url`.
+ * characters, its Channel message built by `eventMessage`, linking `url`,
+ * and its structured `EventCard` for unified Web rendering.
  */
 export function connectorEvent(input: {
   eventId: string; factKey?: string; sourceRef: string; feature: string; summary: string;
   provider: string; title: string; url?: string | undefined; details?: (string | undefined)[];
   subject?: ConnectorEvent["subject"];
+  card?: EventCard;
 }): ConnectorEvent {
   const { eventId, factKey, sourceRef, feature, summary, url, subject } = input;
+  const providerId = sourceRef.split(":")[0] || undefined;
+  const card = input.card ?? genericConnectorEventCard({
+    ...(providerId ? { providerId } : {}),
+    providerLabel: input.provider,
+    feature,
+    title: input.title,
+    ...(url ? { url } : {}),
+    ...(input.details ? { details: input.details } : {}),
+  });
   return { eventId, ...(factKey ? { factKey } : {}), sourceRef, feature, summary: summary.slice(0, 200),
-    body: eventMessage(input), ...(url ? { url } : {}), ...(subject?.id ? { subject } : {}) };
+    body: eventMessage(input), ...(url ? { url } : {}), ...(subject?.id ? { subject } : {}), card };
 }
 
 export function lowerHeader(headers: Headers, name: string): string {

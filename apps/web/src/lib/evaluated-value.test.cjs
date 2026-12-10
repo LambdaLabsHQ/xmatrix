@@ -77,3 +77,44 @@ test("parseConnectorReplCell captures standalone REST/GraphQL/MCP gateway blocks
   const inlineProse = "Please check @googlesearchconsole:api_read:/webmasters/v3/sites";
   assert.equal(parseConnectorReplCell(inlineProse, parseConnectorInvocation(inlineProse)), null);
 });
+
+test("parseConnectorReceiptValue parses uniform fenced TSV into tabular EvaluatedValue and sectioned TSV into Markdown tables", () => {
+  const uniform = [
+    "App Store Connect apps:",
+    "```",
+    "bundle id\tname\tsku\tprimary locale",
+    "sh.xmatrix.app\txMatrix\tXMATRIX\ten-US",
+    "```",
+  ].join("\n");
+  const parsedUniform = parseConnectorReceiptValue(uniform);
+  assert.equal(parsedUniform.header, "App Store Connect apps");
+  assert.equal(parsedUniform.evaluated.kind, "list");
+  assert.deepEqual(parsedUniform.evaluated.value, [
+    { "bundle id": "sh.xmatrix.app", name: "xMatrix", sku: "XMATRIX", "primary locale": "en-US" },
+  ]);
+
+  const sectioned = [
+    "App Store Connect status of sh.xmatrix.app:",
+    "```",
+    "versions (newest first)",
+    "platform\tversion\tstate",
+    "IOS\t5.0.1\tWAITING_FOR_REVIEW",
+    "",
+    "builds (newest uploads)",
+    "platform\tbuild\tprocessing",
+    "IOS\t48507494436\tVALID",
+    "``` — https://appstoreconnect.apple.com/apps/6766625147/distribution",
+  ].join("\n");
+  const parsedSectioned = parseConnectorReceiptValue(sectioned);
+  assert.equal(parsedSectioned.evaluated, undefined);
+  assert.match(parsedSectioned.strippedText, /\*\*versions \(newest first\)\*\*/u);
+  assert.match(parsedSectioned.strippedText, /\| platform \| version \| state \|/u);
+  assert.match(parsedSectioned.strippedText, /\| IOS \| 5\.0\.1 \| WAITING_FOR_REVIEW \|/u);
+  assert.equal(parsedSectioned.link?.host, "appstoreconnect.apple.com");
+
+  // Space-aligned preformatted blocks without tabs stay raw fenced text.
+  const spaceAligned = "db: 1 row\n```\nCOUNT(*)  MAX(created_at)\n5         2026-10-30\n```";
+  const parsedSpace = parseConnectorReceiptValue(spaceAligned);
+  assert.equal(parsedSpace.evaluated, undefined);
+  assert.match(parsedSpace.strippedText, /```/u);
+});
