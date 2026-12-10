@@ -226,7 +226,8 @@ type PrReviewState
 import {
 attachmentCopyLabel,messageCopyText
 } from "./timeline-view-model";
-import { isUpstreamTurnProblem,turnFailureEvidenceOf } from "./turn-failure";
+import { isUpstreamTurnProblem,stalledTurnNoticeInfoOf,turnFailureEvidenceOf } from "./turn-failure";
+import { StalledTurnNotice } from "./stalled-turn-notice";
 import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
@@ -619,6 +620,7 @@ export const MessageRow = memo(function MessageRow({
   const signedOutNotice = harnessSignedOutNoticeOf(hubMetadata);
   const offlineNotice = signedOutNotice ? null : machineOfflineNoticeOf(hubMetadata);
   const turnFailure = signedOutNotice ? null : turnFailureEvidenceOf(message.metadata);
+  const stalledTurn = signedOutNotice || turnFailure ? null : stalledTurnNoticeInfoOf(message.metadata);
   const quotaRetryId = quotaRetryOfferId(message.metadata);
   const launchRejection = signedOutNotice || offlineNotice || turnFailure || quotaRetryId
     ? null : launchRejectionNoticeOf(hubMetadata, displayBody);
@@ -1119,6 +1121,18 @@ export const MessageRow = memo(function MessageRow({
       <TurnFailureNotice evidence={turnFailure} agent={message.author} body={displayBody} continued={turnContinued}
         spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
         {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })} />
+    );
+  } else if (stalledTurn) {
+    supportOfferInCard = true;
+    baseCardBody = (
+      <StalledTurnNotice
+        info={stalledTurn}
+        body={displayBody}
+        spaceId={channel?.spaceId ?? null}
+        token={token}
+        userId={viewerUserId}
+        actions={supportOffer}
+      />
     );
   } else if (eventCard) {
     baseCardBody = (

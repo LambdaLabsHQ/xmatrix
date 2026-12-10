@@ -58,6 +58,21 @@ export interface UpsertBlockEvaluationTraceInput {
   readonly now?: string;
 }
 
+export interface UpsertBlockEvaluationTraceResult {
+  readonly trace: BlockEvaluationTraceRecord;
+  readonly settledStale: BlockEvaluationTraceRecord[];
+}
+
+export interface SettleRunningBlockEvaluationTracesInput {
+  readonly requestId: string;
+  readonly spaceId: string;
+  readonly channelId: string;
+  readonly actorInstanceId: string;
+  readonly principal: ChannelPrincipal;
+  readonly placement?: PostgresMessagePlacement;
+  readonly excludeEvaluationId?: string;
+}
+
 export interface ListBlockEvaluationTracesInput {
   readonly requestId: string;
   readonly spaceId: string;
@@ -152,16 +167,112 @@ export function mergeEvaluationTraceTurns(
   return next;
 }
 
+/**
+ * Pure turn settlement: strips `inProgress` from every turn so an abandoned or
+ * superseded evaluation trace cannot remain `status = 'running'` indefinitely.
+ */
+export function settleEvaluationTraceTurns(
+  turns: readonly BlockEvaluationTraceTurn[],
+): BlockEvaluationTraceTurn[] {
+  return turns.map((turn) => {
+    if (turn.inProgress !== true) return turn;
+    const { inProgress: _inProgress, ...settled } = turn;
+    return settled;
+  });
+}
+
+async function settleRunningTracesInTx(
+  transaction: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actorInstanceId: string;
+    readonly excludeEvaluationId?: string;
+  },
+): Promise<BlockEvaluationTraceRecord[]> {
+  const openRows = await transaction.query<StoredBlockEvaluationTraceRow>({
+    name: input.excludeEvaluationId
+      ? "block_evaluation_trace_select_other_running_v1"
+      : "block_evaluation_trace_select_running_v1",
+    text: input.excludeEvaluationId
+      ? `SELECT space_id, channel_id, evaluation_id, subject_block_id,
+                actor_instance_id, actor_name, status, turns_json,
+                total_duration_ms, action_count, added_lines, removed_lines,
+                created_at, updated_at
+           FROM data.block_evaluation_traces
+          WHERE space_id = $1 AND channel_id = $2
+            AND actor_instance_id = $3 AND status = 'running'
+            AND evaluation_id <> $4
+          ORDER BY evaluation_id ASC
+          FOR UPDATE`
+      : `SELECT space_id, channel_id, evaluation_id, subject_block_id,
+                actor_instance_id, actor_name, status, turns_json,
+                total_duration_ms, action_count, added_lines, removed_lines,
+                created_at, updated_at
+           FROM data.block_evaluation_traces
+          WHERE space_id = $1 AND channel_id = $2
+            AND actor_instance_id = $3 AND status = 'running'
+          ORDER BY evaluation_id ASC
+          FOR UPDATE`,
+    values: input.excludeEvaluationId
+      ? [input.spaceId, input.channelId, input.actorInstanceId, input.excludeEvaluationId]
+      : [input.spaceId, input.channelId, input.actorInstanceId],
+    maxRows: MAX_LIST_TRACES,
+  });
+  const settled: BlockEvaluationTraceRecord[] = [];
+  for (const row of openRows) {
+    const settledTurns = settleEvaluationTraceTurns(parseStoredTurns(row.turns_json));
+    const metrics = foldBlockEvaluationTraceTurns(settledTurns);
+    const updated = await transaction.query<StoredBlockEvaluationTraceRow>({
+      name: "block_evaluation_trace_settle_stale_v1",
+      text: `UPDATE data.block_evaluation_traces
+                SET status = 'settled',
+                    turns_json = $4::jsonb,
+                    total_duration_ms = $5,
+                    action_count = $6,
+                    added_lines = $7,
+                    removed_lines = $8
+              WHERE space_id = $1 AND channel_id = $2 AND evaluation_id = $3
+          RETURNING space_id, channel_id, evaluation_id, subject_block_id,
+                    actor_instance_id, actor_name, status, turns_json,
+                    total_duration_ms, action_count, added_lines, removed_lines,
+                    created_at, updated_at`,
+      values: [
+        row.space_id,
+        row.channel_id,
+        row.evaluation_id,
+        JSON.stringify(settledTurns),
+        metrics.durationMs,
+        metrics.actionCount,
+        metrics.addedLines,
+        metrics.removedLines,
+      ],
+      maxRows: 1,
+    });
+    if (updated[0]) settled.push(rowToRecord(updated[0]));
+  }
+  return settled;
+}
+
 export async function upsertBlockEvaluationTraceInTx(
   transaction: DatabaseTransaction,
   input: UpsertBlockEvaluationTraceInput,
-): Promise<BlockEvaluationTraceRecord> {
+): Promise<UpsertBlockEvaluationTraceResult> {
   await requireChannelCapability(transaction, {
     spaceId: input.spaceId,
     channelId: input.channelId,
     principal: input.principal,
     capability: "message_active_command",
     error: capabilityError,
+  });
+
+  // One Agent Instance executes at most one active evaluation at a time in its
+  // Channel: settle any earlier orphaned `running` traces before recording this one.
+  const settledStale = await settleRunningTracesInTx(transaction, {
+    spaceId: input.spaceId,
+    channelId: input.channelId,
+    actorInstanceId: input.actorInstanceId,
+    excludeEvaluationId: input.evaluationId,
   });
 
   const now = input.now ?? new Date().toISOString();
@@ -245,13 +356,16 @@ export async function upsertBlockEvaluationTraceInTx(
     maxRows: 1,
   });
 
-  return rowToRecord(rows[0]!);
+  return {
+    trace: rowToRecord(rows[0]!),
+    settledStale,
+  };
 }
 
 export class PostgresBlockEvaluationTraceRepository {
   constructor(private readonly database: AuthorityDatabase) {}
 
-  upsert(input: UpsertBlockEvaluationTraceInput): Promise<BlockEvaluationTraceRecord> {
+  upsert(input: UpsertBlockEvaluationTraceInput): Promise<UpsertBlockEvaluationTraceResult> {
     return this.database.transaction(
       {
         requestId: input.requestId,
@@ -259,6 +373,31 @@ export class PostgresBlockEvaluationTraceRepository {
         ...(input.placement ? { placement: input.placement } : {}),
       },
       (tx) => upsertBlockEvaluationTraceInTx(tx, input),
+    );
+  }
+
+  settleRunningForInstance(input: SettleRunningBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
+    return this.database.transaction(
+      {
+        requestId: input.requestId,
+        operation: "block_evaluation_trace.settle_running",
+        ...(input.placement ? { placement: input.placement } : {}),
+      },
+      async (tx) => {
+        await requireChannelCapability(tx, {
+          spaceId: input.spaceId,
+          channelId: input.channelId,
+          principal: input.principal,
+          capability: "message_active_command",
+          error: capabilityError,
+        });
+        return settleRunningTracesInTx(tx, {
+          spaceId: input.spaceId,
+          channelId: input.channelId,
+          actorInstanceId: input.actorInstanceId,
+          excludeEvaluationId: input.excludeEvaluationId,
+        });
+      },
     );
   }
 

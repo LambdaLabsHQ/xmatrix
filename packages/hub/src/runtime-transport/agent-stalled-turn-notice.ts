@@ -1,11 +1,36 @@
 import type { AgentRuntimeState } from "@xmatrix/protocol";
 
 /**
+ * Active unrecovered stall episode for an Instance in its Channel, so
+ * consecutive stalled turns update one living notice in place instead of
+ * stacking duplicate warning blocks.
+ */
+export interface ActiveStalledTurnNotice {
+  readonly noticeId: string;
+  readonly channelId: string;
+  readonly firstSinceMillis: number;
+  readonly lastSinceMillis: number;
+  readonly lastReplyToMessageId: string;
+  readonly stalledTurns: number;
+}
+
+export interface StalledTurnNoticePlan {
+  readonly key: string;
+  readonly body: string;
+  readonly replyToMessageId: string;
+  readonly address: string;
+  readonly sinceMillis: number;
+  readonly minutes: number;
+  readonly stalledTurns: number;
+  readonly updateNoticeId?: string;
+}
+
+/**
  * What the Channel is told when an Agent's turn stops making progress. The
  * host reports the fact (a turn it is running made no progress since a time:
  * `issue.kind === "stalled"`); the Hub decides it is worth saying, once per
- * stall, and says it under the message the turn is answering, so nobody waits
- * on a blank reply.
+ * stall episode (updating in place if consecutive turns keep stalling without
+ * recovery), so nobody waits on a blank reply or sees stacked duplicates.
  */
 export function stalledTurnNotice(input: {
   previous?: AgentRuntimeState;
@@ -14,7 +39,8 @@ export function stalledTurnNotice(input: {
   instanceId: string;
   address: string;
   now: number;
-}): { key: string; body: string; replyToMessageId: string } | undefined {
+  activeNotice?: ActiveStalledTurnNotice;
+}): StalledTurnNoticePlan | undefined {
   const issue = input.next?.issue;
   if (issue?.kind !== "stalled" || input.next?.status !== "running") return undefined;
   const previous = input.previous?.issue;
@@ -22,12 +48,28 @@ export function stalledTurnNotice(input: {
   const replyToMessageId = input.next.activeMessageId;
   if (!replyToMessageId) return undefined;
   if (input.next.activeChannelId && input.next.activeChannelId !== input.channelId) return undefined;
-  const minutes = Math.max(1, Math.round((input.now - issue.sinceMillis) / 60_000));
+  const active = input.activeNotice && input.activeNotice.channelId === input.channelId
+    ? input.activeNotice
+    : undefined;
+  if (active && active.lastSinceMillis === issue.sinceMillis && active.lastReplyToMessageId === replyToMessageId) {
+    return undefined;
+  }
+  const sinceMillis = active ? Math.min(active.firstSinceMillis, issue.sinceMillis) : issue.sinceMillis;
+  const stalledTurns = active ? active.stalledTurns + 1 : 1;
+  const minutes = Math.max(1, Math.round((input.now - sinceMillis) / 60_000));
+  const durationPhrase = `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  const lead = stalledTurns > 1
+    ? `${input.address} has shown no progress for ${durationPhrase} across ${stalledTurns} turns.`
+    : `${input.address} has shown no progress on this for ${durationPhrase}.`;
   return {
     key: `${input.instanceId}:${replyToMessageId}:${issue.sinceMillis}`,
     replyToMessageId,
-    body: `${input.address} has shown no progress on this for ${minutes} minute${minutes === 1 ? "" : "s"}. ` +
-      `It may be stuck: wait for it, stop it from the Collaborators panel or by removing its declaration, or ask another Agent.`,
+    address: input.address,
+    sinceMillis,
+    minutes,
+    stalledTurns,
+    ...(active ? { updateNoticeId: active.noticeId } : {}),
+    body: `${lead} It may be stuck: wait for it, stop it from the Collaborators panel or by removing its declaration, or ask another Agent.`,
   };
 }
 

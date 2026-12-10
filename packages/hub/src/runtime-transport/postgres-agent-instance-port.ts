@@ -30,7 +30,11 @@ import {
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
-import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
+import {
+  appendNoticeWithReplyFallback,
+  stalledTurnNotice,
+  type ActiveStalledTurnNotice,
+} from "./agent-stalled-turn-notice";
 import {
   BLOCK_STREAM_V1_CAPABILITY,
   normalizeAgentInstanceDurablePresentation,
@@ -415,6 +419,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   /** Last presentation persisted per Instance by this cell, to keep the write
    *  edge-triggered instead of firing on every presence update. */
   private readonly persistedPresentationDigests = new Map<string, string>();
+  /** Active unrecovered stall notice per Instance so consecutive stalled turns edit one notice in place. */
+  private readonly activeStallNotices = new Map<string, ActiveStalledTurnNotice>();
+  /** Sessions that have written an `inProgress: true` evaluation trace not yet finalized. */
+  private readonly sessionsWithOpenEvaluationTrace = new WeakSet<AgentInstanceRuntimeSession>();
 
   constructor(private readonly dependencies: PostgresAgentInstancePortDependencies) {
     requireMethods(dependencies.history, ["join", "leave", "replay", "history"], "AgentChannelHistoryPort");
@@ -540,9 +548,21 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           status,
           observeQuota,
         );
-        await this.recordResting(session, presenceRests(status, presentation?.runtimeState),
-          presentation?.runtimeState?.updatedAtMillis);
-        await this.noticeStalledTurn(session, session.presentation?.runtimeState, presentation?.runtimeState);
+        const previousRuntimeState = session.presentation?.runtimeState;
+        const nextRuntimeState = presentation?.runtimeState;
+        const resting = presenceRests(status, nextRuntimeState);
+        await this.recordResting(session, resting, nextRuntimeState?.updatedAtMillis);
+        if (resting) {
+          await this.settleRunningEvaluationTraces(session);
+        }
+        if (
+          previousRuntimeState?.status === "running"
+          && nextRuntimeState?.status !== "running"
+          && previousRuntimeState.issue?.kind !== "stalled"
+        ) {
+          this.activeStallNotices.delete(session.run.instanceId);
+        }
+        await this.noticeStalledTurn(session, previousRuntimeState, nextRuntimeState);
         return output;
       }
       default: return this.dependencies.signals.publish(session, message);
@@ -654,7 +674,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // Drop this connection's ephemeral state before awaiting the database. A
     // successor may register while its predecessor's offline CAS is in flight.
     this.persistedPresentationDigests.delete(session.run.instanceId);
+    this.activeStallNotices.delete(session.run.instanceId);
     await this.abortActiveBlockStreamsForInstance(session.run.instanceId);
+    await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     try {
       await this.persistTransportOffline(session);
@@ -873,21 +895,87 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
    * about: shown as xMatrix under the owner, of its own kind so it is nobody's
    * speech, and keyed so a resent report posts nothing new.
    */
-  /** A turn the host reports stalled is said in its Channel, once per stall. */
+  /** Best-effort settlement of `status = 'running'` evaluation traces opened by this session on idle/disconnect. */
+  private async settleRunningEvaluationTraces(
+    session: Readonly<AgentInstanceRuntimeSession>,
+  ): Promise<void> {
+    const settle = this.dependencies.messages?.settleEvaluationTracesForInstance;
+    if (!settle || !this.sessionsWithOpenEvaluationTrace.has(session)) return;
+    this.sessionsWithOpenEvaluationTrace.delete(session);
+    try {
+      await settle({
+        commandId: runtimeCommandId("agent-eval-settle", `${session.run.instanceId}:${Date.now()}`),
+        channelId: session.run.channelId,
+        actorInstanceId: session.run.instanceId,
+        principal: { kind: "agent", id: session.principal.agentId },
+      });
+    } catch (error) {
+      this.sessionsWithOpenEvaluationTrace.add(session);
+      console.warn("Running evaluation traces could not be settled", {
+        instanceId: session.run.instanceId,
+        channelId: session.run.channelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** A turn the host reports stalled is said in its Channel, once per stall episode (edited in place if consecutive turns stall). */
   private async noticeStalledTurn(session: Readonly<AgentInstanceRuntimeSession>,
     previous: AgentRuntimeState | undefined, next: AgentRuntimeState | undefined): Promise<void> {
     const channelInstanceId = session.run.channelInstanceId;
+    const activeNotice = this.activeStallNotices.get(session.run.instanceId);
     const notice = stalledTurnNotice({ previous, next, channelId: session.run.channelId,
       instanceId: session.run.instanceId, now: Date.now(),
-      address: `@${session.principal.agentName}${channelInstanceId ? `:${channelInstanceId}` : ""}` });
-    if (!notice) return;
+      address: `@${session.principal.agentName}${channelInstanceId ? `:${channelInstanceId}` : ""}`,
+      activeNotice });
+    if (!notice || !next?.issue) return;
+    const appMetadata = {
+      source: "turn_stalled",
+      instanceId: session.run.instanceId,
+      address: notice.address,
+      stalledSinceMillis: notice.sinceMillis,
+      stalledMinutes: notice.minutes,
+      stalledTurns: notice.stalledTurns,
+    };
     try {
+      if (notice.updateNoticeId && this.dependencies.messages.updateSystemNotice) {
+        const updated = await this.dependencies.messages.updateSystemNotice({
+          commandId: runtimeCommandId("turn-stalled-update", notice.key),
+          channelId: session.run.channelId,
+          messageId: notice.updateNoticeId,
+          principal: { kind: "user", id: session.principal.ownerUserId },
+          source: "turn_stalled",
+          instanceId: session.run.instanceId,
+          body: notice.body,
+          appMetadata,
+        });
+        if (updated !== null) {
+          this.activeStallNotices.set(session.run.instanceId, {
+            noticeId: notice.updateNoticeId,
+            channelId: session.run.channelId,
+            firstSinceMillis: notice.sinceMillis,
+            lastSinceMillis: next.issue.sinceMillis,
+            lastReplyToMessageId: notice.replyToMessageId,
+            stalledTurns: notice.stalledTurns,
+          });
+          return;
+        }
+      }
+      const noticeId = runtimeCommandId("turn-stalled", notice.key);
       await this.appendHubNotice(session, {
-        noticeId: runtimeCommandId("turn-stalled", notice.key),
+        noticeId,
         body: notice.body,
         messageKind: "xmatrix.system.runtime-failure",
         replyToMessageId: notice.replyToMessageId,
-        appMetadata: { source: "turn_stalled", instanceId: session.run.instanceId },
+        appMetadata,
+      });
+      this.activeStallNotices.set(session.run.instanceId, {
+        noticeId,
+        channelId: session.run.channelId,
+        firstSinceMillis: notice.sinceMillis,
+        lastSinceMillis: next.issue.sinceMillis,
+        lastReplyToMessageId: notice.replyToMessageId,
+        stalledTurns: notice.stalledTurns,
       });
     } catch (error) {
       // Saying it is best-effort: presence itself has already been applied.
@@ -1289,6 +1377,14 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           ...(activity.inProgress ? { inProgress: true as const } : {}),
         },
       });
+      if (activity.inProgress) {
+        this.sessionsWithOpenEvaluationTrace.add(session);
+      } else {
+        this.sessionsWithOpenEvaluationTrace.delete(session);
+      }
+      if (activity.steps.length > 0) {
+        this.activeStallNotices.delete(session.run.instanceId);
+      }
       return {
         type: "channel_message_dispatched",
         requestId: message.requestId,
@@ -1414,6 +1510,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...(input.waitsOnUserIds ? { waitsOnUserIds: input.waitsOnUserIds } : {}),
     }, { actorUserId: session.principal.ownerUserId, senderRunId: session.principal.runId });
     requiredNonnegativeInteger(result.sequence, "append-message.sequence");
+    this.activeStallNotices.delete(session.run.instanceId);
     return {
       type: "channel_message_dispatched",
       requestId,
@@ -1692,6 +1789,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       editCommand,
     });
     this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
+    if (res.ok) this.activeStallNotices.delete(session.run.instanceId);
     if (res.stateFrame) this.publishBlockState?.(res.stateFrame);
     return this.blockStreamResultMessage({
       requestId: parsed.requestId,
@@ -1866,6 +1964,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // The transport forgets this socket without a close callback, so release
     // the live binding here: a kept one fails every peer's next live signal.
     this.persistedPresentationDigests.delete(session.run.instanceId);
+    this.activeStallNotices.delete(session.run.instanceId);
+    await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     return { type: "unregistered", requestId };
   }
