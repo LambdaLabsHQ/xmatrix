@@ -444,7 +444,7 @@ fn steered_turn_input(
 ) -> String {
     let mut input = if let Some((message_id, version)) = edited_spec {
         format!(
-            "[xMatrix edit v{version}] Block {message_id} changed while you were working. Use the edit to understand what the author changed or asked. Reconcile the current task if it changed, and address questions about the edited passage at that block.\n\n{message_text}"
+            "[xMatrix edit v{version}] Block {message_id} changed while you were working. Use the edit to understand what the author changed or asked. Reconcile `{message_id}` in place via `patch:`, minimally update or supersede-fold only downstream blocks affected by this change (leave unaffected blocks untouched; do not insert mid-doc prose above later blocks), and put genuinely new progression at the tail via `append`.\n\n{message_text}"
         )
     } else {
         format!(
