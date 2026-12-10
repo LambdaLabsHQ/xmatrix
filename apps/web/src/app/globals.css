@@ -4176,12 +4176,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(
   box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.16) !important;
 }
 
-/* Outranks the paper card's own button and field radius, whose selectors
-   stack up to eight classes. */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-problem-card.app-problem-card.app-problem-card.app-problem-card.app-problem-card :is(button:not([data-paper-action]), code) {
-  border-radius: 0 !important;
-}
-
 /* A choice xMatrix offers in a message (the welcome's first tasks, bringing
    work in) is a piece of the same tinted paper as an ask, a little deeper
    under the pointer: no rule, no rim, no shadow. */

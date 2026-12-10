@@ -566,3 +566,37 @@ test("buildConversationRows absorbs same-channel norn request cards onto their s
   assert.equal(rows[0].ownedNornCards?.[0]?.messageId, "norn:ref1:0");
   assert.equal(rows[1].messageId, "norn:ref2:0");
 });
+
+test("consecutive turn_stalled notices fold into a single status row per instance or legacy stretch", () => {
+  sequence = 0;
+  const xmatrix = { id: "user:xmatrix", name: "xMatrix", kind: "user" };
+  const makeStalled = (min, extraMeta = {}) => said(xmatrix, "This agent may be stuck", min, {
+    provenance: "system_fact",
+    metadata: {
+      xmatrixProvenance: "system_fact",
+      xmatrixSystemNotice: true,
+      source: "turn_stalled",
+      ...extraMeta,
+    },
+  });
+
+  // Three legacy stalled notices without address/minutes fold into one row keeping the latest entry.
+  const s1 = makeStalled(1, { instanceId: "ch-1:3" });
+  const s2 = makeStalled(2, { instanceId: "ch-1:3" });
+  const s3 = makeStalled(3, { instanceId: "ch-1:3" });
+  const otherInstance = makeStalled(4, { instanceId: "ch-1:4", address: "@codex:4", stalledMinutes: 5 });
+  const prose = said(yiming, "Checking status", 5);
+  const legacy1 = makeStalled(6);
+  const legacy2 = makeStalled(7);
+
+  const rows = buildConversationRows([s1, s2, s3, otherInstance, prose, legacy1, legacy2]);
+  assert.equal(rows.length, 4, "3 same-instance stalled + 1 other-instance stalled + 1 prose + 2 legacy stalled => 4 rows");
+  assert.equal(rows[0].messageId, s3.messageId, "keeps the newest stalled notice as the primary row");
+  assert.equal(rows[0].foldedStalledNotices?.length, 3);
+  assert.deepEqual(rows[0].folded?.map((item) => item.messageId), [s1.messageId, s2.messageId, s3.messageId]);
+  assert.equal(rows[1].messageId, otherInstance.messageId, "different instance stays separate");
+  assert.equal(rows[1].foldedStalledNotices, undefined);
+  assert.equal(rows[2].messageId, prose.messageId, "prose interrupts and stays whole");
+  assert.equal(rows[3].messageId, legacy2.messageId, "legacy notices without instanceId fold together");
+  assert.equal(rows[3].foldedStalledNotices?.length, 2);
+});
