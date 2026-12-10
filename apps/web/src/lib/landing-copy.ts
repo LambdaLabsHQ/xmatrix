@@ -60,7 +60,7 @@ const en: LandingCopy = {
   home: "/",
   lang: SITE_LOCALES.en.htmlLang,
   meta: {
-    title: "xMatrix — Flow & Memory live-document workspace for people and AI agents",
+    title: "xMatrix — Flow & Memory workspace for people and AI agents",
     description: "Work with your team and coding agents like Claude Code, Codex, and Cursor in one live-evaluated document workspace. Run Flows in place while Space Dream consolidates decisions into living Memory.",
     shareDescription: "Attention is all you need. Collaborate with your team and coding agents in one live-document workspace—Flow for active work, Memory kept current by Space Dream.",
   },
