@@ -147,12 +147,13 @@ resolveWorkingCursorColor,
 collaborativeSelectionsForBlock
 } from "./working-cursor-state";
 import { isPendingHumanCoEdit } from "./coedit-inline-trace";
+import { mergeChannelFreshInkReadState, type ChannelFreshInkReadState } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { syncChannelFreshInkSeen } from "./workspace-admin-views";
 import { RippleReceiptPill } from "./fresh-ink-controls";
 import {
   buildRippleReceipt,
-  reconcileFreshInkState,
-  type FreshInkEntry,
+  projectFreshInkState,
 } from "./fresh-ink-state";
 import {
 extractWorkingPresenceSelection
@@ -996,30 +997,36 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnJumpToMessage(openRedexes[idx]!.blockId);
   }, [openRedexes, stableOnJumpToMessage]);
 
-  const freshInkTrackerRef = useRef<{
-    channelId: string | null;
-    initialized: boolean;
-    bodies: Map<string, { readonly body: string; readonly entityVersion?: number }>;
-  }>({ channelId: null, initialized: false, bodies: new Map() });
-  const [freshInkEntries, setFreshInkEntries] = useState<ReadonlyMap<string, FreshInkEntry>>(() => new Map());
-  const [dismissedRippleWaveKey, setDismissedRippleWaveKey] = useState<string | null>(null);
+  // Enrichment-only cache for earliest unseen `previousBody` received from live
+  // WS edit frames while this tab is open. Never used to decide Fresh Ink
+  // membership (which is strictly server-authoritative via `channel.freshInkReadState`).
+  const [livePreviousBodiesState, setLivePreviousBodiesState] = useState<{
+    readonly channelId: string | null;
+    readonly bodies: ReadonlyMap<string, string>;
+  }>(() => ({ channelId: null, bodies: new Map() }));
+  const [optimisticFreshInkByChannel, setOptimisticFreshInkByChannel] = useState<
+    ReadonlyMap<string, ChannelFreshInkReadState>
+  >(() => new Map());
   const [rippleStepIndex, setRippleStepIndex] = useState(0);
   const [undoingRipple, setUndoingRipple] = useState(false);
 
-  useEffect(() => {
-    const activeChannelId = channel?.id ?? null;
-    if (freshInkTrackerRef.current.channelId !== activeChannelId) {
-      freshInkTrackerRef.current = {
-        channelId: activeChannelId,
-        initialized: false,
-        bodies: new Map(),
-      };
-      setFreshInkEntries(new Map());
-      setDismissedRippleWaveKey(null);
-      setRippleStepIndex(0);
-    }
-    if (!activeChannelId || inPageMargin || rows.length === 0) return;
+  const activeChannelId = channel?.id ?? null;
+  const effectiveFreshInkReadState = useMemo(() => {
+    if (!activeChannelId) return undefined;
+    return mergeChannelFreshInkReadState(
+      channel?.freshInkReadState,
+      optimisticFreshInkByChannel.get(activeChannelId),
+    );
+  }, [activeChannelId, channel?.freshInkReadState, optimisticFreshInkByChannel]);
 
+  const activeLivePreviousBodies = livePreviousBodiesState.channelId === activeChannelId
+    ? livePreviousBodiesState.bodies
+    : undefined;
+
+  const freshInkEntries = useMemo(() => {
+    if (!activeChannelId || inPageMargin || rows.length === 0) {
+      return new Map<string, ReturnType<typeof projectFreshInkState> extends Map<string, infer V> ? V : never>();
+    }
     const snapshots = rows.map((row) => ({
       id: row.id,
       messageId: row.messageId,
@@ -1031,44 +1038,107 @@ export const MessageTimeline = memo(function MessageTimeline({
       senderKind: row.senderKind,
       senderId: row.senderId,
       author: row.author,
+      sentAt: row.sentAt,
       editedAt: row.editedAt,
       editedBy: row.editedBy,
       sourceExecutionId: typeof row.metadata?.sourceExecutionId === "string"
         ? row.metadata.sourceExecutionId
         : undefined,
     }));
-
-    const wasInitialized = freshInkTrackerRef.current.initialized;
-    const previousBodies = freshInkTrackerRef.current.bodies;
-    setFreshInkEntries((previousEntries) => {
-      const reconciled = reconcileFreshInkState({
-        previousEntries,
-        previousBodies,
-        messages: snapshots,
-        viewerUserId,
-        nowMs: Date.now(),
-        initialized: wasInitialized,
-      });
-      freshInkTrackerRef.current.bodies = reconciled.bodies;
-      freshInkTrackerRef.current.initialized = true;
-      return reconciled.entries;
+    return projectFreshInkState({
+      messages: snapshots,
+      readState: effectiveFreshInkReadState,
+      readSequence: channel?.readSequence,
+      viewerUserId,
+      livePreviousBodies: activeLivePreviousBodies,
     });
-  }, [channel?.id, inPageMargin, rows, viewerUserId]);
+  }, [activeChannelId, activeLivePreviousBodies, channel?.readSequence, effectiveFreshInkReadState, inPageMargin, rows, viewerUserId]);
 
-  const activeRippleReceipt = useMemo(() => {
-    const summary = buildRippleReceipt(freshInkEntries);
-    if (!summary || summary.waveKey === dismissedRippleWaveKey) return null;
-    return summary;
-  }, [dismissedRippleWaveKey, freshInkEntries]);
+  useEffect(() => {
+    setLivePreviousBodiesState((prev) => {
+      if (!activeChannelId || inPageMargin) {
+        return prev.bodies.size === 0 && prev.channelId === activeChannelId
+          ? prev
+          : { channelId: activeChannelId, bodies: new Map() };
+      }
+      const base = prev.channelId === activeChannelId ? prev.bodies : new Map<string, string>();
+      let next: Map<string, string> | null = null;
+      const ensureNext = () => {
+        if (!next) next = new Map(base);
+        return next;
+      };
+      for (const row of rows) {
+        const blockId = (row.messageId ?? row.id).trim();
+        if (!blockId || !freshInkEntries.has(blockId)) continue;
+        if (typeof row.previousBody === "string" && row.previousBody !== row.body && !base.has(blockId)) {
+          ensureNext().set(blockId, row.previousBody);
+        }
+      }
+      for (const blockId of base.keys()) {
+        if (!freshInkEntries.has(blockId)) {
+          ensureNext().delete(blockId);
+        }
+      }
+      if (!next) {
+        return prev.channelId === activeChannelId ? prev : { channelId: activeChannelId, bodies: base };
+      }
+      return { channelId: activeChannelId, bodies: next };
+    });
+  }, [activeChannelId, freshInkEntries, inPageMargin, rows]);
 
-  const handleMarkFreshInkSeen = useCallback((blockId: string) => {
-    setFreshInkEntries((prev) => {
-      if (!prev.has(blockId)) return prev;
+  useEffect(() => {
+    setOptimisticFreshInkByChannel(new Map());
+  }, [viewerUserId]);
+
+  useEffect(() => {
+    setRippleStepIndex(0);
+  }, [activeChannelId]);
+
+  const activeRippleReceipt = useMemo(
+    () => buildRippleReceipt(freshInkEntries),
+    [freshInkEntries],
+  );
+
+  const persistFreshInkSeen = useCallback((
+    channelId: string,
+    patch: { readonly freshInkSeenAt?: string; readonly freshInkSeenBlocks?: Record<string, string> },
+  ) => {
+    const optimisticPatch: ChannelFreshInkReadState = {
+      ...(patch.freshInkSeenAt ? { seenAt: patch.freshInkSeenAt } : {}),
+      ...(patch.freshInkSeenBlocks ? { seenBlocks: patch.freshInkSeenBlocks } : {}),
+    };
+    setOptimisticFreshInkByChannel((prev) => {
+      const merged = mergeChannelFreshInkReadState(prev.get(channelId), optimisticPatch);
+      if (!merged) return prev;
       const next = new Map(prev);
-      next.delete(blockId);
+      next.set(channelId, merged);
       return next;
     });
-  }, []);
+    if (!token) return;
+    void syncChannelFreshInkSeen(token, channelId, patch).then((answer) => {
+      if (!answer?.freshInkReadState) return;
+      setOptimisticFreshInkByChannel((prev) => {
+        const merged = mergeChannelFreshInkReadState(prev.get(channelId), answer.freshInkReadState);
+        if (!merged) return prev;
+        const next = new Map(prev);
+        next.set(channelId, merged);
+        return next;
+      });
+    }).catch(() => undefined);
+  }, [token]);
+
+  const handleMarkFreshInkSeen = useCallback((blockId: string) => {
+    if (!activeChannelId) return;
+    const entry = freshInkEntries.get(blockId);
+    if (!entry) return;
+    if (freshInkEntries.size <= 1) {
+      persistFreshInkSeen(activeChannelId, { freshInkSeenAt: entry.changeAtIso });
+    } else {
+      persistFreshInkSeen(activeChannelId, {
+        freshInkSeenBlocks: { [blockId]: entry.changeAtIso },
+      });
+    }
+  }, [activeChannelId, freshInkEntries, persistFreshInkSeen]);
 
   const handleStepRippleReceipt = useCallback(() => {
     if (!activeRippleReceipt || activeRippleReceipt.items.length === 0) return;
@@ -1079,42 +1149,37 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [activeRippleReceipt, rippleStepIndex, stableOnJumpToMessage]);
 
   const handleDismissRippleReceipt = useCallback(() => {
-    if (!activeRippleReceipt) return;
-    setDismissedRippleWaveKey(activeRippleReceipt.waveKey);
-  }, [activeRippleReceipt]);
+    if (!activeRippleReceipt || !activeChannelId) return;
+    persistFreshInkSeen(activeChannelId, {
+      freshInkSeenAt: activeRippleReceipt.latestChangeAtIso,
+    });
+  }, [activeChannelId, activeRippleReceipt, persistFreshInkSeen]);
 
   const handleUndoRippleWave = useCallback(async () => {
-    if (!activeRippleReceipt || !channel?.id || !token || undoingRipple) return;
+    if (!activeRippleReceipt || !activeChannelId || !token || undoingRipple) return;
     const targets = activeRippleReceipt.undoableBlockIds;
     if (targets.length === 0) return;
     setUndoingRipple(true);
     try {
-      const undoneIds = new Set<string>();
       for (const blockId of [...targets].reverse()) {
         try {
           await xmatrixApiRequest({
-            url: `/api/xmatrix/channels/${encodeURIComponent(channel.id)}/messages/${encodeURIComponent(blockId)}/undo`,
+            url: `/api/xmatrix/channels/${encodeURIComponent(activeChannelId)}/messages/${encodeURIComponent(blockId)}/undo`,
             token,
             method: "POST",
             body: {},
           });
-          undoneIds.add(blockId);
         } catch {
           // Best-effort atomic wave undo: skip blocks already modified or without prior revision.
         }
       }
-      if (undoneIds.size > 0) {
-        setFreshInkEntries((prev) => {
-          const next = new Map(prev);
-          for (const id of undoneIds) next.delete(id);
-          return next;
-        });
-      }
-      setDismissedRippleWaveKey(activeRippleReceipt.waveKey);
+      persistFreshInkSeen(activeChannelId, {
+        freshInkSeenAt: activeRippleReceipt.latestChangeAtIso,
+      });
     } finally {
       setUndoingRipple(false);
     }
-  }, [activeRippleReceipt, channel?.id, token, undoingRipple]);
+  }, [activeChannelId, activeRippleReceipt, persistFreshInkSeen, token, undoingRipple]);
 
   const handleQuickCommentBlock = useCallback((target: TimelineItem) => {
     if (!target.messageId) return;

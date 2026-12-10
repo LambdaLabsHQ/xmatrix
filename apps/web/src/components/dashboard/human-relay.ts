@@ -20,7 +20,7 @@ import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPr
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
-import { agentPresenceEndsWaits, createChannelPresenceBatch, sameChannelCatalogState, isLlmTraceEvent, mergeObservabilityEvents, TRACE_EVENT_LIMIT, conversationViewOpen, attentionSummaryFromEvent, channelReadSequenceFromEvent, updateChannelReadState, channelsWithAgentPresence, channelsAfterAgentInstanceOffline, mergeChannelListSnapshot, sortChannels, replaceSpace, replaceChannel, isThreadChannel, pushBrowserPath, isValidChannelMessage, isOwnChannelMessage, claimOutgoingClientIdForEntry, historyMessageCountEstimate, patchChannelAgentPresenceFromMessage, placeChannel, appRouteInfo, currentBrowserLocation, browserDevicePresence, RELAY_PUSH_PING_INTERVAL_MS, RELAY_PUSH_PONG_TIMEOUT_MS, HUMAN_HEARTBEAT_PING } from "./workspace-shell-modules";
+import { agentPresenceEndsWaits, createChannelPresenceBatch, sameChannelCatalogState, isLlmTraceEvent, mergeObservabilityEvents, TRACE_EVENT_LIMIT, conversationViewOpen, attentionSummaryFromEvent, channelFreshInkReadStateFromEvent, channelReadSequenceFromEvent, updateChannelReadState, channelsWithAgentPresence, channelsAfterAgentInstanceOffline, mergeChannelListSnapshot, sortChannels, replaceSpace, replaceChannel, isThreadChannel, pushBrowserPath, isValidChannelMessage, isOwnChannelMessage, claimOutgoingClientIdForEntry, historyMessageCountEstimate, patchChannelAgentPresenceFromMessage, placeChannel, appRouteInfo, currentBrowserLocation, browserDevicePresence, RELAY_PUSH_PING_INTERVAL_MS, RELAY_PUSH_PONG_TIMEOUT_MS, HUMAN_HEARTBEAT_PING } from "./workspace-shell-modules";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { createChannelPresenceRepair } from "./channel-presence-repair";
 import { createRealtimeFrameBatcher, humanFrameBatchKey } from "./realtime-frame-batcher";
@@ -500,16 +500,22 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           if (message.event.type === "channel_attention_updated" && message.event.channelId) {
             const attention = attentionSummaryFromEvent(message.event);
             const readSequence = channelReadSequenceFromEvent(message.event);
+            const freshInkReadState = channelFreshInkReadStateFromEvent(message.event);
             if (readSequence !== undefined) {
               channelReadStateUserIdRef.current = userId;
               observeChannelReadSequence(message.event.channelId, readSequence);
             }
-            if (attention || readSequence !== undefined) {
+            if (attention || readSequence !== undefined || freshInkReadState) {
+              const readStateUpdate = {
+                attention,
+                readSequence,
+                ...(freshInkReadState ? { freshInkReadState } : {}),
+              };
               viewerReadsOf(userId).answered(message.event.channelId);
               setChannels((current) => updateChannelReadState(
                 current,
                 message.event.channelId!,
-                { attention, readSequence }
+                readStateUpdate,
               ));
               // The sidebar badges the paged catalog, which this event would
               // otherwise never reach: reading on another device has to put
@@ -518,7 +524,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 applyChannelReadStateToCatalog({
                   client: queryClient,
                   prefix: xmatrixQueryKeys.all({ userId }),
-                  readStates: new Map([[message.event.channelId, { attention, readSequence }]]),
+                  readStates: new Map([[message.event.channelId, readStateUpdate]]),
                 });
               }
             }

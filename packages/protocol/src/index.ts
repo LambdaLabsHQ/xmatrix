@@ -23,6 +23,7 @@ export * from "./channel-message.js";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
 export * from "./superseded-block.js";
+export * from "./fresh-ink-read-state.js";
 export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";
 export * from "./block-stream.js";

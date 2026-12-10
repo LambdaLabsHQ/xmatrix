@@ -69,6 +69,7 @@ function readChannel(
     readSequence: update.readSequence === undefined
       ? undefined
       : Math.max(channel.readSequence || 0, update.readSequence),
+    ...(update.freshInkReadState ? { freshInkReadState: update.freshInkReadState } : {}),
   });
 }
 
