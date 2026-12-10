@@ -224,8 +224,9 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
     private var centerConstraint: NSLayoutConstraint?
     private var widthConstraint: NSLayoutConstraint?
     private var bottomConstraint: NSLayoutConstraint?
+    private var appActive = true
     private weak var cachedGlassPlatter: UIView?
-    private var lastAppliedStatusLive: Bool?
+    private var pulseAttached = false
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -277,6 +278,18 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
             self,
             selector: #selector(followBackSwipe(_:)),
             name: .xmatrixBackSwipeFollow,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
 
@@ -340,6 +353,7 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
             placementPasses += 1
         }
         reportDockBand(platter: platter)
+        applyStatusPulse(platter: platter)
     }
 
     /// Moves the system platter so its visible capsule is concentric with the
@@ -465,34 +479,105 @@ final class NativeMobileTabBarController: UIViewController, UITabBarDelegate {
         let tab = MobileTabView.tab(for: state.activeView)
         guard let index = mobileTabViews.firstIndex(of: tab), let items = tabBar.items else { return }
         tabBar.selectedItem = items[index]
-        applyStatusIndicator()
+        applyStatusPulse()
     }
 
-    /// Static zero-animation native indicator for active Agents: avoids attaching
-    /// continuous animated or rasterized masks inside iOS 26's Liquid Glass
-    /// UITabBar, which previously forced 30Hz Metal glass re-compositing while idle.
-    private static let activeStatusColor = UIColor(red: 46 / 255, green: 125 / 255, blue: 74 / 255, alpha: 1)
+    @objc private func handleWillResignActive() {
+        appActive = false
+        applyStatusPulse()
+    }
 
-    private func applyStatusIndicator() {
-        let live = mobileTabState.visible && mobileTabState.statusLive
-        guard lastAppliedStatusLive != live,
-              let index = mobileTabViews.firstIndex(of: .status),
-              let items = tabBar.items,
-              items.indices.contains(index) else {
+    @objc private func handleDidBecomeActive() {
+        appActive = true
+        applyStatusPulse()
+    }
+
+    /// While an Agent works, a break runs along the Status line left to right,
+    /// the web dock's pulse. UITabBar takes no animation for an item, so the
+    /// break is a mask swept over the item's symbol; if UIKit's layout hides
+    /// the symbol from us, the line just stays whole.
+    private func applyStatusPulse(platter: UIView? = nil) {
+        let live = appActive && mobileTabState.visible && mobileTabState.statusLive && !UIAccessibility.isReduceMotionEnabled
+        if !live && !pulseAttached {
             return
         }
-        lastAppliedStatusLive = live
-        let item = items[index]
-        if live {
-            let config = UIImage.SymbolConfiguration(paletteColors: [Self.activeStatusColor])
-            item.image = UIImage(systemName: MobileTabView.status.icon, withConfiguration: config)?
-                .withRenderingMode(.alwaysOriginal)
-            item.selectedImage = item.image
-        } else {
-            let base = UIImage(systemName: MobileTabView.status.icon)
-            item.image = base
-            item.selectedImage = nil
+        let symbols = statusSymbolViews(platter: platter ?? resolvedGlassPlatter(in: tabBar))
+        var anyAttached = false
+        for imageView in symbols {
+            let mask = imageView.layer.mask
+            guard live else {
+                if mask?.name == Self.statusPulseMaskName { imageView.layer.mask = nil }
+                continue
+            }
+            if let mask, mask.name == Self.statusPulseMaskName, mask.frame.equalTo(imageView.bounds) {
+                anyAttached = true
+                continue
+            }
+            imageView.layer.mask = Self.statusPulseMask(
+                frame: imageView.bounds,
+                scale: view.window?.windowScene?.screen.scale ?? traitCollection.displayScale
+            )
+            anyAttached = true
         }
+        pulseAttached = live ? anyAttached : false
+    }
+
+    /// The symbol views UIKit draws for the Status item, found by the slot
+    /// they sit in across the visible capsule.
+    private func statusSymbolViews(platter: UIView?) -> [UIImageView] {
+        guard let index = mobileTabViews.firstIndex(of: .status) else { return [] }
+        let dock = platter ?? tabBar
+        let slot = dock.bounds.width / CGFloat(mobileTabViews.count)
+        guard slot > 1 else { return [] }
+        var matches: [UIImageView] = []
+        func walk(_ candidate: UIView) {
+            if let imageView = candidate as? UIImageView, imageView.image?.isSymbolImage == true,
+               imageView.bounds.width > 1 {
+                let center = imageView.convert(CGPoint(x: imageView.bounds.midX, y: imageView.bounds.midY), to: dock)
+                if Int(center.x / slot) == index { matches.append(imageView) }
+            }
+            candidate.subviews.forEach(walk)
+        }
+        walk(tabBar)
+        return matches
+    }
+
+    private static let statusPulseMaskName = "xmatrix.statusPulse"
+
+    /// Opaque everywhere but a band a sixth of the symbol wide, which travels
+    /// from off the left edge to off the right every two seconds. Translates a
+    /// static pre-rasterized gradient instead of mutating `locations` every
+    /// frame, and caps its cadence at 30 Hz so ProMotion devices do not hold
+    /// 120 Hz for an idle 18 pt indicator inside Liquid Glass.
+    static func statusPulseMask(frame: CGRect, scale: CGFloat = 2) -> CALayer {
+        let container = CALayer()
+        container.name = statusPulseMaskName
+        container.frame = frame
+        container.masksToBounds = true
+
+        let width = frame.width
+        let gradient = CAGradientLayer()
+        gradient.name = "xmatrix.statusPulseSweep"
+        gradient.frame = CGRect(x: -1.4 * width, y: 0, width: 2.4 * width, height: frame.height)
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+        let opaque = UIColor.black.cgColor
+        let clear = UIColor.clear.cgColor
+        gradient.colors = [opaque, opaque, clear, clear, opaque, opaque]
+        gradient.locations = [0, 0.4666667, 0.4666667, 0.5333333, 0.5333333, 1]
+        gradient.shouldRasterize = true
+        gradient.rasterizationScale = max(1, scale)
+
+        let sweep = CABasicAnimation(keyPath: "transform.translation.x")
+        sweep.fromValue = 0
+        sweep.toValue = 1.4 * width
+        sweep.duration = 2
+        sweep.repeatCount = .infinity
+        sweep.isRemovedOnCompletion = false
+        sweep.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        gradient.add(sweep, forKey: "sweep")
+        container.addSublayer(gradient)
+        return container
     }
 
     func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {

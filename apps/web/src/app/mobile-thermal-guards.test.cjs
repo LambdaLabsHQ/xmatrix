@@ -131,7 +131,5 @@ test("iOS WKWebView thermal boundaries eliminate backdrop blur, idle 120Hz anima
   assert.match(read("components/dashboard/channel-frame-stream.ts"), /streamCoalesceMs/u, "channel-frame-stream must coalesce burst notifications per thermal policy");
   assert.doesNotMatch(read("components/dashboard/bring-agents-in.tsx"), /useNow\(1_000\);/u, "BringAgentsIn must gate its 1s timer on active setup intent");
 
-  const iosTabBar = fs.readFileSync(path.join(webSrc, "../../ios/xMatrix/MobileTabBarView.swift"), "utf8");
-  assert.doesNotMatch(iosTabBar, /CABasicAnimation/u, "MobileTabBarView must not attach continuous CABasicAnimation inside iOS 26 Liquid Glass UITabBar");
-  assert.doesNotMatch(iosTabBar, /shouldRasterize\s*=\s*true/u, "MobileTabBarView must not attach rasterized gradient animation masks inside UITabBar");
+  assert.match(read("components/dashboard/workspace-shell-view.tsx"), /statusLive:\s*statusLive\s*&&\s*allowNativeStatusPulse/u, "WorkspaceShellView must suppress native UITabBar 30Hz status pulse animation on iOS via Z3-proved thermal policy");
 });

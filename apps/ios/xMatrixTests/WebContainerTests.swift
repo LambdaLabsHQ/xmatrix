@@ -457,30 +457,36 @@ final class WebContainerTests: XCTestCase {
         XCTAssertEqual(dock.effectiveRadius(corner: .bottomLeft), dock.bounds.height / 2, accuracy: 0.5)
     }
 
-    func testStatusLiveUsesStaticIndicatorWithoutContinuousAnimationOrMasks() throws {
+    func testStatusPulseRunsOnlyWhileAnAgentWorks() throws {
         let (window, controller) = makeWindowedDock()
         defer { window.isHidden = true }
-        let bar = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITabBar }.first)
-        let statusIndex = try XCTUnwrap(MobileTabView.allCases.firstIndex(of: .status))
-        func animatedOrMaskedLayerCount() -> Int {
+        func pulsing() -> Int {
             var count = 0
-            func walk(_ layer: CALayer) {
-                if layer.mask != nil || !(layer.animationKeys() ?? []).isEmpty { count += 1 }
-                layer.sublayers?.forEach(walk)
+            func walk(_ view: UIView) {
+                if view is UIImageView, view.layer.mask?.name == "xmatrix.statusPulse" { count += 1 }
+                view.subviews.forEach(walk)
             }
-            walk(bar.layer)
+            walk(controller.view)
             return count
         }
-
         settle(controller, MobileTabState(visible: true, activeView: "pages", statusLive: true))
-        let liveItem = try XCTUnwrap(bar.items?[statusIndex])
-        XCTAssertEqual(liveItem.image?.renderingMode, .alwaysOriginal)
-        XCTAssertNotNil(liveItem.selectedImage)
-        XCTAssertEqual(animatedOrMaskedLayerCount(), 0)
-
+        XCTAssertGreaterThan(pulsing(), 0)
+        // Resigning active removes the mask so Liquid Glass does not animate in the background.
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertEqual(pulsing(), 0)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertGreaterThan(pulsing(), 0)
         settle(controller, MobileTabState(visible: true, activeView: "pages", statusLive: false))
-        XCTAssertNil(liveItem.selectedImage)
-        XCTAssertEqual(animatedOrMaskedLayerCount(), 0)
+        XCTAssertEqual(pulsing(), 0)
+    }
+
+    func testStatusPulseMaskTranslatesRasterizedGradientAtCappedCadence() throws {
+        let mask = NativeMobileTabBarController.statusPulseMask(frame: CGRect(x: 0, y: 0, width: 20, height: 20), scale: 3)
+        let sweepLayer = try XCTUnwrap(mask.sublayers?.first as? CAGradientLayer)
+        XCTAssertTrue(sweepLayer.shouldRasterize)
+        let animation = try XCTUnwrap(sweepLayer.animation(forKey: "sweep") as? CABasicAnimation)
+        XCTAssertEqual(animation.keyPath, "transform.translation.x")
+        XCTAssertLessThanOrEqual(animation.preferredFrameRateRange.maximum, 30)
     }
 
     func testWebViewBecomesOpaqueAfterInitialNavigationFinishes() {
