@@ -813,26 +813,35 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
   };
 }
 
-test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async (t) => {
+function createSeededDoHostPeer({ channelId, blockId, initialBody, lastNotifiedBody }) {
   const seedDoc = new Y.Doc();
   const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  const seedNode = markdownToPageDoc("不是命令");
-  updateYFragment(seedDoc, seedFrag, seedNode, { mapping: new Map(), isOMark: new Map() });
+  updateYFragment(seedDoc, seedFrag, markdownToPageDoc(initialBody), { mapping: new Map(), isOMark: new Map() });
   const initialUpdate = Y.encodeStateAsUpdate(seedDoc);
-
+  seedDoc.destroy();
   const fixture = createDoHostFixture({
-    channelId: "chan-debounce",
-    blockId: "blk-debounce",
+    channelId,
+    blockId,
     persistedState: {
       update: initialUpdate,
-      committedBody: "不是命令",
+      committedBody: initialBody,
+      ...(lastNotifiedBody !== undefined ? { lastNotifiedBody } : {}),
       entityVersion: 1,
       dirty: false,
     },
   });
-  const { host, attachment, fakeSocket } = fixture;
-  const peer = makeYjsPeer("conn-1", attachment.principal);
+  const peer = makeYjsPeer("conn-1", fixture.attachment.principal);
   Y.applyUpdate(peer.doc, initialUpdate, "server");
+  return { fixture, peer };
+}
+
+test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async (t) => {
+  const { fixture, peer } = createSeededDoHostPeer({
+    channelId: "chan-debounce",
+    blockId: "blk-debounce",
+    initialBody: "不是命令",
+  });
+  const { host, fakeSocket } = fixture;
 
   let fakeNow = 1_700_000_000_000;
   t.mock.method(Date, "now", () => fakeNow);
@@ -884,7 +893,6 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
   } finally {
     await host.onSocketClose(fakeSocket);
     peer.destroy();
-    seedDoc.destroy();
   }
 });
 
@@ -1626,26 +1634,13 @@ test("ChannelBlockSession preserves unnotifiedCommit across DO hibernation and f
 });
 
 test("ChannelBlockDoHost arms safety-net unnotified settle alarm after silent flush and wakes Agents on alarm", async (t) => {
-  const seedDoc = new Y.Doc();
-  const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  const seedNode = markdownToPageDoc("Initial note");
-  updateYFragment(seedDoc, seedFrag, seedNode, { mapping: new Map(), isOMark: new Map() });
-  const initialUpdate = Y.encodeStateAsUpdate(seedDoc);
-
-  const fixture = createDoHostFixture({
+  const { fixture, peer } = createSeededDoHostPeer({
     channelId: "chan-unnotified-alarm",
     blockId: "blk-unnotified-alarm",
-    persistedState: {
-      update: initialUpdate,
-      committedBody: "Initial note",
-      lastNotifiedBody: "Initial note",
-      entityVersion: 1,
-      dirty: false,
-    },
+    initialBody: "Initial note",
+    lastNotifiedBody: "Initial note",
   });
   const { host, attachment, fakeSocket } = fixture;
-  const peer = makeYjsPeer("conn-1", attachment.principal);
-  Y.applyUpdate(peer.doc, initialUpdate, "server");
 
   const commits = [];
   let version = 1;
