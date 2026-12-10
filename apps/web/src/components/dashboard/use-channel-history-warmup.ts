@@ -2,7 +2,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { warmupDispatchCount } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
-import { prefetchChannelPrivateConnectorResults } from "@/lib/private-connector-result";
 import {
   HISTORY_WARMUP_BATCH_SIZE,
   HISTORY_WARMUP_CHANNELS,
@@ -13,6 +12,7 @@ import {
   newestSequence,
   warmedHistoryWindow,
 } from "./channel-history-warmup";
+import { resolveChannelWarmupBudget } from "./mobile-dock-policy";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
@@ -55,15 +55,20 @@ export function useChannelHistoryWarmup(input: {
   beginHistoryTailRead: () => (channelId: string) => void;
   /** Optional write-through hook so warmed windows also persist to durable tail cache. */
   onWarmed?: (channelId: string) => void;
+  /** Records the authoritative sequence head of a warmed tail for conditional WS focus. */
+  noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
 }): { warmChannels: (extra: readonly ChannelSnapshot[]) => void } {
   const {
-    token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
+    token, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
     socketConnection,
   } = input;
   const socketLive = useStableCallback(input.socketLive);
   const historyTailContiguous = useStableCallback(input.historyTailContiguous);
   const beginHistoryTailRead = useStableCallback(input.beginHistoryTailRead);
   const onWarmed = useStableCallback((channelId: string) => input.onWarmed?.(channelId));
+  const noteAuthoritativeHistoryHead = useStableCallback(
+    (channelId: string, headSequence: number | undefined) => input.noteAuthoritativeHistoryHead?.(channelId, headSequence),
+  );
   const extraChannelsRef = useRef<readonly ChannelSnapshot[]>([]);
   const batchSupportedRef = useRef(true);
   const queueRef = useRef<{
@@ -117,8 +122,15 @@ export function useChannelHistoryWarmup(input: {
       }
       return combined;
     };
+    const activeWarmupBudget = () => resolveChannelWarmupBudget({
+      maxChannels: HISTORY_WARMUP_CHANNELS,
+      batchSize: HISTORY_WARMUP_BATCH_SIZE,
+      limit: INITIAL_HISTORY_LIMIT,
+    });
     queue.nextBatch = () => {
       if (!ready || !spaceId) return [];
+      const budget = activeWarmupBudget();
+      if (budget.maxChannels <= 0 || budget.batchSize <= 0) return [];
       const now = Date.now();
       const base = channelsToWarmHistory({
         channels,
@@ -127,8 +139,9 @@ export function useChannelHistoryWarmup(input: {
         hasCurrentHistory,
         lastAttemptAt,
         now,
+        limit: budget.maxChannels,
       });
-      if (base.length > 0) return base.slice(0, HISTORY_WARMUP_BATCH_SIZE);
+      if (base.length > 0) return base.slice(0, budget.batchSize);
       if (extraChannelsRef.current.length === 0) return [];
       const extraTargets: string[] = [];
       for (const channel of extraChannelsRef.current) {
@@ -140,7 +153,7 @@ export function useChannelHistoryWarmup(input: {
         const attemptedAt = lastAttemptAt(channel.id, head);
         if (attemptedAt !== undefined && now - attemptedAt < HISTORY_WARMUP_RETRY_MS) continue;
         extraTargets.push(channel.id);
-        if (extraTargets.length >= HISTORY_WARMUP_BATCH_SIZE) break;
+        if (extraTargets.length >= budget.batchSize) break;
       }
       return extraTargets;
     };
@@ -161,13 +174,20 @@ export function useChannelHistoryWarmup(input: {
           attempt.head = Math.max(attempt.head, page.historyHeadSequence);
         }
       }
-      void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId, token: queue.token, channelId, messages: page.messages, signal,
-      });
       const held = historyBook.get(channelId)?.messages ?? [];
       if (signal.aborted || page.messages.length === 0 ||
           selectedChannelIdRef.current === channelId ||
           (newestSequence(held) >= newestSequence(page.messages) && historyTailContiguous(channelId))) return;
+      const pageMaxSequence = newestSequence(page.messages);
+      if (
+        typeof page.historyHeadSequence === "number"
+        && Number.isSafeInteger(page.historyHeadSequence)
+        && (!page.hasMore || pageMaxSequence >= page.historyHeadSequence)
+      ) {
+        noteAuthoritativeHistoryHead(channelId, page.historyHeadSequence);
+      } else if (!page.hasMore && pageMaxSequence > 0) {
+        noteAuthoritativeHistoryHead(channelId, pageMaxSequence);
+      }
       historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore, undefined, {
         olderPositionCursor: earliestPositionCursor(page.messages),
         resetOlderPositionCursor: true,
@@ -181,6 +201,8 @@ export function useChannelHistoryWarmup(input: {
         while (!signal.aborted) {
           const batch = queue.nextBatch();
           if (batch.length === 0) break;
+          const budget = activeWarmupBudget();
+          const rowLimit = Math.max(1, budget.limit || INITIAL_HISTORY_LIMIT);
           if (batchSupportedRef.current && batch.length > 1 && spaceId) {
             const now = Date.now();
             for (const id of batch) {
@@ -192,7 +214,7 @@ export function useChannelHistoryWarmup(input: {
                 token: queue.token,
                 spaceId,
                 channelIds: batch,
-                limit: INITIAL_HISTORY_LIMIT,
+                limit: rowLimit,
                 signal,
               });
               if (pages === null) {
@@ -202,7 +224,7 @@ export function useChannelHistoryWarmup(input: {
                   eligibleCount: HISTORY_WARMUP_CONCURRENCY,
                   inFlight: queue.lanes,
                   maxConcurrency: HISTORY_WARMUP_CONCURRENCY,
-                  maxChannels: HISTORY_WARMUP_CHANNELS,
+                  maxChannels: budget.maxChannels,
                 });
                 for (let i = 0; i < extraLanes && !signal.aborted; i += 1) {
                   void readLane();
@@ -228,7 +250,7 @@ export function useChannelHistoryWarmup(input: {
           const markRead = beginHistoryTailRead();
           try {
             const page = await fetchChannelHistory(queue.token, channelId, {
-              limit: INITIAL_HISTORY_LIMIT,
+              limit: rowLimit,
               signal,
             });
             commitWarmedPage(channelId, page, markRead);
@@ -245,12 +267,14 @@ export function useChannelHistoryWarmup(input: {
       queue.timer = setTimeout(() => {
         queue.timer = undefined;
         if (signal.aborted) return;
+        const budget = activeWarmupBudget();
+        if (budget.maxChannels <= 0) return;
         const maxConcurrency = batchSupportedRef.current ? 1 : HISTORY_WARMUP_CONCURRENCY;
         const toStart = warmupDispatchCount({
           eligibleCount: maxConcurrency,
           inFlight: queue.lanes,
           maxConcurrency,
-          maxChannels: HISTORY_WARMUP_CHANNELS,
+          maxChannels: budget.maxChannels,
         });
         for (let i = 0; i < toStart && !signal.aborted && queue.nextBatch().length > 0; i += 1) {
           void readLane();
@@ -259,8 +283,8 @@ export function useChannelHistoryWarmup(input: {
     };
     queue.trigger = schedule;
     schedule();
-  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, onWarmed, queryClient, ready, selectedChannelId,
-    selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
+  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, noteAuthoritativeHistoryHead, onWarmed, ready, selectedChannelId,
+    selectedChannelIdRef, socketConnection, socketLive, spaceId, token]);
 
   const warmChannels = useCallback((extra: readonly ChannelSnapshot[]) => {
     extraChannelsRef.current = extra;

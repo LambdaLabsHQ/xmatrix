@@ -105,6 +105,7 @@ export interface HumanRelayContext {
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
   forgetDeletedChannel: (channelId: string, options?: { broadcast?: boolean }) => void;
+  getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   hasToken: boolean;
   historyBook: HistoryBook;
   historyChannelIdRef: React.RefObject<string | null>;
@@ -170,7 +171,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     productTailCacheGapRef, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
-    forgetDeletedChannel, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
+    forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
     observeChannelReadSequence,
@@ -458,6 +459,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             historyChannelIdRef,
             lastHumanFocusRequestRef,
             channelLive,
+            historyBook,
+            getAuthoritativeHistoryHead,
           });
           announceCatalogChange({ kind: "reconnect" });
           break;
@@ -786,6 +789,36 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.channelId,
             message.messages.filter(isValidChannelMessage),
           );
+          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
+          if (message.unchanged === true && historyBook.has(message.channelId)) {
+            if (socketContentRevision !== undefined) {
+              noteChannelContentRevision(message.channelId, socketContentRevision);
+            }
+            if (typeof message.historyHeadSequence === "number") {
+              noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
+            }
+            if (onlineMessages.length > 0) {
+              applyChannelHistory(message.channelId, onlineMessages, false);
+              channelLive.blockStream.reconcileHistory(message.channelId, onlineMessages);
+              const activeToken = tokenRef.current;
+              if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
+                void prefetchChannelPrivateConnectorResults(queryClient, {
+                  userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
+                  timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+                });
+              }
+            }
+            productTailCacheGapRef.current.delete(message.channelId);
+            productTailCacheHydratedStampsRef.current.delete(message.channelId);
+            recordHistoryTailBase(message.channelId);
+            setHistoryError(null);
+            setLoadingHistory(false);
+            lastHumanHistoryResponseRef.current = {
+              channelId: message.channelId,
+              receivedAt: performance.now(),
+            };
+            break;
+          }
           if (humanHistoryFallback.recoverFromSocketPage({
             channelId: message.channelId,
             hasMore: message.hasMore,
@@ -793,7 +826,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             rawMessageCount: message.messages.length,
             historyHeadSequence: message.historyHeadSequence,
           })) break;
-          const socketContentRevision = parseChannelContentRevision(message.contentAuthority);
           const generation = (socketHistoryGeneration.get(message.channelId) ?? 0) + 1;
           socketHistoryGeneration.set(message.channelId, generation);
           const commitChannelHistory = () => {

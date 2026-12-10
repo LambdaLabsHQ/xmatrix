@@ -50,6 +50,7 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "HEAD" | "POST" | "PUT" | "
   // Pages, timeline history, faces & live tickets.
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/recent-changes$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/overview\/dream$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:awareness|blame|automations|suggestions|read|comments|programs)$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/revisions\/[0-9]+\/moment$/u },

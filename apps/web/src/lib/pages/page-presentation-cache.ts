@@ -4,18 +4,63 @@ import type { PageDocument, PageSummary } from "@xmatrix/protocol";
 import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-modules";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
 
+let activeUserId: string | null = null;
+let activeStorePromise: Promise<ProductTailCacheStore | null> | null = null;
+let activeStore: ProductTailCacheStore | null = null;
+
+function closeActiveStore(): void {
+  const previous = activeStore;
+  activeStore = null;
+  activeStorePromise = null;
+  activeUserId = null;
+  previous?.close();
+}
+
+/**
+ * Reuses a single per-user IndexedDB handle across Page tree & document reads/writes
+ * instead of calling `indexedDB.open()` + `close()` on every Page access (which
+ * triggers 15-50ms IPC stalls in iOS WKWebView).
+ */
+async function acquireStore(userId: string): Promise<ProductTailCacheStore | null> {
+  if (activeUserId !== userId) {
+    closeActiveStore();
+    activeUserId = userId;
+  }
+  if (activeStore) return activeStore;
+  if (!activeStorePromise) {
+    const requestedUserId = userId;
+    activeStorePromise = ProductTailCacheStore.open(browserTailCacheNamespace(requestedUserId)).then((opened) => {
+      if (activeUserId !== requestedUserId) {
+        opened?.close();
+        return null;
+      }
+      if (!opened) {
+        activeStorePromise = null;
+        return null;
+      }
+      activeStore = opened;
+      return opened;
+    }).catch(() => {
+      if (activeUserId === requestedUserId) activeStorePromise = null;
+      return null;
+    });
+  }
+  return activeStorePromise;
+}
+
 async function withStore<T>(
   userId: string | null | undefined,
   action: (store: ProductTailCacheStore) => Promise<T>,
   fallback: T,
 ): Promise<T> {
   if (!userId) return fallback;
-  const store = await ProductTailCacheStore.open(browserTailCacheNamespace(userId));
+  const store = await acquireStore(userId);
   if (!store) return fallback;
   try {
     return await action(store);
-  } finally {
-    store.close();
+  } catch {
+    closeActiveStore();
+    return fallback;
   }
 }
 
