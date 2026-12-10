@@ -196,12 +196,14 @@ export function resolveBoundTimelineItem(
 export function buildBoundEditOptions(meta: {
   readonly notifyAgents: boolean;
   readonly baseBody?: string;
+  readonly diffPreviousBody?: string;
   readonly attachments?: readonly ChannelAttachment[];
   readonly selections?: AgentInvocationSelection[];
 }) {
   return {
     notifyAgents: meta.notifyAgents,
     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
+    ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
     ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
     ...(meta.selections?.length ? { selections: meta.selections } : {}),
   };

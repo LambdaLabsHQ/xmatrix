@@ -26,6 +26,7 @@ import {
   type ResolvedBirthplaceLaunchConditions,
 } from "./registration-launch-dispatch";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
+import { evaluateEditWakeGate } from "./edit-wake-gate";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   hasBroadcastMention,
@@ -703,16 +704,29 @@ export async function channelMessageCommand(
       const editMentionScope = input.notifyAgents === true
         ? effectiveEditMentionScope(edited, prevBody)
         : undefined;
+      const hasExplicitEditAddress =
+        hasNewInstanceSummon || Boolean(editMentionScope?.hasBroadcast || editMentionScope?.hasExact);
+      const editWakeDecision = input.notifyAgents === true && actorUserId && prevBody.length > 0 && prevBody !== editedBody
+        ? await evaluateEditWakeGate({
+            env,
+            ...(typeof fanoutSpaceId === "string" ? { spaceId: fanoutSpaceId } : {}),
+            ownerUserId: actorUserId,
+            previousBody: prevBody,
+            editedBody,
+            hasExplicitMentionOrSummon: hasExplicitEditAddress,
+          })
+        : { wake: input.notifyAgents === true, reason: "explicit_or_summon" as const };
+      const effectiveNotifyAgents = input.notifyAgents === true && editWakeDecision.wake;
       // Both Human and Agent unmentioned edits with `notifyAgents: true` use
       // `wakeAllLiveAgents: true` directly without an extra presence DB round-trip;
       // `agent-instance-port.ts` always excludes the editing Agent itself.
       const wakeAllOnEdit =
-        input.notifyAgents === true &&
+        effectiveNotifyAgents &&
         editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
-      let presence = input.notifyAgents === true && !wakeAllOnEdit
+      let presence = effectiveNotifyAgents && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
         : undefined;
-      const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit && presence
+      const wakeTargetIds = effectiveNotifyAgents && !wakeAllOnEdit && presence
         ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, {
             hasNewInstanceSummon,
             previousBody: prevBody,
@@ -722,7 +736,7 @@ export async function channelMessageCommand(
       // Pull attention cursor ONLY for operational `@` targets resolved for this edit
       // (`@all` broadcast keeps default recipient matching; unmentioned edits emit `[]`
       // so stale pre-existing `@peer:N` mentions inside edited prose never yank cursors).
-      const attentionTargetInstanceIds = input.notifyAgents !== true
+      const attentionTargetInstanceIds = !effectiveNotifyAgents
         ? undefined
         : editMentionScope?.hasBroadcast
           ? undefined
@@ -750,7 +764,7 @@ export async function channelMessageCommand(
         return presencePromise;
       };
       const postWakeTasks: Promise<unknown>[] = [];
-      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
+      if (effectiveNotifyAgents && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         postWakeTasks.push((async () => {
