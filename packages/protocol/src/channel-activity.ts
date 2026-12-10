@@ -1,4 +1,9 @@
 import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
+import {
+  CONNECTOR_RECEIPT_FIXES_KEY,
+  connectorReceiptFixesOf,
+  type ConnectorReceiptFix,
+} from "./connector-receipt.js";
 import { parseNornRequestResolution, type NornRequestResolution } from "./norn-request-card.js";
 import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
 
@@ -53,14 +58,27 @@ export const COMMAND_RESULT_ANNOTATION_NAMESPACE = "xmatrix.command-result";
  * still reads them; no person reads them. They neither preview, count as
  * unread, nor take a row.
  */
-export const AGENT_INSTRUCTION_MESSAGE_KINDS = ["xmatrix.switch-continuation", "xmatrix.capacity-retry",
-  "xmatrix.system.page-co-write"] as const;
+export const NORN_END_WAKE_MESSAGE_KIND = "xmatrix.system.norn-end-wake";
+export const CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND = "xmatrix.system.connector-receipt-wake";
+
+export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
+  "xmatrix.switch-continuation",
+  "xmatrix.capacity-retry",
+  "xmatrix.system.page-co-write",
+  NORN_END_WAKE_MESSAGE_KIND,
+  CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
+] as const;
 
 /** Whether a message's metadata is an Agent instruction (AGENT_INSTRUCTION_MESSAGE_KINDS). */
 export function isAgentInstruction(metadata: Record<string, unknown> | undefined): boolean {
-  if (!metadata || metadata.xmatrixSystemNotice !== true) return false;
+  if (!metadata) return false;
+  if (metadata.xmatrixProvenance === "system_fact" && metadata.xmatrixConnectorReceiptWake !== undefined) {
+    return true;
+  }
+  if (metadata.xmatrixSystemNotice !== true) return false;
   const retry = metadata.xmatrixTurnRetry;
   return metadata.xmatrixSwitchContinuation !== undefined || metadata.xmatrixPageCoWrite !== undefined ||
+    metadata.xmatrixNornEndWake !== undefined ||
     (Boolean(retry) && typeof retry === "object" && (retry as { state?: unknown }).state === "issued" &&
       (retry as { version?: unknown }).version === 1);
 }
@@ -402,6 +420,26 @@ export interface CommandResultNote {
   code?: string;
   /** Structured Norn request resolution (selected options + Human/AI attribution). */
   nornResolution?: NornRequestResolution;
+  /** True when a newer update cleared a previously recorded diagnostic note (e.g. fixed `norn-start` refusal). */
+  cleared?: boolean;
+}
+
+/** One connector execution receipt owned directly by its source invocation message. */
+export interface CommandResultConnectorReceipt {
+  /** Stable receipt id (`connectorReceiptMessageId(executionMessageId, appId)`), also the private-result lookup key. */
+  id: string;
+  /** App connector provider id (`sentry`, `googlesearchconsole`, `stripe`, ...). */
+  appId: string;
+  /** Human-readable provider display name (`Sentry`, `Google Search Console`, ...). */
+  appName: string;
+  /** Structured receipt body (`App connector command status:\n- ...`) parsed by `parseConnectorReceipt`. */
+  body: string;
+  /** ISO timestamp when recorded. */
+  at: string;
+  /** Present when private visibility masked `body`; authorizes the Human owner to reveal via `/connector-results/query`. */
+  privateOwnerUserId?: string;
+  /** Structured remedy fixes when a human can reconnect or supply credentials directly from the invocation cell. */
+  fixes?: ConnectorReceiptFix[];
 }
 
 /** One live Instance whose running turn this message's `@` interrupted. */
@@ -423,6 +461,8 @@ export interface CommandResult {
   notes?: CommandResultNote[];
   /** Live Instances whose running turn this message's `@` interrupted. */
   interrupts?: CommandResultInterrupt[];
+  /** App connector command receipts owned by this invocation message. */
+  connectorReceipts?: CommandResultConnectorReceipt[];
 }
 
 /** The merged result the Hub recorded for this message's command, if any. */
@@ -436,7 +476,8 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
     result = mergeCommandResult(result,
       typeof annotation.id === "string" ? annotation.id : "", annotation.payload);
   }
-  return result.controls || result.notes?.length || result.interrupts?.length ? result : undefined;
+  return result.controls || result.notes?.length || result.interrupts?.length || result.connectorReceipts?.length
+    ? result : undefined;
 }
 
 /**
@@ -464,7 +505,44 @@ export function mergeCommandResults(held: CommandResult | undefined, incoming: C
     result.interrupts = [...interrupts.values()]
       .sort((a, b) => a.at.localeCompare(b.at) || a.instanceId.localeCompare(b.instanceId));
   }
+  if (held?.connectorReceipts || incoming.connectorReceipts) {
+    const receipts = new Map<string, CommandResultConnectorReceipt>();
+    for (const item of [...(held?.connectorReceipts ?? []), ...(incoming.connectorReceipts ?? [])]) {
+      const prior = receipts.get(item.id);
+      if (!prior || item.at >= prior.at) receipts.set(item.id, item);
+    }
+    result.connectorReceipts = [...receipts.values()]
+      .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+  }
   return result;
+}
+
+function parseCommandResultConnectorReceipt(raw: unknown): CommandResultConnectorReceipt | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entry = raw as Record<string, unknown>;
+  const id = typeof entry.id === "string" ? entry.id.trim() : "";
+  const appId = typeof entry.appId === "string" ? entry.appId.trim() : "";
+  const appName = typeof entry.appName === "string" ? entry.appName.trim() : "";
+  const body = typeof entry.body === "string" ? entry.body : "";
+  const at = typeof entry.at === "string" ? entry.at.trim() : "";
+  if (!id || id.length > 240 || !appId || appId.length > 80 || !appName || appName.length > 160 || !body || !at) {
+    return undefined;
+  }
+  const privateOwnerUserId = typeof entry.privateOwnerUserId === "string" && entry.privateOwnerUserId.trim().length > 0
+    && entry.privateOwnerUserId.trim().length <= 200
+    ? entry.privateOwnerUserId.trim() : undefined;
+  const fixes = Array.isArray(entry.fixes)
+    ? connectorReceiptFixesOf({ [CONNECTOR_RECEIPT_FIXES_KEY]: entry.fixes })
+    : [];
+  return {
+    id,
+    appId,
+    appName,
+    body,
+    at,
+    ...(privateOwnerUserId ? { privateOwnerUserId } : {}),
+    ...(fixes.length ? { fixes } : {}),
+  };
 }
 
 /** `result` with one recorded command-result annotation applied, as a client
@@ -477,16 +555,23 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     next.controls = value.controls as NonNullable<CommandResult["controls"]>;
   }
   const note = value.note && typeof value.note === "object" ? value.note as Record<string, unknown> : undefined;
-  if (annotationId && typeof note?.text === "string" && note.text && typeof note.at === "string") {
+  if (annotationId && note && typeof note.at === "string" && ((typeof note.text === "string" && note.text) || note.cleared === true)) {
     const stopOutcome: CommandResultNote["stopOutcome"] =
       note.stopOutcome === "stopped" || note.stopOutcome === "not_stopped" ? note.stopOutcome : undefined;
     const outcomes = parseCommandResultTurnInterruptOutcomes(note.outcomes);
     const nornResolution = parseNornRequestResolution(note.nornResolution);
-    next.notes = [{ id: annotationId, text: note.text, at: note.at, ...(stopOutcome ? { stopOutcome } : {}),
+    const cleared = note.cleared === true;
+    next.notes = [{
+      id: annotationId,
+      text: cleared ? "" : String(note.text),
+      at: note.at,
+      ...(stopOutcome ? { stopOutcome } : {}),
       ...(outcomes ? { outcomes } : {}),
       ...(typeof note.runId === "string" && note.runId && note.runId.length <= 200 ? { runId: note.runId } : {}),
       ...(typeof note.code === "string" && /^[a-z][a-z0-9_]{0,79}$/u.test(note.code) ? { code: note.code } : {}),
-      ...(nornResolution ? { nornResolution } : {}) }];
+      ...(nornResolution ? { nornResolution } : {}),
+      ...(cleared ? { cleared: true } : {}),
+    }];
   }
   if (Array.isArray(value.interrupts)) {
     const interrupts: CommandResultInterrupt[] = [];
@@ -507,6 +592,12 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     }
     if (interrupts.length) next.interrupts = interrupts;
   }
+  const singleReceipt = parseCommandResultConnectorReceipt(value.connectorReceipt);
+  const receiptList = Array.isArray(value.connectorReceipts)
+    ? value.connectorReceipts.map(parseCommandResultConnectorReceipt).filter((item): item is CommandResultConnectorReceipt => Boolean(item))
+    : [];
+  const combinedReceipts = singleReceipt ? [singleReceipt, ...receiptList] : receiptList;
+  if (combinedReceipts.length) next.connectorReceipts = combinedReceipts;
   return mergeCommandResults(result, next);
 }
 

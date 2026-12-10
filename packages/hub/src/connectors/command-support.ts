@@ -1,5 +1,6 @@
 import { ControlError } from "@xmatrix/db";
-import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptBody, connectorReceiptMessageId, plainRecord, utf8ByteLength } from "@xmatrix/protocol";
+import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND, connectorReceiptBody, connectorReceiptMessageId, plainRecord, utf8ByteLength } from "@xmatrix/protocol";
+import { recordCommandResult } from "../command-result";
 import type { AppConnectorProviderManifest, AppConnectorRemedy, ConnectorResultVisibility } from "@xmatrix/protocol";
 import { dispatchProductMessageAppend } from "../product-message-append";
 import { appCommand, CONNECTED_APPS_NEED_MEMBER, usableAppConnections } from "../apps";
@@ -131,19 +132,68 @@ export async function withExecution(
   return commandResult(manifest.name, action.id, outcome);
 }
 
-/* Receipts resume the exact calling Instance after its current turn. The
-   trusted caller identity survives approvals and durable execution; provider
-   text and mutable names never decide who receives the result as work. */
+/* Connector receipts belong to the invocation message that asked for them
+   (`recordCommandResult`), never taking a separate document row for people.
+   When an Agent wrote the invocation in a Channel message and needs async
+   continuation (including across reconnect catch-up), Hub also appends an
+   Agent-only durable wake (`CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND`) aimed strictly
+   at the calling Instance. Standalone receipts without a source command message
+   (`commandMessageId === null`) keep their fallback row. */
 export async function publishCommandStatus(manifest: AppConnectorProviderManifest, input: ConnectorCommandInput,
   lines: readonly string[], options: { resumeRequester?: boolean; privateResultOwnerUserId?: string } = {}): Promise<void> {
   if (lines.length === 0) return;
   const retention = appResultRetentionNotice(manifest.id);
+  const receiptId = connectorReceiptMessageId(input.messageId, manifest.id);
+  // The notice continues the last entry, so the receipt keeps one entry per action.
+  const body = connectorReceiptBody(retention ? [...lines.slice(0, -1), `${lines[lines.length - 1]}\n${retention}`] : lines);
+  const ownerMessageId = input.commandMessageId === null ? undefined : (input.commandMessageId ?? input.messageId);
+
+  if (ownerMessageId) {
+    await recordCommandResult(input.env, {
+      channelId: input.channelId,
+      messageId: ownerMessageId,
+      key: `connector:${receiptId}`.slice(0, 120),
+      entry: {
+        connectorReceipt: {
+          id: receiptId,
+          appId: manifest.id,
+          appName: manifest.name,
+          body,
+          ...(options.privateResultOwnerUserId ? { privateOwnerUserId: options.privateResultOwnerUserId } : {}),
+          ...(input.fixes?.length ? { fixes: input.fixes } : {}),
+        },
+      },
+    });
+    const needsAgentWake = options.resumeRequester !== false && input.senderKind === "agent" && Boolean(input.senderId);
+    if (!needsAgentWake) return;
+    const wakeResponse = await dispatchProductMessageAppend(input.env, input.channelId, {
+      commandId: `product:${manifest.id}-status:${input.messageId}`.slice(0, 200),
+      messageId: receiptId,
+      channelId: input.channelId,
+      body,
+      messageKind: CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
+      principal: { kind: "user", id: input.actorUserId },
+      appAuthorId: manifest.id,
+      residual: {
+        replyToMessageId: ownerMessageId,
+        appMetadata: {
+          xmatrixProvenance: "system_fact",
+          xmatrixConnectorReceiptWake: { version: 1, commandMessageId: ownerMessageId, receiptId },
+          xmatrixConnectorRequesterInstanceId: input.senderId,
+          ...(input.fixes?.length ? { [CONNECTOR_RECEIPT_FIXES_KEY]: input.fixes } : {}),
+          ...(options.privateResultOwnerUserId ? { xmatrixPrivateConnectorResultOwner: options.privateResultOwnerUserId } : {}),
+        },
+      },
+    });
+    if (!wakeResponse.ok) throw await failure(`${manifest.name} connector status`, wakeResponse);
+    return;
+  }
+
   const response = await dispatchProductMessageAppend(input.env, input.channelId, {
     commandId: `product:${manifest.id}-status:${input.messageId}`.slice(0, 200),
-    messageId: connectorReceiptMessageId(input.messageId, manifest.id),
+    messageId: receiptId,
     channelId: input.channelId,
-    // The notice continues the last entry, so the receipt keeps one entry per action.
-    body: connectorReceiptBody(retention ? [...lines.slice(0, -1), `${lines[lines.length - 1]}\n${retention}`] : lines),
+    body,
     // Paid X work is already charged before I/O. Its receipt must remain
     // publishable when that call used the final credit or was refused.
     ...(manifest.id === "x" ? { messageKind: "xmatrix.system.x_receipt" } : {}),
@@ -151,10 +201,7 @@ export async function publishCommandStatus(manifest: AppConnectorProviderManifes
     appAuthorId: manifest.id,
     residual: { appMetadata: { xmatrixProvenance: "system_fact",
       ...(input.fixes?.length ? { [CONNECTOR_RECEIPT_FIXES_KEY]: input.fixes } : {}),
-      ...(options.privateResultOwnerUserId ? { xmatrixPrivateConnectorResultOwner: options.privateResultOwnerUserId } : {}),
-      ...(options.resumeRequester !== false && input.senderKind === "agent" && input.senderId && input.commandMessageId !== null
-        ? { xmatrixConnectorRequesterInstanceId: input.senderId } : {}) },
-      ...(input.commandMessageId === null ? {} : { replyToMessageId: input.commandMessageId ?? input.messageId }) },
+      ...(options.privateResultOwnerUserId ? { xmatrixPrivateConnectorResultOwner: options.privateResultOwnerUserId } : {}) } },
   });
   if (!response.ok) throw await failure(`${manifest.name} connector status`, response);
 }

@@ -506,3 +506,31 @@ test("recorded read-only connector calls attach as block proof terms while non-r
   assert.equal(withProse[0].connectorCalls, undefined);
   assert.equal(withProse[1].connectorCalls, undefined);
 });
+
+test("connector receipts owned directly by the invocation block render without a separate app message and deduplicate legacy receipts", () => {
+  const gmail = { author: "Gmail", kind: "app", id: "app:gmail" };
+  const owned = {
+    id: "system:owned-cmd-1:gmail",
+    appId: "gmail",
+    appName: "Gmail",
+    body: "App connector command status:\n- Gmail read: completed; Result: [hidden — private call].",
+    at: at(3),
+    privateOwnerUserId: "user:owner",
+    fixes: [{ providerId: "gmail", actionId: "read", remedy: { kind: "reconnect" } }],
+  };
+  const cmd = said(yiming, "@gmail:read:abc", 3, {
+    messageId: "owned-cmd-1",
+    ownedConnectorReceipts: [owned],
+  });
+  const legacyDup = said(gmail, "App connector command status:\n- Gmail read: completed; Result: [hidden — private call].", 3, {
+    messageId: "system:owned-cmd-1:gmail",
+    provenance: "system_fact",
+    replyToMessageId: "owned-cmd-1",
+  });
+  const rows = buildConversationRows([cmd, legacyDup]);
+  assert.equal(rows.length, 1, "owned receipt + duplicate legacy receipt produce a single invocation row");
+  assert.equal(rows[0].connectorResults.length, 1);
+  assert.equal(rows[0].connectorResults[0].messageId, "system:owned-cmd-1:gmail");
+  assert.equal(rows[0].connectorResults[0].metadata.xmatrixPrivateConnectorResultOwner, "user:owner");
+  assert.equal(rows[0].connectorResults[0].metadata.xmatrixConnectorFixes.length, 1);
+});
