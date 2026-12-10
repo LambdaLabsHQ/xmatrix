@@ -251,7 +251,7 @@ export function plainStoreText(markdown) {
 /** Apple's What's New field is plain text composed only from `ios.md` + `web.md`, bounded to 4,000 CRLF chars. */
 export function appStoreReleaseNotes(root, version, revision) {
   const notes = plainStoreText(composeReleaseNoteParts(version, readReleaseNoteParts(root, version, revision), "ios"));
-  const link = `\n\nFull release notes: https://xmatrix.sh/releases/${version}`;
+  const link = `\n\nFull release notes: https://xmatrix.page/releases/${version}`;
   const available = 4_000 - appleTextLength(link);
   if (appleTextLength(notes) <= available) return notes + link;
   let used = 0;

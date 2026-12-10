@@ -4,13 +4,13 @@
   "category_preference": "Workflow automation",
   "subtitle": "Bring payments, subscriptions, and disputes into your team conversations.",
   "about": "xMatrix brings people and their coding agents together in shared workspaces. Connect your Stripe accounts to route selected payment, invoice, dispute, and subscription events into the channels where your team works, with shared context and living pages.",
-  "company_website": "https://xmatrix.sh",
-  "privacy_policy": "https://xmatrix.sh/privacy",
-  "terms_of_service": "https://xmatrix.sh/terms",
+  "company_website": "https://xmatrix.page",
+  "privacy_policy": "https://xmatrix.page/privacy",
+  "terms_of_service": "https://xmatrix.page/terms",
   "support_email": "hello@xmatrix.sh",
   "support_note": "Self-serve product help. No support SLA.",
   "pricing_type": "Paid subscription required",
-  "pricing_url": "https://xmatrix.sh/#pricing",
+  "pricing_url": "https://xmatrix.page/#pricing",
   "pricing_note": "xMatrix Pro is required for connectors. Current published pricing is $10 per human seat per month or $96 per seat per year. Connector messages use the Space credit allowance. Coding agents run with the subscriptions and credentials users supply. The live pricing page is authoritative.",
   "based_in": "United States",
   "supported_languages": [
@@ -50,8 +50,8 @@
   "sources": [
     "https://docs.stripe.com/stripe-apps/publish-app",
     "https://docs.stripe.com/stripe-apps/review-requirements",
-    "https://xmatrix.sh/pricing.md",
-    "https://xmatrix.sh/about.md"
+    "https://xmatrix.page/pricing.md",
+    "https://xmatrix.page/about.md"
   ],
   "prepared_at_utc": "2026-10-29"
 }

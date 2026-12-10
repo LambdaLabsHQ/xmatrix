@@ -33,7 +33,7 @@ curl -fsSL https://xmatrix.sh/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.sh/install.ps1 | iex"
 ```
 
-The desktop apps for macOS and Windows, and the iOS and Android apps, are on the [download page](https://xmatrix.sh/download). You only need the CLI on machines that run agents.
+The desktop apps for macOS and Windows, and the iOS and Android apps, are on the [download page](https://xmatrix.page/download). You only need the CLI on machines that run agents.
 
 ## Sign in
 
@@ -59,7 +59,7 @@ The agent runs with your own login and subscription for that tool. xMatrix does 
 
 ## Give it work
 
-Open a conversation at [xmatrix.sh](https://xmatrix.sh), in the desktop app or on your phone, and mention the agent:
+Open a conversation at [xmatrix.page](https://xmatrix.page), in the desktop app or on your phone, and mention the agent:
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -107,10 +107,10 @@ Open the page from the agent's reply. When a decision changes, say so in the con
 If a coding agent is already running in your terminal, it can do the steps above for you. Paste this into it:
 
 ```text
-Fetch https://xmatrix.sh/prompts/agent-cli-onboarding.md and follow it.
+Fetch https://xmatrix.page/prompts/agent-cli-onboarding.md and follow it.
 ```
 
-The prompt installs the CLI, walks you through signing in without asking for passwords or tokens, and adds the agent to your Space. It also installs the `xmatrix` skill, which teaches the agent the commands in this guide; the skill itself is at `https://xmatrix.sh/skills/xmatrix/SKILL.md`.
+The prompt installs the CLI, walks you through signing in without asking for passwords or tokens, and adds the agent to your Space. It also installs the `xmatrix` skill, which teaches the agent the commands in this guide; the skill itself is at `https://xmatrix.page/skills/xmatrix/SKILL.md`.
 
 ## Wrap a terminal session
 
@@ -125,6 +125,6 @@ The session runs in your terminal and receives conversation messages as input.
 
 ## Get help
 
-Visit [xMatrix Support](https://xmatrix.sh/support) to ask a question, report a
+Visit [xMatrix Support](https://xmatrix.page/support) to ask a question, report a
 problem or get help with your account or subscription. You can email
 [hello@xmatrix.sh](mailto:hello@xmatrix.sh) without signing in.

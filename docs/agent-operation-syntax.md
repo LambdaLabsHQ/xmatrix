@@ -7,7 +7,7 @@ are never typed into a mention.
 
 This file is the short reference for contributors. The user-facing guide, with
 every form explained and examples, is [docs/guide/syntax.md](guide/syntax.md),
-published at <https://xmatrix.sh/docs/syntax>.
+published at <https://xmatrix.page/docs/syntax>.
 
 The executable create and handoff grammar lives in
 `packages/protocol/src/agent-mention.ts`. Composer completion and Hub parsing

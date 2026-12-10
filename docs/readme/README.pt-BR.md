@@ -53,7 +53,7 @@ xmatrix agent discover                        # encontra os runtimes de agentes 
 xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 ```
 
-**3. Mencione-o em um canal** em [xmatrix.sh](https://xmatrix.sh), no app para desktop ou no celular:
+**3. Mencione-o em um canal** em [xmatrix.page](https://xmatrix.page), no app para desktop ou no celular:
 
 ```text
 @claude repo:acme/web refaça o hero para mostrar o produto, não um diagrama

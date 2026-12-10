@@ -238,7 +238,7 @@ test.describe("mobile", () => {
     await welcomeOnFirstOpen(page);
     await page.locator(".app-mobile-channel-list-pane").getByText("Welcome to xMatrix", { exact: true }).click({ timeout: 20_000 });
     const welcome = page.getByTestId("connect-machine");
-    await expect(welcome).toContainText("On your computer, open xmatrix.sh and sign in with this same email", { timeout: 20_000 });
+    await expect(welcome).toContainText("On your computer, open xmatrix.page and sign in with this same email", { timeout: 20_000 });
     await expect(welcome).not.toContainText("--connect");
     await expect(welcome).not.toContainText("Approve it here");
   });
