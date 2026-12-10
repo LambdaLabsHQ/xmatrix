@@ -27,6 +27,20 @@ test("classifyDeterministicEditWake suppresses whitespace-only and formatting-on
     classifyDeterministicEditWake("Short intro.", `Short intro.\n\n${"Detailed new requirement ".repeat(8)}`),
     { wake: true, reason: "substantial_change" },
   );
+  // Multi-sentence CJK additions (~40+ ideographs) also bypass Jev deterministically
+  // so complete Chinese questions/paragraphs never wait on or risk Jev suppression.
+  assert.deepEqual(
+    classifyDeterministicEditWake(
+      "关键是让 Agent 预先决定每个连接器消息的位置。",
+      "关键是让 Agent 预先决定每个连接器消息的位置。\n\n我觉得这就好像让AI自己去编排这些连接器，对吧？我们最初的这个连接器它是怎么过来的呢？\n\n我想知道有没有一些例子可以去看这个让我怎么验收呢？",
+    ),
+    { wake: true, reason: "substantial_change" },
+  );
+  // Short unfinished CJK dictation fragments stay below threshold so Jev can suppress them.
+  assert.equal(
+    classifyDeterministicEditWake("方案一：沿用 Flow 与 Memory", "方案一：沿用 Flow 与 Memory。我觉得这个因为他的"),
+    null,
+  );
 });
 
 test("evaluateEditWakeGate honors explicit mentions, suppresses Jev-classified typo/fragment edits, and fails open on errors", async () => {

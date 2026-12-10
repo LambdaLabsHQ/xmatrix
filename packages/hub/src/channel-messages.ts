@@ -534,6 +534,7 @@ export async function wakeEditRestingInstances(
     messageId: string;
     entityVersion: number;
     body: string;
+    actorUserId?: string;
     plan: EditRestingWakePlan;
   },
 ): Promise<string[]> {
@@ -546,6 +547,7 @@ export async function wakeEditRestingInstances(
       channelId: input.channelId,
       sourceMessageId: input.messageId,
       ...(targetInstanceId ? { targetInstanceId } : {}),
+      ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
       prompt: input.body,
       wakeKey,
     }).catch((error: unknown) => {
@@ -779,6 +781,7 @@ export async function channelMessageCommand(
             messageId: editedMessageId,
             entityVersion,
             body: editedBody,
+            actorUserId,
             plan: restingPlan,
           });
           for (const id of restingWokenIds) {
