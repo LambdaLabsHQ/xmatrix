@@ -225,3 +225,28 @@ test("a deployment meters nothing unless its profile names a billing policy", ()
   assert.throws(() => resolveProfile(profile({ top: { billing: "packages/no-such-billing" } }), env),
     /billing names .*no-such-billing, which has no src\/index\.ts/u);
 });
+
+test("hub.authOrigin attaches a dedicated browser-auth domain while keeping HUB_URL on hub.origin", () => {
+  const resolved = resolveProfile(profile({
+    hub: {
+      origin: "https://hub.acme.sh",
+      authOrigin: "https://auth.acme.page",
+      vars: { AUTH_COOKIE_DOMAIN: ".acme.page" },
+    },
+    web: {
+      origin: "https://acme.page",
+      beta: { workerName: "acme-web-beta", origin: "https://beta.acme.page" },
+    },
+  }), env);
+  const renderedHub = renderHubConfig(hubBase, resolved);
+  assert.deepEqual(renderedHub.routes, [
+    { pattern: "hub.acme.sh", custom_domain: true },
+    { pattern: "auth.acme.page", custom_domain: true },
+  ]);
+  assert.equal(renderedHub.vars.HUB_URL, "https://hub.acme.sh");
+  assert.equal(renderedHub.vars.AUTH_URL, "https://auth.acme.page");
+  assert.equal(renderedHub.vars.APP_URL, "https://acme.page");
+  const webEnv = profileEnvironment(resolved);
+  assert.equal(webEnv.NEXT_PUBLIC_AUTH_BASE_URL, "https://auth.acme.page");
+  assert.equal(webEnv.NEXT_PUBLIC_XMATRIX_HUB_URL, "https://hub.acme.sh");
+});

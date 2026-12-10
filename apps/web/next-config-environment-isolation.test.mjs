@@ -22,6 +22,20 @@ test("production remains the default when no Hub origin is configured", () => {
   assert.equal(configuredHubOrigin({}), "https://xmatrix-hub.xmatrix.sh");
 });
 
+test("CSP includes both AUTH_BASE_URL and HUB_URL when browser auth uses a dedicated origin", () => {
+  const env = {
+    NEXT_PUBLIC_AUTH_BASE_URL: "https://auth.xmatrix.page",
+    NEXT_PUBLIC_XMATRIX_HUB_URL: "https://xmatrix-hub.xmatrix.sh",
+  };
+  const primary = configuredHubOrigin(env);
+  assert.deepEqual(configuredHubConnectSources(primary, env), [
+    "https://auth.xmatrix.page",
+    "wss://auth.xmatrix.page",
+    "https://xmatrix-hub.xmatrix.sh",
+    "wss://xmatrix-hub.xmatrix.sh",
+  ]);
+});
+
 test("CSP rejects non-origin and non-HTTP Hub values", () => {
   for (const value of [
     "https://xmatrix-hub.test.xmatrix.sh/path",

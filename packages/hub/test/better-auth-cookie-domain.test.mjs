@@ -96,6 +96,29 @@ test("hosted test auth uses a distinct cookie namespace", () => {
   }
 });
 
+test("dedicated AUTH_URL allows APP_URL on a separate root domain from HUB_URL", () => {
+  assert.equal(
+    resolveAuthCookieDomain({
+      APP_URL: "https://xmatrix.page",
+      APP_BETA_URL: "https://beta.xmatrix.page",
+      AUTH_URL: "https://auth.xmatrix.page",
+      HUB_URL: "https://xmatrix-hub.xmatrix.sh",
+      AUTH_COOKIE_DOMAIN: ".xmatrix.page",
+    }),
+    ".xmatrix.page",
+  );
+  assert.throws(
+    () =>
+      resolveAuthCookieDomain({
+        APP_URL: "https://xmatrix.page",
+        AUTH_URL: "https://auth.xmatrix.page",
+        HUB_URL: "https://xmatrix-hub.xmatrix.sh",
+        AUTH_COOKIE_DOMAIN: ".xmatrix.sh",
+      }),
+    /narrowest shared/u,
+  );
+});
+
 test("cookie domains reject unrelated, uppercase, and malformed origins", () => {
   assert.throws(
     () =>

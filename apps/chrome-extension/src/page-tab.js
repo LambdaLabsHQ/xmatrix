@@ -3,7 +3,12 @@
 
 import { capturableUrl } from "./passage.js";
 
-const WEB_APP_ORIGINS = new Set(["https://xmatrix.sh", "https://beta.xmatrix.sh"]);
+const WEB_APP_ORIGINS = new Set([
+  "https://xmatrix.sh",
+  "https://beta.xmatrix.sh",
+  "https://xmatrix.page",
+  "https://beta.xmatrix.page",
+]);
 
 /** A page as a place to talk about: its address without the fragment. */
 export function pageKey(href) {

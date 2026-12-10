@@ -105,7 +105,14 @@ struct AppWeb {
         let start = Self.appPage(configuredURL ?? Self.stableURL)
         let host = start.host?.lowercased() ?? ""
         startURL = start
-        trustedHosts = host == Self.stableURL.host ? [host, "www.\(host)"] : [host]
+        switch host {
+        case "xmatrix.sh", "xmatrix.page":
+            trustedHosts = ["xmatrix.sh", "www.xmatrix.sh", "xmatrix.page", "www.xmatrix.page"]
+        case "beta.xmatrix.sh", "beta.xmatrix.page":
+            trustedHosts = ["beta.xmatrix.sh", "beta.xmatrix.page"]
+        default:
+            trustedHosts = [host]
+        }
     }
 
     func isTrustedNavigation(_ url: URL) -> Bool {

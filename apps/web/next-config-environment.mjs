@@ -1,31 +1,44 @@
 const DEFAULT_HUB_ORIGIN = "https://xmatrix-hub.xmatrix.sh";
 
+function parseOrigin(rawValue) {
+  let parsed;
+  try {
+    parsed = new URL(rawValue);
+  } catch {
+    throw new Error("The configured Hub URL must be an absolute HTTP(S) origin");
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username || parsed.password || parsed.pathname !== "/" ||
+    parsed.search || parsed.hash
+  ) {
+    throw new Error("The configured Hub URL must be an absolute HTTP(S) origin");
+  }
+  return parsed.origin;
+}
+
 export function configuredHubOrigin(environment = process.env) {
   const rawHubUrl =
     environment.NEXT_PUBLIC_AUTH_BASE_URL ||
     environment.NEXT_PUBLIC_XMATRIX_HUB_URL ||
     DEFAULT_HUB_ORIGIN;
-
-  let hubUrl;
-  try {
-    hubUrl = new URL(rawHubUrl);
-  } catch {
-    throw new Error("The configured Hub URL must be an absolute HTTP(S) origin");
-  }
-  if (
-    (hubUrl.protocol !== "http:" && hubUrl.protocol !== "https:") ||
-    hubUrl.username || hubUrl.password || hubUrl.pathname !== "/" ||
-    hubUrl.search || hubUrl.hash
-  ) {
-    throw new Error("The configured Hub URL must be an absolute HTTP(S) origin");
-  }
-  return hubUrl.origin;
+  return parseOrigin(rawHubUrl);
 }
 
-export function configuredHubConnectSources(hubOrigin) {
-  const hubUrl = new URL(hubOrigin);
-  return [
-    hubUrl.origin,
-    `${hubUrl.protocol === "http:" ? "ws" : "wss"}://${hubUrl.host}`,
-  ];
+/**
+ * Every Hub/Auth origin the Web's CSP must permit in `connect-src`: when
+ * browser auth uses a dedicated origin (`NEXT_PUBLIC_AUTH_BASE_URL`, e.g.
+ * `https://auth.xmatrix.page`) alongside the API Hub (`NEXT_PUBLIC_XMATRIX_HUB_URL`),
+ * both origins are included.
+ */
+export function configuredHubConnectSources(hubOrigin, environment) {
+  const origins = new Set([parseOrigin(hubOrigin)]);
+  if (environment?.NEXT_PUBLIC_AUTH_BASE_URL) origins.add(parseOrigin(environment.NEXT_PUBLIC_AUTH_BASE_URL));
+  if (environment?.NEXT_PUBLIC_XMATRIX_HUB_URL) origins.add(parseOrigin(environment.NEXT_PUBLIC_XMATRIX_HUB_URL));
+  const sources = [];
+  for (const origin of origins) {
+    const url = new URL(origin);
+    sources.push(url.origin, `${url.protocol === "http:" ? "ws" : "wss"}://${url.host}`);
+  }
+  return sources;
 }

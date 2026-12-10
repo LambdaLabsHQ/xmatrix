@@ -30,7 +30,7 @@ export const COMPONENTS = ["hub", "web", "web-beta"];
 const PROFILE_KEYS = new Set(["schemaVersion", "name", "cloudflare", "billing", "hub", "web"]);
 const CLOUDFLARE_KEYS = new Set(["accountId"]);
 const HUB_KEYS = new Set([
-  "config", "workerName", "origin", "placementRegion", "workersDev", "previewUrls",
+  "config", "workerName", "origin", "authOrigin", "placementRegion", "workersDev", "previewUrls",
   "omitBindings", "hyperdrive", "vars",
 ]);
 const WEB_KEYS = new Set([
@@ -39,7 +39,7 @@ const WEB_KEYS = new Set([
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
 // URL and identity vars derived from profile fields or build metadata, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "AUTH_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL", "XMATRIX_SENTRY_RELEASE"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -134,7 +134,13 @@ export function resolveProfile(profile, env = process.env) {
   assertKnownKeys(profile.hub, HUB_KEYS, "hub");
   assertKnownKeys(profile.web, WEB_KEYS, "web");
   const hubOrigin = resolveOrigin(profile.hub.origin, "hub.origin", env);
+  const hubAuthOrigin = profile.hub.authOrigin === undefined
+    ? null
+    : resolveOrigin(profile.hub.authOrigin, "hub.authOrigin", env);
   const webOrigin = resolveOrigin(profile.web.origin, "web.origin", env);
+  if (hubAuthOrigin && [hubOrigin.origin, webOrigin.origin].includes(hubAuthOrigin.origin)) {
+    fail("hub.authOrigin must be its own origin");
+  }
 
   const hubVars = resolveMap(profile.hub.vars, "hub.vars", env);
   for (const key of Object.keys(hubVars)) {
@@ -166,7 +172,7 @@ export function resolveProfile(profile, env = process.env) {
   // there beside its app origin, and its canonical URLs name it. Signed-in surfaces stay at the app origin. The
   // stable Web's (`web.siteOrigin`) is the one search engines index; the beta Web's (`web.beta.siteOrigin`) shows
   // the site at an address of its own before a stable carries it.
-  const taken = [webOrigin.origin, hubOrigin.origin, beta?.origin];
+  const taken = [webOrigin.origin, hubOrigin.origin, hubAuthOrigin?.origin, beta?.origin];
   const siteOrigin = (value, where) => {
     if (value === undefined) return null;
     const site = resolveOrigin(value, where, env);
@@ -197,6 +203,7 @@ export function resolveProfile(profile, env = process.env) {
       config: profile.hub.config ?? "packages/hub/wrangler.toml",
       workerName: resolveValue(profile.hub.workerName, "hub.workerName", env),
       ...hubOrigin,
+      auth: hubAuthOrigin,
       placementRegion,
       workersDev: profile.hub.workersDev,
       previewUrls: profile.hub.previewUrls,
@@ -263,7 +270,10 @@ export function renderHubConfig(base, resolved, options = {}) {
   if (hub.placementRegion) rendered.placement = { region: hub.placementRegion };
   if (hub.workersDev !== undefined) rendered.workers_dev = hub.workersDev;
   if (hub.previewUrls !== undefined) rendered.preview_urls = hub.previewUrls;
-  rendered.routes = [{ pattern: hub.host, custom_domain: true }];
+  rendered.routes = [
+    { pattern: hub.host, custom_domain: true },
+    ...(hub.auth ? [{ pattern: hub.auth.host, custom_domain: true }] : []),
+  ];
   if (resolved.billing) rendered.alias = { ...config.alias, "@xmatrix/billing": resolved.billing.hub };
 
   const unusedHyperdrive = new Set(Object.keys(hub.hyperdrive));
@@ -283,6 +293,7 @@ export function renderHubConfig(base, resolved, options = {}) {
     ...hub.vars,
     APP_URL: resolved.web.origin,
     ...(resolved.web.beta ? { APP_BETA_URL: resolved.web.beta.origin } : {}),
+    ...(hub.auth ? { AUTH_URL: hub.auth.origin } : {}),
     HUB_URL: hub.origin,
     ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),
     ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
@@ -389,7 +400,7 @@ export function profileEnvironment(resolved, web = "web") {
     // The origin canonical URLs, the sitemap and robots name: this Web's site origin when it has one.
     NEXT_PUBLIC_SITE_URL: (target.site ?? target).origin,
     NEXT_PUBLIC_XMATRIX_WEB_CHANNEL: web === "web-beta" ? "beta" : "stable",
-    NEXT_PUBLIC_AUTH_BASE_URL: resolved.hub.origin,
+    NEXT_PUBLIC_AUTH_BASE_URL: resolved.hub.auth?.origin ?? resolved.hub.origin,
     NEXT_PUBLIC_XMATRIX_HUB_URL: resolved.hub.origin,
   };
 }

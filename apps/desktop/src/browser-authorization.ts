@@ -16,8 +16,8 @@ export interface BrowserAuthorizationRequest {
   redirectParam: string;
 }
 
-/** The one Hub that the beta and stable Webs both sign in through. */
-const HUB_ORIGIN = "https://xmatrix-hub.xmatrix.sh";
+/** The Hub origins that the beta and stable Webs sign in through (legacy .sh and dedicated .page auth alias). */
+const HUB_ORIGINS = new Set(["https://xmatrix-hub.xmatrix.sh", "https://auth.xmatrix.page"]);
 
 /** A Hub sign-in start page: on exactly the Hub's origin, or any local host in a development build. */
 export function hubSignInStartUrl(value: unknown, options: { allowLocal: boolean }): URL | null {
@@ -29,7 +29,7 @@ export function hubSignInStartUrl(value: unknown, options: { allowLocal: boolean
     return null;
   }
   const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  const allowed = url.origin === HUB_ORIGIN
+  const allowed = HUB_ORIGINS.has(url.origin)
     || (options.allowLocal && localHost && ["http:", "https:"].includes(url.protocol));
   return allowed && !url.username && !url.password && url.pathname === "/api/auth/app/start" ? url : null;
 }
