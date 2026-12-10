@@ -31,6 +31,7 @@ import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
 import { useAppPortalContainer } from "./app-portal-container";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { channelLabel } from "./reference-complete";
+import { replaceMarkdownBracketTargets } from "@xmatrix/core-mbt";
 import { InlineRowPreview } from "./inline-row-preview";
 import { referencePreview } from "./reference-preview";
 import { requestSummary } from "./request-summary";
@@ -373,10 +374,16 @@ const MAX_PAGE_CHIP_TITLE_CHARS = 64;
 export function sanitizePageChipTitle(raw: string | undefined): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return "Page";
-  const cleaned = trimmed
-    .replace(/^#{1,6}\s+/u, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, (_m, alt: string) => alt.trim() || "Image")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+  const withoutImages = replaceMarkdownBracketTargets(trimmed.replace(/^#{1,6}\s+/u, ""), {
+    isImage: true,
+    allowEmptyLabel: true,
+    replace: (alt) => alt.trim() || "Image",
+  });
+  const cleaned = replaceMarkdownBracketTargets(withoutImages, {
+    isImage: false,
+    allowEmptyLabel: false,
+    replace: (label) => label,
+  })
     .replace(/\s+/gu, " ")
     .trim();
   if (!cleaned) return "Page";

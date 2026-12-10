@@ -1,5 +1,6 @@
 "use client";
 
+import { plainPreviewText } from "@xmatrix/protocol";
 import { commentBodyForPreview } from "./reduction-request";
 import type {
   WorkspaceSearchResult,
@@ -441,7 +442,7 @@ export function buildWorkspaceSearchResults({
   for (const channel of channels) {
     const last = channel.lastMessage;
     if (!last?.messageId || seenMessages.has(last.messageId)) continue;
-    const preview = commentBodyForPreview(last.bodyPreview ?? "");
+    const preview = plainPreviewText(last.bodyPreview ?? "");
     const searchable = normalizeChannelSearchText([
       preview,
       last.from?.label,
