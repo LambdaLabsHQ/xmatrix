@@ -187,3 +187,138 @@ test("the + keeps the 16px gutter and the content line its 30px, whatever side g
     }).toBeLessThan(0.5);
   }
 });
+
+test("opening a Flow or Memory page and swiping back keeps the top wood plaque cast shadow continuous", async ({ page }) => {
+  const now = "2026-12-10T22:00:00.000Z";
+  const mobilePage = {
+    pageId: "p-shadow",
+    parentPageId: null,
+    title: "Mobile Design Notes",
+    position: "V",
+    accessMode: "open",
+    headRevision: 3,
+    agentSuggestOnly: false,
+    canEdit: true,
+    updatedAt: now,
+    publishedAt: null,
+  };
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, summary: "Keep wood cast shadow continuous." }],
+  });
+  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [mobilePage] });
+  await fixtureJson(page, "page-document", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-shadow$/u, {
+    page: {
+      ...mobilePage,
+      body: "# Mobile Design Notes\n\nBody text.\n",
+      revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: now },
+    },
+  });
+  await fixtureJson(page, "page-live", /\/pages\/[^/]+\/live$/u, {
+    protocol: "xmatrix-page-v2.ticket",
+    socketPath: "/ws/pages/space-personal/p-shadow",
+    canEdit: true,
+    headRevision: 3,
+  });
+  await fixtureJson(page, "page-links", /\/page-links\?.*$/u, { links: [] });
+
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("mobile-flow-list").getByText("general", { exact: true }).first()).toBeVisible();
+
+  const observeTransitionShadow = () => page.evaluate(() => {
+    const capture = { sawTransition: false, shadowOk: false, bandBg: "" };
+    (window as typeof window & { __woodShadowCapture?: typeof capture }).__woodShadowCapture = capture;
+    const inspect = () => {
+      const shell = document.querySelector<HTMLElement>(".xmatrix-app-shell");
+      if (!shell?.hasAttribute("data-list-transition")) return;
+      capture.sawTransition = true;
+      const liveBar = document.querySelector<HTMLElement>(".app-topbar:not(.app-list-transition-target)");
+      const shadow = liveBar?.querySelector<HTMLElement>(":scope > .app-wood-sign-morph-shadow");
+      const board = liveBar?.querySelector<HTMLElement>(".app-mobile-back-sign, .app-mobile-space-trigger, .app-mobile-title");
+      const band = document.querySelector<HTMLElement>(".app-list-transition-band");
+      if (band) capture.bandBg = band.style.background;
+      if (!shadow || !board) return;
+      const shadowStyle = getComputedStyle(shadow);
+      const boardStyle = getComputedStyle(board);
+      const shadowRect = shadow.getBoundingClientRect();
+      const boardRect = board.getBoundingClientRect();
+      if (
+        shadowStyle.clipPath === "none"
+        && shadowStyle.boxShadow.includes("12px 22px -12px")
+        && shadowStyle.visibility === "visible"
+        && Number(boardStyle.zIndex) > Number(shadowStyle.zIndex)
+        && Math.abs(shadowRect.left - boardRect.left) <= 1.5
+        && Math.abs(shadowRect.top - boardRect.top) <= 1.5
+        && Math.abs(shadowRect.height - boardRect.height) <= 1.5
+        && shadow.getAnimations().length > 0
+      ) {
+        capture.shadowOk = true;
+      }
+    };
+    const observer = new MutationObserver(() => {
+      inspect();
+      requestAnimationFrame(inspect);
+    });
+    observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["data-list-transition"] });
+    (window as typeof window & { __woodShadowDisconnect?: () => void }).__woodShadowDisconnect = () => observer.disconnect();
+  });
+
+  const readTransitionCapture = () => page.evaluate(() => {
+    const win = window as typeof window & {
+      __woodShadowCapture?: { sawTransition: boolean; shadowOk: boolean; bandBg: string };
+      __woodShadowDisconnect?: () => void;
+    };
+    win.__woodShadowDisconnect?.();
+    return win.__woodShadowCapture;
+  });
+
+  // 1. Open Flow from Flow list
+  await observeTransitionShadow();
+  await page.getByTestId("mobile-flow-list").getByText("general", { exact: true }).first().tap();
+  await screenChangeLanded(page);
+  const flowCapture = await readTransitionCapture();
+  expect(flowCapture).toMatchObject({ sawTransition: true, shadowOk: true, bandBg: "var(--app-mobile-head-paper)" });
+  await expect(page.locator(".app-wood-sign-morph-shadow")).toHaveCount(0);
+  await expect(topbar(page).locator(".app-mobile-back-sign")).toHaveCSS("clip-path", "none");
+  expect(await topbar(page).locator(".app-mobile-back-sign").evaluate((el) => getComputedStyle(el).boxShadow)).toContain("12px 22px -12px");
+
+  // 2. Interactive edge-swipe back holds the unclipped shadow plate while dragging
+  const swipeShadow = await page.evaluate(() => {
+    const gesture = (window as typeof window & {
+      __xmatrixBackGesture?: { begin: () => boolean; move: (dx: number) => void; end: (back: boolean, speed: number) => void };
+    }).__xmatrixBackGesture;
+    if (!gesture?.begin()) return null;
+    gesture.move(140);
+    const liveBar = document.querySelector<HTMLElement>(".app-topbar:not(.app-list-transition-target)");
+    const shadow = liveBar?.querySelector<HTMLElement>(":scope > .app-wood-sign-morph-shadow");
+    const result = shadow ? {
+      clipPath: getComputedStyle(shadow).clipPath,
+      boxShadow: getComputedStyle(shadow).boxShadow,
+      width: Math.round(shadow.getBoundingClientRect().width),
+      anims: shadow.getAnimations().length,
+    } : null;
+    gesture.end(true, 900);
+    return result;
+  });
+  expect(swipeShadow).not.toBeNull();
+  expect(swipeShadow!.clipPath).toBe("none");
+  expect(swipeShadow!.boxShadow).toContain("12px 22px -12px");
+  expect(swipeShadow!.width).toBeGreaterThan(80);
+  expect(swipeShadow!.anims).toBeGreaterThan(0);
+  await screenChangeLanded(page);
+  await expect(page.locator(".app-wood-sign-morph-shadow")).toHaveCount(0);
+
+  // 3. Switch to Memory tab and open a Memory page
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory" }).tap();
+  await screenChangeLanded(page);
+  await expect(page.getByRole("button", { name: "Mobile Design Notes" })).toBeVisible();
+
+  await observeTransitionShadow();
+  await page.getByRole("button", { name: "Mobile Design Notes" }).tap();
+  await screenChangeLanded(page);
+  const memoryCapture = await readTransitionCapture();
+  expect(memoryCapture).toMatchObject({ sawTransition: true, shadowOk: true });
+  await expect(page.locator(".app-wood-sign-morph-shadow")).toHaveCount(0);
+  await expect(topbar(page).locator(".app-mobile-back-sign")).toHaveCSS("clip-path", "none");
+  expect(await topbar(page).locator(".app-mobile-back-sign").evaluate((el) => getComputedStyle(el).boxShadow)).toContain("12px 22px -12px");
+});
