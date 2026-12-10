@@ -41,6 +41,7 @@ import { appAddressHref } from "@/lib/app-address";
 import { currentWebBuildId } from "@/lib/web-release-meta";
 import { announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
+import { InvocationInspectorProvider } from "./invocation-inspector-context";
 import { channelRecentActivityMs } from "./workspace-shell-helpers-extra";
 import { CrossSpaceReadCard, useChannelPendingCrossSpaceReads } from "./cross-space-read-card";
 import { useQueries, useQuery } from "@tanstack/react-query";
@@ -2061,13 +2062,37 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const canDeleteSelectedChannel = Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
     ["owner", "admin"].includes(transferSpaceRole(space, user?.id ?? "") ?? "")));
   const [mobileDetailsOverlayMode, setMobileDetailsOverlayMode] = useState<"details" | "collaborators">("details");
+  const inspectorOpenedOverlayRef = useRef(false);
   const openMobileDetailsOverlay = useStableCallback(() => {
+    inspectorOpenedOverlayRef.current = false;
     setMobileDetailsOverlayMode("details");
     openMobileChannelDetails();
   });
   const openMobileCollaboratorsOverlay = useStableCallback(() => {
+    inspectorOpenedOverlayRef.current = false;
     setMobileDetailsOverlayMode("collaborators");
     openMobileChannelDetails();
+  });
+  const ensureDetailsVisibleForInspector = useStableCallback(() => {
+    const canDockNow = !companion && isDesktopDetailsRailViewport;
+    if (canDockNow) {
+      if (!desktopDetailsOpen) {
+        setDesktopDetailsOpen(true);
+        writeStoredDesktopChannelDetailsOpen(true);
+      }
+      return;
+    }
+    if (!mobileChannelDetailsOpen) {
+      inspectorOpenedOverlayRef.current = true;
+      setMobileDetailsOverlayMode("details");
+      openMobileChannelDetails();
+    }
+  });
+  const dismissInspectorOverlay = useStableCallback(() => {
+    if (inspectorOpenedOverlayRef.current) {
+      inspectorOpenedOverlayRef.current = false;
+      closeMobileChannelDetails();
+    }
   });
   const toggleSelectedMembers = useStableCallback(() => {
     if (mobileChannelDetailsOpen) closeMobileChannelDetails();
@@ -2715,7 +2740,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const draftModeLabel = newConversationMode === "closed"
       ? "Closed: only people you add can see it"
       : "Open: everyone in the Space can see it";
-    return (
+    const surface = (
   <DocumentSurface
     className={cn(
       "overflow-hidden",
@@ -3006,6 +3031,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </AnimationActivityScope>
   </DocumentSurface>
     );
+    if (placement === "main" && !companion) {
+      return (
+        <InvocationInspectorProvider
+          scopeKey={selectedChannelId}
+          viewportKey={isDesktopDetailsRailViewport ? "desktop" : "mobile"}
+          onEnsureVisible={ensureDetailsVisibleForInspector}
+          onDismissOverlay={dismissInspectorOverlay}
+        >
+          {surface}
+        </InvocationInspectorProvider>
+      );
+    }
+    return surface;
   };
   const channelConversationSurface = view === "messages" || inlinePopover ? renderConversationSurface("main") : null;
 
