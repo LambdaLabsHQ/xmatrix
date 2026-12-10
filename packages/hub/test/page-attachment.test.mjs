@@ -96,7 +96,7 @@ test("image-only and summon-only messages skip Jev auto-linking completely", asy
   });
   for (const body of [
     "![image.png](attachment:1)\n\n@antigravity",
-    "![image.png](attachment:1)\n\n@antigravity:1 machine:srv2018194 model:gemini-4-neon-high",
+    "![image.png](attachment:1)\n\n@antigravity:1 machine:build01 model:gemini-4-neon-high",
     "@auto machine:build01",
   ]) {
     const result = await attachConversationToPage({
@@ -121,7 +121,7 @@ test("auto-linking strips attachment images and summons from message and sanitiz
     env: {},
     conversationId: "conv-2",
     actorUserId: "u1",
-    body: "![image.png](attachment:1)\n\n普通打字没有唤醒离线 agent @antigravity:1 machine:srv2018194 model:gemini-4-neon-high",
+    body: "![image.png](attachment:1)\n\n普通打字没有唤醒离线 agent @antigravity:1 machine:build01 model:gemini-4-neon-high",
     pages,
     evaluate: async (input) => {
       asked = input;
