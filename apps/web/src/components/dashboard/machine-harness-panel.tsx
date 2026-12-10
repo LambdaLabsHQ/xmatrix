@@ -5,6 +5,7 @@ import { ChevronDown, Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HARNESS_ACTION_SETTLE_MS, harnessCommandLabel, harnessTooOld, type AgentPreset, type HarnessAction, type HarnessActionStatus, type SerializedMachineDaemon } from "@xmatrix/protocol";
 import { Button } from "@/components/ui/button";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
@@ -143,12 +144,15 @@ export function MachineHarnessPanel({ daemon, token, spaceId, agentOn, onOpenAge
   onOperation?: (doing: string | null) => void;
 }) {
   const { user } = useAuth();
+  const paneActive = useAnimationActivity();
   const [notice, setNotice] = useState<string | null>(null);
   const userId = user?.id ?? "anonymous";
   const daemonKey = useMemo(() => xmatrixQueryKeys.domain({ userId }, "machine-daemons", []), [userId]);
   const daemons = useQuery({ queryKey: daemonKey,
-    queryFn: ({ signal }) => fetchMachineDaemons(token!, signal), enabled: Boolean(token && daemon),
-    staleTime: 15_000, refetchInterval: 15_000, refetchIntervalInBackground: false });
+    queryFn: ({ signal }) => fetchMachineDaemons(token!, signal), enabled: Boolean(token && daemon && paneActive),
+    staleTime: 15_000,
+    refetchInterval: () => paneActive && (typeof document === "undefined" || !document.hidden) ? 15_000 : false,
+    refetchIntervalInBackground: false });
   const current = daemons.data ? daemons.data.find((item) => item.id === daemon?.id) : daemon;
   const state = machineHarnessState(current, user?.id);
   const context = { token, userId, daemonKey, current, canManage: state.canManage, onNotice: setNotice };

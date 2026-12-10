@@ -1856,13 +1856,17 @@ test "mobile dock exclusivity prevents dual docks across every lifecycle phase" 
   assert_eq(child_exit.wait_for_render_before_slide, true)
 }
 
-test "iOS thermal runtime policy caps clocks, blur, idle animations, and redundant HTTP polling" {
-  // Active iOS pane with live WS push: zero blur, zero idle anim, zero HTTP poll, 5s clock floor, 50ms stream coalesce.
+test "iOS thermal runtime policy caps clocks, blur, idle animations, bandwidth, and redundant HTTP polling" {
+  // Active iOS pane with live WS push: zero blur, zero idle anim, zero HTTP poll,
+  // zero background prefetch, 5s clock floor, 100ms stream/WS coalesce, 5s Hub digest.
   let ios_live = @core.ios_thermal_runtime_policy(true, true, true, 1000)
   assert_eq(ios_live.effective_clock_ms, 5000)
   assert_eq(ios_live.allow_http_history_poll, false)
   assert_eq(ios_live.allow_composer_hint_rotation, false)
-  assert_eq(ios_live.stream_coalesce_ms, 50)
+  assert_eq(ios_live.stream_coalesce_ms, 100)
+  assert_eq(ios_live.ws_packet_coalesce_ms, 100)
+  assert_eq(ios_live.hub_presence_digest_ms, 5000)
+  assert_eq(ios_live.allow_background_prefetch, false)
   assert_eq(ios_live.allow_backdrop_blur, false)
   assert_eq(ios_live.allow_decorative_idle_animation, false)
 
@@ -1870,12 +1874,14 @@ test "iOS thermal runtime policy caps clocks, blur, idle animations, and redunda
   let ios_offline = @core.ios_thermal_runtime_policy(true, false, true, 30000)
   assert_eq(ios_offline.effective_clock_ms, 30000)
   assert_eq(ios_offline.allow_http_history_poll, true)
+  assert_eq(ios_offline.allow_background_prefetch, false)
 
-  // Inactive pane suspends all clocks, polling, and animations on every platform.
+  // Inactive pane suspends all clocks, polling, prefetches, and animations on every platform.
   let inactive = @core.ios_thermal_runtime_policy(false, false, false, 1000)
   assert_eq(inactive.effective_clock_ms, 0)
   assert_eq(inactive.allow_http_history_poll, false)
   assert_eq(inactive.allow_composer_hint_rotation, false)
+  assert_eq(inactive.allow_background_prefetch, false)
   assert_eq(inactive.allow_decorative_idle_animation, false)
 
   // Active desktop/browser preserves full clock cadence and visual effects, still skips HTTP poll when WS is live.
@@ -1883,6 +1889,31 @@ test "iOS thermal runtime policy caps clocks, blur, idle animations, and redunda
   assert_eq(desktop.effective_clock_ms, 1000)
   assert_eq(desktop.allow_http_history_poll, false)
   assert_eq(desktop.allow_composer_hint_rotation, true)
+  assert_eq(desktop.allow_background_prefetch, true)
   assert_eq(desktop.allow_backdrop_blur, true)
   assert_eq(desktop.stream_coalesce_ms, 16)
+  assert_eq(desktop.ws_packet_coalesce_ms, 16)
+  assert_eq(desktop.hub_presence_digest_ms, 1000)
+
+  // Hub mobile fanout: focused mobile drops unfocused presence, unfocused edit bodies,
+  // and unfocused non-attention events, while keeping focused channel and direct mentions.
+  let mobile_focused_other = @core.ios_hub_mobile_fanout_policy(true, true, false, true, false)
+  assert_eq(mobile_focused_other.deliver_unfocused_presence, false)
+  assert_eq(mobile_focused_other.deliver_message_update, false)
+  assert_eq(mobile_focused_other.deliver_observable_event, false)
+  assert_eq(mobile_focused_other.digest_interval_ms, 5000)
+
+  let mobile_focused_same = @core.ios_hub_mobile_fanout_policy(true, true, true, true, false)
+  assert_eq(mobile_focused_same.deliver_message_update, true)
+  assert_eq(mobile_focused_same.deliver_observable_event, true)
+
+  let mobile_mention = @core.ios_hub_mobile_fanout_policy(true, true, false, false, true)
+  assert_eq(mobile_mention.deliver_observable_event, true)
+  assert_eq(mobile_mention.deliver_message_update, true)
+
+  let desktop_other = @core.ios_hub_mobile_fanout_policy(false, true, false, true, false)
+  assert_eq(desktop_other.deliver_unfocused_presence, true)
+  assert_eq(desktop_other.deliver_message_update, true)
+  assert_eq(desktop_other.deliver_observable_event, true)
+  assert_eq(desktop_other.digest_interval_ms, 1000)
 }

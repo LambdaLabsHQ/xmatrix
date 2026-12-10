@@ -278,3 +278,12 @@ test("heartbeat pings pause while document.hidden is true so backgrounded mobile
   await flush();
   assert.deepEqual(sockets[0].sent, ["ping"], "heartbeat resumes once visible");
 });
+
+test("inbound traffic skips redundant radio heartbeat pings until the socket is actually idle", async (t) => {
+  const { sockets } = await opened(t);
+  sockets[0].receive("data");
+  t.mock.timers.tick(25_000);
+  assert.deepEqual(sockets[0].sent, [], "recent inbound frame proves liveness without a ping");
+  t.mock.timers.tick(25_000);
+  assert.deepEqual(sockets[0].sent, ["ping"], "a full silent heartbeat interval still probes");
+});

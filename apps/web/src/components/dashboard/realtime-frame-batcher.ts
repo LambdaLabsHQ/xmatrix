@@ -1,5 +1,5 @@
 import type { HumanServerMessage } from "@xmatrix/protocol";
-import { HUMAN_PACKET_MS, isDeferredHumanFrame } from "../../lib/connectivity/human-frame-packets";
+import { HUMAN_PACKET_MS, isDeferredHumanFrame, resolveHumanPacketMs } from "../../lib/connectivity/human-frame-packets";
 
 /**
  * Applies a burst of realtime frames as one update.
@@ -35,9 +35,11 @@ export function createRealtimeFrameBatcher<T>(options: {
   batchKey: (frame: T) => string | null;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
+  flushMs?: number;
 }): RealtimeFrameBatcher<T> {
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
   const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+  const flushMs = resolveHumanPacketMs(options.flushMs);
   let waiting = new Map<string, T>();
   let timer: unknown = null;
 
@@ -66,7 +68,7 @@ export function createRealtimeFrameBatcher<T>(options: {
       // A replacing report is now the newest: it moves behind the others.
       waiting.delete(key);
       waiting.set(key, frame);
-      if (timer === null) timer = setTimer(flush, REALTIME_FLUSH_MS);
+      if (timer === null) timer = setTimer(flush, flushMs);
     },
     flush,
     dispose() {
