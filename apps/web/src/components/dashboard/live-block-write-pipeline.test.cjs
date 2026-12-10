@@ -426,3 +426,32 @@ test("createLiveBlockWriteLoop invokes onIdle for synchronous commits and recove
   assert.equal(asyncIdle, 1);
   failingLoop.stop();
 });
+
+test("createLiveBlockWriteLoop preserves armed settle timers across no-op submits and synchronous re-arms", async () => {
+  let settleFired = 0;
+  let commitMode = "silent_crdt";
+  const loop = createLiveBlockWriteLoop({
+    execute: (req) => {
+      if (commitMode === "silent_crdt" && req.reason === "pause" && !req.settleEditNotify) {
+        commitMode = "noop";
+        // Simulate Stage 1 synchronous CRDT flush arming the 3.5s settle timer inside execute().
+        loop.scheduleSettle(20, () => {
+          settleFired += 1;
+        });
+        return true;
+      }
+      // Simulate OS-window blur firing `commitIfDirty("pause", false)` when body is already saved -> noop (false).
+      return false;
+    },
+    onIdle: () => {},
+  });
+
+  // 1) Stage 1 synchronous flush arms settle timer; submit() must NOT cancel the newly armed timer.
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), true);
+  // 2) No-op pause submit (e.g. OS-window blur / voice dictation HUD) must NOT kill the armed settle timer.
+  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(settleFired, 1, "armed edit-notify settle timer must survive synchronous arming and subsequent no-op submits");
+  loop.stop();
+});
