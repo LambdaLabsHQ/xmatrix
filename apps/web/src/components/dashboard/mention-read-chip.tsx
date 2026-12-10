@@ -526,27 +526,40 @@ export function MentionReadChip({
  * target marked where it sits, the way a summon's conditions are. Its result
  * is the connector's reply.
  */
-/** A connector command as written: `@provider:action:` with its target marked, then its arguments. */
-export function ConnectorCommandLabel({ invocation, text }: { invocation: ConnectorInvocation; text: string }) {
+/** A connector command as written: `@provider:action:` with clean typographic hierarchy for target and arguments. */
+export function ConnectorCommandLabel({ invocation, text, showIcon = false }: {
+  invocation: ConnectorInvocation;
+  text: string;
+  /** Glues the App mark to the opening `@` so narrow mobile widths never leave an orphan icon line. */
+  showIcon?: boolean;
+}) {
   const at = (offset: number) => Math.min(text.length, offset - invocation.start);
   const target = invocation.target;
+  const prefix = text.slice(0, at(target?.start ?? invocation.commandEnd));
+  const leadChar = showIcon && prefix.length > 0 ? prefix.slice(0, 1) : "";
+  const restPrefix = showIcon && prefix.length > 0 ? prefix.slice(1) : prefix;
   return <>
-    {text.slice(0, at(target?.start ?? invocation.commandEnd))}
-    {target ? <span className={SUMMON_CONDITION_CLASS}>{text.slice(at(target.start), at(target.end))}</span> : null}
+    {showIcon ? (
+      <span className="whitespace-nowrap">
+        <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true" contentEditable={false}>
+          <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
+            <MentionChipFace of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
+          </span>
+        </span>
+        {leadChar ? <span className="app-connector-command-prefix font-medium opacity-75">{leadChar}</span> : null}
+      </span>
+    ) : null}
+    {restPrefix ? <span className="app-connector-command-prefix font-medium opacity-75">{restPrefix}</span> : null}
+    {target ? <span className="app-connector-command-target font-semibold">{text.slice(at(target.start), at(target.end))}</span> : null}
     {at(invocation.commandEnd) < text.length
-      ? <span className="app-connector-command-arguments font-normal">{text.slice(at(invocation.commandEnd))}</span> : null}
+      ? <span className="app-connector-command-arguments font-normal opacity-80">{text.slice(at(invocation.commandEnd))}</span> : null}
   </>;
 }
 
 export function ConnectorCommandChip({ invocation, text }: { invocation: ConnectorInvocation; text: string }) {
   return (
     <span className={`${MENTION_CHIP_CLASS} app-connector-command-chip`} data-connector={invocation.provider}>
-      <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true">
-        <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
-          <MentionChipFace of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
-        </span>
-      </span>
-      <span className={MENTION_CHIP_LABEL_CLASS}><ConnectorCommandLabel invocation={invocation} text={text} /></span>
+      <span className={MENTION_CHIP_LABEL_CLASS}><ConnectorCommandLabel invocation={invocation} text={text} showIcon /></span>
     </span>
   );
 }

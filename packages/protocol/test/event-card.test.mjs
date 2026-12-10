@@ -31,3 +31,122 @@ test("a Stripe message from before cards reads back into the same card", async (
   for (const other of ["**Payment succeeded** — 10.00 USD\n[pi_1](https://dashboard.stripe.com/payments/pi_1)", "**Stripe** — hello", ""])
     assert.equal(legacyStripeEventFacts(other), undefined);
 });
+
+test("eventCardOf validates optional provider and excerpt fields while omitting absent ones", () => {
+  const words = value => ({ en: value, zh: value });
+  const card = eventCardOf({
+    [EVENT_CARD_METADATA_KEY]: {
+      tone: "bad",
+      provider: "appstoreconnect",
+      title: words("App Review rejected"),
+      excerpt: "  Guideline 2.1 - Performance  ",
+      meta: [words("sh.xmatrix.app")],
+    },
+  });
+  assert.deepEqual(card, {
+    tone: "bad",
+    provider: "appstoreconnect",
+    title: words("App Review rejected"),
+    excerpt: "Guideline 2.1 - Performance",
+    meta: [words("sh.xmatrix.app")],
+  });
+  // Invalid provider id is dropped cleanly.
+  const stripped = eventCardOf({
+    [EVENT_CARD_METADATA_KEY]: { tone: "plain", provider: "INVALID PROVIDER!", title: words("Update"), meta: [] },
+  });
+  assert.equal("provider" in stripped, false);
+});
+
+test("appStoreConnectEventCard humanizes states, tones, and bilingual labels", async () => {
+  const { appStoreConnectEventCard, legacyConnectorEventCard } = await import("../dist/index.js");
+  const url = "https://appstoreconnect.apple.com/apps/6766625147/distribution";
+
+  const waiting = appStoreConnectEventCard({
+    kind: "version",
+    app: "sh.xmatrix.app",
+    previous: "READY_FOR_REVIEW",
+    next: "WAITING_FOR_REVIEW",
+    url,
+  });
+  assert.equal(waiting.tone, "plain");
+  assert.equal(waiting.provider, "appstoreconnect");
+  assert.deepEqual(waiting.title, { en: "Waiting for review", zh: "等待审核" });
+  assert.deepEqual(waiting.note, {
+    en: "Submitted; waiting for App Review · From Ready for review",
+    zh: "已提交，等待 App Store 审核 · 原状态：待送审",
+  });
+  assert.deepEqual(waiting.meta, [
+    { en: "sh.xmatrix.app", zh: "sh.xmatrix.app" },
+    { en: "App Store version", zh: "App Store 版本" },
+  ]);
+  assert.deepEqual(waiting.link, { url, label: { en: "Open in App Store Connect", zh: "在 App Store Connect 中查看" } });
+
+  const approved = appStoreConnectEventCard({
+    kind: "version",
+    app: "sh.xmatrix.app",
+    previous: "IN_REVIEW",
+    next: "PENDING_DEVELOPER_RELEASE",
+    url,
+  });
+  assert.equal(approved.tone, "good");
+  assert.equal(approved.title.en, "Approved · ready to release");
+
+  const rejected = appStoreConnectEventCard({ kind: "version", app: "sh.xmatrix.app", next: "REJECTED" });
+  assert.equal(rejected.tone, "bad");
+
+  // Historical App Store Connect messages parse back into the exact same rich card.
+  const legacy = legacyConnectorEventCard(
+    "app:appstoreconnect",
+    [
+      "**App Store Connect · sh.xmatrix.app** — Version state DEVELOPER_REJECTED → PREPARE_FOR_SUBMISSION",
+      url,
+    ].join("\n"),
+  );
+  assert.deepEqual(legacy, appStoreConnectEventCard({
+    kind: "version",
+    app: "sh.xmatrix.app",
+    previous: "DEVELOPER_REJECTED",
+    next: "PREPARE_FOR_SUBMISSION",
+    url,
+  }));
+});
+
+test("genericConnectorEventCard and legacyConnectorEventCard unify all connector event messages", async () => {
+  const { genericConnectorEventCard, legacyConnectorEventCard } = await import("../dist/index.js");
+
+  const vercel = genericConnectorEventCard({
+    providerId: "vercel",
+    providerLabel: "Vercel · xmatrix-web",
+    feature: "succeeded",
+    title: "production deployment ready",
+    url: "https://vercel.com/team/xmatrix-web/dpl_1",
+  });
+  assert.equal(vercel.tone, "good");
+  assert.equal(vercel.provider, "vercel");
+  assert.equal(vercel.title.en, "Production deployment ready");
+  assert.deepEqual(vercel.meta, [{ en: "xmatrix-web", zh: "xmatrix-web" }]);
+  assert.equal(vercel.link?.label.en, "Open in Vercel");
+
+  const gcpLegacy = legacyConnectorEventCard(
+    "app:gcp",
+    [
+      "**Google Cloud** — 🔴 Fired · High CPU",
+      "https://console.cloud.google.com/monitoring/alerting/incidents/inc-1?project=prod-1",
+      "prod-1 · gce_instance · web-1",
+      "```",
+      "CPU above 95% for 5m",
+      "```",
+    ].join("\n"),
+  );
+  assert.equal(gcpLegacy?.tone, "bad");
+  assert.equal(gcpLegacy?.provider, "gcp");
+  assert.equal(gcpLegacy?.title.en, "Fired · High CPU");
+  assert.equal(gcpLegacy?.excerpt, "CPU above 95% for 5m");
+  assert.equal(gcpLegacy?.link?.label.en, "Open in Google Cloud");
+
+  // Providers with dedicated cards and plain prose are never hijacked.
+  assert.equal(legacyConnectorEventCard("app:github", "**GitHub** — PR #1 opened"), undefined);
+  assert.equal(legacyConnectorEventCard("app:stripe", "**Stripe** — Payment succeeded"), undefined);
+  assert.equal(legacyConnectorEventCard("app:gmail", "**Gmail** — New message"), undefined);
+  assert.equal(legacyConnectorEventCard("app:vercel", "Plain message without header"), undefined);
+});
