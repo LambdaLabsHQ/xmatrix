@@ -295,6 +295,7 @@ export const SPACE_PURGE_STEPS: readonly { table: string; predicate: string }[] 
     "data.user_space_locale_preferences", "data.idempotency_keys", "data.outbox",
     "control.agent_registration_enrollments", "control.channel_space_directory",
     "control.channel_space_routes", "control.entity_space_routes",
+    "control.public_share_routes",
     "control.registration_execution_allocations",
     "control.registration_preparation_cancellations", "control.user_space_membership_routes",
     "control.user_space_memberships", "control.space_shard_movements",

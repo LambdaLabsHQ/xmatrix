@@ -3,6 +3,7 @@ import type { ChannelGuestRecord, ChannelSharingState } from "@xmatrix/protocol"
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { inActiveSpace } from "./page-control.js";
+import { PostgresPublicShareRouteDirectory, resolvePublicSlugUpdate } from "./public-share-routes.js";
 import { SpaceControlError } from "./space-control.js";
 
 export type { ChannelGuestRecord, ChannelSharingState };
@@ -23,6 +24,8 @@ export interface ChannelReaderBlockRow {
 export interface ChannelReaderMeta {
   readonly spaceId: string;
   readonly channelId: string;
+  readonly publicId?: string | null;
+  readonly publicSlug?: string | null;
   readonly spaceName: string;
   readonly title: string;
   readonly updatedAt: string;
@@ -37,6 +40,8 @@ interface ChannelShareRow extends QueryResultRow {
   name: string;
   mode: string;
   published_at: Date | string | null;
+  public_id?: string | null;
+  public_slug?: string | null;
   agent_suggest_only: boolean;
   updated_at: Date | string;
 }
@@ -66,9 +71,9 @@ async function queryChannelWithSpace(
     ? "c.mode = 'open' AND c.published_at IS NOT NULL"
     : "c.mode <> 'deleted'";
   const rows = await tx.query<ChannelShareRow & { space_name: string }>({
-    name: requirePublic ? "channel_sharing_public_meta_v1" : "channel_sharing_shared_meta_v1",
-    text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.agent_suggest_only, c.updated_at,
-        s.name AS space_name
+    name: requirePublic ? "channel_sharing_public_meta_v2" : "channel_sharing_shared_meta_v2",
+    text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.public_id, c.public_slug,
+        c.agent_suggest_only, c.updated_at, s.name AS space_name
       FROM data.channels c
       JOIN data.spaces s ON s.space_id = c.space_id
       WHERE c.space_id = $1 AND c.channel_id = $2 AND ${filter}
@@ -108,8 +113,8 @@ async function loadChannelRow(
   lock = false,
 ): Promise<ChannelShareRow> {
   const [row] = await tx.query<ChannelShareRow>({
-    name: lock ? "channel_sharing_channel_lock_v1" : "channel_sharing_channel_read_v1",
-    text: `SELECT channel_id, space_id, name, mode, published_at, agent_suggest_only, updated_at
+    name: lock ? "channel_sharing_channel_lock_v2" : "channel_sharing_channel_read_v2",
+    text: `SELECT channel_id, space_id, name, mode, published_at, public_id, public_slug, agent_suggest_only, updated_at
       FROM data.channels
       WHERE space_id = $1 AND channel_id = $2 AND mode <> 'deleted'
       LIMIT 1${lock ? " FOR UPDATE" : ""}`,
@@ -190,6 +195,8 @@ function serializeSharing(row: ChannelShareRow, guests: readonly ChannelGuestRec
     mode,
     published,
     publishedAt: published && row.published_at ? toIsoString(row.published_at) : null,
+    publicId: row.public_id ?? null,
+    publicSlug: row.public_slug ?? null,
     agentSuggestOnly: Boolean(row.agent_suggest_only),
     guests,
   };
@@ -206,7 +213,42 @@ class ChannelSharingSpaceError extends SpaceControlError {
  * external email guests, and Agent suggest-only mode (M3B).
  */
 export class PostgresChannelSharingRepository {
-  constructor(private readonly database: AuthorityDatabase) {}
+  private readonly publicShareRoutes: PostgresPublicShareRouteDirectory;
+
+  constructor(private readonly database: AuthorityDatabase) {
+    this.publicShareRoutes = new PostgresPublicShareRouteDirectory(database);
+  }
+
+  private async ensureChannelPublicId(
+    requestId: string,
+    spaceId: string,
+    channelId: string,
+    existing?: string | null,
+  ): Promise<string> {
+    const minted = await this.publicShareRoutes.ensureRoute(
+      { requestId, operation: "channel-sharing.public_route.ensure" },
+      { kind: "channel", spaceId, targetId: channelId, preferredPublicId: existing },
+    );
+    if (existing === minted) return minted;
+    const saved = await this.run(requestId, "channel-sharing.public_id.persist", spaceId, async (tx) => {
+      const [row] = await tx.query<QueryResultRow & { public_id: string | null }>({
+        name: "channel_sharing_public_id_persist_v1",
+        text: `UPDATE data.channels SET public_id = COALESCE(public_id, $3)
+          WHERE space_id = $1 AND channel_id = $2
+          RETURNING public_id`,
+        values: [spaceId, channelId, minted],
+        maxRows: 1,
+      });
+      return row?.public_id ?? minted;
+    });
+    if (saved !== minted) {
+      return this.publicShareRoutes.ensureRoute(
+        { requestId, operation: "channel-sharing.public_route.sync" },
+        { kind: "channel", spaceId, targetId: channelId, preferredPublicId: saved },
+      );
+    }
+    return saved;
+  }
 
   private run<T>(
     requestId: string,
@@ -217,13 +259,22 @@ export class PostgresChannelSharingRepository {
     return inActiveSpace(this.database, { requestId, operation, spaceId }, ChannelSharingSpaceError, fn);
   }
 
+  private async withPublishedPublicId(
+    requestId: string,
+    state: ChannelSharingState,
+  ): Promise<ChannelSharingState> {
+    if (!state.published || state.publicId) return state;
+    const publicId = await this.ensureChannelPublicId(requestId, state.spaceId, state.channelId);
+    return { ...state, publicId };
+  }
+
   async sharing(input: {
     readonly requestId: string;
     readonly spaceId: string;
     readonly channelId: string;
     readonly actorUserId: string;
   }): Promise<ChannelSharingState> {
-    return this.run(input.requestId, "channel-sharing.read", input.spaceId, async (tx) => {
+    const state = await this.run(input.requestId, "channel-sharing.read", input.spaceId, async (tx) => {
       const [member] = await tx.query<QueryResultRow & { role: string }>({
         name: "channel_sharing_viewer_role_v1",
         text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
@@ -236,6 +287,7 @@ export class PostgresChannelSharingRepository {
       const guests = isAdmin ? await listGuests(tx, input.spaceId, input.channelId) : [];
       return serializeSharing(row, guests);
     });
+    return this.withPublishedPublicId(input.requestId, state);
   }
 
   async setPublication(input: {
@@ -243,28 +295,36 @@ export class PostgresChannelSharingRepository {
     readonly spaceId: string;
     readonly channelId: string;
     readonly actorUserId: string;
-    readonly published: boolean;
+    readonly published?: boolean;
+    readonly publicSlug?: string | null;
   }): Promise<ChannelSharingState> {
-    return this.run(input.requestId, "channel-sharing.publish", input.spaceId, async (tx) => {
+    const { hasUpdate: hasSlugUpdate, slug: nextSlug } = resolvePublicSlugUpdate(
+      input.publicSlug,
+      (message) => new SpaceControlError("invalid_public_slug", 400, message),
+    );
+    const state = await this.run(input.requestId, "channel-sharing.publish", input.spaceId, async (tx) => {
       await requireSpaceRole(tx, input.spaceId, input.actorUserId, true);
       const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
-      if (input.published && row.mode !== "open") {
+      const nextPublished = input.published ?? (row.mode === "open" && row.published_at !== null);
+      if (nextPublished && row.mode !== "open") {
         throw new SpaceControlError("channel_restricted", 409, "A private channel cannot be published to anyone with the link");
       }
       const [updated] = await tx.query<ChannelShareRow>({
-        name: "channel_sharing_set_publication_v1",
+        name: "channel_sharing_set_publication_v2",
         text: `UPDATE data.channels
           SET published_at = CASE WHEN $3 THEN COALESCE(published_at, now()) ELSE NULL END,
+              public_slug = CASE WHEN $4 THEN $5 ELSE public_slug END,
               version = version + 1,
               updated_at = now()
           WHERE space_id = $1 AND channel_id = $2
-          RETURNING channel_id, space_id, name, mode, published_at, agent_suggest_only, updated_at`,
-        values: [input.spaceId, input.channelId, input.published],
+          RETURNING channel_id, space_id, name, mode, published_at, public_id, public_slug, agent_suggest_only, updated_at`,
+        values: [input.spaceId, input.channelId, nextPublished, hasSlugUpdate, nextSlug],
         maxRows: 1,
       });
       const guests = await listGuests(tx, input.spaceId, input.channelId);
       return serializeSharing(updated!, guests);
     });
+    return this.withPublishedPublicId(input.requestId, state);
   }
 
   async setAgentSuggestOnly(input: {
@@ -278,13 +338,13 @@ export class PostgresChannelSharingRepository {
       const { role } = await requireSpaceRole(tx, input.spaceId, input.actorUserId, false);
       await loadChannelRow(tx, input.spaceId, input.channelId, true);
       const [updated] = await tx.query<ChannelShareRow>({
-        name: "channel_sharing_set_suggest_only_v1",
+        name: "channel_sharing_set_suggest_only_v2",
         text: `UPDATE data.channels
           SET agent_suggest_only = $3,
               version = version + 1,
               updated_at = now()
           WHERE space_id = $1 AND channel_id = $2
-          RETURNING channel_id, space_id, name, mode, published_at, agent_suggest_only, updated_at`,
+          RETURNING channel_id, space_id, name, mode, published_at, public_id, public_slug, agent_suggest_only, updated_at`,
         values: [input.spaceId, input.channelId, input.agentSuggestOnly],
         maxRows: 1,
       });
@@ -385,6 +445,8 @@ export class PostgresChannelSharingRepository {
     return {
       spaceId: row.space_id,
       channelId: row.channel_id,
+      publicId: row.public_id ?? null,
+      publicSlug: row.public_slug ?? null,
       spaceName: row.space_name,
       title: row.name,
       updatedAt: toIsoString(row.updated_at),
@@ -399,10 +461,34 @@ export class PostgresChannelSharingRepository {
     readonly spaceId: string;
     readonly channelId: string;
   }): Promise<ChannelReaderMeta | null> {
-    return this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
+    const meta = await this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
       const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, true);
       return row ? this.assembleReaderMeta(tx, row, "public") : null;
     });
+    if (meta && !meta.publicId) {
+      const publicId = await this.ensureChannelPublicId(input.requestId, input.spaceId, input.channelId);
+      return { ...meta, publicId };
+    }
+    return meta;
+  }
+
+  async readPublicMetaByPublicId(input: {
+    readonly requestId: string;
+    readonly publicId: string;
+  }): Promise<ChannelReaderMeta | null> {
+    const route = await this.publicShareRoutes.resolve(
+      { requestId: input.requestId, operation: "channel-sharing.public.resolve" },
+      "channel",
+      input.publicId,
+    );
+    if (!route) return null;
+    const meta = await this.readPublicMeta({
+      requestId: input.requestId,
+      spaceId: route.spaceId,
+      channelId: route.targetId,
+    });
+    if (!meta || meta.publicId !== route.publicId) return null;
+    return meta;
   }
 
   async readSharedMeta(input: {
