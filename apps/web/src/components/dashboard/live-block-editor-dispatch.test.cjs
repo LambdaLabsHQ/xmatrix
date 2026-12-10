@@ -125,6 +125,46 @@ test("syntax-aware markdown/plain offset mapping stays accurate across links, im
       md: "Use `[a](b)` here",
       anchor: "here",
     },
+    {
+      md: "### 1. Heading one\n\nBody text here",
+      anchor: "Body text",
+    },
+    {
+      md: "### 1. Heading one\n\nBody text here",
+      anchor: "1. Heading one",
+    },
+    {
+      md: "### - Dash heading\n\nBody text here",
+      anchor: "Body text",
+    },
+    {
+      md: "#### > Quote heading\n\nBody text here",
+      anchor: "Body text",
+    },
+    {
+      md: "- outer\n  - inner\n    - deep\n      1. 100ms test",
+      anchor: "100ms",
+    },
+    {
+      md: "- outer\n  - inner\n\n    ```ts\n    const x = 1;\n    ```\n\n  - after fence",
+      anchor: "after fence",
+    },
+    {
+      md: "> ```ts\n> const x = 1;\n> ```\n>\n> after quote fence",
+      anchor: "after quote fence",
+    },
+    {
+      md: "**bold** text and ~~strike~~ word and line1\\\nline2",
+      anchor: "text",
+    },
+    {
+      md: "**bold** text and ~~strike~~ word and line1\\\nline2",
+      anchor: "word",
+    },
+    {
+      md: "**bold** text and ~~strike~~ word and line1\\\nline2",
+      anchor: "line2",
+    },
   ];
   for (const { md, anchor } of cases) {
     const doc = markdownToPageDoc(md);

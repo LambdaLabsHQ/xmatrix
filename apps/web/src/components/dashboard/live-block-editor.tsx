@@ -3834,9 +3834,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
                 if (quote.length < 2) return;
                 const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
-                const range = offsets.selectionEnd > offsets.selectionStart
+                const rawRange = offsets.selectionEnd > offsets.selectionStart
                   ? { start: offsets.selectionStart, end: offsets.selectionEnd }
-                  : findAnchorQuoteRange(offsets.markdown, quote);
+                  : undefined;
+                const range = findAnchorQuoteRange(offsets.markdown, quote, rawRange) ?? rawRange;
                 if (!range) return;
                 setSelectionBar(null);
                 props.onStartComment?.({ quote, range });

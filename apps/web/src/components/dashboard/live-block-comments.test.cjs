@@ -3,7 +3,8 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { DecorationSet } = require("prosemirror-view");
 const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
-const { editableMarkdownOf } = require("./live-block-editor-helpers.ts");
+const { editableMarkdownOf, markdownCursorOffsetsOf } = require("./live-block-editor-helpers.ts");
+const { findAnchorQuoteRange } = require("./reduction-request.ts");
 const { liveBlockCommentDecorationList } = require("./live-block-comments.tsx");
 
 test("cached comment decorations can be applied twice on the same doc (WEB-18)", () => {
@@ -119,4 +120,67 @@ test("multi-paragraph and heading comment anchors mount beneath the final textbl
   const headingWidget = headingDecs.find((d) => d.from === d.to);
   assert.ok(headingWidget);
   assert.equal(headingWidget.from, headingDoc.content.size, "heading comments stay intact beneath the heading");
+});
+
+test("inline comments after numbered/bulleted headings and inside deep nested lists highlight and mount inline instead of falling back to doc_end", () => {
+  const md = [
+    "### 1. 我们其他业务目前的做法",
+    "",
+    "- 第一层项目",
+    "  - 第二层项目",
+    "    1. **全链路方案**：",
+    "       - **省钱 CF Business 月费（独立域名 + 免费 Cloudflare for SaaS + L4 透传）**：说明正文。",
+    "         1. 100ms 延迟实测。",
+    "  - 后续同级项目",
+    "",
+    "### 2. 收尾说明",
+    "",
+    "（以上分析仅读取 Memory，未修改任何 Page。）",
+  ].join("\n");
+  const doc = markdownToPageDoc(md);
+  const body = editableMarkdownOf(doc);
+
+  for (const needle of ["独立域名", "100ms"]) {
+    let from = -1;
+    let to = -1;
+    doc.descendants((node, pos) => {
+      if (from >= 0) return false;
+      if (node.isText && node.text?.includes(needle)) {
+        const idx = node.text.indexOf(needle);
+        from = pos + idx;
+        to = from + needle.length;
+        return false;
+      }
+    });
+    assert.ok(from > 0 && to > from, `expected ProseMirror range for ${needle}`);
+
+    const offsets = markdownCursorOffsetsOf(doc, from, to, to);
+    assert.ok(offsets.selectionEnd > offsets.selectionStart, `markdownCursorOffsetsOf collapsed for ${needle}`);
+    const range = findAnchorQuoteRange(offsets.markdown, needle, {
+      start: offsets.selectionStart,
+      end: offsets.selectionEnd,
+    });
+    assert.ok(range, `findAnchorQuoteRange failed for ${needle}`);
+    assert.equal(body.slice(range.start, range.end), needle);
+
+    const decs = DecorationSet.create(
+      doc,
+      liveBlockCommentDecorationList(
+        doc,
+        [{ anchor: { commentMessageId: "__draft__", quote: needle, range }, element: { nodeType: 1 } }],
+        { current: null },
+      ),
+    ).find();
+    const highlight = decs.find((d) => d.from < d.to);
+    const widget = decs.find((d) => d.from === d.to);
+    assert.ok(highlight, `expected inline highlight decoration for ${needle}`);
+    assert.equal(highlight.from, from);
+    assert.equal(highlight.to, to);
+    assert.ok(widget, `expected comment slot widget for ${needle}`);
+    assert.ok(
+      widget.from < doc.content.size,
+      `comment widget for ${needle} must mount beneath its owning list item, not fall back to doc_end (${doc.content.size})`,
+    );
+    assert.ok(widget.from >= to, `comment widget must mount after highlighted passage for ${needle}`);
+  }
 });
