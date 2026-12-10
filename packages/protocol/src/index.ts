@@ -269,6 +269,7 @@ export * from "./settled-cache.js";
 export * from "./setup-intent.js";
 export * from "./onboarding-message.js";
 export * from "./event-card.js";
+export * from "./connector-event-card.js";
 export * from "./stripe-event-card.js";
 export * from "./onboarding-funnel.js";
 export * from "./startup-timing.js";

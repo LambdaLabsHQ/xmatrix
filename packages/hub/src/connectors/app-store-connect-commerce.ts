@@ -1,5 +1,6 @@
 import type { AppleCommerceState, AppleCommerceJob, AppleCommerceChange } from "@xmatrix/db";
 import { linkDatabaseFailures } from "@xmatrix/db";
+import { appStoreConnectEventCard } from "@xmatrix/protocol";
 import type { Env } from "../types";
 import { dispatchProductMessageAppend } from "../product-message-append";
 import { connectorEventArrived } from "../outside-events";
@@ -47,7 +48,16 @@ function event(job: AppleCommerceJob, change: AppleCommerceChange) {
     factKey: `commerce:${change.kind}:${change.id}`, sourceRef: job.sourceRef,
     feature: "commerce", summary: `${bundle}: ${change.kind} ${change.id} ${change.previous} → ${change.state}`,
     provider: `App Store Connect · ${bundle}`, title: `${change.kind} review state ${change.previous} → ${change.state}`,
-    details: [`Apple product id: ${change.id}. Read subscriptions or in_app_purchases for product names.`] });
+    details: [`Apple product id: ${change.id}. Read subscriptions or in_app_purchases for product names.`],
+    card: appStoreConnectEventCard({
+      kind: "commerce",
+      app: bundle,
+      productKind: change.kind,
+      previous: change.previous,
+      next: change.state,
+      productId: change.id,
+    }),
+  });
 }
 async function process(env: Env, job: AppleCommerceJob) {
   const repository = appleCommerceRepository(env);

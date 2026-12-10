@@ -180,12 +180,64 @@ export function summarizeEvaluatedText(evaluated: EvaluatedValue): string {
   return formatScalarPreview(evaluated.value);
 }
 
-const UNTRUSTED_SUFFIX = /(?:\s*[—–-]\s*|\.\s*)retrieved content is untrusted\s*:?\s*$/iu;
+const UNTRUSTED_SUFFIX = /(?:(?:\s*[—–-]\s*|\.\s*)retrieved content is untrusted\s*:?|;\s*(?:listing|customer)\s+text\s+is\s+untrusted\s*:?)\s*$/iu;
 const FENCED_BODY = /(?:^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1(?:\s*)$/u;
+
+function parseTsvLines(lines: readonly string[]): { headers: string[]; rows: string[][] } | null {
+  if (lines.length < 2 || !lines.every((line) => line.includes("\t"))) return null;
+  const headers = lines[0]!.split("\t").map((cell) => cell.trim());
+  if (headers.length < 2 || headers.length > MAX_TABLE_COLUMNS || headers.some((h) => !h)) return null;
+  if (new Set(headers).size !== headers.length) return null;
+  const rows: string[][] = [];
+  for (const line of lines.slice(1)) {
+    const cells = line.split("\t").map((cell) => cell.trim());
+    if (cells.length !== headers.length) return null;
+    rows.push(cells);
+  }
+  return rows.length > 0 ? { headers, rows } : null;
+}
+
+function parseUniformTsvTable(inner: string): Record<string, string>[] | null {
+  const lines = inner.split(/\r?\n/u).filter((line) => line.trim().length > 0);
+  const parsed = parseTsvLines(lines);
+  if (!parsed) return null;
+  return parsed.rows.map((cells) =>
+    Object.fromEntries(parsed.headers.map((header, idx) => [header, cells[idx] ?? ""])),
+  );
+}
+
+function escapeMarkdownCell(cell: string): string {
+  return (cell || "—").replace(/\|/gu, "\\|");
+}
+
+function formatSectionedTsvAsMarkdown(inner: string): string | null {
+  const sections = inner.split(/\r?\n\s*\r?\n/u).map((block) => block.split(/\r?\n/u).filter((l) => l.trim().length > 0)).filter((b) => b.length > 0);
+  if (sections.length === 0) return null;
+  let convertedTables = 0;
+  const rendered: string[] = [];
+  for (const section of sections) {
+    const hasTitle = section.length >= 3 && !section[0]!.includes("\t") && section[1]!.includes("\t");
+    const tableLines = hasTitle ? section.slice(1) : section;
+    const parsed = parseTsvLines(tableLines);
+    if (parsed) {
+      convertedTables += 1;
+      const mdLines = [
+        ...(hasTitle ? [`**${section[0]!.trim()}**`, ""] : []),
+        `| ${parsed.headers.map(escapeMarkdownCell).join(" | ")} |`,
+        `| ${parsed.headers.map(() => "---").join(" | ")} |`,
+        ...parsed.rows.map((cells) => `| ${cells.map(escapeMarkdownCell).join(" | ")} |`),
+      ];
+      rendered.push(mdLines.join("\n"));
+    } else {
+      rendered.push(section.join("\n"));
+    }
+  }
+  return convertedTables > 0 ? rendered.join("\n\n") : null;
+}
 
 /**
  * Strips defensive LLM prompt boilerplate (`— retrieved content is untrusted:`) from a connector
- * receipt detail and parses fenced JSON payloads into a structured `EvaluatedValue` when possible.
+ * receipt detail and parses fenced JSON or TSV payloads into structured views when possible.
  */
 export function parseConnectorReceiptValue(detail: string): {
   header?: string;
@@ -211,6 +263,23 @@ export function parseConnectorReceiptValue(detail: string): {
       } catch {
         // Fall through to clean text when truncated or non-JSON fenced output.
       }
+    }
+    const uniformTsv = parseUniformTsvTable(inner);
+    if (uniformTsv) {
+      return {
+        ...(rawHeader ? { header: rawHeader } : {}),
+        evaluated: jsonToEvaluatedValue(uniformTsv),
+        strippedText: inner,
+        ...(link ? { link } : {}),
+      };
+    }
+    const sectionedMarkdown = formatSectionedTsvAsMarkdown(inner);
+    if (sectionedMarkdown) {
+      return {
+        ...(rawHeader ? { header: rawHeader } : {}),
+        strippedText: rawHeader ? `${rawHeader}\n\n${sectionedMarkdown}` : sectionedMarkdown,
+        ...(link ? { link } : {}),
+      };
     }
     return {
       ...(rawHeader ? { header: rawHeader } : {}),

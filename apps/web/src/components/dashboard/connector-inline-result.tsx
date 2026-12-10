@@ -23,6 +23,9 @@ const CHIP_WORD: Record<ConnectorReceiptStatus, InvocationChipWord> = {
 const PREVIEW = "max-w-full items-baseline gap-[.4em] text-[.92em] text-muted-foreground cursor-pointer rounded-md " +
   "outline-offset-2 hover:text-foreground data-[popup-open]:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
 const LINE = "overflow-hidden text-ellipsis whitespace-nowrap";
+const STACKED_SINGLE_LINE = "line-clamp-2 [overflow-wrap:anywhere]";
+const INLINE_PREVIEW_MAX_CHARS = 44;
+const INLINE_COMBINED_MAX_CHARS = 68;
 
 type Receipt = {
   messageId?: string;
@@ -60,7 +63,7 @@ export function ConnectorResultChip({ invocation, text, results, onOpenInternalA
   const name = `${invocation.provider}:${invocation.action}`;
   const label = text.replace(/^[@＠]/u, "");
   const face = { kind: "app" as const, id: invocation.provider, name: invocation.provider };
-  const labelContent = <ConnectorCommandLabel invocation={invocation} text={text} />;
+  const labelContent = <ConnectorCommandLabel invocation={invocation} text={text} showIcon />;
   if (!latest || !entry) {
     return <InvocationChip label={label} labelContent={labelContent} name={name} face={face} sourceAddress={text}
       subtitle="Connector call" view={{ ...invocationChipStatus("Unconfirmed", "The result could not be read."), steps: [], terminal: true }} />;
@@ -70,6 +73,13 @@ export function ConnectorResultChip({ invocation, text, results, onOpenInternalA
   const email = entry.private || !entry.detail ? undefined : parseGmailMessage(entry.detail);
   const preview = entry.private ? [] : email ? [email.subject].filter(Boolean) : connectorResultPreviewLines(entry.detail, style);
   const lines = style === "lines" && preview.length > 1;
+  const firstPreviewLen = preview[0]?.length ?? 0;
+  const stacked = !entry.private && (
+    lines
+    || preview.length > 1
+    || firstPreviewLen > INLINE_PREVIEW_MAX_CHARS
+    || (firstPreviewLen > 0 && text.length + firstPreviewLen > INLINE_COMBINED_MAX_CHARS)
+  );
   const more = latest.entries.length - 1;
   const word = entry.status ? CHIP_WORD[entry.status] : "Unconfirmed";
 
@@ -83,13 +93,20 @@ export function ConnectorResultChip({ invocation, text, results, onOpenInternalA
             ? { privateResult: { channelId, messageId: receipt.messageId, ownerUserId: receipt.privateOwner, token } } : {})} />
       ))}
       {...(entry.private || preview.length || more > 0 ? { trailing: {
-        className: cn(PREVIEW, lines ? "mt-1 flex rounded-none border-s-2 border-muted-foreground/30 ps-2.5" : "ms-[.45em] inline-flex align-bottom"),
+        className: cn(
+          PREVIEW,
+          stacked
+            ? "mt-1.5 flex rounded-none border-s-2 border-foreground/15 ps-2.5 text-[13px] leading-[1.45]"
+            : "ms-[.45em] inline-flex align-baseline",
+        ),
         ariaLabel: `Result: ${entry.private ? "private" : preview.join(" · ") || word}. Open the full result.`,
         content: <>
           {entry.private ? <span className="inline-flex flex-none items-center gap-[.25em] self-center whitespace-nowrap font-medium">
             <Lock aria-hidden="true" className="size-[.9em]" />Private result</span> : null}
           {preview.length ? <span className="inline-grid min-w-0">
-            {preview.map((line, index) => <span key={index} className={LINE}>{line}</span>)}
+            {preview.map((line, index) => (
+              <span key={index} className={stacked && preview.length === 1 ? STACKED_SINGLE_LINE : LINE}>{line}</span>
+            ))}
           </span> : null}
           {more > 0 ? <span className="flex-none text-[.9em] tabular-nums">+{more}</span> : null}
         </>,
