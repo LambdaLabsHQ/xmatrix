@@ -18,14 +18,12 @@
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { ConnectorInvocation, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
+import type { ConnectorInvocation, FaceOf, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
 import {
-  MENTION_CHIP_AVATAR_CLASS,
-  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_CHIP_SELF_CLASS,
-  MentionChipFace,
+  MentionChipAvatar,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
 import {
@@ -44,7 +42,7 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
   MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionTurnInterruptChip, MentionSummonPending, MentionControlChip,
   MentionRefusedLifecycleChip } from "./mention-invocation-chip";
 import { mentionOnly, summonStartingUntil } from "./summon-start";
-import { handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
+import { addressedAgentFace, handoffSuccessorLaunch, matchMessageLaunches, segmentMessageInteraction, type InteractionSegment, type MessageLaunchMatches } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
 import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, isOperationalMentionStart, nonOperationalMentionRanges, parsePresentedRoutingDecision } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
@@ -315,9 +313,24 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
  * the protocol chooses the contract, never the markup. A text run with no
  * interaction keeps the page-reference rendering every plain run gets.
  */
+function pendingSummonFace(mention: AutoLaunchMention, index: MentionReadIndex | null): FaceOf {
+  if (mention.tags.harness) {
+    return { kind: "agent", name: mention.tags.harness, harness: mention.tags.harness };
+  }
+  const head = mention.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0] ?? "";
+  const lower = head.toLowerCase();
+  if (lower) {
+    const matched = index?.byToken.get(lower);
+    if (matched) return matched.face;
+  }
+  if (!lower || lower === "auto") return { kind: "system", name: "auto" };
+  return addressedAgentFace({ name: head, address: mention.text });
+}
+
 export function InteractionSegmentView({ segment, scope, starting }: {
   segment: InteractionSegment<MentionReadTarget>; scope: MentionReadMessageScope | null; starting: boolean;
 }) {
+  const mentionIndex = useContext(MentionIndexContext);
   switch (segment.presentationRef) {
     case null:
       return <PageReferenceRichText text={segment.text} />;
@@ -368,7 +381,7 @@ export function InteractionSegmentView({ segment, scope, starting }: {
           onRetry={scope?.onRetryLaunch}
           unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />
         : segment.rejection ? <RecordedRejectionChip rejection={segment.rejection} labelContent={expression} announcement={announcement} scope={scope} />
-        : <MentionSummonPending labelContent={expression} fillKey={fillKey}
+        : <MentionSummonPending labelContent={expression} face={pendingSummonFace(segment.mention, mentionIndex)} fillKey={fillKey}
           starting={starting && !segment.mention.error && segment.boundOrdinal === undefined} />;
     }
     case "stop.v1":
@@ -390,6 +403,14 @@ export function InteractionSegmentView({ segment, scope, starting }: {
       const names = segment.interrupts
         .map((entry) => entry.channelInstanceId ? `@${entry.agentName}:${entry.channelInstanceId}` : `@${entry.agentName}`)
         .join(", ");
+      const head = segment.text.replace(/^[@＠]/u, "").match(/^[^:\s]+/u)?.[0]?.toLowerCase() ?? "";
+      const first = segment.interrupts[0];
+      const interruptFace: FaceOf | undefined = (head ? mentionIndex?.byToken.get(head)?.face : undefined)
+        ?? (head === "all" && segment.interrupts.length > 1
+          ? { kind: "system", name: "all" }
+          : first
+            ? addressedAgentFace({ name: first.agentName, instanceId: first.instanceId, address: `@${first.agentName}` })
+            : undefined);
       return (
         // A document reads the mention as text; the interrupt is provenance,
         // shown on hover, not a status painted into the prose.
@@ -398,6 +419,7 @@ export function InteractionSegmentView({ segment, scope, starting }: {
           data-interrupted="true"
           title={`${segment.text} · Interrupted ${names}`}
         >
+          {interruptFace && <MentionChipAvatar of={interruptFace} />}
           <span className={MENTION_CHIP_LABEL_CLASS}>{segment.text}</span>
         </span>
       );
@@ -509,6 +531,7 @@ export function MentionReadChip({
           setReceiptOpen((current) => !current);
         }}
       >
+        <MentionChipAvatar of={target.face} />
         <span className={MENTION_CHIP_LABEL_CLASS}>@{label}</span>
       </button>
       {receiptOpen && (
@@ -552,11 +575,7 @@ export function ConnectorCommandLabel({ invocation, text, showIcon = false }: {
   return <>
     {showIcon ? (
       <span className="whitespace-nowrap">
-        <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true" contentEditable={false}>
-          <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
-            <MentionChipFace of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
-          </span>
-        </span>
+        <MentionChipAvatar of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
         {leadChar ? <span className="app-connector-command-prefix font-medium opacity-75">{leadChar}</span> : null}
       </span>
     ) : null}

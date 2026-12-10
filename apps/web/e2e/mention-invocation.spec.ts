@@ -616,12 +616,12 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
   for (const measured of offsets) expect(measured).toMatchObject({ offset: 0 });
 });
 
-test("the invocation chip renders cleanly in its pill without an avatar circle", async ({ page }) => {
+test("the invocation chip renders cleanly in its pill with a leading avatar circle", async ({ page }) => {
   await installInvocationFixture(page, [],
     `${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".app-mention-invocation")).toHaveCount(3);
-  await expect(page.locator(".rich-message .app-mention-invocation .app-mention-chip-avatar-face")).toHaveCount(0);
+  await expect(page.locator(".rich-message .app-mention-invocation .app-mention-chip-avatar-face")).toHaveCount(3);
   const styles = await page.locator(".rich-message .app-mention-invocation").evaluateAll((els) =>
     els.map((el) => {
       const cs = getComputedStyle(el);
@@ -1311,13 +1311,15 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   // Dismiss autocomplete menu if open so Enter lands the typed @codex command.
   await page.keyboard.press("Escape");
   await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
+  await expect(tailEditor.locator(".app-composer-chip-lead .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveText("↵");
   await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
 
-  // Press Enter: command lands in place, editor stays open, and Starting appears immediately.
+  // Press Enter: command lands in place, editor stays open, and Starting appears immediately with its leading avatar.
   await page.keyboard.press("Enter");
   await expect(tailEditor.locator(".app-command-editing")).toHaveCount(0);
   await expect(tailEditor.locator(".app-mention-summon-written")).toContainText("Starting");
+  await expect(tailEditor.locator(".app-mention-summon-written .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   await expect(tailEditor).toHaveAttribute("data-live-block-id", committedId);
 
   // Hub transitions launch to Connecting -> live chip updates in place inside LiveBlockEditor.
@@ -1357,6 +1359,7 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   const liveChip = tailEditor.locator(".app-mention-invocation");
   await expect(liveChip).toContainText("@codex");
   await expect(liveChip).toContainText("Connecting");
+  await expect(liveChip.locator(".app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
 
   // Clicking the chip opens the shared invocation details popover without dismissing LiveBlockEditor.
   await openChip(liveChip);
@@ -1392,6 +1395,8 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await expect(liveChip).toContainText("Started");
   await page.keyboard.press("ArrowLeft");
   await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
+  await expect(tailEditor.locator(".app-composer-chip-lead .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   await page.keyboard.press("ArrowRight");
   await expect(liveChip).toContainText("Started");
+  await expect(liveChip.locator(".app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
 });

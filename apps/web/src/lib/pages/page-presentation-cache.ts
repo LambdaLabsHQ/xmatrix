@@ -4,18 +4,77 @@ import type { PageDocument, PageSummary } from "@xmatrix/protocol";
 import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-modules";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
 
+interface PagePresentationStoreSlot {
+  userId: string;
+  store: ProductTailCacheStore | null;
+  pending: Promise<ProductTailCacheStore | null> | null;
+}
+
+const pagePresentationStoreByScope = new WeakMap<object, PagePresentationStoreSlot>();
+
+function presentationScopeKey(): object {
+  return typeof window !== "undefined" ? window : globalThis;
+}
+
+/** Closes and detaches any pooled Page presentation IDB store for the current window. */
+export function closeCachedPagePresentationStore(): void {
+  const scope = presentationScopeKey();
+  const previous = pagePresentationStoreByScope.get(scope);
+  pagePresentationStoreByScope.delete(scope);
+  previous?.store?.close();
+}
+
+/**
+ * Reuses a single per-user IndexedDB handle bound to the current window across
+ * Page tree & document reads/writes instead of calling `indexedDB.open()` + `close()`
+ * on every Page access (which triggers 15-50ms IPC stalls in iOS WKWebView).
+ */
+async function acquireStore(userId: string): Promise<ProductTailCacheStore | null> {
+  const scope = presentationScopeKey();
+  const existing = pagePresentationStoreByScope.get(scope);
+  if (existing && existing.userId !== userId) {
+    closeCachedPagePresentationStore();
+  }
+  const slot = pagePresentationStoreByScope.get(scope);
+  if (slot?.store) return slot.store;
+  if (slot?.pending) return slot.pending;
+
+  const nextSlot: PagePresentationStoreSlot = { userId, store: null, pending: null };
+  pagePresentationStoreByScope.set(scope, nextSlot);
+  nextSlot.pending = ProductTailCacheStore.open(browserTailCacheNamespace(userId)).then((opened) => {
+    if (pagePresentationStoreByScope.get(scope) !== nextSlot) {
+      opened?.close();
+      return null;
+    }
+    if (!opened) {
+      pagePresentationStoreByScope.delete(scope);
+      return null;
+    }
+    nextSlot.store = opened;
+    nextSlot.pending = null;
+    return opened;
+  }).catch(() => {
+    if (pagePresentationStoreByScope.get(scope) === nextSlot) {
+      pagePresentationStoreByScope.delete(scope);
+    }
+    return null;
+  });
+  return nextSlot.pending;
+}
+
 async function withStore<T>(
   userId: string | null | undefined,
   action: (store: ProductTailCacheStore) => Promise<T>,
   fallback: T,
 ): Promise<T> {
   if (!userId) return fallback;
-  const store = await ProductTailCacheStore.open(browserTailCacheNamespace(userId));
+  const store = await acquireStore(userId);
   if (!store) return fallback;
   try {
     return await action(store);
-  } finally {
-    store.close();
+  } catch {
+    closeCachedPagePresentationStore();
+    return fallback;
   }
 }
 

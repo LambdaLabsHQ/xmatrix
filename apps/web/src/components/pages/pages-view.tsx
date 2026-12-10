@@ -849,7 +849,10 @@ function PagesView({
       await hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, page?.headRevision);
     });
   }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
-  const document = useQuery({ ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token), enabled: Boolean(spaceId && pageId && token) });
+  const document = useQuery({
+    ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token, page?.headRevision),
+    enabled: Boolean(spaceId && pageId && token),
+  });
   const pageOutlineEntries = useMemo(
     () => (mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
     [mode, blocks, document.data?.body],

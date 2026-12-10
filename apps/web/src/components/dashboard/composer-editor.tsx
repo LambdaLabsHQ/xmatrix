@@ -6,6 +6,7 @@ import { baseKeymap, splitBlock } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
+import { parseConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { composerHintParts, useComposerHint } from "./composer-hints";
 import {
@@ -17,8 +18,13 @@ import {
   composerTextOfFragment,
 } from "./composer-editor-text";
 import {
+  faceIdentityKey,
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_SELF_CLASS,
+  MentionChipFace,
+  populateStaticMentionChipFace,
 } from "./mention-chip-face";
 import { PAGE_REFERENCE_CHIP_CLASS } from "./page-reference-chip";
 import { composerBlocks } from "./composer-blocks";
@@ -132,7 +138,14 @@ export function ComposerEditor(props: ComposerEditorProps) {
     let reporting = true;
     let placeCaret = () => {};
     const fieldRef = propsRef.current.fieldRef;
-    const decorationsFor = spanDecorations(drawnRef);
+    const decorationsFor = spanDecorations(drawnRef, {
+      mount: (element, face) => portals.add({
+        key: `face\u0000${faceIdentityKey(face)}\u0000${Math.random()}`,
+        element,
+        target: { kind: "face", face },
+      }),
+      unmount: (element) => portals.remove(element),
+    });
     // The view leaves composing only after compositionend, once it has read the composed text in.
     let redrawAfterComposition = 0;
     const redrawWhenComposed = () => {
@@ -171,7 +184,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
           }),
           // Before the base keymap, so Backspace and Delete beside a picture row take the adjacent picture.
           composerBlocks({
-            add: (element, picture) => portals.add({ key: `picture\u0000${picture}\u0000${Math.random()}`, element, picture }),
+            add: (element, picture) => portals.add({
+              key: `picture\u0000${picture}\u0000${Math.random()}`,
+              element,
+              target: { kind: "picture", picture },
+            }),
             remove: (element) => portals.remove(element),
           }),
           keymap(baseKeymap),
@@ -370,7 +387,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
     props.references]);
 
   return <div ref={hostRef} className="composer-field-host relative min-w-0 flex-1">
-    {portalEntries.map((entry) => createPortal(props.renderPicture?.(entry.picture) ?? null, entry.element, entry.key))}
+    {portalEntries.map((entry) => createPortal(
+      entry.target.kind === "picture"
+        ? (props.renderPicture?.(entry.target.picture) ?? null)
+        : <MentionChipFace of={entry.target.face} />,
+      entry.element,
+      entry.key,
+    ))}
     {showHint && (
       <span ref={hintRef} className="app-composer-hint-overlay absolute pointer-events-none select-none whitespace-pre" aria-hidden="true">
         {props.hint
@@ -483,8 +506,12 @@ class TextHistory {
   }
 }
 
-/** An element a decoration drew that React fills: a picture of the draft by its reference. */
-type PortalEntry = { key: string; element: HTMLElement; picture: string };
+/** An element a decoration drew that React fills: an inline draft picture or a mention chip avatar. */
+type PortalEntry = {
+  key: string;
+  element: HTMLElement;
+  target: { kind: "picture"; picture: string } | { kind: "face"; face: FaceOf };
+};
 
 /** The elements decorations drew that React fills: inline draft pictures. */
 class PortalRegistry {
@@ -524,15 +551,87 @@ export interface MentionDecorationInputs {
   readonly references?: ReadonlyArray<{ start: number; end: number; text: string }>;
 }
 
+interface MentionAvatarPortalTarget {
+  mount(element: HTMLElement, face: FaceOf): void;
+  unmount(element: HTMLElement): void;
+}
+
 /** The editing look of a command that has not landed: its highlight goes hollow, a dashed ink outline with no
  * fill, and fills back to the chip once it lands. */
 export const COMMAND_EDITING_CLASS =
   "app-command-editing bg-transparent! outline outline-1 outline-dashed -outline-offset-1 outline-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,outline-color] duration-160 motion-reduce:transition-none";
 
+const COMMAND_EDITING_JOINED_CLASS =
+  "app-command-editing bg-transparent! [border-width:1px_1px_1px_0] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] rounded-l-none pl-0 transition-[background-color,border-color] duration-160 motion-reduce:transition-none";
+
+const MENTION_CHIP_LEAD_BASE_CLASS =
+  "app-composer-chip-lead group/mention inline py-0 pl-[0.3em] pr-0 rounded-l-[5px] align-baseline font-semibold leading-[inherit] whitespace-nowrap select-none";
+
+const MENTION_CHIP_JOINED_CLASS = "rounded-l-none pl-0";
+
+function mentionLeadClass(options: { self?: boolean; isEditing: boolean; invalidClass: string }): string {
+  if (options.isEditing) {
+    return `${MENTION_CHIP_LEAD_BASE_CLASS} bg-transparent! [border-width:1px_0_1px_1px] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,border-color] duration-160 motion-reduce:transition-none`;
+  }
+  const bg = options.self
+    ? "bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]"
+    : "bg-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_10%,transparent)]";
+  return `${MENTION_CHIP_LEAD_BASE_CLASS} ${bg} ${options.invalidClass}`;
+}
+
+function mentionAvatarLeadDecoration(
+  pos: number,
+  face: FaceOf,
+  keyPrefix: string,
+  leadClass: string,
+  attrs: Record<string, string>,
+  isEditing: boolean,
+  avatarPortals?: MentionAvatarPortalTarget,
+): Decoration {
+  return Decoration.widget(
+    pos,
+    () => {
+      const lead = document.createElement("span");
+      lead.className = leadClass;
+      lead.contentEditable = "false";
+      lead.setAttribute("aria-hidden", "true");
+      for (const [name, value] of Object.entries(attrs)) {
+        lead.setAttribute(name, value);
+      }
+      const avatar = document.createElement("span");
+      avatar.className = MENTION_CHIP_AVATAR_CLASS;
+      avatar.setAttribute("aria-hidden", "true");
+      avatar.contentEditable = "false";
+      const faceEl = document.createElement("span");
+      faceEl.className = MENTION_CHIP_AVATAR_FACE_CLASS;
+      avatar.append(faceEl);
+      lead.append(avatar);
+      if (avatarPortals) {
+        avatarPortals.mount(faceEl, face);
+      } else {
+        populateStaticMentionChipFace(faceEl, face);
+      }
+      return lead;
+    },
+    {
+      side: 1,
+      ignoreSelection: true,
+      marks: [],
+      key: `mention-avatar:${keyPrefix}:${faceIdentityKey(face)}:${isEditing ? "editing" : ""}:${attrs["data-invalid"] ?? ""}`,
+      destroy: (node) => {
+        if (!avatarPortals || !(node instanceof HTMLElement)) return;
+        const faceEl = node.querySelector<HTMLElement>(".app-mention-chip-avatar-face");
+        if (faceEl) avatarPortals.unmount(faceEl);
+      },
+    },
+  );
+}
+
 /**
  * Shared ProseMirror decorations for `@` mentions and picked `#channel`/`[[page]]`
- * references. Reuses the exact viewing-state `.app-mention-chip` highlight
- * (`MENTION_CHIP_CLASS`) without any separate avatar widget or interrupt badge.
+ * references. Reuses the viewing-state `.app-mention-chip` highlight
+ * (`MENTION_CHIP_CLASS`) together with a leading avatar widget (`side: 1`)
+ * seamlessly joined to the pill's left cap so Read and Edit mode match visually.
  * Used by both `ComposerEditor` and `LiveBlockEditor`.
  *
  * `editing` lists the inline commands (`@agent k:v`, `@provider:action`) the
@@ -547,6 +646,7 @@ export function buildMentionSpanDecorations(
   inputs: MentionDecorationInputs,
   editing: ReadonlyArray<{ start: number; end: number }> = [],
   excluded: ReadonlyArray<{ start: number; end: number }> = [],
+  avatarPortals?: MentionAvatarPortalTarget,
 ): DecorationSet {
   const decorations: Decoration[] = [];
   const covered = new Set<number>();
@@ -568,18 +668,37 @@ export function buildMentionSpanDecorations(
     if (isExcluded(span.start, span.end)) {
       continue;
     }
+    const face: FaceOf | undefined = span.face
+      ?? (span.kind === "summon"
+        ? { kind: "system", name: "auto" }
+        : span.interrupt
+          ? { kind: "system", name: "all" }
+          : undefined);
     const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
     const editingIndex = editingIndexOf(span.start, span.end);
     if (editingIndex >= 0) {
       if (covered.has(editingIndex)) continue;
       const range = editing[editingIndex]!;
       covered.add(editingIndex);
-      const from = posOf(Math.min(span.start, range.start));
+      const startOffset = Math.min(span.start, range.start);
+      const from = posOf(startOffset);
       const to = posOf(Math.max(span.end, range.end));
       if (to <= from) continue;
+      const leadAttrs: Record<string, string> = span.invalid ? { "data-invalid": "true" } : {};
+      if (face) {
+        decorations.push(mentionAvatarLeadDecoration(
+          from,
+          face,
+          `edit:${startOffset}`,
+          mentionLeadClass({ self: span.self, isEditing: true, invalidClass }),
+          leadAttrs,
+          true,
+          avatarPortals,
+        ));
+      }
       decorations.push(Decoration.inline(from, to, {
         nodeName: "span",
-        class: `${chip} ${COMMAND_EDITING_CLASS}`,
+        class: face ? `${chip} ${COMMAND_EDITING_JOINED_CLASS}` : `${chip} ${COMMAND_EDITING_CLASS}`,
         ...data,
         "data-command-state": "editing",
       }));
@@ -588,9 +707,20 @@ export function buildMentionSpanDecorations(
     const from = posOf(span.start);
     const to = posOf(span.end);
     if (to <= from) continue;
+    if (face) {
+      decorations.push(mentionAvatarLeadDecoration(
+        from,
+        face,
+        `span:${span.start}`,
+        mentionLeadClass({ self: span.self, isEditing: false, invalidClass }),
+        span.invalid ? { "data-invalid": "true" } : {},
+        false,
+        avatarPortals,
+      ));
+    }
     decorations.push(Decoration.inline(from, to, {
       nodeName: "span",
-      class: chip,
+      class: face ? `${chip} ${MENTION_CHIP_JOINED_CLASS}` : chip,
       ...data,
     }));
   }
@@ -599,9 +729,24 @@ export function buildMentionSpanDecorations(
     const from = posOf(range.start);
     const to = posOf(range.end);
     if (to <= from) return;
+    const connector = parseConnectorInvocation(text.slice(range.start, range.end));
+    const face: FaceOf | undefined = connector
+      ? { kind: "app", id: connector.provider, name: connector.provider }
+      : undefined;
+    if (face) {
+      decorations.push(mentionAvatarLeadDecoration(
+        from,
+        face,
+        `cmd:${range.start}`,
+        mentionLeadClass({ isEditing: true, invalidClass }),
+        {},
+        true,
+        avatarPortals,
+      ));
+    }
     decorations.push(Decoration.inline(from, to, {
       nodeName: "span",
-      class: `${MENTION_CHIP_CLASS} ${COMMAND_EDITING_CLASS}`,
+      class: face ? `${MENTION_CHIP_CLASS} ${COMMAND_EDITING_JOINED_CLASS}` : `${MENTION_CHIP_CLASS} ${COMMAND_EDITING_CLASS}`,
       "data-command-state": "editing",
     }));
   });
@@ -610,9 +755,9 @@ export function buildMentionSpanDecorations(
 
 /**
  * The chips over the draft: each mention reuses the message's `.app-mention-chip`
- * highlight directly on the decorated text.
+ * highlight with its leading avatar directly on the decorated text.
  */
-function spanDecorations(drawnRef: RefObject<ComposerEditorProps>) {
+function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, avatarPortals?: MentionAvatarPortalTarget) {
   let cache: { text: string; inputs: unknown[]; set: DecorationSet } | null = null;
   return (state: EditorState): DecorationSet => {
     const props = drawnRef.current!;
@@ -624,6 +769,9 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>) {
       text,
       (offset) => composerPosOf(state.doc, offset),
       props,
+      [],
+      [],
+      avatarPortals,
     );
     cache = { text, inputs, set };
     return set;
