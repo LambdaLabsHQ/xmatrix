@@ -125,6 +125,27 @@ impl MarkedControl {
         )
     }
 
+    /// Whether executing this control intentionally yields the Agent's turn to
+    /// wait on a person, another Agent, an external subscription, or a
+    /// lifecycle transition (unlike housekeeping actions such as `react`,
+    /// `move`, or `page link`).
+    pub fn yields_turn(&self) -> bool {
+        matches!(
+            self,
+            Self::Question(_)
+                | Self::CardSecretAdd { .. }
+                | Self::CardSecretAccess { .. }
+                | Self::CardSignIn { .. }
+                | Self::CardSettings { .. }
+                | Self::ChannelSubscribe { .. }
+                | Self::ChannelLeave { .. }
+                | Self::CollaboratorsReconcile { .. }
+                | Self::RequestAnswer { .. }
+                | Self::RequestDelegate { .. }
+                | Self::GoalClear
+        )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Question(_) => "question",
