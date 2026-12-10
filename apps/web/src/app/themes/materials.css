@@ -655,3 +655,66 @@ html[data-app-theme] .xmatrix-app .app-space-setup-card .app-form-page-card.app-
 html[data-app-theme] .xmatrix-app .app-space-setup-card .app-runtime-choice.app-liquid-glass-fill {
   background-color: var(--app-liquid-surface-bg) !important;
 }
+
+/* ============================================================
+   iOS WKWebView thermal & ProMotion guardrails
+   The iOS native shell already renders real hardware Liquid Glass via UIKit's
+   UITabBar. Inside WKWebView, CSS backdrop-filter over 120Hz scrolling/streaming
+   content allocates full-Retina offscreen IOSurface blur passes every frame, and
+   infinite decorative CSS animations pin ProMotion at 120Hz instead of LTPO idle.
+   ============================================================ */
+html[data-desktop-platform="ios"] {
+  --app-liquid-material: none;
+  --app-liquid-vibrancy: ;
+  --app-glass-filter: none;
+  --app-glass-filter-soft: none;
+  --app-liquid-backdrop-filter: none;
+  --app-glass-backdrop: none;
+  --app-liquid-surface-bg: oklch(0.99 0.008 90 / 0.94);
+  --m-pop-bg: oklch(0.99 0.008 90 / 0.96);
+  --m-trough-bg: oklch(0.972 0.008 88 / 0.94);
+}
+
+html[data-desktop-platform="ios"] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell :is(
+  .app-liquid-glass-surface,
+  .app-composer-box,
+  .app-dialog-panel,
+  .app-search,
+  .bg-popover,
+  .app-sidebar,
+  .app-tool-surface,
+  .app-agent-instance-window,
+  .app-agent-work-action-menu,
+  .glass-surface,
+  .x-glass-button,
+  .rounded-lg.border,
+  .rounded-md.border,
+  section.border,
+  .bg-primary,
+  .bg-sidebar-accent,
+  input,
+  textarea,
+  select,
+  [aria-selected="true"]
+) {
+  --app-liquid-backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-desktop-platform="ios"] .xmatrix-app :is(
+  .app-live-doing,
+  .app-content-skeleton-line,
+  .app-skeleton-bar,
+  .app-skeleton-circle,
+  .app-list-skeleton-mark,
+  .app-media-skeleton,
+  .app-space-switcher-name-pending,
+  .animate-pulse,
+  .animate-ping,
+  .page-writer-dots i,
+  .page-pen-doing.is-thinking,
+  .page-program-working
+) {
+  animation: none !important;
+}

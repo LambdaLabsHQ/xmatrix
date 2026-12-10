@@ -90,7 +90,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
     hasInstalledCandidates: found,
   });
   const intent = useSetupIntent(needsIntent ? spaceId : null, token ?? undefined, userId);
-  const now = useNow(1_000);
+  const now = useNow(1_000, Boolean(intent.status && (another || (enabled.length === 0 && !found))));
   const command = intent.intentId ? setupInstallCommand(intent.intentId, platform) : null;
   const step = intent.status ? connectStep(intent.status, now - intent.shownAt) : null;
   const stage: Stage = another ? connectStage(step) : enabled.length > 0 ? 4 : found ? 3 : connectStage(step);
