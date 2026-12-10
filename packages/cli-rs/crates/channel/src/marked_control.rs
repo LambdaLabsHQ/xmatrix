@@ -264,6 +264,44 @@ fn optional_reason(body: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// Committed result of executing a Hub-backed `MarkedControl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedControlOutcome {
+    pub summary: String,
+    pub block_id: Option<String>,
+    pub sequence: Option<u64>,
+}
+
+impl MarkedControlOutcome {
+    fn summary(summary: String) -> Self {
+        Self {
+            summary,
+            block_id: None,
+            sequence: None,
+        }
+    }
+
+    fn from_card(base: String, value: &Value) -> Self {
+        let block_id = value["messageId"]
+            .as_str()
+            .or_else(|| value["blockMessageId"].as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let sequence = value["sequence"].as_u64().filter(|seq| *seq > 0);
+        let address = match (&block_id, sequence) {
+            (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
+            (Some(id), None) => format!(" [{id}]"),
+            _ => String::new(),
+        };
+        Self {
+            summary: format!("{base}{address}"),
+            block_id,
+            sequence,
+        }
+    }
+}
+
 /// Executes a Hub-backed token-stream control action (`MarkedControl`) as the Run.
 /// Goal actions are handled locally by `runtime_marked_reply`.
 pub async fn execute_marked_control(
@@ -273,11 +311,20 @@ pub async fn execute_marked_control(
     author: ReplyAuthor<'_>,
     control: &MarkedControl,
     body: &str,
-) -> Result<String, String> {
+) -> Result<MarkedControlOutcome, String> {
     match control {
         MarkedControl::Question(question) => {
-            send_marked_question(hub_url, token, question, body).await?;
-            Ok(format!("question card for {}", question.who))
+            let receipt = send_marked_question(hub_url, token, question, body).await?;
+            let address = match (&receipt.message_id, receipt.sequence) {
+                (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
+                (Some(id), None) => format!(" [{id}]"),
+                _ => String::new(),
+            };
+            Ok(MarkedControlOutcome {
+                summary: format!("question card for {}{address}", question.who),
+                block_id: receipt.message_id,
+                sequence: receipt.sequence,
+            })
         }
         MarkedControl::MoveMessage { message_id, target } => {
             let base = format!(
@@ -309,7 +356,7 @@ pub async fn execute_marked_control(
                 Some(payload),
             )
             .await?;
-            Ok(summary)
+            Ok(MarkedControlOutcome::summary(summary))
         }
         MarkedControl::DeleteMessage {
             message_id,
@@ -332,10 +379,10 @@ pub async fn execute_marked_control(
                 None,
             )
             .await?;
-            Ok(format!(
+            Ok(MarkedControlOutcome::summary(format!(
                 "{} message {message_id}",
                 if *permanent { "deleted" } else { "recalled" }
-            ))
+            )))
         }
         MarkedControl::ReactMessage {
             message_id,
@@ -355,7 +402,9 @@ pub async fn execute_marked_control(
                 Some(json!({ "emoji": emoji })),
             )
             .await?;
-            Ok(format!("reacted {emoji} on {message_id}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "reacted {emoji} on {message_id}"
+            )))
         }
         MarkedControl::RequestAnswer {
             request_ref,
@@ -372,7 +421,10 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("recorded {:?} on request {request_ref}", outcome))
+            Ok(MarkedControlOutcome::summary(format!(
+                "recorded {:?} on request {request_ref}",
+                outcome
+            )))
         }
         MarkedControl::RequestDelegate { request_ref, to } => {
             send_hub_json(
@@ -386,7 +438,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("delegated request {request_ref} to {to}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "delegated request {request_ref} to {to}"
+            )))
         }
         MarkedControl::RequestCancel { request_ref } => {
             send_hub_json(
@@ -396,14 +450,16 @@ pub async fn execute_marked_control(
                 Some(json!({ "requestRef": request_ref })),
             )
             .await?;
-            Ok(format!("cancelled request {request_ref}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "cancelled request {request_ref}"
+            )))
         }
         MarkedControl::CardSecretAdd {
             secret_ref,
             env_name,
             description,
         } => {
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
                 token,
@@ -415,10 +471,13 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("opened secret-add card for {secret_ref}"))
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened secret-add card for {secret_ref}"),
+                &answer,
+            ))
         }
         MarkedControl::CardSecretAccess { secret_refs } => {
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
                 token,
@@ -429,9 +488,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!(
-                "opened secret-access card for {}",
-                secret_refs.join(", ")
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened secret-access card for {}", secret_refs.join(", ")),
+                &answer,
             ))
         }
         MarkedControl::CardSignIn { harness, machine } => {
@@ -445,14 +504,17 @@ pub async fn execute_marked_control(
             if let Some(reason) = optional_reason(body) {
                 payload["reason"] = reason.into();
             }
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::HARNESS_SIGN_IN_REQUESTS),
                 token,
                 Some(payload),
             )
             .await?;
-            Ok(format!("opened sign-in card for {harness}"))
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened sign-in card for {harness}"),
+                &answer,
+            ))
         }
         MarkedControl::CardSettings {
             settings,
@@ -470,16 +532,16 @@ pub async fn execute_marked_control(
             if let Some(reason) = optional_reason(body) {
                 payload["reason"] = reason.into();
             }
-            send_hub_json(
+            let answer = send_hub_json(
                 reqwest::Method::POST,
                 &with_route(hub_url, HubRoutes::SETTINGS_REQUESTS),
                 token,
                 Some(payload),
             )
             .await?;
-            Ok(format!(
-                "opened settings card for {}",
-                settings.join(", ")
+            Ok(MarkedControlOutcome::from_card(
+                format!("opened settings card for {}", settings.join(", ")),
+                &answer,
             ))
         }
         MarkedControl::ChannelSubscribe {
@@ -512,7 +574,15 @@ pub async fn execute_marked_control(
                 ));
             }
             let block_note = crate::format_subscription_placement_note(&answer);
-            Ok(format!("subscribed {url} in channel {target}{block_note}"))
+            Ok(MarkedControlOutcome {
+                summary: format!("subscribed {url} in channel {target}{block_note}"),
+                block_id: answer["blockMessageId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string),
+                sequence: answer["sequence"].as_u64().filter(|seq| *seq > 0),
+            })
         }
         MarkedControl::ChannelRename { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
@@ -528,7 +598,9 @@ pub async fn execute_marked_control(
                 Some(json!({ "name": name })),
             )
             .await?;
-            Ok(format!("renamed channel {target} to {name}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "renamed channel {target} to {name}"
+            )))
         }
         MarkedControl::ChannelJoin {
             channel,
@@ -548,7 +620,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("joined channel {channel}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "joined channel {channel}"
+            )))
         }
         MarkedControl::ChannelLeave { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
@@ -560,7 +634,9 @@ pub async fn execute_marked_control(
                 None,
             )
             .await?;
-            Ok(format!("left channel {target}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "left channel {target}"
+            )))
         }
         MarkedControl::PageLink {
             page_id,
@@ -582,7 +658,9 @@ pub async fn execute_marked_control(
                 })),
             )
             .await?;
-            Ok(format!("linked page {page_id} to {target}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "linked page {page_id} to {target}"
+            )))
         }
         MarkedControl::PageUnlink { page_id, channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
@@ -600,7 +678,9 @@ pub async fn execute_marked_control(
                 None,
             )
             .await?;
-            Ok(format!("unlinked page {page_id} from {target}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "unlinked page {page_id} from {target}"
+            )))
         }
         MarkedControl::PageResolve { link_id, reopen } => {
             let space = resolve_page_space(hub_url, token, current_channel_id).await?;
@@ -616,10 +696,10 @@ pub async fn execute_marked_control(
                 Some(json!({ "resolved": !reopen })),
             )
             .await?;
-            Ok(format!(
+            Ok(MarkedControlOutcome::summary(format!(
                 "{} page discussion {link_id}",
                 if *reopen { "reopened" } else { "resolved" }
-            ))
+            )))
         }
         MarkedControl::PageRename { page_id } => {
             let title = body.trim();
@@ -635,7 +715,9 @@ pub async fn execute_marked_control(
                 Some(json!({ "title": title })),
             )
             .await?;
-            Ok(format!("renamed page {page_id} to {title}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "renamed page {page_id} to {title}"
+            )))
         }
         MarkedControl::PageDelete { page_id } => {
             let space = resolve_page_space(hub_url, token, current_channel_id).await?;
@@ -650,7 +732,9 @@ pub async fn execute_marked_control(
             if answer["removed"].as_bool() == Some(false) {
                 return Err(format!("page {page_id} was not deleted"));
             }
-            Ok(format!("deleted page {page_id}"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "deleted page {page_id}"
+            )))
         }
         MarkedControl::GoalSet | MarkedControl::GoalClear => {
             Err("goal actions are handled by the runtime inbox".into())
@@ -676,7 +760,9 @@ pub async fn execute_marked_control(
                 .as_array()
                 .map(|items| items.len())
                 .unwrap_or(0);
-            Ok(format!("reconciled collaborators ({count} action(s))"))
+            Ok(MarkedControlOutcome::summary(format!(
+                "reconciled collaborators ({count} action(s))"
+            )))
         }
     }
 }
@@ -735,9 +821,41 @@ mod tests {
             execute_marked_control(&hub_url, "run-token", "ch-1", author(), &react_ctrl, ""),
             execute_marked_control(&hub_url, "run-token", "ch-1", author(), &cancel_ctrl, ""),
         );
-        assert_eq!(deleted.unwrap(), "deleted message m-7");
-        assert_eq!(reacted.unwrap(), "reacted 👍 on m-7");
-        assert_eq!(cancelled.unwrap(), "cancelled request r1234567");
+        assert_eq!(deleted.unwrap().summary, "deleted message m-7");
+        assert_eq!(reacted.unwrap().summary, "reacted 👍 on m-7");
+        assert_eq!(cancelled.unwrap().summary, "cancelled request r1234567");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn card_controls_capture_committed_block_address_and_sequence() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, _body| {
+                assert!(headers.starts_with("POST /api/secret-requests "));
+                br#"{"readable":false,"messageId":"secret-request:abc","sequence":14}"#.to_vec()
+            });
+        let ctrl = MarkedControl::CardSecretAdd {
+            secret_ref: "openai".into(),
+            env_name: Some("OPENAI_API_KEY".into()),
+            description: None,
+        };
+        let outcome = execute_marked_control(
+            &hub_url,
+            "run-token",
+            "ch-1",
+            author(),
+            &ctrl,
+            "Needed for tests",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome.summary,
+            "opened secret-add card for openai [#14 (secret-request:abc)]"
+        );
+        assert_eq!(outcome.block_id.as_deref(), Some("secret-request:abc"));
+        assert_eq!(outcome.sequence, Some(14));
         server.join().unwrap();
     }
 
@@ -763,7 +881,10 @@ mod tests {
             "@claude:1 model:opus effort:high",
         )
         .await;
-        assert_eq!(collab.unwrap(), "reconciled collaborators (0 action(s))");
+        assert_eq!(
+            collab.unwrap().summary,
+            "reconciled collaborators (0 action(s))"
+        );
         server.join().unwrap();
     }
 }

@@ -39,16 +39,30 @@ pub struct MarkedReply<'a> {
     pub attachments: &'a [PathBuf],
 }
 
-/// Send `reply` to `channel_id`. `Ok` is a published message, with what its
-/// Agent must still hear about it, if anything; `Err` is why nothing was
-/// published, worded for the Agent.
+/// Committed receipt from publishing a marked reply over HTTP.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct MarkedReplyReceipt {
+    pub sequence: Option<u64>,
+    pub notice: Option<String>,
+}
+
+/// Committed outcome from editing an existing Channel message over HTTP.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct EditMessageOutcome {
+    pub body: Option<String>,
+    pub sequence: Option<u64>,
+}
+
+/// Send `reply` to `channel_id`. `Ok` is a published message with its committed
+/// `#seq` and any command notice the Agent must still hear about; `Err` is why
+/// nothing was published, worded for the Agent.
 pub async fn send_marked_reply(
     hub_url: &str,
     token: &str,
     channel_id: &str,
     author: ReplyAuthor<'_>,
     reply: MarkedReply<'_>,
-) -> std::result::Result<Option<String>, String> {
+) -> std::result::Result<MarkedReplyReceipt, String> {
     let sender = AgentSenderIdentity {
         agent_name: Some(author.agent_name.to_string()),
         agent_id: Some(author.agent_id.to_string()),
@@ -82,8 +96,14 @@ pub async fn send_marked_reply(
         uploaded_attachment_bindings(&uploaded),
     );
     match append_message(hub_url, token, sender, outgoing).await {
-        Ok(response) if response.command_refusals.is_empty() => Ok(None),
-        Ok(response) => Ok(Some(command_refusal_message(&response.command_refusals))),
+        Ok(response) => {
+            let notice = (!response.command_refusals.is_empty())
+                .then(|| command_refusal_message(&response.command_refusals));
+            Ok(MarkedReplyReceipt {
+                sequence: response.message.sequence.filter(|seq| *seq > 0),
+                notice,
+            })
+        }
         Err(error) => Err(error.to_string()),
     }
 }
@@ -98,8 +118,8 @@ pub struct EditMessageOptions<'a> {
 }
 
 /// Edit an existing Channel message in place with optional 3-way merge base and
-/// peer-wake (`notifyAgents`) semantics, returning the committed body when the
-/// Hub echoes it back.
+/// peer-wake (`notifyAgents`) semantics, returning the committed body and `#seq`
+/// when the Hub echoes them back.
 pub async fn edit_marked_reply_with_options(
     hub_url: &str,
     token: &str,
@@ -107,7 +127,7 @@ pub async fn edit_marked_reply_with_options(
     message_id: &str,
     body: &str,
     options: EditMessageOptions<'_>,
-) -> std::result::Result<Option<String>, String> {
+) -> std::result::Result<EditMessageOutcome, String> {
     if body.trim().is_empty() {
         return Err("a new message body is required".into());
     }
@@ -304,5 +324,38 @@ mod tests {
         .await
         .expect_err("empty edit must fail locally");
         assert!(empty_edit.contains("body is required"), "{empty_edit}");
+    }
+
+    #[tokio::test]
+    async fn edit_marked_reply_reads_nested_hub_merged_body_and_sequence() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, body| {
+                assert!(
+                    headers.starts_with("PATCH /api/channels/ch-1/messages/m-9 HTTP/1.1\r\n"),
+                    "{headers}"
+                );
+                let parsed: serde_json::Value = serde_json::from_slice(body).unwrap();
+                assert_eq!(parsed["baseBody"], "v1");
+                assert_eq!(parsed["body"], "v2-local");
+                br#"{"ok":true,"message":{"messageId":"m-9","channelId":"ch-1","sequence":9,"body":"v2-merged"}}"#
+                    .to_vec()
+            });
+        let outcome = edit_marked_reply_with_options(
+            &hub_url,
+            "run-token",
+            "ch-1",
+            "m-9",
+            "v2-local",
+            EditMessageOptions {
+                base_body: Some("v1"),
+                notify_agents: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.body.as_deref(), Some("v2-merged"));
+        assert_eq!(outcome.sequence, Some(9));
+        server.join().unwrap();
     }
 }

@@ -22,6 +22,22 @@ use crate::{
 type ConnectionEvent = agent_instance_connection::AgentInstanceConnectionEvent;
 use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
 
+/// Drains already-arrived relay events into `pending` and reports whether any
+/// interactive human/peer-Agent channel delivery is waiting (ignoring passive
+/// app/webhook notifications so they do not suppress automatic recovery or
+/// non-final inline-call continuation).
+pub(crate) fn has_queued_interactive_channel_delivery(
+    rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending: &mut VecDeque<ConnectionEvent>,
+) -> bool {
+    while let Ok(event) = rx.try_recv() {
+        pending.push_back(event);
+    }
+    pending
+        .iter()
+        .any(is_interactive_channel_delivery_connection_event)
+}
+
 /// A runtime whose model, effort and harness parameters the channel controls.
 pub(crate) trait ChannelControlledRuntime {
     /// Switch to the requested model, answering with what was selected.
@@ -179,12 +195,7 @@ impl<'a> RunLoopEvents<'a> {
     /// queued locally (ignoring passive app/webhook notifications such as GitHub
     /// CI status updates so they do not suppress automatic ACP turn recovery).
     pub(crate) fn has_queued_interactive_channel_delivery(&mut self) -> bool {
-        while let Ok(event) = self.rx.try_recv() {
-            self.pending.push_back(event);
-        }
-        self.pending
-            .iter()
-            .any(is_interactive_channel_delivery_connection_event)
+        has_queued_interactive_channel_delivery(&mut self.rx, &mut self.pending)
     }
 
     /// The resume owed after a switch, once no other event is waiting. Waiting

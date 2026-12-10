@@ -60,6 +60,8 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
     body += `[xMatrix ledger] Open question card(s) you asked ${message.from.label}: ${refs}. If this reply answers one in prose, close it now with \`⟦doc request cancel:<ref>⟧⟦/doc⟧\`.`;
   }
   const ids = [
+    ...(typeof message.sequence === "number" && Number.isSafeInteger(message.sequence) && message.sequence > 0
+      ? [`#${message.sequence}`] : []),
     `messageId=${message.messageId}`,
     ...(message.replyToMessageId ? [`replyToMessageId=${message.replyToMessageId}`] : []),
     ...(message.afterMessageId ? [`afterMessageId=${message.afterMessageId}`] : []),
