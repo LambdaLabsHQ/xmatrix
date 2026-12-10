@@ -3,7 +3,7 @@
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, formatChannelDocumentHash, isLiveAgentStatus, isLiveChannel,
   pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, parseChannelDocumentHash,
-  resolveChannelSectionAddress, WEB_PROXY_ROUTES,
+  resolveChannelSectionAddress, sanitizePageTitle, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -134,7 +134,9 @@ type PageDialogState =
   | { kind: "conversations"; blockId: string | null };
 
 const documentTitle = (blocks: PageDocBlock[], markdown: string | undefined): string | null =>
-  blocks.length > 0 ? blocks.find((b) => b.depth === 1)?.title.trim() || null : pageTitleLine(markdown ?? "")?.title || null;
+  sanitizePageTitle(
+    blocks.length > 0 ? blocks.find((b) => b.depth === 1)?.title : pageTitleLine(markdown ?? "")?.title,
+  );
 
 const unmadePage = (parentPageId: string | null): PageSummary => ({
   pageId: NEW_PAGE_ID, parentPageId, title: NEW_PAGE_TITLE, position: "", accessMode: "open",

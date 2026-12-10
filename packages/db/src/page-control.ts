@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -220,7 +220,11 @@ export function pageTitle(value: unknown): string {
   if (typeof value !== "string" || !value.trim() || [...value.trim()].length > 200) {
     throw new PageControlError("invalid_page_title", 400, "A page title is 1-200 characters");
   }
-  return value.trim();
+  const sanitized = sanitizePageTitle(value);
+  if (!sanitized) {
+    throw new PageControlError("invalid_page_title", 400, "A page title must contain text, not only images");
+  }
+  return sanitized;
 }
 
 /**
@@ -230,17 +234,25 @@ export function pageTitle(value: unknown): string {
  */
 export const UNNAMED_PAGE = "Untitled";
 
+function resolvedPageTitle(raw: string | null | undefined): string {
+  return sanitizePageTitle(raw) ?? UNNAMED_PAGE;
+}
+
 /** `body` named `name`: the heading that names it is rewritten where it stands, or `name` is written above its text. */
 function withName(body: string, name: string, line = pageTitleLine(body)): string {
   const heading = `# ${pageTitle(name)}`;
-  if (line) return `${body.slice(0, line.start)}${heading}${line.end < body.length ? body.slice(line.end) : "\n"}`;
+  // If the first `#` line holds only an image embed (e.g. `# ![image.png](...)`), preserve it
+  // in the document body instead of overwriting the image with the new title heading.
+  if (line && (sanitizePageTitle(line.title) !== null || !line.title.trim())) {
+    return `${body.slice(0, line.start)}${heading}${line.end < body.length ? body.slice(line.end) : "\n"}`;
+  }
   return body.trim() ? `${heading}\n\n${body.replace(/^\s*\n/u, "")}` : `${heading}\n`;
 }
 
 /** A document with a name: its own, or `name`. */
 export function namedPageBody(body: string, name: string): string {
   const line = pageTitleLine(body);
-  return line?.title ? body : withName(body, name, line);
+  return sanitizePageTitle(line?.title) ? body : withName(body, name, line);
 }
 
 /** The same document under another name. */
@@ -610,6 +622,11 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
       }
     }
   }
+  for (const row of readable) {
+    if (row.title !== null && row.title !== undefined) {
+      row.title = sanitizePageTitle(row.title);
+    }
+  }
   return readable;
 }
 
@@ -708,7 +725,7 @@ export class PostgresPageRepository {
 
   private summary(row: TreeRow): PageSummary {
     return {
-      pageId: row.page_id, parentPageId: row.parent_page_id, title: row.title ?? UNNAMED_PAGE, position: row.position,
+      pageId: row.page_id, parentPageId: row.parent_page_id, title: resolvedPageTitle(row.title), position: row.position,
       accessMode: row.access_mode, headRevision: Number(row.head_revision),
       agentSuggestOnly: row.agent_suggest_only,
       canEdit: row.canEdit,
@@ -1011,7 +1028,7 @@ export class PostgresPageRepository {
         (row) => row.storage_mode === "blocks" && !row.has_mirrored_body && !matchedIds.has(row.page_id),
       );
       if (unmirroredBlockPages.length === 0) {
-        return { results: rows.map((row) => pageSearchHit(row.title ?? UNNAMED_PAGE, row.body ?? "", row.page_id, query)) };
+        return { results: rows.map((row) => pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query)) };
       }
       const blockBodies = await assemblePageHeadBodies(tx, spaceId, unmirroredBlockPages.map((row) => row.page_id));
       const lowerQuery = query.toLowerCase();
@@ -1040,7 +1057,7 @@ export class PostgresPageRepository {
       ]
         .sort((a, b) => Number(b.phrase) - Number(a.phrase) || b.updatedAt - a.updatedAt)
         .slice(0, PAGE_SEARCH_RESULT_LIMIT);
-      return { results: combined.map((row) => pageSearchHit(row.title ?? UNNAMED_PAGE, row.body ?? "", row.page_id, query)) };
+      return { results: combined.map((row) => pageSearchHit(resolvedPageTitle(row.title), row.body ?? "", row.page_id, query)) };
     });
   }
 
@@ -1086,7 +1103,7 @@ export class PostgresPageRepository {
       return {
         pages: merged.map((row) => ({
           pageId: row.page_id,
-          title: row.title ?? UNNAMED_PAGE,
+          title: resolvedPageTitle(row.title),
           body: row.body ?? "",
           canEdit: editable.get(row.page_id) === true,
         })),
@@ -2211,7 +2228,7 @@ export class PostgresPageRepository {
           JOIN data.page_revisions r ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
           WHERE p.space_id=$1 AND p.page_id=ANY($2::text[]) LIMIT ${MAX_BRIEFING_PAGES}`,
         values: [spaceId, spans.map((span) => span.page_id)], maxRows: MAX_BRIEFING_PAGES })).map((row) => [row.page_id, row.title]));
-      return spans.map((span) => ({ pageId: span.page_id, title: titles.get(span.page_id) ?? UNNAMED_PAGE,
+      return spans.map((span) => ({ pageId: span.page_id, title: resolvedPageTitle(titles.get(span.page_id)),
         fromRevision: Number(span.first) - 1, revision: Number(span.last), at: iso(span.at) }));
     });
   }
@@ -2586,7 +2603,7 @@ export class PostgresPageRepository {
           FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1
           ORDER BY p.page_id LIMIT ${MAX_PAGES + 1}`, values: [spaceId], maxRows: MAX_PAGES + 1 });
       const page = pages.find((row) => row.page_id === pageId);
-      return { spaceOwnerUserId: space[0].owner_user_id, pageTitle: page ? page.title ?? UNNAMED_PAGE : null,
+      return { spaceOwnerUserId: space[0].owner_user_id, pageTitle: page ? resolvedPageTitle(page.title) : null,
         restricted: !openToEveryMember(pages, pageId) };
     });
   }
@@ -2674,7 +2691,7 @@ export class PostgresPageRepository {
       const body = target.storage_mode === "blocks" && !target.body
         ? await assemblePageHeadBody(tx, spaceId, pageId)
         : (target.body ?? "");
-      const title = target.title ?? pageTitleLine(body)?.title ?? UNNAMED_PAGE;
+      const title = resolvedPageTitle(target.title ?? pageTitleLine(body)?.title);
       const missingChildTitles = children
         .filter((child) => child.storage_mode === "blocks" && !child.title && !child.has_mirrored_body)
         .map((child) => child.page_id);
@@ -2706,7 +2723,7 @@ export class PostgresPageRepository {
         }).authors.map((author) => ({ kind: author.kind, label: author.label })),
         children: children.map((child) => {
           const childBody = childBodies?.get(child.page_id);
-          const childTitle = child.title ?? (childBody !== undefined ? pageTitleLine(childBody)?.title : null) ?? UNNAMED_PAGE;
+          const childTitle = resolvedPageTitle(child.title ?? (childBody !== undefined ? pageTitleLine(childBody)?.title : null));
           return {
             pageId: child.page_id,
             title: childTitle,
@@ -2813,7 +2830,7 @@ export class PostgresPageRepository {
         const body = await assemblePageHeadBody(tx, route.spaceId, route.targetId);
         title = pageTitleLine(body)?.title ?? null;
       }
-      const resolvedTitle = title ?? UNNAMED_PAGE;
+      const resolvedTitle = resolvedPageTitle(title);
       const etag = await buildPublicPageEtag({
         publicId: target.public_id,
         publicSlug: target.public_slug ?? null,
@@ -3663,6 +3680,11 @@ export async function readerTree(tx: DatabaseTransaction, spaceId: string): Prom
       }
     }
   }
+  for (const row of rows) {
+    if (row.title !== null && row.title !== undefined) {
+      row.title = sanitizePageTitle(row.title);
+    }
+  }
   return rows;
 }
 
@@ -3707,7 +3729,7 @@ async function readerPage(tx: DatabaseTransaction, spaceId: string, pageId: stri
   const body = row.storage_mode === "blocks" && !revision.body
     ? await assemblePageHeadBody(tx, spaceId, pageId)
     : (revision.body ?? "");
-  const title = row.title ?? pageTitleLine(body)?.title ?? UNNAMED_PAGE;
+  const title = resolvedPageTitle(row.title ?? pageTitleLine(body)?.title);
   return {
     spaceId, spaceName: space[0]?.name ?? "", pageId,
     publicId: row.public_id ?? null,
