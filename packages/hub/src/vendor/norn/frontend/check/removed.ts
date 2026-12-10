@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@071ab292601705a832cc3b63c49054a0a0429b24; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Names the first draft of the language had and the language no longer does
  * (spec §15). Using one is an ordinary unknown-name, unknown-constructor,

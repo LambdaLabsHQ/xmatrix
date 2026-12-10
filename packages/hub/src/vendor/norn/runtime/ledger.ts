@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@2b8db91ed1ce3c15a526103ac5cb34861922576a; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@071ab292601705a832cc3b63c49054a0a0429b24; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
@@ -6,7 +6,7 @@ import type { ReportForm } from "../frontend/check/forms.js";
 import type { Code } from "./code.js";
 import { slicesContinuation, type ContinuationHelpers, type ContinuationState } from "./continuation.js";
 import { mismatch, mismatchAll, type FormPathError } from "./form.js";
-import { advance, captureValue, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
+import { advance, captureValue, frameCallStack, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through, type TraceObserver } from "./machine.js";
 import { sha256 } from "./sha256.js";
 import { equal, eventKey, show, text, unit, variant, type Json, type Value } from "./value.js";
 import {
@@ -35,6 +35,7 @@ import {
 } from "./generated/ledger_core.js";
 
 export type { ContinuationState } from "./continuation.js";
+export type { TraceEvent, TraceObserver } from "./machine.js";
 
 export type Reply =
   | { tag: "Answered"; value: Value }
@@ -124,6 +125,10 @@ export interface LedgerRequest {
   settledAt: number | null;
   /** Open, and no longer reached by the program after an edit. Never cancelled implicitly. */
   detached: boolean;
+  /** AST node ID of the Call/Pipe expression that opened this request (pure provenance metadata). */
+  site?: string;
+  /** Enclosing return-frame call sites (outermost to innermost) when opened inside a function/library. */
+  callStack?: string[];
 }
 /** Everything else a program consumed: when a wait began, how it ended, what was said, what a status read saw. */
 export interface Entry { at: number; value: Json }
@@ -440,6 +445,12 @@ export interface PassOptions {
   authorize?: (effect: Effect) => boolean;
   /** Optional provenance label recorded as `openedBy` on newly opened requests. */
   openedBy?: string;
+  /** Optional read-only VM reduction observer; omitted during normal execution for zero overhead. */
+  onTrace?: TraceObserver;
+  /** Optional read-only callback invoked when a request is opened or replayed with its AST provenance. */
+  onRequest?: (request: LedgerRequest) => void;
+  /** Internal read-only replay table for pure continuation observation (`observeLedger`); requires `commit: false`. */
+  replayRequests?: Readonly<Record<string, LedgerRequest>>;
 }
 
 /** The program's own mistake, found at an effect: it ends the program as a program failure and is never a reply. */
@@ -1427,6 +1438,11 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
       const address = identity("spawn", { key: spawnLabel });
       const resolvedAddress = v2 ? resolveAddress(address, ledger.moves) : address;
       let childReq = v2 ? byAddress.get(resolvedAddress) : ledger.requests[address];
+      const callStack = frameCallStack(activeMachine);
+      const provenance = {
+        ...(effect.site ? { site: effect.site } : {}),
+        ...(callStack.length ? { callStack } : {}),
+      };
       if (!childReq) {
         if (!permitted()) return revoked();
         const id = v2 ? nextUniqueRequestId(resolvedAddress) : address;
@@ -1436,12 +1452,14 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           delegatedBy: null, epoch: 0, text: spawnLabel, conditions: {}, about: null, context: null, options: null, form: null,
           by: clampBy(null), openedAt: now, reply: null, settledAt: null, detached: false,
           openedBy: options.openedBy ?? currentScope(), spawnScope: childScope, spawnOwner: currentSpawnOwner(),
+          ...provenance,
         };
         if (v2) byAddress.set(resolvedAddress, childReq);
         log.push({ kind: "opened", request: { ...childReq } });
       } else if (childReq.reply === null) {
         childReq.detached = false;
       }
+      options.onRequest?.({ ...childReq, ...provenance });
       reached.add(childReq.id);
       if (childReq.reply === null) {
         const childMachine = startClosure(code, args[0], [], activeMachine, now);
@@ -1486,6 +1504,11 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
       const address = identity("request", { name: verb, who: null, args, labels: kept });
       const resolvedAddress = v2 ? resolveAddress(address, ledger.moves) : address;
       let request = v2 ? byAddress.get(resolvedAddress) : ledger.requests[address];
+      const callStack = frameCallStack(activeMachine);
+      const provenance = {
+        ...(effect.site ? { site: effect.site } : {}),
+        ...(callStack.length ? { callStack } : {}),
+      };
       if (!request) {
         if (!permitted()) return revoked();
         const id = v2 ? nextUniqueRequestId(resolvedAddress) : address;
@@ -1496,6 +1519,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           options: null, form: null, action,
           by: clampBy(instant(labels.by, now)), openedAt: now, reply: null, settledAt: null, detached: false,
           openedBy: options.openedBy ?? currentScope(), spawnOwner: currentSpawnOwner(), ...(v2 ? { scope: currentScope() } : {}),
+          ...provenance,
         };
         if (v2) byAddress.set(resolvedAddress, request);
         log.push({ kind: "opened", request: { ...request } });
@@ -1505,6 +1529,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         if (by !== request.by) { pass.rescheduled.push({ id: request.id, from: request.by, to: by }); request.by = by; }
         request.detached = false;
       }
+      options.onRequest?.({ ...request, ...provenance });
       reached.add(request.id);
       if (request.reply === null && request.by !== null && request.by <= now) close(request, { tag: "NoReply" }, request.by);
       return { value: { type: "request", id: request.id }, at: request.openedAt };
@@ -1589,6 +1614,11 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         }
       }
 
+      const callStack = frameCallStack(activeMachine);
+      const provenance = {
+        ...(effect.site ? { site: effect.site } : {}),
+        ...(callStack.length ? { callStack } : {}),
+      };
       if (!request) {
         if (!permitted()) return revoked();
         const id = v2 ? nextUniqueRequestId(resolvedAddress) : address;
@@ -1604,6 +1634,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           by: clampBy(instant(labels.by, now)), openedAt: now, reply: null, settledAt: null, detached: false,
           openedBy: options.openedBy ?? currentScope(), spawnOwner: currentSpawnOwner(), ...(v2 ? { scope: currentScope() } : {}),
           ...(terms !== undefined ? { terms } : {}),
+          ...provenance,
         };
         if (pendingSupersede) { pass.superseded.push({ ...pendingSupersede, by: id }); pendingSupersede = null; }
         if (labels.about?.type === "request") {
@@ -1625,6 +1656,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         }
         request.detached = false;
       }
+      options.onRequest?.({ ...request, ...provenance });
       reached.add(request.id);
       // A deadline already reached when it is recorded has passed: no later scan is needed to say so.
       if (request.reply === null && request.by !== null && request.by <= now) close(request, { tag: "NoReply" }, request.by);
@@ -2393,7 +2425,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
     try {
       let childBudget = Math.ceil((options.steps ?? 5_000_000) / 10_000);
       for (;;) {
-        advance(code, target, 10_000);
+        advance(code, target, 10_000, options.onTrace);
         const control = target.control;
         if (control.kind === "done") return { kind: "done", value: control.value };
         if (control.kind === "error") return { kind: "failed", outcome: null, error: control.message };
@@ -2444,7 +2476,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
   // A pass that never reaches a wait is a bug in the program; it fails in the open instead of spinning.
   let budget = Math.ceil((options.steps ?? 5_000_000) / 10_000);
   for (;;) {
-    advance(code, machine, 10_000);
+    advance(code, machine, 10_000, options.onTrace);
     const control = machine.control;
     if (control.kind === "done") { end("completed", control.value, null); break; }
     if (control.kind === "error") { end("failed", null, control.message); break; }
