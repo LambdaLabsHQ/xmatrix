@@ -632,9 +632,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     };
     const onInput = (event: Event) => {
       if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
-      clearVirtuosoEcho();
       const now = performance.now();
       if (SCROLLING_MOVES_NO_ROWS) {
+        clearVirtuosoEcho();
         userInputUntilRef.current = Math.max(userInputUntilRef.current, now + USER_SCROLL_TAIL_MS);
         release();
         return;
@@ -654,6 +654,11 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           scrollingUp = false;
         }
       }
+      // Upward scrolling defers to Virtuoso's own above-viewport `scrollBy` compensation.
+      // Downward scrolling keeps `echoBudget` intact so `stopScrollByGuard` still suppresses
+      // Virtuoso's delayed duplicate `scrollBy` echoes from an earlier prepend compensation
+      // (while `isAnchorAtRest()` allows legitimate new layout compensations through).
+      if (scrollingUp) clearVirtuosoEcho();
       followInput();
       inputScrollTop = root.scrollTop;
       const currentTop = anchorTop();
