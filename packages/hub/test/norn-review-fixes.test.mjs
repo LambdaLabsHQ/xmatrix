@@ -164,10 +164,13 @@ test("P1 #2: pageProgramPreview redacts raw ledger data and runs real forward-ad
   const v1Ledger = emptyLedger(0, { identityScheme: 1 });
   evaluate(checked.code, v1Ledger, 0);
 
-  const load = await compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url));
-  const hostMod = await import("../src/norn-host.ts");
-  const evalMod = await import("../src/norn-evaluated-value.ts");
-  const valueMod = await import("../src/vendor/norn/runtime/value.ts");
+  const [load, hostMod, evalMod, traceMod, valueMod] = await Promise.all([
+    compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url)),
+    import("../src/norn-host.ts"),
+    import("../src/norn-evaluated-value.ts"),
+    import("../src/norn-trace.ts"),
+    import("../src/vendor/norn/runtime/value.ts"),
+  ]);
   const { pageProgramPreview } = load(name => ({
     "@xmatrix/db": {
       PostgresNornProgramRepository: class {},
@@ -192,6 +195,7 @@ test("P1 #2: pageProgramPreview redacts raw ledger data and runs real forward-ad
     "./norn-facts": { seedPageFactsForProgram: async () => {}, revalidatePageFactHolds: async () => [] },
     "./norn-host": hostMod,
     "./norn-plan": { nornFlow: () => [] },
+    "./norn-trace": traceMod,
     "./postgres-authority-fleet": { createPostgresAuthorityDatabase: () => ({}) },
     "./postgres-message-authority": { postgresMessageRoute: async () => ({}) },
     "./product-message-append": { dispatchProductMessageAppend: async () => new Response() },
