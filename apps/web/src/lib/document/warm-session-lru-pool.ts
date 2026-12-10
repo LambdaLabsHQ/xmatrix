@@ -26,11 +26,16 @@ export function warmSessionPoolBudget(): { readonly maxParked: number; readonly 
   return { maxParked: DESKTOP_MAX_PARKED, idleTtlMs: DESKTOP_IDLE_TTL_MS };
 }
 
-export interface WarmSessionLruPoolConfig<TSession, TMeta> {
+export interface WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions = undefined> {
   readonly maxParked: number;
   readonly idleTtlMs: number;
   readonly subscribeEvict: (session: TSession, onEvict: () => void) => () => void;
-  readonly onDestroy: (session: TSession, meta: TMeta, reason: "replace" | "lru" | "ttl" | "evict" | "clear") => void;
+  readonly onDestroy: (
+    session: TSession,
+    meta: TMeta,
+    reason: "replace" | "lru" | "ttl" | "evict" | "clear",
+    options?: TDestroyOptions,
+  ) => void;
 }
 
 /**
@@ -38,15 +43,15 @@ export interface WarmSessionLruPoolConfig<TSession, TMeta> {
  * WebSocket sessions. Reused directly by both `ChannelBlockYjsPool` (Flow blocks)
  * and `DocumentSessionPool` (Memory documents) with zero duplicated lifecycle logic.
  */
-export class WarmSessionLruPool<TSession, TMeta = undefined> {
+export class WarmSessionLruPool<TSession, TMeta = undefined, TDestroyOptions = undefined> {
   private readonly maxParked: number;
   private readonly idleTtlMs: number;
-  private readonly subscribeEvict: WarmSessionLruPoolConfig<TSession, TMeta>["subscribeEvict"];
-  private readonly onDestroy: WarmSessionLruPoolConfig<TSession, TMeta>["onDestroy"];
+  private readonly subscribeEvict: WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions>["subscribeEvict"];
+  private readonly onDestroy: WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions>["onDestroy"];
   private readonly activeEntries = new Map<string, TSession>();
   private readonly parkedEntries = new Map<string, WarmParkedEntry<TSession, TMeta>>();
 
-  constructor(config: WarmSessionLruPoolConfig<TSession, TMeta>) {
+  constructor(config: WarmSessionLruPoolConfig<TSession, TMeta, TDestroyOptions>) {
     this.maxParked = Math.max(1, config.maxParked);
     this.idleTtlMs = Math.max(1_000, config.idleTtlMs);
     this.subscribeEvict = config.subscribeEvict;
@@ -186,18 +191,22 @@ export class WarmSessionLruPool<TSession, TMeta = undefined> {
     this.park(key, next.session, next.meta);
   }
 
-  evict(key: string, reason: "replace" | "lru" | "ttl" | "evict" | "clear" = "evict"): boolean {
+  evict(
+    key: string,
+    reason: "replace" | "lru" | "ttl" | "evict" | "clear" = "evict",
+    options?: TDestroyOptions,
+  ): boolean {
     const entry = this.parkedEntries.get(key);
     if (!entry) return false;
     this.detach(key, entry);
-    this.onDestroy(entry.session, entry.meta, reason);
+    this.onDestroy(entry.session, entry.meta, reason, options);
     return true;
   }
 
-  clearParked(): void {
+  clearParked(options?: TDestroyOptions): void {
     for (const [key, entry] of Array.from(this.parkedEntries.entries())) {
       this.detach(key, entry);
-      this.onDestroy(entry.session, entry.meta, "clear");
+      this.onDestroy(entry.session, entry.meta, "clear", options);
     }
   }
 

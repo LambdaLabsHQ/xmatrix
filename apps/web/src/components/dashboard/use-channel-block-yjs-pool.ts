@@ -1,9 +1,10 @@
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { warmSessionPoolBudget } from "@/lib/document/warm-session-lru-pool";
 import { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { isInlineEditBypassTarget } from "./live-block-dom-helpers";
 import { preloadLiveBlockEditor } from "./lazy-live-block-editor";
+import { ChannelBlockStreamContext } from "./use-channel-live";
 
 const HOVER_PREWARM_DEBOUNCE_MS = 120;
 
@@ -25,7 +26,23 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
   readonly pool: ChannelBlockYjsPool;
   readonly prewarmBlock: (blockId: string) => void;
 } {
-  const [pool] = useState(() => new ChannelBlockYjsPool(warmSessionPoolBudget()));
+  const blockStreamStore = useContext(ChannelBlockStreamContext);
+  const blockStreamStoreRef = useRef(blockStreamStore);
+  blockStreamStoreRef.current = blockStreamStore;
+  const [pool] = useState(
+    () =>
+      new ChannelBlockYjsPool({
+        ...warmSessionPoolBudget(),
+        onSessionCommitted: ({ channelId, blockId, body, entityVersion }) => {
+          blockStreamStoreRef.current?.recordLocalCommit({
+            channelId,
+            blockId,
+            body,
+            entityVersion,
+          });
+        },
+      }),
+  );
   const latestRef = useRef(input);
   latestRef.current = input;
 

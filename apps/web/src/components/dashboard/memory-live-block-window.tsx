@@ -204,13 +204,19 @@ export function MemoryLiveBlockWindow({
   const [diffOverride, setDiffOverride] = useState<boolean | null>(null);
   const [justSavedLocally, setJustSavedLocally] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [optimisticBody, setOptimisticBody] = useState<string | null>(null);
+  const targetKey = `${pageId}:${blockId ?? ""}`;
+  const [optimisticOverlay, setOptimisticOverlay] = useState<{
+    readonly key: string;
+    readonly body: string;
+  } | null>(null);
+  const optimisticBody = optimisticOverlay?.key === targetKey ? optimisticOverlay.body : null;
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     setDiffOverride(null);
     setJustSavedLocally(false);
-  }, [pageId, blockId]);
+    setOptimisticOverlay((current) => (current && current.key !== targetKey ? null : current));
+  }, [pageId, blockId, targetKey]);
 
   const savedNoticeTimerRef = useRef<number | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
@@ -331,7 +337,7 @@ export function MemoryLiveBlockWindow({
   // Once the query refreshes to match our optimistic slice, clear the local optimistic override.
   useEffect(() => {
     if (!editing && optimisticBody !== null && slice && slice.editableMarkdown.trimEnd() === optimisticBody.trimEnd()) {
-      setOptimisticBody(null);
+      setOptimisticOverlay(null);
     }
   }, [editing, optimisticBody, slice]);
 
@@ -453,6 +459,12 @@ export function MemoryLiveBlockWindow({
         queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain(identity, "page-tree", [spaceId]) }),
         queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain(identity, "container-blocks", [spaceId, hostContainerId]) }),
       ]);
+      // Clear overlay after server cache refresh settles so server-side markdown
+      // normalization never pins a stale optimistic string permanently.
+      setOptimisticOverlay((current) => (current?.key === targetKey ? null : current));
+    },
+    onError: () => {
+      setOptimisticOverlay((current) => (current?.key === targetKey ? null : current));
     },
   });
 
@@ -554,7 +566,7 @@ export function MemoryLiveBlockWindow({
               slice,
             };
           }
-          setOptimisticBody(restoreHeadingIfStripped(nextVisible, slice));
+          setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(nextVisible, slice) });
           saveMutation.mutate(nextVisible);
           return;
         }
@@ -568,7 +580,7 @@ export function MemoryLiveBlockWindow({
 
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     openInlineEdit({ kind: "coords", left: event.clientX, top: event.clientY });
-  }, [displayMarkdown, editAuthority, editing, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, saveMutation, slice]);
+  }, [displayMarkdown, editAuthority, editing, openInlineEdit, pageQuery.data, placedBlock, restoreHeadingIfStripped, saveMutation, slice, targetKey]);
 
   const handleLiveCommit = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     // Skip mid-sentence keepup ticks so Memory history only records coherent pause/blur/shortcut edits
@@ -584,9 +596,9 @@ export function MemoryLiveBlockWindow({
 
     if (normalized !== prevNormalized) {
       if (slice) {
-        setOptimisticBody(restoreHeadingIfStripped(normalized, slice));
+        setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(normalized, slice) });
       }
-      // On failure the rejected promise keeps the editor open so typed text is never lost.
+      // On failure the rejected promise keeps the editor open and onError clears the overlay.
       await saveMutation.mutateAsync(normalized);
     }
 
@@ -594,7 +606,7 @@ export function MemoryLiveBlockWindow({
       sessionDocRef.current = null;
       setEditing(false);
     }
-  }, [restoreHeadingIfStripped, saveMutation, slice]);
+  }, [restoreHeadingIfStripped, saveMutation, slice, targetKey]);
 
   const handleLiveCancel = useCallback(() => {
     sessionDocRef.current = null;

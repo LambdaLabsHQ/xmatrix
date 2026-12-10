@@ -5,6 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   createChannelBlockStreamStore,
   resolveBlockStreamView,
+  resolveLocalBlockCommitBody,
 } = require("./channel-block-stream-store.ts");
 const { blockStreamNewMessages } = require("./live-reply-rows.ts");
 const { createChannelLive } = require("./channel-live.ts");
@@ -275,4 +276,50 @@ test("blockStreamNewMessages places unpersisted blocks at exact PG commit slot a
   channelLive.socketDown();
   assert.deepEqual(channelLive.blockStream.newBlocks(), []);
   assert.equal(channelLive.blockStream.entry("b-mid"), undefined);
+});
+
+test("channel-scoped localCommit overlay survives row unmount, rolls back by token, and clears when server catches up or supersedes", () => {
+  const { store } = createSyncStore();
+  store.focus("ch-1");
+
+  // Local CRDT flush / HTTP edit records a channel-level checkpoint (independent of MessageRow mount).
+  store.recordLocalCommit({ channelId: "ch-1", blockId: "m-1", body: "语音新增内容", token: "tok-1" });
+  assert.equal(
+    resolveLocalBlockCommitBody(store.localCommit("m-1"), { body: "旧内容", entityVersion: 1 }),
+    "语音新增内容",
+  );
+
+  // Stale token rollback cannot clear a newer commit.
+  store.recordLocalCommit({ channelId: "ch-1", blockId: "m-1", body: "最新内容", entityVersion: 2, token: "tok-2" });
+  store.clearLocalCommit("m-1", "tok-1");
+  assert.equal(store.localCommit("m-1")?.body, "最新内容");
+
+  // Matching server commit clears the overlay cleanly.
+  store.committed({
+    messageId: "m-1",
+    channelId: "ch-1",
+    body: "最新内容",
+    entityVersion: 2,
+    from: humanFrom,
+    sentAt: "2026-12-07T12:01:00.000Z",
+    sequence: 1,
+  });
+  assert.equal(store.localCommit("m-1"), undefined);
+
+  // Strictly newer server entityVersion supersedes an unconfirmed local checkpoint.
+  store.recordLocalCommit({ channelId: "ch-1", blockId: "m-2", body: "旧乐观文案", entityVersion: 2 });
+  assert.equal(
+    resolveLocalBlockCommitBody(store.localCommit("m-2"), { body: "他人更新文案", entityVersion: 3 }),
+    undefined,
+  );
+  store.committed({
+    messageId: "m-2",
+    channelId: "ch-1",
+    body: "他人更新文案",
+    entityVersion: 3,
+    from: humanFrom,
+    sentAt: "2026-12-07T12:02:00.000Z",
+    sequence: 2,
+  });
+  assert.equal(store.localCommit("m-2"), undefined);
 });

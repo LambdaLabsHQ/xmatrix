@@ -176,7 +176,7 @@ export class ChannelBlockYjsSession {
   private parked = false;
   private pendingFlushCount = 0;
   private pendingTombstoneResolvers: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = [];
-  private composing = false;
+  private composingGate: (() => boolean) | null = null;
   private pendingLocalUpdates: Uint8Array[] = [];
   private deferredSyncReplyOnSettle = false;
   private drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -185,6 +185,7 @@ export class ChannelBlockYjsSession {
   private awaitingEpochCheck = false;
   private readonly heartbeatSockets = new WeakSet<SocketTransport>();
   private readonly listeners = new Set<(event: ChannelBlockYjsEvent) => void>();
+  private readonly persistentListeners = new Set<(event: ChannelBlockYjsEvent) => void>();
   private readonly evictionListeners = new Set<() => void>();
   private readonly connection: ReconnectingSocket<SocketTransport>;
 
@@ -266,6 +267,18 @@ export class ChannelBlockYjsSession {
     };
   }
 
+  /**
+   * Subscribes a channel-level listener (such as `ChannelBlockYjsPool` feeding
+   * `ChannelBlockStreamStore`) that survives `park()` / editor unmount so Hub
+   * `committed` and `external_sync` notices continue updating Read mode.
+   */
+  onPersistent(listener: (event: ChannelBlockYjsEvent) => void): () => void {
+    this.persistentListeners.add(listener);
+    return () => {
+      this.persistentListeners.delete(listener);
+    };
+  }
+
   /** Subscribes to terminal invalidation (`closed`, `fallback`, `destroy`) so a keep-alive pool evicts immediately. */
   onEvict(listener: () => void): () => void {
     this.evictionListeners.add(listener);
@@ -299,7 +312,7 @@ export class ChannelBlockYjsSession {
       this.closeNow();
       return;
     }
-    this.composing = false;
+    this.composingGate = null;
     this.flushPendingLocalUpdates();
     this.listeners.clear();
     this.parked = true;
@@ -320,32 +333,64 @@ export class ChannelBlockYjsSession {
     }
   }
 
+  private isComposing(): boolean {
+    return this.composingGate?.() ?? false;
+  }
+
   /**
-   * Pauses outbound Yjs `SYNC` frames while the browser IME is mid-composition so
-   * uncommitted pre-edit pinyin/kana never reaches Hub or other peers. On settle
-   * (`composing = false`), collapses all buffered mutations via `Y.mergeUpdates`
-   * into one atomic update containing only the final committed text.
+   * Single transport gate for outbound Yjs `SYNC` / `FLUSH` frames: requires an
+   * active, non-fallback session that is neither mid-IME nor awaiting reconnect
+   * epoch verification.
+   */
+  private canTransmitSync(): boolean {
+    return !this.destroyed
+      && !this.draining
+      && !this.fallback
+      && !this.awaitingEpochCheck
+      && !this.isComposing();
+  }
+
+  /**
+   * Binds a single external IME-guard predicate (e.g. `() => imeGuard.isComposing()`)
+   * so CRDT transport never maintains a separate mirror boolean that can drift from
+   * the editor's IME state machine.
+   */
+  bindComposingGate(gate: (() => boolean) | null): void {
+    if (this.destroyed || this.draining) return;
+    this.composingGate = gate;
+    if (this.canTransmitSync()) {
+      this.flushPendingLocalUpdates();
+    }
+  }
+
+  /** Flushes any buffered local Yjs updates once the bound IME gate and epoch check are clear. */
+  flushPendingIfReady(): void {
+    if (this.destroyed || this.draining) return;
+    this.flushPendingLocalUpdates();
+  }
+
+  /**
+   * Convenience boolean gate for standalone/test callers without an external
+   * `DocumentImeGuard`. Production editors bind their single guard via
+   * `bindComposingGate(...)`.
    */
   setComposing(composing: boolean): void {
     if (this.destroyed || this.draining) return;
     if (composing) {
-      this.composing = true;
+      this.composingGate = () => true;
       return;
     }
-    if (!this.composing && this.pendingLocalUpdates.length === 0 && !this.deferredSyncReplyOnSettle) {
-      return;
-    }
-    this.composing = false;
+    this.composingGate = null;
     this.flushPendingLocalUpdates();
   }
 
   /**
    * Sends a `CHANNEL_BLOCK_YJS_MSG_FLUSH` command to persist the current `Y.Doc` state
    * on the Hub and optionally wake `@mentioned` Agents. Returns `false` when the CRDT
-   * session is not active/open or while IME composition is in progress.
+   * session is not active/open or while IME composition or epoch check is in progress.
    */
   flush(payload: ChannelBlockYjsFlushPayload): boolean {
-    if (this.destroyed || this.fallback || !this.synced || this.composing) return false;
+    if (!this.canTransmitSync() || !this.synced) return false;
     const socket = this.connection.current;
     if (!isSocketOpen(socket)) return false;
     this.flushPendingLocalUpdates();
@@ -409,7 +454,7 @@ export class ChannelBlockYjsSession {
     if (this.destroyed) return;
     if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
       if (this.draining) return;
-      this.composing = false;
+      this.composingGate = null;
       this.flushPendingLocalUpdates();
       this.draining = true;
       this.pendingLocalUpdates = [];
@@ -427,7 +472,7 @@ export class ChannelBlockYjsSession {
 
   private readonly handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
     if (origin === this || this.destroyed || this.draining || this.fallback) return;
-    if (this.composing || this.awaitingEpochCheck) {
+    if (!this.canTransmitSync()) {
       this.pendingLocalUpdates.push(update);
       return;
     }
@@ -435,7 +480,7 @@ export class ChannelBlockYjsSession {
   };
 
   private flushPendingLocalUpdates(): void {
-    if (this.destroyed || this.draining || this.composing) return;
+    if (!this.canTransmitSync()) return;
     if (this.deferredSyncReplyOnSettle) {
       this.deferredSyncReplyOnSettle = false;
       this.pendingLocalUpdates = [];
@@ -466,6 +511,7 @@ export class ChannelBlockYjsSession {
   private emit(event: ChannelBlockYjsEvent): void {
     if (this.destroyed || this.draining) return;
     for (const listener of this.listeners) listener(event);
+    for (const listener of this.persistentListeners) listener(event);
   }
 
   private sendBinary(bytes: Uint8Array): void {
@@ -542,7 +588,7 @@ export class ChannelBlockYjsSession {
       if (this.draining || this.fallback || this.awaitingEpochCheck) return;
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (reply) {
-        if (this.composing) {
+        if (this.isComposing()) {
           this.deferredSyncReplyOnSettle = true;
         } else {
           this.sendBinary(reply);
@@ -575,6 +621,9 @@ export class ChannelBlockYjsSession {
           this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
           this.closeNow();
         } else if (notice.type === "committed") {
+          this.entityVersion = notice.entityVersion;
+          if (this.pendingFlushCount > 0) this.pendingFlushCount -= 1;
+          for (const listener of this.persistentListeners) listener(notice);
           this.closeNow();
         }
         return;
@@ -599,9 +648,7 @@ export class ChannelBlockYjsSession {
           const socket = this.connection.current;
           if (isSocketOpen(socket)) {
             socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-            if (!this.composing) {
-              this.flushPendingLocalUpdates();
-            }
+            this.flushPendingLocalUpdates();
             if (!this.parked) {
               socket.send(
                 encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
@@ -629,7 +676,7 @@ export class ChannelBlockYjsSession {
 
   private closeNow(): void {
     if (this.destroyed) return;
-    if (!this.draining && !this.fallback && this.synced && !this.composing) {
+    if (this.synced && this.canTransmitSync()) {
       this.flushPendingLocalUpdates();
     }
     this.destroyed = true;
@@ -637,7 +684,7 @@ export class ChannelBlockYjsSession {
     this.parked = false;
     this.pendingFlushCount = 0;
     this.settlePendingTombstones({ ok: false, error: new Error("tombstone_unconfirmed") });
-    this.composing = false;
+    this.composingGate = null;
     this.pendingLocalUpdates = [];
     this.deferredSyncReplyOnSettle = false;
     if (this.drainTimer !== undefined) {
@@ -645,6 +692,7 @@ export class ChannelBlockYjsSession {
       this.drainTimer = undefined;
     }
     this.listeners.clear();
+    this.persistentListeners.clear();
     this.notifyEvicted();
     this.doc.off("update", this.handleLocalDocUpdate);
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");

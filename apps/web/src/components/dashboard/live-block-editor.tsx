@@ -57,10 +57,16 @@ import {
   documentRemoteChanges,
   isInTable,
   linkAt,
+  remoteChangesKey,
   setLink,
 } from "@/components/document/document-editor-plugins";
 import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
-import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
+import {
+  createDocumentImeGuard,
+  dispatchDeferredImeMetas,
+  flushViewDomObserver,
+  type DocumentImeGuard,
+} from "@/components/document/document-ime-guard";
 import {
   DocumentLinkPopover,
   DocumentSelectionToolbar,
@@ -689,7 +695,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
     const { state } = current;
     const focused = current.hasFocus();
-    const composingNow = composingRef.current || current.composing;
+    const composingNow = imeGuardRef.current?.isBusy(current) ?? current.composing;
     if (focused && current.editable && !composingNow && isInTable(state)) {
       const nextTablePos = measureTableToolbarPosition(current, editorHostWrapRef.current, state.selection.$from);
       setTableToolbarPos((prev) =>
@@ -747,7 +753,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   };
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
-  const composingRef = useRef(false);
+  const imeGuardRef = useRef<DocumentImeGuard | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
   const uploadingCountRef = useRef(0);
@@ -1104,6 +1110,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const timelineMentionIndex = useMentionReadIndex();
   const instanceTargetScope = props.completion?.instanceTargetScope ?? "channel";
   const hasMentionToken = /[@＠]/u.test(draftText);
+  const hasMentionTokenRef = useRef(hasMentionToken);
+  hasMentionTokenRef.current = hasMentionToken;
   const fallbackMentionCandidates = props.mentionCandidates;
   const mentionReadIndex = useMemo(() => {
     if (!hasMentionToken) return null;
@@ -1168,9 +1176,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     references: referenceRanges,
   };
   const decorationInputsRef = useRef<MentionDecorationInputs>(latestDecorationInputsRef.current);
-  if (!composingRef.current && !viewRef.current?.composing) {
-    decorationInputsRef.current = latestDecorationInputsRef.current;
-  }
   const completion = useComposerCompletion({
     draft: draftText,
     landedDraft,
@@ -1335,7 +1340,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         window.clearTimeout(blurCommitTimer);
         blurCommitTimer = null;
       }
-      imeGuard.destroy();
     };
 
     const isAttachTriggerNode = (node: Node | null): boolean => {
@@ -1434,7 +1438,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
         scheduleCrdtAttach();
       }
-      if (propsRef.current.completion?.enabled) {
+      if (propsRef.current.completion?.enabled || hasMentionTokenRef.current) {
         decorationInputsRef.current = latestDecorationInputsRef.current;
         activeView.setProps({});
       }
@@ -1445,9 +1449,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
     const imeGuard = createDocumentImeGuard({
       getView: () => viewRef.current,
-      busyRef: composingRef,
       onEnterComposition: () => {
-        crdtSession?.setComposing(true);
         if (propsRef.current.completion?.enabled) {
           completionRef.current.dismissLaunchContinuation();
         }
@@ -1462,17 +1464,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       },
       onBareImeKeySettled: (activeView) => {
         if (dismissed) return;
+        crdtSession?.flushPendingIfReady();
         syncUiAfterIme(activeView);
       },
       onSettled: (activeView, deferredMetas) => {
         if (dismissed) return;
-        crdtSession?.setComposing(false);
-        if (crdtAttached && deferredMetas.size > 0) {
+        crdtSession?.flushPendingIfReady();
+        if (deferredMetas.length > 0) {
           dispatchDeferredImeMetas(activeView, deferredMetas);
         }
         syncUiAfterIme(activeView);
       },
     });
+    imeGuardRef.current = imeGuard;
     const isImeBusy = (targetView: EditorView = view): boolean => imeGuard.isBusy(targetView);
     const isAnyCompletionOpen = () => Boolean(
       (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
@@ -2815,12 +2819,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
       if (reconciled.action === "restore_local") {
         const diffTr = minimalDocDiffTransaction(view.state, preSyncDoc);
-        if (diffTr) view.dispatch(diffTr);
+        if (diffTr) {
+          diffTr.setMeta("liveBlockSync", true);
+          diffTr.setMeta("liveBlockCrdtReconcile", true);
+          view.dispatch(diffTr);
+        }
+        hasUserDocChange = preSyncHasUserChange;
         setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
       } else if (reconciled.action === "merge") {
         const reconciledDoc = preserveLiveEmptyParagraphs(preSyncDoc, buildInitialDoc(reconciled.body));
         const diffTr = minimalDocDiffTransaction(view.state, reconciledDoc);
-        if (diffTr) view.dispatch(diffTr);
+        if (diffTr) {
+          diffTr.setMeta("liveBlockSync", true);
+          diffTr.setMeta("liveBlockCrdtReconcile", true);
+          view.dispatch(diffTr);
+        }
         setIsEmptyDoc(editableMarkdownOf(view.state.doc).trim().length === 0);
       } else {
         setDraftText(syncedMd);
@@ -2952,6 +2965,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           crdtSession = new ChannelBlockYjsSession(sessionInput);
           crdtSession.start();
         }
+        crdtSession.bindComposingGate(() => imeGuard.isComposing());
         const canMountCrdtFrameZero = Boolean(
           crdtSession.synced
           && !crdtSession.fallback
@@ -3119,7 +3133,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // Called as the view (possibly while it is still being constructed, e.g. when frame-zero
       // warm CRDT mounts ySyncPlugin and its view() lifecycle calls _forceRerender() synchronously).
       dispatchTransaction(this: EditorView, transaction: Transaction) {
-        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey])) {
+        if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey])) {
           return;
         }
         const applied = applyLiveBlockTransaction(this, transaction);
@@ -3172,7 +3186,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             setAttachedFiles(nextAttached);
           }
           setIsEmptyDoc(nextMd.trim().length === 0);
-          if (isRemoteYjsChange || transaction.getMeta("liveBlockAttachmentRewrite")) {
+          if (isRemoteYjsChange || transaction.getMeta("liveBlockAttachmentRewrite") || transaction.getMeta("liveBlockCrdtReconcile")) {
             if (isRemoteYjsChange && !hasUserDocChange) landBaseline(nextMd, this);
             setDraftText(nextMd);
             if (canPublishDraft()) {
@@ -3527,7 +3541,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (unmountAction === "commit_now") {
         pendingBlurCommit = false;
         imeGuard.destroy();
-        crdtSession?.setComposing(false);
+        crdtSession?.bindComposingGate(null);
         const flushed = commitIfDirty("blur", propsRef.current.mode === "insert" && boundBlockId === null);
         if (flushed && isCrdtActive()) {
           flushedBeforeDestroy = true;
@@ -3544,7 +3558,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           propsRef.current.onBodyChange?.(currentMdOnUnmount);
         }
         if (!activeImeComposing) {
-          crdtSession?.setComposing(false);
+          crdtSession?.bindComposingGate(null);
         }
       }
       deferredCommitAfterIme = null;
@@ -3554,6 +3568,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       writeLoop.stop();
       clearTimers();
+      imeGuard.destroy();
+      if (imeGuardRef.current === imeGuard) imeGuardRef.current = null;
       crdtUnsubscribe?.();
       crdtUnsubscribe = null;
       releaseBoundOwnership();
@@ -3618,8 +3634,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (
       !view
       || view.isDestroyed
-      || composingRef.current
-      || view.composing
+      || (imeGuardRef.current?.isBusy(view) ?? view.composing)
       || (!hasMentionToken && !referenceRanges?.length)
     ) {
       return;
@@ -3630,7 +3645,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
   useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || view.isDestroyed || composingRef.current || view.composing || !referenceTargets) return;
+    if (!view || view.isDestroyed || !referenceTargets) return;
+    // Routed through dispatchTransaction -> imeGuard.deferTransaction so IME never drops a refresh.
     view.dispatch(view.state.tr.setMeta(referencesKey, true));
   }, [referenceTargets]);
 

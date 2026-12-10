@@ -124,7 +124,7 @@ export function syntaxDecorations(state: EditorState): DecorationSet {
   return drawn.length ? DecorationSet.create(state.doc, drawn) : DecorationSet.empty;
 }
 
-const syntaxKey = new PluginKey<{ held: boolean; shown: DecorationSet }>("page-syntax");
+export const syntaxKey = new PluginKey<{ held: boolean; shown: DecorationSet }>("page-syntax");
 
 /**
  * The markers follow the caret once the button is up. Those it leaves can take whole lines, as a long link's
