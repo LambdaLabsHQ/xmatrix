@@ -319,3 +319,29 @@ test("planLiveBlockCommit keeps an empty new-conversation draft open on blur and
     { kind: "noop", shouldDismiss: true },
   );
 });
+
+test("createLiveBlockWriteLoop invokes onIdle for synchronous commits and recovers cleanly after async rejection", async () => {
+  let idleCount = 0;
+  const syncLoop = createLiveBlockWriteLoop({
+    execute: () => true,
+    onIdle: () => {
+      idleCount += 1;
+    },
+  });
+  assert.equal(syncLoop.submit({ reason: "pause", closeAfter: false }), true);
+  assert.equal(idleCount, 1);
+  syncLoop.stop();
+
+  let asyncIdle = 0;
+  const failingLoop = createLiveBlockWriteLoop({
+    execute: () => Promise.reject(new Error("transient network error")),
+    onIdle: () => {
+      asyncIdle += 1;
+    },
+  });
+  assert.equal(failingLoop.submit({ reason: "blur", closeAfter: true }), true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(failingLoop.isInFlight(), false);
+  assert.equal(asyncIdle, 1);
+  failingLoop.stop();
+});

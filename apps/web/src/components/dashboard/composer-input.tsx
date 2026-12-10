@@ -205,9 +205,11 @@ function ComposerInputSurface({
     onEditHarnessProfile,
   });
 
-  if (completionApiRef) {
-    completionApiRef.current = completion;
-  }
+  useLayoutEffect(() => {
+    if (completionApiRef) {
+      completionApiRef.current = completion;
+    }
+  }, [completionApiRef, completion]);
 
   // Any composer panel (completion, input history, attachment sources) morphs
   // out of the capsule: the glass box itself grows from the height it had to
@@ -220,9 +222,11 @@ function ComposerInputSurface({
   const pendingMorphCleanupRef = useRef<Animation | null>(null);
   const latestPanelRef = useRef<{ key: string; node: ReactNode } | null>(null);
   const [closingPanel, setClosingPanel] = useState<ReactNode>(null);
-  if (!completion.isCompletionOpen && panel) {
-    latestPanelRef.current = { key: panelKey ?? "panel", node: panel };
-  }
+  useLayoutEffect(() => {
+    if (!completion.isCompletionOpen && panel) {
+      latestPanelRef.current = { key: panelKey ?? "panel", node: panel };
+    }
+  }, [completion.isCompletionOpen, panel, panelKey]);
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;

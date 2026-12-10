@@ -318,7 +318,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   onInlineDraftStateChange,
   onFocusTailComposer,
   timelineEditBridgeRef,
-  consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
   onMarkDone,
   onPromoteCommentToChannel,
@@ -380,12 +379,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
   onFocusTailComposer?: () => void;
   timelineEditBridgeRef?: React.MutableRefObject<TimelineEditBridge | null>;
-  consumePendingBlockEdit?: (channelId: string) => {
-    blockId: string;
-    caret?: LiveBlockCaretTarget;
-    initialBodyOverride?: string;
-    initialBaselineBody?: string;
-  } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   onMarkDone?: (channelId: string) => void;
   onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
@@ -532,24 +525,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const liveBlockDrafts = useLiveBlockDrafts();
   const unifiedDocumentFlow = !inPageMargin && !compactLayout;
   const inlineSeedRef = useRef(0);
-  const nextPendingLiveEdit = useCallback((channelId: string | undefined) => {
-    const pending = channelId ? consumePendingBlockEdit?.(channelId) : null;
-    if (!pending) return null;
-    return {
-      blockId: pending.blockId,
-      caret: pending.caret,
-      ...(pending.initialBodyOverride !== undefined ? { initialBodyOverride: pending.initialBodyOverride } : {}),
-      ...(pending.initialBaselineBody !== undefined ? { initialBaselineBody: pending.initialBaselineBody } : {}),
-      seed: (inlineSeedRef.current += 1),
-    };
-  }, [consumePendingBlockEdit]);
   const [activeLiveEdit, setActiveLiveEdit] = useState<{
     blockId: string;
     caret?: LiveBlockCaretTarget;
     initialBodyOverride?: string;
     initialBaselineBody?: string;
     seed: number;
-  } | null>(() => nextPendingLiveEdit(channel?.id));
+  } | null>(null);
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
     anchorChannelId: string;
     anchorBlockId: string;
@@ -581,12 +563,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     const changed = prev.channelId !== channel?.id || prev.unified !== unifiedDocumentFlow;
     prevChannelScopeRef.current = { channelId: channel?.id, unified: unifiedDocumentFlow };
     if (liveInsertScopeEditAction(changed, false) === "keep_current") return;
-    const pending = nextPendingLiveEdit(channel?.id);
-    const action = liveInsertScopeEditAction(true, Boolean(pending));
     setActiveLiveInsert(null);
     setActiveReductionComposer(null);
-    setActiveLiveEdit(action === "adopt_pending" ? pending : null);
-  }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
+    setActiveLiveEdit(null);
+  }, [channel?.id, unifiedDocumentFlow]);
   useLayoutEffect(() => {
     const editOpen = Boolean(activeLiveEdit);
     const insertOpen = Boolean(activeLiveInsert);
@@ -2397,14 +2377,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   // arrive below it, preserving both document order and uninterrupted focus/IME.
   const tailInList = Boolean(tailDraftHost && rows.length > 0 && !leadingSuppressedTail && timelineScrollRoot);
   const [parkedInEmpty, setParkedInEmpty] = useState(true);
-  if (tailInList && parkedInEmpty) {
-    setParkedInEmpty(false);
-  }
-  const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !parkedInEmpty && timelineScrollRoot);
-  const heldOpeningForHandoverRef = useRef(false);
-  if (tailInList) {
-    heldOpeningForHandoverRef.current = tailMounted;
-  }
+  const [heldOpeningForHandover, setHeldOpeningForHandover] = useState(false);
+  const effectiveParkedInEmpty = tailInList ? false : parkedInEmpty;
+  const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !effectiveParkedInEmpty && timelineScrollRoot);
 
   useLayoutEffect(() => {
     if (!tailDraftHost) {
@@ -2416,10 +2391,12 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (!parkedInEmpty) setParkedInEmpty(true);
       return;
     }
+    if (parkedInEmpty) setParkedInEmpty(false);
+    setHeldOpeningForHandover((prev) => (prev === tailMounted ? prev : tailMounted));
     if (!opening && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
     }
-  }, [opening, parkedInEmpty, tailDraftHost, tailInList, timelineListKey]);
+  }, [opening, parkedInEmpty, tailDraftHost, tailInList, tailMounted, timelineListKey]);
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
   const stableOnOpenTailDraft = useStableCallback(() => onOpenTailDraft?.());
@@ -3041,7 +3018,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     )}
                   />
                 )}
-                {(tailMounted || (keepListForTailHandover && heldOpeningForHandoverRef.current)) && timelineScrollRoot && (
+                {(tailMounted || (keepListForTailHandover && heldOpeningForHandover)) && timelineScrollRoot && (
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
                     header={timelineHeader}

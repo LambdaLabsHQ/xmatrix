@@ -98,6 +98,7 @@ export class DocumentSessionPool {
     if (!spaceId || !userId || !token) {
       this.scope = null;
       this.parsedDocs.clear();
+      this.store.clearActive();
       this.store.clearParked();
       return;
     }
@@ -111,6 +112,7 @@ export class DocumentSessionPool {
     }
     this.scope = { spaceId, userId, token };
     this.parsedDocs.clear();
+    this.store.clearActive();
     this.store.clearParked();
   }
 
@@ -210,6 +212,7 @@ export class DocumentSessionPool {
   destroyAll(): void {
     this.scope = null;
     this.parsedDocs.clear();
+    this.store.clearActive();
     this.store.clearParked();
   }
 }
