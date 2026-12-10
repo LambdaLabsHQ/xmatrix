@@ -3,8 +3,8 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
-  isRetiredPlanActivity, messageExternalAppSource, parseConnectorInvocation, parseConnectorReceipt,
-  parseLegacyGitHubWorkflowRunBody,
+  isRetiredPlanActivity, messageExternalAppSource, NORN_ASK_MESSAGE_PREFIX, parseConnectorInvocation, parseConnectorReceipt,
+  parseLegacyGitHubWorkflowRunBody, parseNornRequestCardMetadata,
   type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
 import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
@@ -224,6 +224,57 @@ function collectConnectorReceipts(timeline: readonly TimelineItem[]): {
   return { results, absorbedReceipts, commandsWithFix };
 }
 
+const NORN_RUN_BLOCK_PATTERN = /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t]+\d+(?:\.\d+)*)?[ \t]+run\b/mu;
+
+/**
+ * Same-channel Norn request cards (`norn:<ref>:0`) opened by a visible `norn run`
+ * block in the loaded timeline: they attach directly to their source program message
+ * so the interactive Yes/No/Choose/Ask card unfurls inline right under the active
+ * waiting line inside the code block instead of detaching at the bottom of the Channel.
+ * Standalone `⟦doc ask/choose/confirm⟧` (`norn-ask:`) cards and cards with direct
+ * replies/comments anchored on them stay as top-level timeline rows.
+ */
+function collectOwnedNornCards(timeline: readonly TimelineItem[]): {
+  cardsBySource: Map<string, TimelineItem[]>;
+  absorbedCards: Set<TimelineItem>;
+} {
+  const nornRunSources = new Set<string>();
+  const anchoredIds = new Set<string>();
+  for (const item of timeline) {
+    if (item.recalledAt) continue;
+    if (item.parentMessageId) anchoredIds.add(item.parentMessageId);
+    const replyTo = item.replyToMessageId ?? item.replyTo?.messageId;
+    if (replyTo && !item.messageId?.startsWith("norn:") && !item.messageId?.startsWith("norn-end:")) {
+      anchoredIds.add(replyTo);
+    }
+    if (
+      item.messageId
+      && !item.messageId.startsWith(NORN_ASK_MESSAGE_PREFIX)
+      && !item.messageId.startsWith("norn:")
+      && !item.messageId.startsWith("norn-end:")
+      && NORN_RUN_BLOCK_PATTERN.test(item.body)
+    ) {
+      nornRunSources.add(item.messageId);
+    }
+  }
+  const cardsBySource = new Map<string, TimelineItem[]>();
+  const absorbedCards = new Set<TimelineItem>();
+  if (nornRunSources.size === 0) return { cardsBySource, absorbedCards };
+
+  for (const item of timeline) {
+    if (item.recalledAt || !item.messageId?.startsWith("norn:")) continue;
+    if (anchoredIds.has(item.messageId)) continue;
+    if (!parseNornRequestCardMetadata(item.metadata)) continue;
+    const sourceId = item.replyToMessageId ?? item.replyTo?.messageId;
+    if (!sourceId || !nornRunSources.has(sourceId)) continue;
+    absorbedCards.add(item);
+    const existing = cardsBySource.get(sourceId);
+    if (existing) existing.push(item);
+    else cardsBySource.set(sourceId, [item]);
+  }
+  return { cardsBySource, absorbedCards };
+}
+
 /** Whether a message is a standalone connector call that can collapse into a consecutive call group. */
 function isFoldableConnectorCall(item: TimelineItem, commandsWithFix: ReadonlySet<string>): boolean {
   if (item.senderKind === "app" || item.recalledAt || item.editedAt || item.isEvent || item.writing) return false;
@@ -324,10 +375,18 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     connectorStretch = [];
   };
   const { results: connectorResults, absorbedReceipts: drawnOnCommand, commandsWithFix } = collectConnectorReceipts(timeline);
+  const { cardsBySource: ownedNornCardsBySource, absorbedCards: drawnOnProgram } = collectOwnedNornCards(timeline);
   for (const listed of timeline) {
-    if (drawnOnCommand.has(listed)) continue;
+    if (drawnOnCommand.has(listed) || drawnOnProgram.has(listed)) continue;
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
-    const item = results ? { ...listed, connectorResults: results } : listed;
+    const ownedCards = listed.messageId ? ownedNornCardsBySource.get(listed.messageId) : undefined;
+    const item = results || ownedCards
+      ? {
+          ...listed,
+          ...(results ? { connectorResults: results } : {}),
+          ...(ownedCards ? { ownedNornCards: ownedCards } : {}),
+        }
+      : listed;
     if (retiredActivity(item)) continue;
     // Execution traces & recorded read-only connector calls NEVER flush an active GitHub slip.
     if (isWorkBlock(item)) {

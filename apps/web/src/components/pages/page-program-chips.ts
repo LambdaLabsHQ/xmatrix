@@ -236,11 +236,11 @@ function drawInlineTraceWidget(
 ): HTMLElement {
   const pill = document.createElement("span");
   const toneClass = entry.status === "waiting" || entry.status === "active"
-    ? "border-primary/30 bg-primary/10 text-primary"
+    ? "border-primary/28 bg-[color-mix(in_oklch,var(--primary)_9%,var(--app-panel-paper,var(--background)))] text-primary"
     : entry.status === "failed"
-      ? "border-destructive/30 bg-destructive/10 text-destructive"
-      : "border-foreground/10 bg-background/70 text-muted-foreground";
-  pill.className = `ml-[1ch] inline-block rounded-[4px] border px-[5px] align-baseline text-[0.88em] leading-[1.45] select-none pointer-events-none ${toneClass}`;
+      ? "border-destructive/28 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive"
+      : "border-foreground/[0.085] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_16%,var(--app-panel-paper,var(--background)))] text-muted-foreground";
+  pill.className = `ml-[1.2ch] inline-block rounded-[5px] border px-[6px] py-[0.5px] align-baseline text-[0.86em] leading-[1.45] shadow-[0_1px_0_oklch(0.3_0.04_60/0.06)] select-none pointer-events-none ${toneClass}`;
   pill.dataset.status = entry.status;
   pill.dataset.kind = entry.kind;
   pill.contentEditable = "false";
