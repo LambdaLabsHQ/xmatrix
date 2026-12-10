@@ -214,6 +214,16 @@ test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST te
   const rendered = "Summary\nStatus: shipped to beta.\nFooter link.";
   const mapped = mapRawRangeToRendered(after, rendered, rawRange.start, rawRange.end);
   assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
+
+  // Ordered-list markers must not consume leading digits of item text, while
+  // numbered headings and fenced code lines preserve their literal "1. ".
+  const listRaw = "### 1. Heading\n\n```\n1. literal code\n```\n\n- outer\n  - inner\n    1. 100ms test";
+  const listRendered = "1. Heading\n1. literal code\nouter\ninner\n100ms test";
+  for (const needle of ["1. Heading", "1. literal code", "100ms"]) {
+    const idx = listRaw.lastIndexOf(needle);
+    const hit = mapRawRangeToRendered(listRaw, listRendered, idx, idx + needle.length);
+    assert.equal(listRendered.slice(hit.start, hit.end), needle);
+  }
 });
 
 test("isOffscreenNotablePresence treats Human and Agent reading/editing identically and excludes idle", () => {

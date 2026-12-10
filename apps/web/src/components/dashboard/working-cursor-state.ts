@@ -256,11 +256,18 @@ export function collaborativeInkRange(previousBody: string | undefined, currentB
   return cursorInkSpanBounds(currentBody.length, prefix, suffix);
 }
 
+export const MARKDOWN_CONTAINER_BLOCK_PREFIX_RE =
+  /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/u;
+export const MARKDOWN_HEADING_BLOCK_PREFIX_RE = /^[ \t]*#{1,6}[ \t]+/u;
+export const MARKDOWN_CODE_FENCE_OPEN_RE = /^([ \t]*)(`{3,}|~{3,})[^\n]*(?:\n|$)/u;
+export const MARKDOWN_CODE_FENCE_CLOSE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*(?:\n|$)/u;
+
 /**
  * Maps a raw Markdown `[rawStart, rawEnd)` edit range onto the concatenated rendered
  * text of its HAST tree by aligning characters forward from the start and backward from
- * the end (skipping raw Markdown syntax such as `#`, `*`, `_`, `` ` ``, extra `\n`, and
- * link destinations). Runs in O(n) with zero extra Markdown parsing.
+ * the end (skipping raw Markdown syntax such as `#`, `*`, `_`, `` ` ``, extra `\n`,
+ * block list/quote/heading prefixes, and link destinations). Runs in O(n) with zero
+ * extra Markdown parsing.
  */
 export function mapRawRangeToRendered(
   rawText: string,
@@ -274,16 +281,63 @@ export function mapRawRangeToRendered(
 
   let r = 0;
   let v = 0;
+  let lineStart = true;
+  let fenceChar = "";
+  let fenceLen = 0;
   const clampedStart = Math.max(0, Math.min(rawStart, rawText.length));
   while (r < clampedStart && v < renderedText.length) {
-    if (rawText.charCodeAt(r) === renderedText.charCodeAt(v)) {
+    if (lineStart) {
+      const rest = rawText.slice(r);
+      if (fenceLen > 0) {
+        const closeMatch = MARKDOWN_CODE_FENCE_CLOSE_RE.exec(rest);
+        if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+          const nextR = r + closeMatch[0].length;
+          if (nextR > clampedStart) break;
+          r = nextR;
+          fenceChar = "";
+          fenceLen = 0;
+          lineStart = true;
+          continue;
+        }
+      } else {
+        const fenceMatch = MARKDOWN_CODE_FENCE_OPEN_RE.exec(rest);
+        if (fenceMatch) {
+          const nextR = r + fenceMatch[0].length;
+          if (nextR > clampedStart) break;
+          r = nextR;
+          fenceChar = fenceMatch[2]![0]!;
+          fenceLen = fenceMatch[2]!.length;
+          lineStart = true;
+          continue;
+        }
+        const headingMatch = MARKDOWN_HEADING_BLOCK_PREFIX_RE.exec(rest);
+        if (headingMatch) {
+          const nextR = r + headingMatch[0].length;
+          if (nextR > clampedStart) break;
+          r = nextR;
+          lineStart = false;
+          continue;
+        }
+        const containerMatch = MARKDOWN_CONTAINER_BLOCK_PREFIX_RE.exec(rest);
+        if (containerMatch) {
+          const nextR = r + containerMatch[0].length;
+          if (nextR > clampedStart) break;
+          r = nextR;
+          continue;
+        }
+      }
+    }
+    const rc = rawText.charCodeAt(r);
+    if (rc === renderedText.charCodeAt(v)) {
       r += 1;
       v += 1;
-    } else if (renderedText.charCodeAt(v) === 10 && rawText.charCodeAt(r) !== 10) {
+      lineStart = rc === 10;
+    } else if (renderedText.charCodeAt(v) === 10 && rc !== 10) {
       // HAST may insert a single structural newline between elements that wasn't at this raw char.
       v += 1;
     } else {
       r += 1;
+      lineStart = rc === 10;
     }
   }
   const start = v;
