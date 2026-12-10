@@ -132,6 +132,7 @@ import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import {
 buildMentionReadMessageScope,MentionReadMessageScopeProvider,type MentionReadMessageScope
 } from "./mention-read-chip";
+import { removeDeclarationFromMarkdown } from "./live-block-invocation-spans";
 import {
 resolvedMessageAttachmentMedia
 } from "./message-attachment-media-store";
@@ -1685,8 +1686,47 @@ export const MessageRow = memo(function MessageRow({
     spaceId: programSpaceId ?? undefined, programId: message.messageId, token, userId: viewerUserId,
     enabled: Boolean(editing && programSpaceId && message.messageId),
   });
+  const requestEditRef = useRef<() => void>(() => {});
+  requestEditRef.current = requestEdit;
+  const readScopeWithDeclarationActions = useMemo<MentionReadMessageScope>(() => {
+    if (!canCoEditBlock || editing || recalled || contextOnly || !message.messageId) {
+      return mentionReadMessageScope;
+    }
+    return {
+      ...mentionReadMessageScope,
+      onEditDeclaration: () => {
+        requestEditRef.current();
+      },
+      onRemoveDeclaration: (declarationText: string) => {
+        const current = optimisticCrdtBody ?? displayBody;
+        const nextBody = removeDeclarationFromMarkdown(current, declarationText);
+        if (nextBody === current) return;
+        const trimmed = nextBody.trim();
+        const hasAttachments = Boolean(message.attachments?.length);
+        if (!trimmed && !hasAttachments) {
+          if (canRecallMessage) {
+            onRecall(message);
+          }
+          return;
+        }
+        void onEdit(message, trimmed || nextBody);
+      },
+    };
+  }, [
+    canCoEditBlock,
+    canRecallMessage,
+    contextOnly,
+    displayBody,
+    editing,
+    mentionReadMessageScope,
+    message,
+    onEdit,
+    onRecall,
+    optimisticCrdtBody,
+    recalled,
+  ]);
   const renderedProseContent = (
-    <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
+    <MentionReadMessageScopeProvider scope={readScopeWithDeclarationActions}>
       <div
         ref={readCommentBodyRef}
         {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}

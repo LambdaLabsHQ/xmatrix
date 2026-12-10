@@ -123,9 +123,10 @@ function startupView(input: {
     ...startup,
     { label: "Reasoning started", at: input.reasoningAt, state: reasoning ? "done" : "unknown" },
   ];
+  const terminal = reasoning || failed || stopped;
   const note = unavailable ? " Status could not be refreshed; this is the last confirmed state."
-    : activity?.evidenceStale ? " The machine has not reported fresh progress." : "";
-  const stale = unavailable || Boolean(activity?.evidenceStale);
+    : !terminal && activity?.evidenceStale ? " The machine has not reported fresh progress." : "";
+  const stale = unavailable || (!terminal && Boolean(activity?.evidenceStale));
   const result = (label: InvocationChip, detail: string, animate = false): InvocationView =>
     ({ ...invocationChipStatus(label, `${detail}${note}`.trim(), animate && !stale), steps, terminal: label !== "Starting" });
   if (reasoning) return result("Started", "");
@@ -991,4 +992,20 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     } else out.push(segment);
     return out;
   }, []);
+}
+
+/** Elapsed wall-clock time across confirmed startup checkpoints, when meaningful (0.1s–1h). */
+export function invocationStartupDuration(steps: readonly InvocationStep[]): string | null {
+  const times = steps
+    .map((step) => (step.at ? Date.parse(step.at) : Number.NaN))
+    .filter((ms) => Number.isFinite(ms));
+  if (times.length < 2) return null;
+  const elapsedMs = Math.max(...times) - Math.min(...times);
+  if (elapsedMs < 100 || elapsedMs > 3_600_000) return null;
+  const seconds = elapsedMs / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = Math.round(seconds % 60);
+  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`;
 }

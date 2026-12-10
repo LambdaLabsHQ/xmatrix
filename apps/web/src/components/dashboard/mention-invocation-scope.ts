@@ -41,6 +41,10 @@ export type MentionReadMessageScope = {
   onLaunchAnyway?: (sourceMention: string) => Promise<void>;
   /** Present only for the message's author: send the next step of a refused command. */
   onRunCommand?: (body: string) => Promise<void>;
+  /** Present on editable Read-mode blocks: open this block in LiveBlockEditor to edit a declaration. */
+  onEditDeclaration?: (declarationText: string) => void;
+  /** Present on editable Read-mode blocks: atomically remove a landed declaration after confirmation. */
+  onRemoveDeclaration?: (declarationText: string) => Promise<void> | void;
   /** When an unedited message was sent (controls/stops/handoffs/interrupts). */
   sentAt?: string;
   /**
@@ -78,6 +82,8 @@ export interface BuildMentionReadMessageScopeInput {
   readonly onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
   readonly onLaunchAnyway?: (messageId: string, body: string, sourceMention: string) => Promise<void>;
   readonly onRunCommand?: (body: string) => Promise<void>;
+  readonly onEditDeclaration?: (declarationText: string) => void;
+  readonly onRemoveDeclaration?: (declarationText: string) => Promise<void> | void;
 }
 
 /**
@@ -114,6 +120,8 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
       ? { onLaunchAnyway: (mention: string) => input.onLaunchAnyway!(input.messageId!, rawBody, mention) }
       : {}),
     ...(!contextOnly && input.own && input.onRunCommand ? { onRunCommand: input.onRunCommand } : {}),
+    ...(!contextOnly && input.onEditDeclaration ? { onEditDeclaration: input.onEditDeclaration } : {}),
+    ...(!contextOnly && input.onRemoveDeclaration ? { onRemoveDeclaration: input.onRemoveDeclaration } : {}),
     ...(!contextOnly && !edited && input.sentAt ? { sentAt: input.sentAt } : {}),
     ...(summonSentAt ? { summonSentAt } : {}),
     ...(input.sequence ? { sequence: input.sequence } : {}),

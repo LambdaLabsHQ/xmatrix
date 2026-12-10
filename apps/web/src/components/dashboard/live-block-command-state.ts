@@ -129,36 +129,105 @@ function caretInsidePendingFence(
   return fences.some((command) => command.kind === kind && fenceBody(markdown, command) === body);
 }
 
+export interface LandHintActions {
+  readonly onConfirm?: () => void;
+  readonly onCancel?: () => void;
+  readonly locale?: "zh" | "en";
+}
+
 /**
- * Faint `↵` at the end of the caret's line while it holds an editing/deleted
- * command, or `⌘↵` at the end of a pending `norn`/`collaborators` code fence.
+ * Confirmation hint at the end of the caret's line while it holds an editing or
+ * deleted declarative command (`↵`), or a pending `norn`/`collaborators` code
+ * fence (`⌘↵`). When interactive callbacks are supplied by `LiveBlockEditor`,
+ * renders compact clickable Confirm / Cancel buttons right beside the dashed
+ * command highlight so declarative side effects are explicit and reversible.
  */
 export function landHintDecoration(
   caret: LiveBlockCaretLine,
   commandsOrInline: readonly WrittenBlockCommand[] | LiveBlockCommandState,
   posOf: (offset: number) => number,
   markdown = "",
+  actions?: LandHintActions,
 ): Decoration | null {
   const isState = "inline" in commandsOrInline;
   const inline = isState ? commandsOrInline.inline : commandsOrInline;
   const fences = isState ? commandsOrInline.fences : [];
   const hasDeletedCommand = isState ? commandsOrInline.hasDeletedCommand : false;
   let glyph: string | null = null;
+  let kind: "inline" | "deleted" | "fence" | null = null;
   if (caretLineHoldsEditingCommand(caret, inline, posOf, hasDeletedCommand)) {
     glyph = "↵";
+    kind = hasDeletedCommand && inline.length === 0 ? "deleted" : "inline";
   } else if (caretInsidePendingFence(caret, markdown, fences)) {
     glyph = "⌘↵";
+    kind = "fence";
   }
-  if (!glyph) return null;
+  if (!glyph || !kind) return null;
   const at = caret.lineEnd;
   const label = glyph;
+  const interactive = Boolean(actions?.onConfirm || actions?.onCancel);
+  const locale = actions?.locale ?? "en";
   return Decoration.widget(at, () => {
-    const hint = document.createElement("span");
-    hint.className = LAND_HINT_CLASS;
-    hint.setAttribute("aria-hidden", "true");
-    hint.setAttribute("contenteditable", "false");
-    hint.setAttribute("data-testid", "live-block-command-land-hint");
-    hint.textContent = label;
-    return hint;
-  }, { side: 1, key: `land-hint-${label}-${at}`, ignoreSelection: true });
+    if (!interactive) {
+      const hint = document.createElement("span");
+      hint.className = LAND_HINT_CLASS;
+      hint.setAttribute("aria-hidden", "true");
+      hint.setAttribute("contenteditable", "false");
+      hint.setAttribute("data-testid", "live-block-command-land-hint");
+      hint.textContent = label;
+      return hint;
+    }
+    const bar = document.createElement("span");
+    bar.className =
+      "app-command-land-hint ms-[0.45em] inline-flex items-center gap-1 align-baseline select-none text-[11px] font-medium leading-tight";
+    bar.setAttribute("contenteditable", "false");
+    bar.setAttribute("data-testid", "live-block-command-land-hint");
+    bar.addEventListener("mousedown", (event) => event.preventDefault());
+
+    if (actions?.onConfirm) {
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.setAttribute("data-testid", "live-block-command-confirm");
+      confirmBtn.className =
+        kind === "deleted"
+          ? "inline-flex cursor-pointer items-center gap-0.5 rounded-[5px] bg-[color-mix(in_oklab,var(--destructive)_14%,transparent)] px-1.5 py-0.5 text-[11px] font-semibold text-destructive transition-colors hover:bg-[color-mix(in_oklab,var(--destructive)_22%,transparent)]"
+          : "inline-flex cursor-pointer items-center gap-0.5 rounded-[5px] bg-[color-mix(in_oklab,var(--primary)_14%,transparent)] px-1.5 py-0.5 text-[11px] font-semibold text-primary transition-colors hover:bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]";
+      const confirmCopy =
+        locale === "zh"
+          ? kind === "deleted"
+            ? `${label} 确认移除`
+            : kind === "fence"
+              ? `${label} 应用`
+              : `${label} 确认`
+          : kind === "deleted"
+            ? `${label} Confirm removal`
+            : kind === "fence"
+              ? `${label} Apply`
+              : `${label} Confirm`;
+      confirmBtn.textContent = confirmCopy;
+      confirmBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        actions.onConfirm?.();
+      });
+      bar.appendChild(confirmBtn);
+    }
+
+    if (actions?.onCancel) {
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.setAttribute("data-testid", "live-block-command-cancel");
+      cancelBtn.className =
+        "inline-flex cursor-pointer items-center rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground";
+      cancelBtn.textContent = locale === "zh" ? "取消" : "Cancel";
+      cancelBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        actions.onCancel?.();
+      });
+      bar.appendChild(cancelBtn);
+    }
+
+    return bar;
+  }, { side: 1, key: `land-hint-${kind}-${label}-${at}-${interactive ? locale : "static"}`, ignoreSelection: true });
 }
