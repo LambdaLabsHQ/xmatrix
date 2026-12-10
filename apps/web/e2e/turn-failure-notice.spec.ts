@@ -1,5 +1,8 @@
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, expectBorderlessPaperButton, fixtureJson, openWorkspaceWithStubs } from "./workspace-fixtures";
+import {
+  E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
+  FIXTURE_AGENT_REGISTRATION, expectBorderlessPaperButton, fixtureJson, openWorkspaceWithStubs,
+} from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
 const CHANNEL = { ...E2E_CHANNEL, messageCount: 2, lastMessageSequence: 2, updatedAt: E2E_NOW };
@@ -160,5 +163,94 @@ test.describe("for a Chinese reader", () => {
     await expect(card).toHaveCount(0);
     await expect(page.getByText("怎么修复", { exact: true })).toHaveCount(0);
     await expect(page.getByText("接着做", { exact: true })).toHaveCount(0);
+  });
+});
+
+test.describe("stalled-turn live-document presentation", () => {
+  const STALLED_FROM = {
+    ...E2E_USER_SENDER,
+    identityId: "user:e2e-user",
+    label: "xMatrix",
+    name: "xMatrix",
+  };
+  const makeStalledMsg = (seq: number, instanceId = "channel-general:3") => ({
+    messageId: `stalled-${seq}`,
+    channelId: CHANNEL.id,
+    sequence: seq,
+    sentAt: `2026-07-01T00:0${seq}:00.000Z`,
+    body: `@antigravity:3 has shown no progress on this for ${seq * 5} minutes. It may be stuck: wait for it, stop it from the Collaborators panel or by removing its declaration, or ask another Agent.`,
+    from: STALLED_FROM,
+    metadata: {
+      xmatrixProvenance: "system_fact",
+      xmatrixSystemNotice: true,
+      source: "turn_stalled",
+      instanceId,
+    },
+  });
+
+  async function openStalledConversation(
+    page: Parameters<typeof openWorkspaceWithStubs>[0],
+    instances: Record<string, unknown>[],
+  ) {
+    const memberPresence = instances.length > 0
+      ? { "agent:antigravity": { registration: FIXTURE_AGENT_REGISTRATION, kind: "agent" as const, label: "antigravity", instances } }
+      : {};
+    const stalledChannel = { ...CHANNEL, messageCount: 4, lastMessageSequence: 4, memberPresence };
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [stalledChannel] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, {
+      messages: [ASK, makeStalledMsg(2), makeStalledMsg(3), makeStalledMsg(4)],
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  }
+
+  test("three stacked active stalled notices fold into one compact rounded warm-paper slip with direct Stop and folded guidance", async ({ page }) => {
+    await openStalledConversation(page, [
+      {
+        id: "channel-general:3",
+        channelInstanceId: "3",
+        label: "antigravity:3",
+        connectedAt: E2E_NOW,
+        lastSeenAt: E2E_NOW,
+        status: "busy",
+        runtimeState: { status: "running", issue: { kind: "stalled", sinceMillis: Date.now() - 10 * 60_000 } },
+      },
+    ]);
+
+    const cards = page.locator(".app-problem-card");
+    await expect(cards).toHaveCount(1, { timeout: 20_000 });
+    const card = cards.first();
+    await expect(card).toHaveAttribute("data-problem-tone", "attention");
+    await expect(card).toHaveCSS("border-radius", "10px");
+    await expect(card).toHaveCSS("box-shadow", "none");
+    await expect(card.locator("[data-stalled-count='3']")).toHaveText("×3");
+    await expect(card.getByRole("button", { name: "Stop" })).toBeVisible();
+    // Boilerplate guidance steps are folded under Details, keeping the slip compact.
+    await expect(card.getByText("Wait a little longer", { exact: false })).toBeHidden();
+    const box = await card.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThan(150);
+    await page.screenshot({ path: test.info().outputPath("stalled-turn-active-folded.png") });
+
+    await card.getByText("Details", { exact: true }).click();
+    await expect(card.getByText("Wait a little longer", { exact: false })).toBeVisible();
+    await expect(card.getByText("3 recorded stall notices", { exact: true })).toBeVisible();
+  });
+
+  test("historical stalled notices whose instance is no longer stalled collapse into a single quiet trajectory line", async ({ page }) => {
+    await openStalledConversation(page, []);
+
+    const fold = page.locator("[data-stalled-fold='settled']");
+    await expect(fold).toHaveCount(1, { timeout: 20_000 });
+    await expect(fold).toContainText("×3");
+    await expect(fold).toContainText("ended");
+    await expect(fold.locator(".app-problem-card")).toBeHidden();
+    const box = await fold.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThan(48);
+    await page.screenshot({ path: test.info().outputPath("stalled-turn-settled-fold.png") });
+
+    await fold.locator("summary").first().click();
+    await expect(fold.locator(".app-problem-card")).toBeVisible();
   });
 });

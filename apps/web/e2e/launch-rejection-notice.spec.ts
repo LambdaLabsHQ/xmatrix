@@ -38,7 +38,8 @@ test("a launch rejection whose setup changed mid-flight is a problem card, not t
   await expect(card).toContainText("Send the message again with the setup you want now.");
   await expect(card).toContainText("Error code: registration_launch_changed");
   await expect(page.locator('[id="message:notice"]')).not.toContainText("couldn't start");
-  await expect(card).toHaveCSS("border-radius", "0px");
+  await expect(card).toHaveCSS("border-radius", "10px");
+  await expect(card).toHaveCSS("box-shadow", "none");
   await page.screenshot({ path: test.info().outputPath("launch-rejection-changed.png") });
   await card.getByRole("button", { name: "Send again" }).click();
   await expect(card).toContainText("Your message went to it again.");

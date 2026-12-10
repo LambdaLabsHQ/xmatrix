@@ -103,12 +103,11 @@ function eachCssRuleBlock(visit) {
 }
 
 test("rounded paper surfaces never draw a curved left highlight rail", () => {
-  /* Product owner ruling (2026-12-04): combining border-radius with a colored
-     left inset rail (`inset 3px 0 0` / `border-l-4` on a rounded card) bends
-     the stripe into a curved left arc ("左侧高亮的弧形" AI slop). Rounded cards
-     and notices are pure flat paper slips; only explicitly square-cornered
-     surfaces (`rounded-none`) such as ProblemCard may carry a sharp vertical
-     left rule. */
+  /* Product owner ruling (2026-12-04, extended to ProblemCard on 2026-12-10):
+     combining border-radius with a colored left inset rail (`inset 3px 0 0` /
+     `border-l-4` on a rounded card) bends the stripe into a curved left arc.
+     Rounded cards and notices — including ProblemCard — are pure flat paper
+     slips with no left highlight rail. */
   const NON_ZERO_ROUNDED = /(?:^|[\s"'`!])rounded(?:-(?!none(?:!|(?=$|[\s"'`])))[a-z0-9[\].]+)?!?(?=$|[\s"'`])/u;
   const LEFT_INSET_RAIL_CLASS = /shadow-\[inset_(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))_0_0|\bborder-[ls]-(?:[348]|\[[2-9]\d*px\])/;
   const offenders = findTsLineOffenders((line) => NON_ZERO_ROUNDED.test(line) && LEFT_INSET_RAIL_CLASS.test(line));
@@ -318,4 +317,22 @@ test("NornRequestCard options render as minimal flat paper rows without nested s
     "NornRequestCard option rows must stay minimal flat paper rows without nested sub-card boxes or hover rings:\n" +
       offenders.join("\n")
   );
+});
+
+test("ProblemCard uses the 5.0 compact rounded warm-paper slip style without a red left rail or square-corner override", () => {
+  /* Product owner ruling (2026-12-10): in Flow's live-document paradigm,
+     runtime status and problem slips share the same flat 10px warm-paper slip
+     language as AskCard and PullRequestSlip — never bulky square boxes with a
+     3px crimson left rail or 17px extrabold alarm headings. */
+  const problemCard = tree.files(/\.tsx$/).filter((file) => tree.basename(file) === "problem-card.tsx");
+  assert.equal(problemCard.length, 1, "expected problem-card.tsx");
+  const src = strippedOfComments(tree.read(problemCard[0]));
+  assert.match(src, /\brounded-\[10px\]/u, "ProblemCard must use 10px rounded warm-paper slip corners");
+  assert.doesNotMatch(src, /\brounded-none\b/u, "ProblemCard must not revert to square corners");
+  assert.doesNotMatch(src, /shadow-\[inset_[1-9]\d*(?:\.\d+)?px_0_0/u, "ProblemCard must not draw a left vertical highlight rail");
+  assert.doesNotMatch(src, /\bfont-extrabold\b/u, "ProblemCard must use calm font-semibold headings instead of extrabold");
+  const globalsFile = tree.files(/globals\.css$/);
+  assert.equal(globalsFile.length, 1, "expected globals.css");
+  const globalsSrc = strippedOfComments(tree.read(globalsFile[0]));
+  assert.doesNotMatch(globalsSrc, /\.app-problem-card[^{]*\{[^}]*border-radius\s*:\s*0/u, "globals.css must not force square corners inside ProblemCard");
 });

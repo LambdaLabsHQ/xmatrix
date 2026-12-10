@@ -314,6 +314,11 @@ export type TimelineItem = {
    */
   foldedWorkTraces?: TimelineItem[];
   /**
+   * Consecutive `turn_stalled` notices for the same instance (or legacy stretch) folded
+   * into one compact status slip, ordered oldest first (conversation-activity-rows.ts).
+   */
+  foldedStalledNotices?: TimelineItem[];
+  /**
    * Read-only connector calls (`xmatrixConnectorResultVisibility`) attributed as block-level
    * proof terms to this host block instead of polluting the prose stream.
    */

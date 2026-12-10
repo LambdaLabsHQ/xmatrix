@@ -104,7 +104,8 @@ export function QuotaRetryNotice({
   };
   return (
     <ProblemCard
-      icon={<Clock className="size-[18px]" />}
+      icon={<Clock className="size-[15px]" />}
+      tone={state === "failed" ? "alert" : "attention"}
       title={turnFailureSummary(body) || (zh ? "供应商账号已达到用量上限" : "Provider account usage limit reached")}
       explanation={
         zh
