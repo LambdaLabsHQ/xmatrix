@@ -87,6 +87,141 @@ export function stepIntoInvocationSpan(
 }
 
 /**
+ * Finds the landed invocation span immediately adjacent to a collapsed caret
+ * for two-step atomic deletion (`Backspace` from `span.to`, `Delete` from `span.from`).
+ */
+export function adjacentInvocationSpanForDelete<T extends { readonly from: number; readonly to: number }>(
+  spans: readonly T[],
+  caretPos: number,
+  direction: "backward" | "forward",
+): T | null {
+  for (const span of spans) {
+    if (span.to <= span.from) continue;
+    if (direction === "backward" && span.to === caretPos) return span;
+    if (direction === "forward" && span.from === caretPos) return span;
+  }
+  return null;
+}
+
+/**
+ * Computes the cleanest ProseMirror deletion range for atomically removing a
+ * landed declaration span `[from, to]`:
+ * - If the span is the sole non-whitespace content of its paragraph and sibling
+ *   blocks exist, removes the entire paragraph node so no empty blank line remains.
+ * - Otherwise trims at most one redundant adjacent space so surrounding prose stays tidy.
+ */
+export function computeInvocationSpanRemovalRange(
+  doc: DocNode,
+  from: number,
+  to: number,
+): { readonly from: number; readonly to: number } {
+  const clampedFrom = Math.max(0, Math.min(from, doc.content.size));
+  const clampedTo = Math.max(clampedFrom, Math.min(to, doc.content.size));
+  const $from = doc.resolve(clampedFrom);
+  const $to = doc.resolve(clampedTo);
+  if ($from.sameParent($to) && $from.depth >= 1) {
+    const parentStart = $from.start($from.depth);
+    const parentEnd = $from.end($from.depth);
+    const before = doc.textBetween(parentStart, clampedFrom, "\n", "\n");
+    const after = doc.textBetween(clampedTo, parentEnd, "\n", "\n");
+    if (before.trim().length === 0 && after.trim().length === 0) {
+      const nodeBefore = $from.before($from.depth);
+      const nodeAfter = $from.after($from.depth);
+      const grandParent = $from.node($from.depth - 1);
+      if (grandParent && grandParent.childCount > 1 && $from.parent.type.name === "paragraph") {
+        return { from: nodeBefore, to: nodeAfter };
+      }
+      return { from: parentStart, to: parentEnd };
+    }
+    let removeFrom = clampedFrom;
+    let removeTo = clampedTo;
+    const charBefore = clampedFrom > parentStart ? doc.textBetween(clampedFrom - 1, clampedFrom) : "";
+    const charAfter = clampedTo < parentEnd ? doc.textBetween(clampedTo, clampedTo + 1) : "";
+    if (charAfter === " " && (charBefore === "" || charBefore === " ")) {
+      removeTo = clampedTo + 1;
+    } else if (charBefore === " " && (charAfter === "" || /^[,.;:!?。，；：！？)]$/u.test(charAfter))) {
+      removeFrom = clampedFrom - 1;
+    }
+    return { from: removeFrom, to: removeTo };
+  }
+  return { from: clampedFrom, to: clampedTo };
+}
+
+/**
+ * Removes a landed declaration span cleanly from a Markdown message body (used
+ * by Read-mode hover `×` deletion with confirmation):
+ * - If the declaration is the only non-whitespace content on its line, removes
+ *   the line cleanly (collapsing redundant surrounding blank lines).
+ * - Otherwise trims at most one redundant adjacent space.
+ */
+export function removeDeclarationFromMarkdown(body: string, declarationText: string): string {
+  const needle = declarationText.trim();
+  if (!needle) return body;
+  const idx = body.indexOf(needle);
+  if (idx < 0) return body;
+  const start = idx;
+  const end = idx + needle.length;
+  const lineStart = body.lastIndexOf("\n", start - 1) + 1;
+  const nextNewline = body.indexOf("\n", end);
+  const lineEnd = nextNewline < 0 ? body.length : nextNewline;
+  const beforeOnLine = body.slice(lineStart, start);
+  const afterOnLine = body.slice(end, lineEnd);
+  if (beforeOnLine.trim().length === 0 && afterOnLine.trim().length === 0) {
+    const before = body.slice(0, lineStart);
+    const after = nextNewline < 0 ? "" : body.slice(nextNewline + 1);
+    if (!before) return after.replace(/^\n+/u, "");
+    if (!after) return before.replace(/\n+$/u, "");
+    return `${before}${after}`;
+  }
+  let removeFrom = start;
+  let removeTo = end;
+  const charBefore = start > lineStart ? body[start - 1] : "";
+  const charAfter = end < lineEnd ? body[end] : "";
+  if (charAfter === " " && (charBefore === "" || charBefore === " ")) {
+    removeTo = end + 1;
+  } else if (charBefore === " " && (charAfter === "" || /^[,.;:!?。，；：！？)]$/u.test(charAfter))) {
+    removeFrom = start - 1;
+  }
+  return `${body.slice(0, removeFrom)}${body.slice(removeTo)}`;
+}
+
+/**
+ * Summarizes the live side effect of removing a landed invocation segment so
+ * inline confirmation prompts accurately say whether an active instance stops.
+ */
+export function invocationSpanTargetSummary(
+  segment: InteractionSegment<MentionReadTarget>,
+): { readonly stopsInstance: boolean; readonly targetLabel: string } {
+  const fallbackToken = segment.text.trim().split(/\s+/u)[0] || segment.text.trim() || "@agent";
+  if (segment.presentationRef === "launch.v1") {
+    if (segment.launch) {
+      const name = segment.launch.targetName || fallbackToken.replace(/^[@＠]/u, "");
+      const targetLabel = segment.boundOrdinal !== undefined ? `@${name}:${segment.boundOrdinal}` : `@${name}`;
+      const runStatus = segment.launch.activity?.runStatus;
+      const stoppedOrFailed =
+        segment.launch.state === "failed"
+        || runStatus === "stopped"
+        || runStatus === "exited"
+        || runStatus === "failed";
+      const stopsInstance = segment.boundOrdinal !== undefined || !stoppedOrFailed;
+      return { stopsInstance, targetLabel };
+    }
+    if (segment.rejection) {
+      return { stopsInstance: false, targetLabel: fallbackToken };
+    }
+    return { stopsInstance: true, targetLabel: fallbackToken };
+  }
+  if (segment.presentationRef === "reborn.v1" || segment.presentationRef === "handoff.v1") {
+    if ("record" in segment && segment.record) {
+      const label = `@${segment.record.targetName || segment.record.sourceName}`;
+      return { stopsInstance: true, targetLabel: label };
+    }
+    return { stopsInstance: false, targetLabel: fallbackToken };
+  }
+  return { stopsInstance: false, targetLabel: fallbackToken };
+}
+
+/**
  * Segments operational invocation spans in Markdown text using the exact same
  * `segmentMessageInteraction` + `matchMessageLaunches` pipeline as Read mode
  * (`MentionRichText`). Shared by ProseMirror decoration placement and React
