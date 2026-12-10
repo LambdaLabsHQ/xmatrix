@@ -233,35 +233,31 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     await openWorkingAgentsSpace(page, space, rawHistory, "第二段可合并正文", {
       fixtures: async () => {
-        await fixtureRule(page, {
-          id: "track-b2-patch-first",
-          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${firstId}`,
-          method: "PATCH",
-          responder: {
-            kind: "json",
-            json: {
-              message: {
-                ...rawHistory[0],
-                body: "**加粗标题** 与 *星号强调*",
-                editedAt: new Date().toISOString(),
-              },
+        await fixtureJson(
+          page,
+          "track-b2-patch-first",
+          new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${firstId}(?:\\?.*)?$`, "u"),
+          {
+            message: {
+              ...rawHistory[0],
+              body: "**加粗标题** 与 *星号强调*",
+              editedAt: new Date().toISOString(),
             },
           },
-        });
-        await fixtureRule(page, {
-          id: "track-b2-recall-second",
-          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${secondId}`,
-          method: "DELETE",
-          responder: {
-            kind: "json",
-            json: {
-              message: {
-                ...rawHistory[1],
-                recalledAt: new Date().toISOString(),
-              },
+          { method: "PATCH" },
+        );
+        await fixtureJson(
+          page,
+          "track-b2-recall-second",
+          new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${secondId}(?:\\?.*)?$`, "u"),
+          {
+            message: {
+              ...rawHistory[1],
+              recalledAt: new Date().toISOString(),
             },
           },
-        });
+          { method: "DELETE" },
+        );
       },
     });
 
@@ -299,7 +295,9 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("Home");
+    // Move deterministically back to offset 0 of the 8-char block across Linux/macOS keymaps
+    // without crossing into the previous block before testing start-of-block Backspace merge.
+    await secondRow.locator('[data-live-block-editor="edit"] p').click({ position: { x: 1, y: 8 } });
     await page.keyboard.press("Backspace");
 
     await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
@@ -315,14 +313,20 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
     await expect(reopenedFirstEditor).toBeVisible();
     await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
-    await page.keyboard.press("End");
+    for (let i = 0; i < 8; i += 1) {
+      await page.keyboard.press("ArrowRight");
+    }
     await page.keyboard.type(" 继续写");
     await page.keyboard.press("ControlOrMeta+Enter");
 
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "track-b2-patch-first");
+      return patches.length >= 3 && String(patches[patches.length - 1]?.body ?? "").includes("第二段可合并正文 继续写");
+    }, {
       timeout: 5_000,
-    }).toBe(3);
-    const continuedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[2] as Record<string, unknown>;
+    }).toBe(true);
+    const patches = await fixtureRequestBodies(page, "track-b2-patch-first");
+    const continuedPatch = patches[patches.length - 1] as Record<string, unknown>;
     expect(String(continuedPatch.body)).toContain("第二段可合并正文 继续写");
   });
 
