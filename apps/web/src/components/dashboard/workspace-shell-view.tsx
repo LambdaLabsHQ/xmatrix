@@ -1106,13 +1106,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
-  // A conversation, a new one, an open page and open search replace the web
-  // dock and + FAB. The iOS native shell keeps its bottom dock visible from
-  // launch across all workspace screens, hiding it only when signed out.
-  const mobileTabRootVisible = !loading && Boolean(user) &&
-    !(view === "messages" && (Boolean(selectedChannelId) || composingConversation)) && !phonePageOpen &&
-    !workspaceSearchOpen;
-  const iosNativeDockVisible = loading || Boolean(user);
+  // A conversation, a new one, an open page and open search replace the dock
+  // and + FAB. On iOS the native shell keeps its dock visible from cold launch
+  // through auth loading on tab roots, hiding it only on pushed screens or when
+  // explicitly signed out.
+  const onPushedMobileScreen =
+    (view === "messages" && (Boolean(selectedChannelId) || composingConversation))
+    || phonePageOpen
+    || workspaceSearchOpen;
+  const mobileTabRootVisible = !loading && Boolean(user) && !onPushedMobileScreen;
+  const iosNativeDockVisible = (loading || Boolean(user)) && !onPushedMobileScreen;
   /* Someone waiting for approval is invisible until an admin opens the Team
      page, so the count rides the rail. Only the current Space is asked, and
      only when this person administers it: the Hub refuses the rest, and
