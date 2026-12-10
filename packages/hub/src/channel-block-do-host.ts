@@ -36,6 +36,8 @@ import type { Env } from "./types";
 const CHANNEL_BLOCK_TICKET_TTL_MS = 60_000;
 const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
 export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 2_500;
+/** Safety-net settle alarm for a silent (`notifyAgents: false`) commit whose client stops before the 3.5s settle flush. */
+export const CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS = 6_000;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
 const STORAGE_STATE_KEY = "channelBlockState";
 
@@ -282,11 +284,19 @@ export class ChannelBlockDoHost {
               const head = prefetchedHead
                 ?? await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
               const isStaleVersion = head.entityVersion > effectivePersisted.entityVersion;
+              const hasPersistedUnnotified =
+                effectivePersisted.unnotifiedCommit === true
+                || (
+                  typeof effectivePersisted.lastNotifiedBody === "string"
+                  && effectivePersisted.lastNotifiedBody.replace(/\r\n?/gu, "\n").trim()
+                    !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim()
+                );
               const isCleanBodyDrift =
                 !effectivePersisted.dirty
+                && !hasPersistedUnnotified
                 && head.body.replace(/\r\n?/gu, "\n").trim() !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim();
               if (isStaleVersion || isCleanBodyDrift) {
-                if (!effectivePersisted.dirty) {
+                if (!effectivePersisted.dirty && !hasPersistedUnnotified) {
                   await this.ctx.storage.delete(STORAGE_STATE_KEY);
                   effectivePersisted = null;
                 } else {
@@ -329,6 +339,7 @@ export class ChannelBlockDoHost {
       prefetchedHead
       && this.session?.loaded
       && !this.session.hasPendingEdits
+      && !this.session.hasUnnotifiedCommit
       && this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0
       && prefetchedHead.entityVersion > this.session.currentEntityVersion
     ) {
@@ -341,8 +352,8 @@ export class ChannelBlockDoHost {
     return this.session;
   }
 
-  private async scheduleIdleCommit(options?: { readonly reset?: boolean }): Promise<void> {
-    const at = Date.now() + CHANNEL_BLOCK_IDLE_COMMIT_MS;
+  private async scheduleIdleCommit(options?: { readonly reset?: boolean; readonly delayMs?: number }): Promise<void> {
+    const at = Date.now() + (options?.delayMs ?? CHANNEL_BLOCK_IDLE_COMMIT_MS);
     if (options?.reset) {
       await this.ctx.storage.setAlarm(at);
       return;
@@ -373,6 +384,10 @@ export class ChannelBlockDoHost {
   private async settleIdleAlarmAfterMutation(session: ChannelBlockSession, hibernateIfIdle: boolean): Promise<void> {
     if (session.hasPendingEdits) {
       await this.scheduleIdleCommit({ reset: true });
+      return;
+    }
+    if (session.hasUnnotifiedCommit) {
+      await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
       return;
     }
     await this.clearIdleCommit();
@@ -876,6 +891,8 @@ export class ChannelBlockDoHost {
     }
     if (session.hasPendingEdits) {
       await this.scheduleIdleCommit({ reset: session.currentEditEpoch !== editEpochBefore });
+    } else if (session.hasUnnotifiedCommit) {
+      await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
     } else {
       await this.clearIdleCommit();
     }
@@ -899,9 +916,16 @@ export class ChannelBlockDoHost {
       return;
     }
     const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
-    if (session.hasPendingEdits && !session.shouldDeferIdleFlush({ allowTombstoneEmpty: activeClients === 0 })) {
+    const shouldFlushDirty =
+      session.hasPendingEdits
+      && !session.shouldDeferIdleFlush({ allowTombstoneEmpty: activeClients === 0 });
+    const shouldFlushUnnotified =
+      !session.hasPendingEdits
+      && session.hasUnnotifiedCommit
+      && !session.hasIncompleteDeclaration();
+    if (shouldFlushDirty || shouldFlushUnnotified) {
       await session.flush({
-        notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
+        notifyAgents: shouldFlushUnnotified ? true : (activeClients > 0 || !session.hasIncompleteDeclaration()),
         reason: activeClients === 0 ? "disconnect" : "idle",
       });
     }

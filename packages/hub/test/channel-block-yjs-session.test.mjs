@@ -21,6 +21,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import {
   CHANNEL_BLOCK_IDLE_COMMIT_MS,
+  CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS,
   ChannelBlockDoHost,
 } from "../src/channel-block-do-host.ts";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
@@ -1558,5 +1559,129 @@ test("ChannelBlockSession rolls back empty Y.Doc to committedBody when tombstone
     await h.session.disconnect(user.id);
     h.peers.delete(user.id);
     user.destroy();
+  }
+});
+
+test("ChannelBlockSession preserves unnotifiedCommit across DO hibernation and flushes notifyAgents on settle or disconnect", async () => {
+  const h = createHarness({ initialBody: "Initial spec", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-hib", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+
+  try {
+    // 1) User appends a question and Stage 1 (450ms pause) commits silently (`notifyAgents: false`).
+    const editFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, "\n\n我想知道有没有一些例子可以验收？");
+    });
+    await h.session.receive(daniel.id, editFrame);
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].notifyAgents, false);
+    assert.equal(h.session.hasPendingEdits, false);
+    assert.equal(h.session.hasUnnotifiedCommit, true);
+    assert.equal(h.persisted?.unnotifiedCommit, true);
+    assert.equal(h.persisted?.lastNotifiedBody, "Initial spec");
+
+    // 2) Simulate Cloudflare DO hibernation between the 450ms silent save and the 3.5s settle flush.
+    const persistedBeforeHibernate = h.persisted;
+    h.session.hibernate();
+    await h.session.ensureLoaded(daniel.principal, persistedBeforeHibernate);
+    h.session.connect({ id: daniel.id, principal: daniel.principal, canEdit: true }, { resumed: true });
+    assert.equal(h.session.hasUnnotifiedCommit, true, "rehydrated DO must retain unnotifiedCommit across hibernation");
+
+    // 3) Stage 2 settle flush (`notifyAgents: true`) must commit and carry diffPreviousBody = "Initial spec".
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    assert.equal(h.commits.length, 2, "settle flush after hibernation must NOT be skipped");
+    assert.equal(h.commits[1].notifyAgents, true);
+    assert.equal(h.commits[1].diffPreviousBody, "Initial spec");
+    assert.equal(h.session.hasUnnotifiedCommit, false);
+    assert.equal(h.persisted?.unnotifiedCommit, false);
+
+    // 4) Backwards-compat: a pre-upgrade persisted snapshot without `unnotifiedCommit` boolean
+    //    still recovers unnotified state from `lastNotifiedBody !== committedBody`, and
+    //    disconnecting before the settle flush still delivers `notifyAgents: true`.
+    const edit2 = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, " 补充一个问题");
+    });
+    await h.session.receive(daniel.id, edit2);
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.commits.length, 3);
+    assert.equal(h.commits[2].notifyAgents, false);
+    const { unnotifiedCommit: _legacyOmitted, ...legacyPersisted } = h.persisted;
+    h.session.hibernate();
+    await h.session.ensureLoaded(daniel.principal, legacyPersisted);
+    h.session.connect({ id: daniel.id, principal: daniel.principal, canEdit: true }, { resumed: true });
+    assert.equal(h.session.hasUnnotifiedCommit, true, "lastNotifiedBody !== committedBody must recover unnotifiedCommit");
+
+    await h.session.disconnect(daniel.id);
+    assert.equal(h.commits.length, 4, "last-client disconnect after silent save must still wake Agents");
+    assert.equal(h.commits[3].notifyAgents, true);
+    assert.equal(h.commits[3].diffPreviousBody, "Initial spec\n\n我想知道有没有一些例子可以验收？");
+    assert.equal(h.persisted?.unnotifiedCommit, false);
+  } finally {
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+});
+
+test("ChannelBlockDoHost arms safety-net unnotified settle alarm after silent flush and wakes Agents on alarm", async (t) => {
+  const seedDoc = new Y.Doc();
+  const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  const seedNode = markdownToPageDoc("Initial note");
+  updateYFragment(seedDoc, seedFrag, seedNode, { mapping: new Map(), isOMark: new Map() });
+  const initialUpdate = Y.encodeStateAsUpdate(seedDoc);
+
+  const fixture = createDoHostFixture({
+    channelId: "chan-unnotified-alarm",
+    blockId: "blk-unnotified-alarm",
+    persistedState: {
+      update: initialUpdate,
+      committedBody: "Initial note",
+      lastNotifiedBody: "Initial note",
+      entityVersion: 1,
+      dirty: false,
+    },
+  });
+  const { host, attachment, fakeSocket } = fixture;
+  const peer = makeYjsPeer("conn-1", attachment.principal);
+  Y.applyUpdate(peer.doc, initialUpdate, "server");
+
+  const commits = [];
+  let version = 1;
+  // Stub commitBlock on the DO session so we observe the exact silent -> alarm-notify transition.
+  const readySession = await host["ready"](attachment.principal);
+  assert.ok(readySession);
+  readySession["ports"].commitBlock = async (input) => {
+    commits.push(input);
+    version += 1;
+    return { entityVersion: version, editedAt: "2026-12-10T22:30:00.000Z", body: input.body };
+  };
+
+  let fakeNow = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+  try {
+    const edit = peer.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, "\n\n后续提问");
+    });
+    await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
+    assert.equal(fixture.scheduledAlarm, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
+
+    // Stage 1 silent flush persists body and re-arms the longer safety-net unnotified alarm.
+    fakeNow += 450;
+    const silentFlush = encodeFlushFrame({ notifyAgents: false, reason: "pause" });
+    await host.onSocketMessage(fakeSocket, silentFlush.buffer.slice(silentFlush.byteOffset, silentFlush.byteOffset + silentFlush.byteLength));
+    assert.equal(commits.length, 1);
+    assert.equal(commits[0].notifyAgents, false);
+    assert.equal(fixture.scheduledAlarm, fakeNow + CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS);
+
+    // If the browser tab freezes before sending Stage 2, the DO alarm wakes Agents with diffPreviousBody.
+    await host.onAlarm();
+    assert.equal(commits.length, 2, "DO safety-net alarm must wake Agents for unnotified silent commit");
+    assert.equal(commits[1].notifyAgents, true);
+    assert.equal(commits[1].diffPreviousBody, "Initial note");
+  } finally {
+    peer.destroy();
   }
 });

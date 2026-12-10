@@ -99,6 +99,7 @@ export interface ChannelBlockPersistedState {
   readonly lastNotifiedBody?: string;
   readonly entityVersion: number;
   readonly dirty: boolean;
+  readonly unnotifiedCommit?: boolean;
   readonly crdtEpoch?: string;
   readonly lastEditor?: ChannelBlockSessionPrincipal;
 }
@@ -226,6 +227,10 @@ export class ChannelBlockSession {
     return this.dirty;
   }
 
+  get hasUnnotifiedCommit(): boolean {
+    return this.unnotifiedCommit;
+  }
+
   get hasActiveAgentStream(): boolean {
     return this.activeAgentStream !== null;
   }
@@ -305,7 +310,7 @@ export class ChannelBlockSession {
           this.liveRev = 0;
           this.unpersisted = false;
           this.dirty = persisted.dirty;
-          this.unnotifiedCommit = false;
+          this.unnotifiedCommit = persisted.unnotifiedCommit === true || this.lastNotifiedBody !== this.committedBody;
           this.lastEditor = persisted.lastEditor;
         } else {
           const head = prefetchedHead ?? await this.ports.loadBlock(principal!);
@@ -1363,7 +1368,7 @@ export class ChannelBlockSession {
   }): Promise<void> {
     const action = blockSessionDisconnectAction({
       remainingClients: this.clients.size,
-      dirty: this.dirty,
+      dirty: this.dirty || this.unnotifiedCommit,
       tombstoned: input.tombstoned,
     });
     if (action === "destroy_and_clear") {
@@ -1424,6 +1429,7 @@ export class ChannelBlockSession {
       lastNotifiedBody: this.lastNotifiedBody,
       entityVersion: this.entityVersion,
       dirty: this.dirty,
+      unnotifiedCommit: this.unnotifiedCommit,
       crdtEpoch: this.crdtEpoch,
       ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
     });
