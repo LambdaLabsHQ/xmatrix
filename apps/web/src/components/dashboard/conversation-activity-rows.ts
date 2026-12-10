@@ -8,6 +8,7 @@ import {
   type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
 import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
+import { stalledTurnNoticeInfoOf } from "./turn-failure";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
@@ -125,17 +126,25 @@ export function continuesPrevious(previous: TimelineItem | undefined, item: Time
   return sameTurn(previous, item);
 }
 
+function maxFoldSequence(items: readonly TimelineItem[]): number | undefined {
+  let max: number | undefined;
+  for (const item of items) {
+    if (typeof item.sequence === "number" && Number.isFinite(item.sequence)) {
+      max = max === undefined ? item.sequence : Math.max(max, item.sequence);
+    }
+  }
+  return max;
+}
+
 function foldRow(items: TimelineItem[]): TimelineItem {
   const first = items[0]!;
   const last = items[items.length - 1]!;
-  const sequences = items
-    .map((item) => item.sequence)
-    .filter((sequence): sequence is number => typeof sequence === "number" && Number.isFinite(sequence));
+  const sequence = maxFoldSequence(items);
   return {
     // Keyed by the run's first entry, so appending to it keeps the row.
     id: `fold:${first.id}`,
     channelId: first.channelId,
-    ...(sequences.length > 0 ? { sequence: Math.max(...sequences) } : {}),
+    ...(sequence !== undefined ? { sequence } : {}),
     author: last.author,
     body: foldSummary(items).segments.join(" · "),
     sentAt: first.sentAt,
@@ -318,6 +327,26 @@ function isWorkBlock(item: TimelineItem): boolean {
   return timelineItemActivity(item)?.kind === "work" && !item.recalledAt;
 }
 
+function stalledTurnStretchKey(item: TimelineItem): string | undefined {
+  if (item.recalledAt || item.sendStatus || item.isEvent) return undefined;
+  const info = stalledTurnNoticeInfoOf(item.metadata);
+  if (!info) return undefined;
+  if (info.instanceId) return `i:${info.instanceId}`;
+  if (info.address) return `a:${info.address}`;
+  return "legacy";
+}
+
+function stalledTurnStretch(items: TimelineItem[]): TimelineItem {
+  const last = items[items.length - 1]!;
+  const sequence = maxFoldSequence(items);
+  return {
+    ...last,
+    ...(sequence !== undefined ? { sequence } : {}),
+    folded: items,
+    foldedStalledNotices: items,
+  };
+}
+
 type PendingTrace = {
   readonly kind: "work" | "connector";
   readonly hostIndex: number;
@@ -353,6 +382,8 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   let slip = new Map<string, GitHubSlipEntry>();
   let stretchItems: TimelineItem[] = [];
   let connectorStretch: TimelineItem[] = [];
+  let stalledStretch: TimelineItem[] = [];
+  let stalledStretchKeyValue: string | undefined;
   const titles = new Map<string, string>();
   const flushSlip = () => {
     if (slip.size > 0) {
@@ -373,6 +404,15 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       pushMessage(connectorCallsStretch(connectorStretch));
     }
     connectorStretch = [];
+  };
+  const flushStalledNotices = () => {
+    if (stalledStretch.length === 1) {
+      pushMessage(stalledStretch[0]!);
+    } else if (stalledStretch.length > 1) {
+      pushMessage(stalledTurnStretch(stalledStretch));
+    }
+    stalledStretch = [];
+    stalledStretchKeyValue = undefined;
   };
   const { results: connectorResults, absorbedReceipts: drawnOnCommand, commandsWithFix } = collectConnectorReceipts(timeline);
   const { cardsBySource: ownedNornCardsBySource, absorbedCards: drawnOnProgram } = collectOwnedNornCards(timeline);
@@ -397,6 +437,18 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       pendingTraces.push({ kind: "connector", hostIndex: rows.length, item });
       continue;
     }
+    const stalledKey = stalledTurnStretchKey(item);
+    if (stalledKey) {
+      flushSlip();
+      flushConnectorCalls();
+      if (stalledStretchKeyValue && stalledStretchKeyValue !== stalledKey) {
+        flushStalledNotices();
+      }
+      stalledStretchKeyValue = stalledKey;
+      stalledStretch.push(item);
+      continue;
+    }
+    flushStalledNotices();
     if (isFoldableConnectorCall(item, commandsWithFix)) {
       flushSlip();
       const prevCall = connectorStretch[connectorStretch.length - 1];
@@ -432,6 +484,7 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     flushSlip();
     pushMessage(item);
   }
+  flushStalledNotices();
   flushSlip();
   flushConnectorCalls();
 

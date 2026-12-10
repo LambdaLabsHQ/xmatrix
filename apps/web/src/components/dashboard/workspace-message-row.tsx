@@ -361,6 +361,7 @@ export const MessageRow = memo(function MessageRow({
   onJumpToMessage,
   onHandleApprovalInSidePanel,
   turnContinued = false,
+  stalledNoticeState,
   prReviewStates,
   liveEditActive = false,
   liveEditCaret,
@@ -444,6 +445,11 @@ export const MessageRow = memo(function MessageRow({
   onJumpToMessage?: (messageId: string, sequence?: number) => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
+  stalledNoticeState?: {
+    readonly settled: boolean;
+    readonly canStop: boolean;
+    readonly resolvedAddress?: string;
+  };
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   liveEditActive?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
@@ -1138,10 +1144,14 @@ export const MessageRow = memo(function MessageRow({
       <StalledTurnNotice
         info={stalledTurn}
         body={displayBody}
+        foldedNotices={message.foldedStalledNotices}
+        settled={stalledNoticeState?.settled ?? turnContinued}
+        canStop={stalledNoticeState?.canStop ?? false}
+        resolvedAddress={stalledNoticeState?.resolvedAddress}
         spaceId={channel?.spaceId ?? null}
         token={token}
         userId={viewerUserId}
-        actions={supportOffer}
+        footerAction={subtleSupportOffer}
       />
     );
   } else if (eventCard) {

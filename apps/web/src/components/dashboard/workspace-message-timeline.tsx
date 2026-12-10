@@ -203,7 +203,7 @@ timelineRowMemberKeys,
 useChannelAgentLaunches
 } from "./timeline-view-model";
 import { TimelineVirtuosoScroller } from "./timeline-virtuoso-scroller";
-import { turnFailuresContinuedByLaterSpeech } from "./turn-failure";
+import { stalledTurnNoticeInfoOf, turnFailuresContinuedByLaterSpeech } from "./turn-failure";
 import {
 TIMELINE_OPENING_ROW_MIN_PX,
 TIMELINE_OPENING_TAIL_ROWS,
@@ -871,6 +871,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
     rows,
+    liveInstanceById,
+    stalledInstanceIds,
     filteredBlockAliases,
     persistedWorkStartedAtByInstance,
     persistedWorkByInstance,
@@ -903,6 +905,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     const onlineInstances = channel
       ? channelPresenceInstances(channel.presence).filter((instance) => isLiveAgentStatus(instance.status))
       : [];
+    const liveInstanceById = new Map<string, (typeof onlineInstances)[number]>(
+      onlineInstances.map((instance) => [String(instance.id), instance] as const),
+    );
+    const stalledInstanceIds = new Set<string>(
+      onlineInstances
+        .filter((instance) => instance.runtimeState?.status === "running" && instance.runtimeState?.issue?.kind === "stalled")
+        .map((instance) => String(instance.id)),
+    );
     const projection = projectChannelAttention({
       foldedRows,
       workingCursors,
@@ -925,6 +935,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     ));
     return {
       rows: sharedRows,
+      liveInstanceById,
+      stalledInstanceIds,
       filteredBlockAliases: blockAliases,
       persistedWorkStartedAtByInstance: projection.persistedWorkStartedAtByInstance,
       persistedWorkByInstance: projection.persistedWorkByInstance,
@@ -2169,7 +2181,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
     const isJumpHighlighted = Boolean(
       highlightMessageId
-        && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId)),
+        && (message.messageId === highlightMessageId
+          || message.connectorResults?.some((r) => r.messageId === highlightMessageId)
+          || message.foldedStalledNotices?.some((n) => n.messageId === highlightMessageId)),
     );
     const hasInsetLine = isWriteTarget;
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
@@ -2297,6 +2311,9 @@ export const MessageTimeline = memo(function MessageTimeline({
         {message.connectorResults?.map((receipt) => (
           <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
+        {message.foldedStalledNotices?.filter((entry) => entry.messageId && entry.messageId !== message.messageId).map((entry) => (
+          <span key={entry.id} id={messageAnchorId(entry)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
+        ))}
         <MessageRow
           {...sharedRowProps}
           message={message}
@@ -2339,6 +2356,17 @@ export const MessageTimeline = memo(function MessageTimeline({
           onCursorFlagClick={handleCursorFlagClick}
           onJumpToMessage={stableOnJumpToMessage}
           turnContinued={continuedTurnFailures.has(message.id)}
+          stalledNoticeState={(() => {
+            const stalledInfo = stalledTurnNoticeInfoOf(message.metadata);
+            if (!stalledInfo) return undefined;
+            const liveMatch = stalledInfo.instanceId ? liveInstanceById.get(stalledInfo.instanceId) : undefined;
+            const isLiveStalled = Boolean(stalledInfo.instanceId && stalledInstanceIds.has(stalledInfo.instanceId));
+            const settled = continuedTurnFailures.has(message.id)
+              || (rosterKnown && (stalledInfo.instanceId ? !isLiveStalled : stalledInstanceIds.size === 0));
+            const resolvedAddress = stalledInfo.address
+              ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined);
+            return { settled, canStop: Boolean(liveMatch), ...(resolvedAddress ? { resolvedAddress } : {}) };
+          })()}
           prReviewStates={message.githubSlip ? prReviewStates : undefined}
           liveEditActive={isLiveEditingRow}
           liveEditCaret={isLiveEditingRow ? activeLiveEdit?.caret : undefined}

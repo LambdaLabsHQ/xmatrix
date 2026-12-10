@@ -46,7 +46,7 @@ export const MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME =
     (warm inset hairline + gentle paper-tint deepening) with zero outer box
     or left highlight rail. */
 export const MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME =
-  "[&_.app-paper-card:not(.app-problem-card)]:[box-shadow:inset_0_0_0_1.5px_color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_46%,transparent)]! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
+  "[&_.app-paper-card]:[box-shadow:inset_0_0_0_1.5px_color-mix(in_oklch,var(--m-ink-attention,oklch(0.42_0.11_66))_46%,transparent)]! [&_.app-ask-card[data-ask-card=open]]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_24%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-ask-card:not([data-ask-card=open])]:[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]! [&_.app-problem-card]:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,oklch(0.976_0.005_85)))]!";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
 /** The head a page's margin thread shows over each comment (see page-document.css). */
 export const MESSAGE_HEAD_CLASS_NAME =

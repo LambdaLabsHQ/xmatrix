@@ -38,7 +38,8 @@ test("Windows refusing the background task says why and how to get past it, with
   const card = page.getByRole("group", { name: "Windows didn't let xMatrix register its background service" });
   await expect(card).toContainText("Run as administrator", { timeout: 20_000 });
   await expect(card.getByText("PermissionDenied", { exact: false })).toBeHidden();
-  await expect(card).toHaveCSS("border-radius", "0px");
+  await expect(card).toHaveCSS("border-radius", "10px");
+  await expect(card).toHaveCSS("box-shadow", "none");
   await page.screenshot({ path: test.info().outputPath("desktop-setup-denied-after.png") });
   await card.getByText("Details", { exact: true }).click();
   await expect(card.getByText("PermissionDenied", { exact: false })).toBeVisible();
