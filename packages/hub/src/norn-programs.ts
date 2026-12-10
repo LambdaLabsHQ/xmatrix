@@ -22,6 +22,7 @@ import { evictCachedMessageRoute, postgresCachedMessageRoute, postgresMessageRou
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { boundedMessageCommandId, wakeRestingInstances } from "./registration-launch-dispatch";
 import { runtimeRepository } from "./runtime";
+import { committedSequence } from "./settings-card";
 import type { ProductMessagePostCommitInput } from "./product-message-post-commit";
 import type { Env } from "./types";
 import type { Delegation, Ledger, LedgerRequest, Reply } from "./vendor/norn/runtime/ledger";
@@ -87,7 +88,7 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   /** A request of an Agent: where in the body the holder's own part begins. A person reads only what comes before it. */
   answerFrom?: number;
   /** Durable Agent-only terminal wake (`NORN_END_WAKE_MESSAGE_KIND`); invisible in the Channel document for people. */
-  nornEndWake?: { programId: string } }): Promise<{ wakeRefusedPermanent?: boolean } | void> {
+  nornEndWake?: { programId: string } }): Promise<{ sequence?: number; wakeRefusedPermanent?: boolean } | void> {
   const response = await dispatchProductMessageAppend(env, input.channelId, {
     commandId: `norn-message:${input.messageId}`.slice(0, 200), messageId: input.messageId, channelId: input.channelId,
     body: input.body, principal: { kind: "user", id: input.authorityUserId }, xmatrixAuthor: true,
@@ -110,17 +111,20 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   // Someone to be waited on can no longer read the conversation: what is said is said all the same, to whoever can.
   if (!response.ok && input.waitsOn?.length && !input.card) return say(env, postCommit, { ...input, waitsOn: [] });
   if (!response.ok) throw new Error(`Norn message append failed (${response.status})`);
-  if (input.quiet || input.nornEndWake) return;
+  const committed = await response.json().catch(() => ({})) as { sequence?: unknown; message?: { sequence?: unknown } };
+  const sequence = committedSequence(committed.sequence ?? committed.message?.sequence);
+  if (input.quiet || input.nornEndWake) return sequence !== undefined ? { sequence } : undefined;
   if (input.onlyInstanceId) {
     // Live, it has the message already. Interpreting the message as any other would wake every resting Instance here.
     const wake = await wakeRestingInstances(env, { commandId: `norn-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
       sourceMessageId: input.messageId, targetInstanceId: input.onlyInstanceId, prompt: input.body,
       actorUserId: input.authorityUserId });
-    return { wakeRefusedPermanent: wake.refused.some(entry => entry.permanent) };
+    return { ...(sequence !== undefined ? { sequence } : {}), wakeRefusedPermanent: wake.refused.some(entry => entry.permanent) };
   }
   await postCommit({ env, channelId: input.channelId, messageId: input.messageId, body: input.body,
     actorUserId: input.authorityUserId, senderKind: "system", senderId: XMATRIX_SYSTEM_AUTHOR_ID,
     committedAt: new Date().toISOString() });
+  return sequence !== undefined ? { sequence } : undefined;
 }
 
 function formatStartProblems(
@@ -1059,17 +1063,17 @@ export async function reclaimNornRequest(env: Env, input: { channelId: string; r
  * (`isNornAskProgramMessage`). Returns why the question cannot be asked.
  */
 export async function askNornQuestion(env: Env, run: { channelId: string; instanceId: string; ownerUserId: string; agentName: string },
-  question: NornQuestion): Promise<{ refusal?: string }> {
+  question: NornQuestion): Promise<{ refusal?: string; messageId?: string; sequence?: number }> {
   const built = nornQuestionSource(question);
   if ("refusal" in built) return built;
   const messageId = `${NORN_ASK_PREFIX}${crypto.randomUUID()}`, requestId = `norn-start:${messageId}`;
   // The name is written without its @: the request's own message tells whoever is asked, once.
-  await say(env, async () => undefined, { channelId: run.channelId, messageId, authorityUserId: run.ownerUserId, quiet: true,
+  const posted = await say(env, async () => undefined, { channelId: run.channelId, messageId, authorityUserId: run.ownerUserId, quiet: true,
     body: `${run.agentName} asks ${question.who.slice(1)}:\n\n\`\`\`norn run\n${built.source}\n\`\`\`` });
   await (await repository(env, run.channelId, requestId)).start({ requestId, channelId: run.channelId, programId: messageId,
     authorKind: "agent", authorId: run.instanceId, authorityUserId: run.ownerUserId, source: built.source, ledger: nornStartLedger }, nornStep());
   await wakeAgentLaunchCoordinator(env, run.channelId, ["norn"]);
-  return {};
+  return { messageId, ...(posted?.sequence !== undefined ? { sequence: posted.sequence } : {}) };
 }
 
 /**

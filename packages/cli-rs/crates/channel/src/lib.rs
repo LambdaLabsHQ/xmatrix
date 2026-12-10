@@ -7,13 +7,17 @@ pub use document::cmd_channel_doc;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
-pub use marked_control::{MarkedControl, MoveTarget, RequestOutcome, execute_marked_control};
+pub use marked_control::{
+    MarkedControl, MarkedControlOutcome, MoveTarget, RequestOutcome, execute_marked_control,
+};
 mod marked_question;
-pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
+pub use marked_question::{
+    MarkedQuestion, MarkedQuestionReceipt, QuestionVerb, send_marked_question,
+};
 mod marked_reply;
 pub use marked_reply::{
-    EditMessageOptions, MarkedReply, ReplyAuthor, edit_marked_reply_with_options,
-    send_marked_reply,
+    EditMessageOptions, EditMessageOutcome, MarkedReply, MarkedReplyReceipt, ReplyAuthor,
+    edit_marked_reply_with_options, send_marked_reply,
 };
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
@@ -676,6 +680,8 @@ async fn write_message_into_pages(
 struct PublishedMessage {
     message_id: String,
     channel_id: String,
+    #[serde(default)]
+    sequence: Option<u64>,
 }
 #[derive(Deserialize)]
 struct SendOperation {
@@ -1880,7 +1886,7 @@ pub(crate) async fn edit_channel_message(
     message_id: &str,
     body: &str,
     options: EditMessageOptions<'_>,
-) -> error::Result<Option<String>> {
+) -> error::Result<EditMessageOutcome> {
     let body = body.trim();
     if body.is_empty() {
         return Err(CliError::Launch("a new message body is required".into()));
@@ -1902,10 +1908,21 @@ pub(crate) async fn edit_channel_message(
         Some(serde_json::Value::Object(payload)),
     )
     .await?;
-    Ok(response
+    let message = response.get("message").unwrap_or(&response);
+    let committed_body = message
         .get("body")
+        .or_else(|| response.get("body"))
         .and_then(|value| value.as_str())
-        .map(str::to_string))
+        .map(str::to_string);
+    let sequence = message
+        .get("sequence")
+        .or_else(|| response.get("sequence"))
+        .and_then(|value| value.as_u64())
+        .filter(|seq| *seq > 0);
+    Ok(EditMessageOutcome {
+        body: committed_body,
+        sequence,
+    })
 }
 
 /// The Hub answers once it is decided, so the caller knows whether the pull
