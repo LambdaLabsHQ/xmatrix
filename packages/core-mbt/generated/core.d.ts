@@ -803,9 +803,15 @@ export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
 
 export function live_insert_new_conversation_cancel_action(has_created_channel: MoonBit.Bool): MoonBit.Int;
 
+export function live_insert_empty_should_dismiss(is_insert: MoonBit.Bool,
+                                                 is_bound_insert: MoonBit.Bool,
+                                                 starts_conversation: MoonBit.Bool,
+                                                 close_after: MoonBit.Bool): MoonBit.Bool;
+
 export function live_insert_window_keydown_eligible(tail_open: MoonBit.Bool,
                                                     inline_active: MoonBit.Bool,
-                                                    promoting_handoff: MoonBit.Bool): MoonBit.Bool;
+                                                    promoting_handoff: MoonBit.Bool,
+                                                    draft_surface_open: MoonBit.Bool): MoonBit.Bool;
 
 export function live_insert_accepts_draft_change(dismissed: MoonBit.Bool,
                                                  bound: MoonBit.Bool): MoonBit.Bool;

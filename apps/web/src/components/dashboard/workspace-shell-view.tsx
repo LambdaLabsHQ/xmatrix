@@ -85,6 +85,13 @@ import {
   preloadLiveBlockEditor,
   type LiveBlockCompletionContext,
 } from "./lazy-live-block-editor";
+import {
+  resolveConversationSurfaceTarget,
+  surfaceBoundChannel,
+  surfaceTailCommitResetKey,
+  surfaceTailDraftKey,
+  type DraftChannelSessionState,
+} from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
 import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
@@ -1170,10 +1177,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [newConversationLocked, setNewConversationLocked] = useState(false);
   const newConversationCreateRef = useRef<Promise<ChannelSnapshot> | null>(null);
   const newConversationCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
-  const [draftChannelSession, setDraftChannelSession] = useState<{
-    readonly key: string;
-    readonly adoptedChannelId: string | null;
-  } | null>(null);
+  const [draftChannelSession, setDraftChannelSession] = useState<DraftChannelSessionState | null>(null);
   const draftSessionSeedRef = useRef(0);
   const resetDraftChannelSession = useStableCallback((initialBody = "") => {
     setNewConversationMode("open");
@@ -1374,7 +1378,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const desktopCreate = isMobileViewport || agentConfigDialog ? null : listCreate;
   // Elsewhere Ctrl/⌘+N starts a new conversation (browsers that reserve it for a new window keep it).
   const shortcutCreate = desktopCreate && !desktopCreate.disabled ? desktopCreate.onCreate
-    : canCreateChannel ? openNewConversation : null;
+    : canCreateChannel ? startNewConversation : null;
   const shortcutCreateRef = useRef(shortcutCreate);
   useEffect(() => { shortcutCreateRef.current = shortcutCreate; });
   const shortcutEnabled = Boolean(shortcutCreate);
@@ -1558,12 +1562,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const inlineDraftActive = inlineDraftState.editOpen || inlineDraftState.insertOpen;
   const isMainDraftChannel = Boolean(!companion && view === "messages" && composingConversation);
-  const adoptedDraftSession = !isMainDraftChannel
-    && draftChannelSession
-    && selectedChannelId
-    && draftChannelSession.adoptedChannelId === selectedChannelId
-    ? draftChannelSession
-    : null;
+  const mainSurfaceTarget = useMemo(
+    () => resolveConversationSurfaceTarget({ isMainDraftChannel, draftSession: draftChannelSession, selectedChannel }),
+    [isMainDraftChannel, draftChannelSession, selectedChannel],
+  );
+  const activeSurfaceChannel = surfaceBoundChannel(mainSurfaceTarget);
   useEffect(() => {
     if (isMainDraftChannel) {
       setDraftChannelSession((current) => (
@@ -1579,11 +1582,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         : null
     ));
   }, [isMainDraftChannel, selectedChannelId]);
-  const tailCommitResetKey = isMainDraftChannel
-    ? (draftChannelSession?.key ?? "draft-ch:0")
-    : adoptedDraftSession
-      ? adoptedDraftSession.key
-      : (selectedChannelId ?? undefined);
+  const tailCommitResetKey = surfaceTailCommitResetKey(mainSurfaceTarget);
   const {
     suppressedIds: suppressedTailClientIds,
     bindBlock: bindTailInsertBlock,
@@ -1617,14 +1616,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     !isMobileViewport &&
     !companion &&
     view === "messages" &&
-    selectedChannel &&
+    activeSurfaceChannel &&
     !showSpaceAgentSetup &&
     !showSpaceFirstTask,
   );
   const unifiedTailDraftOpen = channelEditTailSlotOpen({
-    channelEligible: Boolean(selectedChannel && canUseSelectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
+    channelEligible: Boolean(activeSurfaceChannel && canUseSelectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
     // The commit owner keeps its editor mounted after the unsent draft is consumed.
-    hasTailDraftState: suppressedTailClientIds.size > 0 || Boolean(selectedChannel && tailDraftState?.channelId === selectedChannel.id),
+    hasTailDraftState: suppressedTailClientIds.size > 0 || Boolean(activeSurfaceChannel && tailDraftState?.channelId === activeSurfaceChannel.id),
     hasPersistedDraft: hasPersistedChannelDraftText,
     emptyDesktopTail: Boolean(!isMobileViewport && !desktopTailHasHistory && !timelineLoading),
     inlineEditActive: inlineDraftState.editOpen,
@@ -1717,20 +1716,20 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (
       !mainDesktopDocumentTailEligible ||
-      !selectedChannel ||
+      !activeSurfaceChannel ||
       !canUseSelectedChannel ||
       timelineLoading ||
-      !liveInsertWindowKeydownEligible(unifiedTailDraftOpen, inlineDraftActive, promotingTailHandoffRef.current) ||
+      !liveInsertWindowKeydownEligible(unifiedTailDraftOpen, inlineDraftActive, promotingTailHandoffRef.current, isMainDraftChannel) ||
       workspaceSearchOpen ||
       Boolean(deletingChannel) ||
       typeof window === "undefined"
     ) {
       return;
     }
-    const channelId = selectedChannel.id;
+    const channelId = activeSurfaceChannel.id;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (!liveInsertWindowKeydownEligible(false, false, promotingTailHandoffRef.current)) return;
+      if (!liveInsertWindowKeydownEligible(false, false, promotingTailHandoffRef.current, composingConversationRef.current)) return;
       if (shouldIgnoreChannelTailKeydown(event.target)) return;
       const isImeStart = event.isComposing || event.key === "Process";
       const isPrintable = event.key.length === 1 && event.key !== " ";
@@ -1769,13 +1768,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       window.removeEventListener("drop", onDrop);
     };
   }, [
+    activeSurfaceChannel,
     attachFilesToChannelTail,
     canUseSelectedChannel,
     deletingChannel,
     inlineDraftActive,
+    isMainDraftChannel,
     mainDesktopDocumentTailEligible,
     openTailDraft,
-    selectedChannel,
     timelineLoading,
     unifiedTailDraftOpen,
     workspaceSearchOpen,
@@ -1879,19 +1879,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     options?: DocumentAttachmentUploadOptions,
   ): Promise<ChannelAttachment | null> => {
     if (!token) return null;
-    if (isMainDraftChannel) {
+    if (mainSurfaceTarget.kind === "draft_new_flow") {
       if (!currentSpace) return null;
       return await uploadDocumentAttachment(spaceVisibilityScope(currentSpace.id), token, file, options);
     }
-    if (!selectedChannel || !canUseSelectedChannel) return null;
+    if (!activeSurfaceChannel || !canUseSelectedChannel) return null;
     const scope = channelVisibilityScope({
-      mode: selectedChannel.mode,
-      channelId: selectedChannel.id,
-      spaceId: selectedChannel.spaceId,
+      mode: activeSurfaceChannel.mode,
+      channelId: activeSurfaceChannel.id,
+      spaceId: activeSurfaceChannel.spaceId,
     });
     return await uploadDocumentAttachment(scope, token, file, options);
   });
-  const selectedChannelIdForMentions = selectedChannel?.id ?? null;
+  const selectedChannelIdForMentions = activeSurfaceChannel?.id ?? null;
   const selectedChannelPresence = selectedChannelIdForMentions
     ? model.realtimeChannels.get(selectedChannelIdForMentions)?.presence
     : undefined;
@@ -2152,16 +2152,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
-  const unifiedDocumentTail = Boolean(isMainDraftChannel || (selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask));
-  const showTailSlot = Boolean(unifiedDocumentTail && (unifiedTailDraftOpen || isMainDraftChannel || adoptedDraftSession));
-  const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
-  const tailDraftKey = isMainDraftChannel
-    ? (draftChannelSession?.key ?? "draft-ch:0")
-    : adoptedDraftSession
-      ? adoptedDraftSession.key
-      : selectedChannel
-        ? `tail:${selectedChannel.id}:${activeTailDraft?.seed ?? 0}`
-        : "tail:none";
+  const unifiedDocumentTail = Boolean(
+    mainSurfaceTarget.kind === "draft_new_flow"
+    || (activeSurfaceChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
+  );
+  const showTailSlot = Boolean(
+    unifiedDocumentTail
+    && (unifiedTailDraftOpen || mainSurfaceTarget.kind === "draft_new_flow" || mainSurfaceTarget.kind === "adopted_new_flow"),
+  );
+  const activeTailDraft = activeSurfaceChannel && tailDraftState?.channelId === activeSurfaceChannel.id ? tailDraftState : null;
+  const tailDraftKey = surfaceTailDraftKey(mainSurfaceTarget, activeTailDraft?.seed ?? 0);
   const selectedChannelSummary = selectedChannel?.summary;
   const hasSelectedChannel = Boolean(selectedChannel);
   const handleOpenFlowOverview = useStableCallback(() => openPage(OVERVIEW_PAGE_ID));
@@ -2271,11 +2271,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     );
   });
   const renderMemoizedTailSlot = useCallback((inPageMargin: boolean) => {
-    if (!showTailSlot) return undefined;
-    if (!isMainDraftChannel && !selectedChannelId) return undefined;
-    const channelId = selectedChannelId;
-    const initialDraft = !isMainDraftChannel && channelId
-      ? composerDraftAtom.read(channelKey(channelId))
+    if (!showTailSlot || mainSurfaceTarget.kind === "empty") return undefined;
+    // Exhaustive binding split: in `draft_new_flow` no previous channel id exists
+    // in the callback closure, making cross-channel writes/draft-leaks unrepresentable
+    // while keeping the exact same `<LiveBlockEditor key={tailDraftKey}>` DOM node
+    // across `draft_new_flow -> adopted_new_flow` promotion.
+    const isDraftTarget = mainSurfaceTarget.kind === "draft_new_flow";
+    const boundChannelId = isDraftTarget ? null : mainSurfaceTarget.channel.id;
+    const initialDraft = boundChannelId
+      ? composerDraftAtom.read(channelKey(boundChannelId))
       : { text: newConversationDraft, invocationDraft: undefined };
     return (
       <div className="pb-3">
@@ -2287,106 +2291,98 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
-            {isMainDraftChannel && newConversationError && (
+            {isDraftTarget && newConversationError && (
               <p className="mb-3 text-sm font-medium text-destructive">{newConversationError}</p>
             )}
             <LiveBlockEditor
               key={tailDraftKey}
               draftId={tailDraftKey}
               mode="insert"
-              startsConversation={isMainDraftChannel}
-              showAttachButton={isMainDraftChannel && !companion ? false : undefined}
-              ariaLabel={isMainDraftChannel ? "What should happen" : "Write in document"}
+              startsConversation={isDraftTarget}
+              showAttachButton={isDraftTarget && !companion ? false : undefined}
+              ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
               placeholder="Write, or @agent…"
               autoFocus={
-                isMainDraftChannel || (!isMobileViewport && !desktopTailHasHistory)
+                isDraftTarget || (!isMobileViewport && !desktopTailHasHistory)
                   ? !isMobileViewport
                   : Boolean(activeTailDraft)
               }
               initialBody={initialDraft.text}
               initialInvocationDraft={initialDraft.invocationDraft}
-              initialCaret={isMainDraftChannel && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
-              initialDirty={Boolean(!isMainDraftChannel && activeTailDraft?.initialDirty)}
-              initialFiles={!isMainDraftChannel ? activeTailDraft?.initialFiles : undefined}
+              initialCaret={isDraftTarget && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
+              initialDirty={Boolean(!isDraftTarget && activeTailDraft?.initialDirty)}
+              initialFiles={!isDraftTarget ? activeTailDraft?.initialFiles : undefined}
               shouldCommitOnUnmount={() => (
-                !isMainDraftChannel
-                && Boolean(channelId)
+                boundChannelId !== null
                 && !composingConversationRef.current
               )}
               uploadHandleRef={tailUploadHandleRef}
               completion={liveBlockCompletionContext}
               mentionCandidates={inlineMentionCandidates}
-              onBodyChange={(nextBody) => {
-                if (composingConversationRef.current) {
-                  setNewConversationTitleBody(nextBody);
-                  return;
-                }
-                const targetId = channelId ?? selectedChannelIdRef.current;
-                if (!targetId) return;
-                tailDraftBodyRef.current = { channelId: targetId, body: nextBody };
-                composerDraftAtom.updateChannel(
-                  channelKey(targetId),
-                  (current) => editText(current, nextBody),
-                  { persist: "debounced" },
-                );
-              }}
-              onInvocationDraftChange={(nextInvocationDraft) => {
-                if (composingConversationRef.current) return;
-                const targetId = channelId ?? selectedChannelIdRef.current;
-                if (!targetId) return;
-                composerDraftAtom.updateChannel(
-                  channelKey(targetId),
-                  (current) => patchDraft(
-                    nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
-                    { invocationDraft: nextInvocationDraft },
-                  ),
-                  { persist: "debounced" },
-                );
-              }}
+              onBodyChange={boundChannelId === null
+                ? (nextBody) => {
+                    setNewConversationTitleBody(nextBody);
+                  }
+                : (nextBody) => {
+                    tailDraftBodyRef.current = { channelId: boundChannelId, body: nextBody };
+                    composerDraftAtom.updateChannel(
+                      channelKey(boundChannelId),
+                      (current) => editText(current, nextBody),
+                      { persist: "debounced" },
+                    );
+                  }}
+              onInvocationDraftChange={boundChannelId === null
+                ? undefined
+                : (nextInvocationDraft) => {
+                    composerDraftAtom.updateChannel(
+                      channelKey(boundChannelId),
+                      (current) => patchDraft(
+                        nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
+                        { invocationDraft: nextInvocationDraft },
+                      ),
+                      { persist: "debounced" },
+                    );
+                  }}
               onUploadFile={uploadInlineDocumentImage}
               onUploadImage={uploadInlineDocumentImage}
-              onCommit={async (body, meta) => {
-                if (composingConversationRef.current) {
-                  return await commitDraftChannelFirstBlock(body, meta);
-                }
-                const targetId = channelId ?? selectedChannelIdRef.current;
-                if (!targetId) return null;
-                const replyTarget = composerDraftAtom.read(channelKey(targetId)).replyTarget ?? undefined;
-                const committedId = await runTailInsertCommit(
-                  meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
-                  () => dismissTailDraft(targetId),
-                  ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
-                    buildInlineBlockCommitInput(body, meta, {
-                      channelId: targetId,
-                      ...(replyTarget ? { replyTarget } : {}),
-                      ...(clientMessageId ? { clientMessageId } : {}),
-                      ...(silentPending ? { silentPending: true } : {}),
-                    }),
-                  ),
-                );
-                if (committedId) rememberBoundTailChannel(committedId, targetId);
-                return committedId;
-              }}
-              onBindBlock={(blockId) => {
-                bindTailInsertBlock(blockId);
-                const createdChannel = newConversationCreatedChannelRef.current;
-                if (createdChannel && composingConversationRef.current) {
-                  rememberBoundTailChannel(blockId, createdChannel.id);
-                  // Adopt the created channel IN PLACE under the EXACT SAME
-                  // `tailDraftKey` and mounted `<LiveBlockEditor>` so the
-                  // contenteditable DOM node NEVER unmounts or interrupts IME.
-                  setDraftChannelSession((current) => (
-                    current ? { key: current.key, adoptedChannelId: createdChannel.id } : null
-                  ));
-                  activateCreatedConversation(createdChannel);
-                } else {
-                  const targetId = channelId ?? selectedChannelIdRef.current;
-                  if (targetId) {
-                    rememberBoundTailChannel(blockId, targetId);
-                    clearTailDraftText(targetId);
+              onCommit={boundChannelId === null
+                ? async (body, meta) => await commitDraftChannelFirstBlock(body, meta)
+                : async (body, meta) => {
+                    const replyTarget = composerDraftAtom.read(channelKey(boundChannelId)).replyTarget ?? undefined;
+                    const committedId = await runTailInsertCommit(
+                      meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
+                      () => dismissTailDraft(boundChannelId),
+                      ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
+                        buildInlineBlockCommitInput(body, meta, {
+                          channelId: boundChannelId,
+                          ...(replyTarget ? { replyTarget } : {}),
+                          ...(clientMessageId ? { clientMessageId } : {}),
+                          ...(silentPending ? { silentPending: true } : {}),
+                        }),
+                      ),
+                    );
+                    if (committedId) rememberBoundTailChannel(committedId, boundChannelId);
+                    return committedId;
+                  }}
+              onBindBlock={boundChannelId === null
+                ? (blockId) => {
+                    bindTailInsertBlock(blockId);
+                    const createdChannel = newConversationCreatedChannelRef.current;
+                    if (!createdChannel) return;
+                    rememberBoundTailChannel(blockId, createdChannel.id);
+                    // Adopt the created channel IN PLACE under the EXACT SAME
+                    // `tailDraftKey` and mounted `<LiveBlockEditor>` so the
+                    // contenteditable DOM node NEVER unmounts or interrupts IME.
+                    setDraftChannelSession((current) => (
+                      current ? { key: current.key, adoptedChannelId: createdChannel.id } : null
+                    ));
+                    activateCreatedConversation(createdChannel);
                   }
-                }
-              }}
+                : (blockId) => {
+                    bindTailInsertBlock(blockId);
+                    rememberBoundTailChannel(blockId, boundChannelId);
+                    clearTailDraftText(boundChannelId);
+                  }}
               onEditBoundBlock={handleEditTailBoundBlock}
               onDeleteBoundBlock={handleDeleteTailBoundBlock}
               onReleaseBoundBlock={(blockId) => {
@@ -2395,44 +2391,49 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 newConversationCreateRef.current = null;
                 setDraftChannelSession(null);
               }}
-              onCancel={() => {
-                releaseTailInsertClientId();
-                const createdChannel = newConversationCreatedChannelRef.current;
-                newConversationCreatedChannelRef.current = null;
-                newConversationCreateRef.current = null;
-                setDraftChannelSession(null);
-                if (composingConversationRef.current) {
-                  if (liveInsertNewConversationCancelAction(Boolean(createdChannel)) === "activate_created" && createdChannel) {
-                    activateCreatedConversation(createdChannel);
-                    return;
+              onCancel={boundChannelId === null
+                ? () => {
+                    releaseTailInsertClientId();
+                    const createdChannel = newConversationCreatedChannelRef.current;
+                    newConversationCreatedChannelRef.current = null;
+                    newConversationCreateRef.current = null;
+                    setDraftChannelSession(null);
+                    if (liveInsertNewConversationCancelAction(Boolean(createdChannel)) === "activate_created" && createdChannel) {
+                      activateCreatedConversation(createdChannel);
+                      return;
+                    }
+                    setComposingConversation(false);
                   }
-                  setComposingConversation(false);
-                  return;
-                }
-                const targetId = channelId ?? selectedChannelIdRef.current;
-                if (!targetId) return;
-                if (inlinePopover && !composerDraftAtom.read(channelKey(targetId)).text.trim()) {
-                  announceEmbedMinimize();
-                  return;
-                }
-                dismissTailDraft(targetId);
-              }}
-              onMergeWithPrevious={(currentBody) => {
-                if (composingConversationRef.current) return false;
-                const moved = timelineEditBridgeRef.current?.mergeTailWithLastCoEditable(currentBody) ?? false;
-                if (moved && selectedChannelIdRef.current) dismissTailDraft(selectedChannelIdRef.current);
-                return moved;
-              }}
-              onNavigateAdjacent={(direction, goalX) => {
-                if (composingConversationRef.current || direction !== "up") return false;
-                const moved = timelineEditBridgeRef.current?.focusLastCoEditable({
-                  kind: "edge",
-                  edge: "bottom",
-                  goalX,
-                }) ?? false;
-                if (moved && selectedChannelIdRef.current) dismissTailDraft(selectedChannelIdRef.current);
-                return moved;
-              }}
+                : () => {
+                    releaseTailInsertClientId();
+                    newConversationCreatedChannelRef.current = null;
+                    newConversationCreateRef.current = null;
+                    setDraftChannelSession(null);
+                    if (inlinePopover && !composerDraftAtom.read(channelKey(boundChannelId)).text.trim()) {
+                      announceEmbedMinimize();
+                      return;
+                    }
+                    dismissTailDraft(boundChannelId);
+                  }}
+              onMergeWithPrevious={boundChannelId === null
+                ? () => false
+                : (currentBody) => {
+                    const moved = timelineEditBridgeRef.current?.mergeTailWithLastCoEditable(currentBody) ?? false;
+                    if (moved) dismissTailDraft(boundChannelId);
+                    return moved;
+                  }}
+              onNavigateAdjacent={boundChannelId === null
+                ? () => false
+                : (direction, goalX) => {
+                    if (direction !== "up") return false;
+                    const moved = timelineEditBridgeRef.current?.focusLastCoEditable({
+                      kind: "edge",
+                      edge: "bottom",
+                      goalX,
+                    }) ?? false;
+                    if (moved) dismissTailDraft(boundChannelId);
+                    return moved;
+                  }}
             />
           </div>
         </div>
@@ -2453,15 +2454,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleEditTailBoundBlock,
     inlineMentionCandidates,
     inlinePopover,
-    isMainDraftChannel,
     isMobileViewport,
     liveBlockCompletionContext,
+    mainSurfaceTarget,
     newConversationDraft,
     newConversationError,
     releaseTailInsertClientId,
     rememberBoundTailChannel,
     runTailInsertCommit,
-    selectedChannelId,
     setComposingConversation,
     showTailSlot,
     tailDraftKey,

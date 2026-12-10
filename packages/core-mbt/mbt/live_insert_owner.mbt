@@ -160,21 +160,57 @@ pub fn live_insert_accepts_draft_change(
 }
 
 ///|
-/// Global `window` keydown capture that auto-opens a tail draft is forbidden
-/// while a tail draft, an inline edit/insert, or a promotion handoff is active.
+/// Global `window` keydown capture that auto-opens an existing channel's tail
+/// draft is forbidden while a tail draft, an inline edit/insert, a promotion
+/// handoff, or a new-conversation draft surface is active.
 #export_name("live_insert_window_keydown_eligible")
 pub fn live_insert_window_keydown_eligible(
   tail_open : Bool,
   inline_active : Bool,
   promoting_handoff : Bool,
+  draft_surface_open : Bool,
 ) -> Bool where {
-  proof_ensure: res => if tail_open || inline_active || promoting_handoff {
+  proof_ensure: res => if tail_open ||
+    inline_active ||
+    promoting_handoff ||
+    draft_surface_open {
     !res
   } else {
     res
   },
 } {
-  !tail_open && !inline_active && !promoting_handoff
+  !tail_open && !inline_active && !promoting_handoff && !draft_surface_open
+}
+
+///|
+/// Decides whether an empty live-block editor (`!has_content` and not deleting
+/// a persisted block) may dismiss on a non-Escape commit attempt (`blur` /
+/// `shortcut` / `navigate`).
+///
+/// Proved invariant (verified by Z3 via `moon prove`):
+///   - An unbound new-conversation surface (`is_insert && !is_bound_insert &&
+///     starts_conversation`) NEVER dismisses into the previous channel on
+///     blur or Mod+Enter (`!res`). Only explicit Escape / Back / navigation
+///     may leave it.
+///   - All other empty editors follow `close_after`.
+#export_name("live_insert_empty_should_dismiss")
+pub fn live_insert_empty_should_dismiss(
+  is_insert : Bool,
+  is_bound_insert : Bool,
+  starts_conversation : Bool,
+  close_after : Bool,
+) -> Bool where {
+  proof_ensure: res => if is_insert && !is_bound_insert && starts_conversation {
+    !res
+  } else {
+    res == close_after
+  },
+} {
+  if is_insert && !is_bound_insert && starts_conversation {
+    false
+  } else {
+    close_after
+  }
 }
 
 ///|

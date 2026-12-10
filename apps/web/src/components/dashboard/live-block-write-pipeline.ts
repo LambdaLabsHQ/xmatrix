@@ -1,3 +1,4 @@
+import { liveInsertEmptyShouldDismiss } from "@xmatrix/core-mbt";
 import {
   diffBlockCommands,
   resolveBlockFlushPlan,
@@ -33,6 +34,7 @@ export interface LiveBlockCommitPlanInput {
   readonly isZeroAgentChannel: boolean;
   readonly isAutoSummonCandidate: boolean;
   readonly canDeleteEmpty?: boolean;
+  readonly startsConversation?: boolean;
 }
 
 export type LiveBlockCommitPlan =
@@ -136,7 +138,19 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
       }
       return { kind: "hold", shouldDismiss: false };
     }
-    return { kind: "noop", shouldDismiss: input.closeAfter };
+    // Formally proved invariant (`live_insert_empty_should_dismiss` in core-mbt):
+    // an unbound new-conversation surface owns the whole page, so blurring or
+    // pressing Mod+Enter while empty can never silently cancel it back into the
+    // previous channel. Only explicit Escape / Back / navigation leaves.
+    return {
+      kind: "noop",
+      shouldDismiss: liveInsertEmptyShouldDismiss(
+        input.mode === "insert",
+        input.isBoundInsert,
+        Boolean(input.startsConversation),
+        input.closeAfter,
+      ),
+    };
   }
 
   if (!changed) {
