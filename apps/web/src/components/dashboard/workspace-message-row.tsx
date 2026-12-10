@@ -1643,9 +1643,15 @@ export const MessageRow = memo(function MessageRow({
             <ExecutableBlockSurface displayBody={displayBody} connectorInvocation={connectorInvocation} connectorResults={connectorResults}
               allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
               messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
+              nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}
               renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
               {richMessage.content}
             </ExecutableBlockSurface>
+            {channel && token && !contextOnly && !recalled && message.messageId && message.sequence &&
+              connectorResults?.some((receipt) => connectorReceiptFixesOf(receipt.metadata).length > 0) ? (
+              <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
+                userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
+            ) : null}
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
         </FlowGitHubFileContext.Provider>

@@ -105,11 +105,20 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
   folded: Set<string>;
 } {
   const byId = new Map(history.map((message) => [message.messageId, message]));
+  // Never fold a message out of the document when a non-recalled reply or comment is anchored on it.
+  const anchoredMessageIds = new Set<string>();
+  for (const message of history) {
+    if (message.recalledAt) continue;
+    if (message.parentMessageId) anchoredMessageIds.add(message.parentMessageId);
+    const replyTo = message.replyToMessageId ?? message.replyTo?.messageId;
+    if (replyTo) anchoredMessageIds.add(replyTo);
+  }
   const interactions = new Map<string, ReturnType<typeof parseMessageInteraction>>();
   const noticesBySource = new Map<string, CommandNotice[]>();
   const folded = new Set<string>();
   for (const message of history) {
-    const recorded = message.recalledAt || message.editedAt ? [] : recordedNotices(message);
+    if (message.recalledAt) continue;
+    const recorded = recordedNotices(message).filter((entry) => !message.editedAt || entry.code === "norn_start_refused");
     if (recorded.length) noticesBySource.set(message.messageId, recorded);
   }
   for (const message of history) {
@@ -123,6 +132,22 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
       const sourceMessageId = parseNornMessageProgramId(programId).messageId;
       const nornSource = byId.get(sourceMessageId);
       if (nornSource && !nornSource.recalledAt && NORN_RUN_BLOCK_FENCE.test(nornSource.body)) {
+        folded.add(message.messageId);
+        continue;
+      }
+      if (nornSource?.recalledAt && !anchoredMessageIds.has(message.messageId)) {
+        folded.add(message.messageId);
+        continue;
+      }
+    }
+    const legacyNornRefusalSourceId = !message.recalledAt &&
+      (message.messageId.startsWith("system:") || metadata.xmatrixSystemNotice === true) &&
+      /^(?:The program was not started|Started \d+ of \d+ programs|None of the \d+ programs were started)/u.test(message.body.trim())
+      ? (noticeSource(message) ?? message.replyToMessageId ?? message.replyTo?.messageId)
+      : undefined;
+    if (legacyNornRefusalSourceId) {
+      const refusalSource = byId.get(legacyNornRefusalSourceId);
+      if (refusalSource?.recalledAt && !anchoredMessageIds.has(message.messageId)) {
         folded.add(message.messageId);
         continue;
       }
@@ -165,7 +190,7 @@ function recordedNotices(message: ChannelMessage): CommandNotice[] {
   return [
     ...(result.controls ? [{ messageId: `${message.messageId}:controls`, body: "", sentAt: message.sentAt,
       controlOutcomes: result.controls }] : []),
-    ...(result.notes ?? []).map((note) => ({ messageId: note.id, body: note.text, sentAt: note.at,
+    ...(result.notes ?? []).filter((note) => !note.cleared && Boolean(note.text)).map((note) => ({ messageId: note.id, body: note.text, sentAt: note.at,
       ...(note.stopOutcome ? { stopOutcome: note.stopOutcome } : {}),
       ...(note.outcomes?.length ? { turnInterruptOutcomes: note.outcomes } : {}),
       ...(note.runId ? { runId: note.runId } : {}),

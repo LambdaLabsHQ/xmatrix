@@ -9,9 +9,10 @@ import { stubFetchResponses } from "./support/fetch-responses.mjs";
 
 async function execute(outcome) {
   const commands = [];
-  const support = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => {
-    if (name === "@xmatrix/protocol") return protocol;
-    if (name === "../apps") return {
+  const supportDeps = {
+    "@xmatrix/protocol": protocol,
+    "@xmatrix/db": { ControlError },
+    "../apps": {
       async appCommand(_env, command, input) {
         commands.push({ command, input });
         if (command === "finalize-execution") {
@@ -20,11 +21,15 @@ async function execute(outcome) {
         }
         return { ok: true };
       },
-    };
-    if (["../product-message-append", "../private-response",
-      "../spaces"].includes(name)) return {};
-    if (name === "./agent-caller") return { callingAgentOf: async () => undefined };
-    if (name === "@xmatrix/db") return { ControlError };
+    },
+    "../command-result": {},
+    "../product-message-append": {},
+    "../private-response": {},
+    "../spaces": {},
+    "./agent-caller": { callingAgentOf: async () => undefined },
+  };
+  const support = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => {
+    if (name in supportDeps) return supportDeps[name];
     assert.fail(`unexpected import: ${name}`);
   });
   let attempts = 0;

@@ -2,10 +2,10 @@ import {
   evalTraceAttachSlot,
 } from "@xmatrix/core-mbt";
 import {
-  channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
+  channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
   isRetiredPlanActivity, messageExternalAppSource, parseConnectorInvocation, parseConnectorReceipt,
   parseLegacyGitHubWorkflowRunBody,
-  type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
+  type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
 import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
@@ -155,22 +155,62 @@ function connectorReceiptCommandId(item: TimelineItem): string | undefined {
   return commandId && parseConnectorReceipt(item.body) ? commandId : undefined;
 }
 
+function ownedConnectorReceiptItem(owner: TimelineItem, receipt: CommandResultConnectorReceipt): TimelineItem {
+  return {
+    id: `message:${receipt.id}`,
+    messageId: receipt.id,
+    body: receipt.body,
+    author: receipt.appName,
+    sentAt: receipt.at,
+    face: { kind: "app", id: receipt.appId, name: receipt.appName },
+    senderKind: "app",
+    provenance: "system_fact",
+    replyToMessageId: owner.messageId,
+    metadata: {
+      xmatrixProvenance: "system_fact",
+      ...(receipt.privateOwnerUserId ? { xmatrixPrivateConnectorResultOwner: receipt.privateOwnerUserId } : {}),
+      ...(receipt.fixes?.length ? { [CONNECTOR_RECEIPT_FIXES_KEY]: receipt.fixes } : {}),
+    },
+  };
+}
+
 /**
  * Receipts for connector commands loaded in the same timeline, oldest first, keyed by their command:
- * the command draws its result right after its `@`, so a receipt takes no row of its own. A receipt
- * whose command is not loaded, was edited or recalled, or that carries a fix for a person to make
- * keeps its row, where its settings card is.
+ * the command draws its result right after its `@`, so a receipt takes no row of its own. Owned
+ * receipts (`commandResult.connectorReceipts`) live directly on the invocation block; legacy
+ * standalone app receipt messages are merged and deduplicated by receipt id.
  */
 function collectConnectorReceipts(timeline: readonly TimelineItem[]): {
   results: Map<string, TimelineItem[]>;
+  absorbedReceipts: Set<TimelineItem>;
   commandsWithFix: Set<string>;
 } {
   const commands = new Set<string>();
   const results = new Map<string, TimelineItem[]>();
+  const absorbedReceipts = new Set<TimelineItem>();
+  const seenIdsByCommand = new Map<string, Set<string>>();
   const commandsWithFix = new Set<string>();
+  const pushResult = (commandId: string, receiptItem: TimelineItem) => {
+    const seen = seenIdsByCommand.get(commandId) ?? new Set<string>();
+    const dedupKey = receiptItem.messageId ?? receiptItem.id;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    seenIdsByCommand.set(commandId, seen);
+    const list = results.get(commandId);
+    if (list) list.push(receiptItem);
+    else results.set(commandId, [receiptItem]);
+  };
   for (const item of timeline) {
-    if (item.messageId && item.senderKind !== "app" && !item.editedAt && !item.recalledAt && parseConnectorInvocation(item.body)) {
-      commands.add(item.messageId);
+    if (item.messageId && item.senderKind !== "app" && !item.recalledAt) {
+      if (item.ownedConnectorReceipts?.length) {
+        for (const owned of item.ownedConnectorReceipts) {
+          if (owned.fixes?.length) commandsWithFix.add(item.messageId);
+          pushResult(item.messageId, ownedConnectorReceiptItem(item, owned));
+        }
+      }
+      if (!item.editedAt && parseConnectorInvocation(item.body)) {
+        commands.add(item.messageId);
+      }
     }
     const commandId = connectorReceiptCommandId(item);
     if (!commandId || !commands.has(commandId)) continue;
@@ -178,11 +218,10 @@ function collectConnectorReceipts(timeline: readonly TimelineItem[]): {
       commandsWithFix.add(commandId);
       continue;
     }
-    const list = results.get(commandId);
-    if (list) list.push(item);
-    else results.set(commandId, [item]);
+    absorbedReceipts.add(item);
+    pushResult(commandId, item);
   }
-  return { results, commandsWithFix };
+  return { results, absorbedReceipts, commandsWithFix };
 }
 
 /** Whether a message is a standalone connector call that can collapse into a consecutive call group. */
@@ -284,8 +323,7 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     }
     connectorStretch = [];
   };
-  const { results: connectorResults, commandsWithFix } = collectConnectorReceipts(timeline);
-  const drawnOnCommand = new Set([...connectorResults.values()].flat());
+  const { results: connectorResults, absorbedReceipts: drawnOnCommand, commandsWithFix } = collectConnectorReceipts(timeline);
   for (const listed of timeline) {
     if (drawnOnCommand.has(listed)) continue;
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;

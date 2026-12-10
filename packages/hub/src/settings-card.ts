@@ -1,6 +1,6 @@
 import { ControlError } from "@xmatrix/db";
 import {
-  CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, plainRecord, SETTINGS_REQUEST_KEY, settingAddress, settingAddressFix,
+  commandResultOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, plainRecord, SETTINGS_REQUEST_KEY, settingAddress, settingAddressFix,
   settingsCardOf,
   type SettingDescriptor, type SettingsCardEntry,
 } from "@xmatrix/protocol";
@@ -108,18 +108,27 @@ export async function readSettingsCard(env: Env, input: { channelId: string; mes
   const message = (Array.isArray(history.messages) ? history.messages : []).map(plainRecord)
     .find((candidate) => candidate?.messageId === input.messageId && candidate.sequence === input.sequence);
   const metadata = plainRecord(plainRecord(message?.messageResidual)?.appMetadata);
-  if (!message || metadata?.xmatrixProvenance !== "system_fact" || typeof message.sentAt !== "string") return undefined;
-  const card = settingsCardOf(metadata);
+  if (!message || typeof message.sentAt !== "string") return undefined;
   const base = { channelId: input.channelId, messageId: input.messageId, sentAt: message.sentAt };
-  if (card) {
-    const asker = askerOf(metadata[SETTINGS_REQUEST_KEY]);
-    return { ...base, entries: card.settings, ...(asker ? { asker } : {}) };
+  if (metadata?.xmatrixProvenance === "system_fact") {
+    const card = settingsCardOf(metadata);
+    if (card) {
+      const asker = askerOf(metadata[SETTINGS_REQUEST_KEY]);
+      return { ...base, entries: card.settings, ...(asker ? { asker } : {}) };
+    }
+    // Legacy standalone receipt: each fix's setting, and the read to run again.
+    const legacyFixes = connectorReceiptFixesOf(metadata);
+    if (legacyFixes.length) {
+      return { ...base, entries: legacyFixes.map((fix) => ({ address: settingAddress(fix) })),
+        ...(legacyFixes[0]!.executionId ? { resumeExecutionId: legacyFixes[0]!.executionId } : {}) };
+    }
   }
-  // A stopped command's receipt: each fix's setting, and the read to run again.
-  const fixes = connectorReceiptFixesOf(metadata);
-  if (!fixes.length) return undefined;
-  return { ...base, entries: fixes.map((fix) => ({ address: settingAddress(fix) })),
-    ...(fixes[0]!.executionId ? { resumeExecutionId: fixes[0]!.executionId } : {}) };
+  // Source invocation message owning its connector receipts via Hub-authored `commandResult` annotations.
+  const ownedFixes = (commandResultOf(message.annotations)?.connectorReceipts ?? [])
+    .flatMap((receipt) => receipt.fixes ?? []);
+  if (!ownedFixes.length) return undefined;
+  return { ...base, entries: ownedFixes.map((fix) => ({ address: settingAddress(fix) })),
+    ...(ownedFixes[0]!.executionId ? { resumeExecutionId: ownedFixes[0]!.executionId } : {}) };
 }
 
 /**
