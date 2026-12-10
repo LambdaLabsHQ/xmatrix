@@ -544,8 +544,10 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         crate::runtime_trusted_role_prompt::grok_acp_reporting_note("channel-1", true);
     assert!(marked_grok_note.contains("Grok note:"));
     assert!(marked_grok_note.contains("⟦doc edit:self⟧"));
+    assert!(marked_grok_note.contains("⟦doc patch:self⟧"));
     assert!(marked_grok_note.contains("⟦doc edit:self final⟧"));
     assert!(marked_grok_note.contains("first 1–2 inspection steps"));
+    assert!(marked_grok_note.contains("neither overwrite analysis"));
     assert!(!marked_grok_note.contains("⟦say"));
     assert!(!marked_grok_note.contains("xmatrix send"));
     assert!(antigravity_rules.contains("Antigravity note:"));
@@ -560,6 +562,8 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(marked_antigravity_note.contains("⟦doc patch:self⟧"));
     assert!(marked_antigravity_note.contains("⟦doc edit:self final⟧"));
     assert!(marked_antigravity_note.contains("first 1–2 inspection steps"));
+    assert!(marked_antigravity_note.contains("overwriting analysis with an action-only ticker"));
+    assert!(marked_antigravity_note.contains("append-only chronological log"));
     assert!(!marked_antigravity_note.contains("⟦say"));
     assert!(!marked_antigravity_note.contains("xmatrix send"));
     assert!(!marked_antigravity_note.contains("xmatrix channel edit-message"));

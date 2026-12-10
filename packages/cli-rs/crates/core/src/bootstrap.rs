@@ -453,10 +453,11 @@ mod tests {
         assert!(taught.contains("invisible to people in the Channel"));
         assert!(taught.contains("live-evaluated document"));
         assert!(taught.contains("cursor already shows"));
-        assert!(taught.contains("Prefer editing or patching"));
+        assert!(taught.contains("Prefer `patch:` over full-block `edit:`"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
         assert!(turn_taught.contains("stays local"));
         assert!(turn_taught.contains("reconcile in place"));
+        assert!(turn_taught.contains("neither overwrite analysis nor append a log"));
         assert!(
             turn_taught.len() < 400,
             "marked turn reminder has {} bytes",
@@ -493,6 +494,9 @@ mod tests {
             "⟦doc choose-many @person header:\"...\" other⟧",
             "living progress block",
             "cursor-only",
+            "neither a status ticker nor an append-only log",
+            "durable substance",
+            "never overwrite problem diagnosis or decisions",
             "xmatrix channel subscribe channel-1",
             "skip context-only messages and others' progress",
         ] {

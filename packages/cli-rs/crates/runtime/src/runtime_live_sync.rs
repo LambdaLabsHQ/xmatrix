@@ -204,7 +204,7 @@ impl LiveSyncWatchdog {
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
-                "[xMatrix live-sync] Your previous assistant text was outside `⟦doc …⟧`, so people in the Channel could not see it. Post or update your living progress block in place with `⟦doc edit:self⟧ … ⟦/doc⟧` (or `⟦doc under:#seq⟧` / `⟦doc patch:self⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] Your previous assistant text was outside `⟦doc …⟧`, so people in the Channel could not see it. Post or evolve your living progress block in place with `⟦doc patch:self⟧` or `⟦doc edit:self⟧ … ⟦/doc⟧` (keeping earlier problem diagnosis and key findings intact; or use `⟦doc under:#seq⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
                     .to_string(),
             );
         }
@@ -229,7 +229,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. Update your living progress block in place with `⟦doc edit:self⟧ … ⟦/doc⟧` or `⟦doc patch:self⟧` (or `⟦doc edit:#seq⟧` / `⟦doc patch:#seq⟧`) with your latest findings, PR/CI status, or next step, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. Evolve your living progress block in place with `⟦doc patch:self⟧` (or `⟦doc edit:self⟧ … ⟦/doc⟧` / `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧` while replacing transient status and keeping earlier problem diagnosis and key decisions — neither overwrite prior analysis with status-only text nor append a chronological log) to reflect your latest progress, PR/CI status, or next step, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None
@@ -339,7 +339,9 @@ mod tests {
             .take_nudge(t0 + Duration::from_secs(431), false, true)
             .expect("extended silence nudge");
         assert!(nudge.contains("18 tool steps"));
+        assert!(nudge.contains("⟦doc patch:self⟧"));
         assert!(nudge.contains("⟦doc edit:self⟧"));
+        assert!(nudge.contains("neither overwrite prior analysis"));
 
         // Cooldown prevents immediate repeat.
         for _ in 0..18 {
