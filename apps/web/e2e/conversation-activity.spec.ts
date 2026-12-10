@@ -712,6 +712,215 @@ test("a running commit workflow spins its GitHub slip mark like GitHub's pending
   await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
   await expect(run.locator(".app-connector-receipt-detail")).toContainText("Production Release train from f497a8d");
   await expect(run.locator(".app-connector-receipt-detail .app-ci-spinner")).toHaveCount(1);
+
+  // Workflow run rows stay single-line aligned (run number and status never wrap below a long workflow title).
+  const singleLineRows = await run.locator(".app-connector-receipt-detail > div").evaluateAll((rows) =>
+    rows.map((row) => row.getBoundingClientRect().height));
+  expect(singleLineRows.length).toBe(2);
+  for (const height of singleLineRows) {
+    expect(height).toBeLessThan(30);
+  }
+});
+
+test("running commit workflow row and attached live status cursor keep crisp alignment and full agent label", async ({ page }) => {
+  sequence = 0;
+  const repo = "LambdaLabsHQ/nomadcafe";
+  const prUrl = (n: number) => `https://github.com/${repo}/pull/${n}`;
+  const runUrl = (id: number) => `https://github.com/${repo}/actions/runs/${id}`;
+  const space = workingAgentsSpace(1, "run-ui", { focusedInstances: 1 });
+  const baseAgent = space.agents[0]!;
+  const baseInst = baseAgent.instances[0]!;
+  const agInst = {
+    ...baseInst,
+    id: "instance-antigravity-1",
+    label: "antigravity:1",
+    channelInstanceId: "1",
+    model: "gemini-3-pro",
+    hostname: "devbox-1",
+  };
+  const baseChannel = space.channels[0]!;
+  const basePresence = (baseChannel.memberPresence as Record<string, Record<string, unknown>>)[baseAgent.id]!;
+  const customSpace = {
+    ...space,
+    agents: [{ ...baseAgent, name: "antigravity", type: "antigravity", instances: [agInst] }],
+    channels: [
+      {
+        ...baseChannel,
+        memberPresence: {
+          [baseAgent.id]: {
+            ...basePresence,
+            registration: { ...FIXTURE_AGENT_REGISTRATION, harness: "antigravity" },
+            label: "antigravity",
+            instances: [agInst],
+          },
+        },
+      },
+      ...space.channels.slice(1),
+    ],
+  };
+
+  const messages = [
+    entry(reviewer, 10, "除了 1024 的硬上限本身不合理外，section 编辑路径可能还有个额外 bug，我已经把两件事记在同一个工单里方便一起推进。"),
+    entry(github, 11, "PR #527 merged", {
+      messageId: "app:github:pr:lambdalabshq/nomadcafe#527:channel-general",
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          event: "status",
+          repository: repo,
+          number: 527,
+          url: prUrl(527),
+          title: "fix(photos): preserve pending upload preview",
+          state: "merged",
+          actor: "Danielmelody",
+          latestCi: { sha: "89fe06b1234", state: "passed" },
+        },
+      },
+    }),
+    entry(github, 12, "Commit 89fe06b passed", {
+      messageId: "app:github:commit:lambdalabshq/nomadcafe@89fe06b:channel-general",
+      metadata: {
+        xmatrixGitHubWorkflowRun: {
+          kind: "group",
+          repository: repo,
+          commitSha: "89fe06b",
+          state: "passed",
+          runs: [{ runId: 1840, name: "CI & Deploy", number: 1840, url: runUrl(1840), status: "passed" }],
+        },
+      },
+    }),
+    entry(github, 13, "PR #528 merged", {
+      messageId: "app:github:pr:lambdalabshq/nomadcafe#528:channel-general",
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          event: "status",
+          repository: repo,
+          number: 528,
+          url: prUrl(528),
+          title: "chore(photos): log moderation retries",
+          state: "merged",
+          actor: "Danielmelody",
+          latestCi: { sha: "12ab34c9999", state: "passed" },
+        },
+      },
+    }),
+    entry(github, 14, "PR #529 merged", {
+      messageId: "app:github:pr:lambdalabshq/nomadcafe#529:channel-general",
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          event: "status",
+          repository: repo,
+          number: 529,
+          url: prUrl(529),
+          title: "feat(photos): auto-queue unreviewed pending photos for AI moderation",
+          state: "merged",
+          actor: "Danielmelody",
+          latestCi: { sha: "cf44f681234", state: "passed" },
+        },
+      },
+    }),
+    entry(github, 15, "Commit 0bce9ea running", {
+      messageId: "app:github:commit:lambdalabshq/nomadcafe@0bce9ea:channel-general",
+      metadata: {
+        xmatrixGitHubWorkflowRun: {
+          kind: "group",
+          repository: repo,
+          commitSha: "0bce9ea",
+          state: "running",
+          runs: [
+            {
+              runId: 1846,
+              name: "feat(photos): auto-queue unreviewed pending photos for AI moderation",
+              number: 1846,
+              url: runUrl(1846),
+              status: "running",
+            },
+          ],
+        },
+      },
+    }),
+  ];
+
+  const send = await openWorkingAgentsSpace(page, customSpace, messages, "Commit 0bce9ea");
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: agInst.id, name: agInst.label },
+      blockId: "app:github:commit:lambdalabshq/nomadcafe@0bce9ea:channel-general",
+      verb: "tool",
+      since: Date.now() - 14_000,
+    },
+  });
+  send({
+    type: "instance_live",
+    instanceId: agInst.id,
+    channelId: E2E_CHANNEL.id,
+    seq: 1,
+    segmentId: "seg-running-ui",
+    state: "tool",
+    toolName: "status",
+    toolDetail: "Waiting for master CI + beta deploy",
+    anchorMessageId: "app:github:commit:lambdalabshq/nomadcafe@0bce9ea:channel-general",
+  });
+
+  const run = page.locator("[data-workflow-run='running']");
+  await expect(run).toBeVisible();
+  await expect(run).toContainText("Commit 0bce9ea");
+  await expect(run).toContainText("运行中");
+  await expect(run.locator("svg[data-ci='running']")).toHaveCount(1);
+  await expect(run.locator(".app-ci-spinner")).toHaveCount(2);
+
+  // Even with a long commit-titled workflow name, the sub-row stays single-line with no orphaned #1846 line wrap.
+  const subRowHeight = await run.locator(".app-connector-receipt-detail > div").first().evaluate(
+    (el) => el.getBoundingClientRect().height,
+  );
+  expect(subRowHeight).toBeLessThan(30);
+
+  // Attached live cursor keeps the full agent label (never crushed to `anti...`) and strips raw `status · ` prefix.
+  const flag = page.locator('[data-working-cursor-flag="true"]').first();
+  await expect(flag).toBeVisible();
+  await expect(flag).toContainText("antigravity:1");
+  await expect(flag).toContainText("Waiting for master CI + beta deploy");
+  await expect(flag).not.toContainText("status ·");
+  const labelTruncated = await flag.getByText("antigravity:1", { exact: true }).evaluate(
+    (el) => el.scrollWidth > el.clientWidth + 1,
+  );
+  expect(labelTruncated).toBe(false);
+
+  if (process.env.RUNNING_UI_AUDIT_DIR) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(200);
+    const slip = page.locator(".app-connector-receipt").first();
+    const box = await slip.boundingBox();
+    const flagBox = await flag.boundingBox();
+    if (box && flagBox) {
+      await page.screenshot({
+        path: `${process.env.RUNNING_UI_AUDIT_DIR}/running-ui-desktop-1440.png`,
+        clip: {
+          x: Math.max(0, box.x - 24),
+          y: Math.max(0, box.y - 24),
+          width: Math.min(1440 - Math.max(0, box.x - 24), Math.max(box.width, flagBox.width) + 64),
+          height: Math.max(box.y + box.height, flagBox.y + flagBox.height) - Math.max(0, box.y - 24) + 28,
+        },
+      });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    const mobileSlip = page.locator(".app-connector-receipt").first();
+    const mobileBox = await mobileSlip.boundingBox();
+    const mobileFlagBox = await flag.boundingBox();
+    if (mobileBox && mobileFlagBox) {
+      await page.screenshot({
+        path: `${process.env.RUNNING_UI_AUDIT_DIR}/running-ui-mobile-390.png`,
+        clip: {
+          x: 0,
+          y: Math.max(0, mobileBox.y - 20),
+          width: 390,
+          height: Math.min(844 - Math.max(0, mobileBox.y - 20), Math.max(mobileBox.y + mobileBox.height, mobileFlagBox.y + mobileFlagBox.height) - Math.max(0, mobileBox.y - 20) + 28),
+        },
+      });
+    }
+  }
 });
 
 test("an in-progress persisted work activity survives reload as a live pill with steps and file diffs", async ({ page }) => {
