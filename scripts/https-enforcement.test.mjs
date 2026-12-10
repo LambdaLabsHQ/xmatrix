@@ -31,7 +31,14 @@ async function webWorkerFixture(prefix, openNextSource) {
   await mkdir(`${dir}/.open-next`);
   await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
-  for (const file of ["worker.mjs", "site-host.mjs", "release-download.mjs", "public-share-cache.mjs"]) {
+  const workerModules = [
+    "worker.mjs",
+    "site-host.mjs",
+    "release-download.mjs",
+    "public-share-cache.mjs",
+    "edge-hub-proxy.mjs",
+  ];
+  for (const file of workerModules) {
     await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
   }
   return dir;
