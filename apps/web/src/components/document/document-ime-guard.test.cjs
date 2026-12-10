@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { createDocumentImeGuard } = require("./document-ime-guard.ts");
+const { createDocumentImeGuard, flushViewDomObserver } = require("./document-ime-guard.ts");
 
 function fakeTransaction(metas = {}, docChanged = false, selectionSet = false) {
   return {
@@ -156,5 +156,77 @@ test("createDocumentImeGuard defers composition settle until an overlapping bare
   assert.equal(settledStates.length, 1);
   assert.deepEqual(settledStates[0], { busy: false, size: 1 });
 
+  guard.destroy();
+});
+
+function createFlushingComposingView() {
+  const counts = { forceFlushes: 0, flushes: 0 };
+  const view = {
+    isDestroyed: false,
+    composing: true,
+    domObserver: {
+      forceFlush() { counts.forceFlushes += 1; },
+      flush() { counts.flushes += 1; },
+    },
+  };
+  return { view, counts };
+}
+
+test("createDocumentImeGuard settles voice-dictation non-composing input even when view.composing lags or omits compositionend", async () => {
+  const { view, counts } = createFlushingComposingView();
+  const busyRef = { current: false };
+  const settledBusyStates = [];
+  const guard = createDocumentImeGuard({
+    getView: () => view,
+    busyRef,
+    settleMs: 10,
+    onSettled: (activeView) => {
+      settledBusyStates.push(guard.isBusy(activeView));
+    },
+  });
+
+  // Voice dictation enters composition, then delivers finalized non-composing text without
+  // firing compositionend while ProseMirror's view.composing remains stuck true.
+  guard.domEvents.compositionstart();
+  assert.equal(guard.isBusy(view), true);
+  guard.domEvents.input(view, { inputType: "insertReplacementText", isComposing: false });
+
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.deepEqual(settledBusyStates, [false], "must settle and report non-busy after retry ceiling");
+  assert.equal(guard.isBusy(view), false);
+  assert.equal(busyRef.current, false);
+  assert.ok(counts.forceFlushes >= 1 && counts.flushes >= 1, "must flush DOMObserver before settling stale composition");
+
+  // Starting a fresh composition clears the stale override cleanly; destroy releases busy lock immediately.
+  guard.domEvents.compositionstart();
+  assert.equal(guard.isBusy(view), true);
+  guard.destroy();
+  assert.equal(guard.isBusy(view), false);
+});
+
+test("createDocumentImeGuard.settleNow synchronously flushes DOMObserver and releases stuck composition on blur", () => {
+  const { view, counts } = createFlushingComposingView();
+  const busyRef = { current: false };
+  const settled = [];
+  const guard = createDocumentImeGuard({
+    getView: () => view,
+    busyRef,
+    settleMs: 50,
+    onSettled: (activeView, metas) => {
+      settled.push([guard.isBusy(activeView), metas.size]);
+    },
+  });
+
+  guard.domEvents.compositionstart();
+  guard.deferTransaction(fakeTransaction({ cursorKey: { x: 1 } }), view, ["cursorKey"]);
+  guard.settleNow(view);
+
+  assert.deepEqual(counts, { forceFlushes: 1, flushes: 1 });
+  assert.equal(guard.isBusy(view), false);
+  assert.equal(busyRef.current, false);
+  assert.deepEqual(settled, [[false, 1]]);
+
+  flushViewDomObserver(null);
+  flushViewDomObserver({ isDestroyed: true, domObserver: { forceFlush() { throw new Error("should not flush destroyed"); } } });
   guard.destroy();
 });

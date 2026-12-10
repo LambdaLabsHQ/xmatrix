@@ -35,6 +35,11 @@ export interface DocumentImeGuard {
   /** Schedule post-`compositionend` settle flush (re-checks `view.composing` up to 5 times). */
   scheduleSettle(attempt?: number): void;
   /**
+   * Synchronously flushes pending DOM mutations and settles any stuck/pending
+   * composition or voice-dictation state when focus genuinely leaves the editor.
+   */
+  settleNow(view?: EditorView | null): void;
+  /**
    * Handle an IME keydown event. Returns true if it was an IME key event (so caller
    * knows to return `false` to ProseMirror and skip shortcuts/completion navigation).
    */
@@ -61,6 +66,21 @@ export interface DocumentImeGuard {
 }
 
 /**
+ * Synchronously flushes any pending ProseMirror `DOMObserver` mutations (such as
+ * post-`compositionend` or voice-dictation text written into `contenteditable`
+ * before ProseMirror's microtask or 20ms settle timer runs) into `view.state.doc`.
+ */
+export function flushViewDomObserver(view: EditorView | null | undefined): void {
+  if (!view || view.isDestroyed) return;
+  const observer = (view as EditorView & {
+    domObserver?: { forceFlush?: () => void; flush?: () => void };
+  }).domObserver;
+  if (!observer) return;
+  observer.forceFlush?.();
+  observer.flush?.();
+}
+
+/**
  * Unified CJK/IME composition guard shared across Memory (`PageEditor`) and Flow
  * (`LiveBlockEditor`). Defers non-document decoration transactions and pauses
  * disruptive UI/sync timers while IME composition is active or settling so
@@ -71,6 +91,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   let composing = false;
   let settling = false;
   let pendingSettle = false;
+  let staleViewComposing = false;
   let destroyed = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let keyGraceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -97,11 +118,14 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   };
 
   const isBusy = (view?: EditorView | null): boolean => {
+    if (destroyed) return false;
     const activeView = view ?? options.getView();
+    const rawViewComposing = Boolean(activeView && !activeView.isDestroyed && activeView.composing);
+    if (!rawViewComposing) staleViewComposing = false;
     return (
       shouldDeferLiveBlockCommit({
         composing,
-        viewComposing: Boolean(activeView && !activeView.isDestroyed && activeView.composing),
+        viewComposing: rawViewComposing && !staleViewComposing,
         settling,
       })
       || keyGraceTimer !== null
@@ -110,7 +134,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
 
   const flushBareKeySettle = (view: EditorView) => {
     if (destroyed || view.isDestroyed || composing || settling) return;
-    if (view.composing) {
+    if (view.composing && !staleViewComposing) {
       scheduleSettle(0);
       return;
     }
@@ -130,6 +154,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     composing = true;
     settling = false;
     pendingSettle = false;
+    staleViewComposing = false;
     clearSettleTimer();
     clearKeyGraceTimer();
     syncBusyRef();
@@ -156,6 +181,13 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
         scheduleSettle(attempt + 1);
         return;
       }
+      if (view.composing) {
+        // Composition/voice-dictation already ended (`compositionend` or finalized
+        // non-composing `input`), so ProseMirror's `view.composing` is stale. Flush
+        // any pending DOM mutations and release the busy lock so commits proceed.
+        flushViewDomObserver(view);
+        staleViewComposing = true;
+      }
       settling = false;
       syncBusyRef();
       if (keyGraceTimer !== null) {
@@ -169,6 +201,37 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       deferredMetas.clear();
       options.onSettled?.(view, snapshot);
     }, settleMs);
+  };
+
+  const settleNow = (view?: EditorView | null) => {
+    if (destroyed) return;
+    const activeView = view ?? options.getView();
+    const rawViewComposing = Boolean(activeView && !activeView.isDestroyed && activeView.composing);
+    const hadPending =
+      composing
+      || settling
+      || pendingSettle
+      || keyGraceTimer !== null
+      || deferredMetas.size > 0
+      || (rawViewComposing && !staleViewComposing);
+    if (!hadPending) return;
+    if (activeView && !activeView.isDestroyed) {
+      flushViewDomObserver(activeView);
+      if (activeView.composing) {
+        staleViewComposing = true;
+      }
+    }
+    composing = false;
+    settling = false;
+    pendingSettle = false;
+    clearSettleTimer();
+    clearKeyGraceTimer();
+    syncBusyRef();
+    const snapshot = new Map(deferredMetas);
+    deferredMetas.clear();
+    if (activeView && !activeView.isDestroyed) {
+      options.onSettled?.(activeView, snapshot);
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent): boolean => {
@@ -235,7 +298,11 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       const inputEvent = event as InputEvent;
       if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
-      } else if (composing && !inputView.composing) {
+      } else if (composing) {
+        // Voice dictation / macOS Dictation / IMEs can deliver finalized non-composing
+        // `input` (`insertText`, `insertReplacementText`, `insertFromDictation`, etc.)
+        // before ProseMirror clears `view.composing` (or without firing `compositionend`).
+        // Always enter the settle window so `composing` can never stay permanently stuck.
         scheduleSettle();
       } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
         clearKeyGraceTimer();
@@ -265,6 +332,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     composing = false;
     settling = false;
     pendingSettle = false;
+    staleViewComposing = false;
     clearSettleTimer();
     clearKeyGraceTimer();
     deferredMetas.clear();
@@ -276,6 +344,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     isComposing: () => composing,
     enterComposition,
     scheduleSettle,
+    settleNow,
     handleKeyDown,
     deferTransaction,
     domEvents,

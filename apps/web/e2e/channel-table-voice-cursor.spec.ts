@@ -32,6 +32,99 @@ function buildBlockNoticeFrame(payload: ChannelBlockYjsNotice): Buffer {
   return Buffer.from(toUint8Array(writer));
 }
 
+async function mountBlockCrdtChannel(
+  page: import("@playwright/test").Page,
+  options: {
+    readonly blockId: string;
+    readonly initialBody: string;
+    readonly history: ReadonlyArray<Record<string, unknown>>;
+    readonly ticketSuffix: string;
+    readonly crdtEpoch?: string;
+  },
+) {
+  let committedVersion = 1;
+  let lastFlushedBody = options.initialBody;
+  let flushCount = 0;
+
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: options.history.length,
+    lastMessageSequence: options.history.length,
+    historyHeadSequence: options.history.length,
+    updatedAt: E2E_NOW,
+  };
+
+  const serverDoc = new Y.Doc();
+  prosemirrorToYXmlFragment(markdownToPageDoc(options.initialBody), serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT));
+
+  const escapedBlockId = options.blockId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  await page.routeWebSocket(new RegExp(`/ws/channels/[^/]+/blocks/${escapedBlockId}/yjs`, "u"), (socket) => {
+    const send = (bytes: Uint8Array) => socket.send(Buffer.from(bytes));
+    socket.send(buildBlockNoticeFrame({
+      type: "session",
+      channelId: E2E_CHANNEL.id,
+      blockId: options.blockId,
+      canEdit: true,
+      entityVersion: committedVersion,
+      ...(options.crdtEpoch ? { crdtEpoch: options.crdtEpoch } : {}),
+    }));
+    send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc)));
+    socket.onMessage((message) => {
+      if (typeof message === "string") return;
+      const decoder = createDecoder(new Uint8Array(message));
+      const kind = readVarUint(decoder);
+      if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
+        const reply = createEncoder();
+        writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+        syncProtocol.readSyncMessage(decoder, reply, serverDoc, "client");
+        if (encoderLength(reply) > 1) send(toUint8Array(reply));
+      } else if (kind === CHANNEL_BLOCK_YJS_MSG_FLUSH) {
+        flushCount += 1;
+        committedVersion += 1;
+        lastFlushedBody = pageDocToMarkdown(
+          yXmlFragmentToProseMirrorRootNode(serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT), pageSchema),
+        ).replace(/\n+$/u, "");
+        socket.send(buildBlockNoticeFrame({
+          type: "committed",
+          blockId: options.blockId,
+          entityVersion: committedVersion,
+          body: lastFlushedBody,
+          editedAt: new Date().toISOString(),
+        }));
+      }
+    });
+  });
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(
+    page,
+    `${options.blockId}-yjs-ticket`,
+    new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/${escapedBlockId}/yjs$`, "u"),
+    {
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}${options.ticketSuffix}`,
+      socketPath: `/ws/channels/${E2E_CHANNEL.id}/blocks/${options.blockId}/yjs`,
+      canEdit: true,
+      entityVersion: 1,
+      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+    },
+    { method: "POST" },
+  );
+  await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: options.history,
+    hasMore: false,
+  });
+  await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  return {
+    getFlushCount: () => flushCount,
+    getLastFlushedBody: () => lastFlushedBody,
+  };
+}
+
 test.describe("Channel table typing and voice-dictation cursor stability", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { width: 1280, height: 920 } });
 
@@ -72,75 +165,12 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
       },
     ];
 
-    const channel = {
-      ...E2E_CHANNEL,
-      messageCount: history.length,
-      lastMessageSequence: history.length,
-      historyHeadSequence: history.length,
-      updatedAt: E2E_NOW,
-    };
-
-    const serverDoc = new Y.Doc();
-    prosemirrorToYXmlFragment(markdownToPageDoc(tableBody), serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT));
-
-    await page.routeWebSocket(/\/ws\/channels\/[^/]+\/blocks\/m-table\/yjs/u, (socket) => {
-      const send = (bytes: Uint8Array) => socket.send(Buffer.from(bytes));
-      socket.send(buildBlockNoticeFrame({
-        type: "session",
-        channelId: E2E_CHANNEL.id,
-        blockId: "m-table",
-        canEdit: true,
-        entityVersion: 1,
-      }));
-      send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc)));
-      socket.onMessage((message) => {
-        if (typeof message === "string") return;
-        const decoder = createDecoder(new Uint8Array(message));
-        const kind = readVarUint(decoder);
-        if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-          const reply = createEncoder();
-          writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
-          syncProtocol.readSyncMessage(decoder, reply, serverDoc, "client");
-          if (encoderLength(reply) > 1) send(toUint8Array(reply));
-        } else if (kind === CHANNEL_BLOCK_YJS_MSG_FLUSH) {
-          const body = pageDocToMarkdown(
-            yXmlFragmentToProseMirrorRootNode(serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT), pageSchema),
-          ).replace(/\n+$/u, "");
-          socket.send(buildBlockNoticeFrame({
-            type: "committed",
-            blockId: "m-table",
-            entityVersion: 2,
-            body,
-            editedAt: new Date().toISOString(),
-          }));
-        }
-      });
+    await mountBlockCrdtChannel(page, {
+      blockId: "m-table",
+      initialBody: tableBody,
+      history,
+      ticketSuffix: "e2e-1",
     });
-
-    await routeHumanSocket(page, (frame, reply) => {
-      if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
-    });
-    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
-    await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**", {
-      messages: history,
-      hasMore: false,
-    });
-    await fixtureJson(
-      page,
-      "m-table-yjs-ticket",
-      new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/m-table/yjs$`, "u"),
-      {
-        protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}e2e-1`,
-        socketPath: `/ws/channels/${E2E_CHANNEL.id}/blocks/m-table/yjs`,
-        canEdit: true,
-        entityVersion: 1,
-        fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
-        heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-      },
-      { method: "POST" },
-    );
-
-    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
     const scroller = page.locator(".app-message-timeline");
     await scroller.evaluate((el) => { el.scrollTop = 0; });
     const tableRow = page.locator("#message\\:m-table");
@@ -235,5 +265,102 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     const initialRowCount = await editEditor.locator("tr").count();
     await tableTools.getByRole("button", { name: "Add a row below" }).click();
     await expect(editEditor.locator("tr")).toHaveCount(initialRowCount + 1);
+  });
+
+  test("preserves voice-dictated text written between body prose and summon line when clicking away immediately and returning", async ({ page }) => {
+    const initialBody = "记录一下我的一个新想法，就是做一个用户模拟。";
+    const summonId = "xmatrix-summon:m-body";
+
+    const crdt = await mountBlockCrdtChannel(page, {
+      blockId: "m-body",
+      initialBody,
+      ticketSuffix: "e2e-voice",
+      crdtEpoch: "epoch-voice-1",
+      history: [
+        {
+          messageId: "m-body",
+          channelId: E2E_CHANNEL.id,
+          sequence: 1,
+          entityVersion: 1,
+          body: initialBody,
+          sentAt: E2E_NOW,
+          from: E2E_USER_SENDER,
+        },
+        {
+          messageId: summonId,
+          channelId: E2E_CHANNEL.id,
+          sequence: 2,
+          entityVersion: 1,
+          body: "@claude:1",
+          afterMessageId: "m-body",
+          sentAt: E2E_NOW,
+          from: E2E_USER_SENDER,
+        },
+      ],
+    });
+    const bodyRow = page.locator("#message\\:m-body");
+    const summonRow = page.locator(`[id="message:${summonId}"]`);
+    await expect(bodyRow).toBeVisible();
+    await expect(summonRow).toBeVisible();
+
+    // 1. Click prose block above summon line, wait for CRDT active, move caret to block end,
+    //    and press Enter so the caret sits between the prose and the summon line below.
+    await bodyRow.getByText(initialBody).click();
+    const editEditor = bodyRow.locator('[data-live-block-editor="edit"]');
+    await expect(editEditor).toBeVisible();
+    await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
+    await editEditor.evaluate((el) => {
+      const targetP = el.querySelector("p") ?? el;
+      const textNode = targetP.firstChild;
+      const sel = window.getSelection();
+      if (sel && textNode) {
+        const range = document.createRange();
+        const len = textNode.textContent?.length ?? 0;
+        range.setStart(textNode, len);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    });
+    await page.keyboard.press("Enter");
+
+    // 2. Simulate macOS/iOS voice-to-text composition converting speech to Chinese text
+    //    on the blank line between prose and summon line, omitting a separate compositionend.
+    const dictatedText = "甚至后期可以引入真人用户";
+    await editEditor.evaluate((el, text) => {
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+      const paragraphs = el.querySelectorAll("p");
+      const targetP = paragraphs[paragraphs.length - 1] ?? el;
+      targetP.textContent = text;
+      const sel = window.getSelection();
+      if (sel && targetP.firstChild) {
+        const range = document.createRange();
+        range.setStart(targetP.firstChild, text.length);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: text }));
+      el.dispatchEvent(new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertReplacementText",
+        data: text,
+        isComposing: false,
+      }));
+    }, dictatedText);
+
+    // 3. Immediately click the summon line below (unmounting #1's editor synchronously
+    //    before pause auto-commit or ProseMirror's 20ms compositionend timer).
+    await summonRow.click();
+
+    // 4. Body row must immediately retain the voice-dictated text in Read mode AND flush to server Y.Doc.
+    await expect(bodyRow).toContainText(dictatedText);
+    await expect.poll(() => crdt.getFlushCount()).toBeGreaterThanOrEqual(1);
+    expect(crdt.getLastFlushedBody()).toContain(dictatedText);
+
+    // 5. Click back onto #1 and confirm the dictated text is still present in Edit mode.
+    await bodyRow.getByText(dictatedText).click();
+    await expect(editEditor).toBeVisible();
+    await expect(editEditor).toContainText(dictatedText);
   });
 });

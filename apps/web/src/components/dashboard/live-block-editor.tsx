@@ -60,7 +60,7 @@ import {
   setLink,
 } from "@/components/document/document-editor-plugins";
 import { isFullBlockSelected } from "@/components/document/document-flow-continuity";
-import { createDocumentImeGuard, dispatchDeferredImeMetas } from "@/components/document/document-ime-guard";
+import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
 import {
   DocumentLinkPopover,
   DocumentSelectionToolbar,
@@ -1386,6 +1386,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         setMentionQuery(null);
         if (uploadingCountRef.current > 0) return;
+        deferredCommitAfterIme = null;
+        flushViewDomObserver(view);
+        imeGuard.settleNow(view);
+        if (dismissed || view.isDestroyed) return;
         commitIfDirty("blur", true);
       }, 0);
     };
@@ -1828,6 +1832,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             emitDraft(false, true);
             return propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true });
           }
+          // Notify parent row immediately on pause/keepup/unmount CRDT flushes so Read mode
+          // holds the flushed body even if the user clicks away before Hub's `committed` notice
+          // arrives (preventing a flash or apparent loss back to the previous PG snapshot).
+          propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true, keepOpen: true });
           if (deferAutoSummon) scheduleAutoSummonSettle();
           return undefined;
         };
@@ -3466,6 +3474,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       window.removeEventListener("focus", onWindowFocus);
       unsubscribeAttachmentPicker();
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
+      const blurredBeforeUnmount =
+        pendingBlurCommit
+        || deferredCommitAfterIme !== null
+        || (!view.isDestroyed && !view.hasFocus());
+      const activeImeComposing =
+        !blurredBeforeUnmount
+        && (imeGuard.isComposing() || (!view.isDestroyed && view.composing));
+      if (!view.isDestroyed && !activeImeComposing) {
+        // Synchronously read any pending ProseMirror `DOMObserver` mutations (e.g.
+        // voice-dictation / `compositionend` text written before the 20ms settle timer)
+        // so `currentMarkdown()` and `ySyncPlugin` capture the finalized text before destroy.
+        flushViewDomObserver(view);
+      }
       const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();
       const isBoundOrEdit = propsRef.current.mode === "edit" || boundBlockId !== null;
       const unsentOnUnmount = isBoundOrEdit
@@ -3490,7 +3511,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         || unsentOnUnmount.length > 0
         || (hasUserDocChange && (currentMdOnUnmount.trim().length > 0 || unsentOnUnmount.length > 0))
         || hasEmptyDeleteOnUnmount;
-      const activeImeComposing = imeGuard.isComposing() || (!view.isDestroyed && view.composing);
       const unmountAction = liveInsertUnmountFlushAction({
         dismissed,
         activeImeComposing,
@@ -3559,6 +3579,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         URL.revokeObjectURL(url);
       }
       if (crdtSession) {
+        const shouldDrainFlush = flushedBeforeDestroy || crdtSession.hasPendingFlush;
         if (
           !skipParkOnUnmount
           && crdtPoolRef
@@ -3569,13 +3590,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           && crdtSession.canPark()
         ) {
           crdtPoolRef.release(crdtChannelId, crdtBlockId, crdtToken, crdtSession, {
-            drainFlush: flushedBeforeDestroy,
+            drainFlush: shouldDrainFlush,
           });
         } else {
           if (crdtPoolRef && crdtChannelId && crdtBlockId) {
             crdtPoolRef.evict(crdtChannelId, crdtBlockId);
           }
-          crdtSession.destroy({ drainFlush: flushedBeforeDestroy });
+          crdtSession.destroy({ drainFlush: shouldDrainFlush });
         }
         crdtSession = null;
       }
