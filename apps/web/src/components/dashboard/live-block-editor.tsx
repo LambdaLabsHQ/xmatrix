@@ -24,6 +24,7 @@ import {
   type AgentInvocationSelection,
   type ChannelAttachment,
   type ChannelSnapshot,
+  type FaceOf,
   type LiveBlockDraftInput,
   type PageProgramStatus,
   type SerializedSpace,
@@ -126,6 +127,7 @@ import {
 } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
+import { faceIdentityKey, MentionChipFace } from "./mention-chip-face";
 import { sentPictures } from "./inline-attachments";
 import {
   buildCaretPopoverStyle,
@@ -834,6 +836,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     attachmentPortals.snapshot,
   );
   const [invocationPortals] = useState(() => createLiveBlockInvocationPortals());
+  const [mentionFacePortals] = useState(
+    () => new LiveBlockPortalRegistry<FaceOf>("live-mention-face", faceIdentityKey),
+  );
+  const mentionFacePortalEntries = useSyncExternalStore(
+    mentionFacePortals.subscribe,
+    mentionFacePortals.snapshot,
+    mentionFacePortals.snapshot,
+  );
   const [boundBlockIdState, setBoundBlockIdState] = useState<string | null>(() => (
     props.mode === "edit" ? (props.blockId ?? null) : null
   ));
@@ -2719,7 +2729,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           ? buildLiveBlockInvocationDecorations(invocationSpans, invocationPortals)
           : [];
         set = text
-          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline, invocationSpans)
+          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline, invocationSpans, mentionFacePortals)
             .add(state.doc, [
               ...commandFenceDecorations(state.doc, text, commands.fences),
               ...invocationDecorations,
@@ -3735,7 +3745,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         crdtSession = null;
       }
     };
-  }, [attachmentPortals, invocationPortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
+  }, [attachmentPortals, invocationPortals, mentionFacePortals, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useEffect(() => {
     const current = viewRef.current;
@@ -4050,6 +4060,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           entry.element,
           entry.key,
         ),
+      )}
+      {mentionFacePortalEntries.map((entry) =>
+        createPortal(<MentionChipFace of={entry.target} />, entry.element, entry.key),
       )}
       <LiveBlockInvocationPortals
         portals={invocationPortals}
