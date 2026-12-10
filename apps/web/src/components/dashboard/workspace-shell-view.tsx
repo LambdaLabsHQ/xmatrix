@@ -110,6 +110,7 @@ import { channelHasWorkInHand } from "./workspace-shell-chrome";
 import { useBrowserBackEntry, useSystemBackHandler } from "./use-system-back";
 import { useMobileListTransition } from "./use-mobile-list-transition";
 import { DockTabSlideLayer, MobileListTransitionLayer, SlidingCreateFab, SlidingMobileTabDock } from "./mobile-transition-layers";
+import { resolveMobileDockVisibility } from "./mobile-dock-policy";
 import { useDockTabSlide } from "./use-dock-tab-slide";
 import { closeViewSelection } from "./url-query-state";
 import { ConnectionStatus } from "./connection-status";
@@ -1106,16 +1107,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
-  // A conversation, a new one, an open page and open search replace the dock
-  // and + FAB. On iOS the native shell keeps its dock visible from cold launch
-  // through auth loading on tab roots, hiding it only on pushed screens or when
-  // explicitly signed out.
   const onPushedMobileScreen =
     (view === "messages" && (Boolean(selectedChannelId) || composingConversation))
     || phonePageOpen
     || workspaceSearchOpen;
-  const mobileTabRootVisible = !loading && Boolean(user) && !onPushedMobileScreen;
-  const iosNativeDockVisible = (loading || Boolean(user)) && !onPushedMobileScreen;
   /* Someone waiting for approval is invisible until an admin opens the Team
      page, so the count rides the rail. Only the current Space is asked, and
      only when this person administers it: the Hub refuses the rest, and
@@ -1271,6 +1266,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // conversation and nothing else of the workspace; with none, a new conversation about the page.
   const companion = useExtensionCompanion();
   const companionPage = companion?.page ?? null;
+  // A conversation, a new one, an open page and open search replace the dock
+  // and + FAB. All Web vs. iOS native dock visibility decisions flow through
+  // the single Z3-proved `resolveMobileDockVisibility` boundary so native
+  // UIKit UITabBar and Web MobileTabDock are mutually exclusive in every phase.
+  const isCompanionMode = Boolean(companion);
+  const mobileDockPhase = loading
+    ? (onPushedMobileScreen ? "hydrated_pushed_screen" : "hydrated_loading")
+    : (onPushedMobileScreen ? "hydrated_pushed_screen" : "hydrated_tab_root");
+  const mobileDockDecision = resolveMobileDockVisibility({
+    bridge: desktopBridge,
+    phase: mobileDockPhase,
+    companion: isCompanionMode,
+    signedIn: Boolean(user),
+  });
+  const startupMobileDockDecision = resolveMobileDockVisibility({
+    bridge: desktopBridge,
+    phase: "hydrated_loading",
+    companion: isCompanionMode,
+    signedIn: Boolean(user),
+  });
+  const swipeBackDockDecision = resolveMobileDockVisibility({
+    bridge: desktopBridge,
+    phase: "swipe_back_transition",
+    companion: isCompanionMode,
+    signedIn: Boolean(user),
+  });
+  const mobileTabRootVisible = !loading && Boolean(user) && !onPushedMobileScreen;
+  const iosNativeDockVisible = mobileDockDecision.nativeDockVisible;
   // Desktop conversations place the push-down search space at the top of the
   // message column so the details planks stay calm and × lands over 🔍. Every
   // other desktop view and every phone view places it at the top of .app-main.
@@ -2513,7 +2536,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         channels={cachedCatalogChannels}
         view={routeInfo.view}
         desktopFrameClass={desktopFrameClass}
-        showMobileTabDock={!isIOSNativeShell}
+        showMobileTabDock={startupMobileDockDecision.webDockMounted}
       />
     );
   }
@@ -3150,7 +3173,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             }}
           />
         )}
-        {!isIOSNativeShell && !companion && (
+        {mobileDockDecision.webDockMounted && (
           <SlidingMobileTabDock
             slide={dockTabSlide}
             activeView={view}
@@ -3302,7 +3325,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             targetView={mobileDockView}
             bar={tabRootBar}
             listCreate={listTransitionCreate}
-            webDock={!isIOSNativeShell}
+            webDock={swipeBackDockDecision.webTransitionDockMounted}
             statusLive={statusLive}
             onChangeView={changeDockTab}
           />}
