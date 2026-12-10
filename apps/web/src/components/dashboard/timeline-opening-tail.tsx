@@ -48,12 +48,16 @@ type ComposerFieldHostElement = HTMLElement & {
   };
 };
 
+/** Marks a timeline host while being reparented so fallback `appendChild` synthetic blur never dismisses an active editor. */
+export const TIMELINE_HOST_REPARENTING_ATTR = "data-timeline-host-reparenting";
+
 const resolvedVisibilityRoots = new WeakSet<HTMLElement>();
 
 /** @testonly */
 export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
   if (host.parentElement === slot) return;
-  const active = host.ownerDocument?.activeElement as ComposerFieldHostElement | null | undefined;
+  const doc = host.ownerDocument;
+  const active = doc?.activeElement as ComposerFieldHostElement | null | undefined;
   const activeInHost = Boolean(active && typeof host.contains === "function" && host.contains(active));
   const activeComposer = activeInHost ? active?.composerField : undefined;
   const savedSelection = activeComposer
@@ -63,29 +67,41 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
   // where the browser has none, or the host is not in the page yet, it is
   // appended.
   const movable = slot as HTMLElement & { moveBefore?: (node: Node, before: Node | null) => void };
-  if (movable.moveBefore && host.isConnected && slot.isConnected) {
-    // The virtual list drops its `invisible` class in the same commit that
-    // mounts these slots. Resolve the ancestor list's style ONCE per microtask
-    // commit instead of interleaved per row (eliminating N× forced style/layout
-    // thrash while still preventing Chromium from dropping `:hover` on moveBefore).
-    const root = (slot.closest?.("[data-virtuoso-scroller], .app-message-surface") as HTMLElement | null) ?? slot;
-    if (!resolvedVisibilityRoots.has(root)) {
-      resolvedVisibilityRoots.add(root);
-      void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
-      const clear = () => { resolvedVisibilityRoots.delete(root); };
-      if (typeof queueMicrotask === "function") queueMicrotask(clear);
-      else void Promise.resolve().then(clear);
+  if (activeInHost) host.setAttribute?.(TIMELINE_HOST_REPARENTING_ATTR, "true");
+  try {
+    if (movable.moveBefore && host.isConnected && slot.isConnected) {
+      // The virtual list drops its `invisible` class in the same commit that
+      // mounts these slots. Resolve the ancestor list's style ONCE per microtask
+      // commit instead of interleaved per row (eliminating N× forced style/layout
+      // thrash while still preventing Chromium from dropping `:hover` on moveBefore).
+      const root = (slot.closest?.("[data-virtuoso-scroller], .app-message-surface") as HTMLElement | null) ?? slot;
+      if (!resolvedVisibilityRoots.has(root)) {
+        resolvedVisibilityRoots.add(root);
+        void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
+        const clear = () => { resolvedVisibilityRoots.delete(root); };
+        if (typeof queueMicrotask === "function") queueMicrotask(clear);
+        else void Promise.resolve().then(clear);
+      }
+      movable.moveBefore(host, null);
+      refreshMediaControlsAfterMove(host);
+    } else {
+      slot.appendChild(host);
     }
-    movable.moveBefore(host, null);
-    refreshMediaControlsAfterMove(host);
-  } else {
-    slot.appendChild(host);
-  }
-  if (activeComposer && savedSelection) {
-    activeComposer.focus({ preventScroll: true });
-    activeComposer.setSelectionRange(savedSelection.start, savedSelection.end);
-  } else if (activeInHost && active instanceof HTMLElement && host.ownerDocument?.activeElement !== active) {
-    active.focus({ preventScroll: true });
+    // Only restore focus/selection when the move actually dropped focus (e.g.
+    // browsers without `moveBefore`). Calling `setSelectionRange` after a
+    // focus-preserving `moveBefore` dispatches a ProseMirror transaction that
+    // aborts active CJK IME / voice composition.
+    const focusPreserved = activeInHost && doc?.activeElement === active;
+    if (!focusPreserved) {
+      if (activeComposer && savedSelection) {
+        activeComposer.focus({ preventScroll: true });
+        activeComposer.setSelectionRange(savedSelection.start, savedSelection.end);
+      } else if (activeInHost && active instanceof HTMLElement) {
+        active.focus({ preventScroll: true });
+      }
+    }
+  } finally {
+    if (activeInHost) host.removeAttribute?.(TIMELINE_HOST_REPARENTING_ATTR);
   }
 }
 
@@ -301,16 +317,8 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
 
     // The list hides its rows until it has landed on the last one.
     let hidden = list.style.visibility === "hidden";
-    const landing = new MutationObserver(() => {
-      if (settled) {
-        landing.disconnect();
-        return;
-      }
-      if (list.style.visibility === "hidden") {
-        hidden = true;
-        return;
-      }
-      if (!hidden || list.childElementCount === 0) return;
+    const markLanded = () => {
+      if (landed || settled) return;
       landing.disconnect();
       landed = true;
       /* The tail draws the last screen, so the list takes over at its end.
@@ -329,8 +337,36 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
         return;
       }
       awaitQuietFrame();
+    };
+    const landing = new MutationObserver(() => {
+      if (settled) {
+        landing.disconnect();
+        return;
+      }
+      if (list.style.visibility === "hidden") {
+        hidden = true;
+        return;
+      }
+      if (!hidden || list.childElementCount === 0) return;
+      markLanded();
     });
     landing.observe(list, { attributes: true, attributeFilter: ["style"] });
+    // If `<Virtuoso>` was already mounted and visible before this opening tail
+    // mounted (e.g. transitioning from 0 -> N rows), its `visibility` will
+    // never cycle through `"hidden"`; hand over after layout commits instead
+    // of leaving the sticky opening overlay wedged forever.
+    const checkAlreadyLanded = () => {
+      if (settled || landed) return;
+      if (list.style.visibility === "hidden") {
+        hidden = true;
+        return;
+      }
+      if (list.childElementCount > 0) {
+        markLanded();
+      }
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(checkAlreadyLanded);
+    else void Promise.resolve().then(checkAlreadyLanded);
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
       viewport.style.height = `${scrollRoot.clientHeight}px`;

@@ -261,6 +261,48 @@ export function isTimelineItemSuppressedByLiveInsert(
 }
 
 /**
+ * True when the tail live-insert editor currently owns the conversation's
+ * leading block (no visible renderable row precedes the suppressed tail block).
+ * Keeping the tail draft host parked above `<Virtuoso>` while true preserves
+ * document order (e.g. first message `m1` above `xmatrix-summon:m1` and early
+ * Agent replies) and avoids DOM reparenting or focus/IME interruption when
+ * auto-summon fires while the user is still typing.
+ */
+export function isLeadingSuppressedTailBlock(input: {
+  readonly timeline: readonly Pick<TimelineItem, "id" | "messageId" | "recalledAt">[];
+  readonly suppressedTailIds?: ReadonlySet<string>;
+  readonly inlineSuppressedIds?: ReadonlySet<string>;
+  readonly continuedTurnFailures?: ReadonlySet<string>;
+  readonly hostedCommentMessageIds?: ReadonlySet<string>;
+}): boolean {
+  const {
+    timeline,
+    suppressedTailIds,
+    inlineSuppressedIds,
+    continuedTurnFailures,
+    hostedCommentMessageIds,
+  } = input;
+  if (!suppressedTailIds || suppressedTailIds.size === 0) return false;
+  for (const item of timeline) {
+    if (
+      item.recalledAt
+      || continuedTurnFailures?.has(item.id)
+      || (item.messageId && hostedCommentMessageIds?.has(item.messageId))
+    ) {
+      continue;
+    }
+    if (isTimelineItemSuppressedByLiveInsert(item, suppressedTailIds)) {
+      return true;
+    }
+    if (isTimelineItemSuppressedByLiveInsert(item, inlineSuppressedIds)) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
  * Single-owner live-insert commit coordinator backed by Z3-proved `liveInsertCommitStart`.
  * Guarantees explicit commits dismiss synchronously BEFORE `await` while seamless
  * promotions suppress the matching timeline row until atomic handoff / cancel / error.
