@@ -655,17 +655,38 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
   await expect(row.locator(".app-live-work-mark")).toHaveCount(0);
   await expect(row.locator("[data-working-cursor-label]")).toHaveCount(0);
   await expect(row.getByRole("status", { name: "Writing" })).toBeVisible();
-  const tail1 = await inspectCaretTail(row);
-  expect(tail1?.isLastVisibleNode).toBe(true);
-  expect(tail1?.lastCharRight).not.toBeNull();
+  // Wait for the cross-block FLIP cursor glide (260ms) to settle on the streaming line before measuring.
+  let tail1: Awaited<ReturnType<typeof inspectCaretTail>> = null;
+  await expect.poll(async () => {
+    tail1 = await inspectCaretTail(row);
+    return Boolean(
+      tail1?.isLastVisibleNode
+      && tail1.lastCharRight !== null
+      && tail1.lastCharTop !== null
+      && tail1.caretLeft >= tail1.lastCharRight - 2
+      && Math.abs(tail1.caretTop - tail1.lastCharTop) < 8,
+    );
+  }).toBe(true);
+  expect(tail1!.isLastVisibleNode).toBe(true);
   expect(tail1!.caretLeft).toBeGreaterThanOrEqual(tail1!.lastCharRight! - 2);
   expect(Math.abs(tail1!.caretTop - tail1!.lastCharTop!)).toBeLessThan(8);
 
   // Chunk 2: moves into a second paragraph; caret follows to the end of paragraph 2!
   live({ replyMessageId: "stream-caret-1", append: "，继续补全。\n\n第二段换行后的末尾文字" });
   await expect(row).toContainText("第二段换行后的末尾文字");
-  const tail2 = await inspectCaretTail(row);
-  expect(tail2?.isLastVisibleNode).toBe(true);
+  let tail2: Awaited<ReturnType<typeof inspectCaretTail>> = null;
+  await expect.poll(async () => {
+    tail2 = await inspectCaretTail(row);
+    return Boolean(
+      tail2?.isLastVisibleNode
+      && tail2.lastCharRight !== null
+      && tail2.lastCharTop !== null
+      && tail2.caretTop > tail1!.caretTop + 12
+      && tail2.caretLeft >= tail2.lastCharRight - 2
+      && Math.abs(tail2.caretTop - tail2.lastCharTop) < 8,
+    );
+  }).toBe(true);
+  expect(tail2!.isLastVisibleNode).toBe(true);
   expect(tail2!.caretTop).toBeGreaterThan(tail1!.caretTop + 12);
   expect(tail2!.caretLeft).toBeGreaterThanOrEqual(tail2!.lastCharRight! - 2);
   expect(Math.abs(tail2!.caretTop - tail2!.lastCharTop!)).toBeLessThan(8);
