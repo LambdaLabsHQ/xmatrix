@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { Client } from "pg";
-import { pageChangedBlocks, pageTitleLine } from "@xmatrix/protocol";
+import { PAGE_BODY_SAFETY_MAX_BYTES, pageChangedBlocks, pageTitleLine } from "@xmatrix/protocol";
 import { createAuthorityDatabase } from "../dist/index.js";
 
-import { dueBriefingReaders, PostgresPageRepository, pagePositionBetween, renamedPageBody } from "../dist/page-control.js";
+import { dueBriefingReaders, pageBody, PageControlError, PostgresPageRepository, pagePositionBetween, renamedPageBody } from "../dist/page-control.js";
 import { describePageConversations } from "../dist/page-conversations.js";
 import { keepSectionChanges, walkSectionChanges } from "../dist/page-section-changes.js";
 import { keepBlames, walkBlame } from "../dist/page-blame.js";
@@ -1678,6 +1678,54 @@ integration("memory cursor trail records outline/section/search/edit visits, enf
     const remaining = await client.query("SELECT 1 FROM data.page_cursor_trail WHERE space_id=$1 AND page_id=$2",
       [ids.space, secretPage.pageId]);
     assert.equal(remaining.rowCount, 0);
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+test("pageBody accepts >256 KiB markdown and enforces the 16 MiB UTF-8 safety ceiling", () => {
+  const over256KiB = `# Big Page\n\n${"页".repeat(100_000)}\n`;
+  assert.ok(Buffer.byteLength(over256KiB, "utf8") > 256 * 1024);
+  assert.equal(pageBody(over256KiB), over256KiB);
+
+  const overSafety = "页".repeat(Math.floor(PAGE_BODY_SAFETY_MAX_BYTES / 3) + 1);
+  assert.ok(overSafety.length < PAGE_BODY_SAFETY_MAX_BYTES);
+  assert.ok(Buffer.byteLength(overSafety, "utf8") > PAGE_BODY_SAFETY_MAX_BYTES);
+  assert.throws(
+    () => pageBody(overSafety),
+    (error) => error instanceof PageControlError && error.code === "page_body_too_large" && error.status === 413,
+  );
+});
+
+integration("pages over 256 KiB persist and edit cleanly in legacy and blocks storage modes after migration 0313", async () => {
+  const { client, ids, pages, owner } = await pageTest("over-256k-body");
+  try {
+    const largeBlock = "页".repeat(100_000); // ~300 KiB UTF-8 (> 256 KiB)
+    const body1 = `# Large Memory\n\n## Big Block\n\n${largeBlock}\n`;
+    const body2 = `${body1}\n## Appendix\n\nAdded after 256 KiB.\n`;
+
+    const verifyMode = async (repo, title, expectedStorageMode) => {
+      const { page } = await repo.create({
+        requestId: crypto.randomUUID(), spaceId: ids.space, principal: owner, title, body: body1,
+      });
+      await repo.edit({
+        requestId: crypto.randomUUID(), spaceId: ids.space, principal: owner,
+        pageId: page.pageId, baseRevision: 1, body: body2,
+      });
+      const read = await repo.read({
+        requestId: crypto.randomUUID(), spaceId: ids.space, principal: owner, pageId: page.pageId,
+      });
+      assert.equal(read.storageMode, expectedStorageMode);
+      assert.equal(read.page.body, body2);
+    };
+
+    await verifyMode(pages, "Large Memory", "legacy");
+    await verifyMode(
+      new PostgresPageRepository(database(client), { isBlockStorageEnabled: () => true, mirrorPageRevisions: true }),
+      "Large Blocks",
+      "blocks",
+    );
   } finally {
     await cleanup(client, ids);
     await client.end();

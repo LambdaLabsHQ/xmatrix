@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -103,7 +103,6 @@ const PAGE_SEARCH_MAX_TERMS = 8;
 const PAGE_SEARCH_SNIPPET_CHARS = 160;
 const MAX_GIT_REVISIONS = 5_000;
 const MAX_DEPTH = 64;
-const MAX_BODY_BYTES = 256 * 1024;
 const MAX_HISTORY = 200;
 /** How far back a section's last change is looked for; older changes read as unknown. */
 const BLOCK_UPDATE_REVISIONS = 30;
@@ -255,8 +254,8 @@ const HEAD_REVISION = `LEFT JOIN data.page_revisions r
 
 export function pageBody(value: unknown): string {
   if (typeof value !== "string") throw new PageControlError("invalid_page_body", 400, "A page body is text");
-  if (utf8ByteLength(value) > MAX_BODY_BYTES) {
-    throw new PageControlError("page_body_too_large", 413, "A page is at most 256 KiB of markdown");
+  if (utf8ByteLength(value) > PAGE_BODY_SAFETY_MAX_BYTES) {
+    throw new PageControlError("page_body_too_large", 413, `A page is at most ${PAGE_BODY_SAFETY_MAX_MIB} MiB of markdown`);
   }
   return value;
 }

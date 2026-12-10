@@ -36,7 +36,7 @@ test("Law 2: synced clears outdated-server notice and preserves unrelated notice
 
   const tooLarge = stepPageSession(initialPageSession(false), { type: "error", code: "page_body_too_large" });
   const afterSync2 = stepPageSession(tooLarge, { type: "synced" });
-  assert.equal(afterSync2.notice, "This page is over 256 KiB.");
+  assert.equal(afterSync2.notice, "This page is over 16 MiB.");
 });
 
 test("Law 3: session, access, committed, and error events update only their owned fields", () => {

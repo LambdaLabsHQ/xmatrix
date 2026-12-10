@@ -4,6 +4,8 @@ import {
   defaultMessagePosition,
   MAX_BLOCK_CROSS_CONTAINER_PLACEMENTS,
   messagePositionBetween,
+  PAGE_BODY_SAFETY_MAX_BYTES,
+  PAGE_BODY_SAFETY_MAX_MIB,
   sha256Hex,
   utf8ByteLength,
   type ContainerBlockEventKind,
@@ -50,7 +52,6 @@ import type { BlockActorRef, ContainerBlockEventRecord, ContainerBlockPlacement 
  *     audience resolution for non-home containers.
  */
 
-const MAX_BODY_BYTES = 256 * 1024;
 const MAX_LIST_BLOCKS = 500;
 const MAX_EVENTS_LIMIT = 100;
 const MAX_SEARCH_TERMS = 8;
@@ -1573,8 +1574,8 @@ export class PostgresBlockPlacementRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     const containerId = bounded(input.containerId, "containerId");
     const blockId = bounded(input.blockId, "blockId");
-    if (typeof input.body !== "string" || utf8ByteLength(input.body) > MAX_BODY_BYTES) {
-      throw new BlockPlacementError("invalid_request", 400, "Block body is invalid or exceeds 256 KiB");
+    if (typeof input.body !== "string" || utf8ByteLength(input.body) > PAGE_BODY_SAFETY_MAX_BYTES) {
+      throw new BlockPlacementError("invalid_request", 400, `Block body is invalid or exceeds ${PAGE_BODY_SAFETY_MAX_MIB} MiB`);
     }
     const now = input.now ?? new Date().toISOString();
     const { actorKind, actorId } = actorRefForEvent(input.principal);

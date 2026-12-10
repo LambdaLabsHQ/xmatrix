@@ -1155,18 +1155,33 @@ test("pages written by hand and Agent edits in any markdown style merge as the s
   assert.equal(h.session.markdown(), "# Project\n\n- zero\n- one\n- two and a half\n");
 });
 
-// XMATRIX-HUB-FW: session pre-check must use UTF-8 bytes like pageBody, not string.length.
-test("commit refuses when UTF-8 bytes exceed the page limit even if string.length is under it", async () => {
+// Pages have no 256 KiB product cap: a 300 KiB CJK document commits cleanly.
+test("commit accepts pages larger than 256 KiB UTF-8", async () => {
   const h = harness();
   const ann = await annConnected(h);
-  // 90_000 CJK chars → 90_000 code units (< 256 KiB) but 270_000 UTF-8 bytes (> 256 KiB).
-  const oversized = "页".repeat(90_000);
-  assert.ok(oversized.length < 256 * 1024, "fixture must stay under the string-length check");
-  assert.ok(Buffer.byteLength(oversized, "utf8") > 256 * 1024, "fixture must exceed UTF-8 byte limit");
+  // 100_000 CJK chars → 300_000 UTF-8 bytes (> 256 KiB).
+  const large = "页".repeat(100_000);
+  assert.ok(Buffer.byteLength(large, "utf8") > 256 * 1024);
+  ann.text.delete(0, ann.text.length);
+  ann.text.insert(0, large);
+  const committed = await h.session.commit();
+  assert.ok(committed, "pages over 256 KiB must commit without a product size refusal");
+  assert.equal(h.commits.length, 1);
+  assert.equal(h.notices.some((n) => n.type === "error" && n.code === "page_body_too_large"), false);
+});
+
+// XMATRIX-HUB-FW: session pre-check must use UTF-8 bytes like pageBody, not string.length.
+test("commit refuses when UTF-8 bytes exceed the 16 MiB safety ceiling even if string.length is under it", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+  // 5_600_000 CJK chars → 5_600_000 code units (< 16 MiB) but 16_800_000 UTF-8 bytes (> 16 MiB).
+  const oversized = "页".repeat(5_600_000);
+  assert.ok(oversized.length < 16 * 1024 * 1024, "fixture must stay under the string-length check");
+  assert.ok(Buffer.byteLength(oversized, "utf8") > 16 * 1024 * 1024, "fixture must exceed UTF-8 byte ceiling");
   ann.text.delete(0, ann.text.length);
   ann.text.insert(0, oversized);
   assert.equal(await h.session.commit(), null);
-  assert.equal(h.commits.length, 0, "authority must not see an oversized body");
+  assert.equal(h.commits.length, 0, "authority must not see a body above the safety ceiling");
   assert.ok(h.notices.some((n) => n.type === "error" && n.code === "page_body_too_large"));
 });
 

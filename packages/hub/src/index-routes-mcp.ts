@@ -1,3 +1,4 @@
+import { PAGE_BODY_SAFETY_MAX_BYTES } from "@xmatrix/protocol";
 import type { Context, Hono } from "hono";
 import { InvalidAuthTokenError, verifyMcpAccessToken } from "./auth";
 import { createAuth } from "./better-auth";
@@ -14,7 +15,7 @@ import type { Env } from "./types";
  * (RFC 8414) that Better Auth serves under /api/auth, published at the root.
  */
 
-const MAX_MCP_REQUEST_BYTES = 256 * 1024;
+const MAX_MCP_REQUEST_BYTES = PAGE_BODY_SAFETY_MAX_BYTES + 64 * 1024;
 const RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${MCP_PATH}`;
 
 /** Any origin may call these: they are bearer-token or public, never cookie, requests. */
