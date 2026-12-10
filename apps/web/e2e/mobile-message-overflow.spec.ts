@@ -38,11 +38,9 @@ test("mobile chat timeline stays fixed while wide content scrolls independently"
   const messageRow = page.locator(".app-message-row", {
     hasText: "Long message content stays inside the mobile timeline.",
   });
-  // Document-style timeline stays header-free. A tap does not add provenance.
+  // Document-style timeline stays header-free.
   await expect(messageRow.locator(".app-message-timestamp")).toHaveCount(0);
   await expect(messageRow.locator(".identity-avatar")).toBeHidden();
-  await messageRow.locator(".rich-message").tap();
-  await expect(messageRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
   await expect(messageRow.locator(".app-message-head")).toHaveCount(0);
   // No day divider on the document timeline.
   await expect(page.getByRole("separator", { name: /2026/ })).toHaveCount(0);
@@ -90,6 +88,11 @@ test("mobile chat timeline stays fixed while wide content scrolls independently"
     });
     expect(horizontalScrollLeft).toBeGreaterThan(0);
   }
+
+  // Tapping prose on mobile enters inline editing without adding a mobile provenance bar or header.
+  await messageRow.locator(".rich-message").tap();
+  await expect(messageRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
+  await expect(messageRow.locator(".app-message-head")).toHaveCount(0);
 });
 
 test("mobile messages can scroll completely above the floating instance control", async ({ page }) => {
