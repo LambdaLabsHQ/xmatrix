@@ -43,7 +43,7 @@ for (const width of [393, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1 })).toContainText("xMatrix");
-    await expect(page.getByRole("heading", { level: 2, name: "Get all your agents on the same page.", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "One living workspace for Flow and Memory.", exact: true })).toBeVisible();
     // The phone app's two stores, as their own badges.
     await expect(page.getByRole("link", { name: "Download on the App Store", exact: true })).toHaveAttribute("href", appStore);
     await expect(page.getByRole("link", { name: "Get it on Google Play", exact: true })).toHaveAttribute("href", googlePlay);
@@ -52,18 +52,20 @@ for (const width of [393, 1440]) {
     await page.waitForLoadState("networkidle");
     await expect(page.locator("#agents .site-matrix")).toHaveCount(0);
 
-    // The live document is the app's own editor, written by its Agents.
+    // The live Memory document is the app's own editor, written by its Agents.
     const document = page.locator("#live-page .site-live-page");
     await document.scrollIntoViewIfNeeded();
-    await expect(document.getByRole("heading", { name: "Launch: live docs" })).toBeVisible();
-    // A desktop has the iPhone beside the document, in the conversation about the same project.
+    await expect(document.getByRole("heading", { name: "Launch: xMatrix 5.0" })).toBeVisible();
+    // A desktop has the iPhone beside the document, in the Flow about the same launch.
     await expect(page.locator("#live-page .site-phone")).toHaveCount(width >= 1024 ? 1 : 0);
-    if (width >= 1024) await expect(page.locator("#live-page .site-phone")).toContainText("cut the launch video");
+    if (width >= 1024) await expect(page.locator("#live-page .site-phone")).toContainText("Space Dream");
 
-    // The app itself: a Mac window on a desktop, an iPhone on a phone.
+    // The borderless 5.0 Flow workspace: a Mac window on a desktop, an iPhone on a phone (no bottom chat composer).
     const conversations = page.locator("#conversations");
     await conversations.scrollIntoViewIfNeeded();
-    await expect(conversations.locator(width >= 768 ? ".site-app-window" : ".site-phone")).toContainText("Looks great. Ship it.");
+    const flowFrame = conversations.locator(width >= 768 ? ".site-app-window" : ".site-phone");
+    await expect(flowFrame).toContainText("Looks great. Ship it.");
+    await expect(flowFrame).toContainText("xMatrix 5.0 rollout");
 
     // The Agents matrix, and under it every agent the registry holds, each with its mark.
     const agents = page.locator("#agents");

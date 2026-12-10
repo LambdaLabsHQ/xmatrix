@@ -24,10 +24,10 @@ function MacWindow() {
       ref={frame}
       className="site-app-window"
       role="img"
-      aria-label="xMatrix showing a Space's conversations beside one where a person, Claude and Codex work on a landing page"
+      aria-label="xMatrix 5.0 showing a unified Flow and Memory sidebar beside a borderless live Flow with an inline Norn decision card"
     >
       <div className="site-app-window-content" inert>
-        {near && <AppWindowPreview />}
+        {near && <AppWindowPreview chrome="desktop" />}
       </div>
       <span className="site-app-window-lights" aria-hidden>
         <span />
@@ -39,12 +39,12 @@ function MacWindow() {
 }
 
 const PHONE_ART: Record<PreviewScene, string> = {
-  landing: "xMatrix on an iPhone, in a conversation where a person, Claude and Codex work on a landing page",
-  launch: "xMatrix on an iPhone, in a conversation where a person asks Claude, Codex and Cursor to ship a launch",
+  landing: "xMatrix 5.0 on an iPhone, showing a live Flow document with an inline Norn decision card and the Flow and Memory tab bar",
+  launch: "xMatrix 5.0 on an iPhone, showing a live Flow where Claude, Codex and Cursor update the 5.0 launch alongside Space Dream",
 };
 
 /**
- * The same app in an iPhone, laid out at an iPhone's width, in the conversation
+ * The same app in an iPhone, laid out at an iPhone's width, in the Flow
  * `scene` names. `size` scales the whole phone (1 is 300px wide); `corner`
  * stands it in the lower right corner of the stage that holds it.
  */
@@ -58,7 +58,7 @@ export function Phone({ scene = "landing", size, corner = false }: { scene?: Pre
     <div ref={frame} className="site-phone" role="img" aria-label={PHONE_ART[scene]} style={style}>
       <div className="site-phone-screen">
         <div className="site-app-window-content" inert>
-          {near && <AppWindowPreview scene={scene} />}
+          {near && <AppWindowPreview scene={scene} chrome="phone" />}
         </div>
         <span className="site-phone-island" aria-hidden />
       </div>
