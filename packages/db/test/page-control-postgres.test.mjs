@@ -870,27 +870,61 @@ integration("public pages: an owner publishes a page every member reads, and any
 
     const published = await publish(owner, roadmap.pageId);
     assert.equal(typeof published.page.publishedAt, "string");
-    await publish(owner, q4.pageId);
+    assert.match(published.page.publicId ?? "", /^[a-z0-9]{12}$/u);
+    assert.equal(published.page.publicSlug, null);
+    const q4Published = await publish(owner, q4.pageId);
+    assert.match(q4Published.page.publicId ?? "", /^[a-z0-9]{12}$/u);
+
     const { page } = await read(roadmap.pageId);
     assert.equal(page.title, "Roadmap");
     assert.equal(page.spaceName, "Pages test");
     assert.equal(page.body, "# Roadmap\n\nHow it stands.\n");
+    assert.equal(page.publicId, published.page.publicId);
+    assert.equal(page.publicSlug, null);
     assert.deepEqual(page.authors, [{ kind: "user", label: "Owner" }]);
-    assert.deepEqual(page.children, [{ pageId: q4.pageId, title: "Q4" }], "only published children are listed");
+    assert.deepEqual(
+      page.children,
+      [{ pageId: q4.pageId, title: "Q4", publicId: q4Published.page.publicId, publicSlug: null }],
+      "only published children are listed",
+    );
     await assert.rejects(read(draft.pageId), code("page_not_found"));
+
+    // Short-ID public resolution and optional custom slug validation.
+    const byId = await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId });
+    assert.equal(byId.page.pageId, roadmap.pageId);
+    await assert.rejects(
+      pages.publish({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner, publicSlug: "!!!" }),
+      code("invalid_public_slug"),
+    );
+    const slugged = await pages.publish({
+      requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner, publicSlug: "Roadmap 2026!",
+    });
+    assert.equal(slugged.page.publicSlug, "roadmap-2026");
+    assert.equal(slugged.page.publicId, published.page.publicId);
+    assert.equal((await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId })).page.publicSlug, "roadmap-2026");
 
     // Restricting the page later takes it off the public web without unpublishing it.
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
       accessMode: "restricted" });
     await assert.rejects(read(roadmap.pageId), code("page_not_found"));
+    await assert.rejects(pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId }), code("page_not_found"));
     await assert.rejects(read(q4.pageId), code("page_not_found"), "a restricted page above hides it too");
     await pages.update({ requestId: r(), spaceId: ids.space, pageId: roadmap.pageId, principal: owner,
       accessMode: "open" });
     assert.equal((await read(roadmap.pageId)).page.title, "Roadmap");
+    assert.equal((await pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId })).page.title, "Roadmap");
 
     await publish(owner, roadmap.pageId, false);
     await assert.rejects(read(roadmap.pageId), code("page_not_found"), "taken down, it is gone");
+    await assert.rejects(pages.publicReadByPublicId({ requestId: r(), publicId: published.page.publicId }), code("page_not_found"));
     assert.equal((await read(q4.pageId)).page.title, "Q4", "each page is published on its own");
+
+    // Re-publishing preserves the immutable publicId, and legacy null public_id lazily mints on read.
+    const republished = await publish(owner, roadmap.pageId, true);
+    assert.equal(republished.page.publicId, published.page.publicId);
+    await client.query("UPDATE data.pages SET public_id = NULL WHERE space_id=$1 AND page_id=$2", [ids.space, q4.pageId]);
+    const lazyQ4 = await read(q4.pageId);
+    assert.equal(lazyQ4.page.publicId, q4Published.page.publicId);
   } finally {
     await cleanup(client, ids);
     await client.end();
@@ -926,7 +960,7 @@ integration("shared pages: an owner shares a page with an address, whose reader 
     const seen = await read(client_.pageId);
     assert.equal(seen.audience, "guest");
     assert.equal(seen.page.title, "Acme");
-    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status" }],
+    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status", publicId: null, publicSlug: null }],
       "the pages below it are listed, a restricted one is not");
     assert.equal((await read(status.pageId)).audience, "guest", "a page below the shared one is read through it");
     await assert.rejects(read(internal.pageId), code("page_not_found"), "a restricted page below stays restricted");

@@ -17,6 +17,10 @@ export interface PageSummary {
   updatedAt: string;
   /** When a Space owner or admin published it for anyone to read; null when not public. */
   publishedAt: string | null;
+  /** Short opaque 12-char base36 id used in canonical public share links (`/p/<slug>-<publicId>`). */
+  publicId?: string | null;
+  /** Optional custom ASCII kebab-case slug chosen by a Space owner or admin. */
+  publicSlug?: string | null;
   /** The page that states how the Space is run (docs/design/open-project-governance.md §4). */
   governance: boolean;
   /**
@@ -413,6 +417,10 @@ export interface PublicPage {
   spaceId: string;
   spaceName: string;
   pageId: string;
+  /** Short opaque 12-char base36 id used in canonical public share links (`/p/<slug>-<publicId>`). */
+  publicId?: string | null;
+  /** Optional custom ASCII kebab-case slug chosen by a Space owner or admin. */
+  publicSlug?: string | null;
   title: string;
   body: string;
   headRevision: number;
@@ -420,7 +428,7 @@ export interface PublicPage {
   /** Who wrote the current revision: people and Agents, by name. */
   authors: Array<{ kind: "user" | "agent"; label: string }>;
   /** Published pages directly below it. */
-  children: Array<{ pageId: string; title: string }>;
+  children: Array<{ pageId: string; title: string; publicId?: string | null; publicSlug?: string | null }>;
   /** Whether anyone with a linked GitHub account may join the project (open-project-governance.md §1). */
   openToJoin: boolean;
 }
@@ -442,6 +450,8 @@ export interface ChannelSharingState {
   readonly mode: "open" | "closed";
   readonly published: boolean;
   readonly publishedAt: string | null;
+  readonly publicId?: string | null;
+  readonly publicSlug?: string | null;
   readonly agentSuggestOnly: boolean;
   readonly guests: readonly ChannelGuestRecord[];
 }
@@ -469,6 +479,8 @@ export interface PageSharing {
   people: Array<{ userId: string; name: string; email: string | null; access: "read" | "edit" }>;
   guests: PageGuest[];
   published: boolean;
+  publicId?: string | null;
+  publicSlug?: string | null;
 }
 
 export interface PageLink {

@@ -637,8 +637,21 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   // Agents and pages that are not open to every member.
   app.put(`${base}/:pageId/publication`, async (c) => run(c, async () => {
     const body = await json(c);
-    return repository(c.env).publish({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"), principal: await principal(c), published: body.published === true });
+    const published = typeof body.published === "boolean" ? body.published : undefined;
+    const publicSlug = "publicSlug" in body
+      ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
+      : undefined;
+    if (published === undefined && publicSlug === undefined) {
+      throw new PageControlError("invalid_request", 400, "published or publicSlug is required");
+    }
+    return repository(c.env).publish({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId"),
+      pageId: c.req.param("pageId"),
+      principal: await principal(c),
+      ...(published !== undefined ? { published } : {}),
+      ...(publicSlug !== undefined ? { publicSlug } : {}),
+    });
   }));
 
   // Who reads a page (pages-and-conversations.md §5.5): its Share panel, a Space owner's or admin's.
@@ -824,32 +837,53 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   // A public page for anyone, signed in or not. A page that is not public is not found, whatever the reason.
-  const publicPage = (path: string, answer: (c: Context<{ Bindings: Env }>, page: PublicPage) => Promise<Response>) =>
-    app.get(`/api/public/spaces/:spaceId/pages/:pageId${path}`, async (c) => {
-      try {
-        const { page } = await repository(c.env).publicRead({ requestId: crypto.randomUUID(),
-          spaceId: c.req.param("spaceId")!, pageId: c.req.param("pageId")! });
-        return await answer(c, page);
-      } catch (error) {
-        // Not public, missing, or in no such Space: all the same to a reader.
-        if (error instanceof PageControlError && error.status === 404) {
-          return c.json({ error: "Page not found", code: "page_not_found" }, 404);
-        }
-        return failure(c, error);
+  const servePublicPage = (
+    route: string,
+    loadPage: (c: Context<{ Bindings: Env }>) => Promise<{ page: PublicPage }>,
+    answer: (c: Context<{ Bindings: Env }>, page: PublicPage) => Promise<Response>,
+  ) => app.get(route, async (c) => {
+    try {
+      const { page } = await loadPage(c);
+      return await answer(c, page);
+    } catch (error) {
+      // Not public, missing, or in no such Space: all the same to a reader.
+      if (error instanceof PageControlError && error.status === 404) {
+        return c.json({ error: "Page not found", code: "page_not_found" }, 404);
       }
-    });
-
-  // The page, with who is on it right now.
-  publicPage("", async (c, page) => {
-    // Names and what they are doing; never their conversations or where they are.
-    const present = (await sessionPresent(c.env, c.req.param("spaceId")!, c.req.param("pageId")!))
-      .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
-    return c.json({ page, present }, 200, { "cache-control": "public, max-age=10" });
+      return failure(c, error);
+    }
   });
 
-  // A file the page shows: only what its saved text shows.
-  publicPage("/media/:file", (c, page) => pageMediaResponse(c, { spaceId: c.req.param("spaceId")!,
-    pageId: c.req.param("pageId")!, body: page.body, unsaved: false, cacheControl: "public, max-age=300" }));
+  const publicPageDocument = async (c: Context<{ Bindings: Env }>, page: PublicPage) => {
+    // Names and what they are doing; never their conversations or where they are.
+    const present = (await sessionPresent(c.env, page.spaceId, page.pageId))
+      .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
+    return c.json({ page, present }, 200, { "cache-control": "public, max-age=10" });
+  };
+
+  const publicPageMedia = (c: Context<{ Bindings: Env }>, page: PublicPage) =>
+    pageMediaResponse(c, {
+      spaceId: page.spaceId,
+      pageId: page.pageId,
+      body: page.body,
+      unsaved: false,
+      cacheControl: "public, max-age=300",
+    });
+
+  const loadLegacyPublicPage = (c: Context<{ Bindings: Env }>) => repository(c.env).publicRead({
+    requestId: crypto.randomUUID(),
+    spaceId: c.req.param("spaceId")!,
+    pageId: c.req.param("pageId")!,
+  });
+  const loadShortIdPublicPage = (c: Context<{ Bindings: Env }>) => repository(c.env).publicReadByPublicId({
+    requestId: crypto.randomUUID(),
+    publicId: c.req.param("publicId")!,
+  });
+
+  servePublicPage("/api/public/spaces/:spaceId/pages/:pageId", loadLegacyPublicPage, publicPageDocument);
+  servePublicPage("/api/public/spaces/:spaceId/pages/:pageId/media/:file", loadLegacyPublicPage, publicPageMedia);
+  servePublicPage("/api/public/pages/:publicId", loadShortIdPublicPage, publicPageDocument);
+  servePublicPage("/api/public/pages/:publicId/media/:file", loadShortIdPublicPage, publicPageMedia);
 
   app.get(`${base}/:pageId/media/:file`, async (c) => {
     try {

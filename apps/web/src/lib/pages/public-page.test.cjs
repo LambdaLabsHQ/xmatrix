@@ -3,7 +3,16 @@ const test = require("node:test");
 const { installTypeScriptRequire } = require("../../components/dashboard/typescript-require.cjs");
 
 installTypeScriptRequire();
-const { loadPublicPage } = require("./public-page.ts");
+const {
+  buildPublicPageJsonLd,
+  buildPublicPageMetadata,
+  loadPublicChannelById,
+  loadPublicPage,
+  loadPublicPageById,
+  publicPageCanonicalPath,
+  publicPageOgImage,
+  requestHost,
+} = require("./public-page.ts");
 
 test("loadPublicPage uses cache no-store instead of Next incremental revalidation", async () => {
   const originalFetch = globalThis.fetch;
@@ -24,6 +33,23 @@ test("loadPublicPage uses cache no-store instead of Next incremental revalidatio
   }
 });
 
+test("loadPublicPageById and loadPublicChannelById fetch short-ID Hub endpoints", async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return Response.json({ page: { pageId: "p-1", publicId: "k8x4m2n9q7p2" }, present: [] });
+  };
+  try {
+    await loadPublicPageById("k8x4m2n9q7p2");
+    await loadPublicChannelById("k8x4m2n9q7p2");
+    assert.match(urls[0], /\/api\/public\/pages\/k8x4m2n9q7p2$/u);
+    assert.match(urls[1], /\/api\/public\/channels\/k8x4m2n9q7p2$/u);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("loadPublicPage returns null on 404 and throws on server failure", async () => {
   const originalFetch = globalThis.fetch;
   let status = 404;
@@ -35,4 +61,51 @@ test("loadPublicPage returns null on 404 and throws on server failure", async ()
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("buildPublicPageMetadata and JSON-LD emit canonical short URLs, OG cards, and escaped script data", () => {
+  const zhPage = {
+    spaceId: "s-1",
+    spaceName: "Lambda Labs",
+    pageId: "p-1",
+    publicId: "k8x4m2n9q7p2",
+    publicSlug: "delaware-llc-2026",
+    title: "2026 美国公司注册指南 </script>",
+    body: "# 2026 美国公司注册指南\n\n一份面向独立开发者的教程。\n\n![cover](xmatrix:page-media/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789.png)\n",
+    headRevision: 2,
+    updatedAt: "2026-12-10T08:00:00.000Z",
+    authors: [{ kind: "agent", label: "antigravity" }],
+    children: [],
+    openToJoin: false,
+  };
+  assert.equal(publicPageCanonicalPath(zhPage, "page"), "/p/delaware-llc-2026-k8x4m2n9q7p2");
+  const meta = buildPublicPageMetadata(zhPage, "page");
+  assert.match(String(meta.alternates?.canonical), /\/p\/delaware-llc-2026-k8x4m2n9q7p2$/u);
+  assert.equal(meta.openGraph?.locale, "zh_CN");
+  assert.equal(meta.twitter?.card, "summary_large_image");
+  const ogImg = publicPageOgImage(zhPage);
+  assert.match(ogImg.url, /\/api\/public\/pages\/k8x4m2n9q7p2\/media\/[0-9a-f]{64}\.png$/u);
+
+  const jsonLd = buildPublicPageJsonLd(zhPage, "page");
+  assert.equal(jsonLd.includes("</script>"), false);
+  const parsed = JSON.parse(jsonLd);
+  assert.equal(parsed["@type"], "Article");
+  assert.equal(parsed.inLanguage, "zh-CN");
+  assert.equal(parsed.author[0].name, "antigravity");
+
+  const fallbackImg = publicPageOgImage({
+    ...zhPage,
+    body: "# Plain\n\nNo images here.\n![clip](xmatrix:page-media/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789.mp4)",
+  });
+  assert.match(fallbackImg.url, /\/brand\/xmatrix-share-card\.jpg$/u);
+  assert.equal(fallbackImg.width, 1200);
+  assert.equal(fallbackImg.height, 630);
+});
+
+test("requestHost prefers first x-forwarded-host value", () => {
+  assert.equal(
+    requestHost(new Headers({ "x-forwarded-host": "XMatrix.Page, proxy.local", host: "xmatrix.sh" })),
+    "xmatrix.page",
+  );
+  assert.equal(requestHost(new Headers({ host: "XMatrix.SH" })), "xmatrix.sh");
 });
