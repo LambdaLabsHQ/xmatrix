@@ -21,6 +21,8 @@ export function createInMemoryGitHubFactStore({ wokenLiveInstanceIds = [] } = {}
       mode,
       outcome,
       subscriberInstanceIds: input.subscriberInstanceIds,
+      ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
+      ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
     });
     return {
       ok: true,

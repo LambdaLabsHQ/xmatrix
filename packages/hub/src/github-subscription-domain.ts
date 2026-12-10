@@ -54,7 +54,14 @@ export function githubWebhookRepositoryIdentity(
  */
 const GITHUB_EXCEPT_PREFIX = "except:";
 const GITHUB_SUBSCRIBER_PREFIX = "subscriber:";
+const GITHUB_ANCHOR_UNDER_PREFIX = "anchor:under:";
+const GITHUB_ANCHOR_AFTER_PREFIX = "anchor:after:";
 const GITHUB_LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})(?:\[bot\])?$/u;
+
+export interface GitHubSubscriptionPlacement {
+  readonly underMessageId?: string;
+  readonly afterMessageId?: string;
+}
 
 export interface GitHubSubscriptionSelection {
   features: GitHubRepositoryFeature[];
@@ -134,6 +141,57 @@ export function withGitHubSubscriptionSubscribers(
     .map((id) => githubSubscriptionSubscriberToken(id))
     .filter((token): token is string => token !== undefined);
   return tokens.length > 0 ? [...new Set([...features, ...tokens])] : [...features];
+}
+
+/** Encode an optional upfront block placement anchor (`under` or `after`) in relation features (zero DB migration). */
+export function githubSubscriptionAnchorToken(
+  placement: GitHubSubscriptionPlacement | undefined,
+): string | undefined {
+  if (!placement) return undefined;
+  const under = typeof placement.underMessageId === "string" ? placement.underMessageId.trim() : "";
+  if (under && under.length <= 300) return `${GITHUB_ANCHOR_UNDER_PREFIX}${under}`;
+  const after = typeof placement.afterMessageId === "string" ? placement.afterMessageId.trim() : "";
+  if (after && after.length <= 300) return `${GITHUB_ANCHOR_AFTER_PREFIX}${after}`;
+  return undefined;
+}
+
+/** Read an optional upfront placement anchor stored alongside a relation's features. */
+export function githubSubscriptionAnchor(stored: unknown): GitHubSubscriptionPlacement | undefined {
+  if (!Array.isArray(stored)) return undefined;
+  for (const value of stored) {
+    if (typeof value !== "string") continue;
+    if (value.startsWith(GITHUB_ANCHOR_UNDER_PREFIX)) {
+      const id = value.slice(GITHUB_ANCHOR_UNDER_PREFIX.length).trim();
+      if (id && id.length <= 300) return { underMessageId: id };
+    } else if (value.startsWith(GITHUB_ANCHOR_AFTER_PREFIX)) {
+      const id = value.slice(GITHUB_ANCHOR_AFTER_PREFIX.length).trim();
+      if (id && id.length <= 300) return { afterMessageId: id };
+    }
+  }
+  return undefined;
+}
+
+/** Spread-friendly placement fields for Hub fact upserts and subscribe responses. */
+export function githubSubscriptionPlacementFields(
+  placement: GitHubSubscriptionPlacement | undefined,
+): { underMessageId?: string; afterMessageId?: string } {
+  return {
+    ...(placement?.underMessageId ? { underMessageId: placement.underMessageId } : {}),
+    ...(placement?.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+  };
+}
+
+/** Attach an optional placement anchor token to relation features (replacing any stale anchor token). */
+export function withGitHubSubscriptionAnchor(
+  features: readonly string[],
+  placement: GitHubSubscriptionPlacement | undefined,
+): string[] {
+  const token = githubSubscriptionAnchorToken(placement);
+  if (!token) return [...features];
+  const cleaned = features.filter(
+    (item) => !item.startsWith(GITHUB_ANCHOR_UNDER_PREFIX) && !item.startsWith(GITHUB_ANCHOR_AFTER_PREFIX),
+  );
+  return [...new Set([...cleaned, token])];
 }
 
 /**

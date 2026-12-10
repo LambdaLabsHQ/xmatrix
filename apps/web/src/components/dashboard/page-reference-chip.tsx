@@ -363,6 +363,28 @@ const RequestReferenceChip = memo(function RequestReferenceChip({ span }: { span
   );
 });
 
+const MAX_PAGE_CHIP_TITLE_CHARS = 64;
+
+/**
+ * Turns raw Markdown titles (such as pages whose first line is an embedded image
+ * `![image.png](xmatrix:page-media/<hash>.png)`) into a concise, single-concept
+ * chip label so inline `page:` chips never spill raw URLs across multiple lines.
+ */
+export function sanitizePageChipTitle(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "Page";
+  const cleaned = trimmed
+    .replace(/^#{1,6}\s+/u, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, (_m, alt: string) => alt.trim() || "Image")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return "Page";
+  return cleaned.length > MAX_PAGE_CHIP_TITLE_CHARS
+    ? `${cleaned.slice(0, MAX_PAGE_CHIP_TITLE_CHARS - 1).trimEnd()}…`
+    : cleaned;
+}
+
 export const PageReferenceChip = memo(function PageReferenceChip({ span }: { span: PageReferenceSpan }) {
   const scope = useContext(PageReferenceContext);
   const { user } = useAuth();
@@ -379,7 +401,7 @@ export const PageReferenceChip = memo(function PageReferenceChip({ span }: { spa
     queryFn: ({ signal }) =>
       pageApi.read(scope!.spaceId, span.pageId, scope!.token, undefined, signal).then((result) => result.page),
   });
-  const title = page.data?.title?.trim() || "Page";
+  const title = sanitizePageChipTitle(page.data?.title);
   const section = useMemo(() => {
     if (!span.blockId) return null;
     const block = page.data ? pageBlocks(page.data.body).find((candidate) => candidate.id === span.blockId) : undefined;

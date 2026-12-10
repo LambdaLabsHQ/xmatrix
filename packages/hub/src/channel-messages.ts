@@ -1320,6 +1320,8 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
     includeActivityProvenance?: boolean;
+    underMessageId?: string;
+    afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ): Promise<{
@@ -1387,6 +1389,14 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
       const appMetadata = includeActivityProvenance
         ? { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata }
         : { ...outcome.appMetadata };
+      const placementFields = {
+        ...(typeof input.underMessageId === "string" && input.underMessageId.trim()
+          ? { underMessageId: input.underMessageId.trim() }
+          : {}),
+        ...(typeof input.afterMessageId === "string" && input.afterMessageId.trim()
+          ? { afterMessageId: input.afterMessageId.trim() }
+          : {}),
+      };
       let committed: Record<string, unknown>;
       try {
         committed = await appendChannelMessage(env, channelId, {
@@ -1396,15 +1406,32 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           body: outcome.body,
           principal,
           appAuthorId,
-          residual: { appMetadata },
+          ...placementFields,
+          residual: {
+            appMetadata,
+            ...(placementFields.afterMessageId ? { afterMessageId: placementFields.afterMessageId } : {}),
+          },
         });
       } catch (error) {
         if (error instanceof MessageAuthorityError &&
+            error.code === "invalid_position_target" &&
+            (placementFields.underMessageId || placementFields.afterMessageId)) {
+          committed = await appendChannelMessage(env, channelId, {
+            commandId: `${attemptCommandId}:tail`.slice(0, 200),
+            messageId,
+            channelId,
+            body: outcome.body,
+            principal,
+            appAuthorId,
+            residual: { appMetadata },
+          });
+        } else if (error instanceof MessageAuthorityError &&
             (error.code === "idempotency_conflict" || error.code === "message_exists") &&
             attempt === 0) {
           continue;
+        } else {
+          throw error;
         }
-        throw error;
       }
       const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
       const wakeTargetFields = !shouldWakeInitial
@@ -1430,6 +1457,8 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? appAuthorId)),
             sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
             clientMessageId: messageId,
+            ...(typeof committed.position === "string" ? { position: committed.position } : {}),
+            ...(typeof committed.afterMessageId === "string" ? { afterMessageId: committed.afterMessageId } : {}),
             metadata: appMetadata,
             ...wakeTargetFields,
           }, {
@@ -1459,6 +1488,8 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
     messageId: string;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
+    underMessageId?: string;
+    afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ) {
