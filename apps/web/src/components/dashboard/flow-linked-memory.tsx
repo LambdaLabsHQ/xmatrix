@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, X } from "lucide-react";
 import {
   messageReferenceSpans,
+  sanitizePageTitle,
   type PageCursorTrailEntry,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
@@ -137,7 +138,7 @@ export function useTimelineMemoryEmbeds({
   const pageTitleLookup = useMemo(() => {
     const map = new Map<string, string>();
     for (const page of linkedMemoryPages ?? []) {
-      map.set(page.pageId, page.page.title);
+      map.set(page.pageId, sanitizePageTitle(page.page.title) ?? "Untitled");
     }
     return map;
   }, [linkedMemoryPages]);
@@ -351,6 +352,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
   const scope = usePageReferenceScope();
   if (!scope) return null;
   const opening = messageId ? { from: { channelId, messageId } } : undefined;
+  const displayTitle = sanitizePageTitle(item.pageTitle);
 
   if (item.blockId.trim().length > 0) {
     return (
@@ -358,7 +360,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
         spaceId={scope.spaceId}
         hostContainerId={channelId}
         pageId={item.pageId}
-        pageTitle={item.pageTitle || undefined}
+        pageTitle={displayTitle ?? undefined}
         blockId={item.blockId}
         focusTexts={item.focusTexts.length > 0 ? item.focusTexts : undefined}
         token={scope.token}
@@ -399,7 +401,7 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
           testId="flow-linked-memory-badge"
         />
         <span className="truncate text-[13.5px] font-[650] text-foreground group-hover/ref:underline group-hover/ref:underline-offset-2">
-          {item.pageTitle || "Memory"}
+          {displayTitle || "Memory"}
         </span>
         {item.scope === "changes" && (
           <span className="text-[12px] text-muted-foreground">· changes</span>
@@ -435,8 +437,8 @@ const TrailMemoryEntryCard = memo(function TrailMemoryEntryCard({
         <button
           type="button"
           data-testid="flow-linked-memory-unlink"
-          title={`Unlink ${item.pageTitle || "page"} from this flow`}
-          aria-label={`Unlink ${item.pageTitle || "page"}`}
+          title={`Unlink ${displayTitle || "page"} from this flow`}
+          aria-label={`Unlink ${displayTitle || "page"}`}
           disabled={unlinkPending}
           onClick={() => onUnlink(item.pageId)}
           className={actionClass(
@@ -513,7 +515,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
           spaceId={scope.spaceId}
           hostContainerId={channelId}
           pageId={entry.pageId}
-          pageTitle={entry.page.title}
+          pageTitle={sanitizePageTitle(entry.page.title) ?? "Untitled"}
           blockId={entry.blockId}
           sectionTitle={entry.section?.title ?? null}
           focusTexts={entry.quote ? [entry.quote] : undefined}
@@ -534,6 +536,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
       {wholePageEntries.length > 0 && (
         <div className="flex flex-col gap-1.5" data-testid="flow-linked-memory-refs">
           {wholePageEntries.map((entry) => {
+            const displayTitle = sanitizePageTitle(entry.page.title) ?? "Untitled";
             const detail = entry.quote ? `“${entry.quote}”` : pageStatusLine(entry.page, "");
             const entryActivity = resolveMemoryWindowActivity({
               explicitActivity: memoryActivityFromLinkSource(entry.source),
@@ -557,7 +560,7 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
                   <span className="flex min-w-0 items-center gap-1.5">
                     <MemoryActivityBadge activity={entryActivity} testId="flow-linked-memory-badge" />
                     <span className="truncate text-[13.5px] font-[650] text-foreground group-hover/ref:underline group-hover/ref:underline-offset-2">
-                      {entry.page.title}
+                      {displayTitle}
                     </span>
                     <ArrowUpRight
                       aria-hidden="true"
@@ -573,8 +576,8 @@ export const FlowLinkedMemoryStrip = memo(function FlowLinkedMemoryStrip({
                 <button
                   type="button"
                   data-testid="flow-linked-memory-unlink"
-                  title={`Unlink ${entry.page.title} from this flow`}
-                  aria-label={`Unlink ${entry.page.title}`}
+                  title={`Unlink ${displayTitle} from this flow`}
+                  aria-label={`Unlink ${displayTitle}`}
                   disabled={unlink.isPending}
                   onClick={() => unlink.mutate(entry.pageId)}
                   className={actionClass(

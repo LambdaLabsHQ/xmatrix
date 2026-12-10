@@ -6,6 +6,7 @@ import {
   automaticConversationName,
   discussionHead,
   stripMarkdownImages,
+  stripSummonMentions,
 } from "../dist/index.js";
 
 test("a new conversation is named from the first line of what should happen", () => {
@@ -48,6 +49,14 @@ test("automatic conversation names strip summon launch conditions and markdown i
     "Fix login",
   );
   assert.equal(automaticConversationName("![image.png](attachment:1)"), "New conversation");
+  assert.equal(
+    stripSummonMentions("![image.png](attachment:1)\n\n@antigravity:1 machine:srv2018194 model:gemini-4-neon-high").trim(),
+    "![image.png](attachment:1)",
+  );
+  assert.equal(
+    stripSummonMentions("@Danniel_hu X 运营 @antigravity:1 machine:srv2018194").trim(),
+    "@Danniel_hu X 运营",
+  );
 });
 
 test("markdown image stripping stays linear-time on adversarial unclosed inputs", () => {
