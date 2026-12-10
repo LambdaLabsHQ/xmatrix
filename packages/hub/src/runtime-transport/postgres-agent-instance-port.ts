@@ -421,8 +421,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   private readonly persistedPresentationDigests = new Map<string, string>();
   /** Active unrecovered stall notice per Instance so consecutive stalled turns edit one notice in place. */
   private readonly activeStallNotices = new Map<string, ActiveStalledTurnNotice>();
-  /** Instances whose running evaluation traces have already been settled for the current idle stretch. */
-  private readonly settledRunningTracesOnRest = new Set<string>();
+  /** Sessions that have written an `inProgress: true` evaluation trace not yet finalized. */
+  private readonly sessionsWithOpenEvaluationTrace = new WeakSet<AgentInstanceRuntimeSession>();
 
   constructor(private readonly dependencies: PostgresAgentInstancePortDependencies) {
     requireMethods(dependencies.history, ["join", "leave", "replay", "history"], "AgentChannelHistoryPort");
@@ -553,9 +553,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         const resting = presenceRests(status, nextRuntimeState);
         await this.recordResting(session, resting, nextRuntimeState?.updatedAtMillis);
         if (resting) {
-          await this.settleRunningEvaluationTraces(session, true);
-        } else {
-          this.settledRunningTracesOnRest.delete(session.run.instanceId);
+          await this.settleRunningEvaluationTraces(session);
         }
         if (
           previousRuntimeState?.status === "running"
@@ -677,9 +675,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // successor may register while its predecessor's offline CAS is in flight.
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.activeStallNotices.delete(session.run.instanceId);
-    this.settledRunningTracesOnRest.delete(session.run.instanceId);
     await this.abortActiveBlockStreamsForInstance(session.run.instanceId);
-    await this.settleRunningEvaluationTraces(session, false);
+    await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     try {
       await this.persistTransportOffline(session);
@@ -898,15 +895,13 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
    * about: shown as xMatrix under the owner, of its own kind so it is nobody's
    * speech, and keyed so a resent report posts nothing new.
    */
-  /** Best-effort settlement of orphaned `status = 'running'` evaluation traces on idle/disconnect. */
+  /** Best-effort settlement of `status = 'running'` evaluation traces opened by this session on idle/disconnect. */
   private async settleRunningEvaluationTraces(
     session: Readonly<AgentInstanceRuntimeSession>,
-    dedupeWhileResting: boolean,
   ): Promise<void> {
-    const settle = this.dependencies.messages.settleEvaluationTracesForInstance;
-    if (!settle) return;
-    if (dedupeWhileResting && this.settledRunningTracesOnRest.has(session.run.instanceId)) return;
-    if (dedupeWhileResting) this.settledRunningTracesOnRest.add(session.run.instanceId);
+    const settle = this.dependencies.messages?.settleEvaluationTracesForInstance;
+    if (!settle || !this.sessionsWithOpenEvaluationTrace.has(session)) return;
+    this.sessionsWithOpenEvaluationTrace.delete(session);
     try {
       await settle({
         commandId: runtimeCommandId("agent-eval-settle", `${session.run.instanceId}:${Date.now()}`),
@@ -915,7 +910,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         principal: { kind: "agent", id: session.principal.agentId },
       });
     } catch (error) {
-      if (dedupeWhileResting) this.settledRunningTracesOnRest.delete(session.run.instanceId);
+      this.sessionsWithOpenEvaluationTrace.add(session);
       console.warn("Running evaluation traces could not be settled", {
         instanceId: session.run.instanceId,
         channelId: session.run.channelId,
@@ -1383,7 +1378,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         },
       });
       if (activity.inProgress) {
-        this.settledRunningTracesOnRest.delete(session.run.instanceId);
+        this.sessionsWithOpenEvaluationTrace.add(session);
+      } else {
+        this.sessionsWithOpenEvaluationTrace.delete(session);
       }
       if (activity.steps.length > 0) {
         this.activeStallNotices.delete(session.run.instanceId);
@@ -1968,8 +1965,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // the live binding here: a kept one fails every peer's next live signal.
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.activeStallNotices.delete(session.run.instanceId);
-    this.settledRunningTracesOnRest.delete(session.run.instanceId);
-    await this.settleRunningEvaluationTraces(session, false);
+    await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
     return { type: "unregistered", requestId };
   }

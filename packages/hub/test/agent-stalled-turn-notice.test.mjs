@@ -86,6 +86,9 @@ test("consecutive stalled turns without recovery update one living notice in pla
       updatedNotices.push(input);
       return { sequence: 10, entityVersion: updatedNotices.length + 1 };
     },
+    async upsertEvaluationTrace(input) {
+      return { evaluationId: input.evaluationId, status: input.turn.inProgress ? "running" : "settled" };
+    },
     async settleEvaluationTracesForInstance(input) {
       settledCalls.push(input);
       return [];
@@ -93,8 +96,22 @@ test("consecutive stalled turns without recovery update one living notice in pla
   });
   const session = channelInstanceSession();
   const baseMs = Date.now() - 18 * 60_000;
+  const openInProgressTrace = (requestId, messageId) => port.execute(session, {
+    type: "channel_activity",
+    requestId,
+    channelId: "channel",
+    messageId,
+    activity: {
+      kind: "work",
+      startedAt: new Date(baseMs).toISOString(),
+      endedAt: new Date(baseMs + 5_000).toISOString(),
+      steps: [],
+      inProgress: true,
+    },
+  });
 
   // Turn 1 stalls -> appends a single notice.
+  await openInProgressTrace("req-eval-1", "eval-1");
   await port.execute(session, {
     type: "presence_update",
     status: "busy",
@@ -167,7 +184,8 @@ test("consecutive stalled turns without recovery update one living notice in pla
   const totalAppends = commands.filter((c) => c.family === "append-message");
   assert.equal(totalAppends.length, 3, "m-reply-1 plus a fresh stall notice after recovery");
 
-  // Disconnecting also settles any running evaluation traces.
+  // Disconnecting also settles any open in-progress evaluation trace owned by this session.
+  await openInProgressTrace("req-eval-2", "eval-2");
   await port.disconnected(session);
   assert.equal(settledCalls.length, 2, "disconnect settles open evaluation traces");
 });
