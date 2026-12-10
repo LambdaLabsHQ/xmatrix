@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 struct MobileTabState: Equatable {
-    var visible: Bool = false
+    /// The native shell owns the bottom dock and keeps it visible from launch
+    /// across workspace screens; only unauthenticated or gate pages hide it.
+    var visible: Bool = true
     var activeView: String = "messages"
     /// An Agent in the Space is working now: the Status pulse runs, as the
     /// web dock's does.

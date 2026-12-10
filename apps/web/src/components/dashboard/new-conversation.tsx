@@ -233,7 +233,10 @@ export function NewConversation({
           onOpenSearch={onOpenSearch}
         />
       )}
-      <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col">
+      <div
+        style={!companion ? { paddingBottom: "var(--app-mobile-pushed-bottom-clearance, var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px)))" } : undefined}
+        className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"
+      >
         <div
           className="app-message-timeline min-h-0 flex-1 cursor-text overflow-y-auto"
           onClick={handlePaperCanvasClick}

@@ -2857,8 +2857,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   const bottomDockReserveStyle: CSSProperties | undefined = !inPageMargin
     ? {
         paddingBottom: hasWorkDock
-          ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom, 0px)))"
-          : "var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px))",
+          ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-mobile-pushed-bottom-clearance, var(--app-safe-area-bottom, 0px))))"
+          : "var(--app-mobile-pushed-bottom-clearance, var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px)))",
       }
     : undefined;
 

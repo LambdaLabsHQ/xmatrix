@@ -57,6 +57,7 @@ struct WebContainerView: UIViewRepresentable {
         private var pageCoordinator: PageCoordinator?
         /// The dock tab the page last reported showing.
         private(set) var activeTab: MobileTabView = .messages
+        private var lastTabState = MobileTabState()
         var lastHandledDeepLink: URL?
         private weak var containerView: UIView?
         private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
@@ -342,6 +343,7 @@ struct WebContainerView: UIViewRepresentable {
                 ])
             }
             lastRequestedURL = url
+            syncDockVisibility(for: url)
             webView.load(URLRequest(url: url))
         }
 
@@ -418,8 +420,22 @@ struct WebContainerView: UIViewRepresentable {
         }
 
         func update(_ state: MobileTabState) {
+            lastTabState = state
             activeTab = MobileTabView.tab(for: state.activeView)
             NotificationCenter.default.post(name: .xmatrixMobileTabStateChanged, object: state)
+        }
+
+        /// Keeps the native dock visible on workspace routes and hides it only
+        /// on unauthenticated or gate pages (sign-in, password reset, upgrade).
+        fileprivate func syncDockVisibility(for url: URL?) {
+            guard let url else { return }
+            let shouldShow = !AppConfiguration.hidesNativeMobileDock(for: url)
+            guard shouldShow != lastTabState.visible else { return }
+            update(MobileTabState(
+                visible: shouldShow,
+                activeView: lastTabState.activeView,
+                statusLive: shouldShow ? lastTabState.statusLive : false
+            ))
         }
 
         /// A notification or link opens in the running page when it names
@@ -669,6 +685,7 @@ struct WebContainerView: UIViewRepresentable {
             webView?.isOpaque = true
             pendingReloadOnForeground = false
             processTerminationDates.removeAll()
+            syncDockVisibility(for: webView?.url ?? lastRequestedURL)
             publishTabBarHeight()
             publishDisplayRadius()
         }
@@ -682,6 +699,10 @@ struct WebContainerView: UIViewRepresentable {
 
         init(owner: Coordinator) {
             self.owner = owner
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            owner?.syncDockVisibility(for: webView.url)
         }
 
         // A navigation replaces the document, and with it the inline style the
