@@ -1794,3 +1794,49 @@ test "memory organizer guardrails and scheduling" {
   assert_eq(@core.memory_organizer_action_gate(2, false, false, true, true), 3)
   assert_eq(@core.memory_organizer_action_gate(2, false, false, false, true), 1)
 }
+
+test "mobile dock exclusivity prevents dual docks across every lifecycle phase" {
+  // Pre-fix counterexample: iOS SSR pre-hydration without CSS suppression paints BOTH docks.
+  let buggy = @core.mobile_dock_resolve(1, 0, false, false, false)
+  assert_eq(buggy.native_dock_visible, true)
+  assert_eq(buggy.web_dock_mounted, true)
+  assert_eq(buggy.web_dock_painted, true)
+  assert_eq(buggy.dual_dock_conflict, true)
+
+  // Fixed: with pre-paint iOS CSS suppression, SSR pre-hydration paints ONLY native dock.
+  let fixed_ssr = @core.mobile_dock_resolve(1, 0, false, false, true)
+  assert_eq(fixed_ssr.native_dock_visible, true)
+  assert_eq(fixed_ssr.web_dock_mounted, true)
+  assert_eq(fixed_ssr.web_dock_painted, false)
+  assert_eq(fixed_ssr.dual_dock_conflict, false)
+
+  // Hydrated iOS tab root shows native dock and does not mount Web dock.
+  let ios_root = @core.mobile_dock_resolve(1, 2, false, true, true)
+  assert_eq(ios_root.native_dock_visible, true)
+  assert_eq(ios_root.web_dock_mounted, false)
+  assert_eq(ios_root.web_dock_painted, false)
+  assert_eq(ios_root.dual_dock_conflict, false)
+
+  // Pushed screen and unauthenticated gate hide both docks.
+  let ios_pushed = @core.mobile_dock_resolve(1, 3, false, true, true)
+  assert_eq(ios_pushed.native_dock_visible, false)
+  assert_eq(ios_pushed.web_dock_painted, false)
+
+  // Mobile web browser keeps Web dock visible on tab root and during back-swipe.
+  let web_root = @core.mobile_dock_resolve(0, 2, false, true, true)
+  assert_eq(web_root.native_dock_visible, false)
+  assert_eq(web_root.web_dock_mounted, true)
+  assert_eq(web_root.web_dock_painted, true)
+  let web_swipe = @core.mobile_dock_resolve(0, 4, false, true, true)
+  assert_eq(web_swipe.web_transition_dock_mounted, true)
+  assert_eq(web_swipe.web_dock_painted, true)
+
+  // CSS cascade dominance: unlayered !important iOS hide rule (spec 810) beats
+  // existing unlayered !important Web dock rules (spec 700).
+  assert_eq(@core.mobile_dock_ios_css_beats_web_rule(4, true, 700, 2672, 810, 2780), true)
+  assert_eq(@core.mobile_dock_ios_css_beats_web_rule(3, false, 900, 349, 901, 2780), true)
+
+  // Transitions preserve mutual exclusion across SSR -> loading -> root -> pushed -> swipe.
+  assert_eq(@core.mobile_dock_transition_is_exclusive(1, 0, false, false, 2, false, true, true), true)
+  assert_eq(@core.mobile_dock_transition_is_exclusive(1, 3, false, true, 4, false, true, true), true)
+}

@@ -59,7 +59,7 @@ export default function Document(props: { children: React.ReactNode; lang: strin
         document.documentElement.classList.remove("light", "dark");
         document.documentElement.classList.add("light");
         document.documentElement.style.colorScheme = "light";
-        const desktopPlatform = window.xmatrixDesktop && window.xmatrixDesktop.platform;
+        const desktopPlatform = window.xmatrixDesktop && (window.xmatrixDesktop.platform || (window.xmatrixDesktop.client === "ios" ? "ios" : ""));
         if (desktopPlatform) document.documentElement.setAttribute("data-desktop-platform", desktopPlatform);
       } catch {
         document.documentElement.setAttribute("data-app-theme", "wood");

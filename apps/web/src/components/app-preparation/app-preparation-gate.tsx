@@ -11,6 +11,7 @@ import {
 import { registerAppShellServiceWorker } from "@/lib/app-shell-sw";
 import { xmatrixHubOrigin } from "@/lib/query/api-client";
 import { StartupShell } from "@/components/dashboard/workspace-channel-sidebar";
+import { resolveMobileDockVisibility } from "@/components/dashboard/mobile-dock-policy";
 import { appRouteInfo, currentBrowserLocation, type AppView } from "@/components/dashboard/workspace-shell-navigation";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { markStartup } from "@/lib/startup-timing";
@@ -105,6 +106,12 @@ function browserFrame(): StartupFrame {
 
 function nativeFrame(): StartupFrame {
   const bridge = getDesktopBridge();
-  if (bridge?.client === "ios") return FRAMES.get("ios")!;
+  const dock = resolveMobileDockVisibility({
+    bridge,
+    phase: "hydrated_loading",
+    companion: false,
+    signedIn: false,
+  });
+  if (!dock.webDockMounted) return FRAMES.get("ios")!;
   return FRAMES.get(bridge?.platform ?? "") ?? BROWSER_FRAME;
 }

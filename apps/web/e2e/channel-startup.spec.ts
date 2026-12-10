@@ -243,9 +243,136 @@ test.describe("Native startup", () => {
         await expect.poll(lastTabState).toEqual({
           visible: true, activeView: "messages", spaceId: E2E_SPACE.id, userId: "e2e-user", statusLive: false,
         });
+        // Frame-level invariant: Web `.app-mobile-tab-dock` was NEVER painted on any frame.
+        expect(await page.locator(".app-mobile-tab-dock").count()).toBe(0);
       }
     });
   }
+
+  test("iOS SSR pre-hydration never paints the Web dock even before JS hydrates", async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).xmatrixDesktop = {
+        client: "ios",
+        platform: "ios",
+        version: "5.0.2",
+        getContext: async () => ({ client: "ios", platform: "ios", version: "5.0.2" }),
+      };
+    });
+    // Block Next.js client JS chunks (keeping CSS intact) so React never hydrates the SSR StartupShell HTML.
+    await page.route("**/_next/static/**/*.js*", (route) => route.abort());
+    await page.goto("/app", { waitUntil: "domcontentloaded" });
+
+    const preHydration = await page.evaluate(() => {
+      const dock = document.querySelector(".app-mobile-tab-dock");
+      if (!dock) return { platform: document.documentElement.getAttribute("data-desktop-platform"), found: false };
+      const style = window.getComputedStyle(dock);
+      const rect = dock.getBoundingClientRect();
+      return {
+        platform: document.documentElement.getAttribute("data-desktop-platform"),
+        found: true,
+        display: style.display,
+        visibility: style.visibility,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+
+    expect(preHydration.platform).toBe("ios");
+    expect(preHydration.found).toBe(true);
+    expect(preHydration.display).toBe("none");
+    expect(preHydration.visibility).toBe("hidden");
+    expect(preHydration.width).toBe(0);
+    expect(preHydration.height).toBe(0);
+  });
+
+  test("iOS full lifecycle records zero painted Web dock frames from document start through navigation", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__xmatrixDisableMockAuth = true;
+      w.__webDockPaintViolations = [] as Array<Record<string, unknown>>;
+      const recordIfPainted = (source: string) => {
+        for (const el of document.querySelectorAll(".app-mobile-tab-dock")) {
+          const style = window.getComputedStyle(el);
+          const rect = el.getBoundingClientRect();
+          if (style.display !== "none" || (style.visibility !== "hidden" && (rect.width > 0 || rect.height > 0))) {
+            (w.__webDockPaintViolations as Array<Record<string, unknown>>).push({
+              source,
+              platform: document.documentElement.getAttribute("data-desktop-platform"),
+              display: style.display,
+              visibility: style.visibility,
+              width: rect.width,
+              height: rect.height,
+            });
+          }
+        }
+      };
+      const observer = new MutationObserver(() => recordIfPainted("mutation"));
+      observer.observe(document, { subtree: true, childList: true, attributes: true });
+      const tick = () => {
+        recordIfPainted("raf");
+        window.requestAnimationFrame(tick);
+      };
+      window.requestAnimationFrame(tick);
+
+      const listeners = new Set<(event: { view: string }) => void>();
+      w.__triggerNativeTab = (view: string) => listeners.forEach((fn) => fn({ view }));
+      w.xmatrixDesktop = {
+        client: "ios",
+        platform: "ios",
+        getContext: async () => ({ client: "ios", platform: "ios", version: "5.0.2" }),
+        setMobileTabState: async () => undefined,
+        onMobileTabChange: (fn: (event: { view: string }) => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        setBadge: async () => undefined,
+        setTitle: async () => undefined,
+        notify: async () => true,
+        openExternal: async () => undefined,
+        checkCliInstalled: async () => ({ installed: false }),
+        getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+      };
+    });
+
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+    await fixtureRule(page, {
+      id: "ios-exclusive-session",
+      pattern: "**/api/xmatrix/native-session",
+      responder: {
+        kind: "deferred",
+        json: {
+          session: {
+            token: "test-jwt",
+            refreshToken: "test-refresh",
+            user: { id: "e2e-user", email: "e2e@xmatrix.test", name: "E2E Tester" },
+            hubUrl: "https://hub.example.test",
+            relayUrl: "wss://hub.example.test",
+          },
+        },
+      },
+    });
+
+    await page.goto("/app", { waitUntil: "domcontentloaded" });
+    await expect.poll(async () => (await fixtureRequests(page, "client-compatibility")).length).toBe(1);
+    await releaseFixture(page, "ios-exclusive-session");
+    await expect(page.locator('[data-mobile-channel-row-id="channel-general"]')).toBeVisible();
+
+    // Navigate into channel, back to list, and across every native tab.
+    await page.locator('[data-mobile-channel-row-id="channel-general"]').tap();
+    await expect(page.getByRole("button", { name: "Back to channels" })).toBeVisible();
+    await page.getByRole("button", { name: "Back to channels" }).tap();
+    await expect(page.locator('[data-mobile-channel-row-id="channel-general"]')).toBeVisible();
+
+    for (const tab of ["pages", "status", "more", "messages"] as const) {
+      await page.evaluate((view) => (window as unknown as { __triggerNativeTab: (v: string) => void }).__triggerNativeTab(view), tab);
+      await page.waitForTimeout(80);
+    }
+
+    const violations = await page.evaluate(() => (
+      (window as unknown as Record<string, unknown>).__webDockPaintViolations as Array<Record<string, unknown>>
+    ));
+    expect(violations).toEqual([]);
+  });
 });
 
 test.describe("Channel list foreground loading", () => {

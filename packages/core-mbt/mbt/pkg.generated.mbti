@@ -360,6 +360,12 @@ pub fn memory_transclusion_unplace_effect(Bool, Bool) -> Int32
 
 pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
 
+pub fn mobile_dock_ios_css_beats_web_rule(Int32, Bool, Int32, Int32, Int32, Int32) -> Bool
+
+pub fn mobile_dock_resolve(Int32, Int32, Bool, Bool, Bool) -> MobileDockState
+
+pub fn mobile_dock_transition_is_exclusive(Int32, Int32, Bool, Bool, Int32, Bool, Bool, Bool) -> Bool
+
 pub fn norn_answer_gate(Bool, Bool, Bool, Int32) -> NornAnswerGateDecision
 
 pub fn norn_broke_handoff_gate(Int32, Bool) -> Int32
@@ -788,6 +794,14 @@ pub(all) struct MemorySliceFocusWindow {
   end_block : Int32
   omitted_before : Int32
   omitted_after : Int32
+}
+
+pub(all) struct MobileDockState {
+  native_dock_visible : Bool
+  web_dock_mounted : Bool
+  web_transition_dock_mounted : Bool
+  web_dock_painted : Bool
+  dual_dock_conflict : Bool
 }
 
 pub struct NormalizedSelectionSpan {
