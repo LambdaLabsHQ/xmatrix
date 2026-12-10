@@ -13,6 +13,7 @@ import {
   verifyNornLedgerMigration, type SpaceLibraryCatalog,
 } from "./norn-host";
 import { nornFlow } from "./norn-plan";
+import { projectProgramTraceAndBindings } from "./norn-trace";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { postgresMessageRoute } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -336,14 +337,18 @@ function formatProgramRequest(request: LedgerRequest, binding?: string): PagePro
   };
 }
 
-function formatProgramRequests(requests: readonly LedgerRequest[], source?: string): PageProgramRequest[] {
+function formatProgramRequests(
+  requests: readonly LedgerRequest[],
+  source?: string,
+  astBindings?: ReadonlyMap<string, string>,
+): PageProgramRequest[] {
   const bindings = source ? extractActionBindings(source) : [];
   const cursors: Record<"read" | "prepare" | "perform", number> = { read: 0, prepare: 0, perform: 0 };
   const byVerb: Record<"read" | "prepare" | "perform", string[]> = { read: [], prepare: [], perform: [] };
   for (const entry of bindings) byVerb[entry.verb].push(entry.binding);
   return requests.map(request => {
-    let binding: string | undefined;
-    if (request.action && (request.verb === "read" || request.verb === "prepare" || request.verb === "perform")) {
+    let binding = astBindings?.get(request.id);
+    if (!binding && request.action && (request.verb === "read" || request.verb === "prepare" || request.verb === "perform")) {
       const list = byVerb[request.verb];
       const index = cursors[request.verb];
       if (index < list.length) {
@@ -429,16 +434,27 @@ function programStatus(name: string, source: string, problem: string | undefined
   const durationMs = ledger?.ended && Number.isFinite(ledger.startedAt)
     ? Math.max(0, ledger.ended.at - ledger.startedAt)
     : undefined;
+  const resolvedState: PageProgramStatus["state"] = draining ? "draining" : program ? program.state as PageProgramStatus["state"] : "not_started";
+  const projected = "refusal" in checked
+    ? { requestBindings: new Map<string, string>() }
+    : projectProgramTraceAndBindings({
+      code: checked.code,
+      ledger,
+      sortedRequests,
+      now,
+      state: resolvedState,
+    });
   return {
     name,
     ...(program ? { channelId: program.channelId } : {}),
-    state: draining ? "draining" : program ? program.state as PageProgramStatus["state"] : "not_started",
+    state: resolvedState,
     ...("refusal" in checked ? { problem: checked.refusal } : {}),
     ...(ledger?.ended ? { result: ledger.ended.error ?? (ledger.ended.result ? resultText(ledger.ended.result) : "") } : {}),
     ...(evaluated ? { evaluated } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
-    requests: formatProgramRequests(sortedRequests, source),
+    requests: formatProgramRequests(sortedRequests, source, projected.requestBindings),
     next: draining || "refusal" in checked ? [] : nornFlow(checked.code, ledger ?? nornStartLedger(now), now),
+    ...(projected.trace ? { trace: projected.trace } : {}),
     ...(branches.length ? { branches } : {}),
     ...(openCards?.length ? { openCards } : {}),
   };

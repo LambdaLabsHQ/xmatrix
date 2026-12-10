@@ -11,6 +11,7 @@ async function sync(program, body = BODY, { restoreResult = true } = {}) {
   const load = await compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url));
   const hostMod = await import("../src/norn-host.ts");
   const evalMod = await import("../src/norn-evaluated-value.ts");
+  const traceMod = await import("../src/norn-trace.ts");
   const valueMod = await import("../src/vendor/norn/runtime/value.ts");
   const { syncPagePrograms, messageProgramStatuses } = load(name => ({
     "@xmatrix/db": {
@@ -38,7 +39,7 @@ async function sync(program, body = BODY, { restoreResult = true } = {}) {
     "./norn-branches": { ensureAndWakeNornBranches: async () => {} },
     "./norn-evaluated-value": evalMod,
     "./norn-facts": { seedPageFactsForProgram: async () => {}, revalidatePageFactHolds: async () => [] },
-    "./norn-host": hostMod, "./vendor/norn/runtime/value": valueMod, "./norn-plan": { nornFlow: () => [{ kind: "end", failed: false, result: "" }] },
+    "./norn-host": hostMod, "./norn-trace": traceMod, "./vendor/norn/runtime/value": valueMod, "./norn-plan": { nornFlow: () => [{ kind: "end", failed: false, result: "" }] },
     "./product-message-append": { dispatchProductMessageAppend: async () => new Response(null, { status: 200 }) },
     "./system-conversation": { openConversation: async () => {} },
     "./page-restriction": { effectivelyRestricted: async () => false },
